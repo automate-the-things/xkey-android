@@ -24,6 +24,7 @@ import androidx.biometric.BiometricManager
 import com.automatethethings.xkey.auth.BiometricActivityLauncher
 import com.automatethethings.xkey.crypto.BiometricRequiredException
 import com.automatethethings.xkey.crypto.CryptoObjectSigner
+import com.automatethethings.xkey.crypto.GeneratedKeyDiscard
 import com.automatethethings.xkey.crypto.KeySecurityLevel
 import com.automatethethings.xkey.crypto.KeystoreManager
 import com.automatethethings.xkey.crypto.MlDsaParameterSet
@@ -227,7 +228,7 @@ class LocalGenerateKeyMlDsaHandlerTest {
             material += "c"
             spki
         }
-        every { keystore.deleteGeneralKey("c") } answers { material.remove("c") }
+        every { keystore.discardGeneratedMlDsaKey("c") } answers { if (material.remove("c")) GeneratedKeyDiscard.DELETED else GeneratedKeyDiscard.ABSENT }
 
         val request = CoroutineScope(Dispatchers.Default).launch {
             generate("""{"keyId":"c","algorithm":"ML-DSA-65","requireUserVerification":false}""")
@@ -248,7 +249,7 @@ class LocalGenerateKeyMlDsaHandlerTest {
             material += "f"
             spki
         }
-        every { keystore.deleteGeneralKey("f") } answers { material.remove("f") }
+        every { keystore.discardGeneratedMlDsaKey("f") } answers { if (material.remove("f")) GeneratedKeyDiscard.DELETED else GeneratedKeyDiscard.ABSENT }
         every { keystore.generalKeyExists("f") } answers { "f" in material }
         var inserts = 0
         coEvery { policies.insertKey(match { it.keyId == "f" }) } answers {
@@ -283,7 +284,7 @@ class LocalGenerateKeyMlDsaHandlerTest {
         val step = unitSource.indexOf("createKeyAndCommit(")
         assertTrue("the generation is outside the creation unit", step in 0 until calls[0])
         assertTrue("the row commit is not in the same unit", unitSource.indexOf("commit = commit", calls[0]) > calls[0])
-        assertTrue("uncommitted material is not removed", unitSource.indexOf("deleteGeneralKey(", calls[0]) > calls[0])
+        assertTrue("uncommitted material is not removed", unitSource.indexOf("discardGeneratedMlDsaKey(", calls[0]) > calls[0])
         val commitUnit = java.io.File(root, "crypto/KeyCreationCommit.kt").readText()
         val nonCancellable = commitUnit.indexOf("withContext(NonCancellable)")
         assertTrue("the creation unit is not NonCancellable", nonCancellable >= 0)

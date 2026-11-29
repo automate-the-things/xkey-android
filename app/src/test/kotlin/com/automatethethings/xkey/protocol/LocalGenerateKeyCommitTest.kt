@@ -160,6 +160,9 @@ class LocalGenerateKeyCommitTest {
             if (material.remove(id)) GeneratedKeyDiscard.DELETED else GeneratedKeyDiscard.ABSENT
         }
         every { keystore.deleteGeneralKey(any()) } answers { material.remove(firstArg<String>()) }
+        every { keystore.discardGeneratedMlDsaKey(any()) } answers {
+            if (material.remove(firstArg<String>())) GeneratedKeyDiscard.DELETED else GeneratedKeyDiscard.ABSENT
+        }
         every { keystore.generalKeyExists(any()) } answers { firstArg<String>() in material }
         every { keystore.generalKeySecurityLevel(any()) } returns KeySecurityLevel.TEE
         every { keystore.exportKind(any()) } returns com.automatethethings.xkey.crypto.UserKeyKind.GENERAL
@@ -185,12 +188,12 @@ class LocalGenerateKeyCommitTest {
             pinManager = mockk(relaxed = true)
         )
         handler.setConnectedDevicePublicKeyHex(PEER)
-    }
-
-    @After
         // A hardware AES key bound to each use is refused before it is made,
         // so these keys are made under a time-window setting.
         handler.updateSettings(BiometricSettingsData(authMode = BiometricAuthMode.TIME_WINDOW))
+    }
+
+    @After
     fun tearDown() {
         Dispatchers.resetMain()
         unmockkAll()

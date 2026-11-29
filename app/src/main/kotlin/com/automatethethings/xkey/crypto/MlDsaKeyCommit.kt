@@ -48,7 +48,9 @@ suspend fun <T> KeystoreManager.generateMlDsaKeyAndCommit(
         }
     },
     // Best effort: the failure the caller sees is the one that stopped the commit.
-    discard = { deleteGeneralKey(keyId) },
+    // The discard removes only this key's own general alias and software
+    // record, never through the cross-backend presence guard.
+    discard = { discardGeneratedMlDsaKey(keyId) },
     commit = commit,
     audit = {
         AuditLogger.logKeyCreated(

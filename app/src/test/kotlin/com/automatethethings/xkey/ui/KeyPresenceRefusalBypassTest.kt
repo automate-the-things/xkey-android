@@ -150,9 +150,12 @@ class KeyPresenceRefusalBypassTest {
         assertTrue("the handler's generated-key discards are found: ${discards.size}", discards.size >= 3)
         for (discard in discards) {
             val block = handler.substring(discard.range.last, matchingClose(handler, discard.range.last))
+            // An exportable symmetric key lives in the software key store, not
+            // the Keystore: its discard deletes that key id's own record there.
             assertTrue(
                 "a discard deletes its own alias: $block",
-                "discardGeneratedKey(" in block || "discardGeneratedMlDsaKey(" in block
+                "discardGeneratedKey(" in block || "discardGeneratedMlDsaKey(" in block ||
+                    Regex("""^\{\s*softwareKeys\.delete\(genParams\.keyId\)\s*$""").matches(block)
             )
         }
         // The ML-DSA discard deletes its own general alias from the Keystore, then the software ML-DSA record.

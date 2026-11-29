@@ -1772,7 +1772,7 @@ class RequestHandler(
                         genParams.resolvedKeySizeBits() ?: 256
                     }
                 },
-                discard = { discardGeneralKey(genParams.keyId) },
+                discard = { keystoreManager.discardGeneratedKey(com.automatethethings.xkey.crypto.KeystoreManager.userKeyAlias(genParams.keyId, com.automatethethings.xkey.crypto.UserKeyKind.GENERAL)) },
                 commit = { keySizeBits -> commitSymmetricKey(genParams, algorithmName, authDurationSeconds, keySizeBits) },
                 audit = { result -> auditKeyCreated(genParams, algorithmName, result.strongBoxBacked) }
             )
@@ -1791,7 +1791,7 @@ class RequestHandler(
                     keySizeBits = if (CoseAlgorithms.isRsa(genParams.algorithm)) genParams.keySizeBits else null
                 )
             },
-            discard = { discardGeneralKey(genParams.keyId) },
+            discard = { keystoreManager.discardGeneratedKey(com.automatethethings.xkey.crypto.KeystoreManager.userKeyAlias(genParams.keyId, com.automatethethings.xkey.crypto.UserKeyKind.GENERAL)) },
             commit = { publicKeyDer -> commitAsymmetricKey(genParams, algorithmName, authDurationSeconds, publicKeyDer) },
             audit = { result -> auditKeyCreated(genParams, algorithmName, result.strongBoxBacked) }
         )
@@ -1809,11 +1809,6 @@ class RequestHandler(
         }
 
         return Response.success(request.id, result.toJson())
-    }
-
-    /** Removes the general key [keyId] a creation step made but did not store. */
-    private fun discardGeneralKey(keyId: String) {
-        keystoreManager.discardGeneratedKey(com.automatethethings.xkey.crypto.KeystoreManager.userKeyAlias(keyId, com.automatethethings.xkey.crypto.UserKeyKind.GENERAL))
     }
 
     /** Records the creation of the key [genParams] asked for, once its row is stored. */
