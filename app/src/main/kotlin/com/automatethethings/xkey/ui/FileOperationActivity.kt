@@ -1320,7 +1320,15 @@ class FileOperationActivity : AppCompatActivity() {
                     write = { staged ->
                         contentResolver.openInputStream(uri)?.use { input ->
                             FileOutputStream(staged).use { output ->
-                                fileEncryptor.decryptWithKey(key.keyId, input, output)
+                                // A key whose window expired prompts once, then agrees again.
+                                fileEncryptor.decryptWithKey(key.keyId, input, output) {
+                                    withContext(Dispatchers.Main) {
+                                        com.automatethethings.xkey.crypto.BiometricHelper(this@FileOperationActivity).authenticateWithoutCrypto(
+                                            title = getString(R.string.file_operation_decrypt_auth_title),
+                                            subtitle = getString(R.string.file_operation_decrypt_auth_subtitle)
+                                        )
+                                    }
+                                }
                             }
                         } ?: throw IllegalStateException("Cannot open input file")
                     },

@@ -141,6 +141,58 @@ class HmacResult(val mac: ByteArray, val algorithm: String)
 class DecryptResult(val plaintext: ByteArray, val algorithm: String)
 
 /**
+ * The key under [alias] needs the user's authentication for each use (no
+ * time window), and the operation asked of it cannot carry that
+ * authentication: the prompt activity binds only a Signature as its
+ * CryptoObject, so only a signature's prompt authorizes a key's operation.
+ * Such a key can never decrypt, encrypt or agree a key; one made with a
+ * time-window setting can.
+ */
+class PerOperationKeyException(
+    val alias: String
+) : XKeyCryptoException(
+    "The key under $alias needs authentication bound to each use, which this operation cannot prompt for; " +
+        "create the key with a time-window authentication setting"
+)
+
+/**
+ * The one retry of a key operation that is not a signature (decrypt,
+ * encrypt, key agreement) when its key needs fresh user authentication.
+ * [use] runs silently first (`prompted` false). Should it refuse with
+ * [BiometricRequiredException]:
+ *
+ * - a key bound to each use ([isPerOperationKey] of [alias]) is refused
+ *   with [PerOperationKeyException] and no prompt, since the prompt these
+ *   operations reach binds no Cipher or KeyAgreement as its CryptoObject
+ *   (the prompt activity binds only a Signature);
+ * - any other key gets one [authenticate], a prompt with no CryptoObject
+ *   that opens the key's time window, and [use] runs once more with
+ *   `prompted` true. [authenticate] runs outside any use gate [use]
+ *   takes, so nothing of the key is held while the prompt waits; [use]
+ *   checks, after a prompt, that the key is still the one selected
+ *   before it.
+ *
+ * A cancelled or failed prompt ends the operation with its own
+ * exception; a second refusal ends it with [BiometricRequiredException].
+ *
+ * An extension, not a member, so the decision runs the same wherever the
+ * manager is stood in for.
+ */
+suspend fun <T> KeystoreManager.useWithAuthentication(
+    alias: String,
+    authenticate: suspend () -> Unit,
+    use: suspend (prompted: Boolean) -> T
+): T {
+    try {
+        return use(false)
+    } catch (e: BiometricRequiredException) {
+        if (isPerOperationKey(alias)) throw PerOperationKeyException(alias)
+    }
+    authenticate()
+    return use(true)
+}
+
+/**
  * Signs with a per-operation Keystore key (user authentication required for
  * every use): initialises a Signature with [jcaAlgorithm] for the key under
  * [alias], passes it to the biometric prompt as its CryptoObject, and once
@@ -1748,11 +1800,12 @@ class KeystoreManager(
     /**
      * True when the Keystore key under [alias] needs the user's
      * authentication for every use (validity 0): such a key signs only with
-     * a Signature its prompt authorized as a CryptoObject. An unreadable
-     * [KeyInfo] reads as not per-operation.
+     * a Signature its prompt authorized as a CryptoObject, and no other
+     * operation of it can run at all ([useWithAuthentication]). A private or
+     * a secret key. An unreadable [KeyInfo] reads as not per-operation.
      */
     fun isPerOperationKey(alias: String): Boolean = try {
-        val key = if (keyStore.containsAlias(alias)) keyStore.getKey(alias, null) as? PrivateKey else null
+        val key = if (keyStore.containsAlias(alias)) keyStore.getKey(alias, null) else null
         if (key == null) {
             false
         } else {

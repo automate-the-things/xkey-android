@@ -57,8 +57,8 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 
 /**
- * No prompt of an encrypt, decrypt or key agreement can carry a Cipher, so an
- * AES key or an RSA encryption key bound to each use could never be used.
+ * The app's prompt binds only a Signature, so an AES key or an RSA encryption
+ * key bound to each use could never be used.
  * `local.generateKey` refuses such a key before any prompt, key or row; a
  * time-window setting still generates it, and EC keys are never refused.
  */

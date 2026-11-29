@@ -42,6 +42,7 @@ import com.automatethethings.xkey.crypto.KeyNotFoundException
 import com.automatethethings.xkey.crypto.KeyInfoUnavailableException
 import com.automatethethings.xkey.crypto.KeySecurityLevel
 import com.automatethethings.xkey.crypto.KeystoreManager
+import com.automatethethings.xkey.crypto.useWithAuthentication
 import com.automatethethings.xkey.crypto.MlDsaParameterSet
 import com.automatethethings.xkey.crypto.PqcBacking
 import com.automatethethings.xkey.crypto.PqcHardware
@@ -687,6 +688,11 @@ class RequestHandler(
         } catch (e: BiometricLockoutException) {
             Log.e(TAG, "Biometric lockout: ${e.message}")
             Response.error(request.id, ErrorCodes.BIOMETRIC_LOCKOUT, e.message ?: "Biometric lockout")
+        } catch (e: com.automatethethings.xkey.crypto.PerOperationKeyException) {
+            // A key bound to each use, asked for an operation no prompt can
+            // carry: an honest refusal, never a prompt that cannot help.
+            Log.e(TAG, "Per-operation key refused: ${e.message}")
+            Response.error(request.id, ErrorCodes.OPERATION_DENIED, e.message ?: "Key needs authentication for each use")
         } catch (e: BiometricRequiredException) {
             Log.e(TAG, "Biometric required: ${e.message}")
             Response.error(request.id, ErrorCodes.BIOMETRIC_FAILED, e.message ?: "Biometric authentication required")
@@ -1620,6 +1626,7 @@ class RequestHandler(
                 throw ProtocolException("Key already exists: $keyId", errorCode = ErrorCodes.KEY_EXISTS)
             }
             val authDurationSeconds = calculateAuthDuration(currentSettings)
+            refusePerOperationCipherKey(genParams, algorithmName, authDurationSeconds)
             approveLocalKeyGeneration(genParams)
             // The approval waited: recheck under the id's lock, since every
             // generator replaces an existing alias, destroying that key.
@@ -1648,6 +1655,29 @@ class RequestHandler(
         } finally {
             keyIds.release(reservation)
         }
+    }
+
+    /**
+     * Refuses, before any prompt, key or row, a Keystore key bound to each
+     * use ([authDurationSeconds] 0) whose only operations are decrypt,
+     * encrypt or key agreement: an AES key, or an RSA key typed
+     * [KeyTypes.ENCRYPTION]. The prompt those operations reach binds no
+     * Cipher as its CryptoObject (the prompt activity binds only a
+     * Signature), so such a key could never be used. EC keys are
+     * never refused here (they sign through their prompt), nor RSA keys of
+     * any other type, which sign through theirs.
+     */
+    private fun refusePerOperationCipherKey(genParams: LocalGenerateKeyParams, algorithmName: String, authDurationSeconds: Int) {
+        if (authDurationSeconds != 0 || genParams.exportable) return
+        if (CoseAlgorithms.mlDsaSet(genParams.algorithm) != null) return
+        val cipherOnly = algorithmName.startsWith("AES") ||
+            (CoseAlgorithms.isRsa(genParams.algorithm) && genParams.keyType == KeyTypes.ENCRYPTION)
+        if (!cipherOnly) return
+        throw ProtocolException(
+            "A $algorithmName ${genParams.keyType} key that needs authentication for each use could never " +
+                "encrypt or decrypt; choose a time-window authentication setting to create it",
+            errorCode = ErrorCodes.INVALID_PARAMS
+        )
     }
 
     /** Asks the owner to approve a `local.generateKey` when verification applies. */
@@ -2411,7 +2441,7 @@ class RequestHandler(
         // The requesting desktop, captured before anything can suspend.
         val caller = auditCaller()
         val startTime = System.currentTimeMillis()
-        val decrypted = withUsableGeneralKey(decryptParams.keyId) { keystoreManager.rsaDecryptWithAlgorithm(decryptParams.keyId, ciphertext) }
+        val decrypted = useGeneralKeyWithAuthentication(decryptParams.keyId, "decrypt", "decrypt data") { keystoreManager.rsaDecryptWithAlgorithm(decryptParams.keyId, ciphertext) }
         val durationMs = System.currentTimeMillis() - startTime
 
         keyDao.recordUsage(decryptParams.keyId)
@@ -2461,6 +2491,86 @@ class RequestHandler(
             throw ProtocolException("Key $keyId names a credential, not a general key", errorCode = ErrorCodes.OPERATION_DENIED)
         }
         return keyPolicyStore.withUsableKey(keyId, com.automatethethings.xkey.crypto.UserKeyKind.GENERAL, use)
+    }
+
+    /**
+     * [withUsableGeneralKey] for a decrypt, encrypt or key agreement whose key
+     * may need fresh authentication, through the one retry of such an
+     * operation ([com.automatethethings.xkey.crypto.useWithAuthentication]):
+     * a time-window key whose window expired gets one prompt
+     * ([authenticateKeyUse]) and runs once more; a key bound to each use is
+     * refused with no prompt.
+     *
+     * Each run takes the use gate on its own, and the prompt waits between
+     * them holding nothing of the key, as a prompt that waits for its queue
+     * turn must. So the second run first checks that the key is still the
+     * one selected before the prompt (its row and its public key, read from
+     * the one alias the operation uses): a key deleted and regenerated while
+     * the prompt waited is refused with [ErrorCodes.OPERATION_DENIED], never
+     * used under the authentication given for the other.
+     */
+    private suspend fun <T> useGeneralKeyWithAuthentication(
+        keyId: String,
+        operationType: String,
+        purpose: String,
+        use: suspend () -> T
+    ): T {
+        val alias = KeystoreManager.generalKeyAlias(keyId)
+        val selectedRow = keyDao.getByKeyId(keyId)
+        val selectedDer = keystoreManager.publicKeyDERAt(alias)
+        return keystoreManager.useWithAuthentication(
+            alias,
+            authenticate = { authenticateKeyUse(operationType, purpose) },
+            use = { prompted ->
+                withUsableGeneralKey(keyId) {
+                    if (prompted) refuseKeyChangedDuringPrompt(keyId, alias, selectedRow, selectedDer)
+                    use()
+                }
+            }
+        )
+    }
+
+    /** Refuses a key that is not the one [selectedRow] and [selectedDer] read before the prompt. */
+    private suspend fun refuseKeyChangedDuringPrompt(keyId: String, alias: String, selectedRow: KeyEntity?, selectedDer: ByteArray?) {
+        val current = keyDao.getByKeyId(keyId)
+        val sameRow = if (selectedRow == null) current == null else current != null && current.isSameKeyAs(selectedRow)
+        if (!sameRow || !keystoreManager.publicKeyDERAt(alias).contentEquals(selectedDer)) {
+            throw ProtocolException(
+                "Key $keyId changed while its authentication prompt waited",
+                errorCode = ErrorCodes.OPERATION_DENIED
+            )
+        }
+    }
+
+    /**
+     * The prompt that opens a time-window key's window for a key use: no
+     * CryptoObject, since the prompt activity binds only a Signature, never
+     * the operation's Cipher or KeyAgreement. On a locked phone the notification opens this same prompt.
+     */
+    private suspend fun authenticateKeyUse(operationType: String, purpose: String) {
+        val title = "Key Use"
+        val subtitle = "Verify your identity to $purpose with this key"
+        if (biometricLauncher != null) {
+            val notice = OwnNotifications(operationType = operationType, rpName = null)
+            try {
+                biometricLauncher.requestAuthentication(
+                    title = title,
+                    subtitle = subtitle,
+                    showOnLockScreen = keyguardManager.isKeyguardLocked,
+                    onLaunch = notice.onLaunch
+                )
+            } finally {
+                notice.close()
+            }
+        } else {
+            val helper = biometricHelper()
+                ?: throw ProtocolException(
+                    "No activity available for biometric prompt",
+                    errorCode = ErrorCodes.INTERNAL_ERROR
+                )
+            helper.authenticateWithoutCrypto(title = title, subtitle = subtitle)
+        }
+        sessionAuthManager?.recordAuthentication(requestSessionId())
     }
 
     /**
@@ -2543,7 +2653,7 @@ class RequestHandler(
         }
 
         val startTime = System.currentTimeMillis()
-        val ciphertext = withUsableGeneralKey(symParams.keyId) { keystoreManager.symmetricEncrypt(symParams.keyId, plaintext, aad) }
+        val ciphertext = useGeneralKeyWithAuthentication(symParams.keyId, "symmetricEncrypt", "encrypt data") { keystoreManager.symmetricEncrypt(symParams.keyId, plaintext, aad) }
         val durationMs = System.currentTimeMillis() - startTime
 
         keyDao.recordUsage(symParams.keyId)
@@ -2603,7 +2713,7 @@ class RequestHandler(
         }
 
         val startTime = System.currentTimeMillis()
-        val plaintext = withUsableGeneralKey(symParams.keyId) { keystoreManager.symmetricDecrypt(symParams.keyId, ciphertext, aad) }
+        val plaintext = useGeneralKeyWithAuthentication(symParams.keyId, "symmetricDecrypt", "decrypt data") { keystoreManager.symmetricDecrypt(symParams.keyId, ciphertext, aad) }
         val durationMs = System.currentTimeMillis() - startTime
 
         keyDao.recordUsage(symParams.keyId)
@@ -2781,7 +2891,7 @@ class RequestHandler(
         val peerPublicKey = decodeBase64Strict("peerPublicKey", ecdhParams.peerPublicKey)
         val caller = auditCaller()
         val startTime = System.currentTimeMillis()
-        val sharedSecret = withUsableGeneralKey(ecdhParams.keyId) { keystoreManager.performECDH(ecdhParams.keyId, peerPublicKey) }
+        val sharedSecret = useGeneralKeyWithAuthentication(ecdhParams.keyId, "ecdh", "agree a key") { keystoreManager.performECDH(ecdhParams.keyId, peerPublicKey) }
         val durationMs = System.currentTimeMillis() - startTime
 
         keyDao.recordUsage(ecdhParams.keyId)
