@@ -28,6 +28,8 @@ import com.automatethethings.xkey.crypto.GeneratedKeyDiscard
 import com.automatethethings.xkey.crypto.KeySecurityLevel
 import com.automatethethings.xkey.crypto.KeystoreManager
 import com.automatethethings.xkey.crypto.SoftwareKeyStore
+import com.automatethethings.xkey.settings.BiometricAuthMode
+import com.automatethethings.xkey.settings.BiometricSettingsData
 import com.automatethethings.xkey.settings.DeviceLookup
 import com.automatethethings.xkey.settings.PairedDeviceData
 import com.automatethethings.xkey.settings.PairedDeviceRepository
@@ -148,7 +150,7 @@ class LocalGenerateKeyCommitTest {
 
         keystore = mockk(relaxed = true)
         coEvery { keystore.generateSymmetricKey(any(), any(), any()) } answers { material += firstArg<String>() }
-        coEvery { keystore.generateHMACKey(any(), any()) } answers { material += firstArg<String>() }
+        coEvery { keystore.generateHMACKey(any(), any(), any()) } answers { material += firstArg<String>() }
         coEvery { keystore.generateKeyForAlgorithm(any(), any(), any(), any(), any()) } answers {
             material += firstArg<String>()
             EC_SPKI
@@ -186,6 +188,9 @@ class LocalGenerateKeyCommitTest {
     }
 
     @After
+        // A hardware AES key bound to each use is refused before it is made,
+        // so these keys are made under a time-window setting.
+        handler.updateSettings(BiometricSettingsData(authMode = BiometricAuthMode.TIME_WINDOW))
     fun tearDown() {
         Dispatchers.resetMain()
         unmockkAll()
