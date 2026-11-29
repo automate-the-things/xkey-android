@@ -237,11 +237,11 @@ class RequestHandler(
     // Unified key storage DAO
     private val keyDao: KeyDao = XKeyDatabase.getInstance(context).keyDao()
 
+    // FIDO2 credential metadata: a credential's relying party
+    private val credentialMetadataDao = XKeyDatabase.getInstance(context).credentialMetadataDao()
+
     // The one signature counter a passkey has, shared with the credential provider
-    private val passkeySignCounter = PasskeySignCounter(
-        XKeyDatabase.getInstance(context).credentialMetadataDao(),
-        keyDao
-    )
+    private val passkeySignCounter = PasskeySignCounter(credentialMetadataDao, keyDao)
 
     // Per-key sharing policy DAO
     private val keySharingPolicyDao: KeySharingPolicyDao = XKeyDatabase.getInstance(context).keySharingPolicyDao()
@@ -1549,7 +1549,7 @@ class RequestHandler(
         // Only the passkeys this peer may use are named to it.
         val peer = currentPeerPublicKeyHex()
         val credentials = keystoreManager.listCredentials().filter { credentialId ->
-            passkeyUsableBy(keyDao.getByKeyId(credentialId), peer)
+            passkeyUsableBy(credentialId, keyDao.getByKeyId(credentialId), peer)
         }
 
         val result = JSONObject()
@@ -3014,6 +3014,9 @@ class RequestHandler(
      * and inside the gate, before the material is read, a use with neither
      * that check nor an open session or time window is denied
      * ([requireSoftwareKeyUserChecked]). No prompt waits inside the gate.
+     * A record with no row, read inside the gate, is used only when it is
+     * one a desktop shared in ([requireSoftwareKeyRowOrClass]); an orphan
+     * has no policy to enforce and is refused, its material zeroed.
      */
     private suspend inline fun <T> withUsableSoftwareKey(
         keyId: String,
@@ -3025,11 +3028,27 @@ class RequestHandler(
         return withUsableGeneralKey(keyId) {
             requireSoftwareKeyUserChecked(keyId, checked, operation)
             com.automatethethings.xkey.crypto.SoftwareKeyStore(context).get(keyId)?.useAndZero { sw ->
+                requireSoftwareKeyRowOrClass(keyId, sw, operation)
                 requireSoftwareKeyType(sw, otherType = otherType, operation = operation)
                 requireKnownSoftwareAlgorithm(sw, operation = operation)
                 use(sw)
             }
         }
+    }
+
+    /**
+     * Refuses a software key [sw] with no row unless it is in a
+     * [NoRowKeyClass]: with no row there is no user-authentication or
+     * sharing policy to hold it to. Runs inside the use gate, so the row read
+     * is the one the use runs under.
+     */
+    private suspend fun requireSoftwareKeyRowOrClass(keyId: String, sw: com.automatethethings.xkey.crypto.SoftwareKey, operation: String) {
+        if (keyDao.getByKeyId(keyId) != null || noRowKeyClass(sw) != null) return
+        Log.w(TAG, "$operation refused: software key has no row")
+        throw ProtocolException(
+            "Key $keyId has no policy row and cannot be used",
+            errorCode = ErrorCodes.OPERATION_DENIED
+        )
     }
 
     /** Whether [row] records a user-authentication policy for its key's uses. */
@@ -3151,7 +3170,7 @@ class RequestHandler(
         // A passkey this peer may not use is not named to it: refused as an
         // unknown key, as local.listKeys leaves it out.
         val keyEntity = keyDao.getByKeyId(pubKeyParams.keyId)
-            ?.takeIf { passkeyUsableBy(it, currentPeerPublicKeyHex()) }
+            ?.takeIf { passkeyUsableBy(it.keyId, it, currentPeerPublicKeyHex()) }
             ?: throw ProtocolException("Key not found: ${pubKeyParams.keyId}", errorCode = ErrorCodes.KEY_NOT_FOUND)
 
         // An ML-DSA key has a SubjectPublicKeyInfo (DER, PEM) and no SSH or
@@ -3236,7 +3255,7 @@ class RequestHandler(
         }
         // Only the passkeys this peer may use are named to it.
         val peer = currentPeerPublicKeyHex()
-        val listed = entities.filter { passkeyUsableBy(it, peer) }
+        val listed = entities.filter { passkeyUsableBy(it.keyId, it, peer) }
 
         val keys = listed.map { entity ->
             KeyInfo(
@@ -4456,16 +4475,59 @@ class RequestHandler(
 
     /**
      * The one decision on whether the legacy methods and local.listKeys may
-     * name or use the key with [row] for this peer: a passkey only as its
-     * sharing policy allows ([canShareKeyWithPeer]); any other key, or one
-     * with no row, as before.
+     * name or use the key [keyId], with [row], for this peer: a passkey only
+     * as its sharing policy allows ([canShareKeyWithPeer]); any other key
+     * with a row as before. A key with no row has no sharing policy to read,
+     * so it is admitted only in a class that legitimately has none
+     * ([noRowKeyClass]); any other is refused.
      */
-    private suspend fun passkeyUsableBy(row: KeyEntity?, peerPublicKeyHex: String?): Boolean =
-        row == null || !isPasskeyRow(row) || canShareKeyWithPeer(row, peerPublicKeyHex)
+    private suspend fun passkeyUsableBy(keyId: String, row: KeyEntity?, peerPublicKeyHex: String?): Boolean =
+        if (row == null) noRowKeyClass(keyId) != null
+        else !isPasskeyRow(row) || canShareKeyWithPeer(row, peerPublicKeyHex)
+
+    /**
+     * The classes of user key that legitimately have no key row. A key with
+     * no row outside them is an orphan (its row was never written, its write
+     * failed, or it is gone) and is refused, never treated as unrestricted.
+     */
+    private enum class NoRowKeyClass {
+        /**
+         * A credential the legacy generateKey made ([createCredential]):
+         * that path writes no key row and no credential metadata. A later key
+         * sync writes a FIDO2 row naming no relying party for it.
+         */
+        LEGACY_CREDENTIAL,
+
+        /**
+         * A symmetric key a desktop shared in ([handleShareSymmetric]): it is
+         * put in the software store, neither exportable nor shareable, and
+         * writes no key row; a key sync never discovers software keys. A
+         * software key this phone made is exportable and has its row written
+         * with it.
+         */
+        SHARED_SYMMETRIC,
+    }
+
+    /**
+     * The [NoRowKeyClass] of [keyId], which has no row, when it is a legacy
+     * credential: a credential, in that namespace alone, whose credential
+     * metadata (if any) names no relying party. A passkey the credential
+     * provider made whose row was not written names one, and is refused.
+     * Null for any other key.
+     */
+    private suspend fun noRowKeyClass(keyId: String): NoRowKeyClass? {
+        if (keystoreManager.soleKind(keyId) != com.automatethethings.xkey.crypto.UserKeyKind.CREDENTIAL) return null
+        val metadata = credentialMetadataDao.getByCredentialId(keyId)
+        return if (metadata?.rpId.isNullOrEmpty()) NoRowKeyClass.LEGACY_CREDENTIAL else null
+    }
+
+    /** The [NoRowKeyClass] of a software key [sw] with no row: only one a desktop shared in. */
+    private fun noRowKeyClass(sw: com.automatethethings.xkey.crypto.SoftwareKey): NoRowKeyClass? =
+        if (!sw.exportable && !sw.shareable && sw.keyType == "symmetric") NoRowKeyClass.SHARED_SYMMETRIC else null
 
     /** Refuses the use of [keyId] when [passkeyUsableBy] does not admit it. */
     private suspend fun requirePasskeyUse(keyId: String, peerPublicKeyHex: String?) {
-        if (!passkeyUsableBy(keyDao.getByKeyId(keyId), peerPublicKeyHex)) {
+        if (!passkeyUsableBy(keyId, keyDao.getByKeyId(keyId), peerPublicKeyHex)) {
             throw ProtocolException(
                 "Credential is not shareable with this peer",
                 errorCode = ErrorCodes.OPERATION_DENIED
