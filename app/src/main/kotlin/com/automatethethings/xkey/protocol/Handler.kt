@@ -2230,6 +2230,8 @@ class RequestHandler(
         if (!keystoreManager.generalKeyExists(signParams.keyId)) {
             throw ProtocolException("Key not found: ${signParams.keyId}", errorCode = ErrorCodes.KEY_NOT_FOUND)
         }
+        // A passkey signs only FIDO2 assertions, never data a desktop chose.
+        refusePasskeySigning(signParams.keyId)
 
         val data = signParams.getDataBytes()
 
@@ -2271,7 +2273,7 @@ class RequestHandler(
                 try {
                     launcher.requestCryptoSignatureOnTurn(
                         credentialId = signParams.keyId,
-                        signedData = { reserve(); bytes },
+                        signedData = { reserve(); refusePasskeySigning(signParams.keyId); bytes },
                         title = "Signing Request",
                         subtitle = "Verify your identity to sign data",
                         showOnLockScreen = keyguardManager.isKeyguardLocked,
@@ -2345,6 +2347,7 @@ class RequestHandler(
                 val signature = try {
                     // Under the material-use lock and its deleted-key recheck, reserved on the prompt's turn (#255 review).
                     withSignerKeyUse(signParams.keyId, promptSigner) { cryptoObjectSigner ->
+                        refusePasskeySigning(signParams.keyId)
                         if (signingKey != null) {
                             signingKey.signMlDsa(data, set, userAuthenticatedAt, cryptoObjectSigner)
                         } else {
@@ -2374,6 +2377,7 @@ class RequestHandler(
             val startTime = System.currentTimeMillis()
             // Under the material-use lock and its deleted-key recheck, reserved on the prompt's turn (#255 review).
             val signature = withSignerKeyUse(signParams.keyId, promptSigner) { cryptoObjectSigner ->
+                refusePasskeySigning(signParams.keyId)
                 if (signingKey != null) {
                     signingKey.sign(data, jcaAlgorithm, cryptoObjectSigner)
                 } else {
@@ -3140,7 +3144,10 @@ class RequestHandler(
             ?: throw ProtocolException("Missing parameters", errorCode = ErrorCodes.INVALID_PARAMS)
 
         val pubKeyParams = LocalGetPublicKeyParams.fromJson(params)
+        // A passkey this peer may not use is not named to it: refused as an
+        // unknown key, as local.listKeys leaves it out.
         val keyEntity = keyDao.getByKeyId(pubKeyParams.keyId)
+            ?.takeIf { passkeyUsableBy(it, currentPeerPublicKeyHex()) }
             ?: throw ProtocolException("Key not found: ${pubKeyParams.keyId}", errorCode = ErrorCodes.KEY_NOT_FOUND)
 
         // An ML-DSA key has a SubjectPublicKeyInfo (DER, PEM) and no SSH or
@@ -4457,6 +4464,27 @@ class RequestHandler(
         if (!passkeyUsableBy(keyDao.getByKeyId(keyId), peerPublicKeyHex)) {
             throw ProtocolException(
                 "Credential is not shareable with this peer",
+                errorCode = ErrorCodes.OPERATION_DENIED
+            )
+        }
+    }
+
+    /**
+     * Refuses local.sign of [keyId] when its row is a passkey ([isPasskeyRow]),
+     * whatever its sharing policy: a passkey made through local.generateKey
+     * is a general key, and local.sign would sign authenticatorData and a
+     * client data hash the desktop chose, with flags and a counter of its
+     * choosing. A passkey signs only an assertion, through
+     * [signRpcAssertion], which checks its sharing policy, its relying party
+     * and its counter. local.sign calls this before any prompt and again
+     * inside the key use that signs, so a row written while the prompt
+     * waited is refused too.
+     */
+    private suspend fun refusePasskeySigning(keyId: String) {
+        val row = keyDao.getByKeyId(keyId) ?: return
+        if (isPasskeyRow(row)) {
+            throw ProtocolException(
+                "Key $keyId is a passkey; it signs only FIDO2 assertions",
                 errorCode = ErrorCodes.OPERATION_DENIED
             )
         }

@@ -75,11 +75,16 @@ class LegacyPasskeyGateChokePointTest {
         """keystoreManager\.(signApproved|signApprovedMlDsa)\(|\bsigningKey\.(sign|signMlDsa)\("""
     )
 
-    /** Whether the signature at [offset] is made in a key use that refuses every passkey. */
-    private fun refusesPasskeyInKeyUse(offset: Int): Boolean =
-        signerUses.gatesAround(offset).any { gate ->
-            "refusePasskeySigning(" in source.substring(gate.body.first, gate.body.last + 1)
-        }
+    /**
+     * Whether [call] signs in a key use that refuses every passkey, or is a
+     * key-bound prompt whose signed data, made once its use is reserved,
+     * refuses one.
+     */
+    private fun refusesPasskeyInKeyUse(call: GateScopeScanner.Call): Boolean =
+        call.arguments.any { "refusePasskeySigning(" in it } ||
+            signerUses.gatesAround(call.offset).any { gate ->
+                "refusePasskeySigning(" in source.substring(gate.body.first, gate.body.last + 1)
+            }
 
     @Test
     fun onlyTheKnownFunctionsSign() {
@@ -91,7 +96,7 @@ class LegacyPasskeyGateChokePointTest {
             "a new signing path must take the passkey decision or be named here with its reason",
             setOf("handleSign", "signWithBiometric", "promptWithUserVerificationKey", "signRpcAssertion"),
             scanner.calls(signature)
-                .filterNot { refusesPasskeyInKeyUse(it.offset) }
+                .filterNot { refusesPasskeyInKeyUse(it) }
                 .map { functionOf(it.offset) }.toSet()
         )
     }
@@ -100,7 +105,7 @@ class LegacyPasskeyGateChokePointTest {
     fun everyLocalSignSignatureRefusesAPasskeyInItsKeyUse() {
         val signatures = scanner.calls(localSignature).filter { functionOf(it.offset) == "handleLocalSign" }
         assertTrue("local.sign makes its signatures", signatures.isNotEmpty())
-        val unchecked = signatures.filterNot { refusesPasskeyInKeyUse(it.offset) }.map { "line ${it.line + 1}" }
+        val unchecked = signatures.filterNot { refusesPasskeyInKeyUse(it) }.map { "line ${it.line + 1}" }
         assertEquals("a local.sign signature outside a key use that refuses a passkey", emptyList<String>(), unchecked)
     }
 
