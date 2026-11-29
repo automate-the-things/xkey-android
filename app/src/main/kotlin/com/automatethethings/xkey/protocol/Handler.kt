@@ -958,6 +958,11 @@ class RequestHandler(
                 "Credential not found",
                 errorCode = ErrorCodes.KEY_NOT_FOUND
             )
+        // A passkey signs only for a peer its sharing policy admits, decided
+        // before any prompt and again inside each use of the key.
+        val peer = currentPeerPublicKeyHex()
+        requirePasskeyUse(signParams.credentialId, peer)
+
 
         // Decode data hash
         val dataHash = signParams.getDataHashBytes()
@@ -975,11 +980,14 @@ class RequestHandler(
         if (!biometricRequired) {
             // Try signing without biometric (session/time-window still valid, or UV disabled)
             try {
-                signature = keyPolicyStore.withUsableKey(signParams.credentialId, signKind) { keystoreManager.signWithoutBiometric(
-                    credentialId = signParams.credentialId,
-                    kind = signKind,
-                    dataHash = dataHash
-                ) }
+                signature = keyPolicyStore.withUsableKey(signParams.credentialId, signKind) {
+                    requirePasskeyUse(signParams.credentialId, peer)
+                    keystoreManager.signWithoutBiometric(
+                        credentialId = signParams.credentialId,
+                        kind = signKind,
+                        dataHash = dataHash
+                    )
+                }
                 userVerified = currentSettings.uvPolicy == UserVerificationPolicy.REQUIRED
                 Log.d(TAG, "Signed without biometric prompt (cached auth or UV disabled)")
             } catch (e: BiometricRequiredException) {
@@ -987,16 +995,16 @@ class RequestHandler(
                 // This can happen if key was created with different settings
                 // Fall through to biometric authentication
                 Log.d(TAG, "Key requires biometric despite session auth - falling back to prompt")
-                return@withContext signWithBiometric(request, signParams, signKind, dataHash)
+                return@withContext signWithBiometric(request, signParams, signKind, dataHash, peer)
             } catch (e: SigningException) {
                 // Signing failed - likely auth timeout or key invalidation
                 // Fall through to biometric authentication to retry
                 Log.d(TAG, "Signing failed (${e.message}) - falling back to biometric prompt")
-                return@withContext signWithBiometric(request, signParams, signKind, dataHash)
+                return@withContext signWithBiometric(request, signParams, signKind, dataHash, peer)
             }
         } else {
             // Biometric authentication is required
-            return@withContext signWithBiometric(request, signParams, signKind, dataHash)
+            return@withContext signWithBiometric(request, signParams, signKind, dataHash, peer)
         }
 
         val signatureBase64 = Base64.getEncoder().encodeToString(signature)
@@ -1029,7 +1037,8 @@ class RequestHandler(
         request: Request,
         signParams: SignParams,
         signKind: com.automatethethings.xkey.crypto.UserKeyKind,
-        dataHash: ByteArray
+        dataHash: ByteArray,
+        peer: String?
     ): Response {
         // On a locked phone the notification opens the launcher's own prompt
         // (OwnNotifications), so its result completes this request.
@@ -1052,7 +1061,7 @@ class RequestHandler(
                     val signature = keyPolicyStore.withKeyUseOnTurn(signParams.credentialId, signKind) { reserve ->
                         biometricLauncher.requestCryptoSignatureOnTurn(
                             credentialId = signParams.credentialId,
-                            signedData = { reserve(); dataHash },
+                            signedData = { reserve(); requirePasskeyUse(signParams.credentialId, peer); dataHash },
                             title = "xKey Authentication",
                             subtitle = "Verify your identity to sign",
                             showOnLockScreen = keyguardManager.isKeyguardLocked,
@@ -1089,11 +1098,14 @@ class RequestHandler(
                         sessionAuthManager?.isBiometricRequired(currentSettings, requestSessionId()) != false
                     if (!sessionUnapproved) try {
                         Log.d(TAG, "Trying signWithoutBiometric (optimistic for TIME_WINDOW/PER_SESSION)")
-                        val signature = keyPolicyStore.withUsableKey(signParams.credentialId, signKind) { keystoreManager.signWithoutBiometric(
-                            credentialId = signParams.credentialId,
-                            kind = signKind,
-                            dataHash = dataHash
-                        ) }
+                        val signature = keyPolicyStore.withUsableKey(signParams.credentialId, signKind) {
+                            requirePasskeyUse(signParams.credentialId, peer)
+                            keystoreManager.signWithoutBiometric(
+                                credentialId = signParams.credentialId,
+                                kind = signKind,
+                                dataHash = dataHash
+                            )
+                        }
 
                         val signatureBase64 = Base64.getEncoder().encodeToString(signature)
                         val result = SignResult(
@@ -1132,6 +1144,7 @@ class RequestHandler(
                     Log.d(TAG, "Biometric succeeded, signing within auth window")
                     val signature = try {
                         keyPolicyStore.withUsableKey(signParams.credentialId, signKind) {
+                            requirePasskeyUse(signParams.credentialId, peer)
                             keystoreManager.signApproved(
                                 approvedAlias,
                                 approvedDer,
@@ -1167,15 +1180,18 @@ class RequestHandler(
             // The activity's own prompt answers no launcher request; it takes
             // its queue turn, and the notification only wakes the phone for it.
             // Its turn first, then the key's use (#255 review r4).
-            val signature = keyPolicyStore.withKeyUseInOneTurn(signParams.credentialId, signKind, "sign") { keystoreManager.sign(
-                credentialId = signParams.credentialId,
-                kind = signKind,
-                dataHash = dataHash,
-                biometricHelper = helper,
-                title = "xKey Authentication",
-                subtitle = "Verify your identity to sign",
-                onTurn = notice::wake
-            ) }
+            val signature = keyPolicyStore.withKeyUseInOneTurn(signParams.credentialId, signKind, "sign") {
+                requirePasskeyUse(signParams.credentialId, peer)
+                keystoreManager.sign(
+                    credentialId = signParams.credentialId,
+                    kind = signKind,
+                    dataHash = dataHash,
+                    biometricHelper = helper,
+                    title = "xKey Authentication",
+                    subtitle = "Verify your identity to sign",
+                    onTurn = notice::wake
+                )
+            }
 
             // Record successful authentication for session tracking
             sessionAuthManager?.recordAuthentication(requestSessionId())
@@ -1488,7 +1504,11 @@ class RequestHandler(
      * Handles the listKeys method.
      */
     private suspend fun handleListKeys(request: Request): Response {
-        val credentials = keystoreManager.listCredentials()
+        // Only the passkeys this peer may use are named to it.
+        val peer = currentPeerPublicKeyHex()
+        val credentials = keystoreManager.listCredentials().filter { credentialId ->
+            passkeyUsableBy(keyDao.getByKeyId(credentialId), peer)
+        }
 
         val result = JSONObject()
         val credentialsArray = org.json.JSONArray()
@@ -3049,8 +3069,11 @@ class RequestHandler(
             listParams.source != null -> keyDao.getBySource(listParams.source)
             else -> keyDao.getAll()
         }
+        // Only the passkeys this peer may use are named to it.
+        val peer = currentPeerPublicKeyHex()
+        val listed = entities.filter { passkeyUsableBy(it, peer) }
 
-        val keys = entities.map { entity ->
+        val keys = listed.map { entity ->
             KeyInfo(
                 keyId = entity.keyId,
                 keyType = entity.keyType,
@@ -4256,6 +4279,33 @@ class RequestHandler(
             Log.w(TAG, "SELECTED_PEERS refused: no peer, no grant, or grant revocation pending")
         }
         return allowed
+    }
+
+    /**
+     * Whether [row] is a passkey: a FIDO2 key bound to a relying party. The
+     * row a key sync writes for a credential the legacy generateKey made
+     * names no relying party.
+     */
+    private fun isPasskeyRow(row: KeyEntity): Boolean =
+        row.keyType == KeyTypes.FIDO2 && !row.rpId.isNullOrEmpty()
+
+    /**
+     * The one decision on whether the legacy methods and local.listKeys may
+     * name or use the key with [row] for this peer: a passkey only as its
+     * sharing policy allows ([canShareKeyWithPeer]); any other key, or one
+     * with no row, as before.
+     */
+    private suspend fun passkeyUsableBy(row: KeyEntity?, peerPublicKeyHex: String?): Boolean =
+        row == null || !isPasskeyRow(row) || canShareKeyWithPeer(row, peerPublicKeyHex)
+
+    /** Refuses the use of [keyId] when [passkeyUsableBy] does not admit it. */
+    private suspend fun requirePasskeyUse(keyId: String, peerPublicKeyHex: String?) {
+        if (!passkeyUsableBy(keyDao.getByKeyId(keyId), peerPublicKeyHex)) {
+            throw ProtocolException(
+                "Credential is not shareable with this peer",
+                errorCode = ErrorCodes.OPERATION_DENIED
+            )
+        }
     }
 
     /** The one share decision ([SharePermission]), shared with every outbound share path. */
