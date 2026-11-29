@@ -2,7 +2,7 @@
 # shellcheck disable=SC2016,SC2154 # workflow text is matched literally; extract assigns by name
 # code-review-test.sh -- regression fixtures for .github/workflows/code-review.yml
 # (template v5.10.10, v5.10.11, v5.12.5, v5.12.6, v5.12.7, v5.12.8, v5.12.9,
-# v5.12.10 and v5.12.11).
+# v5.12.10, v5.12.11 and v5.12.12, as of v5.12.18).
 #
 # pull_request_target runs the base branch's copy of the workflow, so a change
 # to it is never exercised by its own pull request's review run. These
@@ -26,9 +26,9 @@
 #      and large reviews, a wait past 600 s), and dies when no time is left or
 #      the start time is unreadable or not a number. The clock (date +%s) and
 #      flock are stubbed.
-#   F. The gate (v5.12.6) reads the twins once and never waits: an APPROVED
-#      head passes with a twin queued; otherwise a twin whose `Codex review`
-#      is queued or in progress fails it at once (exit 3), naming the run; no
+#   F. The gate (v5.12.6) reads the twins once and never waits: a twin whose
+#      `Codex review` is queued or in progress fails it at once (exit 3),
+#      naming the run, an APPROVED head or not (v5.12.12); no
 #      twin and no approval fails as before; a failed or unreadable list of
 #      runs or jobs fails closed. Its timeout is 10 minutes. The gate's own
 #      get() runs against a stub curl that answers from fixtures. v5.12.11:
@@ -52,6 +52,7 @@
 #      nothing when the event's head is not the live head or the PR is
 #      closed. Its token is actions: write and pull-requests: read, its
 #      timeout 5 minutes. An API error is a warning and the step exits 0.
+#      v5.12.12: each run list is read by page.
 #   I. Which jobs take a runner (v5.12.9, v5.12.10, v5.12.11): each job's
 #      `if:` and the gate's name are read out of the workflow and evaluated
 #      with jq against event contexts. A draft takes no runner; review runs
@@ -575,14 +576,22 @@ gate_run() {
 reads() { jq -Rrs --arg p "$1" 'split("\n") | map(select(. == $p)) | length' "${G}/urls"; }
 twin_msg() { echo "the Codex review of ${SHA} runs in run $1; that run's gate posts this head's check (verdict here: $2;"; }
 
-# (a) An APPROVED head passes, a twin queued or not.
+# (a) An APPROVED head with no twin passes. v5.12.12: an APPROVED head fails
+# closed while a twin's review of it is queued (a requested re-review), exit 3
+# and no sleep, naming the twin; the twin's gate posts the head's check.
+gate_setup
+gverdict APPROVED
+gate_run
+check "F an approved head with no twin passes" \
+	"${RC} $(yn contains "${OUT}" "${REVIEWER} approved ${SHA}.") $(yn contains "${OUT}" SLEPT)" "0 yes no"
 gate_setup
 grun "${RUNS_Q}" 501 "${mine}"
 gjobs 501 queued
 gverdict APPROVED
 gate_run
-check "F an approved head passes with a twin's review queued" \
-	"${RC} $(yn contains "${OUT}" "${REVIEWER} approved ${SHA}.") $(yn contains "${OUT}" SLEPT)" "0 yes no"
+check "F an approved head fails closed with a twin's review queued, naming the twin" \
+	"${RC} $(yn contains "${OUT}" "$(twin_msg 501 APPROVED)") $(yn contains "${OUT}" "${REVIEWER} approved ${SHA}.") $(yn contains "${OUT}" SLEPT)" \
+	"3 yes no no"
 
 # (b) Not approved while a twin's review of the head is queued or in progress:
 # the gate fails at once (exit 3, no sleep), naming the twin.
@@ -947,7 +956,9 @@ SUP_START=$'\n      - name: Cancel this PR\'s runs on an older head\n        run
 SUP_END=$'done <<<"$older"\n'
 extract sup "${WORKFLOW}" "${SUP_START}" "${SUP_END}" "the supersede step"
 printf '%s' "${sup}${SUP_END}" > "${T}/sup.sh"
-sup_list() { printf '/actions/workflows/3/runs?event=pull_request_target&status=%s&per_page=100' "$1"; }
+# v5.12.12: the step reads every page of each list (at most 10); a page of
+# fewer than 100 runs ends it, so these fixtures are page 1.
+sup_list() { printf '/actions/workflows/3/runs?event=pull_request_target&status=%s&per_page=100&page=1' "$1"; }
 sup_setup() { # PR 12 open at ${SHA}; no run listed
 	rm -rf "${G}"
 	mkdir -p "${G}"
