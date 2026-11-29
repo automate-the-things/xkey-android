@@ -442,6 +442,41 @@ class KeystoreManagerUserAuthTest {
         )
     }
 
+    // An auth-bound HMAC key refused for want of authentication must say so,
+    // so local.hmac can prompt and run once more; an HMACException there
+    // made such a key unusable.
+    @Test
+    fun `computeHMACWithAlgorithm classifies authentication-required errors at doFinal`() {
+        every { keyStore.getKey("xkey_key_hmac", null) } returns
+            mockk<SecretKey>(relaxed = true) { every { algorithm } returns "HmacSHA256" }
+        val mac = mockk<javax.crypto.Mac>(relaxed = true)
+        mockkStatic(javax.crypto.Mac::class)
+        every { javax.crypto.Mac.getInstance(any<String>()) } returns mac
+
+        assertAuthClassification(
+            "computeHMACWithAlgorithm",
+            HMACException::class.java,
+            inject = { e -> every { mac.doFinal(any<ByteArray>()) } throws e },
+            call = { it.computeHMACWithAlgorithm("hmac", ByteArray(4)) }
+        )
+    }
+
+    @Test
+    fun `computeHMACWithAlgorithm classifies authentication-required errors at init`() {
+        every { keyStore.getKey("xkey_key_hmac", null) } returns
+            mockk<SecretKey>(relaxed = true) { every { algorithm } returns "HmacSHA256" }
+        val mac = mockk<javax.crypto.Mac>(relaxed = true)
+        mockkStatic(javax.crypto.Mac::class)
+        every { javax.crypto.Mac.getInstance(any<String>()) } returns mac
+
+        assertAuthClassification(
+            "computeHMACWithAlgorithm",
+            HMACException::class.java,
+            inject = { e -> every { mac.init(any<java.security.Key>()) } throws e },
+            call = { it.computeHMACWithAlgorithm("hmac", ByteArray(4)) }
+        )
+    }
+
     private fun peerPublicKeyDer(): ByteArray =
         KeyPairGenerator.getInstance("EC").apply { initialize(256) }.generateKeyPair().public.encoded
 

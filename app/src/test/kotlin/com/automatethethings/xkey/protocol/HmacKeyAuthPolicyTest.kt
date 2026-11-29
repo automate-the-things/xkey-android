@@ -52,6 +52,7 @@ import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -140,13 +141,15 @@ class HmacKeyAuthPolicyTest {
     @Test(timeout = 60_000)
     fun `a hardware HMAC key made under required user verification takes the settings policy`() = runBlocking(Dispatchers.Default) {
         handler.updateSettings(
-            BiometricSettingsData(uvPolicy = UserVerificationPolicy.REQUIRED, authMode = BiometricAuthMode.PER_OPERATION)
+            BiometricSettingsData(uvPolicy = UserVerificationPolicy.REQUIRED, authMode = BiometricAuthMode.TIME_WINDOW)
         )
         val answer = generate()
 
         assertFalse("the HMAC key was made: $answer", answer.has("error"))
-        coVerify(exactly = 1) { keystore.generateHMACKey(KEY, "HMAC-SHA256", 0) }
-        assertEquals("the row records the policy the key was given", 0, tables.key(KEY)?.authDurationSeconds)
+        val duration = io.mockk.slot<Int>()
+        coVerify(exactly = 1) { keystore.generateHMACKey(KEY, "HMAC-SHA256", capture(duration)) }
+        assertTrue("the HMAC key requires authentication", duration.captured > 0)
+        assertEquals("the row records the policy the key was given", duration.captured, tables.key(KEY)?.authDurationSeconds)
     }
 
     @Test(timeout = 60_000)
