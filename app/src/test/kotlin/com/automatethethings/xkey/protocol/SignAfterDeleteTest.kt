@@ -171,8 +171,10 @@ class SignAfterDeleteTest {
     @Test
     fun `every crypto call of a user key in the protocol handlers runs inside withUsableKey`() {
         val root = listOf(File("src/main/kotlin"), File("app/src/main/kotlin")).first { it.isDirectory }
+        // pqcSoftwareKeyRequiresUserAuth opens a software ML-DSA key's sealed
+        // record to read its policy, so it is a use of that key's material.
         val crypto = Regex(
-            """keystoreManager\.(sign|signWithoutBiometric|signWithAlgorithm|rsaDecrypt\w*|decrypt\w*|encrypt\w*|symmetric\w*|computeHMAC\w*|performECDH|ecdh\w*)\(""" +
+            """keystoreManager\.(sign|signWithoutBiometric|signWithAlgorithm|rsaDecrypt\w*|decrypt\w*|encrypt\w*|symmetric\w*|computeHMAC\w*|performECDH|ecdh\w*|pqcSoftwareKeyRequiresUserAuth)\(""" +
                 """|requestCryptoSignature(OnTurn)?\(|approvals\.sign\(|SoftwareKeyOps\.(aesGcm\w*|hmac|sign\w*|ecdh\w*)\("""
         )
         // CosignApprovalPrompts is the co-sign prompt itself: its caller's

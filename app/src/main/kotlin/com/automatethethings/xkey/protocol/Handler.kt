@@ -2155,7 +2155,12 @@ class RequestHandler(
         // Check if biometric is needed. A software ML-DSA key sealed with a
         // user-authentication policy needs this request's own prompt whatever
         // the request asks: software enforces its policy, not the Keystore.
-        val keyRequiresUserAuth = keystoreManager.pqcSoftwareKeyRequiresUserAuth(signParams.keyId)
+        // The probe opens the sealed record, so it runs inside the key's use
+        // gate: a key deleted after dispatch, its material still owed, is
+        // refused there before anything opens.
+        val keyRequiresUserAuth = withUsableGeneralKey(signParams.keyId) {
+            keystoreManager.pqcSoftwareKeyRequiresUserAuth(signParams.keyId)
+        }
         val signingAlias = KeystoreManager.generalKeyAlias(signParams.keyId)
         // A per-operation Keystore key is approved by the CryptoObject prompt that signs.
         val perOperation = keystoreManager.isPerOperationKey(signingAlias)
