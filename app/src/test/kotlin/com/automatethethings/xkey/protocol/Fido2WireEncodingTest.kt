@@ -147,7 +147,8 @@ class Fido2WireEncodingTest {
         handler = RequestHandler(
             context = context,
             keystoreManager = keystoreManager,
-            biometricLauncher = null,
+            // Every assertion takes its own prompt, so one must be available.
+            biometricLauncher = mockk(relaxed = true),
             sessionAuthManager = null
         )
     }
@@ -359,7 +360,9 @@ class Fido2WireEncodingTest {
             file.isFile
         )
         val source = file.readText()
-        val assertion = bodyRange(source, "private suspend fun handleLocalSignFido2Assertion(", null)
+        // The assertion builds its data and signs in signRpcAssertion, the
+        // one place the handler calls for its prompt, flags and signature.
+        val assertion = bodyRange(source, "private suspend fun signRpcAssertion(", null)
         val text = source.substring(assertion)
 
         val digests = occurrences(text, "MessageDigest")

@@ -1134,7 +1134,8 @@ class KeyShareAuditTest {
         handler = RequestHandler(
             context = context,
             keystoreManager = keystore,
-            biometricLauncher = null,
+            // Every assertion takes its own prompt, so one must be available.
+            biometricLauncher = mockk(relaxed = true),
             sessionAuthManager = null,
             pairedDeviceRepository = pairedDevices
         )
