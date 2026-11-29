@@ -143,6 +143,19 @@ class KeyUseHandlerTest {
             KeyEntity(keyId = HW_EC, keyType = "signing", algorithm = "ES256", label = "ec", keySizeBits = 256, source = "local"),
             KeyEntity(keyId = HW_RSA, keyType = "encryption", algorithm = "RSA-OAEP", label = "rsa", keySizeBits = 2048, source = "local")
         ).forEach { entity -> coEvery { keyDao.getByKeyId(entity.keyId) } returns entity }
+        // Each software key carries the row local.generateKey writes beside its
+        // material: exportable, shareable to every peer, no user verification.
+        softwareKeys.forEach { (id, stored) ->
+            val (algorithm, _, material) = stored
+            coEvery { keyDao.getByKeyId(id) } returns KeyEntity(
+                keyId = id, keyType = "secret", algorithm = algorithm, label = id,
+                keySizeBits = material.size * 8, strongBoxBacked = false,
+                biometricRequired = false, authDurationSeconds = 0,
+                exportable = true, shareable = true,
+                sharingPolicy = com.automatethethings.xkey.storage.entity.SharingPolicyType.ALL_PEERS,
+                source = "local"
+            )
+        }
         val database = mockk<XKeyDatabase>(relaxed = true)
         every { database.keyDao() } returns keyDao
         // No key here is deleted or carries a stored policy.
@@ -652,7 +665,8 @@ class KeyUseHandlerTest {
         }.also { assertEquals(2, it.size) }
             .forEach { (method, params) ->
                 assertOneKeyUseEntry(method, params)
-                assertEquals(method, "symmetric", inserted.single { it.success && it.keyId != null }.keyType)
+                // Filed under the type its row stores, as a Keystore key is.
+                assertEquals(method, "secret", inserted.single { it.success && it.keyId != null }.keyType)
             }
     }
 
