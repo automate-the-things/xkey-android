@@ -40,7 +40,7 @@ import io.mockk.mockkObject
 import io.mockk.mockkStatic
 import io.mockk.runs
 import io.mockk.spyk
-import io.mockk.unmockkAll
+import com.automatethethings.xkey.testing.releaseMocks
 import io.mockk.verify
 import java.io.IOException
 import java.security.SecureRandom
@@ -167,7 +167,7 @@ class GattServerDrainingTest {
         server.afterAdmissionForTest = null
         server.destroy()
         awaitScopeFinished(server)
-        unmockkAll()
+        releaseMocks()
     }
 
     // ---------------------------------------------------------------------

@@ -26,7 +26,7 @@ import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkStatic
-import io.mockk.unmockkAll
+import com.automatethethings.xkey.testing.releaseMocks
 import io.mockk.verify
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -103,7 +103,7 @@ class CoSignWitnessPromptTest {
     @After
     fun tearDown() {
         PqcSoftwareKeyStore.clearSharedForTest()
-        unmockkAll()
+        releaseMocks()
     }
 
     private suspend fun signAsWitness(): ByteArray = signWitnessHash(

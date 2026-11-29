@@ -21,7 +21,7 @@ import com.automatethethings.xkey.truststore.TrustStoreRepository
 import com.automatethethings.xkey.truststore.VerificationResult
 import io.mockk.every
 import io.mockk.mockk
-import io.mockk.unmockkAll
+import com.automatethethings.xkey.testing.releaseMocks
 import java.io.File
 import kotlinx.coroutines.test.runTest
 import org.json.JSONArray
@@ -64,7 +64,7 @@ class SyncedTrustAnchorTest {
 
     @After
     fun tearDown() {
-        unmockkAll()
+        releaseMocks()
     }
 
     private fun repository() = TrustStoreRepository(context)

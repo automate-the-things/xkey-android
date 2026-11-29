@@ -28,7 +28,7 @@ import io.mockk.just
 import io.mockk.mockk
 import io.mockk.mockkConstructor
 import io.mockk.slot
-import io.mockk.unmockkAll
+import com.automatethethings.xkey.testing.releaseMocks
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -60,7 +60,7 @@ class CredentialsLibraryUpgradeTest {
 
     @After
     fun tearDown() {
-        unmockkAll()
+        releaseMocks()
     }
 
     /**

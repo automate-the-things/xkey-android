@@ -14,6 +14,8 @@
  */
 package com.automatethethings.xkey.ui
 
+import com.automatethethings.xkey.testing.ReleaseMocks
+import org.junit.Rule
 import com.automatethethings.xkey.R
 import com.automatethethings.xkey.audit.AuditLogDao
 import com.automatethethings.xkey.audit.AuditLogEntity
@@ -51,6 +53,9 @@ import java.time.ZoneOffset
  * and [AuditOperationLabels], the labels it shares with the audit screen.
  */
 class RecentActivityRowsTest {
+    @get:Rule
+    val releaseMocks = ReleaseMocks()
+
 
     private val now = Instant.parse("2026-11-12T12:00:00Z")
     private val clock = Clock.fixed(now, ZoneOffset.UTC)

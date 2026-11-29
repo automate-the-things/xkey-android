@@ -16,7 +16,7 @@ package com.automatethethings.xkey.remote
 
 import com.automatethethings.xkey.protocol.RequestHandler
 import io.mockk.mockk
-import io.mockk.unmockkAll
+import com.automatethethings.xkey.testing.releaseMocks
 import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.test.runTest
@@ -50,7 +50,7 @@ class ShareSessionChangesTest {
 
     @After
     fun tearDown() {
-        unmockkAll()
+        releaseMocks()
     }
 
     /** The session as the service would snapshot it with [peerHex] confirmed on the connection. */

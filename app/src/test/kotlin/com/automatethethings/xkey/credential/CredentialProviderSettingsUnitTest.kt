@@ -14,6 +14,7 @@
  */
 package com.automatethethings.xkey.credential
 
+import com.automatethethings.xkey.testing.ReleaseMocks
 import android.app.Application
 import android.content.ActivityNotFoundException
 import android.content.Context
@@ -71,6 +72,9 @@ import org.robolectric.util.ReflectionHelpers
 @RunWith(RobolectricTestRunner::class)
 @Config(application = Application::class, sdk = [34])
 class CredentialProviderSettingsUnitTest {
+    @get:Rule
+    val releaseMocks = ReleaseMocks()
+
 
     @get:Rule
     val folder = TemporaryFolder()

@@ -20,7 +20,7 @@ import com.automatethethings.xkey.storage.KeyPolicyStore
 import com.automatethethings.xkey.storage.materialDelete
 import io.mockk.every
 import io.mockk.mockkStatic
-import io.mockk.unmockkAll
+import com.automatethethings.xkey.testing.releaseMocks
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertFalse
@@ -49,7 +49,7 @@ class StartupKeyDeletionReplayTest {
     }
 
     @After
-    fun tearDown() = unmockkAll()
+    fun tearDown() = releaseMocks()
 
     @Test
     fun aStartupReplayWhoseInitializationThrowsKeepsItsPendingDeletes() = runBlocking<Unit> {

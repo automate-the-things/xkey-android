@@ -44,7 +44,7 @@ import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkObject
 import io.mockk.mockkStatic
-import io.mockk.unmockkAll
+import com.automatethethings.xkey.testing.releaseMocks
 import java.util.Base64
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -160,7 +160,7 @@ class LegacySignPasskeySharingTest {
     @After
     fun tearDown() {
         Dispatchers.resetMain()
-        unmockkAll()
+        releaseMocks()
     }
 
     @Test

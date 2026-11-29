@@ -30,7 +30,7 @@ import io.mockk.mockk
 import io.mockk.mockkObject
 import io.mockk.mockkStatic
 import io.mockk.spyk
-import io.mockk.unmockkAll
+import com.automatethethings.xkey.testing.releaseMocks
 import java.io.File
 import java.io.IOException
 import kotlinx.coroutines.test.runTest
@@ -85,7 +85,7 @@ class PivSlotReplaceFailureTest {
     fun tearDown() {
         PqcHardware.backend = savedBackend
         PqcSoftwareKeyStore.clearSharedForTest()
-        unmockkAll()
+        releaseMocks()
     }
 
     @Test

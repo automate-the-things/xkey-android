@@ -33,7 +33,7 @@ import io.mockk.mockkObject
 import io.mockk.mockkStatic
 import io.mockk.runs
 import io.mockk.slot
-import io.mockk.unmockkAll
+import com.automatethethings.xkey.testing.releaseMocks
 import io.mockk.verify
 import java.lang.reflect.InvocationTargetException
 import java.security.cert.X509Certificate
@@ -98,7 +98,7 @@ class GattServerEndorsementVerifierTest {
 
     @After
     fun tearDown() {
-        unmockkAll()
+        releaseMocks()
     }
 
     @Test

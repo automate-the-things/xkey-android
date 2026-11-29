@@ -17,7 +17,7 @@ package com.automatethethings.xkey.protocol
 import android.util.Base64
 import io.mockk.every
 import io.mockk.mockkStatic
-import io.mockk.unmockkAll
+import com.automatethethings.xkey.testing.releaseMocks
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
@@ -67,7 +67,7 @@ class IDevIDMessagesTest {
 
     @After
     fun tearDown() {
-        unmockkAll()
+        releaseMocks()
     }
 
     // -------------------------------------------------------------------------

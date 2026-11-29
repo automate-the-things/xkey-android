@@ -14,6 +14,8 @@
  */
 package com.automatethethings.xkey.crypto
 
+import com.automatethethings.xkey.testing.ReleaseMocks
+import org.junit.Rule
 import android.util.Base64
 import io.mockk.every
 import io.mockk.mockkStatic
@@ -43,6 +45,9 @@ import java.security.spec.ECGenParameterSpec
  * long-form length that a P-521 signature produces.
  */
 class SSHCertificateSignatureTest {
+    @get:Rule
+    val releaseMocks = ReleaseMocks()
+
 
     private lateinit var p256: KeyPair
     private lateinit var p521: KeyPair

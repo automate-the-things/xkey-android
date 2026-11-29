@@ -43,7 +43,7 @@ import io.mockk.mockkConstructor
 import io.mockk.mockkObject
 import io.mockk.mockkStatic
 import io.mockk.runs
-import io.mockk.unmockkAll
+import com.automatethethings.xkey.testing.releaseMocks
 import java.security.KeyStore
 import java.util.Base64
 import kotlinx.coroutines.Dispatchers
@@ -172,7 +172,7 @@ class ImportSharedKeyRefusalTest {
     @After
     fun tearDown() {
         Dispatchers.resetMain()
-        unmockkAll()
+        releaseMocks()
         com.automatethethings.xkey.crypto.PqcSoftwareKeyStore.clearSharedForTest()
     }
 

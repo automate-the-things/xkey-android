@@ -14,6 +14,8 @@
  */
 package com.automatethethings.xkey.crypto
 
+import com.automatethethings.xkey.testing.ReleaseMocks
+import org.junit.Rule
 import com.automatethethings.xkey.storage.FakeKeyPolicyTables
 import com.automatethethings.xkey.storage.entity.SharingPolicyType
 import io.mockk.coEvery
@@ -35,6 +37,9 @@ import java.io.ByteArrayOutputStream
  * refusal and no prompt, and a key replaced during the prompt is refused.
  */
 class FileDecryptAuthBoundKeyTest {
+    @get:Rule
+    val releaseMocks = ReleaseMocks()
+
 
     private val plaintext = "the file body".toByteArray()
     private val sharedSecret = ByteArray(32) { 0x5A }

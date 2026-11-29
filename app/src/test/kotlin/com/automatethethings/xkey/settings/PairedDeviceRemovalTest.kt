@@ -22,7 +22,7 @@ import io.mockk.just
 import io.mockk.mockkObject
 import io.mockk.mockkStatic
 import io.mockk.runs
-import io.mockk.unmockkAll
+import com.automatethethings.xkey.testing.releaseMocks
 import java.util.concurrent.CopyOnWriteArrayList
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -63,7 +63,7 @@ class PairedDeviceRemovalTest {
     @After
     fun tearDown() {
         PairedDeviceRepository.removeRemovalListener(listener)
-        unmockkAll()
+        releaseMocks()
     }
 
     @Test

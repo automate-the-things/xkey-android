@@ -16,7 +16,7 @@ package com.automatethethings.xkey.remote
 
 import com.automatethethings.xkey.protocol.RequestHandler
 import io.mockk.mockk
-import io.mockk.unmockkAll
+import com.automatethethings.xkey.testing.releaseMocks
 import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runCurrent
@@ -41,7 +41,7 @@ class RemoteKeyClientRequestIdsTest {
     fun setUp() = stubAndroidLog()
 
     @After
-    fun tearDown() = unmockkAll()
+    fun tearDown() = releaseMocks()
 
     @Test
     fun `a replacement client on the same router never takes a cancelled request's reply`() = runTest {

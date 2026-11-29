@@ -30,7 +30,7 @@ import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkObject
 import io.mockk.mockkStatic
-import io.mockk.unmockkAll
+import com.automatethethings.xkey.testing.releaseMocks
 import java.nio.file.Files
 import java.security.KeyFactory
 import java.security.KeyPairGenerator
@@ -85,7 +85,7 @@ class LocalGenerateKeyEd25519HandlerTest {
     fun tearDown() {
         Dispatchers.resetMain()
         mainThread.shutdownNow()
-        unmockkAll()
+        releaseMocks()
     }
 
     @Test

@@ -40,7 +40,7 @@ import io.mockk.mockkConstructor
 import io.mockk.mockkObject
 import io.mockk.mockkStatic
 import io.mockk.slot
-import io.mockk.unmockkAll
+import com.automatethethings.xkey.testing.releaseMocks
 import io.mockk.verify
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -106,7 +106,7 @@ class RemoteSyncClientTest {
     fun tearDown() {
         auditHolder<AuditLogDao>("daoRef").set(null)
         auditHolder<CoroutineScope>("scopeRef").set(null)
-        unmockkAll()
+        releaseMocks()
     }
 
     // --- Fixtures -----------------------------------------------------------

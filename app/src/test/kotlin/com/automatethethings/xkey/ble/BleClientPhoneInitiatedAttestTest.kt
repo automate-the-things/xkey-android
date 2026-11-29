@@ -25,7 +25,7 @@ import com.automatethethings.xkey.protocol.SessionBinding
 import com.automatethethings.xkey.protocol.SessionBindingProvider
 import io.mockk.every
 import io.mockk.mockkStatic
-import io.mockk.unmockkAll
+import com.automatethethings.xkey.testing.releaseMocks
 import java.security.SecureRandom
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
@@ -83,7 +83,7 @@ class BleClientPhoneInitiatedAttestTest {
     fun tearDown() {
         harness?.close()
         harness = null
-        unmockkAll()
+        releaseMocks()
     }
 
     private fun harness(handler: PhoneInitiatedRequestHandler?): BleClientHarness =

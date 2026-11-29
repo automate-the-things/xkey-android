@@ -29,7 +29,7 @@ import android.util.Log
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkStatic
-import io.mockk.unmockkAll
+import com.automatethethings.xkey.testing.releaseMocks
 import io.mockk.verify
 import java.util.UUID
 import kotlinx.coroutines.CompletableDeferred
@@ -81,7 +81,7 @@ class BleClientCallbackTest {
     fun tearDown() {
         harness?.close()
         harness = null
-        unmockkAll()
+        releaseMocks()
     }
 
     private fun harness(): BleClientHarness = BleClientHarness().also { harness = it }

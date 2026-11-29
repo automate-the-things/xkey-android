@@ -28,7 +28,7 @@ import io.mockk.mockk
 import io.mockk.mockkConstructor
 import io.mockk.mockkStatic
 import io.mockk.spyk
-import io.mockk.unmockkAll
+import com.automatethethings.xkey.testing.releaseMocks
 import kotlinx.coroutines.async
 import kotlinx.coroutines.test.runCurrent
 import org.junit.After
@@ -118,7 +118,7 @@ class KeyDeletionMaterialTypesTest {
     fun tearDown() {
         com.automatethethings.xkey.crypto.PqcSoftwareKeyStore.clearSharedForTest()
         files.deleteRecursively()
-        unmockkAll()
+        releaseMocks()
     }
 
     private fun keystoreKey(alias: String, certificate: Boolean) {

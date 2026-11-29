@@ -21,7 +21,7 @@ import com.automatethethings.xkey.storage.keyMaterialGeneration
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkStatic
-import io.mockk.unmockkAll
+import com.automatethethings.xkey.testing.releaseMocks
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -51,7 +51,7 @@ class SoftwareKeyStoreRecoveryTest {
     private val context = mockk<Context>()
 
     @After
-    fun tearDown() = unmockkAll()
+    fun tearDown() = releaseMocks()
 
     private fun store(filesDir: File): SoftwareKeyStore {
         every { context.filesDir } returns filesDir

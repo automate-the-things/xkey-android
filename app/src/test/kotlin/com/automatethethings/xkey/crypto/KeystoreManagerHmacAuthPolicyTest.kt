@@ -21,7 +21,7 @@ import android.security.keystore.KeyProperties
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkStatic
-import io.mockk.unmockkAll
+import com.automatethethings.xkey.testing.releaseMocks
 import java.security.KeyStore
 import java.security.spec.AlgorithmParameterSpec
 import javax.crypto.KeyGenerator
@@ -64,7 +64,7 @@ class KeystoreManagerHmacAuthPolicyTest {
     }
 
     @After
-    fun tearDown() = unmockkAll()
+    fun tearDown() = releaseMocks()
 
     @Test
     fun `an HMAC key made with a 5-second policy requires the user for 5 seconds`() = runTest {

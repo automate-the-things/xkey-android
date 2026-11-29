@@ -22,7 +22,7 @@ import com.automatethethings.xkey.truststore.TestCertificates
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkStatic
-import io.mockk.unmockkAll
+import com.automatethethings.xkey.testing.releaseMocks
 import java.util.Date
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -92,7 +92,7 @@ class AndroidCACertificateStoreTest {
 
     @After
     fun tearDown() {
-        unmockkAll()
+        releaseMocks()
     }
 
     /** Stores a PEM fixture the way [AndroidCA] does: base64 of the DER, no wrapping. */

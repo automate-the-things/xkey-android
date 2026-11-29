@@ -31,7 +31,7 @@ import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkObject
 import io.mockk.mockkStatic
-import io.mockk.unmockkAll
+import com.automatethethings.xkey.testing.releaseMocks
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
@@ -107,7 +107,7 @@ class PeerIdentityTeardownTest {
     fun tearDown() {
         connections.end()
         listener.close()
-        unmockkAll()
+        releaseMocks()
     }
 
     @Test

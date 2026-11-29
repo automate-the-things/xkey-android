@@ -42,7 +42,7 @@ import io.mockk.mockk
 import io.mockk.mockkConstructor
 import io.mockk.mockkObject
 import io.mockk.mockkStatic
-import io.mockk.unmockkAll
+import com.automatethethings.xkey.testing.releaseMocks
 import java.security.KeyStore
 import java.util.Base64
 import java.util.concurrent.atomic.AtomicReference
@@ -260,7 +260,7 @@ class KeyUseHandlerTest {
         holder<AuditLogDao>("daoRef").set(null)
         holder<CoroutineScope>("scopeRef").set(null)
         Dispatchers.resetMain()
-        unmockkAll()
+        releaseMocks()
     }
 
     // ---------------------------------------------------------------------

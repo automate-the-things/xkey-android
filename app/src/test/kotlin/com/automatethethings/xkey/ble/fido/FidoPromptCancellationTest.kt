@@ -28,7 +28,7 @@ import io.mockk.every
 import io.mockk.just
 import io.mockk.mockkObject
 import io.mockk.runs
-import io.mockk.unmockkAll
+import com.automatethethings.xkey.testing.releaseMocks
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
@@ -105,7 +105,7 @@ class FidoPromptCancellationTest {
         launcher.unregister()
         idleUntil { PromptOwnership.process.entries == 0 }
         session.close()
-        unmockkAll()
+        releaseMocks()
     }
 
     /** Runs the main looper, as Android would, until [done] holds while the session thread works. */

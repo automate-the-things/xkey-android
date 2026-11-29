@@ -19,7 +19,7 @@ import com.automatethethings.xkey.settings.SyncStateRepository
 import io.mockk.coEvery
 import io.mockk.mockk
 import io.mockk.mockkConstructor
-import io.mockk.unmockkAll
+import com.automatethethings.xkey.testing.releaseMocks
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -45,7 +45,7 @@ class SyncEngineLastSyncTest {
 
     @After
     fun tearDown() {
-        unmockkAll()
+        releaseMocks()
     }
 
     private fun stored(millis: Long) {

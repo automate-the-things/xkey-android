@@ -19,7 +19,7 @@ import com.automatethethings.xkey.settings.BootstrapMethod
 import com.automatethethings.xkey.settings.BootstrapSettingsData
 import io.mockk.every
 import io.mockk.mockkStatic
-import io.mockk.unmockkAll
+import com.automatethethings.xkey.testing.releaseMocks
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -67,7 +67,7 @@ class BootstrapDaneTlsTest {
         dns = null
         server?.close()
         server = null
-        unmockkAll()
+        releaseMocks()
     }
 
     private class Tlsa(val usage: Int, val selector: Int, val matching: Int, val data: ByteArray)

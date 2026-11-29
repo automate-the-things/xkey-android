@@ -15,6 +15,7 @@
 
 package com.automatethethings.xkey.crypto
 
+import com.automatethethings.xkey.testing.ReleaseMocks
 import android.content.Context
 import io.mockk.every
 import io.mockk.mockk
@@ -41,6 +42,9 @@ import org.junit.rules.TemporaryFolder
  * reader.
  */
 class PqcSoftwareKeyStoreBindingTest {
+    @get:Rule
+    val releaseMocks = ReleaseMocks()
+
 
     @get:Rule
     val tmp = TemporaryFolder()

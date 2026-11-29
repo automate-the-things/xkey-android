@@ -20,7 +20,7 @@ import android.bluetooth.BluetoothProfile
 import android.util.Log
 import io.mockk.every
 import io.mockk.mockkStatic
-import io.mockk.unmockkAll
+import com.automatethethings.xkey.testing.releaseMocks
 import io.mockk.verify
 import java.security.SecureRandom
 import java.util.concurrent.CountDownLatch
@@ -71,7 +71,7 @@ class BleClientStaleCallbackTest {
     fun tearDown() {
         harness?.close()
         harness = null
-        unmockkAll()
+        releaseMocks()
     }
 
     private fun harness(): BleClientHarness = BleClientHarness().also { harness = it }

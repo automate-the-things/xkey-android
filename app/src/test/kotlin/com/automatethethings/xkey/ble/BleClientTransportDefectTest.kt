@@ -19,7 +19,7 @@ import android.bluetooth.BluetoothGatt
 import android.util.Log
 import io.mockk.every
 import io.mockk.mockkStatic
-import io.mockk.unmockkAll
+import com.automatethethings.xkey.testing.releaseMocks
 import java.security.SecureRandom
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.runBlocking
@@ -68,7 +68,7 @@ class BleClientTransportDefectTest {
     fun tearDown() {
         harness?.close()
         harness = null
-        unmockkAll()
+        releaseMocks()
     }
 
     private fun harness(mtu: Int = 247): BleClientHarness =

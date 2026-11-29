@@ -25,7 +25,7 @@ import com.automatethethings.xkey.testing.ThreadWait
 import com.automatethethings.xkey.testing.WatchedDispatcher
 import io.mockk.every
 import io.mockk.mockkStatic
-import io.mockk.unmockkAll
+import com.automatethethings.xkey.testing.releaseMocks
 import java.security.SecureRandom
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicReference
@@ -79,7 +79,7 @@ class BleClientPhoneInitiatedSasTest {
     fun tearDown() {
         harness?.close()
         harness = null
-        unmockkAll()
+        releaseMocks()
     }
 
     /**

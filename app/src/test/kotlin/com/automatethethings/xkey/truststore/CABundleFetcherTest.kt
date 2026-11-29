@@ -17,7 +17,7 @@ package com.automatethethings.xkey.truststore
 import android.util.Log
 import io.mockk.every
 import io.mockk.mockkStatic
-import io.mockk.unmockkAll
+import com.automatethethings.xkey.testing.releaseMocks
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.util.zip.GZIPOutputStream
@@ -69,7 +69,7 @@ class CABundleFetcherTest {
 
     @After
     fun tearDown() {
-        unmockkAll()
+        releaseMocks()
     }
 
     // -------------------------------------------------------------------------

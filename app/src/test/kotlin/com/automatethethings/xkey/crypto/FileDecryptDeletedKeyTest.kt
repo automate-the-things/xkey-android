@@ -14,6 +14,8 @@
  */
 package com.automatethethings.xkey.crypto
 
+import com.automatethethings.xkey.testing.ReleaseMocks
+import org.junit.Rule
 import com.automatethethings.xkey.storage.FakeKeyPolicyTables
 import com.automatethethings.xkey.storage.KeyPolicyStore
 import com.automatethethings.xkey.storage.entity.SharingPolicyType
@@ -33,6 +35,9 @@ import java.io.ByteArrayOutputStream
  * owed, decrypts nothing: the gate refuses it before any ECDH.
  */
 class FileDecryptDeletedKeyTest {
+    @get:Rule
+    val releaseMocks = ReleaseMocks()
+
 
     @Test
     fun aKeyWhoseDeleteWasAcknowledgedDecryptsNothing() = runTest {

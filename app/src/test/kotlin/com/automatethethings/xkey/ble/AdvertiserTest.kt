@@ -26,7 +26,7 @@ import com.automatethethings.xkey.ble.fido.FidoBle
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkStatic
-import io.mockk.unmockkAll
+import com.automatethethings.xkey.testing.releaseMocks
 import io.mockk.verify
 import java.util.UUID
 import org.junit.After
@@ -72,7 +72,7 @@ class AdvertiserTest {
 
     @After
     fun tearDown() {
-        unmockkAll()
+        releaseMocks()
     }
 
     // -----------------------------------------------------------------
@@ -332,7 +332,7 @@ class AdvertiserPayloadTest {
 
     @After
     fun tearDown() {
-        unmockkAll()
+        releaseMocks()
     }
 
     /** The primary PDU carries the xkey 128-bit UUID desktops scan for. */

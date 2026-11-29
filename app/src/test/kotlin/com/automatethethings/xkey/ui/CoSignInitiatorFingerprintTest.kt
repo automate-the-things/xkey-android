@@ -15,6 +15,8 @@
 
 package com.automatethethings.xkey.ui
 
+import com.automatethethings.xkey.testing.ReleaseMocks
+import org.junit.Rule
 import com.automatethethings.xkey.crypto.KeystoreManager
 import com.automatethethings.xkey.crypto.UserKeyKind
 import com.automatethethings.xkey.protocol.KeyTypes
@@ -34,6 +36,9 @@ import org.junit.Test
  * (CoSignInitiatorQrRefusalTest).
  */
 class CoSignInitiatorFingerprintTest {
+    @get:Rule
+    val releaseMocks = ReleaseMocks()
+
 
     private val credentialDer = ByteArray(91) { 5 }
     private val generalDer = ByteArray(91) { 6 }

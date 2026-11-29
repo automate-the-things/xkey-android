@@ -14,6 +14,8 @@
  */
 package com.automatethethings.xkey.storage
 
+import com.automatethethings.xkey.testing.ReleaseMocks
+import org.junit.Rule
 import com.automatethethings.xkey.crypto.KeystoreManager
 import com.automatethethings.xkey.crypto.SoftwareKey
 import com.automatethethings.xkey.crypto.UserKeyKind
@@ -32,6 +34,9 @@ import org.junit.Test
  * public key, never the software key and never nothing.
  */
 class ShareableKeyReadTest {
+    @get:Rule
+    val releaseMocks = ReleaseMocks()
+
 
     @Test
     fun aSoftwareKeyBesideTheResolvedCredentialSharesTheCredential() = runTest {

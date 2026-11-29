@@ -20,7 +20,7 @@ import android.util.Log
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkStatic
-import io.mockk.unmockkAll
+import com.automatethethings.xkey.testing.releaseMocks
 import java.security.SecureRandom
 import kotlinx.coroutines.test.runTest
 import org.junit.After
@@ -69,7 +69,7 @@ class NoiseSessionTransportNonceTest {
 
     @After
     fun tearDown() {
-        unmockkAll()
+        releaseMocks()
     }
 
     /**

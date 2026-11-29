@@ -16,7 +16,7 @@ package com.automatethethings.xkey.remote
 
 import com.automatethethings.xkey.protocol.RequestHandler
 import io.mockk.mockk
-import io.mockk.unmockkAll
+import com.automatethethings.xkey.testing.releaseMocks
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.TestScope
@@ -58,7 +58,7 @@ class DesktopSectionRefreshTest {
 
     @After
     fun tearDown() {
-        unmockkAll()
+        releaseMocks()
     }
 
     /** A session on a fresh connection that confirms [peerHex]. */

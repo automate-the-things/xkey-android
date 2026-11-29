@@ -27,7 +27,7 @@ import com.automatethethings.xkey.storage.entity.SharingPolicyType
 import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
-import io.mockk.unmockkAll
+import com.automatethethings.xkey.testing.releaseMocks
 import io.mockk.verify
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
@@ -70,7 +70,7 @@ class KeyMaterialRemovalShareTest {
 
     @After
     fun tearDown() {
-        unmockkAll()
+        releaseMocks()
     }
 
     private fun session(s: ScriptedMessageSender, stillCurrent: (ShareSession) -> Boolean): ShareSession {

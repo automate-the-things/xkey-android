@@ -1,0 +1,89 @@
+package com.automatethethings.xkey.testing
+
+import io.mockk.every
+import io.mockk.mockk
+import org.junit.After
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.Description
+import org.junit.runners.model.Statement
+import java.io.File
+import java.lang.ref.WeakReference
+
+/**
+ * The suite runs in one test JVM, so a mock that outlives its test stays in
+ * the heap for every later class. These tests drop the last reference to a
+ * stubbed and called inline mock, run the release a tear-down runs, and
+ * check the collector can then reclaim the mock.
+ */
+class ReleaseMocksTest {
+
+    /** Final, so MockK mocks it inline through the agent's handler table. */
+    class Sealed(private val value: Int) {
+        fun read(): Int = value
+    }
+
+    @After
+    fun tearDown() = releaseMocks()
+
+    @Test
+    fun `releaseMocks lets the collector reclaim a mock its test no longer holds`() {
+        val ref = stubbedAndCalledMock()
+
+        releaseMocks()
+
+        assertTrue("the released mock is still reachable", collected(ref))
+    }
+
+    @Test
+    fun `the ReleaseMocks rule lets the collector reclaim a mock its test no longer holds`() {
+        val ref = stubbedAndCalledMock()
+
+        ReleaseMocks().apply(
+            object : Statement() {
+                override fun evaluate() = Unit
+            },
+            Description.EMPTY
+        ).evaluate()
+
+        assertTrue("the mock is still reachable after the rule ran", collected(ref))
+    }
+
+    @Test
+    fun `every test class that creates MockK mocks releases them`() {
+        val creates = Regex("""\b(mockk|spyk|mockkStatic|mockkObject|mockkConstructor)\s*[<(]""")
+        val missing = File("src/test/kotlin").walkTopDown()
+            .filter { it.isFile && it.extension == "kt" }
+            .filter { file ->
+                val text = file.readText()
+                "@Test" in text && creates.containsMatchIn(text) &&
+                    "releaseMocks()" !in text && "ReleaseMocks()" !in text
+            }
+            .map { it.invariantSeparatorsPath }
+            .sorted()
+            .toList()
+
+        assertTrue(
+            "these test classes create MockK mocks but never call releaseMocks() in a " +
+                "tear-down nor take the ReleaseMocks rule, so their mocks stay in the " +
+                "test JVM for the rest of the run:\n" + missing.joinToString("\n"),
+            missing.isEmpty()
+        )
+    }
+
+    private fun stubbedAndCalledMock(): WeakReference<Sealed> {
+        val mock = mockk<Sealed>()
+        every { mock.read() } returns 7
+        check(mock.read() == 7)
+        return WeakReference(mock)
+    }
+
+    private fun collected(ref: WeakReference<*>): Boolean {
+        val deadline = System.nanoTime() + 10_000_000_000L
+        while (ref.get() != null && System.nanoTime() < deadline) {
+            System.gc()
+            Thread.sleep(20)
+        }
+        return ref.get() == null
+    }
+}

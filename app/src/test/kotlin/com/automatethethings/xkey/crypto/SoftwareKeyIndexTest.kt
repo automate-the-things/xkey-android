@@ -20,7 +20,7 @@ import android.util.Log
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkStatic
-import io.mockk.unmockkAll
+import com.automatethethings.xkey.testing.releaseMocks
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertSame
@@ -66,7 +66,7 @@ class SoftwareKeyIndexTest {
     @After
     fun tearDown() {
         com.automatethethings.xkey.crypto.PqcSoftwareKeyStore.clearSharedForTest()
-        unmockkAll()
+        releaseMocks()
     }
 
     private fun key(id: String) = SoftwareKey(id, "AES256-GCM", "symmetric", 256, true, true, ByteArray(32) { 7 })

@@ -22,7 +22,7 @@ import com.automatethethings.xkey.protocol.Response
 import com.automatethethings.xkey.protocol.SessionBindingProvider
 import io.mockk.every
 import io.mockk.mockkStatic
-import io.mockk.unmockkAll
+import com.automatethethings.xkey.testing.releaseMocks
 import java.security.SecureRandom
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
@@ -57,7 +57,7 @@ class BleClientGenerationEchoTest {
     fun tearDown() {
         harness?.close()
         harness = null
-        unmockkAll()
+        releaseMocks()
     }
 
     @Test

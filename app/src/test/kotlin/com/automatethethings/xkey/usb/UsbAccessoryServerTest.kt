@@ -28,7 +28,7 @@ import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkConstructor
 import io.mockk.mockkStatic
-import io.mockk.unmockkAll
+import com.automatethethings.xkey.testing.releaseMocks
 import io.mockk.verify
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.awaitCancellation
@@ -108,7 +108,7 @@ class UsbAccessoryServerTest {
         sessions.clear()
         openFiles.forEach { it.close() }
         openFiles.clear()
-        unmockkAll()
+        releaseMocks()
     }
 
     /** Delivers an attach of the accessory, keeping the session it starts to join in [tearDown]. */

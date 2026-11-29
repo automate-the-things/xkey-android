@@ -18,7 +18,7 @@ package com.automatethethings.xkey.ble
 import android.util.Log
 import io.mockk.every
 import io.mockk.mockkStatic
-import io.mockk.unmockkAll
+import com.automatethethings.xkey.testing.releaseMocks
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -86,7 +86,7 @@ class FragmentProtocolTest {
 
     @After
     fun tearDown() {
-        unmockkAll()
+        releaseMocks()
     }
 
     /** A message that fits in one fragment carries both the first and last flags. */

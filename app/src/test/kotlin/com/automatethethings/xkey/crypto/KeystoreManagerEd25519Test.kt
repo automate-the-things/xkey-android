@@ -26,7 +26,7 @@ import io.mockk.mockkConstructor
 import io.mockk.mockkObject
 import io.mockk.mockkStatic
 import io.mockk.spyk
-import io.mockk.unmockkAll
+import com.automatethethings.xkey.testing.releaseMocks
 import io.mockk.verify
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -102,7 +102,7 @@ class KeystoreManagerEd25519Test {
     @After
     fun tearDown() {
         PqcSoftwareKeyStore.clearSharedForTest()
-        unmockkAll()
+        releaseMocks()
     }
 
     /** A manager on [sdk] whose legacy software Ed25519 store is [prefs]. */

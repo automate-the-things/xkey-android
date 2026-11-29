@@ -14,6 +14,8 @@
  */
 package com.automatethethings.xkey.media
 
+import com.automatethethings.xkey.testing.ReleaseMocks
+import org.junit.Rule
 import android.content.ContentResolver
 import android.net.Uri
 import com.automatethethings.xkey.media.MediaHasher.SignatureSource
@@ -38,6 +40,9 @@ import java.io.ByteArrayInputStream
  * hand, segment by segment, so each vector states exactly which bytes it holds.
  */
 class MediaHasherCanonicalTest {
+    @get:Rule
+    val releaseMocks = ReleaseMocks()
+
 
     private fun bytes(vararg values: Int) = ByteArray(values.size) { values[it].toByte() }
 

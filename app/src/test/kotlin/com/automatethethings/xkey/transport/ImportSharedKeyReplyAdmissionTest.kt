@@ -49,7 +49,7 @@ import io.mockk.mockkConstructor
 import io.mockk.mockkObject
 import io.mockk.mockkStatic
 import io.mockk.runs
-import io.mockk.unmockkAll
+import com.automatethethings.xkey.testing.releaseMocks
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
@@ -216,7 +216,7 @@ class ImportSharedKeyReplyAdmissionTest {
         listener.close()
         Dispatchers.resetMain()
         mainThread.shutdownNow()
-        unmockkAll()
+        releaseMocks()
     }
 
     /** The key is shared with every peer: the reply carries its material. */

@@ -30,7 +30,7 @@ import io.mockk.mockk
 import io.mockk.mockkConstructor
 import io.mockk.mockkObject
 import io.mockk.mockkStatic
-import io.mockk.unmockkAll
+import com.automatethethings.xkey.testing.releaseMocks
 import io.mockk.verify
 import kotlinx.coroutines.test.runTest
 import org.json.JSONArray
@@ -140,7 +140,7 @@ class SyncEngineMergeOathTest {
 
     @After
     fun tearDown() {
-        unmockkAll()
+        releaseMocks()
     }
 
     /** What the DAO's `INSERT OR IGNORE` leaves: the new row id, or -1 if a row has the oath id. */

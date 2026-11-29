@@ -24,6 +24,7 @@ import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkStatic
 import io.mockk.spyk
+import com.automatethethings.xkey.testing.releaseMocks
 import io.mockk.unmockkAll
 import io.mockk.verify
 import kotlinx.coroutines.test.runTest
@@ -120,7 +121,7 @@ class KeyPresenceUnreadableTest {
     @After
     fun tearDown() {
         com.automatethethings.xkey.crypto.PqcSoftwareKeyStore.clearSharedForTest()
-        unmockkAll()
+        releaseMocks()
     }
 
     /** The legacy general Ed25519 key and a credential share [GENERAL_AND_CREDENTIAL]. */

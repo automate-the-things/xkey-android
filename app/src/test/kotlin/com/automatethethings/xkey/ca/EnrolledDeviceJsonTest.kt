@@ -17,7 +17,7 @@ package com.automatethethings.xkey.ca
 import android.util.Base64
 import io.mockk.every
 import io.mockk.mockkStatic
-import io.mockk.unmockkAll
+import com.automatethethings.xkey.testing.releaseMocks
 import org.json.JSONException
 import org.json.JSONObject
 import org.junit.After
@@ -64,7 +64,7 @@ class EnrolledDeviceJsonTest {
 
     @After
     fun tearDown() {
-        unmockkAll()
+        releaseMocks()
     }
 
     private val ekCert = byteArrayOf(0x30, 0x01, 0x02, 0x7F, -128)

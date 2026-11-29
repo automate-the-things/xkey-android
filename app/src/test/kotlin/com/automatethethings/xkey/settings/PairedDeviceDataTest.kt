@@ -17,7 +17,7 @@ package com.automatethethings.xkey.settings
 import android.util.Base64
 import io.mockk.every
 import io.mockk.mockkStatic
-import io.mockk.unmockkAll
+import com.automatethethings.xkey.testing.releaseMocks
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -59,7 +59,7 @@ class PairedDeviceDataTest {
 
     @After
     fun tearDown() {
-        unmockkAll()
+        releaseMocks()
     }
 
     private fun minimal() = PairedDeviceData(

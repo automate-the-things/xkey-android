@@ -22,7 +22,7 @@ import com.automatethethings.xkey.protocol.Response
 import com.automatethethings.xkey.protocol.TransportMethods
 import io.mockk.every
 import io.mockk.mockkStatic
-import io.mockk.unmockkAll
+import com.automatethethings.xkey.testing.releaseMocks
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import kotlinx.coroutines.Dispatchers
@@ -73,7 +73,7 @@ class StreamOversizedReplyTest {
         harness.close()
         Dispatchers.resetMain()
         mainThread.shutdownNow()
-        unmockkAll()
+        releaseMocks()
     }
 
     @Test

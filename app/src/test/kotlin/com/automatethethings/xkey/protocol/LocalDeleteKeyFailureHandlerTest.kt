@@ -33,7 +33,7 @@ import io.mockk.mockk
 import io.mockk.mockkObject
 import io.mockk.mockkStatic
 import io.mockk.spyk
-import io.mockk.unmockkAll
+import com.automatethethings.xkey.testing.releaseMocks
 import java.nio.file.Files
 import java.security.KeyStore
 import kotlinx.coroutines.runBlocking
@@ -69,7 +69,7 @@ class LocalDeleteKeyFailureHandlerTest {
 
     @After
     fun tearDown() {
-        unmockkAll()
+        releaseMocks()
     }
 
     @Test

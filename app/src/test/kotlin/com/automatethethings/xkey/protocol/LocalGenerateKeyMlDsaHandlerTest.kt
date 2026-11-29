@@ -44,7 +44,7 @@ import io.mockk.mockk
 import io.mockk.mockkObject
 import io.mockk.mockkStatic
 import io.mockk.slot
-import io.mockk.unmockkAll
+import com.automatethethings.xkey.testing.releaseMocks
 import io.mockk.verify
 import java.security.KeyStore
 import java.security.SecureRandom
@@ -200,7 +200,7 @@ class LocalGenerateKeyMlDsaHandlerTest {
     fun tearDown() {
         PqcHardware.backend = savedBackend
         Dispatchers.resetMain()
-        unmockkAll()
+        releaseMocks()
     }
 
     @Test

@@ -16,7 +16,7 @@ package com.automatethethings.xkey.remote
 
 import com.automatethethings.xkey.protocol.SharePermission
 import io.mockk.mockk
-import io.mockk.unmockkAll
+import com.automatethethings.xkey.testing.releaseMocks
 import java.io.File
 import java.io.IOException
 import kotlinx.coroutines.CompletableDeferred
@@ -45,7 +45,7 @@ class ShareBaselineScopeTest {
     fun setUp() = stubAndroidLog()
 
     @After
-    fun tearDown() = unmockkAll()
+    fun tearDown() = releaseMocks()
 
     @Test
     fun `a share whose load fails leaves the ledger holding nothing for the key`() = runBlocking {

@@ -45,7 +45,7 @@ import io.mockk.just
 import io.mockk.mockk
 import io.mockk.mockkObject
 import io.mockk.runs
-import io.mockk.unmockkAll
+import com.automatethethings.xkey.testing.releaseMocks
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
@@ -163,7 +163,7 @@ class ApprovalPromptFlowTest {
         launcher.unregister()
         assertEquals("every approval let go of its queue entry", 0, PromptOwnership.process.entries)
         Dispatchers.resetMain()
-        unmockkAll()
+        releaseMocks()
     }
 
     private fun key() = KeyEntity(

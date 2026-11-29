@@ -14,6 +14,8 @@
  */
 package com.automatethethings.xkey.media
 
+import com.automatethethings.xkey.testing.ReleaseMocks
+import org.junit.Rule
 import android.content.ContentResolver
 import android.net.Uri
 import io.mockk.every
@@ -28,6 +30,9 @@ import java.io.InputStream
  * must never need the whole file in the app heap.
  */
 class AutoSignHashTest {
+    @get:Rule
+    val releaseMocks = ReleaseMocks()
+
 
     /** [size] zero bytes, produced on demand so nothing holds them. */
     private class ZeroStream(private val size: Long) : InputStream() {

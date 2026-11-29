@@ -23,7 +23,7 @@ import android.os.SystemClock
 import androidx.test.core.app.ApplicationProvider
 import io.mockk.every
 import io.mockk.mockkStatic
-import io.mockk.unmockkAll
+import com.automatethethings.xkey.testing.releaseMocks
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -56,7 +56,7 @@ class SensitiveClipboardTest {
 
     @After
     fun tearDown() {
-        unmockkAll()
+        releaseMocks()
         SensitiveClipboard.clock = MonotonicClock.SYSTEM
         readable()
     }

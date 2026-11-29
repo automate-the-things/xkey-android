@@ -18,7 +18,7 @@ import android.content.Context
 import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
-import io.mockk.unmockkAll
+import com.automatethethings.xkey.testing.releaseMocks
 import java.io.File
 import kotlinx.coroutines.test.runTest
 import org.junit.After
@@ -67,7 +67,7 @@ class TrustStorePersistenceTest {
 
     @After
     fun tearDown() {
-        unmockkAll()
+        releaseMocks()
     }
 
     /** A second repository over the same directory: proves the data is on disk. */

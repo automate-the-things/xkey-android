@@ -14,6 +14,7 @@
  */
 package com.automatethethings.xkey.backup
 
+import com.automatethethings.xkey.testing.ReleaseMocks
 import android.content.Context
 import com.automatethethings.xkey.crypto.SyncCodec
 import io.mockk.every
@@ -41,6 +42,9 @@ import org.junit.rules.TemporaryFolder
  * uses. The device-side cases live in androidTest BackupStoreTest.
  */
 class BackupStoreIdTest {
+    @get:Rule
+    val releaseMocks = ReleaseMocks()
+
 
     @get:Rule
     val tmp = TemporaryFolder()

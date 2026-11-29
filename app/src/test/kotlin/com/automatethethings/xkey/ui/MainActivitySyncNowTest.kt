@@ -14,6 +14,8 @@
  */
 package com.automatethethings.xkey.ui
 
+import com.automatethethings.xkey.testing.ReleaseMocks
+import org.junit.Rule
 import android.Manifest
 import android.app.Application
 import android.content.ComponentName
@@ -61,6 +63,9 @@ import java.util.concurrent.atomic.AtomicReference
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], application = Application::class)
 class MainActivitySyncNowTest {
+    @get:Rule
+    val releaseMocks = ReleaseMocks()
+
 
     private val app = ApplicationProvider.getApplicationContext<Application>()
     private lateinit var database: XKeyDatabase

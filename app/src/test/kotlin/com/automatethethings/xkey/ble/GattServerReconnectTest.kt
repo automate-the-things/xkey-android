@@ -44,7 +44,7 @@ import io.mockk.mockk
 import io.mockk.mockkObject
 import io.mockk.mockkStatic
 import io.mockk.runs
-import io.mockk.unmockkAll
+import com.automatethethings.xkey.testing.releaseMocks
 import io.mockk.verify
 import java.io.IOException
 import java.lang.reflect.InvocationTargetException
@@ -165,7 +165,7 @@ class GattServerReconnectTest {
     fun tearDown() {
         server.destroy()
         awaitScopeFinished(server)
-        unmockkAll()
+        releaseMocks()
     }
 
     /**

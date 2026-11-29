@@ -32,7 +32,7 @@ import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkObject
 import io.mockk.mockkStatic
-import io.mockk.unmockkAll
+import com.automatethethings.xkey.testing.releaseMocks
 import io.mockk.verify
 import java.io.File
 import java.security.KeyStore
@@ -113,7 +113,7 @@ class KeystoreManagerPqcLifecycleTest {
     fun tearDown() {
         com.automatethethings.xkey.crypto.PqcSoftwareKeyStore.clearSharedForTest()
         PqcSoftwareKeyStore.clock = defaultClock
-        unmockkAll()
+        releaseMocks()
     }
 
     private fun generate(keyId: String, authDurationSeconds: Int): ByteArray =

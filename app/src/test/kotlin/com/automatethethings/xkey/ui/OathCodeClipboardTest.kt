@@ -14,6 +14,8 @@
  */
 package com.automatethethings.xkey.ui
 
+import com.automatethethings.xkey.testing.ReleaseMocks
+import org.junit.Rule
 import android.app.Application
 import android.content.ClipData
 import android.content.ClipDescription
@@ -45,6 +47,9 @@ import java.time.Duration
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], application = Application::class)
 class OathCodeClipboardTest {
+    @get:Rule
+    val releaseMocks = ReleaseMocks()
+
 
     private lateinit var context: Context
     private lateinit var clipboard: ClipboardManager

@@ -33,7 +33,7 @@ import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkObject
 import io.mockk.mockkStatic
-import io.mockk.unmockkAll
+import com.automatethethings.xkey.testing.releaseMocks
 import java.util.Base64
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CoroutineScope
@@ -146,7 +146,7 @@ class BackupHandlerAuditTest {
         holder<AuditLogDao>("daoRef").set(null)
         holder<CoroutineScope>("scopeRef").set(null)
         Dispatchers.resetMain()
-        unmockkAll()
+        releaseMocks()
     }
 
     // -----------------------------------------------------------------

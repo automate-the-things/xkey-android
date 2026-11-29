@@ -34,7 +34,7 @@ import io.mockk.mockk
 import io.mockk.mockkObject
 import io.mockk.mockkStatic
 import io.mockk.runs
-import io.mockk.unmockkAll
+import com.automatethethings.xkey.testing.releaseMocks
 import java.io.IOException
 import java.net.InetAddress
 import java.net.ServerSocket
@@ -110,7 +110,7 @@ class TcpConnectedDesktopBindingTest {
         server.stopAndAwaitStopped()
         Dispatchers.resetMain()
         mainThread.shutdownNow()
-        unmockkAll()
+        releaseMocks()
     }
 
     @Test

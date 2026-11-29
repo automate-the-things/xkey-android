@@ -35,7 +35,7 @@ import com.automatethethings.xkey.ui.DesktopOathLinks
 import com.automatethethings.xkey.ui.OathDesktopActions
 import io.mockk.every
 import io.mockk.mockk
-import io.mockk.unmockkAll
+import com.automatethethings.xkey.testing.releaseMocks
 import java.io.IOException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -78,7 +78,7 @@ class UsbConnectedDesktopTest {
     @After
     fun tearDown() {
         server.disconnect()
-        unmockkAll()
+        releaseMocks()
     }
 
     private fun actions() = OathDesktopActions(

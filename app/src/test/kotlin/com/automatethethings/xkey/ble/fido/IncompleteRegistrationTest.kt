@@ -15,6 +15,8 @@
 
 package com.automatethethings.xkey.ble.fido
 
+import com.automatethethings.xkey.testing.ReleaseMocks
+import org.junit.Rule
 import android.app.Application
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
@@ -57,6 +59,9 @@ import java.util.Base64
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], application = Application::class)
 class IncompleteRegistrationTest {
+    @get:Rule
+    val releaseMocks = ReleaseMocks()
+
 
     private lateinit var database: XKeyDatabase
     private val keystore = mockk<KeystoreManager>(relaxed = true)

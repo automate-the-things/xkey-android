@@ -47,7 +47,7 @@ import io.mockk.mockkConstructor
 import io.mockk.mockkObject
 import io.mockk.mockkStatic
 import io.mockk.slot
-import io.mockk.unmockkAll
+import com.automatethethings.xkey.testing.releaseMocks
 import io.mockk.verify
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -166,7 +166,7 @@ class CosignRequestHandlerTest {
         com.automatethethings.xkey.crypto.PqcSoftwareKeyStore.clearSharedForTest()
         PromptOwnership.process.forgetSettled()
         Dispatchers.resetMain()
-        unmockkAll()
+        releaseMocks()
     }
 
     private fun key(keyId: String, keyType: String) = KeyEntity(

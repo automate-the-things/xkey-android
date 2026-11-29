@@ -15,6 +15,8 @@
 
 package com.automatethethings.xkey.crypto
 
+import com.automatethethings.xkey.testing.ReleaseMocks
+import org.junit.Rule
 import android.content.Context
 import io.mockk.every
 import io.mockk.mockk
@@ -30,6 +32,9 @@ import org.junit.Test
  * there afterwards, so no caller reads a failed removal as a deleted key.
  */
 class SoftwareKeyStoreDeleteFailureTest {
+    @get:Rule
+    val releaseMocks = ReleaseMocks()
+
 
     private val filesDir: File = Files.createTempDirectory("xkey-files").toFile().apply { deleteOnExit() }
     private val context = mockk<Context>().also { every { it.filesDir } returns filesDir }

@@ -22,7 +22,7 @@ import com.automatethethings.xkey.audit.AuditOperationType
 import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
-import io.mockk.unmockkAll
+import com.automatethethings.xkey.testing.releaseMocks
 import java.io.File
 import java.security.cert.CertificateException
 import java.util.concurrent.CompletableFuture
@@ -85,7 +85,7 @@ class TrustStoreRepositoryTest {
     fun tearDown() {
         auditHolder<AuditLogDao>("daoRef").set(null)
         auditHolder<CoroutineScope>("scopeRef").set(null)
-        unmockkAll()
+        releaseMocks()
     }
 
     private fun newRepository() = TrustStoreRepository(context, caFetcher)
