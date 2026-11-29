@@ -186,7 +186,7 @@ class KeyPresenceRefusalBypassTest {
             """\b\w*[Kk]ey[Ss]tore\w*\??\.(sign|signWithAlgorithm|signWithoutBiometric|getPublicKeyDER|getPublicKeyPEM|""" +
                 """getPublicKeySSH|getPublicKey|getCOSEPublicKey|getAttestationChain|keyExists|resolveKey|resolveKeystoreAlias|""" +
                 """holdsUserKey|soleKind|exportKind|userKeyIdInUse|holdsAnyKey|holdsInternalKey|userKeyGeneration|""" +
-                """userKeyPresence)\(|\b(withUsableKey|requireUsable|readShareable)\(|(?<!fun )\bforgetKey\(|""" +
+                """userKeyPresence)\(|\b(withUsableKey|withKeyUseInOneTurn|requireUsable|readShareable)\(|(?<!fun )\bforgetKey\(|""" +
                 // The credential provider's handlers, checked at the screens and service that call them.
                 """\b(createHandler|getHandler)\.handle\w*\("""
         )

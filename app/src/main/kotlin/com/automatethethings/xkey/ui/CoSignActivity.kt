@@ -672,17 +672,22 @@ class CoSignActivity : AppCompatActivity() {
                 // A key that needs authentication gets a prompt, on the one
                 // turn its use holds, under the material-use lock and its
                 // deleted-key recheck (#255 review).
-                val signature = signWitnessHash(
-                    keystoreManager,
-                    com.automatethethings.xkey.storage.KeyPolicyStore.of(db, keystoreManager),
-                    keyId,
-                    pubKeyDer,
-                    request.hashBytes(),
-                    keyEntity.algorithm,
-                    com.automatethethings.xkey.crypto.BiometricHelper(this@CoSignActivity),
-                    title = getString(R.string.cosign_witness_auth_title),
-                    subtitle = getString(R.string.cosign_witness_auth_subtitle)
-                )
+                val signature = com.automatethethings.xkey.storage.KeyPolicyStore.of(db, keystoreManager)
+                    .withKeyUseInOneTurn(keyId, com.automatethethings.xkey.crypto.UserKeyKind.GENERAL, "sign") {
+                        // The prompt shows from the main thread.
+                        withContext(Dispatchers.Main) {
+                            signWitnessHash(
+                                keystoreManager,
+                                keyId,
+                                pubKeyDer,
+                                request.hashBytes(),
+                                keyEntity.algorithm,
+                                com.automatethethings.xkey.crypto.BiometricHelper(this@CoSignActivity),
+                                title = getString(R.string.cosign_witness_auth_title),
+                                subtitle = getString(R.string.cosign_witness_auth_subtitle)
+                            )
+                        }
+                    }
                 val signatureBase64 = android.util.Base64.encodeToString(signature, android.util.Base64.NO_WRAP)
 
                 val responsePayload = CoSignResponse(
@@ -944,33 +949,27 @@ internal fun initiatorKeyKind(
  *
  * It signs through the prompting signer
  * ([KeystoreManager.signApprovedWithPrompt]): a key that needs the user's
- * authentication gets one prompt, shown on [promptContext] (the main
- * thread), on the one turn of the prompt queue its use holds, under the
- * material-use lock and its deleted-key recheck. A refused or cancelled
- * prompt throws, and nothing is signed.
+ * authentication gets one prompt. The caller runs it on the main thread,
+ * on the one turn of the prompt queue its key use holds
+ * (`withKeyUseInOneTurn`). A refused or cancelled prompt throws, and
+ * nothing is signed.
  */
 internal suspend fun signWitnessHash(
     keystoreManager: KeystoreManager,
-    store: com.automatethethings.xkey.storage.KeyPolicyStore,
     keyId: String,
     approvedPublicKeyDer: ByteArray,
     hash: ByteArray,
     algorithm: String,
     biometricHelper: com.automatethethings.xkey.crypto.BiometricHelper,
     title: String,
-    subtitle: String,
-    promptContext: kotlin.coroutines.CoroutineContext = Dispatchers.Main
+    subtitle: String
 ): ByteArray =
-    store.withKeyUseInOneTurn(keyId, com.automatethethings.xkey.crypto.UserKeyKind.GENERAL, "sign") {
-        withContext(promptContext) {
-            keystoreManager.signApprovedWithPrompt(
-                KeystoreManager.generalKeyAlias(keyId),
-                approvedPublicKeyDer,
-                hash,
-                KeystoreManager.jcaSignatureAlgorithm(algorithm),
-                biometricHelper,
-                title = title,
-                subtitle = subtitle
-            )
-        }
-    }
+    keystoreManager.signApprovedWithPrompt(
+        KeystoreManager.generalKeyAlias(keyId),
+        approvedPublicKeyDer,
+        hash,
+        KeystoreManager.jcaSignatureAlgorithm(algorithm),
+        biometricHelper,
+        title = title,
+        subtitle = subtitle
+    )
