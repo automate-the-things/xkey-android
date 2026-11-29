@@ -173,15 +173,21 @@ class SignAfterDeleteTest {
         val root = listOf(File("src/main/kotlin"), File("app/src/main/kotlin")).first { it.isDirectory }
         // pqcSoftwareKeyRequiresUserAuth opens a software ML-DSA key's sealed
         // record to read its policy, so it is a use of that key's material.
-        val crypto = Regex(
-            """keystoreManager\.(sign|signWithoutBiometric|signWithAlgorithm|rsaDecrypt\w*|decrypt\w*|encrypt\w*|symmetric\w*|computeHMAC\w*|performECDH|ecdh\w*|pqcSoftwareKeyRequiresUserAuth)\(""" +
+        // The KeystoreManager calls are found on every name the file binds to
+        // a KeystoreManager (GateScopeScanner.receivers), not one spelling.
+        fun crypto(scanner: GateScopeScanner) = Regex(
+            GateScopeScanner.receiverCall(
+                "KeystoreManager",
+                scanner.receivers("KeystoreManager"),
+                """sign|signWithoutBiometric|signWithAlgorithm|rsaDecrypt\w*|decrypt\w*|encrypt\w*|symmetric\w*|computeHMAC\w*|performECDH|ecdh\w*|pqcSoftwareKeyRequiresUserAuth"""
+            ) +
                 """|requestCryptoSignature(OnTurn)?\(|approvals\.sign\(|SoftwareKeyOps\.(aesGcm\w*|hmac|sign\w*|ecdh\w*)\("""
         )
         // CosignApprovalPrompts is the co-sign prompt itself: its caller's
         // `approvals.sign(` is swept here instead.
         val swept = File(root, "com/automatethethings/xkey/protocol").listFiles { f -> f.extension == "kt" && f.name != "CosignApprovalPrompts.kt" }!!
             .map { file -> file.readText().let { text -> Triple(file, text, GateScopeScanner(text, GATES)) } }
-        val calls = swept.flatMap { (file, text, scanner) -> scanner.calls(crypto).map { Triple(file, text, scanner) to it } }
+        val calls = swept.flatMap { (file, text, scanner) -> scanner.calls(crypto(scanner)).map { Triple(file, text, scanner) to it } }
         assertTrue("the sweep finds the handlers' key uses", calls.count { it.first.first.name == "Handler.kt" } >= 10)
         val bypasses = calls.filterNot { (scan, call) ->
             val (_, text, scanner) = scan

@@ -38,13 +38,16 @@ class KeyUseGateSweepTest {
     private val root = listOf(File("src/main/kotlin"), File("app/src/main/kotlin")).first { it.isDirectory }
     private val app = File(root, "com/automatethethings/xkey")
 
-    /** KeystoreManager's crypto entry points on a user key, called on a KeystoreManager. */
-    private val crypto = Regex(
-        """\b(keystoreManager|keystore|KeystoreManager\([^)]*\))\s*\.""" +
-            """(sign|signWithoutBiometric|signWithAlgorithm|signApproved|signApprovedMlDsa|authenticateThenSign|""" +
+    /**
+     * KeystoreManager's crypto entry points on a user key, called on any name
+     * the file binds to a KeystoreManager ([GateScopeScanner.receivers]).
+     */
+    private val cryptoMethods =
+        """sign|signWithoutBiometric|signWithAlgorithm|signApproved|signApprovedMlDsa|authenticateThenSign|""" +
             """rsaDecrypt|rsaDecryptWithAlgorithm|rsaOaepDecrypt|computeHMAC|computeHMACWithAlgorithm|""" +
-            """symmetricEncrypt|symmetricDecrypt|performECDH)\("""
-    )
+            """symmetricEncrypt|symmetricDecrypt|performECDH"""
+
+    private fun cryptoCalls(scanner: GateScopeScanner) = scanner.callsOn("KeystoreManager", cryptoMethods)
 
     private val gates = listOf("withUsableKey", "withKeyUseOnTurn", "withKeyUseInOneTurn")
 
@@ -57,7 +60,7 @@ class KeyUseGateSweepTest {
             .toList()
         val calls = scanned.flatMap { file ->
             val scanner = GateScopeScanner(file.readText(), gates)
-            scanner.calls(crypto).map { Triple(file, scanner, it) }
+            cryptoCalls(scanner).map { Triple(file, scanner, it) }
         }
         // The sweep must see the callers it is about, or it proves nothing.
         val seen = calls.map { it.first.name }.toSet()
@@ -92,7 +95,7 @@ class KeyUseGateSweepTest {
 
         val scanner = GateScopeScanner(text, listOf("withStoredKey", "signSelected"))
         // Every crypto call in the file is in the sign block handed to signSelected for the selected passkey.
-        val calls = scanner.calls(crypto)
+        val calls = cryptoCalls(scanner)
         assertTrue("the sweep finds the BLE sign", calls.isNotEmpty())
         for (call in calls) {
             assertTrue(
