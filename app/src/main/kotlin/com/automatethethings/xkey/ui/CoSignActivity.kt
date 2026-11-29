@@ -669,19 +669,20 @@ class CoSignActivity : AppCompatActivity() {
                 }
                 val fingerprint = MediaHasher.hashBytes(pubKeyDer)
 
-                // Under the material-use lock and its deleted-key recheck (#255 review).
-                val signature = com.automatethethings.xkey.storage.KeyPolicyStore.of(db, keystoreManager)
-                    .withUsableKey(keyId, com.automatethethings.xkey.crypto.UserKeyKind.GENERAL) {
-                        // The key named and the key signed with are one: the
-                        // signature is made only by the key under the general
-                        // alias whose public key the fingerprint names.
-                        keystoreManager.signApproved(
-                            KeystoreManager.generalKeyAlias(keyId),
-                            pubKeyDer,
-                            request.hashBytes(),
-                            KeystoreManager.jcaSignatureAlgorithm(keyEntity.algorithm)
-                        )
-                    }
+                // A key that needs authentication gets a prompt, on the one
+                // turn its use holds, under the material-use lock and its
+                // deleted-key recheck (#255 review).
+                val signature = signWitnessHash(
+                    keystoreManager,
+                    com.automatethethings.xkey.storage.KeyPolicyStore.of(db, keystoreManager),
+                    keyId,
+                    pubKeyDer,
+                    request.hashBytes(),
+                    keyEntity.algorithm,
+                    com.automatethethings.xkey.crypto.BiometricHelper(this@CoSignActivity),
+                    title = getString(R.string.cosign_witness_auth_title),
+                    subtitle = getString(R.string.cosign_witness_auth_subtitle)
+                )
                 val signatureBase64 = android.util.Base64.encodeToString(signature, android.util.Base64.NO_WRAP)
 
                 val responsePayload = CoSignResponse(
@@ -934,4 +935,42 @@ internal fun initiatorKeyKind(
         com.automatethethings.xkey.crypto.UserKeyKind.CREDENTIAL
     } else {
         com.automatethethings.xkey.crypto.UserKeyKind.GENERAL
+    }
+
+/**
+ * The witness's signature over [hash], made only by the general key of
+ * [keyId] whose public key is [approvedPublicKeyDer], the key the shown
+ * fingerprint names.
+ *
+ * It signs through the prompting signer
+ * ([KeystoreManager.signApprovedWithPrompt]): a key that needs the user's
+ * authentication gets one prompt, shown on [promptContext] (the main
+ * thread), on the one turn of the prompt queue its use holds, under the
+ * material-use lock and its deleted-key recheck. A refused or cancelled
+ * prompt throws, and nothing is signed.
+ */
+internal suspend fun signWitnessHash(
+    keystoreManager: KeystoreManager,
+    store: com.automatethethings.xkey.storage.KeyPolicyStore,
+    keyId: String,
+    approvedPublicKeyDer: ByteArray,
+    hash: ByteArray,
+    algorithm: String,
+    biometricHelper: com.automatethethings.xkey.crypto.BiometricHelper,
+    title: String,
+    subtitle: String,
+    promptContext: kotlin.coroutines.CoroutineContext = Dispatchers.Main
+): ByteArray =
+    store.withKeyUseInOneTurn(keyId, com.automatethethings.xkey.crypto.UserKeyKind.GENERAL, "sign") {
+        withContext(promptContext) {
+            keystoreManager.signApprovedWithPrompt(
+                KeystoreManager.generalKeyAlias(keyId),
+                approvedPublicKeyDer,
+                hash,
+                KeystoreManager.jcaSignatureAlgorithm(algorithm),
+                biometricHelper,
+                title = title,
+                subtitle = subtitle
+            )
+        }
     }

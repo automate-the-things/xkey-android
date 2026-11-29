@@ -14,21 +14,130 @@
  */
 package com.automatethethings.xkey.ui
 
+import android.content.Context
+import android.security.keystore.KeyInfo
+import android.util.Log
+import com.automatethethings.xkey.crypto.BiometricHelper
+import com.automatethethings.xkey.crypto.KeystoreManager
+import com.automatethethings.xkey.crypto.PqcSoftwareKeyStore
+import com.automatethethings.xkey.crypto.UserCancelledException
+import com.automatethethings.xkey.crypto.UserKeyKind
+import com.automatethethings.xkey.storage.KeyPolicyStore
+import io.mockk.coEvery
+import io.mockk.coVerify
+import io.mockk.every
+import io.mockk.mockk
+import io.mockk.mockkStatic
+import io.mockk.unmockkAll
+import io.mockk.verify
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Test
 import java.io.File
+import java.security.KeyPairGenerator
+import java.security.KeyStore
+import java.security.PrivateKey
+import java.security.PublicKey
+import java.security.Signature
+import java.security.cert.Certificate
+import java.security.spec.ECGenParameterSpec
+import kotlin.coroutines.EmptyCoroutineContext
 
 /**
  * Signing as a co-sign witness is the user's own act on a screen that can
  * show a prompt, so a key that needs authentication gets one: the witness
  * signs through the prompting signer ([signWitnessHash]), on one turn of the
  * prompt queue, never through the silent approved signer that only fails
- * such a key.
+ * such a key. A refused prompt signs nothing.
  */
 class CoSignWitnessPromptTest {
 
     private val source = File("src/main/kotlin/com/automatethethings/xkey/ui/CoSignActivity.kt").readText()
+
+    private val keyStore = mockk<KeyStore>(relaxed = true)
+    private val biometricHelper = mockk<BiometricHelper>(relaxed = true)
+    private val prompted = mockk<Signature>(relaxed = true)
+    private val verifier = mockk<Signature>(relaxed = true)
+    private val store = mockk<KeyPolicyStore>()
+    private val promptSignature = byteArrayOf(1, 2, 3)
+    private val approved = KeyPairGenerator.getInstance("EC").apply { initialize(ECGenParameterSpec("secp256r1")) }
+        .generateKeyPair().public.encoded
+    private val hash = ByteArray(32) { 7 }
+    private var heldUses = 0
+    private lateinit var manager: KeystoreManager
+
+    @Before
+    fun setUp() {
+        PqcSoftwareKeyStore.clearSharedForTest()
+        mockkStatic(Log::class)
+        every { Log.d(any(), any<String>()) } returns 0
+        every { Log.w(any(), any<String>()) } returns 0
+        every { Log.w(any(), any<String>(), any()) } returns 0
+        every { Log.e(any(), any<String>()) } returns 0
+        every { Log.e(any(), any<String>(), any()) } returns 0
+
+        every { keyStore.containsAlias(ALIAS) } returns true
+        every { keyStore.getKey(ALIAS, null) } returns mockk<PrivateKey>()
+        every { keyStore.getCertificate(ALIAS) } returns mockk<Certificate> {
+            every { publicKey } returns mockk<PublicKey> { every { encoded } returns approved }
+        }
+        mockkStatic(KeyStore::class)
+        every { KeyStore.getInstance("AndroidKeyStore") } returns keyStore
+
+        mockkStatic(Signature::class)
+        every { Signature.getInstance(any<String>()) } returnsMany listOf(prompted, verifier)
+        every { prompted.sign() } returns promptSignature
+        every { verifier.verify(any<ByteArray>()) } returns true
+
+        // The key use holds one prompt turn; the signing runs inside it.
+        coEvery { store.withKeyUseInOneTurn<ByteArray>(KEY_ID, UserKeyKind.GENERAL, "sign", any()) } coAnswers {
+            heldUses++
+            arg<suspend () -> ByteArray>(3).invoke()
+        }
+
+        manager = KeystoreManager(mockk<Context>(relaxed = true), sdkInt = 34)
+        // A key bound to each use: every signature needs the user's authentication.
+        manager.keyInfoReader = { _, _ ->
+            mockk<KeyInfo> {
+                every { isUserAuthenticationRequired } returns true
+                @Suppress("DEPRECATION")
+                every { userAuthenticationValidityDurationSeconds } returns 0
+            }
+        }
+    }
+
+    @After
+    fun tearDown() {
+        PqcSoftwareKeyStore.clearSharedForTest()
+        unmockkAll()
+    }
+
+    private suspend fun signAsWitness(): ByteArray = signWitnessHash(
+        manager, store, KEY_ID, approved, hash, "ES256", biometricHelper,
+        title = "Co-Sign", subtitle = "Verify", promptContext = EmptyCoroutineContext
+    )
+
+    @Test
+    fun `a key that needs authentication prompts and then signs`() = runBlocking {
+        val signature = signAsWitness()
+
+        assertArrayEquals(promptSignature, signature)
+        coVerify(exactly = 1) { biometricHelper.authenticate(any(), any(), any(), any(), any()) }
+        assertTrue("the use held its prompt turn once", heldUses == 1)
+    }
+
+    @Test
+    fun `a refused prompt signs nothing`() {
+        coEvery { biometricHelper.authenticate(any(), any(), any(), any(), any()) } throws UserCancelledException()
+
+        assertThrows(UserCancelledException::class.java) { runBlocking { signAsWitness() } }
+        verify(exactly = 0) { prompted.sign() }
+    }
 
     private fun body(signature: String, end: String): String {
         val start = source.indexOf(signature)
@@ -37,23 +146,28 @@ class CoSignWitnessPromptTest {
         return if (stop < 0) source.substring(start) else source.substring(start, stop)
     }
 
-    private fun signAsWitness() = body("private fun signAsWitness(", "\n    }\n")
+    private fun signAsWitnessSource() = body("private fun signAsWitness(", "\n    }\n")
 
-    private fun signWitnessHash() = body("internal suspend fun signWitnessHash(", "\n}\n")
+    private fun signWitnessHashSource() = body("internal suspend fun signWitnessHash(", "\n}\n")
 
     @Test
     fun `the witness never signs through the silent approved signer`() {
-        val witness = signAsWitness()
+        val witness = signAsWitnessSource()
         assertFalse("signAsWitness calls no unprompted signApproved", Regex("""\bsignApproved\(""").containsMatchIn(witness))
         assertFalse("signAsWitness calls no silent signWithAlgorithm", witness.contains("signWithAlgorithm("))
     }
 
     @Test
     fun `the witness signs through the prompting signer on one prompt turn`() {
-        assertTrue("signAsWitness signs with signWitnessHash", signAsWitness().contains("signWitnessHash("))
-        val signer = signWitnessHash()
+        assertTrue("signAsWitness signs with signWitnessHash", signAsWitnessSource().contains("signWitnessHash("))
+        val signer = signWitnessHashSource()
         assertTrue("signWitnessHash signs with signApprovedWithPrompt", signer.contains("signApprovedWithPrompt("))
         assertTrue("the use and its prompt share one turn", signer.contains("withKeyUseInOneTurn("))
         assertFalse("signWitnessHash calls no unprompted signApproved", Regex("""\bsignApproved\(""").containsMatchIn(signer))
+    }
+
+    private companion object {
+        const val KEY_ID = "k"
+        val ALIAS = KeystoreManager.generalKeyAlias(KEY_ID)
     }
 }

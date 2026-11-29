@@ -1098,6 +1098,8 @@
     <string name="cosign_deny">Decline</string>
     <string name="cosign_success">Co-signature added</string>
     <string name="cosign_error">Co-signing failed: %1$s</string>
+    <string name="cosign_witness_auth_title">Co-Sign</string>
+    <string name="cosign_witness_auth_subtitle">Verify your identity to sign as a witness with this key</string>
     <string name="cosign_waiting_ble">Waiting for co-sign responses via BLE…</string>
     <string name="cosign_received_ble">Received co-signature from %1$s</string>
     <string name="cosign_no_file_selected">No file selected</string>
