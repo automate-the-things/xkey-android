@@ -959,7 +959,8 @@ class RequestHandler(
                 errorCode = ErrorCodes.KEY_NOT_FOUND
             )
         // A passkey signs only for a peer its sharing policy admits, decided
-        // before any prompt and again inside each use of the key.
+        // before any prompt and again inside each use of the key, before its
+        // signature leaves that use.
         val peer = currentPeerPublicKeyHex()
         requirePasskeyUse(signParams.credentialId, peer)
 
@@ -981,12 +982,11 @@ class RequestHandler(
             // Try signing without biometric (session/time-window still valid, or UV disabled)
             try {
                 signature = keyPolicyStore.withUsableKey(signParams.credentialId, signKind) {
-                    requirePasskeyUse(signParams.credentialId, peer)
                     keystoreManager.signWithoutBiometric(
                         credentialId = signParams.credentialId,
                         kind = signKind,
                         dataHash = dataHash
-                    )
+                    ).also { requirePasskeyUse(signParams.credentialId, peer) }
                 }
                 userVerified = userVerifiedBy(promptCompleted = false)
                 Log.d(TAG, "Signed without biometric prompt (cached auth or UV disabled)")
@@ -1100,12 +1100,11 @@ class RequestHandler(
                     if (userVerifiedBy(promptCompleted = false)) try {
                         Log.d(TAG, "Trying signWithoutBiometric (optimistic for TIME_WINDOW/PER_SESSION)")
                         val signature = keyPolicyStore.withUsableKey(signParams.credentialId, signKind) {
-                            requirePasskeyUse(signParams.credentialId, peer)
                             keystoreManager.signWithoutBiometric(
                                 credentialId = signParams.credentialId,
                                 kind = signKind,
                                 dataHash = dataHash
-                            )
+                            ).also { requirePasskeyUse(signParams.credentialId, peer) }
                         }
 
                         val signatureBase64 = Base64.getEncoder().encodeToString(signature)
@@ -1189,17 +1188,20 @@ class RequestHandler(
                 prompted = true
                 notice.wake(key)
             }
-            val signature = keyPolicyStore.withKeyUseInOneTurn(signParams.credentialId, signKind, "sign") {
-                requirePasskeyUse(signParams.credentialId, peer)
-                val first = keystoreManager.sign(
-                    credentialId = signParams.credentialId,
-                    kind = signKind,
-                    dataHash = dataHash,
-                    biometricHelper = helper,
-                    title = "xKey Authentication",
-                    subtitle = "Verify your identity to sign",
-                    onTurn = onTurn
-                )
+            // One queue turn covers the key's own prompt and, if needed, the
+            // explicit one and the signature after it.
+            val signature = BiometricHelper.inOneTurn("sign") {
+                val first = keyPolicyStore.withKeyUseInOneTurn(signParams.credentialId, signKind, "sign") {
+                    keystoreManager.sign(
+                        credentialId = signParams.credentialId,
+                        kind = signKind,
+                        dataHash = dataHash,
+                        biometricHelper = helper,
+                        title = "xKey Authentication",
+                        subtitle = "Verify your identity to sign",
+                        onTurn = onTurn
+                    ).also { requirePasskeyUse(signParams.credentialId, peer) }
+                }
                 if (prompted || userVerifiedBy(promptCompleted = false)) {
                     first
                 } else {
@@ -1212,15 +1214,17 @@ class RequestHandler(
                         onTurn = onTurn
                     )
                     prompted = true
-                    keystoreManager.sign(
-                        credentialId = signParams.credentialId,
-                        kind = signKind,
-                        dataHash = dataHash,
-                        biometricHelper = helper,
-                        title = "xKey Authentication",
-                        subtitle = "Verify your identity to sign",
-                        onTurn = onTurn
-                    )
+                    keyPolicyStore.withKeyUseInOneTurn(signParams.credentialId, signKind, "sign") {
+                        keystoreManager.sign(
+                            credentialId = signParams.credentialId,
+                            kind = signKind,
+                            dataHash = dataHash,
+                            biometricHelper = helper,
+                            title = "xKey Authentication",
+                            subtitle = "Verify your identity to sign",
+                            onTurn = onTurn
+                        ).also { requirePasskeyUse(signParams.credentialId, peer) }
+                    }
                 }
             }
 
