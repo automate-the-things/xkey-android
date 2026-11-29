@@ -31,9 +31,11 @@ import com.automatethethings.xkey.settings.PairedDeviceData
 import com.automatethethings.xkey.settings.PairedDeviceRepository
 import com.automatethethings.xkey.settings.UserVerificationPolicy
 import com.automatethethings.xkey.storage.XKeyDatabase
+import com.automatethethings.xkey.storage.dao.CredentialMetadataDao
 import com.automatethethings.xkey.storage.dao.KeyDao
 import com.automatethethings.xkey.storage.dao.KeyPolicyDao
 import com.automatethethings.xkey.storage.dao.KeySharingPolicyDao
+import com.automatethethings.xkey.storage.entity.CredentialMetadataEntity
 import com.automatethethings.xkey.storage.entity.KeyEntity
 import com.automatethethings.xkey.storage.entity.SharingPolicyType
 import io.mockk.coEvery
@@ -77,6 +79,7 @@ class LegacySignPasskeySharingTest {
     private lateinit var grants: KeySharingPolicyDao
     private lateinit var handler: RequestHandler
     private val rows = mutableMapOf<String, KeyEntity>()
+    private val metadata = mutableMapOf<String, CredentialMetadataEntity>()
 
     @Before
     fun setUp() {
@@ -100,11 +103,14 @@ class LegacySignPasskeySharingTest {
         coEvery { keyDao.getAll() } answers { rows.values.toList() }
         grants = mockk(relaxed = true)
         coEvery { grants.isPeerGranted(any(), any()) } returns false
+        val credentials = mockk<CredentialMetadataDao>(relaxed = true)
+        coEvery { credentials.getByCredentialId(any()) } answers { metadata[firstArg()] }
         mockkObject(XKeyDatabase.Companion)
         every { XKeyDatabase.getInstance(any()) } returns mockk(relaxed = true) {
             every { keyPolicyDao() } returns policies
             every { keyDao() } returns keyDao
             every { keySharingPolicyDao() } returns grants
+            every { credentialMetadataDao() } returns credentials
         }
         Dispatchers.setMain(UnconfinedTestDispatcher())
 
@@ -215,6 +221,40 @@ class LegacySignPasskeySharingTest {
     fun `a legacy credential with only a synced row signs and is listed`() = runTest {
         assertNull(sign(SYNCED_ID).error)
         assertTrue(SYNCED_ID in listKeys())
+    }
+
+    // A key with no row is used only in a class that legitimately has none:
+    // a credential the legacy generateKey made. A general key with no row is
+    // an orphan (its row was never written, or is gone) and has no sharing
+    // policy to read, so it is refused.
+    @Test
+    fun `a general key with no row is refused to legacy sign`() = runTest {
+        every { keystore.soleKind(ORPHAN_ID) } returns UserKeyKind.GENERAL
+
+        val response = sign(ORPHAN_ID)
+
+        assertEquals(ErrorCodes.OPERATION_DENIED, response.error?.code)
+        assertNoSigning(ORPHAN_ID)
+    }
+
+    // A passkey the credential provider made whose key row was not written
+    // (that write is not fatal there) is still a passkey bound to a relying
+    // party: with no row there is no sharing policy that admits a peer.
+    @Test
+    fun `a passkey credential whose row is missing is refused to legacy sign and not listed`() = runTest {
+        metadata[UNROWED_ID] = CredentialMetadataEntity(
+            credentialId = UNROWED_ID, rpId = "example.com", rpName = "Example", userId = "u1",
+            userName = "user@example.com", userDisplayName = "User", publicKeyCose = ByteArray(77) { 1 }
+        )
+        every { keystore.listCredentials() } returns listOf(LEGACY_ID, UNROWED_ID)
+
+        val response = sign(UNROWED_ID)
+
+        assertEquals(ErrorCodes.OPERATION_DENIED, response.error?.code)
+        assertNoSigning(UNROWED_ID)
+        val listed = listKeys()
+        assertFalse("a passkey with no row is listed", UNROWED_ID in listed)
+        assertTrue("the legacy credential is not listed", LEGACY_ID in listed)
     }
 
     // local.sign signs with general keys only: a passkey is made through
@@ -388,5 +428,7 @@ class LegacySignPasskeySharingTest {
         const val LEGACY_ID = "legacy-credential"
         const val SYNCED_ID = "legacy-synced"
         const val SIGNING_ID = "general-signing"
+        const val ORPHAN_ID = "orphan-general"
+        const val UNROWED_ID = "passkey-unrowed"
     }
 }

@@ -140,7 +140,8 @@ class SoftwareKeyUserCheckTest {
             MATERIAL[id]?.let { (algorithm, material) ->
                 SoftwareKey(
                     keyId = id, algorithm = algorithm, keyType = "symmetric", keySize = 256,
-                    exportable = true, shareable = false, material = material.copyOf()
+                    // A desktop's shareSymmetric import is stored non-exportable.
+                    exportable = id !in SHARED_IN, shareable = false, material = material.copyOf()
                 )
             }
         }
@@ -246,6 +247,27 @@ class SoftwareKeyUserCheckTest {
         coVerify(exactly = 0) { launcher.requestAuthentication(any(), any(), any(), any(), any()) }
     }
 
+    // A software key with no row has no recorded user-authentication policy
+    // to check. Only a key a desktop shared in (shareSymmetric, which writes
+    // no row) legitimately has none; any other is an orphan, and its use is
+    // refused rather than run with no check.
+    @Test(timeout = 60_000)
+    fun `a software key with no row is refused unless a desktop shared it in`() = runBlocking(Dispatchers.Default) {
+        val prompted = handler(launcher)
+        for ((method, params) in uses()) {
+            val answer = call(prompted, method, params)
+            assertEquals("$method with no row: $answer", ErrorCodes.OPERATION_DENIED, errorCode(answer))
+            assertFalse("$method with no row returned a result: $answer", answer.has("result"))
+        }
+        coVerify(exactly = 0) { launcher.requestAuthentication(any(), any(), any(), any(), any()) }
+
+        val shared = call(
+            prompted, MethodNames.LOCAL_SYMMETRIC_ENCRYPT,
+            """{"keyId":"$SHARED_AES","plaintext":"${b64("secret".toByteArray())}"}"""
+        )
+        assertFalse("a shared-in key with no row: $shared", shared.has("error"))
+    }
+
     @Test(timeout = 60_000)
     fun `an exportable key made under the default settings is made, its row recording the settings policy`() = runBlocking(Dispatchers.Default) {
         val request = JSONObject()
@@ -295,11 +317,14 @@ class SoftwareKeyUserCheckTest {
         const val SW_AES = "sw-aes-policy"
         const val SW_HMAC = "sw-hmac-policy"
         const val NEW_KEY = "sw-new-exportable"
+        const val SHARED_AES = "sw-shared-in"
         const val PEER = "aa01"
         val MATERIAL = mapOf(
             SW_AES to ("AES-256" to ByteArray(32) { 1 }),
-            SW_HMAC to ("HMAC-SHA256" to ByteArray(32) { 2 })
+            SW_HMAC to ("HMAC-SHA256" to ByteArray(32) { 2 }),
+            SHARED_AES to ("AES-256" to ByteArray(32) { 6 })
         )
+        val SHARED_IN = setOf(SHARED_AES)
         val binding = SessionBindingProvider {
             SessionBinding(ByteArray(32) { 3 }, ByteArray(32) { 4 }, ByteArray(0))
         }
