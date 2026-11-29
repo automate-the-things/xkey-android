@@ -2243,10 +2243,17 @@ class RequestHandler(
         // The probe opens the sealed record, so it runs inside the key's use
         // gate: a key deleted after dispatch, its material still owed, is
         // refused there before anything opens.
-        val keyRequiresUserAuth = withUsableGeneralKey(signParams.keyId) {
-            keystoreManager.pqcSoftwareKeyRequiresUserAuth(signParams.keyId)
-        }
         val signingAlias = KeystoreManager.generalKeyAlias(signParams.keyId)
+        // The stored key as it was before the approval, so the key signed
+        // with is the one the owner approved. A key with no row is held to
+        // the public key under its alias as it was before the approval. Both
+        // are read in the same gate as the probe, since reading a software
+        // key's public key opens its sealed record too.
+        val (keyRequiresUserAuth, selected, unlistedDer) = withUsableGeneralKey(signParams.keyId) {
+            val requiresUserAuth = keystoreManager.pqcSoftwareKeyRequiresUserAuth(signParams.keyId)
+            val snapshot = keyDao.getByKeyId(signParams.keyId)?.let { approvalSnapshot(it, signingAlias) }
+            Triple(requiresUserAuth, snapshot, if (snapshot == null) keystoreManager.publicKeyDERAt(signingAlias) else null)
+        }
         // A per-operation Keystore key is approved by the CryptoObject prompt that signs.
         val perOperation = keystoreManager.isPerOperationKey(signingAlias)
         val biometricRequired = if (keyRequiresUserAuth || perOperation) {
@@ -2259,11 +2266,6 @@ class RequestHandler(
         // When the user authenticated for this request, for the software key check.
         var userAuthenticatedAt: Long? = null
 
-        // The stored key as it was before the approval, so the key signed
-        // with is the one the owner approved. A key with no row is held to
-        // the public key under its alias as it was before the approval.
-        val selected = keyDao.getByKeyId(signParams.keyId)?.let { approvalSnapshot(it, signingAlias) }
-        val unlistedDer = if (selected == null) keystoreManager.publicKeyDERAt(signingAlias) else null
         val launcher = biometricLauncher
         // Whether the key's own prompt ran for this request.
         var cryptoPrompted = false
@@ -2517,15 +2519,28 @@ class RequestHandler(
         use: suspend () -> T
     ): T {
         val alias = KeystoreManager.generalKeyAlias(keyId)
-        val selectedRow = keyDao.getByKeyId(keyId)
-        val selectedDer = keystoreManager.publicKeyDERAt(alias)
+        // The snapshot is read inside the use gate, never before it: a key
+        // deleted after dispatch is refused by the gate before its public key
+        // (for a software key, its sealed material) is touched.
+        var selectedRow: KeyEntity? = null
+        var selectedDer: ByteArray? = null
         return keystoreManager.useWithAuthentication(
             alias,
             authenticate = { authenticateKeyUse(operationType, purpose) },
             use = { prompted ->
                 withUsableGeneralKey(keyId) {
-                    if (prompted) refuseKeyChangedDuringPrompt(keyId, alias, selectedRow, selectedDer)
-                    use()
+                    if (prompted) {
+                        refuseKeyChangedDuringPrompt(keyId, alias, selectedRow, selectedDer)
+                        use()
+                    } else {
+                        try {
+                            use()
+                        } catch (e: BiometricRequiredException) {
+                            selectedRow = keyDao.getByKeyId(keyId)
+                            selectedDer = keystoreManager.publicKeyDERAt(alias)
+                            throw e
+                        }
+                    }
                 }
             }
         )
