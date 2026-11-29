@@ -58,6 +58,7 @@ import com.automatethethings.xkey.crypto.UserVerificationPrompt
 import com.automatethethings.xkey.crypto.XKeyCryptoException
 import com.automatethethings.xkey.crypto.publicKeySizeBits
 import com.automatethethings.xkey.crypto.generateMlDsaKeyAndCommit
+import com.automatethethings.xkey.crypto.createKeyAndCommit
 import com.automatethethings.xkey.remote.SharePermissionLedger
 import com.automatethethings.xkey.storage.KeyPolicyStore
 import com.automatethethings.xkey.storage.XKeyDatabase
@@ -1660,28 +1661,86 @@ class RequestHandler(
         // material lives in SoftwareKeyStore (app-encrypted) so it can be
         // exported/shared, instead of the non-exportable hardware Keystore.
         CoseAlgorithms.mlDsaSet(genParams.algorithm)?.let { set ->
-            return createMlDsaKey(request, genParams, set, authDurationSeconds)
+            return createMlDsaKey(request, genParams, set, authDurationSeconds, held)
         }
         if (genParams.exportable) {
             return generateSoftwareKey(request, genParams, algorithmName, authDurationSeconds, held)
         }
 
         // Generate key based on algorithm type
-        val publicKeyDer: ByteArray
-        val keySizeBits: Int
         val isSymmetric = algorithmName.startsWith("AES") || algorithmName.startsWith("HMAC")
 
         if (isSymmetric) {
-            // Symmetric or HMAC key
-            if (algorithmName.startsWith("AES")) {
-                val bits = genParams.resolvedKeySizeBits() ?: 256
-                keystoreManager.generateSymmetricKey(genParams.keyId, bits, authDurationSeconds)
-                keySizeBits = bits
-            } else {
-                keystoreManager.generateHMACKey(genParams.keyId, algorithmName)
-                keySizeBits = genParams.resolvedKeySizeBits() ?: 256
-            }
-            publicKeyDer = ByteArray(0) // No public key for symmetric/HMAC
+            // Generation, its row and its audit entry as one step: a key whose
+            // row cannot be stored, or whose request is cancelled, is not left behind.
+            val result = createKeyAndCommit(
+                held,
+                generate = {
+                    // Symmetric or HMAC key
+                    if (algorithmName.startsWith("AES")) {
+                        val bits = genParams.resolvedKeySizeBits() ?: 256
+                        keystoreManager.generateSymmetricKey(genParams.keyId, bits, authDurationSeconds)
+                        bits
+                    } else {
+                        keystoreManager.generateHMACKey(genParams.keyId, algorithmName)
+                        genParams.resolvedKeySizeBits() ?: 256
+                    }
+                },
+                discard = { discardGeneralKey(genParams.keyId) },
+                commit = { keySizeBits -> commitSymmetricKey(genParams, algorithmName, authDurationSeconds, keySizeBits) },
+                audit = { }
+            )
+            return Response.success(request.id, result.toJson())
+        }
+
+        // Asymmetric key generation, its row and its audit entry as one step.
+        val result = createKeyAndCommit(
+            held,
+            generate = {
+                keystoreManager.generateKeyForAlgorithm(
+                    keyId = genParams.keyId,
+                    algorithm = algorithmName,
+                    authDurationSeconds = authDurationSeconds,
+                    preferStrongBox = genParams.preferStrongBox,
+                    keySizeBits = if (CoseAlgorithms.isRsa(genParams.algorithm)) genParams.keySizeBits else null
+                )
+            },
+            discard = { discardGeneralKey(genParams.keyId) },
+            commit = { publicKeyDer -> commitAsymmetricKey(genParams, algorithmName, authDurationSeconds, publicKeyDer) },
+            audit = { }
+        )
+
+        Log.i(TAG, "Generated key: ${genParams.keyId}, algo=$algorithmName, type=${genParams.keyType}")
+
+        // Log FIDO2 registration for passkey operations
+        if (genParams.keyType == KeyTypes.FIDO2) {
+            AuditLogger.logFido2Registration(
+                keyId = genParams.keyId,
+                keyLabel = genParams.rpName ?: genParams.label ?: genParams.keyId,
+                rpId = genParams.rpId ?: "unknown",
+                userName = genParams.userName
+            )
+        }
+
+        return Response.success(request.id, result.toJson())
+    }
+
+    /** Removes the general key [keyId] a creation step made but did not store. */
+    private fun discardGeneralKey(keyId: String) {
+        keystoreManager.discardGeneratedKey(com.automatethethings.xkey.crypto.KeystoreManager.userKeyAlias(keyId, com.automatethethings.xkey.crypto.UserKeyKind.GENERAL))
+    }
+
+    /**
+     * Checks the symmetric or HMAC key createLocalKey just made and stores its
+     * row; the commit of its [createKeyAndCommit] step.
+     */
+    private suspend fun commitSymmetricKey(
+        genParams: LocalGenerateKeyParams,
+        algorithmName: String,
+        authDurationSeconds: Int,
+        keySizeBits: Int
+    ): LocalGenerateKeyResult {
+        run {
             // The exact alias just generated (xkey_key_<id>), never a
             // credential that shares the id.
             val level = generatedKeyLevel(
@@ -1714,7 +1773,7 @@ class RequestHandler(
                 )
             )
 
-            val result = LocalGenerateKeyResult.withLevel(
+            return LocalGenerateKeyResult.withLevel(
                 keyId = genParams.keyId,
                 publicKey = "",
                 publicKeyCose = null,
@@ -1722,20 +1781,22 @@ class RequestHandler(
                 keySizeBits = keySizeBits,
                 level = level
             )
-            return Response.success(request.id, result.toJson())
         }
+    }
 
-        // Asymmetric key generation
-        publicKeyDer = keystoreManager.generateKeyForAlgorithm(
-            keyId = genParams.keyId,
-            algorithm = algorithmName,
-            authDurationSeconds = authDurationSeconds,
-            preferStrongBox = genParams.preferStrongBox,
-            keySizeBits = if (CoseAlgorithms.isRsa(genParams.algorithm)) genParams.keySizeBits else null
-        )
+    /**
+     * Checks the asymmetric key createLocalKey just made (its size and level)
+     * and stores its row; the commit of its [createKeyAndCommit] step.
+     */
+    private suspend fun commitAsymmetricKey(
+        genParams: LocalGenerateKeyParams,
+        algorithmName: String,
+        authDurationSeconds: Int,
+        publicKeyDer: ByteArray
+    ): LocalGenerateKeyResult {
         // The size of the key that was made, read off its public key; only a
         // key with no readable size (EdDSA) falls back to the algorithm's own.
-        keySizeBits = generatedKeySize(genParams, publicKeyDer)
+        val keySizeBits = generatedKeySize(genParams, publicKeyDer)
             ?: genParams.resolvedKeySizeBits()
             ?: CoseAlgorithms.getKeySizeBits(genParams.algorithm)
         val level = generatedKeyLevel(
@@ -1787,7 +1848,7 @@ class RequestHandler(
         val publicKeyBase64 = Base64.getEncoder().encodeToString(publicKeyDer)
         val publicKeyCoseBase64 = publicKeyCose?.let { Base64.getEncoder().encodeToString(it) }
 
-        val result = LocalGenerateKeyResult.withLevel(
+        return LocalGenerateKeyResult.withLevel(
             keyId = genParams.keyId,
             publicKey = publicKeyBase64,
             publicKeyCose = publicKeyCoseBase64,
@@ -1795,20 +1856,6 @@ class RequestHandler(
             keySizeBits = keySizeBits,
             level = level
         )
-
-        Log.i(TAG, "Generated key: ${genParams.keyId}, algo=$algorithmName, type=${genParams.keyType}")
-
-        // Log FIDO2 registration for passkey operations
-        if (genParams.keyType == KeyTypes.FIDO2) {
-            AuditLogger.logFido2Registration(
-                keyId = genParams.keyId,
-                keyLabel = genParams.rpName ?: genParams.label ?: genParams.keyId,
-                rpId = genParams.rpId ?: "unknown",
-                userName = genParams.userName
-            )
-        }
-
-        return Response.success(request.id, result.toJson())
     }
 
     /**
@@ -1853,7 +1900,8 @@ class RequestHandler(
         request: Request,
         genParams: LocalGenerateKeyParams,
         set: com.automatethethings.xkey.crypto.MlDsaParameterSet,
-        authDurationSeconds: Int
+        authDurationSeconds: Int,
+        held: KeyPolicyStore.KeyMaterialHeld
     ): Response {
         val backing = mlDsaBacking(genParams, set)
         val keySizeBits = set.publicKeyBytes * 8
@@ -1861,6 +1909,7 @@ class RequestHandler(
         val (publicKeyDer, level) = persistAudited(write = {
             try {
                 keystoreManager.generateMlDsaKeyAndCommit(
+                    held = held,
                     keyId = genParams.keyId,
                     set = set,
                     backing = backing,
@@ -1994,7 +2043,12 @@ class RequestHandler(
         val keySizeBits = genParams.resolvedKeySizeBits() ?: 256
         val material = ByteArray(keySizeBits / 8).also { java.security.SecureRandom().nextBytes(it) }
 
-        com.automatethethings.xkey.crypto.SoftwareKeyStore(context).put(
+        // The material write, its row and its audit entry as one step: material
+        // whose row cannot be stored, or whose request is cancelled, is removed.
+        val softwareKeys = com.automatethethings.xkey.crypto.SoftwareKeyStore(context)
+        createKeyAndCommit(
+            held,
+            generate = { softwareKeys.put(
             com.automatethethings.xkey.crypto.SoftwareKey(
                 keyId = genParams.keyId,
                 algorithm = algorithmName,
@@ -2004,9 +2058,9 @@ class RequestHandler(
                 shareable = genParams.shareable,
                 material = material
             )
-        )
-
-        keyPolicyStore.insertKey(
+        ) },
+            discard = { softwareKeys.delete(genParams.keyId) },
+            commit = { keyPolicyStore.insertKey(
             KeyEntity(
                 keyId = genParams.keyId,
                 keyType = genParams.keyType,
@@ -2032,6 +2086,8 @@ class RequestHandler(
                 },
                 source = "local"
             )
+        ) },
+            audit = { }
         )
 
         Log.i(TAG, "Generated software key: ${genParams.keyId}, algo=$algorithmName, exportable=true")

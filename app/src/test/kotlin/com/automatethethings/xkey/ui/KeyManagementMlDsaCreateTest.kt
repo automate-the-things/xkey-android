@@ -83,7 +83,7 @@ class KeyManagementMlDsaCreateTest {
     )
 
     private suspend fun create(keyId: String) =
-        createMlDsaKeyRow(keystore, keyPolicyStore, keyId, set, PqcBacking.SOFTWARE, -1) { row(keyId, it) }
+        createMlDsaKeyRow(keystore, keyPolicyStore, KeyPolicyStore.KeyMaterialHeld(keyId), keyId, set, PqcBacking.SOFTWARE, -1) { row(keyId, it) }
 
     @Test
     fun `closing the screen while an ML-DSA key is made leaves both the key and its row or neither`() {

@@ -14,18 +14,16 @@
  */
 package com.automatethethings.xkey.crypto
 
-import android.util.Log
+import com.automatethethings.xkey.storage.KeyPolicyStore
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 
 /**
  * Makes the ML-DSA [set] key [keyId] on the IO dispatcher and runs [commit]
- * with its SubjectPublicKeyInfo DER as one unit cancellation cannot
- * interrupt: a caller cancelled at any point leaves both the key and what
- * [commit] stored, or neither. A key whose [commit] throws is removed.
+ * with its SubjectPublicKeyInfo DER as one [createKeyAndCommit] step
+ * cancellation cannot interrupt: a caller cancelled at any point leaves both
+ * the key and what [commit] stored, or neither. A key whose [commit] throws is
+ * removed; the key's creation is audited once [commit] has stored its row.
  *
  * Every ML-DSA key the app makes goes through here.
  *
@@ -34,25 +32,22 @@ import kotlinx.coroutines.withContext
  *   device does not make [set] in hardware.
  */
 suspend fun <T> KeystoreManager.generateMlDsaKeyAndCommit(
+    held: KeyPolicyStore.KeyMaterialHeld,
     keyId: String,
     set: MlDsaParameterSet,
     backing: PqcBacking,
     authDurationSeconds: Int,
     preferStrongBox: Boolean = true,
     commit: suspend (publicKeyDer: ByteArray) -> T
-): T {
-    currentCoroutineContext().ensureActive()
-    return withContext(NonCancellable) {
-        try {
-            val publicKeyDer = withContext(Dispatchers.IO) {
-                generateMlDsaKey(keyId, set, backing, authDurationSeconds, preferStrongBox)
-            }
-            commit(publicKeyDer)
-        } catch (e: Throwable) {
-            // Best effort: the failure the caller sees is the one that stopped the commit.
-            runCatching { deleteGeneralKey(keyId) }
-                .onFailure { Log.w("MlDsaKeyCommit", "Could not remove uncommitted ML-DSA key $keyId: ${it.message}") }
-            throw e
+): T = createKeyAndCommit(
+    held,
+    generate = {
+        withContext(Dispatchers.IO) {
+            generateMlDsaKey(keyId, set, backing, authDurationSeconds, preferStrongBox)
         }
-    }
-}
+    },
+    // Best effort: the failure the caller sees is the one that stopped the commit.
+    discard = { deleteGeneralKey(keyId) },
+    commit = commit,
+    audit = { }
+)

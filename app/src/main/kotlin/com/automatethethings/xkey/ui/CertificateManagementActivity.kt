@@ -56,6 +56,7 @@ import com.automatethethings.xkey.ca.AndroidCA
 import com.automatethethings.xkey.ca.CertificateEntity
 import com.automatethethings.xkey.ca.CertificateProfile
 import com.automatethethings.xkey.crypto.KeystoreManager
+import com.automatethethings.xkey.crypto.createKeyAndCommit
 import com.automatethethings.xkey.storage.KeyPolicyStore
 import com.automatethethings.xkey.storage.dao.deleteKeyAndMaterial
 import com.automatethethings.xkey.storage.XKeyDatabase
@@ -1218,20 +1219,19 @@ class CertificateManagementActivity : AppCompatActivity() {
 
                 val keyId = UUID.randomUUID().toString()
                 val keystoreAlias = KeystoreManager.generalKeyAlias(keyId)
-                // In the store's one serialisation of this id's key material (#193 r8).
-                val publicKeyDer = keyPolicyStore.withKeyMaterial(keyId, com.automatethethings.xkey.storage.keyMaterialDeleter(this@CertificateManagementActivity, keystoreManager)) {
-                    withContext(Dispatchers.IO) {
-                        keystoreManager.generateKeyForAlgorithm(keyId, "ES256", -1)
-                    }
-                }
-
-                // The signing key now exists, but the certificate that gives it
-                // a purpose does not. Everything from here on can throw --- a
-                // subject the DN parser refuses, a CSR that will not build, a CA
-                // that will not sign --- and none of it cleans up after itself,
-                // so an orphaned alias and key row would survive with nothing
-                // pointing at them and nothing to notice.
-                try {
+                // In the store's one serialisation of this id's key material
+                // (#193 r8): the key, its row and its audit entry as one step,
+                // so a key whose row is not stored is not left behind.
+                val publicKeyDer = keyPolicyStore.withKeyMaterial(keyId, com.automatethethings.xkey.storage.keyMaterialDeleter(this@CertificateManagementActivity, keystoreManager)) { held ->
+                    createKeyAndCommit(
+                        held,
+                        generate = {
+                            withContext(Dispatchers.IO) {
+                                keystoreManager.generateKeyForAlgorithm(keyId, "ES256", -1)
+                            }
+                        },
+                        discard = { keystoreManager.discardGeneratedKey(keystoreAlias) },
+                        commit = { publicKeyDer ->
                     val keyEntity = KeyEntity(
                         keyId = keyId,
                         keyType = "signing",
@@ -1245,7 +1245,19 @@ class CertificateManagementActivity : AppCompatActivity() {
                     withContext(Dispatchers.IO) {
                         keyDao.insert(keyEntity)
                     }
+                            publicKeyDer
+                        },
+                        audit = { }
+                    )
+                }
 
+                // The signing key now exists, but the certificate that gives it
+                // a purpose does not. Everything from here on can throw --- a
+                // subject the DN parser refuses, a CSR that will not build, a CA
+                // that will not sign --- and none of it cleans up after itself,
+                // so an orphaned alias and key row would survive with nothing
+                // pointing at them and nothing to notice.
+                try {
                     val subjectParts = mutableListOf("CN=$cn")
                     if (org.isNotEmpty()) subjectParts.add("O=$org")
                     val x500Name = X500Name(subjectParts.joinToString(", "))

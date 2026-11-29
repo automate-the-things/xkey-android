@@ -278,10 +278,16 @@ class LocalGenerateKeyMlDsaHandlerTest {
         val unitSource = java.io.File(root, "crypto/MlDsaKeyCommit.kt").readText()
         val calls = generateCall.findAll(unitSource).map { it.range.first }.toList()
         assertEquals("one generateMlDsaKey call", 1, calls.size)
-        val nonCancellable = unitSource.indexOf("withContext(NonCancellable)")
-        assertTrue("the generation is outside the NonCancellable unit", nonCancellable in 0 until calls[0])
-        assertTrue("the row commit is not in the same unit", unitSource.indexOf("commit(", calls[0]) > calls[0])
+        // The generation is the generate step of the one creation unit, which
+        // runs it and the row commit under NonCancellable.
+        val step = unitSource.indexOf("createKeyAndCommit(")
+        assertTrue("the generation is outside the creation unit", step in 0 until calls[0])
+        assertTrue("the row commit is not in the same unit", unitSource.indexOf("commit = commit", calls[0]) > calls[0])
         assertTrue("uncommitted material is not removed", unitSource.indexOf("deleteGeneralKey(", calls[0]) > calls[0])
+        val commitUnit = java.io.File(root, "crypto/KeyCreationCommit.kt").readText()
+        val nonCancellable = commitUnit.indexOf("withContext(NonCancellable)")
+        assertTrue("the creation unit is not NonCancellable", nonCancellable >= 0)
+        assertTrue("the unit does not commit what it generates", commitUnit.indexOf("commit(generate())", nonCancellable) > nonCancellable)
 
         val unitCall = Regex("""(?<!fun <T> KeystoreManager)\.generateMlDsaKeyAndCommit\(""")
         val users = root.walk()
