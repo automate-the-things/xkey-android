@@ -231,6 +231,36 @@ class LegacySignUserVerificationTest {
     }
 
     @Test
+    fun `a local sign that needs verification with nothing to prompt is refused`() = runTest {
+        val context = mockk<Context>(relaxed = true)
+        every { context.getSystemService(Context.KEYGUARD_SERVICE) } returns
+            mockk<KeyguardManager>(relaxed = true)
+        every { context.getSystemService(NotificationManager::class.java) } returns
+            mockk<NotificationManager>(relaxed = true)
+        val pairedDevices = mockk<PairedDeviceRepository>()
+        every { pairedDevices.lookupDevice(any()) } returns DeviceLookup.Paired(
+            mockk<PairedDeviceData>(relaxed = true) {
+                every { requireAttestationForKeyUse } returns false
+            }
+        )
+        handler = RequestHandler(
+            context = context,
+            keystoreManager = keystore,
+            biometricLauncher = null,
+            sessionAuthManager = sessions,
+            pairedDeviceRepository = pairedDevices,
+            pinManager = mockk(relaxed = true)
+        ).also { it.setConnectedDevicePublicKeyHex(PEER) }
+        settings(BiometricAuthMode.TIME_WINDOW)
+
+        val response = localSign(uvRequired = true)
+
+        assertEquals(ErrorCodes.OPERATION_DENIED, response.error?.code)
+        coVerify(exactly = 0) { keystore.signApproved(any(), any(), any(), any(), any()) }
+        coVerify(exactly = 0) { keystore.signWithoutBiometric(any(), any(), any()) }
+    }
+
+    @Test
     fun `with verification disabled a signature is not reported verified`() = runTest {
         handler.updateSettings(
             BiometricSettingsData(uvPolicy = UserVerificationPolicy.DISABLED, authMode = BiometricAuthMode.TIME_WINDOW)

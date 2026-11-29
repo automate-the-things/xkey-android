@@ -988,7 +988,7 @@ class RequestHandler(
                         dataHash = dataHash
                     )
                 }
-                userVerified = currentSettings.uvPolicy == UserVerificationPolicy.REQUIRED
+                userVerified = userVerifiedBy(promptCompleted = false)
                 Log.d(TAG, "Signed without biometric prompt (cached auth or UV disabled)")
             } catch (e: BiometricRequiredException) {
                 // Key requires biometric but SessionAuthManager said we don't need it
@@ -1076,7 +1076,7 @@ class RequestHandler(
                     val signatureBase64 = Base64.getEncoder().encodeToString(signature)
                     val result = SignResult(
                         signature = signatureBase64,
-                        userVerified = true
+                        userVerified = userVerifiedBy(promptCompleted = true)
                     )
 
                     Log.i(TAG, "Signed data for credential: ${signParams.credentialId} (via crypto-bound launcher)")
@@ -1094,9 +1094,10 @@ class RequestHandler(
                     // A PER_SESSION session that has not been approved yet always prompts: the
                     // Keystore window may still be open from an earlier session (a USB detach and
                     // reattach, #134), and that approval does not carry over.
-                    val sessionUnapproved = currentSettings.authMode == BiometricAuthMode.PER_SESSION &&
-                        sessionAuthManager?.isBiometricRequired(currentSettings, requestSessionId()) != false
-                    if (!sessionUnapproved) try {
+                    // More generally, a signature made without a prompt stands only on
+                    // the session manager's evidence: an open verification window or an
+                    // approved session. Without it, the request always prompts.
+                    if (userVerifiedBy(promptCompleted = false)) try {
                         Log.d(TAG, "Trying signWithoutBiometric (optimistic for TIME_WINDOW/PER_SESSION)")
                         val signature = keyPolicyStore.withUsableKey(signParams.credentialId, signKind) {
                             requirePasskeyUse(signParams.credentialId, peer)
@@ -1110,7 +1111,7 @@ class RequestHandler(
                         val signatureBase64 = Base64.getEncoder().encodeToString(signature)
                         val result = SignResult(
                             signature = signatureBase64,
-                            userVerified = true
+                            userVerified = userVerifiedBy(promptCompleted = false)
                         )
 
                         Log.i(TAG, "Signed data for credential: ${signParams.credentialId} (within auth window, no biometric needed)")
@@ -1162,7 +1163,7 @@ class RequestHandler(
                     val signatureBase64 = Base64.getEncoder().encodeToString(signature)
                     val result = SignResult(
                         signature = signatureBase64,
-                        userVerified = true
+                        userVerified = userVerifiedBy(promptCompleted = true)
                     )
 
                     Log.i(TAG, "Signed data for credential: ${signParams.credentialId} (via generic biometric + sign)")
@@ -1180,26 +1181,56 @@ class RequestHandler(
             // The activity's own prompt answers no launcher request; it takes
             // its queue turn, and the notification only wakes the phone for it.
             // Its turn first, then the key's use (#255 review r4).
+            // Whether this request showed a prompt: the key's own, or the one
+            // shown when the key signed silently with no window or approved
+            // session to stand on.
+            var prompted = false
+            val onTurn: (String) -> Unit = { key ->
+                prompted = true
+                notice.wake(key)
+            }
             val signature = keyPolicyStore.withKeyUseInOneTurn(signParams.credentialId, signKind, "sign") {
                 requirePasskeyUse(signParams.credentialId, peer)
-                keystoreManager.sign(
+                val first = keystoreManager.sign(
                     credentialId = signParams.credentialId,
                     kind = signKind,
                     dataHash = dataHash,
                     biometricHelper = helper,
                     title = "xKey Authentication",
                     subtitle = "Verify your identity to sign",
-                    onTurn = notice::wake
+                    onTurn = onTurn
                 )
+                if (prompted || userVerifiedBy(promptCompleted = false)) {
+                    first
+                } else {
+                    // The key signed with no prompt and nothing to stand on:
+                    // that signature is dropped, the user verifies on this
+                    // turn, and the key signs again.
+                    helper.authenticateWithoutCrypto(
+                        title = "xKey Authentication",
+                        subtitle = "Verify your identity to sign",
+                        onTurn = onTurn
+                    )
+                    prompted = true
+                    keystoreManager.sign(
+                        credentialId = signParams.credentialId,
+                        kind = signKind,
+                        dataHash = dataHash,
+                        biometricHelper = helper,
+                        title = "xKey Authentication",
+                        subtitle = "Verify your identity to sign",
+                        onTurn = onTurn
+                    )
+                }
             }
 
-            // Record successful authentication for session tracking
-            sessionAuthManager?.recordAuthentication(requestSessionId())
+            // Only a prompt this request completed is an authentication to record.
+            if (prompted) sessionAuthManager?.recordAuthentication(requestSessionId())
 
             val signatureBase64 = Base64.getEncoder().encodeToString(signature)
             val result = SignResult(
                 signature = signatureBase64,
-                userVerified = true
+                userVerified = userVerifiedBy(promptCompleted = prompted)
             )
 
             Log.i(TAG, "Signed data for credential: ${signParams.credentialId} (via crypto-bound helper)")
@@ -2200,6 +2231,8 @@ class RequestHandler(
         val selected = keyDao.getByKeyId(signParams.keyId)?.let { approvalSnapshot(it, signingAlias) }
         val unlistedDer = if (selected == null) keystoreManager.publicKeyDERAt(signingAlias) else null
         val launcher = biometricLauncher
+        // Whether the key's own prompt ran for this request.
+        var cryptoPrompted = false
         // The per-operation prompt reserves the key's use once its turn has come (#255 review at 9b6c00f5).
         val promptSigner: ((reserve: suspend () -> Unit) -> com.automatethethings.xkey.crypto.CryptoObjectSigner)? = if (perOperation && launcher != null) {
             { reserve ->
@@ -2215,7 +2248,10 @@ class RequestHandler(
                         keyAlias = alias,
                         onLaunch = notice.onLaunch,
                         signatureAlgorithm = jcaAlgorithm
-                    ).also { sessionAuthManager?.recordAuthentication(requestSessionId()) }
+                    ).also {
+                        cryptoPrompted = true
+                        sessionAuthManager?.recordAuthentication(requestSessionId())
+                    }
                 } finally {
                     notice.close()
                 }
@@ -2240,6 +2276,14 @@ class RequestHandler(
             } finally {
                 notice.close()
             }
+        }
+        // Verification is due and nothing here can verify the user: refused,
+        // never signed as if verified.
+        if (biometricRequired && !approved && promptSigner == null) {
+            throw ProtocolException(
+                "User verification is required but no prompt is available",
+                errorCode = ErrorCodes.OPERATION_DENIED
+            )
         }
         if (approved && selected == null && !keystoreManager.generalKeyExists(signParams.keyId)) {
             throw ProtocolException("Key not found: ${signParams.keyId}", errorCode = ErrorCodes.KEY_NOT_FOUND)
@@ -2335,7 +2379,7 @@ class RequestHandler(
         val result = LocalSignResult(
             signature = Base64.getEncoder().encodeToString(signature),
             algorithm = signAlgorithm,
-            userVerified = biometricRequired || currentSettings.uvPolicy == UserVerificationPolicy.REQUIRED
+            userVerified = userVerifiedBy(promptCompleted = approved || cryptoPrompted)
         )
 
         Log.i(TAG, "Signed data with key: ${signParams.keyId}, algo=$signAlgorithm")
@@ -4308,6 +4352,19 @@ class RequestHandler(
         }
     }
 
+    /**
+     * Whether this request's signature verified the user: a prompt the
+     * request completed ([promptCompleted]), or, with verification on, a
+     * window or approved session the session manager still holds for this
+     * session. The request asking for verification is not evidence that it
+     * happened, and neither is the path a signature took.
+     */
+    private suspend fun userVerifiedBy(promptCompleted: Boolean): Boolean =
+        promptCompleted || (
+            currentSettings.uvPolicy != UserVerificationPolicy.DISABLED &&
+                sessionAuthManager?.isBiometricRequired(currentSettings, requestSessionId()) == false
+            )
+
     /** The one share decision ([SharePermission]), shared with every outbound share path. */
     private val sharePermission by lazy { SharePermission(keySharingPolicyDao, pairedDeviceRepository, keyPolicyStore) }
 
@@ -4391,7 +4448,7 @@ class RequestHandler(
                     onLaunch = notice.onLaunch
                 )
                 sessionAuthManager?.recordAuthentication(requestSessionId())
-                userVerified = true
+                userVerified = userVerifiedBy(promptCompleted = true)
             } finally {
                 notice.close()
             }
