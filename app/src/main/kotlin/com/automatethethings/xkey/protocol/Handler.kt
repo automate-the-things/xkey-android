@@ -4705,6 +4705,11 @@ class RequestHandler(
      * counter taken, so the one prompt both checks the user and authorizes
      * the signature over the data it was shown.
      *
+     * With user verification turned off ([UserVerificationPolicy.DISABLED])
+     * and not required by the relying party, any other passkey's prompt asks
+     * only that the owner confirm presence, with no biometric, and the
+     * assertion claims UP and not UV ([AssertionUserCheck.PRESENT]).
+     *
      * With no launcher, or a prompt that is cancelled or fails, nothing is
      * signed and the counter does not move.
      *
@@ -4786,9 +4791,31 @@ class RequestHandler(
         // signs nothing until the user authenticates in it, and then only the
         // data it was shown, so that prompt is the check. Any other key takes
         // this assertion's own prompt first; a cached approval never stands in.
+        // With user verification turned off and not required by the relying
+        // party, that prompt asks only for presence, never a biometric, so a
+        // phone with none enrolled still answers, and the flags claim no
+        // verification.
         val perOperation = keystoreManager.isPerOperationKey(asApproved.alias)
+        val presenceOnly = !perOperation &&
+            currentSettings.uvPolicy == UserVerificationPolicy.DISABLED &&
+            !assertionParams.userVerificationRequired
         val check = if (perOperation) {
             AssertionUserCheck.KEY_BOUND
+        } else if (presenceOnly) {
+            val notice = OwnNotifications(operationType = "sign", rpName = entity.rpName)
+            try {
+                val confirmed = launcher.requestAccountChoice(
+                    title = "xKey Authentication",
+                    subtitle = "Confirm you are present to use this passkey for ${entity.rpName ?: assertionParams.rpId}",
+                    accounts = listOf("Confirm"),
+                    showOnLockScreen = showOnLockScreen,
+                    onLaunch = notice.onLaunch
+                )
+                if (confirmed != 0) throw UserCancelledException()
+                AssertionUserCheck.PRESENT
+            } finally {
+                notice.close()
+            }
         } else {
             val notice = OwnNotifications(operationType = "sign", rpName = entity.rpName)
             try {
@@ -6559,7 +6586,14 @@ private enum class AssertionUserCheck(val present: Boolean, val verified: Boolea
     VERIFIED(present = true, verified = true),
 
     /** The key signs only through the prompt that verifies the user for this one signature. */
-    KEY_BOUND(present = true, verified = true)
+    KEY_BOUND(present = true, verified = true),
+
+    /**
+     * The owner confirmed on the phone that they are present, with no
+     * biometric or device credential: user verification is turned off and
+     * the relying party did not require it.
+     */
+    PRESENT(present = true, verified = false)
 }
 
 /**

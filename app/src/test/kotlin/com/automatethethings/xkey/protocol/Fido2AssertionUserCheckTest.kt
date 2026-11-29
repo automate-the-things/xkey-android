@@ -25,6 +25,7 @@ import com.automatethethings.xkey.auth.BiometricActivityLauncher
 import com.automatethethings.xkey.auth.SessionAuthManager
 import com.automatethethings.xkey.credential.UserVerificationCompliance
 import com.automatethethings.xkey.crypto.BiometricRequiredException
+import com.automatethethings.xkey.crypto.BiometricUnavailableException
 import com.automatethethings.xkey.crypto.CryptoObjectSigner
 import com.automatethethings.xkey.crypto.KeystoreManager
 import com.automatethethings.xkey.crypto.UserCancelledException
@@ -229,15 +230,83 @@ class Fido2AssertionUserCheckTest {
     }
 
     @Test
-    fun aDisabledVerificationPolicyStillPromptsBeforeClaimingPresence() = runTest {
+    fun aDisabledVerificationPolicyAsksOnlyForPresenceOnAPhoneWithNoBiometric() = runTest {
+        noBiometric()
+        coEvery { biometricLauncher.requestAccountChoice(any(), any(), any(), any(), any()) } returns 0
         val handler = handler(SessionAuthManager(clock = { NOW }))
         handler.updateSettings(BiometricSettingsData(uvPolicy = UserVerificationPolicy.DISABLED))
 
         val response = withConnection { assertion(handler, userVerificationRequired = false) }
 
         assertNull("no error expected: ${response.error?.message}", response.error)
+        assertGenericPrompts(0)
+        assertPresencePrompts(1)
+        val flags = flagsOf(response)
+        assertTrue("user presence is claimed", flags and UserVerificationCompliance.FLAG_UP != 0)
+        assertTrue("user verification is not claimed", flags and UserVerificationCompliance.FLAG_UV == 0)
+    }
+
+    @Test
+    fun aDisabledVerificationPolicyWhosePresenceCheckIsCancelledSignsNothing() = runTest {
+        noBiometric()
+        coEvery { biometricLauncher.requestAccountChoice(any(), any(), any(), any(), any()) } returns null
+        val handler = handler(SessionAuthManager(clock = { NOW }))
+        handler.updateSettings(BiometricSettingsData(uvPolicy = UserVerificationPolicy.DISABLED))
+
+        val response = withConnection { assertion(handler, userVerificationRequired = false) }
+
+        assertNotNull("a cancelled presence check is refused", response.error)
+        assertPresencePrompts(1)
+        assertGenericPrompts(0)
+    }
+
+    @Test
+    fun aDisabledVerificationPolicyStillVerifiesWhenTheRelyingPartyRequiresIt() = runTest {
+        noBiometric()
+        coEvery { biometricLauncher.requestAccountChoice(any(), any(), any(), any(), any()) } returns 0
+        val handler = handler(SessionAuthManager(clock = { NOW }))
+        handler.updateSettings(BiometricSettingsData(uvPolicy = UserVerificationPolicy.DISABLED))
+
+        val response = withConnection { assertion(handler, userVerificationRequired = true) }
+
+        assertNotNull("required verification with no biometric is refused", response.error)
         assertGenericPrompts(1)
-        assertTrue(flagsOf(response) and UserVerificationCompliance.FLAG_UP != 0)
+        assertPresencePrompts(0)
+    }
+
+    @Test
+    fun aDisabledVerificationPolicyLeavesAPerOperationPasskeyOnItsKeyBoundPrompt() = runTest {
+        perOperationKey()
+        coEvery {
+            biometricLauncher.requestCryptoSignatureOnTurn(any(), any(), any(), any(), any(), any(), any(), any())
+        } coAnswers {
+            val data = secondArg<suspend () -> ByteArray>()()
+            signed += data
+            SIGNATURE
+        }
+        val handler = handler(SessionAuthManager(clock = { NOW }))
+        handler.updateSettings(BiometricSettingsData(uvPolicy = UserVerificationPolicy.DISABLED))
+
+        val response = withConnection { assertion(handler, userVerificationRequired = false) }
+
+        assertNull("no error expected: ${response.error?.message}", response.error)
+        assertPresencePrompts(0)
+        assertGenericPrompts(0)
+        assertKeyBoundPrompts(1)
+        assertTrue(flagsOf(response) and UserVerificationCompliance.FLAG_UV != 0)
+    }
+
+    /** A launcher on a phone with no enrolled biometric: its biometric prompt never shows. */
+    private fun noBiometric() {
+        coEvery {
+            biometricLauncher.requestAuthentication(any(), any(), any(), any(), any())
+        } throws BiometricUnavailableException("no biometric enrolled")
+    }
+
+    private fun assertPresencePrompts(expected: Int) {
+        coVerify(exactly = expected) {
+            biometricLauncher.requestAccountChoice(any(), any(), any(), any(), any())
+        }
     }
 
     // -----------------------------------------------------------------
