@@ -5278,7 +5278,19 @@ class RequestHandler(
             return Response.error(request.id, ErrorCodes.INVALID_PARAMS, "Missing key_id")
         }
         val peerPublicKeyHex = requireConfirmedPeer("importSharedKey")
+        // The reply discloses what the key's sharing permission gates, so the
+        // served transport admits it only while the permission is unchanged
+        // since before it was first read. Without a reply scope nothing could
+        // check that at admission: nothing is disclosed (fails closed).
+        val reply = currentCoroutineContext()[SharePermissionLedger.ReplyScope]
+            ?: return Response.error(
+                request.id, ErrorCodes.OPERATION_DENIED, "importSharedKey is answered only on a served connection"
+            )
+        // Runs if admission refuses the reply, so the audit never holds only
+        // the success record of an export that was not sent.
+        var refusedAtAdmission: (() -> Unit)? = null
         return try {
+            reply.baseline(keyId) { refusedAtAdmission?.invoke() }
             // The share permission is decided before the key is read: for a
             // refused peer the read only tells which kind of key is refused,
             // and the software material it decrypted is zeroed at once.
@@ -5355,6 +5367,18 @@ class RequestHandler(
                     deviceId = peerPublicKeyHex,
                     deviceName = peerName
                 )
+                refusedAtAdmission = {
+                    AuditLogger.logKeyExported(
+                        keyId = keyId,
+                        keyLabel = entity.label,
+                        keyType = keyType,
+                        format = format,
+                        deviceId = peerPublicKeyHex,
+                        deviceName = peerName,
+                        success = false,
+                        errorMessage = "The sharing permission of $keyId was revoked before the reply was sent"
+                    )
+                }
                 Response.success(request.id, result)
             } finally {
                 software?.material?.fill(0)

@@ -345,7 +345,7 @@ class ImportSharedKeyRefusalTest {
         source = "software"
     )
 
-    private suspend fun served(): ByteArray =
+    private suspend fun served(): ByteArray = com.automatethethings.xkey.remote.SharePermissionLedger.withReplyScope {
         withContext(RequestHandler.servedConnection(SessionBindingProvider { null }, PEER, "test:connection")) {
             handler.handleRawRequest(
                 Request(
@@ -355,6 +355,7 @@ class ImportSharedKeyRefusalTest {
                 ).toJson()
             )
         }
+    }
 
     private companion object {
         const val KEY_ID = "shared-sym"

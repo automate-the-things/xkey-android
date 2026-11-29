@@ -23,6 +23,8 @@ import com.automatethethings.xkey.remote.ConnectedDesktop
 import com.automatethethings.xkey.remote.ConnectionSenders
 import com.automatethethings.xkey.remote.launchCleanup
 import com.automatethethings.xkey.remote.SessionSender
+import com.automatethethings.xkey.remote.SharePermissionLedger
+import com.automatethethings.xkey.remote.SharePermissionRevokedException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -1591,7 +1593,18 @@ class GattServer(
      * Routes the decrypted [plaintext] that arrived on [session] and sends
      * its answer, unless the peer disconnected meanwhile.
      */
-    private suspend fun answerMessage(device: BluetoothDevice, session: NoiseSession, plaintext: ByteArray) {
+    private suspend fun answerMessage(device: BluetoothDevice, session: NoiseSession, plaintext: ByteArray) =
+        // The request and its reply share one reply scope: a handler whose
+        // reply discloses what a key's sharing permission gates takes the
+        // key's baseline from it, and admission checks it.
+        SharePermissionLedger.withReplyScope { reply -> answerMessage(device, session, plaintext, reply) }
+
+    private suspend fun answerMessage(
+        device: BluetoothDevice,
+        session: NoiseSession,
+        plaintext: ByteArray,
+        reply: SharePermissionLedger.ReplyScope,
+    ) {
         // The request runs as a job of this session, so unpairing the desktop
         // cancels it even while it waits on the user's approval.
         val response: ByteArray = try {
@@ -1626,11 +1639,31 @@ class GattServer(
         }
 
         try {
-            sendOnSession(session, device, response, revalidatePeer = false)
+            try {
+                sendOnSession(session, device, response, revalidatePeer = false, check = reply::requireUnchanged)
+            } catch (e: SharePermissionRevokedException) {
+                // A key's sharing permission was revoked after the handler
+                // decided it: the reply is refused and the peer is told so,
+                // on the same connection.
+                Log.w(TAG, "Response refused at admission: ${e.message}")
+                reply.refused()
+                sendOnSession(session, device, deniedReply(plaintext), revalidatePeer = false)
+            }
             Log.i(TAG, "handleApplicationMessage: response sent successfully")
         } catch (e: java.io.IOException) {
             Log.w(TAG, "Response not sent: ${e.message}")
         }
+    }
+
+    /** The OPERATION_DENIED reply to [request], sent in place of a reply admission refused. */
+    private fun deniedReply(request: ByteArray): ByteArray {
+        val requestText = String(request, Charsets.UTF_8)
+        return ProtocolResponse.error(
+            RpcId.read(requestText) ?: RpcId.NULL,
+            ErrorCodes.OPERATION_DENIED,
+            "The key's sharing permission was revoked before the reply was sent",
+            generation = readGeneration(requestText)
+        ).toJson()
     }
 
     /**

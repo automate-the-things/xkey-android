@@ -107,6 +107,9 @@ class ImportSharedKeyReplyAdmissionTest {
     /** Every success=false key export record. */
     private val refusalsAudited = AtomicInteger()
 
+    /** The error message of every success=false key export record. */
+    private val refusalMessages = java.util.concurrent.CopyOnWriteArrayList<String?>()
+
     @Before
     fun setUp() {
         NoiseTestKeyStore.install()
@@ -129,7 +132,11 @@ class ImportSharedKeyReplyAdmissionTest {
         }
         mockkObject(AuditLogger)
         every { AuditLogger["log"](any<AuditLogEntity>()) } answers {
-            if (!firstArg<AuditLogEntity>().success) refusalsAudited.incrementAndGet()
+            val entry = firstArg<AuditLogEntity>()
+            if (!entry.success) {
+                refusalMessages += entry.errorMessage
+                refusalsAudited.incrementAndGet()
+            }
             Unit
         }
         every { AuditLogger.logDeviceUnpaired(any(), any()) } just runs
@@ -237,6 +244,100 @@ class ImportSharedKeyReplyAdmissionTest {
         assertEquals("the held reply must be denied: $reply", ErrorCodes.OPERATION_DENIED, reply.optJSONObject("error")?.optInt("code"))
         assertEquals("the denial answers the request", 1, reply.optInt("id"))
         assertConnectionGoesOn(desktop)
+    }
+
+    /**
+     * The revoke commits while the reply waits for the connection's send
+     * lock: admission still refuses it.
+     */
+    @Test
+    fun anExportReplyRevokedWhileWaitingOnTheSendLockCarriesNoMaterial() = runBlocking<Unit> {
+        val desktop = connectPaired()
+        revokeOnce { pairing.beforeSendLockForTest = it }
+
+        val reply = withContext(Dispatchers.IO) { desktop.request(MethodNames.LOCAL_IMPORT_SHARED_KEY, 1, params()) }
+        pairing.beforeSendLockForTest = null
+
+        assertNoMaterial(reply)
+        assertEquals("the held reply must be denied: $reply", ErrorCodes.OPERATION_DENIED, reply.optJSONObject("error")?.optInt("code"))
+        assertConnectionGoesOn(desktop)
+    }
+
+    /**
+     * A revoke that commits after the reply was admitted does not refuse it:
+     * the reply was sent under the permission it was decided with.
+     */
+    @Test
+    fun aRevokeAfterAdmissionDoesNotRefuseTheReply() = runBlocking<Unit> {
+        val desktop = connectPaired()
+        revokeOnce { pairing.afterAdmissionForTest = it }
+
+        val reply = withContext(Dispatchers.IO) { desktop.request(MethodNames.LOCAL_IMPORT_SHARED_KEY, 1, params()) }
+        pairing.afterAdmissionForTest = null
+
+        assertEquals(Base64.getEncoder().encodeToString(secret()), reply.getJSONObject("result").getString("wrapped_key"))
+        assertEquals("an admitted reply is not audited as refused", 0, refusalsAudited.get())
+    }
+
+    /** A reply refused at admission leaves a refused key export record. */
+    @Test
+    fun aReplyRefusedAtAdmissionIsAuditedAsRefused() = runBlocking<Unit> {
+        val desktop = connectPaired()
+        revokeOnce { pairing.beforeAdmissionForTest = it }
+
+        withContext(Dispatchers.IO) { desktop.request(MethodNames.LOCAL_IMPORT_SHARED_KEY, 1, params()) }
+        pairing.beforeAdmissionForTest = null
+
+        assertEquals("one refused export record: $refusalMessages", 1, refusalsAudited.get())
+        assertTrue(
+            "the record names the revoke: $refusalMessages",
+            refusalMessages.single()?.contains("revoked before the reply was sent") == true
+        )
+    }
+
+    /** The ledger holds no baseline once a reply was sent or refused. */
+    @Test
+    fun theLedgerRetainsNothingAfterASentOrRefusedReply() = runBlocking<Unit> {
+        val before = SharePermissionLedger.retainedKeyCount()
+        val desktop = connectPaired()
+
+        withContext(Dispatchers.IO) { desktop.request(MethodNames.LOCAL_IMPORT_SHARED_KEY, 1, params()) }
+        assertEquals("a sent reply leaves no baseline", before, SharePermissionLedger.retainedKeyCount())
+
+        revokeOnce { pairing.beforeAdmissionForTest = it }
+        withContext(Dispatchers.IO) { desktop.request(MethodNames.LOCAL_IMPORT_SHARED_KEY, 2, params()) }
+        pairing.beforeAdmissionForTest = null
+        assertEquals("a refused reply leaves no baseline", before, SharePermissionLedger.retainedKeyCount())
+    }
+
+    /**
+     * A handler call outside a transport's reply scope cannot export: the
+     * reply could not be checked at admission, so the handler refuses.
+     */
+    @Test
+    fun anExportOutsideAReplyScopeIsRefused() = runBlocking<Unit> {
+        val peer = "bb22".repeat(16)
+        repo.addDevice(peer, "direct")
+
+        val raw = withContext(
+            RequestHandler.servedConnection(
+                com.automatethethings.xkey.protocol.SessionBindingProvider { null },
+                peer,
+                "test:direct"
+            )
+        ) {
+            handler.handleRawRequest(
+                com.automatethethings.xkey.protocol.Request(
+                    id = 7,
+                    method = MethodNames.LOCAL_IMPORT_SHARED_KEY,
+                    params = params()
+                ).toJson()
+            )
+        }
+        val reply = JSONObject(String(raw, Charsets.UTF_8))
+
+        assertNoMaterial(reply)
+        assertEquals("an unscoped export must be denied: $reply", ErrorCodes.OPERATION_DENIED, reply.optJSONObject("error")?.optInt("code"))
     }
 
     private fun params() = JSONObject().put("key_id", KEY_ID)

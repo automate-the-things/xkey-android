@@ -1705,8 +1705,10 @@ class KeyShareAuditTest {
 
     /** Handles [request] as one arriving on a served connection whose peer is [peer]. */
     private suspend fun served(request: ByteArray, peer: String? = PEER, connection: String = "test:connection"): ByteArray =
-        withContext(RequestHandler.servedConnection(SessionBindingProvider { null }, peer, connection)) {
-            handler.handleRawRequest(request)
+        com.automatethethings.xkey.remote.SharePermissionLedger.withReplyScope {
+            withContext(RequestHandler.servedConnection(SessionBindingProvider { null }, peer, connection)) {
+                handler.handleRawRequest(request)
+            }
         }
 
     private fun givenSoftwareKey(

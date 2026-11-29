@@ -337,8 +337,10 @@ class SetKeyPolicyHandlerTest {
 
     /** Handles [request] as one arriving on a served connection whose peer is [callerPeer]. */
     private suspend fun RequestHandler.handleFromCaller(request: Request, callerPeer: String?): Response =
-        withContext(RequestHandler.servedConnection(SessionBindingProvider { null }, callerPeer, "caller")) {
-            handleRequest(request)
+        com.automatethethings.xkey.remote.SharePermissionLedger.withReplyScope {
+            withContext(RequestHandler.servedConnection(SessionBindingProvider { null }, callerPeer, "caller")) {
+                handleRequest(request)
+            }
         }
 
     private fun assertUpdated(response: Response) {
