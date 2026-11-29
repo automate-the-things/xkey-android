@@ -457,6 +457,21 @@ jobs:
       # An incomplete review is not a finding (code-review v5.12.15).
       - name: Code review incomplete-review tests
         run: python3 -I scripts/testdata/code-review-v51215-tests.py .github/workflows/code-review.yml
+      # Auto-merge is never armed on a held PR (code-review v5.12.16).
+      - name: Code review merge-hold tests
+        run: python3 -I scripts/testdata/code-review-v51216-tests.py .github/workflows/code-review.yml
+      # Fix and revert branches are in review scope (code-review v5.12.17).
+      - name: Code review fix-branch tests
+        run: python3 -I scripts/testdata/code-review-v51217-tests.py .github/workflows/code-review.yml
+      # A newer head cancels the PR's older run, a label run is alone (code-review v5.12.18).
+      # The copy reads code-review.yml beside its testdata directory, so it runs from that layout.
+      - name: Code review concurrency-group tests
+        run: |
+          d=$(mktemp -d)
+          mkdir "$d/testdata"
+          cp scripts/testdata/code-review-v51218-tests.py "$d/testdata/"
+          cp .github/workflows/code-review.yml "$d/code-review.yml"
+          python3 -I "$d/testdata/code-review-v51218-tests.py"
 
   # Every stage runs in the project's own devcontainer image and no other. One
   # image job builds the images once from build/docker/devcontainer/Dockerfile

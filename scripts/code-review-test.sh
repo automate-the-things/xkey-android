@@ -2,7 +2,7 @@
 # shellcheck disable=SC2016,SC2154 # workflow text is matched literally; extract assigns by name
 # code-review-test.sh -- regression fixtures for .github/workflows/code-review.yml
 # (template v5.10.10, v5.10.11, v5.12.5, v5.12.6, v5.12.7, v5.12.8, v5.12.9,
-# v5.12.10 and v5.12.11).
+# v5.12.10, v5.12.11 and v5.12.12, as of v5.12.18).
 #
 # pull_request_target runs the base branch's copy of the workflow, so a change
 # to it is never exercised by its own pull request's review run. These
@@ -26,9 +26,9 @@
 #      and large reviews, a wait past 600 s), and dies when no time is left or
 #      the start time is unreadable or not a number. The clock (date +%s) and
 #      flock are stubbed.
-#   F. The gate (v5.12.6) reads the twins once and never waits: an APPROVED
-#      head passes with a twin queued; otherwise a twin whose `Codex review`
-#      is queued or in progress fails it at once (exit 3), naming the run; no
+#   F. The gate (v5.12.6) reads the twins once and never waits: a twin whose
+#      `Codex review` is queued or in progress fails it at once (exit 3),
+#      naming the run, an APPROVED head or not (v5.12.12); no
 #      twin and no approval fails as before; a failed or unreadable list of
 #      runs or jobs fails closed. Its timeout is 10 minutes. The gate's own
 #      get() runs against a stub curl that answers from fixtures. v5.12.11:
@@ -52,6 +52,7 @@
 #      nothing when the event's head is not the live head or the PR is
 #      closed. Its token is actions: write and pull-requests: read, its
 #      timeout 5 minutes. An API error is a warning and the step exits 0.
+#      v5.12.12: each run list is read by page.
 #   I. Which jobs take a runner (v5.12.9, v5.12.10, v5.12.11): each job's
 #      `if:` and the gate's name are read out of the workflow and evaluated
 #      with jq against event contexts. A draft takes no runner; review runs
@@ -60,6 +61,12 @@
 #      (v5.12.11) runs on every non-draft event of an open PR; the gate runs
 #      on every non-draft event, always as `Code Review (codex)`, and a
 #      skipped gate never carries that name; a fork's head starts no review.
+#   J. Every merge-guarding workflow is protected (Y-3): the set is derived
+#      from .github/workflows/ (a merge or auto-merge call, a call that opens
+#      or reopens a pull request, CI_FILE, a first line naming a gate), and
+#      each stem must be in the guard's PROTECTED or hold a PROTECTED_WORDS
+#      word. A guard copy without revert-red-main, and an added unprotected
+#      workflow that merges, both fail.
 #
 # Needs bash and jq (the lint-gates job has no python3).
 # CODE_REVIEW_WORKFLOW overrides the workflow path (for a mutation check).
@@ -575,14 +582,22 @@ gate_run() {
 reads() { jq -Rrs --arg p "$1" 'split("\n") | map(select(. == $p)) | length' "${G}/urls"; }
 twin_msg() { echo "the Codex review of ${SHA} runs in run $1; that run's gate posts this head's check (verdict here: $2;"; }
 
-# (a) An APPROVED head passes, a twin queued or not.
+# (a) An APPROVED head with no twin passes. v5.12.12: an APPROVED head fails
+# closed while a twin's review of it is queued (a requested re-review), exit 3
+# and no sleep, naming the twin; the twin's gate posts the head's check.
+gate_setup
+gverdict APPROVED
+gate_run
+check "F an approved head with no twin passes" \
+	"${RC} $(yn contains "${OUT}" "${REVIEWER} approved ${SHA}.") $(yn contains "${OUT}" SLEPT)" "0 yes no"
 gate_setup
 grun "${RUNS_Q}" 501 "${mine}"
 gjobs 501 queued
 gverdict APPROVED
 gate_run
-check "F an approved head passes with a twin's review queued" \
-	"${RC} $(yn contains "${OUT}" "${REVIEWER} approved ${SHA}.") $(yn contains "${OUT}" SLEPT)" "0 yes no"
+check "F an approved head fails closed with a twin's review queued, naming the twin" \
+	"${RC} $(yn contains "${OUT}" "$(twin_msg 501 APPROVED)") $(yn contains "${OUT}" "${REVIEWER} approved ${SHA}.") $(yn contains "${OUT}" SLEPT)" \
+	"3 yes no no"
 
 # (b) Not approved while a twin's review of the head is queued or in progress:
 # the gate fails at once (exit 3, no sleep), naming the twin.
@@ -947,7 +962,9 @@ SUP_START=$'\n      - name: Cancel this PR\'s runs on an older head\n        run
 SUP_END=$'done <<<"$older"\n'
 extract sup "${WORKFLOW}" "${SUP_START}" "${SUP_END}" "the supersede step"
 printf '%s' "${sup}${SUP_END}" > "${T}/sup.sh"
-sup_list() { printf '/actions/workflows/3/runs?event=pull_request_target&status=%s&per_page=100' "$1"; }
+# v5.12.12: the step reads every page of each list (at most 10); a page of
+# fewer than 100 runs ends it, so these fixtures are page 1.
+sup_list() { printf '/actions/workflows/3/runs?event=pull_request_target&status=%s&per_page=100&page=1' "$1"; }
 sup_setup() { # PR 12 open at ${SHA}; no run listed
 	rm -rf "${G}"
 	mkdir -p "${G}"
@@ -1150,6 +1167,69 @@ check "I review and review-opencode keep the shared condition (an unrelated labe
 # A fork's head never takes the codex runner (v5.10.6), under the shared condition.
 fork_ctx=$(ctx "${GH}" opened "" false | jq -c '.github.event.pull_request.head.repo.full_name = "fork/r"')
 check "I a fork's head starts no review" "$(b01 "$(jq -n --argjson x "${fork_ctx}" "\$x | (${IF_REVIEW})")")" 0
+
+# J. Every merge-guarding workflow is protected (Y-3). The set is derived from
+# the workflow files: a merge or auto-merge call, a call that opens, reopens or
+# readies a pull request, the guard's CI_FILE, or a first line that names the
+# workflow a gate. Each one must be in PROTECTED or hold a PROTECTED_WORDS word.
+MERGE_CALL_RE='gh pr merge|/pulls/[^ \n]*/merge|enablePullRequestAutoMerge|mergePullRequest|--auto(?![-\w])'
+PR_WRITE_RE='(?:POST|PATCH) +"?/pulls|gh pr (?:create|reopen|ready)|-X +(?:POST|PATCH) +"?repos/[^ \n]*/pulls'
+GATE_HEAD_RE='^# *(?:[A-Za-z]+ +){0,3}gate\b'
+# merge_guarding DIR CI_STEM: the stems of DIR/*.yml that can merge or gate a merge.
+merge_guarding() {
+	local f stem
+	for f in "$1"/*.yml; do
+		stem=${f##*/}
+		stem=${stem%.yml}
+		if [ "${stem}" = "$2" ] || [ "$(count_re "$f" "${MERGE_CALL_RE}")" != 0 ] ||
+			[ "$(count_re "$f" "${PR_WRITE_RE}")" != 0 ] ||
+			[ "$(jq -Rrs --arg r "${GATE_HEAD_RE}" 'split("\n")[0] | test($r; "i")' "$f")" = true ]; then
+			echo "${stem,,}"
+		fi
+	done
+}
+# guard_lists FILE: "P <stem>" for each PROTECTED entry, "W <word>" for each
+# PROTECTED_WORDS word and "C <stem>" for CI_FILE, read out of the guard.
+guard_lists() {
+	jq -Rrs '
+		def one($re): [match($re; "g")] | if length != 1 then error("\($re): \(length) matches, want 1") else .[0].captures[0].string end;
+		def items: [scan("\"([^\"]*)\"")[0]];
+		(one("\n *PROTECTED = \\[([^\\]\n]*)\\]") | items[] | "P " + ascii_downcase),
+		(one("\n *PROTECTED_WORDS = \\(([^)\n]*)\\)") | items[] | "W " + ascii_downcase),
+		"C " + one("\n *CI_FILE = \"\\.github/workflows/([^\"/]+)\\.yml\"")' "$1" ||
+		fatal "PROTECTED, PROTECTED_WORDS or CI_FILE not found exactly once in ${1##*/}"
+}
+# unprotected FILE DIR: the merge-guarding stems of DIR that FILE's guard does
+# not protect, space-separated, or "none".
+unprotected() {
+	local lists stem k w ci="" out=""
+	lists=$(guard_lists "$1")
+	while read -r k w; do [ "$k" = C ] && ci=$w; done <<< "${lists}"
+	for stem in $(merge_guarding "$2" "${ci}"); do
+		while read -r k w; do
+			{ [ "$k" = P ] && [ "$w" = "${stem}" ]; } && continue 2
+			{ [ "$k" = W ] && [[ ${stem} == *"$w"* ]]; } && continue 2
+		done <<< "${lists}"
+		out="${out} ${stem}"
+	done
+	echo "${out# }" | sed 's/^$/none/'
+}
+WF_DIR="${ROOT}/.github/workflows"
+guarding=$(merge_guarding "${WF_DIR}" ci | sort | tr '\n' ' ')
+check "J merge-guarding workflows derived from the files include revert-red-main, ci and signatures, not scans" \
+	"$(for s in revert-red-main ci signatures scans; do yn contains " ${guarding}" " $s "; done | tr '\n' ' ')" "yes yes yes no "
+check "J every merge-guarding workflow (${guarding% }) is in PROTECTED or PROTECTED_WORDS" \
+	"$(unprotected "${WORKFLOW}" "${WF_DIR}")" none
+# Negative: the same check on a copy of the guard without revert-red-main.
+jq -Rrsj 'sub("(?<a>\n *PROTECTED = \\[[^\\]\n]*), \"revert-red-main\""; "\(.a)")' "${WORKFLOW}" > "${T}/cr-no-revert.yml"
+check "J a guard copy without revert-red-main in PROTECTED fails, naming it" \
+	"$(unprotected "${T}/cr-no-revert.yml" "${WF_DIR}")" revert-red-main
+# Negative: a new workflow that merges, unprotected, is found from its file.
+mkdir -p "${T}/wf"
+cp "${WF_DIR}"/*.yml "${T}/wf/"
+printf 'name: Land\non: workflow_dispatch\njobs:\n  land:\n    runs-on: ubuntu-latest\n    steps:\n      - run: gh pr merge --squash "$PR"\n' > "${T}/wf/land.yml"
+check "J an added workflow that merges and is not protected fails, naming it" \
+	"$(unprotected "${WORKFLOW}" "${T}/wf")" land
 
 check "nothing called curl" "$(yn [ ! -e "${T}/curl.log" ])" yes
 echo "$((total - fails)) of ${total} passed"
