@@ -56,10 +56,16 @@ class UserVerifiedEvidenceChokePointTest {
         // passed on unchanged.
         val allowed = Regex("""^\s*(userVerifiedBy\(|false\b|userVerified\b(?!By))""")
         val assignment = Regex("""\buserVerified\s*=(?!=)""")
+        // An RPC passkey assertion's flags come from the check its own prompt
+        // gave in signRpcAssertion; a session window never sets them.
+        val ownPromptCheck = Regex("""^\s*check\.verified\b""")
+        val rpcAssertion = scanner.functions.single { it.name == "signRpcAssertion" }.body
         val other = scanner.calls(assignment)
             .filterNot { call ->
                 val end = assignment.find(source, call.offset)!!.range.last + 1
-                allowed.containsMatchIn(source.substring(end, minOf(source.length, end + 80)))
+                val value = source.substring(end, minOf(source.length, end + 80))
+                allowed.containsMatchIn(value) ||
+                    (call.offset in rpcAssertion && ownPromptCheck.containsMatchIn(value))
             }
             .map { "line ${it.line + 1}: ${lineAt(it.offset).trim()}" }
         assertEquals("userVerified set without the evidence check", emptyList<String>(), other)

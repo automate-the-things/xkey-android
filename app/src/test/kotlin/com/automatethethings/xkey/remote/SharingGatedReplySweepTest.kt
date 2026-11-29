@@ -39,7 +39,21 @@ class SharingGatedReplySweepTest {
         // The SharePermission instance the gates ask.
         "sharePermission" to "a gate, not a reply; its users are classed",
         // The sharing policy store SharePermission reads.
-        "keySharingPolicyDao" to "a store, not a reply; its users are classed"
+        "keySharingPolicyDao" to "a store, not a reply; its users are classed",
+        // Rechecks the passkey's sharing under its lock as it signs one RPC assertion.
+        "signRpcAssertion" to "returns one challenge-bound signature, no key material",
+        // The passkey decision of the legacy methods and local.listKeys; its callers are classed here.
+        "passkeyUsableBy" to "a gate, not a reply; its callers are classed",
+        // Refuses a legacy use the passkey decision does not admit; its callers are classed here.
+        "requirePasskeyUse" to "a gate, not a reply; its callers are classed",
+        // Legacy listKeys names the credential ids this peer may use.
+        "handleListKeys" to "returns credential ids, no key material",
+        // local.listKeys names the keys this peer may use, with their metadata.
+        "handleLocalListKeys" to "returns key metadata, no key material",
+        // Legacy sign: one signature over the data the peer sent.
+        "handleSign" to "returns one signature, no key material",
+        // The prompted legacy signature handleSign makes.
+        "signWithBiometric" to "returns one signature, no key material"
     )
 
     @Test

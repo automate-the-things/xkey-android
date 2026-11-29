@@ -70,10 +70,12 @@ class LegacyPasskeyGateChokePointTest {
     @Test
     fun onlyTheKnownFunctionsSign() {
         // local.sign uses general keys only (withUsableGeneralKey refuses a
-        // credential); the verification key signs no user key.
+        // credential); the verification key signs no user key; signRpcAssertion
+        // signs an RPC passkey assertion, rechecking the passkey's sharing
+        // (canShareKeyWithPeer) inside its key-use block.
         assertEquals(
             "a new signing path must take the passkey decision or be named here with its reason",
-            setOf("handleSign", "signWithBiometric", "handleLocalSign", "promptWithUserVerificationKey"),
+            setOf("handleSign", "signWithBiometric", "handleLocalSign", "promptWithUserVerificationKey", "signRpcAssertion"),
             scanner.calls(signature).map { functionOf(it.offset) }.toSet()
         )
     }
