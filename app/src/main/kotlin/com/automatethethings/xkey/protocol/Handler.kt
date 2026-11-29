@@ -2825,20 +2825,105 @@ class RequestHandler(
      * delete that waited for the use deletes the material only after it, and
      * a use that waited for a delete reads nothing deleted. Returns [use]'s
      * result, or null if [keyId] has no software key.
+     *
+     * A software key's row records the user-authentication policy it was made
+     * under, and software enforces it, not the Keystore: before the gate the
+     * user is checked ([checkSoftwareKeyUser]) when the policy asks for it,
+     * and inside the gate, before the material is read, a use with neither
+     * that check nor an open session or time window is denied
+     * ([requireSoftwareKeyUserChecked]). No prompt waits inside the gate.
      */
     private suspend inline fun <T> withUsableSoftwareKey(
         keyId: String,
         otherType: String,
         operation: String,
         use: (com.automatethethings.xkey.crypto.SoftwareKey) -> T
-    ): T? =
-        withUsableGeneralKey(keyId) {
+    ): T? {
+        val checked = checkSoftwareKeyUser(keyId, operation)
+        return withUsableGeneralKey(keyId) {
+            requireSoftwareKeyUserChecked(keyId, checked, operation)
             com.automatethethings.xkey.crypto.SoftwareKeyStore(context).get(keyId)?.useAndZero { sw ->
                 requireSoftwareKeyType(sw, otherType = otherType, operation = operation)
                 requireKnownSoftwareAlgorithm(sw, operation = operation)
                 use(sw)
             }
         }
+    }
+
+    /** Whether [row] records a user-authentication policy for its key's uses. */
+    private fun recordsUserCheck(row: KeyEntity): Boolean =
+        row.biometricRequired || row.authDurationSeconds >= 0
+
+    /**
+     * Whether a software key [keyId] with a policy is held: a Keystore key
+     * under the id is held to its policy by the Keystore. A store whose
+     * presence cannot be read is taken to hold it.
+     */
+    private fun softwareKeyHeld(keyId: String): Boolean =
+        runCatching { com.automatethethings.xkey.crypto.SoftwareKeyStore(context).contains(keyId) }.getOrDefault(true)
+
+    /**
+     * Whether the user check [row]'s policy asks for is already met by an
+     * open session or time window under the settings policy. A key checked
+     * on every use, or settings that ask for no user verification, leave no
+     * window open.
+     */
+    private suspend fun softwareKeyUserWindowOpen(row: KeyEntity): Boolean {
+        val sessions = sessionAuthManager ?: return false
+        if (row.authDurationSeconds == 0) return false
+        if (currentSettings.uvPolicy == UserVerificationPolicy.DISABLED) return false
+        return !sessions.isBiometricRequired(currentSettings, requestSessionId())
+    }
+
+    /**
+     * Checks the user for a use of software key [keyId] when its row records
+     * a policy and no session or window is open, through the prompt the
+     * handler's other uses show. Returns whether this request completed a
+     * check. A refused, cancelled or unavailable check, or no prompt to show
+     * it on, denies the use with OPERATION_DENIED.
+     */
+    private suspend fun checkSoftwareKeyUser(keyId: String, operation: String): Boolean {
+        val row = keyDao.getByKeyId(keyId) ?: return false
+        if (!recordsUserCheck(row) || !softwareKeyHeld(keyId) || softwareKeyUserWindowOpen(row)) return false
+        val launcher = biometricLauncher ?: throw ProtocolException(
+            "$operation with key $keyId needs a user check and none can be shown",
+            errorCode = ErrorCodes.OPERATION_DENIED
+        )
+        val notice = OwnNotifications(operationType = "key use", rpName = null)
+        try {
+            launcher.requestAuthentication(
+                title = "Key Use Request",
+                subtitle = "Verify your identity to use this key",
+                showOnLockScreen = keyguardManager.isKeyguardLocked,
+                onLaunch = notice.onLaunch
+            )
+            sessionAuthManager?.recordAuthentication(requestSessionId())
+        } catch (e: kotlin.coroutines.cancellation.CancellationException) {
+            throw e
+        } catch (e: XKeyCryptoException) {
+            throw ProtocolException("$operation with key $keyId was not approved", errorCode = ErrorCodes.OPERATION_DENIED)
+        } catch (e: IllegalStateException) {
+            throw ProtocolException("$operation with key $keyId needs a user check and none can be shown", errorCode = ErrorCodes.OPERATION_DENIED)
+        } finally {
+            notice.close()
+        }
+        return true
+    }
+
+    /**
+     * Inside [keyId]'s use gate, before its material is read: a row that
+     * records a policy needs this request's check ([checked]) or an open
+     * session or window, read again now the key is held.
+     */
+    private suspend fun requireSoftwareKeyUserChecked(keyId: String, checked: Boolean, operation: String) {
+        if (checked) return
+        val row = keyDao.getByKeyId(keyId) ?: return
+        if (!recordsUserCheck(row) || !softwareKeyHeld(keyId) || softwareKeyUserWindowOpen(row)) return
+        throw ProtocolException(
+            "$operation with key $keyId needs a user check",
+            errorCode = ErrorCodes.OPERATION_DENIED
+        )
+    }
 
     /** [op]'s result with its duration in milliseconds. */
     private inline fun <T> timed(op: () -> T): Pair<T, Long> {

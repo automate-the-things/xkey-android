@@ -762,9 +762,12 @@ class KeyShareAuditTest {
             .map { Regex("fun (?:<[^>]*> )?(\\w+)").find(it)!!.groupValues[1] }
         assertEquals(setOf("withUsableSoftwareKey", "auditKeyType", "handleImportSharedKey"), readers.toSet())
         assertTrue(
-            "the choke point reads the record inside the general key's use gate",
+            "the choke point reads the record inside the general key's use gate, after the user check",
             Regex(
+                // The user check the key's recorded policy asks for is
+                // required inside the gate, before the record is read.
                 "fun <T> withUsableSoftwareKey\\([\\s\\S]*?withUsableGeneralKey\\([^)]*\\)\\s*\\{\\s*" +
+                    "requireSoftwareKeyUserChecked\\([^)]*\\)\\s*" +
                     "com\\.automatethethings\\.xkey\\.crypto\\.SoftwareKeyStore\\(context\\)\\.get\\("
             ).containsMatchIn(source)
         )
