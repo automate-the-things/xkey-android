@@ -3039,9 +3039,9 @@ class RequestHandler(
         operation: String,
         use: (com.automatethethings.xkey.crypto.SoftwareKey) -> T
     ): T? {
-        val checked = checkSoftwareKeyUser(keyId, operation)
+        val approved = checkSoftwareKeyUser(keyId, operation)
         return withUsableGeneralKey(keyId) {
-            requireSoftwareKeyUserChecked(keyId, checked, operation)
+            requireSoftwareKeyUserChecked(keyId, approved, operation)
             com.automatethethings.xkey.crypto.SoftwareKeyStore(context).get(keyId)?.useAndZero { sw ->
                 requireSoftwareKeyRowOrClass(keyId, sw, operation)
                 requireSoftwareKeyType(sw, otherType = otherType, operation = operation)
@@ -3094,13 +3094,15 @@ class RequestHandler(
     /**
      * Checks the user for a use of software key [keyId] when its row records
      * a policy and no session or window is open, through the prompt the
-     * handler's other uses show. Returns whether this request completed a
-     * check. A refused, cancelled or unavailable check, or no prompt to show
+     * handler's other uses show. Returns the row the user approved when this
+     * request completed a check, or null when no check ran. The approval is
+     * for that row only: [requireSoftwareKeyUserChecked] refuses the use when
+     * the key under [keyId] is no longer it. A refused, cancelled or unavailable check, or no prompt to show
      * it on, denies the use with OPERATION_DENIED.
      */
-    private suspend fun checkSoftwareKeyUser(keyId: String, operation: String): Boolean {
-        val row = keyDao.getByKeyId(keyId) ?: return false
-        if (!recordsUserCheck(row) || !softwareKeyHeld(keyId) || softwareKeyUserWindowOpen(row)) return false
+    private suspend fun checkSoftwareKeyUser(keyId: String, operation: String): KeyEntity? {
+        val row = keyDao.getByKeyId(keyId) ?: return null
+        if (!recordsUserCheck(row) || !softwareKeyHeld(keyId) || softwareKeyUserWindowOpen(row)) return null
         val launcher = biometricLauncher ?: throw ProtocolException(
             "$operation with key $keyId needs a user check and none can be shown",
             errorCode = ErrorCodes.OPERATION_DENIED
@@ -3123,16 +3125,25 @@ class RequestHandler(
         } finally {
             notice.close()
         }
-        return true
+        return row
     }
 
     /**
      * Inside [keyId]'s use gate, before its material is read: a row that
-     * records a policy needs this request's check ([checked]) or an open
-     * session or window, read again now the key is held.
+     * records a policy needs this request's check or an open session or
+     * window, read again now the key is held. A check binds to the row it
+     * approved ([approved]): when the key under [keyId] is no longer that row
+     * (deleted, or deleted and made again while the check waited), the use
+     * fails as for a missing key, before any material is read.
      */
-    private suspend fun requireSoftwareKeyUserChecked(keyId: String, checked: Boolean, operation: String) {
-        if (checked) return
+    private suspend fun requireSoftwareKeyUserChecked(keyId: String, approved: KeyEntity?, operation: String) {
+        if (approved != null) {
+            val current = keyDao.getByKeyId(keyId)
+            if (current == null || !current.isSameKeyAs(approved)) {
+                throw ProtocolException("Key not found: $keyId", errorCode = ErrorCodes.KEY_NOT_FOUND)
+            }
+            return
+        }
         val row = keyDao.getByKeyId(keyId) ?: return
         if (!recordsUserCheck(row) || !softwareKeyHeld(keyId) || softwareKeyUserWindowOpen(row)) return
         throw ProtocolException(

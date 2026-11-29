@@ -236,6 +236,33 @@ class SoftwareKeyUserCheckTest {
         }
     }
 
+    // The user check approves the key its row named before the prompt. While
+    // the prompt waits, another desktop can delete the key and make one again
+    // under the same id; the approval is for the old key only, so the use is
+    // refused as a missing key and the replacement's material is never read.
+    @Test(timeout = 60_000)
+    fun `a key deleted and made again while its user check waits is refused, the replacement never read`() = runBlocking(Dispatchers.Default) {
+        recordPolicy(biometricRequired = true, authDurationSeconds = 0)
+        rows[SW_AES] = rows.getValue(SW_AES).copy(id = 1)
+        rows[SW_HMAC] = rows.getValue(SW_HMAC).copy(id = 2)
+        coEvery { launcher.requestAuthentication(any(), any(), any(), any(), any()) } answers {
+            events += "check"
+            // The same ids, new rows: what a delete and a new generate leave.
+            rows[SW_AES] = rows.getValue(SW_AES).copy(id = 11)
+            rows[SW_HMAC] = rows.getValue(SW_HMAC).copy(id = 12)
+        }
+        val prompted = handler(launcher)
+        for ((method, params) in uses()) {
+            events.clear()
+            rows[SW_AES] = rows.getValue(SW_AES).copy(id = 1)
+            rows[SW_HMAC] = rows.getValue(SW_HMAC).copy(id = 2)
+            val answer = call(prompted, method, params)
+            assertEquals("$method of a key replaced during its check: $answer", ErrorCodes.KEY_NOT_FOUND, errorCode(answer))
+            assertEquals("$method checked the user and read nothing", listOf("check"), events.toList())
+        }
+        verify(exactly = 0) { anyConstructed<SoftwareKeyStore>().get(any()) }
+    }
+
     @Test(timeout = 60_000)
     fun `a key whose row records no authentication policy is used with no prompt`() = runBlocking(Dispatchers.Default) {
         recordPolicy(biometricRequired = false, authDurationSeconds = -1)
