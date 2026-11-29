@@ -14,6 +14,7 @@
  */
 package com.automatethethings.xkey.crypto
 
+import com.automatethethings.xkey.audit.AuditLogger
 import com.automatethethings.xkey.storage.KeyPolicyStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -49,5 +50,13 @@ suspend fun <T> KeystoreManager.generateMlDsaKeyAndCommit(
     // Best effort: the failure the caller sees is the one that stopped the commit.
     discard = { deleteGeneralKey(keyId) },
     commit = commit,
-    audit = { }
+    audit = {
+        AuditLogger.logKeyCreated(
+            keyId = keyId,
+            keyLabel = keyId,
+            keyType = "general",
+            algorithm = set.wireName,
+            strongBox = runCatching { generalKeySecurityLevel(keyId) }.getOrNull() == KeySecurityLevel.STRONGBOX
+        )
+    }
 )

@@ -1260,7 +1260,16 @@ class KeyManagementActivity : AppCompatActivity() {
                         },
                         discard = { keystoreManager.discardGeneratedKey(KeystoreManager.generalKeyAlias(keyId)) },
                         commit = { keyPolicyStore.insertKey(entity(publicKeyDer, keySizeBits)) },
-                        audit = { }
+                        audit = {
+                            com.automatethethings.xkey.audit.AuditLogger.logKeyCreated(
+                                keyId = keyId,
+                                keyLabel = label,
+                                keyType = keyType,
+                                algorithm = algorithm,
+                                strongBox = runCatching { keystoreManager.generalKeySecurityLevel(keyId) }.getOrNull() ==
+                                    com.automatethethings.xkey.crypto.KeySecurityLevel.STRONGBOX
+                            )
+                        }
                     )
                 }
                 Snackbar.make(rootLayout, getString(R.string.key_create_success), Snackbar.LENGTH_SHORT).show()

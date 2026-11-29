@@ -1688,7 +1688,7 @@ class RequestHandler(
                 },
                 discard = { discardGeneralKey(genParams.keyId) },
                 commit = { keySizeBits -> commitSymmetricKey(genParams, algorithmName, authDurationSeconds, keySizeBits) },
-                audit = { }
+                audit = { result -> auditKeyCreated(genParams, algorithmName, result.strongBoxBacked) }
             )
             return Response.success(request.id, result.toJson())
         }
@@ -1707,7 +1707,7 @@ class RequestHandler(
             },
             discard = { discardGeneralKey(genParams.keyId) },
             commit = { publicKeyDer -> commitAsymmetricKey(genParams, algorithmName, authDurationSeconds, publicKeyDer) },
-            audit = { }
+            audit = { result -> auditKeyCreated(genParams, algorithmName, result.strongBoxBacked) }
         )
 
         Log.i(TAG, "Generated key: ${genParams.keyId}, algo=$algorithmName, type=${genParams.keyType}")
@@ -1728,6 +1728,17 @@ class RequestHandler(
     /** Removes the general key [keyId] a creation step made but did not store. */
     private fun discardGeneralKey(keyId: String) {
         keystoreManager.discardGeneratedKey(com.automatethethings.xkey.crypto.KeystoreManager.userKeyAlias(keyId, com.automatethethings.xkey.crypto.UserKeyKind.GENERAL))
+    }
+
+    /** Records the creation of the key [genParams] asked for, once its row is stored. */
+    private fun auditKeyCreated(genParams: LocalGenerateKeyParams, algorithmName: String, strongBox: Boolean) {
+        AuditLogger.logKeyCreated(
+            keyId = genParams.keyId,
+            keyLabel = genParams.label ?: genParams.keyId,
+            keyType = genParams.keyType,
+            algorithm = algorithmName,
+            strongBox = strongBox
+        )
     }
 
     /**
@@ -2087,7 +2098,7 @@ class RequestHandler(
                 source = "local"
             )
         ) },
-            audit = { }
+            audit = { auditKeyCreated(genParams, algorithmName, strongBox = false) }
         )
 
         Log.i(TAG, "Generated software key: ${genParams.keyId}, algo=$algorithmName, exportable=true")

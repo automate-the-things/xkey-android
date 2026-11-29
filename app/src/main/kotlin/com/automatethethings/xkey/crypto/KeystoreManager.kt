@@ -1073,18 +1073,6 @@ class KeystoreManager(
                 else -> generateRSAKeyPair(alias, algorithm, authDurationSeconds, preferStrongBox, keySizeBits)
             }
 
-            // Log key creation. The audit line only; callers read the level
-            // themselves and see a failure.
-            val strongBoxBacked =
-                runCatching { generalKeySecurityLevel(keyId) }.getOrNull() == KeySecurityLevel.STRONGBOX
-            AuditLogger.logKeyCreated(
-                keyId = keyId,
-                keyLabel = keyId,
-                keyType = "signing",
-                algorithm = algorithm,
-                strongBox = strongBoxBacked
-            )
-
             return keyPair.public.encoded
         } catch (e: UnsupportedAlgorithmException) {
             throw e
@@ -1833,13 +1821,6 @@ class KeystoreManager(
                 }
             }
         }
-        AuditLogger.logKeyCreated(
-            keyId = keyId,
-            keyLabel = keyId,
-            keyType = "general",
-            algorithm = set.wireName,
-            strongBox = runCatching { generalKeySecurityLevel(keyId) }.getOrNull() == KeySecurityLevel.STRONGBOX
-        )
         return spki
     }
 

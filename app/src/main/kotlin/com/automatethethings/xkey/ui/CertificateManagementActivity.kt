@@ -1247,7 +1247,16 @@ class CertificateManagementActivity : AppCompatActivity() {
                     }
                             publicKeyDer
                         },
-                        audit = { }
+                        audit = {
+                            com.automatethethings.xkey.audit.AuditLogger.logKeyCreated(
+                                keyId = keyId,
+                                keyLabel = "$cn (${profile.display})",
+                                keyType = "signing",
+                                algorithm = "ES256",
+                                strongBox = runCatching { keystoreManager.generalKeySecurityLevel(keyId) }.getOrNull() ==
+                                    com.automatethethings.xkey.crypto.KeySecurityLevel.STRONGBOX
+                            )
+                        }
                     )
                 }
 
