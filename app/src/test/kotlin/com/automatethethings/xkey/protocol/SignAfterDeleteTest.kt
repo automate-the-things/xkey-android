@@ -214,6 +214,10 @@ class SignAfterDeleteTest {
         val gate = handler.substringAfter("fun <T> withUsableGeneralKey(").substringBefore("\n    }\n")
         assertTrue("withUsableGeneralKey resolves the id's key", "ownedKeyKind(" in gate)
         assertTrue("withUsableGeneralKey runs inside withUsableKey", "keyPolicyStore.withUsableKey(" in gate)
+        // The prompting retry runs each use (before and after its prompt) inside withUsableGeneralKey.
+        val retry = handler.substringAfter("fun <T> useGeneralKeyWithAuthentication(").substringBefore("\n    }\n")
+        assertTrue("useGeneralKeyWithAuthentication runs each use inside withUsableGeneralKey",
+            Regex("""withUsableGeneralKey\(keyId\)\s*\{[^}]*\buse\(\)""").containsMatchIn(retry))
         val onTurn = handler.substringAfter("fun <T> withGeneralKeyUseOnTurn(").substringBefore("\n    }\n")
         assertTrue("withGeneralKeyUseOnTurn resolves the id's key", "ownedKeyKind(" in onTurn)
         assertTrue("withGeneralKeyUseOnTurn reserves on the turn", "keyPolicyStore.withKeyUseOnTurn(" in onTurn)
@@ -291,7 +295,8 @@ class SignAfterDeleteTest {
          */
         val GATES = listOf(
             "withUsableKey", "withUsableGeneralKey", "withKeyUseOnTurn", "withGeneralKeyUseOnTurn",
-            "withKeyUseInOneTurn", "withSignerKeyUse", "withUsableSoftwareKey", "CryptoObjectSigner"
+            "withKeyUseInOneTurn", "withSignerKeyUse", "withUsableSoftwareKey", "CryptoObjectSigner",
+            "useGeneralKeyWithAuthentication"
         )
 
         private fun compact(s: String) = s.filterNot(Char::isWhitespace)

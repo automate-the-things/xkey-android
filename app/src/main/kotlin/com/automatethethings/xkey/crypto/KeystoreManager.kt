@@ -1763,20 +1763,16 @@ class KeystoreManager(
         subtitle: String,
         onTurn: (key: String) -> Unit = {}
     ): ByteArray {
+        // A per-operation key: the prompt bound to its Signature, which
+        // signBoundToPrompt checks against the approved key.
         val promptSigner = CryptoObjectSigner { signingAlias, algorithm, bytes ->
             val privateKey = withAliasGate(signingAlias) {
                 keyStore.getKey(signingAlias, null) as? PrivateKey ?: throw KeyNotFoundException(signingAlias)
             }
-            val signature = Signature.getInstance(algorithm)
-            signature.initSign(privateKey)
-            biometricHelper.authenticate(
-                cryptoObject = BiometricPrompt.CryptoObject(signature),
-                title = title,
-                subtitle = subtitle,
-                onTurn = onTurn
+            signWithPrompt(
+                signingAlias, privateKey, approvedPublicKeyDer, algorithm, bytes,
+                biometricHelper, title, subtitle, onTurn
             )
-            signature.update(bytes)
-            signature.sign()
         }
         try {
             return signApproved(alias, approvedPublicKeyDer, data, jcaAlgorithm, promptSigner)
