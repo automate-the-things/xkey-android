@@ -52,7 +52,7 @@ class Fido2AssertionUserCheckBypassTest {
 
     @Test
     fun aWebAuthnAssertionIsSignedOnlyInTheChokePoint() {
-        assertOnlyInChokePoint(".signWebAuthn(", atLeast = 2)
+        assertOnlyInChokePoint(".signWebAuthn(")
     }
 
     @Test

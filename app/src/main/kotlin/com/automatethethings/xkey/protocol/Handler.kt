@@ -4557,9 +4557,16 @@ class RequestHandler(
             return authData
         }
 
-        if (!keystoreManager.isPerOperationKey(asApproved.alias)) {
+        // A per-operation key signs only through its key-bound prompt: the key
+        // signs nothing until the user authenticates in it, and then only the
+        // data it was shown, so that prompt is the check. Any other key takes
+        // this assertion's own prompt first; a cached approval never stands in.
+        val perOperation = keystoreManager.isPerOperationKey(asApproved.alias)
+        val check = if (perOperation) {
+            AssertionUserCheck.KEY_BOUND
+        } else {
             val notice = OwnNotifications(operationType = "sign", rpName = entity.rpName)
-            val check = try {
+            try {
                 launcher.requestAuthentication(
                     title = "xKey Authentication",
                     subtitle = "Verify your identity to use this passkey",
@@ -4569,47 +4576,32 @@ class RequestHandler(
                 AssertionUserCheck.VERIFIED
             } finally {
                 notice.close()
-            }
-            sessionAuthManager?.recordAuthentication(requestSessionId())
-            requireCompliant(check)
-
-            // Other assertions with this passkey may have signed while this
-            // one waited for its prompt. Reload the credential under its lock
-            // and hold the lock across the counter increment, the signature
-            // and the counter write, so each assertion signs a distinct,
-            // increasing count. The counter is the one the credential
-            // provider shares; it advances before signing, so a failed
-            // signature leaves a gap, never a reused value.
-            return useApprovedKey(asApproved) { current ->
-                recheck(current)
-                val signCount = passkeySignCounter.next(keyId)
-                val authData = authenticatorData(check, signCount)
-                val signature = keyPolicyStore.withUsableKey(keyId, passkeyKind) {
-                    current.signWebAuthn({ authData }, clientDataHash)
-                }
-                Triple(signCount, authData, signature)
-            }
+            }.also { sessionAuthManager?.recordAuthentication(requestSessionId()) }
         }
-
-        // The key-bound prompt is the check: the key signs nothing until the
-        // user authenticates in it, and then only the data it was shown.
-        val check = AssertionUserCheck.KEY_BOUND
         requireCompliant(check)
+
+        // Other assertions with this passkey may have signed while this one
+        // waited for its prompt. Reload the credential under its lock and hold
+        // the lock across the counter increment, the signature and the counter
+        // write, so each assertion signs a distinct, increasing count. The
+        // counter is the one the credential provider shares; it advances
+        // before signing, so a failed signature leaves a gap, never a reused
+        // value. The key's use is reserved and the counter taken only when the
+        // data is made: at once for a key that signs without a prompt, on the
+        // key-bound prompt's turn for a per-operation key.
         return useApprovedKey(asApproved) { current ->
             recheck(current)
             var made: Pair<Long, ByteArray>? = null
             val signature = keyPolicyStore.withKeyUseOnTurn(keyId, passkeyKind) { reserve ->
                 current.signWebAuthn(
                     authenticatorData = {
-                        // The prompt's turn has come: reserve the use, then
-                        // take the counter for the data it signs.
                         reserve()
                         recheck(current)
                         val signCount = passkeySignCounter.next(keyId)
                         authenticatorData(check, signCount).also { made = signCount to it }
                     },
                     clientDataHash = clientDataHash,
-                    promptSigner = { alias, jcaAlgorithm, signedData ->
+                    promptSigner = if (!perOperation) null else ({ alias, jcaAlgorithm, signedData ->
                         val notice = OwnNotifications(operationType = "sign", rpName = entity.rpName)
                         try {
                             launcher.requestCryptoSignatureOnTurn(
@@ -4625,7 +4617,7 @@ class RequestHandler(
                         } finally {
                             notice.close()
                         }
-                    }
+                    })
                 )
             }
             // A signature whose data was not made on the prompt's turn
