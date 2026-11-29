@@ -67,17 +67,51 @@ class LegacyPasskeyGateChokePointTest {
         assertEquals("a legacy signature outside a rechecking key-use block", emptyList<String>(), unchecked)
     }
 
+    // The key uses of local.sign, where a passkey is refused outright.
+    private val signerUses = GateScopeScanner(source, listOf("withSignerKeyUse"))
+
+    // local.sign also signs through the approved key it selected.
+    private val localSignature = Regex(
+        """keystoreManager\.(signApproved|signApprovedMlDsa)\(|\bsigningKey\.(sign|signMlDsa)\("""
+    )
+
+    /** Whether the signature at [offset] is made in a key use that refuses every passkey. */
+    private fun refusesPasskeyInKeyUse(offset: Int): Boolean =
+        signerUses.gatesAround(offset).any { gate ->
+            "refusePasskeySigning(" in source.substring(gate.body.first, gate.body.last + 1)
+        }
+
     @Test
     fun onlyTheKnownFunctionsSign() {
-        // local.sign uses general keys only (withUsableGeneralKey refuses a
-        // credential); the verification key signs no user key; signRpcAssertion
-        // signs an RPC passkey assertion, rechecking the passkey's sharing
-        // (canShareKeyWithPeer) inside its key-use block.
+        // The verification key signs no user key; signRpcAssertion signs an
+        // RPC passkey assertion, rechecking the passkey's sharing
+        // (canShareKeyWithPeer) inside its key-use block. A signature made in
+        // a key use that refuses every passkey (local.sign) needs no entry.
         assertEquals(
             "a new signing path must take the passkey decision or be named here with its reason",
-            setOf("handleSign", "signWithBiometric", "handleLocalSign", "promptWithUserVerificationKey", "signRpcAssertion"),
-            scanner.calls(signature).map { functionOf(it.offset) }.toSet()
+            setOf("handleSign", "signWithBiometric", "promptWithUserVerificationKey", "signRpcAssertion"),
+            scanner.calls(signature)
+                .filterNot { refusesPasskeyInKeyUse(it.offset) }
+                .map { functionOf(it.offset) }.toSet()
         )
+    }
+
+    @Test
+    fun everyLocalSignSignatureRefusesAPasskeyInItsKeyUse() {
+        val signatures = scanner.calls(localSignature).filter { functionOf(it.offset) == "handleLocalSign" }
+        assertTrue("local.sign makes its signatures", signatures.isNotEmpty())
+        val unchecked = signatures.filterNot { refusesPasskeyInKeyUse(it.offset) }.map { "line ${it.line + 1}" }
+        assertEquals("a local.sign signature outside a key use that refuses a passkey", emptyList<String>(), unchecked)
+    }
+
+    @Test
+    fun localSignRefusesAPasskeyBeforeAnyPrompt() {
+        val body = bodyOf("handleLocalSign")
+        val decision = body.indexOf("refusePasskeySigning(")
+        assertTrue("local.sign refuses a passkey", decision >= 0)
+        listOf("requestAuthentication(", "requestCryptoSignatureOnTurn(", "withUsableGeneralKey(").forEach { use ->
+            assertTrue("local.sign reaches $use before the passkey refusal", decision < body.indexOf(use))
+        }
     }
 
     @Test

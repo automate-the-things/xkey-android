@@ -26,6 +26,9 @@ import com.automatethethings.xkey.crypto.KeystoreManager
 import com.automatethethings.xkey.crypto.UserKeyKind
 import com.automatethethings.xkey.settings.BiometricAuthMode
 import com.automatethethings.xkey.settings.BiometricSettingsData
+import com.automatethethings.xkey.settings.DeviceLookup
+import com.automatethethings.xkey.settings.PairedDeviceData
+import com.automatethethings.xkey.settings.PairedDeviceRepository
 import com.automatethethings.xkey.settings.UserVerificationPolicy
 import com.automatethethings.xkey.storage.XKeyDatabase
 import com.automatethethings.xkey.storage.dao.KeyDao
@@ -121,6 +124,15 @@ class LegacySignPasskeySharingTest {
             keystoreManager = keystore,
             biometricLauncher = mockk<BiometricActivityLauncher>(relaxed = true),
             sessionAuthManager = SessionAuthManager(clock = { 0L }),
+            // A paired desktop that needs no device attestation for key use.
+            pairedDeviceRepository = mockk<PairedDeviceRepository>(relaxed = true) {
+                every { lookupDevice(any()) } returns DeviceLookup.Paired(
+                    mockk<PairedDeviceData>(relaxed = true) {
+                        every { deviceName } returns "Desktop"
+                        every { requireAttestationForKeyUse } returns false
+                    }
+                )
+            },
         )
         handler.updateSettings(
             BiometricSettingsData(
@@ -205,6 +217,117 @@ class LegacySignPasskeySharingTest {
         assertTrue(SYNCED_ID in listKeys())
     }
 
+    // local.sign signs with general keys only: a passkey is made through
+    // local.generateKey as a general key with a FIDO2 row, and its
+    // assertions go only through the FIDO2 assertion path, which checks the
+    // relying party, the flags and the counter. local.sign would sign
+    // whatever authenticatorData the desktop chose.
+
+    @Test
+    fun `local sign refuses a private passkey`() = runTest {
+        generalKeys()
+        val response = localSign(PRIVATE_ID)
+
+        assertEquals(ErrorCodes.OPERATION_DENIED, response.error?.code)
+        assertNoSigning(PRIVATE_ID)
+    }
+
+    @Test
+    fun `local sign refuses a selected-peers passkey with no grant for this peer`() = runTest {
+        generalKeys()
+        val response = localSign(SELECTED_ID)
+
+        assertEquals(ErrorCodes.OPERATION_DENIED, response.error?.code)
+        assertNoSigning(SELECTED_ID)
+    }
+
+    @Test
+    fun `local sign refuses a selected-peers passkey granted to this peer`() = runTest {
+        generalKeys()
+        coEvery { grants.isPeerGranted(SELECTED_ID, PEER) } returns true
+        val response = localSign(SELECTED_ID)
+
+        assertEquals(ErrorCodes.OPERATION_DENIED, response.error?.code)
+        assertNoSigning(SELECTED_ID)
+    }
+
+    @Test
+    fun `local sign refuses an all-peers passkey`() = runTest {
+        generalKeys()
+        val response = localSign(SHARED_ID)
+
+        assertEquals(ErrorCodes.OPERATION_DENIED, response.error?.code)
+        assertNoSigning(SHARED_ID)
+    }
+
+    @Test
+    fun `local sign still signs with a general signing key`() = runTest {
+        generalKeys()
+        rows[SIGNING_ID] = KeyEntity(
+            id = SIGNING_ID.hashCode().toLong(), keyId = SIGNING_ID, keyType = KeyTypes.SIGNING,
+            algorithm = "ES256", label = "signing", keySizeBits = 256, source = "local"
+        )
+
+        val response = localSign(SIGNING_ID)
+
+        assertNull("a general signing key is refused: ${response.error?.message}", response.error)
+    }
+
+    @Test
+    fun `local getPublicKey hides a private passkey as it hides an unknown key`() = runTest {
+        generalKeys()
+        val unknown = getPublicKey("no-such-key")
+        val response = getPublicKey(PRIVATE_ID)
+
+        assertEquals(ErrorCodes.KEY_NOT_FOUND, unknown.error?.code)
+        assertEquals(unknown.error?.code, response.error?.code)
+        assertEquals(unknown.error?.message?.replace("no-such-key", PRIVATE_ID), response.error?.message)
+        coVerify(exactly = 0) { keystore.getPublicKeyDER(PRIVATE_ID, any()) }
+    }
+
+    @Test
+    fun `local getPublicKey hides an ungranted selected-peers passkey`() = runTest {
+        generalKeys()
+        val response = getPublicKey(SELECTED_ID)
+
+        assertEquals(ErrorCodes.KEY_NOT_FOUND, response.error?.code)
+        coVerify(exactly = 0) { keystore.getPublicKeyDER(SELECTED_ID, any()) }
+    }
+
+    @Test
+    fun `local getPublicKey exports a passkey this peer may use`() = runTest {
+        generalKeys()
+        coEvery { grants.isPeerGranted(SELECTED_ID, PEER) } returns true
+
+        assertNull(getPublicKey(SHARED_ID).error)
+        assertNull(getPublicKey(SELECTED_ID).error)
+    }
+
+    /** Every id here names a general key, as local.generateKey makes a passkey. */
+    private fun generalKeys() {
+        every { keystore.generalKeyExists(any()) } returns true
+        every { keystore.exportKind(any()) } returns UserKeyKind.GENERAL
+        every { keystore.rowKeyKind(any(), any(), any(), any()) } returns UserKeyKind.GENERAL
+        every { keystore.getPublicKeyDER(any(), any()) } returns ByteArray(91) { 2 }
+        every { keystore.publicKeyDERAt(any()) } returns ByteArray(91) { 2 }
+        coEvery { keystore.signApproved(any(), any(), any(), any()) } returns ByteArray(64) { 7 }
+        coEvery { keystore.signApproved(any(), any(), any(), any(), any()) } returns ByteArray(64) { 7 }
+    }
+
+    private suspend fun localSign(id: String): Response = call(
+        MethodNames.LOCAL_SIGN,
+        JSONObject()
+            .put("keyId", id)
+            .put("data", Base64.getEncoder().encodeToString(ByteArray(32) { 1 }))
+            .put("algorithm", "ES256")
+            .put("userVerificationRequired", false)
+    )
+
+    private suspend fun getPublicKey(id: String): Response = call(
+        MethodNames.LOCAL_GET_PUBLIC_KEY,
+        JSONObject().put("keyId", id).put("format", ExportFormats.DER)
+    )
+
     private fun assertNoSigning(id: String) {
         coVerify(exactly = 0) { keystore.signWithoutBiometric(id, any(), any()) }
         coVerify(exactly = 0) { keystore.signApproved(any(), any(), any(), any()) }
@@ -264,5 +387,6 @@ class LegacySignPasskeySharingTest {
         const val SHARED_ID = "passkey-shared"
         const val LEGACY_ID = "legacy-credential"
         const val SYNCED_ID = "legacy-synced"
+        const val SIGNING_ID = "general-signing"
     }
 }
