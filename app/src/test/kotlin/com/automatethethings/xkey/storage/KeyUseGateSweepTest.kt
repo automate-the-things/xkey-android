@@ -31,7 +31,8 @@ import org.junit.Test
  * covers every other package: the screens, the credential provider, file
  * encryption, media signing and the BLE authenticator. A call counts as gated
  * only inside the block of a gate on the key it names ([GateScopeScanner]),
- * or in a private helper whose every call is inside such a gate.
+ * or in a private helper whose every call is inside such a gate, or in an
+ * internal helper whose every use in any main source file is.
  */
 class KeyUseGateSweepTest {
 
@@ -67,13 +68,23 @@ class KeyUseGateSweepTest {
         for (name in listOf("FileOperationActivity.kt", "CoSignActivity.kt", "MediaSigningService.kt", "FileEncryptor.kt", "GetCredentialHandler.kt")) {
             assertTrue("the sweep finds the key use in $name", name in seen)
         }
+        // An internal helper is visible to every main source file, so its
+        // uses are looked for in all of them, the protocol handlers too.
+        val module by lazy {
+            val byFile = calls.associate { (file, scanner, _) -> file to scanner }
+            app.walkTopDown()
+                .filter { it.isFile && it.extension == "kt" }
+                .map { byFile[it] ?: GateScopeScanner(it.readText(), gates) }
+                .toList()
+        }
         val ungated = calls
             .filter { (file, scanner, call) ->
                 val source = file.readText()
                 val gated = scanner.isGated(call) { gate, key ->
                     sameKeyOrAlias(gate, key) || boundAlias(source, key)?.let { sameKeyOrAlias(gate, it) } == true
                 }
-                file.name !in ROW_CHECKED && !gated && !scanner.isGatedThroughHelper(call)
+                file.name !in ROW_CHECKED && !gated && !scanner.isGatedThroughHelper(call) &&
+                    !scanner.isGatedThroughInternalHelper(call, module)
             }
             .map { (file, _, call) -> "${file.relativeTo(app)}:${call.line + 1}" }
         assertEquals(emptyList<String>(), ungated)
@@ -116,6 +127,38 @@ class KeyUseGateSweepTest {
                 scanner.gatesAround(run.offset).any { it.name == "withStoredKey" && it.keyId == "selected.row.keyId" }
             )
         }
+    }
+
+    /**
+     * An internal helper counts as gated only while every use of it, in any
+     * file, is inside a gate on the key it is passed: CoSignActivity.kt's
+     * signWitnessHash is called from the screen inside
+     * `withKeyUseInOneTurn(keyId, ...)`, and directly by its own unit test.
+     */
+    @Test
+    fun `an internal signing helper with one ungated use in another file is not gated`() {
+        val helperFile = """
+            internal suspend fun signFor(keystoreManager: KeystoreManager, keyId: String): ByteArray =
+                keystoreManager.signApprovedWithPrompt(KeystoreManager.generalKeyAlias(keyId), der, data)
+
+            class Screen {
+                suspend fun run(store: KeyPolicyStore) = store.withKeyUseInOneTurn(keyId, kind) { signFor(keystoreManager, keyId) }
+            }
+        """.trimIndent()
+        val otherFile = """
+            class Other {
+                suspend fun leak() = signFor(keystoreManager, "k")
+            }
+        """.trimIndent()
+        val helper = GateScopeScanner(helperFile, gates)
+        val call = cryptoCalls(helper).single()
+        assertTrue("every use gated", helper.isGatedThroughInternalHelper(call, listOf(helper)))
+        val other = GateScopeScanner(otherFile, gates)
+        assertTrue("an ungated use elsewhere", !helper.isGatedThroughInternalHelper(call, listOf(helper, other)))
+        val wrongKey = GateScopeScanner(helperFile.replace("signFor(keystoreManager, keyId) }", "signFor(keystoreManager, otherId) }"), gates)
+        assertTrue("a gate on another key", !wrongKey.isGatedThroughInternalHelper(cryptoCalls(wrongKey).single(), listOf(wrongKey)))
+        val exposed = GateScopeScanner(helperFile.replaceFirst("internal ", "public "), gates)
+        assertTrue("only internal helpers", !exposed.isGatedThroughInternalHelper(cryptoCalls(exposed).single(), listOf(exposed)))
     }
 
     private companion object {

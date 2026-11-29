@@ -114,6 +114,34 @@ class GateScopeScanner(private val source: String, gateNames: List<String>) {
     }
 
     /**
+     * Whether [call] sits in an `internal` helper whose every use in
+     * [module] (this file's scanner and every other main source file the
+     * helper is visible to) is in the block of a gate on the key the use
+     * passes for the parameter [call]'s key is made from. An internal helper
+     * can be called from any file of the module, so one ungated use in any
+     * of them, a reference as a value, or no use at all leaves it ungated.
+     */
+    fun isGatedThroughInternalHelper(call: Call, module: List<GateScopeScanner>): Boolean {
+        val helper = enclosingFunction(call.offset)?.takeIf { !it.isPrivate } ?: return false
+        val lineStart = code.lastIndexOf('\n', helper.offset) + 1
+        if (!Regex("""\binternal\b""").containsMatchIn(code.substring(lineStart, helper.offset))) return false
+        val keyParameters = keyParameters(helper, call.keyId)
+        if (keyParameters.isEmpty()) return false
+        val name = Regex.escape(helper.name)
+        if (module.any { Regex("""::\s*$name\b""").containsMatchIn(it.code) }) return false
+        val uses = module.flatMap { scanner ->
+            Regex("""\b$name\s*\(""").findAll(scanner.code)
+                .filter { !(scanner === this && it.range.first in helper.body) && !scanner.isDeclared(it.range.first) }
+                .map { scanner to it }
+                .toList()
+        }
+        return uses.isNotEmpty() && uses.all { (scanner, use) ->
+            val passed = scanner.passedFor(scanner.arguments(use.range.last), keyParameters, helper.parameters)
+            scanner.gatesAround(use.range.first).any { gate -> passed.any { sameKey(gate.keyId, it) } }
+        }
+    }
+
+    /**
      * The names this source binds to [type]: declared with it (`name: Type`),
      * made from it (`val name = Type(...)`, `by lazy { Type(...) }`), or read
      * from a name already bound (`val name = app.keystoreManager`). The
