@@ -1682,7 +1682,7 @@ class RequestHandler(
                         keystoreManager.generateSymmetricKey(genParams.keyId, bits, authDurationSeconds)
                         bits
                     } else {
-                        keystoreManager.generateHMACKey(genParams.keyId, algorithmName)
+                        keystoreManager.generateHMACKey(genParams.keyId, algorithmName, authDurationSeconds)
                         genParams.resolvedKeySizeBits() ?: 256
                     }
                 },

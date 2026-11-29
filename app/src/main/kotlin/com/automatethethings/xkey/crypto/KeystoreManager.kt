@@ -1478,12 +1478,14 @@ class KeystoreManager(
      *
      * @param keyId Unique key identifier.
      * @param algorithm "HMAC-SHA256" or "HMAC-SHA512".
+     * @param authDurationSeconds Authentication validity: -1 = no auth, 0 = per-op, >0 = seconds.
      * @throws KeyGenerationException if key generation fails.
      * @throws UnsupportedAlgorithmException if the algorithm is not supported.
      */
     suspend fun generateHMACKey(
         keyId: String,
-        algorithm: String = "HMAC-SHA256"
+        algorithm: String = "HMAC-SHA256",
+        authDurationSeconds: Int = -1
     ) {
         val alias = buildGeneralAlias(keyId)
 
@@ -1505,6 +1507,7 @@ class KeystoreManager(
                 KeyProperties.PURPOSE_SIGN or KeyProperties.PURPOSE_VERIFY
             )
 
+            applyAuthDuration(specBuilder, authDurationSeconds)
             val keyGenerator = KeyGenerator.getInstance(jcaAlgorithm, KEYSTORE_PROVIDER)
             keyGenerator.init(specBuilder.build())
             withAliasGate(alias) { keyGenerator.generateKey() }

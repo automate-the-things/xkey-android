@@ -1253,7 +1253,7 @@ class KeyManagementActivity : AppCompatActivity() {
                         }
                         "hmac" -> {
                             keySizeBits = KeyCreationAlgorithms.hmacKeyBits(algorithm)
-                            keystoreManager.generateHMACKey(keyId, algorithm)
+                            keystoreManager.generateHMACKey(keyId, algorithm, authDuration)
                         }
                     }
                             Unit
