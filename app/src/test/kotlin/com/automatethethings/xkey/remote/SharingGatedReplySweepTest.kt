@@ -50,6 +50,8 @@ class SharingGatedReplySweepTest {
         "handleListKeys" to "returns credential ids, no key material",
         // local.listKeys names the keys this peer may use, with their metadata.
         "handleLocalListKeys" to "returns key metadata, no key material",
+        // local.getPublicKey hides a passkey this peer may not use as an unknown key.
+        "handleLocalGetPublicKey" to "returns a public key, no key material",
         // Legacy sign: one signature over the data the peer sent.
         "handleSign" to "returns one signature, no key material",
         // The prompted legacy signature handleSign makes.
