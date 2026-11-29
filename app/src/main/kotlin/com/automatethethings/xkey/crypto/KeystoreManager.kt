@@ -1736,6 +1736,75 @@ class KeystoreManager(
     }
 
     /**
+     * [signApproved] for a screen that can show a prompt: signs [data] with
+     * the key under [alias] only if it is still [approvedPublicKeyDer], and
+     * prompts when the key needs the user's authentication instead of failing.
+     *
+     * - A per-operation key signs through a CryptoObject-bound prompt
+     *   ([signBoundToPrompt] via [signApproved]).
+     * - A time-window key whose window expired gets one prompt in
+     *   [signWithPrompt], which signs through [signApproved] again.
+     *
+     * Whichever path ran, only a signature that verifies under
+     * [approvedPublicKeyDer] is returned, so a key replaced under [alias]
+     * while the prompt waited never signs.
+     *
+     * @throws KeyNotFoundException if [alias] holds no key.
+     * @throws ApprovedKeyChangedException if the key under [alias] is not the approved one.
+     * @throws SigningException if signing fails.
+     */
+    suspend fun signApprovedWithPrompt(
+        alias: String,
+        approvedPublicKeyDer: ByteArray,
+        data: ByteArray,
+        jcaAlgorithm: String,
+        biometricHelper: BiometricHelper,
+        title: String,
+        subtitle: String,
+        onTurn: (key: String) -> Unit = {}
+    ): ByteArray {
+        val promptSigner = CryptoObjectSigner { signingAlias, algorithm, bytes ->
+            val privateKey = withAliasGate(signingAlias) {
+                keyStore.getKey(signingAlias, null) as? PrivateKey ?: throw KeyNotFoundException(signingAlias)
+            }
+            val signature = Signature.getInstance(algorithm)
+            signature.initSign(privateKey)
+            biometricHelper.authenticate(
+                cryptoObject = BiometricPrompt.CryptoObject(signature),
+                title = title,
+                subtitle = subtitle,
+                onTurn = onTurn
+            )
+            signature.update(bytes)
+            signature.sign()
+        }
+        try {
+            return signApproved(alias, approvedPublicKeyDer, data, jcaAlgorithm, promptSigner)
+        } catch (e: BiometricRequiredException) {
+            // The key's authentication window expired: prompt below.
+        }
+        val privateKey = withAliasGate(alias) {
+            val current = publicKeyDERAt(alias) ?: throw KeyNotFoundException(alias)
+            if (!current.contentEquals(approvedPublicKeyDer)) throw ApprovedKeyChangedException(alias)
+            keyStore.getKey(alias, null) as? PrivateKey ?: throw KeyNotFoundException(alias)
+        }
+        val signature = try {
+            signWithPrompt(
+                alias, privateKey, approvedPublicKeyDer, jcaAlgorithm, data,
+                biometricHelper, title, subtitle, onTurn
+            )
+        } catch (e: XKeyCryptoException) {
+            throw e
+        } catch (e: Exception) {
+            throw SigningException("Signing with $jcaAlgorithm failed", e)
+        }
+        if (!verifiesUnder(approvedPublicKeyDer, jcaAlgorithm, null, data, signature)) {
+            throw ApprovedKeyChangedException(alias)
+        }
+        return signature
+    }
+
+    /**
      * Signs [data] with the per-operation key under [alias] through
      * [cryptoObjectSigner], the CryptoObject-bound prompt, outside the alias
      * gate so the prompt never holds it. The signature counts only if it

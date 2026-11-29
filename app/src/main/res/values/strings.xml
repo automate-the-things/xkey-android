@@ -1051,6 +1051,8 @@
     <string name="file_operation_error">Operation failed: %1$s</string>
     <string name="file_operation_decrypt_auth_title">Decrypt File</string>
     <string name="file_operation_decrypt_auth_subtitle">Verify your identity to decrypt with this key</string>
+    <string name="file_operation_sign_auth_title">Sign File</string>
+    <string name="file_operation_sign_auth_subtitle">Verify your identity to sign with this key</string>
     <string name="file_operation_no_keys">No suitable keys available</string>
     <string name="file_operation_no_contacts">No contacts available for encryption</string>
     <string name="file_operation_pick_sidecar">Select .xkeysig signature file</string>

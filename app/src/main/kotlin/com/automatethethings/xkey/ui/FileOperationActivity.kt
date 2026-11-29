@@ -911,11 +911,24 @@ class FileOperationActivity : AppCompatActivity() {
                 // Sign the hash, under the material-use lock and its
                 // deleted-key recheck (#255 review).
                 val store = com.automatethethings.xkey.storage.KeyPolicyStore.of(XKeyDatabase.getInstance(this@FileOperationActivity), keystoreManager)
-                val signatureBytes = store.withUsableKey(key.keyId, com.automatethethings.xkey.crypto.UserKeyKind.GENERAL) { keystoreManager.signWithAlgorithm(
-                    key.keyId,
-                    hashBytes,
-                    key.algorithm
-                ) }
+                // A key that needs authentication gets a prompt, on the one
+                // turn its use holds; the prompt shows from the main thread.
+                val alias = KeystoreManager.generalKeyAlias(key.keyId)
+                val selectedDer = keystoreManager.publicKeyDERAt(alias)
+                    ?: throw com.automatethethings.xkey.crypto.KeyNotFoundException(key.keyId)
+                val signatureBytes = store.withKeyUseInOneTurn(key.keyId, com.automatethethings.xkey.crypto.UserKeyKind.GENERAL, "sign") {
+                    withContext(Dispatchers.Main) {
+                        keystoreManager.signApprovedWithPrompt(
+                            alias,
+                            selectedDer,
+                            hashBytes,
+                            KeystoreManager.jcaSignatureAlgorithm(key.algorithm),
+                            com.automatethethings.xkey.crypto.BiometricHelper(this@FileOperationActivity),
+                            title = getString(R.string.file_operation_sign_auth_title),
+                            subtitle = getString(R.string.file_operation_sign_auth_subtitle)
+                        )
+                    }
+                }
 
                 val signatureBase64 = android.util.Base64.encodeToString(
                     signatureBytes, android.util.Base64.NO_WRAP
