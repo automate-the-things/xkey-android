@@ -59,6 +59,7 @@ import com.automatethethings.xkey.crypto.XKeyCryptoException
 import com.automatethethings.xkey.crypto.publicKeySizeBits
 import com.automatethethings.xkey.crypto.generateMlDsaKeyAndCommit
 import com.automatethethings.xkey.crypto.createKeyAndCommit
+import com.automatethethings.xkey.crypto.signApprovedOnTurn
 import com.automatethethings.xkey.remote.SharePermissionLedger
 import com.automatethethings.xkey.storage.KeyPolicyStore
 import com.automatethethings.xkey.storage.XKeyDatabase
@@ -4418,17 +4419,6 @@ class RequestHandler(
             throw ProtocolException("Credential is not shareable with this peer", errorCode = ErrorCodes.OPERATION_DENIED)
         }
 
-        // Biometric authentication if required
-        val biometricRequired = if (assertionParams.userVerificationRequired) {
-            sessionAuthManager?.isBiometricRequired(currentSettings, requestSessionId()) ?: true
-        } else {
-            false
-        }
-
-        // Tracks whether verification ACTUALLY happened, which is what the UV bit
-        // must report. The request asking for it is not evidence that it occurred.
-        var userVerified = false
-
         // The passkey as the owner approves it, rechecked under the lock. Its
         // alias is resolved once, here, and signed with under the lock.
         // The one namespace holding the passkey (#255 review r3): a
@@ -4442,96 +4432,15 @@ class RequestHandler(
             )
         val passkeyAlias = KeystoreManager.userKeyAlias(keyId, passkeyKind)
         val asApproved = approvalSnapshot(entity, passkeyAlias)
-        if (biometricRequired && biometricLauncher != null) {
-            val notice = OwnNotifications(operationType = "sign", rpName = entity.rpName)
-            try {
-                biometricLauncher.requestAuthentication(
-                    title = "xKey Authentication",
-                    subtitle = "Verify your identity to use this passkey",
-                    showOnLockScreen = keyguardManager.isKeyguardLocked,
-                    onLaunch = notice.onLaunch
-                )
-                sessionAuthManager?.recordAuthentication(requestSessionId())
-                userVerified = userVerifiedBy(promptCompleted = true)
-            } finally {
-                notice.close()
-            }
-        }
 
-        // The UV bit is signed inside authenticator data, so a response that
-        // overstates it cannot be corrected afterwards. Refuse the ceremony
-        // outright when the peer required verification that did not happen,
-        // unless the owner has turned strict user verification off.
-        UserVerificationCompliance.enforce(
-            requirement = if (assertionParams.userVerificationRequired) {
-                UvRequirement.REQUIRED
-            } else {
-                UvRequirement.DISCOURAGED
-            },
-            verificationPerformed = userVerified,
-            strict = currentSettings.strictUserVerification,
-            ceremony = "Passkey assertion for ${assertionParams.rpId}"
+        // This assertion's own prompt, its flags and its signature; nothing
+        // here decides whether the user is checked or what the flags claim.
+        val (newSignCount, authData, signature) = signRpcAssertion(
+            asApproved = asApproved,
+            passkeyKind = passkeyKind,
+            peerPublicKeyHex = peerPublicKeyHex,
+            assertionParams = assertionParams
         )
-
-        // Other assertions with this passkey may have signed while this one
-        // waited for its approval. Reload the credential under its lock and
-        // hold the lock across the counter increment, the signature and the
-        // counter write, so each assertion signs a distinct, increasing count.
-        // Still the passkey the owner approved (its row was read by this id);
-        // its counter may have moved.
-        val (newSignCount, authData, signature) = useApprovedKey(asApproved) { current ->
-            if (!canShareKeyWithPeer(current.row, peerPublicKeyHex)) {
-                throw ProtocolException(
-                    "Credential is not shareable with this peer",
-                    errorCode = ErrorCodes.OPERATION_DENIED
-                )
-            }
-
-            // Still the one namespace the approval read (#255 review r3): the
-            // gate and the signature name it, so the assertion signs with the
-            // key the relying party registered; an id now held in both, or
-            // moved to the other namespace, is refused.
-            if (keystoreManager.soleKind(keyId) != passkeyKind) {
-                throw ProtocolException(
-                    "Credential not found: $keyId",
-                    errorCode = ErrorCodes.KEY_NOT_FOUND
-                )
-            }
-
-            // The credential provider serves this passkey too, so the counter
-            // comes from the one both paths share. It advances before signing:
-            // a failed signature leaves a gap, never a reused value.
-            val newSignCount = passkeySignCounter.next(keyId)
-
-            // Build authenticator data
-            // rpIdHash (32 bytes) || flags (1 byte) || signCount (4 bytes, big-endian)
-            val rpIdHash = java.security.MessageDigest.getInstance("SHA-256")
-                .digest(assertionParams.rpId.toByteArray(Charsets.UTF_8))
-
-            val flags: Byte = UserVerificationCompliance.flags(
-                userPresent = true,
-                userVerified = userVerified,
-                attestedCredentialData = false
-            )
-
-            val authData = ByteArray(37)
-            System.arraycopy(rpIdHash, 0, authData, 0, 32)
-            authData[32] = flags
-            // signCount as 4-byte big-endian
-            authData[33] = ((newSignCount shr 24) and 0xFF).toByte()
-            authData[34] = ((newSignCount shr 16) and 0xFF).toByte()
-            authData[35] = ((newSignCount shr 8) and 0xFF).toByte()
-            authData[36] = (newSignCount and 0xFF).toByte()
-
-            // Sign authenticatorData || clientDataHash, unhashed, with the
-            // credential key the owner approved, under the alias its
-            // approval read.
-            val signature = keyPolicyStore.withUsableKey(keyId, passkeyKind) {
-                current.signWebAuthn(authData, assertionParams.getClientDataHashBytes())
-            }
-
-            Triple(newSignCount, authData, signature)
-        }
 
         val result = LocalSignFido2AssertionResult(
             authenticatorData = Base64.getEncoder().encodeToString(authData),
@@ -4551,6 +4460,182 @@ class RequestHandler(
         )
 
         Response.success(request.id, result.toJson())
+    }
+
+    /**
+     * The user check and the signature of one `local.signFido2Assertion`:
+     * the only code in this file that prompts for an RPC passkey assertion,
+     * builds its flags or signs it.
+     *
+     * Every assertion takes its own prompt. A session approval cached by
+     * [SessionAuthManager] is no check of this assertion, so it never skips
+     * one (the prompt is still recorded there); UP and UV are built from the
+     * [AssertionUserCheck] the prompt gave, and the relying party's
+     * requirement is checked against that same value.
+     *
+     * A passkey that needs the user for every use
+     * ([KeystoreManager.isPerOperationKey]) signs through its key-bound
+     * prompt instead of a second, generic one. On that prompt's turn, and
+     * under the approved key's lock and recheck, its use is reserved and the
+     * counter taken, so the one prompt both checks the user and authorizes
+     * the signature over the data it was shown.
+     *
+     * With no launcher, or a prompt that is cancelled or fails, nothing is
+     * signed and the counter does not move.
+     *
+     * @return the sign count, the authenticator data and its signature.
+     */
+    private suspend fun signRpcAssertion(
+        asApproved: ApprovalSnapshot,
+        passkeyKind: com.automatethethings.xkey.crypto.UserKeyKind,
+        peerPublicKeyHex: String?,
+        assertionParams: LocalSignFido2AssertionParams
+    ): Triple<Long, ByteArray, ByteArray> {
+        val entity = asApproved.row
+        val keyId = entity.keyId
+        val launcher = biometricLauncher ?: throw ProtocolException(
+            "No phone prompt is available to check the user for this passkey assertion",
+            errorCode = ErrorCodes.OPERATION_DENIED
+        )
+        val requirement = if (assertionParams.userVerificationRequired) {
+            UvRequirement.REQUIRED
+        } else {
+            UvRequirement.DISCOURAGED
+        }
+        val clientDataHash = assertionParams.getClientDataHashBytes()
+        val showOnLockScreen = keyguardManager.isKeyguardLocked
+
+        // The UV bit is signed inside authenticator data, so a response that
+        // overstates it cannot be corrected afterwards. Refuse the ceremony
+        // when the peer required verification this check did not give,
+        // unless the owner has turned strict user verification off.
+        fun requireCompliant(check: AssertionUserCheck) {
+            UserVerificationCompliance.enforce(
+                requirement = requirement,
+                verificationPerformed = check.verified,
+                strict = currentSettings.strictUserVerification,
+                ceremony = "Passkey assertion for ${assertionParams.rpId}"
+            )
+        }
+
+        // Still shareable with this peer, and still the one namespace the
+        // approval read (#255 review r3): the gate and the signature name it,
+        // so the assertion signs with the key the relying party registered;
+        // an id now held in both, or moved to the other namespace, is refused.
+        suspend fun recheck(current: ApprovedKey) {
+            if (!canShareKeyWithPeer(current.row, peerPublicKeyHex)) {
+                throw ProtocolException(
+                    "Credential is not shareable with this peer",
+                    errorCode = ErrorCodes.OPERATION_DENIED
+                )
+            }
+            if (keystoreManager.soleKind(keyId) != passkeyKind) {
+                throw ProtocolException(
+                    "Credential not found: $keyId",
+                    errorCode = ErrorCodes.KEY_NOT_FOUND
+                )
+            }
+        }
+
+        // rpIdHash (32 bytes) || flags (1 byte) || signCount (4 bytes,
+        // big-endian), the flags from what [check] established.
+        fun authenticatorData(check: AssertionUserCheck, signCount: Long): ByteArray {
+            val rpIdHash = java.security.MessageDigest.getInstance("SHA-256")
+                .digest(assertionParams.rpId.toByteArray(Charsets.UTF_8))
+            val flags: Byte = UserVerificationCompliance.flags(
+                userPresent = check.present,
+                userVerified = check.verified,
+                attestedCredentialData = false
+            )
+            val authData = ByteArray(37)
+            System.arraycopy(rpIdHash, 0, authData, 0, 32)
+            authData[32] = flags
+            authData[33] = ((signCount shr 24) and 0xFF).toByte()
+            authData[34] = ((signCount shr 16) and 0xFF).toByte()
+            authData[35] = ((signCount shr 8) and 0xFF).toByte()
+            authData[36] = (signCount and 0xFF).toByte()
+            return authData
+        }
+
+        if (!keystoreManager.isPerOperationKey(asApproved.alias)) {
+            val notice = OwnNotifications(operationType = "sign", rpName = entity.rpName)
+            val check = try {
+                launcher.requestAuthentication(
+                    title = "xKey Authentication",
+                    subtitle = "Verify your identity to use this passkey",
+                    showOnLockScreen = showOnLockScreen,
+                    onLaunch = notice.onLaunch
+                )
+                AssertionUserCheck.VERIFIED
+            } finally {
+                notice.close()
+            }
+            sessionAuthManager?.recordAuthentication(requestSessionId())
+            requireCompliant(check)
+
+            // Other assertions with this passkey may have signed while this
+            // one waited for its prompt. Reload the credential under its lock
+            // and hold the lock across the counter increment, the signature
+            // and the counter write, so each assertion signs a distinct,
+            // increasing count. The counter is the one the credential
+            // provider shares; it advances before signing, so a failed
+            // signature leaves a gap, never a reused value.
+            return useApprovedKey(asApproved) { current ->
+                recheck(current)
+                val signCount = passkeySignCounter.next(keyId)
+                val authData = authenticatorData(check, signCount)
+                val signature = keyPolicyStore.withUsableKey(keyId, passkeyKind) {
+                    current.signWebAuthn({ authData }, clientDataHash)
+                }
+                Triple(signCount, authData, signature)
+            }
+        }
+
+        // The key-bound prompt is the check: the key signs nothing until the
+        // user authenticates in it, and then only the data it was shown.
+        val check = AssertionUserCheck.KEY_BOUND
+        requireCompliant(check)
+        return useApprovedKey(asApproved) { current ->
+            recheck(current)
+            var made: Pair<Long, ByteArray>? = null
+            val signature = keyPolicyStore.withKeyUseOnTurn(keyId, passkeyKind) { reserve ->
+                current.signWebAuthn(
+                    authenticatorData = {
+                        // The prompt's turn has come: reserve the use, then
+                        // take the counter for the data it signs.
+                        reserve()
+                        recheck(current)
+                        val signCount = passkeySignCounter.next(keyId)
+                        authenticatorData(check, signCount).also { made = signCount to it }
+                    },
+                    clientDataHash = clientDataHash,
+                    promptSigner = { alias, jcaAlgorithm, signedData ->
+                        val notice = OwnNotifications(operationType = "sign", rpName = entity.rpName)
+                        try {
+                            launcher.requestCryptoSignatureOnTurn(
+                                credentialId = keyId,
+                                signedData = signedData,
+                                title = "xKey Authentication",
+                                subtitle = "Verify your identity to use this passkey",
+                                showOnLockScreen = showOnLockScreen,
+                                keyAlias = alias,
+                                onLaunch = notice.onLaunch,
+                                signatureAlgorithm = jcaAlgorithm
+                            ).also { sessionAuthManager?.recordAuthentication(requestSessionId()) }
+                        } finally {
+                            notice.close()
+                        }
+                    }
+                )
+            }
+            // A signature whose data was not made on the prompt's turn
+            // reserved no use and took no counter: refuse it.
+            val (signCount, authData) = made ?: throw ProtocolException(
+                "Key $keyId changed while its approval waited",
+                errorCode = ErrorCodes.OPERATION_DENIED
+            )
+            Triple(signCount, authData, signature)
+        }
     }
 
     /**
@@ -6249,6 +6334,18 @@ class RequestHandler(
 private class ApprovalSnapshot(val row: KeyEntity, val alias: String, val publicKeyDer: ByteArray?)
 
 /**
+ * What the user check of one RPC passkey assertion established; its flags
+ * report exactly this.
+ */
+private enum class AssertionUserCheck(val present: Boolean, val verified: Boolean) {
+    /** The phone prompt verified the user, by biometric or device credential. */
+    VERIFIED(present = true, verified = true),
+
+    /** The key signs only through the prompt that verifies the user for this one signature. */
+    KEY_BOUND(present = true, verified = true)
+}
+
+/**
  * A key the owner approved, rechecked under its lock: [row] is its current
  * row, and [sign] signs only with the key under the snapshot's alias, and only
  * while that key's public key is still the approved one. The key approved and
@@ -6318,15 +6415,44 @@ private class ApprovedKey(
 
     /**
      * Signs a WebAuthn assertion: `authenticatorData || clientDataHash`
-     * under [alias], through [sign].
+     * under [alias]. With no [promptSigner] it signs through [sign]. With
+     * one, the per-operation key signs only through that key-bound prompt
+     * ([signApprovedOnTurn]), and [authenticatorData] is made once the
+     * prompt's turn has come; the signature counts only if it verifies under
+     * the approved public key.
      *
      * The data goes to the signer unhashed: SHA256withECDSA
      * ([KeystoreManager.PASSKEY_SIGNATURE_ALGORITHM]) hashes it once, which
      * is the signature a relying party verifies. This is the only place a
      * WebAuthn assertion is signed in this file.
      */
-    suspend fun signWebAuthn(authenticatorData: ByteArray, clientDataHash: ByteArray): ByteArray =
-        sign(authenticatorData + clientDataHash, KeystoreManager.PASSKEY_SIGNATURE_ALGORITHM)
+    suspend fun signWebAuthn(
+        authenticatorData: suspend () -> ByteArray,
+        clientDataHash: ByteArray,
+        promptSigner: (suspend (alias: String, jcaAlgorithm: String, signedData: suspend () -> ByteArray) -> ByteArray)? = null
+    ): ByteArray {
+        if (promptSigner == null) {
+            return sign(authenticatorData() + clientDataHash, KeystoreManager.PASSKEY_SIGNATURE_ALGORITHM)
+        }
+        val approvedDer = snapshot.publicKeyDer ?: throw ProtocolException(
+            "Key ${row.keyId} had no public key when it was approved",
+            errorCode = ErrorCodes.KEY_NOT_FOUND
+        )
+        return try {
+            keystore.signApprovedOnTurn(
+                alias = snapshot.alias,
+                approvedPublicKeyDer = approvedDer,
+                jcaAlgorithm = KeystoreManager.PASSKEY_SIGNATURE_ALGORITHM,
+                signedData = { authenticatorData() + clientDataHash },
+                promptSigner = promptSigner
+            )
+        } catch (e: com.automatethethings.xkey.crypto.ApprovedKeyChangedException) {
+            throw ProtocolException(
+                "Key ${row.keyId} is not the key that was approved",
+                errorCode = ErrorCodes.OPERATION_DENIED
+            )
+        }
+    }
 }
 
 /**

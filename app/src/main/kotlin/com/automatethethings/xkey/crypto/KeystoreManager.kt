@@ -153,6 +153,47 @@ fun interface CryptoObjectSigner {
 }
 
 /**
+ * Signs with the per-operation Keystore key under [alias] through
+ * [promptSigner], the key-bound prompt, where the signed data is made only
+ * once the prompt's turn has come: [promptSigner] calls `signedData` then,
+ * and [signedData] may reserve the key's use and take a counter.
+ *
+ * The variant of [KeystoreManager.signApproved] for data that must not
+ * exist before its prompt's turn: the key under [alias] must be the
+ * approved one before the prompt, and only a signature over the data made
+ * on the turn that verifies under [approvedPublicKeyDer] is returned,
+ * whatever the alias held while the prompt waited.
+ *
+ * An extension rather than a member, so a mocked [KeystoreManager] still
+ * runs this check around its own members.
+ *
+ * @throws KeyNotFoundException if [alias] holds no key.
+ * @throws ApprovedKeyChangedException if the key under [alias] is not the
+ *   approved one, or the signature is not the approved key's.
+ * @throws SigningException if the prompt signed without making its data.
+ */
+suspend fun KeystoreManager.signApprovedOnTurn(
+    alias: String,
+    approvedPublicKeyDer: ByteArray,
+    jcaAlgorithm: String,
+    signedData: suspend () -> ByteArray,
+    promptSigner: suspend (alias: String, jcaAlgorithm: String, signedData: suspend () -> ByteArray) -> ByteArray
+): ByteArray {
+    val current = publicKeyDERAt(alias) ?: throw KeyNotFoundException(alias)
+    if (!current.contentEquals(approvedPublicKeyDer)) throw ApprovedKeyChangedException(alias)
+    var made: ByteArray? = null
+    val signature = promptSigner(alias, jcaAlgorithm) {
+        check(made == null) { "The data of one signature is made once" }
+        signedData().also { made = it }
+    }
+    val data = made ?: throw SigningException("The prompt for $alias signed without making its data")
+    if (!verifiesUnder(approvedPublicKeyDer, jcaAlgorithm, null, data, signature)) {
+        throw ApprovedKeyChangedException(alias)
+    }
+    return signature
+}
+
+/**
  * Manages cryptographic keys in Android Keystore for FIDO2 operations.
  *
  * This class provides hardware-backed key storage with StrongBox support
