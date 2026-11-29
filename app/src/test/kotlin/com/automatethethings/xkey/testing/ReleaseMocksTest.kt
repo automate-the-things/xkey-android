@@ -2,6 +2,8 @@ package com.automatethethings.xkey.testing
 
 import io.mockk.every
 import io.mockk.mockk
+import io.mockk.mockkObject
+import io.mockk.unmockkObject
 import org.junit.After
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -9,6 +11,7 @@ import org.junit.runner.Description
 import org.junit.runners.model.Statement
 import java.io.File
 import java.lang.ref.WeakReference
+import java.util.concurrent.Executors
 
 /**
  * The suite runs in one test JVM, so a mock that outlives its test stays in
@@ -21,6 +24,10 @@ class ReleaseMocksTest {
     /** Final, so MockK mocks it inline through the agent's handler table. */
     class Sealed(private val value: Int) {
         fun read(): Int = value
+    }
+
+    object Registry {
+        fun read(): Int = 1
     }
 
     @After
@@ -47,6 +54,25 @@ class ReleaseMocksTest {
         ).evaluate()
 
         assertTrue("the mock is still reachable after the rule ran", collected(ref))
+    }
+
+    @Test
+    fun `releaseMocks fails for an object mock another thread left behind`() {
+        val worker = Executors.newSingleThreadExecutor()
+        try {
+            worker.submit { mockkObject(Registry) }.get()
+
+            val failure = runCatching { releaseMocks() }.exceptionOrNull()
+
+            // The mock's cancellation lives on the worker thread, so only it can end the mock.
+            worker.submit { unmockkObject(Registry) }.get()
+            assertTrue(
+                "releaseMocks did not report the object mock the worker thread left behind: $failure",
+                failure is AssertionError && Registry::class.java.name in failure.message.orEmpty()
+            )
+        } finally {
+            worker.shutdownNow()
+        }
     }
 
     @Test

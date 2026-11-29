@@ -1,7 +1,10 @@
 package com.automatethethings.xkey.testing
 
+import io.mockk.MockKGateway
 import io.mockk.clearAllMocks
 import io.mockk.clearAllStubsFromMemory
+import io.mockk.impl.instantiation.JvmObjectMockFactory
+import io.mockk.impl.instantiation.JvmStaticMockFactory
 import io.mockk.unmockkAll
 import org.junit.rules.ExternalResource
 
@@ -41,9 +44,37 @@ class ReleaseMocks : ExternalResource() {
 /**
  * Cancels static, object and constructor mocks, then removes every stub MockK
  * holds, so no mock of the finished test stays reachable.
+ *
+ * MockK keeps the cancellation of an object or static mock per thread but
+ * counts the mock once for the whole JVM. A mock made on another thread (an
+ * executor, a dispatcher, the body of a `@Test(timeout = ...)`) and not ended
+ * there, as the scoped `mockkObject(obj) { ... }` does, survives [unmockkAll] on the
+ * test thread, and once its stub is removed every later `mockkObject` of the
+ * same object finds the count but no stub. Such a mock fails the tear-down,
+ * naming the object, instead of breaking a later test class.
  */
 fun releaseMocks() {
     unmockkAll()
+    val leftBehind = objectAndStaticMocksStillActive()
     clearAllMocks()
     clearAllStubsFromMemory()
+    if (leftBehind.isNotEmpty()) {
+        throw AssertionError(
+            "mocks made on another thread and never ended there are still active after " +
+                "unmockkAll(): ${leftBehind.joinToString()}; make them on the test thread"
+        )
+    }
+}
+
+private fun objectAndStaticMocksStillActive(): List<String> {
+    val gateway = MockKGateway.implementation()
+    val objects = (gateway.objectMockFactory as? JvmObjectMockFactory)
+        ?.refCntMap?.counter?.let { counter -> synchronized(counter) { counter.filterValues { it > 0 }.keys.toList() } }
+        .orEmpty()
+        .map { "object ${it.javaClass.name}" }
+    val statics = (gateway.staticMockFactory as? JvmStaticMockFactory)
+        ?.refCntMap?.counter?.let { counter -> synchronized(counter) { counter.filterValues { it > 0 }.keys.toList() } }
+        .orEmpty()
+        .map { "static ${it.java.name}" }
+    return objects + statics
 }

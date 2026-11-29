@@ -269,25 +269,30 @@ class SoftwareKeyUserCheckTest {
     }
 
     @Test(timeout = 60_000)
-    fun `an exportable key made under the default settings is made, its row recording the settings policy`() = runBlocking(Dispatchers.Default) {
+    fun `an exportable key made under the default settings is made, its row recording the settings policy`() {
         val request = JSONObject()
             .put("keyId", NEW_KEY)
             .put("algorithm", "AES-256")
             .put("exportable", true)
             .put("requireUserVerification", false)
         // The store on in-memory tables: a relaxed database's transaction never ends.
+        // A timed test body runs on its own thread, not the tear-down's, so the
+        // object mock is scoped and ended on the thread that made it.
         val tables = com.automatethethings.xkey.storage.FakeKeyPolicyTables()
-        mockkObject(com.automatethethings.xkey.storage.KeyPolicyStore.Companion)
-        every { com.automatethethings.xkey.storage.KeyPolicyStore.of(any(), any()) } returns
-            tables.store(com.automatethethings.xkey.storage.KeyPolicyStore.KeyResolver { id, kind -> keystore.resolveKey(id, kind) })
-        val answer = call(handler(launcher), MethodNames.LOCAL_GENERATE_KEY, request.toString())
+        mockkObject(com.automatethethings.xkey.storage.KeyPolicyStore.Companion) {
+            every { com.automatethethings.xkey.storage.KeyPolicyStore.of(any(), any()) } returns
+                tables.store(com.automatethethings.xkey.storage.KeyPolicyStore.KeyResolver { id, kind -> keystore.resolveKey(id, kind) })
+            runBlocking(Dispatchers.Default) {
+                val answer = call(handler(launcher), MethodNames.LOCAL_GENERATE_KEY, request.toString())
 
-        assertFalse("the exportable key was made: $answer", answer.has("error"))
-        verify { anyConstructed<SoftwareKeyStore>().put(any()) }
-        val inserted = tables.key(NEW_KEY)
-        // The default settings ask for the user on every operation.
-        assertTrue("the row is a software key's: $inserted", inserted?.exportable == true)
-        assertEquals("the row records the settings policy", 0, inserted?.authDurationSeconds)
+                assertFalse("the exportable key was made: $answer", answer.has("error"))
+                verify { anyConstructed<SoftwareKeyStore>().put(any()) }
+                val inserted = tables.key(NEW_KEY)
+                // The default settings ask for the user on every operation.
+                assertTrue("the row is a software key's: $inserted", inserted?.exportable == true)
+                assertEquals("the row records the settings policy", 0, inserted?.authDurationSeconds)
+            }
+        }
     }
 
     private suspend fun call(handler: RequestHandler, method: String, params: String): JSONObject {
