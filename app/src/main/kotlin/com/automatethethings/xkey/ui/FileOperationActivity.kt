@@ -904,6 +904,13 @@ class FileOperationActivity : AppCompatActivity() {
 
         lifecycleScope.launch(Dispatchers.IO) {
             try {
+                // The selected key's public key, read once before hashing:
+                // the fingerprint names it and the signer signs only if the
+                // key under the alias is still it.
+                val alias = KeystoreManager.generalKeyAlias(key.keyId)
+                val selectedDer = key.publicKeyDer ?: keystoreManager.publicKeyDERAt(alias)
+                    ?: throw com.automatethethings.xkey.crypto.KeyNotFoundException(key.keyId)
+
                 // Hash the file content
                 val hashHex = MediaHasher.hashCanonicalUri(contentResolver, uri)
                 val hashBytes = hexToBytes(hashHex)
@@ -913,9 +920,6 @@ class FileOperationActivity : AppCompatActivity() {
                 val store = com.automatethethings.xkey.storage.KeyPolicyStore.of(XKeyDatabase.getInstance(this@FileOperationActivity), keystoreManager)
                 // A key that needs authentication gets a prompt, on the one
                 // turn its use holds; the prompt shows from the main thread.
-                val alias = KeystoreManager.generalKeyAlias(key.keyId)
-                val selectedDer = keystoreManager.publicKeyDERAt(alias)
-                    ?: throw com.automatethethings.xkey.crypto.KeyNotFoundException(key.keyId)
                 val signatureBytes = store.withKeyUseInOneTurn(key.keyId, com.automatethethings.xkey.crypto.UserKeyKind.GENERAL, "sign") {
                     withContext(Dispatchers.Main) {
                         keystoreManager.signApprovedWithPrompt(
@@ -935,12 +939,7 @@ class FileOperationActivity : AppCompatActivity() {
                 )
 
                 // Build ContentAuthenticityData
-                val publicKeyDer = key.publicKeyDer
-                val fingerprint = if (publicKeyDer != null) {
-                    MediaHasher.hashBytes(publicKeyDer)
-                } else {
-                    key.keyId
-                }
+                val fingerprint = MediaHasher.hashBytes(selectedDer)
 
                 val signatureEntry = SignatureEntry(
                     keyFingerprint = fingerprint,
