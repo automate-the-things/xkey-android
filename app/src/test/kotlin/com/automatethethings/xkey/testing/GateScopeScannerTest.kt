@@ -224,6 +224,60 @@ class GateScopeScannerTest {
     }
 
     @Test
+    fun `a helper is gated only by a gate on the key it passes for the parameter the call uses`() {
+        val positional = """
+            fun use(a: String, b: String) {
+                store.withUsableKey(a, kind) { helper(a, b) }
+            }
+            private fun helper(x: String, y: String) = keystoreManager.sign(y, data)
+        """.trimIndent()
+        val second = GateScopeScanner(positional, GATES)
+        assertFalse("a gate on a does not cover a use of the second parameter", second.isGatedThroughHelper(second.calls(crypto).single()))
+
+        val first = GateScopeScanner(positional.replace("keystoreManager.sign(y,", "keystoreManager.sign(x,"), GATES)
+        assertTrue("a gate on a covers a use of the first parameter", first.isGatedThroughHelper(first.calls(crypto).single()))
+
+        val named = GateScopeScanner(positional.replace("helper(a, b)", "helper(x = b, y = a)"), GATES)
+        assertTrue("a named argument maps to its parameter", named.isGatedThroughHelper(named.calls(crypto).single()))
+
+        val namedWrong = GateScopeScanner(positional.replace("helper(a, b)", "helper(y = b, x = a)"), GATES)
+        assertFalse("a named argument for another parameter does not count", namedWrong.isGatedThroughHelper(namedWrong.calls(crypto).single()))
+
+        val field = GateScopeScanner(positional.replace("keystoreManager.sign(y,", "keystoreManager.sign(someField,"), GATES)
+        assertFalse("a key made from no parameter is not gated through the helper", field.isGatedThroughHelper(field.calls(crypto).single()))
+    }
+
+    @Test
+    fun `a call on any name bound to KeystoreManager is swept`() {
+        val source = """
+            class Screen(private val km: KeystoreManager, private val app: App) {
+                private val lazyManager by lazy { KeystoreManager(context) }
+                private val fromApp = app.keystoreManager
+                fun use(keyId: String) {
+                    val manager = KeystoreManager(context)
+                    manager.sign(keyId, data)
+                    km.sign(keyId, data)
+                    lazyManager.sign(keyId, data)
+                    fromApp.sign(keyId, data)
+                    KeystoreManager(context).sign(keyId, data)
+                    store.withUsableKey(keyId, kind) { manager.sign(keyId, data) }
+                    val keyStore = KeyStore.getInstance("AndroidKeyStore")
+                    keyStore.sign(keyId, data)
+                }
+            }
+        """.trimIndent()
+        val scanner = GateScopeScanner(source, GATES)
+
+        assertEquals(setOf("keystoreManager", "km", "lazyManager", "fromApp", "manager"), scanner.receivers("KeystoreManager"))
+        val calls = scanner.callsOn("KeystoreManager", "sign|signWithoutBiometric|performECDH")
+        assertEquals(
+            "every KeystoreManager call is swept, the KeyStore one is not; only the gated one is gated",
+            mapOf(6 to false, 7 to false, 8 to false, 9 to false, 10 to false, 11 to true),
+            calls.associate { it.line + 1 to scanner.isGated(it) }
+        )
+    }
+
+    @Test
     fun `a call's arguments are read past nested calls and strings`() {
         val source = """
             fun use(id: String) {
