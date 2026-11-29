@@ -100,6 +100,9 @@ class ImportSharedKeyReplyAdmissionTest {
     private val connections = ServedConnections()
     private val scope = connections.scope
 
+    /** The exported key's id, of this test alone, so no other test's baseline hides a leak. */
+    private val sharedKey = "shared-sym-${java.util.UUID.randomUUID()}"
+
     /** The key's sharing policy as the store holds it now. */
     @Volatile
     private var policy = SharingPolicyType.ALL_PEERS
@@ -146,7 +149,7 @@ class ImportSharedKeyReplyAdmissionTest {
 
         keyDao = mockk(relaxed = true)
         coEvery { keyDao.getByKeyId(any()) } returns null
-        coEvery { keyDao.getByKeyId(KEY_ID) } answers { row(policy) }
+        coEvery { keyDao.getByKeyId(sharedKey) } answers { row(policy) }
         val policies = mockk<KeyPolicyDao>(relaxed = true) {
             coEvery { deletion(any()) } returns null
             coEvery { policyRow(any()) } returns null
@@ -165,9 +168,9 @@ class ImportSharedKeyReplyAdmissionTest {
         every { KeyStore.getInstance("AndroidKeyStore") } returns mockk(relaxed = true)
         mockkConstructor(SoftwareKeyStore::class)
         every { anyConstructed<SoftwareKeyStore>().get(any()) } returns null
-        every { anyConstructed<SoftwareKeyStore>().get(KEY_ID) } answers {
+        every { anyConstructed<SoftwareKeyStore>().get(sharedKey) } answers {
             SoftwareKey(
-                keyId = KEY_ID,
+                keyId = sharedKey,
                 algorithm = "AES",
                 keyType = "symmetric",
                 keySize = 256,
@@ -340,7 +343,7 @@ class ImportSharedKeyReplyAdmissionTest {
         assertEquals("an unscoped export must be denied: $reply", ErrorCodes.OPERATION_DENIED, reply.optJSONObject("error")?.optInt("code"))
     }
 
-    private fun params() = JSONObject().put("key_id", KEY_ID)
+    private fun params() = JSONObject().put("key_id", sharedKey)
 
     /**
      * Installs, through [install], a hook that on its first call makes the key
@@ -350,7 +353,7 @@ class ImportSharedKeyReplyAdmissionTest {
         val done = CompletableDeferred<Unit>()
         install {
             if (done.complete(Unit)) {
-                SharePermissionLedger.revoking(KEY_ID) { policy = SharingPolicyType.PRIVATE }
+                SharePermissionLedger.revoking(sharedKey) { policy = SharingPolicyType.PRIVATE }
             }
         }
     }
@@ -395,10 +398,10 @@ class ImportSharedKeyReplyAdmissionTest {
     }
 
     private fun row(policy: SharingPolicyType) = KeyEntity(
-        keyId = KEY_ID,
+        keyId = sharedKey,
         keyType = "symmetric",
         algorithm = "AES",
-        label = KEY_ID,
+        label = sharedKey,
         keySizeBits = 256,
         exportable = true,
         shareable = true,
@@ -408,7 +411,6 @@ class ImportSharedKeyReplyAdmissionTest {
 
     private companion object {
         const val TIMEOUT_MS = 10_000L
-        const val KEY_ID = "shared-sym"
 
         fun secret() = ByteArray(32) { (0x40 + it).toByte() }
     }

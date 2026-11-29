@@ -23,6 +23,9 @@ import java.io.File
  */
 class ReplyScopeTest {
 
+    /** A key id of this test alone, so no other test's baseline hides a leak. */
+    private val key = "reply-scope-test-key-${java.util.UUID.randomUUID()}"
+
     @Test
     fun theScopeIsInTheHandlersCoroutineContext() = runBlocking<Unit> {
         SharePermissionLedger.withReplyScope { scope ->
@@ -33,7 +36,7 @@ class ReplyScopeTest {
     @Test
     fun anUnchangedBaselinePassesTheCheck() = runBlocking<Unit> {
         SharePermissionLedger.withReplyScope { scope ->
-            scope.baseline(KEY)
+            scope.baseline(key)
             scope.requireUnchanged()
         }
     }
@@ -41,8 +44,8 @@ class ReplyScopeTest {
     @Test
     fun aRevokeAfterTheBaselineFailsTheCheck() = runBlocking<Unit> {
         SharePermissionLedger.withReplyScope { scope ->
-            scope.baseline(KEY)
-            SharePermissionLedger.revoking(KEY) { }
+            scope.baseline(key)
+            SharePermissionLedger.revoking(key) { }
             try {
                 scope.requireUnchanged()
                 fail("a revoked baseline must fail the admission check")
@@ -54,8 +57,8 @@ class ReplyScopeTest {
     @Test
     fun aRevokeOfAnotherKeyDoesNotFailTheCheck() = runBlocking<Unit> {
         SharePermissionLedger.withReplyScope { scope ->
-            scope.baseline(KEY)
-            SharePermissionLedger.revoking("$KEY-other") { }
+            scope.baseline(key)
+            SharePermissionLedger.revoking("$key-other") { }
             scope.requireUnchanged()
         }
     }
@@ -64,7 +67,7 @@ class ReplyScopeTest {
     fun refusedRunsEachRefusalOnce() = runBlocking<Unit> {
         var runs = 0
         SharePermissionLedger.withReplyScope { scope ->
-            scope.baseline(KEY) { runs++ }
+            scope.baseline(key) { runs++ }
             scope.refused()
             scope.refused()
         }
@@ -75,7 +78,7 @@ class ReplyScopeTest {
     fun theScopeReleasesItsBaselinesOnReturn() = runBlocking<Unit> {
         val before = SharePermissionLedger.retainedKeyCount()
         SharePermissionLedger.withReplyScope { scope ->
-            scope.baseline(KEY)
+            scope.baseline(key)
             assertTrue(SharePermissionLedger.retainedKeyCount() > before)
         }
         assertEquals(before, SharePermissionLedger.retainedKeyCount())
@@ -86,7 +89,7 @@ class ReplyScopeTest {
         val before = SharePermissionLedger.retainedKeyCount()
         try {
             SharePermissionLedger.withReplyScope { scope ->
-                scope.baseline(KEY)
+                scope.baseline(key)
                 throw java.io.IOException("the send failed")
             }
         } catch (expected: java.io.IOException) {
@@ -100,7 +103,7 @@ class ReplyScopeTest {
         val held = CompletableDeferred<Unit>()
         val job = launch {
             SharePermissionLedger.withReplyScope { scope ->
-                scope.baseline(KEY)
+                scope.baseline(key)
                 held.complete(Unit)
                 CompletableDeferred<Unit>().await()
             }
@@ -117,7 +120,7 @@ class ReplyScopeTest {
         SharePermissionLedger.withReplyScope { leaked = it }
         val before = SharePermissionLedger.retainedKeyCount()
         try {
-            leaked!!.baseline(KEY)
+            leaked!!.baseline(key)
             fail("an ended scope must refuse a baseline")
         } catch (expected: SharePermissionRevokedException) {
         }
@@ -162,7 +165,6 @@ class ReplyScopeTest {
     }
 
     private companion object {
-        const val KEY = "reply-scope-test-key"
         val MAIN = listOf(File("src/main/kotlin"), File("app/src/main/kotlin")).first { it.isDirectory }
             .resolve("com/automatethethings/xkey").path
         val TRANSPORTS = listOf("$MAIN/ble/GattServer.kt", "$MAIN/transport/StreamPairingSession.kt")
