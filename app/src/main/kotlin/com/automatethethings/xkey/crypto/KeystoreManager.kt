@@ -2170,6 +2170,7 @@ class KeystoreManager(
             }
             return HmacResult(mac.doFinal(data), name)
         } catch (e: Exception) {
+            if (requiresUserAuthentication(e)) throw BiometricRequiredException()
             throw HMACException("Failed to compute HMAC", e)
         }
     }

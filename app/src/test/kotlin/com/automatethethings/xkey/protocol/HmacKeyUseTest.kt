@@ -95,8 +95,14 @@ class HmacKeyUseTest {
         every { Log.e(any(), any<String>(), any()) } returns 0
         mockkStatic(Looper::class)
         every { Looper.getMainLooper() } returns mockk(relaxed = true)
+        // The handler reads the key's row from the same tables the store writes.
+        tables = FakeKeyPolicyTables()
         mockkObject(XKeyDatabase.Companion)
-        every { XKeyDatabase.getInstance(any()) } returns mockk(relaxed = true)
+        every { XKeyDatabase.getInstance(any()) } returns mockk(relaxed = true) {
+            every { keyDao() } returns mockk(relaxed = true) {
+                coEvery { getByKeyId(any()) } answers { tables.key(firstArg()) }
+            }
+        }
         Dispatchers.setMain(UnconfinedTestDispatcher())
 
         // SoftwareKeyStore's default cipher opens AndroidKeyStore on construction.
@@ -118,8 +124,9 @@ class HmacKeyUseTest {
         every { keystore.userKeyIdInUse(any()) } returns false
         every { keystore.generalKeyExists(any()) } returns false
         every { keystore.isPerOperationKey(any()) } returns false
+        // An HMAC key has no public key.
+        every { keystore.publicKeyDERAt(any()) } returns null
 
-        tables = FakeKeyPolicyTables()
         mockkObject(KeyPolicyStore.Companion)
         every { KeyPolicyStore.of(any(), any()) } returns
             tables.store(KeyPolicyStore.KeyResolver { id, kind -> keystore.resolveKey(id, kind) })

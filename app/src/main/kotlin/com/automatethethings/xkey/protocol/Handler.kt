@@ -1660,22 +1660,24 @@ class RequestHandler(
     /**
      * Refuses, before any prompt, key or row, a Keystore key bound to each
      * use ([authDurationSeconds] 0) whose only operations are decrypt,
-     * encrypt or key agreement: an AES key, or an RSA key typed
-     * [KeyTypes.ENCRYPTION]. The prompt those operations reach binds no
-     * Cipher as its CryptoObject (the prompt activity binds only a
-     * Signature), so such a key could never be used. EC keys are
+     * encrypt, key agreement or a MAC: an AES key, an HMAC key, or an RSA
+     * key typed [KeyTypes.ENCRYPTION]. The prompt those operations reach
+     * binds no Cipher or Mac as its CryptoObject (the prompt activity binds
+     * only a Signature), so such a key could never be used. EC keys are
      * never refused here (they sign through their prompt), nor RSA keys of
      * any other type, which sign through theirs.
      */
     private fun refusePerOperationCipherKey(genParams: LocalGenerateKeyParams, algorithmName: String, authDurationSeconds: Int) {
         if (authDurationSeconds != 0 || genParams.exportable) return
         if (CoseAlgorithms.mlDsaSet(genParams.algorithm) != null) return
-        val cipherOnly = algorithmName.startsWith("AES") ||
+        val mac = algorithmName.startsWith("HMAC")
+        val cipherOnly = mac || algorithmName.startsWith("AES") ||
             (CoseAlgorithms.isRsa(genParams.algorithm) && genParams.keyType == KeyTypes.ENCRYPTION)
         if (!cipherOnly) return
+        val uses = if (mac) "compute a MAC" else "encrypt or decrypt"
         throw ProtocolException(
             "A $algorithmName ${genParams.keyType} key that needs authentication for each use could never " +
-                "encrypt or decrypt; choose a time-window authentication setting to create it",
+                "$uses; choose a time-window authentication setting to create it",
             errorCode = ErrorCodes.INVALID_PARAMS
         )
     }
@@ -2849,7 +2851,9 @@ class RequestHandler(
         }
 
         val startTime = System.currentTimeMillis()
-        val hmac = withUsableGeneralKey(hmacParams.keyId) { keystoreManager.computeHMACWithAlgorithm(hmacParams.keyId, hmacData) }
+        // A key made under required user verification is bound to user
+        // authentication: a lapsed window gets one prompt, then the MAC.
+        val hmac = useGeneralKeyWithAuthentication(hmacParams.keyId, "hmac", "compute a MAC") { keystoreManager.computeHMACWithAlgorithm(hmacParams.keyId, hmacData) }
         val durationMs = System.currentTimeMillis() - startTime
 
         keyDao.recordUsage(hmacParams.keyId)
