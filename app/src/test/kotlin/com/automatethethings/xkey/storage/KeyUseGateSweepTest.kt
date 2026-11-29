@@ -43,7 +43,7 @@ class KeyUseGateSweepTest {
      * the file binds to a KeystoreManager ([GateScopeScanner.receivers]).
      */
     private val cryptoMethods =
-        """sign|signWithoutBiometric|signWithAlgorithm|signApproved|signApprovedMlDsa|authenticateThenSign|""" +
+        """sign|signWithoutBiometric|signWithAlgorithm|signApproved|signApprovedMlDsa|signApprovedWithPrompt|authenticateThenSign|""" +
             """rsaDecrypt|rsaDecryptWithAlgorithm|rsaOaepDecrypt|computeHMAC|computeHMACWithAlgorithm|""" +
             """symmetricEncrypt|symmetricDecrypt|performECDH"""
 
@@ -69,7 +69,11 @@ class KeyUseGateSweepTest {
         }
         val ungated = calls
             .filter { (file, scanner, call) ->
-                file.name !in ROW_CHECKED && !scanner.isGated(call, ::sameKeyOrAlias) && !scanner.isGatedThroughHelper(call)
+                val source = file.readText()
+                val gated = scanner.isGated(call) { gate, key ->
+                    sameKeyOrAlias(gate, key) || boundAlias(source, key)?.let { sameKeyOrAlias(gate, it) } == true
+                }
+                file.name !in ROW_CHECKED && !gated && !scanner.isGatedThroughHelper(call)
             }
             .map { (file, _, call) -> "${file.relativeTo(app)}:${call.line + 1}" }
         assertEquals(emptyList<String>(), ungated)
@@ -125,5 +129,21 @@ class KeyUseGateSweepTest {
          */
         fun sameKeyOrAlias(gate: String, call: String): Boolean =
             GateScopeScanner.sameKey(gate, call) || GateScopeScanner.sameKey("KeystoreManager.generalKeyAlias($gate)", call)
+
+        /**
+         * The alias expression a plain name [key] is bound to in [source]:
+         * FileOperationActivity.kt signs `alias`, bound once as
+         * `val alias = KeystoreManager.generalKeyAlias(key.keyId)`, inside
+         * `withKeyUseInOneTurn(key.keyId, ...)`. Null unless every binding of
+         * that name in the file is the same general-key alias.
+         */
+        fun boundAlias(source: String, key: String): String? {
+            if (!Regex("""\w+""").matches(key)) return null
+            val bindings = Regex("""\b(?:val|var)\s+$key\b\s*(?::[^=\n]*)?=\s*([^\n]*)""").findAll(source)
+                .map { it.groupValues[1].trim() }
+                .toSet()
+            val alias = bindings.singleOrNull() ?: return null
+            return alias.takeIf { Regex("""KeystoreManager\.generalKeyAlias\([^()\n]*\)""").matches(it) }
+        }
     }
 }

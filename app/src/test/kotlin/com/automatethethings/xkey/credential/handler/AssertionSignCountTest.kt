@@ -188,7 +188,9 @@ class AssertionSignCountTest {
         // gate both end in withUsableKey: a use inside either is gated.
         // withKeyUseOnTurn and withKeyUseInOneTurn reserve the same use once
         // the prompt's turn is held (#255 review r4).
-        val gates = listOf("withUsableKey(", "withUsableGeneralKey(", "withUsableSoftwareKey(", "withKeyUseOnTurn(", "withKeyUseInOneTurn(")
+        // useGeneralKeyWithAuthentication runs each use, before and after its
+        // prompt, inside the general-key gate.
+        val gates = listOf("withUsableKey(", "withUsableGeneralKey(", "withUsableSoftwareKey(", "withKeyUseOnTurn(", "withKeyUseInOneTurn(", "useGeneralKeyWithAuthentication(")
         val handler = java.io.File(root, "com/automatethethings/xkey/protocol/Handler.kt").readText()
         val general = handler.substring(handler.indexOf("fun <T> withUsableGeneralKey("))
         assertTrue(
@@ -197,6 +199,11 @@ class AssertionSignCountTest {
         )
         val software = handler.substring(handler.indexOf("fun <T> withUsableSoftwareKey("))
         assertTrue("withUsableSoftwareKey takes the general-key gate", "withUsableGeneralKey(keyId)" in software.substring(0, software.indexOf("\n    }\n")))
+        val authenticated = handler.substring(handler.indexOf("fun <T> useGeneralKeyWithAuthentication("))
+        assertTrue(
+            "useGeneralKeyWithAuthentication takes the general-key gate",
+            "withUsableGeneralKey(keyId)" in authenticated.substring(0, authenticated.indexOf("\n    }\n"))
+        )
         val unguarded = root.walkTopDown()
             .filter { it.isFile && it.extension == "kt" }
             .flatMap { file ->

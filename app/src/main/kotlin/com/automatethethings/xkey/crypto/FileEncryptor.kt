@@ -221,9 +221,7 @@ class FileEncryptor(
         val selectedDer = keystoreManager.publicKeyDERAt(alias)
         val sharedSecret = keystoreManager.useWithAuthentication(alias, authenticate) { prompted ->
             keyPolicyStore.withUsableKey(localKeyId, UserKeyKind.GENERAL) {
-                if (prompted && !keystoreManager.publicKeyDERAt(alias).contentEquals(selectedDer)) {
-                    throw ApprovedKeyChangedException(alias)
-                }
+                if (prompted && !keystoreManager.publicKeyDERAt(alias).contentEquals(selectedDer)) throw ApprovedKeyChangedException(alias)
                 keystoreManager.performECDH(localKeyId, ephemeralPubKeyDer)
             }
         }
