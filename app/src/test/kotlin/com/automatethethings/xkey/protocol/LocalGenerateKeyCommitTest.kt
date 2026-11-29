@@ -21,6 +21,9 @@ import android.content.Context
 import android.os.Looper
 import android.util.Log
 import androidx.biometric.BiometricManager
+import com.automatethethings.xkey.audit.AuditLogEntity
+import com.automatethethings.xkey.audit.AuditLogger
+import com.automatethethings.xkey.audit.AuditOperationType
 import com.automatethethings.xkey.crypto.GeneratedKeyDiscard
 import com.automatethethings.xkey.crypto.KeySecurityLevel
 import com.automatethethings.xkey.crypto.KeystoreManager
@@ -243,6 +246,38 @@ class LocalGenerateKeyCommitTest {
         assertFalse(retry.toString(), retry.has("error"))
         assertTrue("the retried key exists", keyId in material)
         assertTrue("the retried key has its row", keyId in rows)
+    }
+
+    @Test
+    fun `each stored key has one key-created entry and a key whose row cannot be stored has none`() = runTest {
+        val created = Collections.synchronizedList(mutableListOf<AuditLogEntity>())
+        mockkObject(AuditLogger)
+        every { AuditLogger["log"](any<AuditLogEntity>()) } answers {
+            val entry = firstArg<AuditLogEntity>()
+            if (entry.operationType == AuditOperationType.KEY_CREATED) created += entry
+            Unit
+        }
+        every { keystore.generateMlDsaKey(any(), any(), any(), any(), any()) } answers {
+            material += firstArg<String>()
+            ByteArray(32) { 7 }
+        }
+        val requests = mapOf(
+            "aes" to """{"keyId":"aes","algorithm":"AES-256","requireUserVerification":false}""",
+            "mac" to """{"keyId":"mac","algorithm":"HMAC-SHA256","requireUserVerification":false}""",
+            "ec" to """{"keyId":"ec","algorithm":"ES256","requireUserVerification":false}""",
+            "pq" to """{"keyId":"pq","algorithm":"ML-DSA-65","requireUserVerification":false}""",
+            "soft" to """{"keyId":"soft","algorithm":"AES-256","exportable":true,"requireUserVerification":false}"""
+        )
+        for ((keyId, params) in requests) {
+            failNextInsert += keyId
+            val failed = generate(params)
+            assertTrue("$keyId: the first request must fail, got $failed", failed.has("error"))
+            assertEquals("$keyId: a key whose row was not stored is not recorded", 0, created.count { it.keyId == keyId })
+
+            val stored = generate(params)
+            assertFalse("$keyId: $stored", stored.has("error"))
+            assertEquals("$keyId: one entry for the stored key", 1, created.count { it.keyId == keyId })
+        }
     }
 
     private suspend fun generate(params: String): JSONObject {
