@@ -35,6 +35,7 @@ class CoSignPayloadTest {
     private val ownerFp = "a1b2c3d4e5f6"
     private val witnessFp = "f5e6d7c8b9a0"
     private val sigB64 = "MEUCIQDxAAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGw=="
+    private val pubB64 = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE"
 
     private val fixedClock: Clock = Clock.fixed(Instant.parse("2026-11-13T08:15:30Z"), ZoneOffset.UTC)
 
@@ -55,13 +56,17 @@ class CoSignPayloadTest {
         sig: String? = sigB64,
         fp: String? = witnessFp,
         name: String? = "Bob",
-        alg: String? = "ES256"
+        alg: String? = "ES256",
+        hash: String? = sha256Hash,
+        pub: String? = pubB64
     ): String = JSONObject().apply {
         v?.let { put("v", it) }
         sig?.let { put("sig", it) }
         fp?.let { put("fp", it) }
         name?.let { put("name", it) }
         alg?.let { put("alg", it) }
+        hash?.let { put("hash", it) }
+        pub?.let { put("pub", it) }
     }.toString()
 
     private fun <T> ok(result: CoSignParseResult<T>): T = when (result) {
@@ -175,7 +180,7 @@ class CoSignPayloadTest {
     @Test
     fun `valid response round-trips`() {
         val response = ok(CoSignPayload.parseResponse(responseJson()))
-        assertEquals(CoSignResponse(sigB64, witnessFp, "Bob", "ES256"), response)
+        assertEquals(CoSignResponse(sigB64, witnessFp, "Bob", "ES256", sha256Hash, pubB64), response)
         assertEquals(response, ok(CoSignPayload.parseResponse(response.toJsonString())))
         val json = JSONObject(response.toJsonString())
         assertEquals(1, json.getInt("v"))
@@ -183,6 +188,8 @@ class CoSignPayloadTest {
         assertEquals(witnessFp, json.getString("fp"))
         assertEquals("Bob", json.getString("name"))
         assertEquals("ES256", json.getString("alg"))
+        assertEquals(sha256Hash, json.getString("hash"))
+        assertEquals(pubB64, json.getString("pub"))
     }
 
     @Test
@@ -200,6 +207,18 @@ class CoSignPayloadTest {
     }
 
     @Test
+    fun `response without the request hash or the witness key is from a witness app too old to bind it`() {
+        assertEquals(CoSignPayloadError.WitnessTooOld("hash"), error(CoSignPayload.parseResponse(responseJson(hash = null))))
+        assertEquals(CoSignPayloadError.WitnessTooOld("pub"), error(CoSignPayload.parseResponse(responseJson(pub = null))))
+    }
+
+    @Test
+    fun `response naming a malformed hash is refused`() {
+        assertEquals(CoSignPayloadError.InvalidHash, error(CoSignPayload.parseResponse(responseJson(hash = sha256Hash.uppercase()))))
+        assertEquals(CoSignPayloadError.InvalidHash, error(CoSignPayload.parseResponse(responseJson(hash = "abc"))))
+    }
+
+    @Test
     fun `response with a non-base64 signature is refused`() {
         assertEquals(CoSignPayloadError.InvalidSignature, error(CoSignPayload.parseResponse(responseJson(sig = "not base64!!"))))
         assertEquals(CoSignPayloadError.InvalidSignature, error(CoSignPayload.parseResponse(responseJson(sig = "QUJD="))))
@@ -213,7 +232,8 @@ class CoSignPayloadTest {
             CoSignPayloadError.MissingField("hash"),
             CoSignPayloadError.UnsupportedHashAlgorithm("MD5"),
             CoSignPayloadError.InvalidHash,
-            CoSignPayloadError.InvalidSignature
+            CoSignPayloadError.InvalidSignature,
+            CoSignPayloadError.WitnessTooOld("hash")
         )
         assertEquals(errors.size, errors.map { it::class }.toSet().size)
     }
@@ -236,7 +256,7 @@ class CoSignPayloadTest {
     @Test
     fun `appending a new signer adds the entry`() {
         val data = ownerData()
-        val entry = CoSignResponse(sigB64, witnessFp, "Bob", "ES256").toAttestorEntry(fixedClock)
+        val entry = CoSignResponse(sigB64, witnessFp, "Bob", "ES256", sha256Hash, pubB64).toAttestorEntry(fixedClock)
         val result = CoSignPayload.appendAttestor(data, entry)
         assertTrue(result is CoSignAppendResult.Appended)
         val updated = (result as CoSignAppendResult.Appended).data
@@ -248,7 +268,7 @@ class CoSignPayloadTest {
     fun `a response whose fp is already a signer is refused and the data is unchanged`() {
         val data = ownerData()
         val before = data.toJsonString()
-        val entry = CoSignResponse(sigB64, ownerFp, "Alice", "ES256").toAttestorEntry(fixedClock)
+        val entry = CoSignResponse(sigB64, ownerFp, "Alice", "ES256", sha256Hash, pubB64).toAttestorEntry(fixedClock)
         val result = CoSignPayload.appendAttestor(data, entry)
         assertEquals(CoSignAppendResult.DuplicateSigner(ownerFp), result)
         assertEquals(before, data.toJsonString())
@@ -258,15 +278,15 @@ class CoSignPayloadTest {
     @Test
     fun `duplicate signer check ignores fingerprint case`() {
         val data = ownerData()
-        val entry = CoSignResponse(sigB64, ownerFp.uppercase(), "Alice", "ES256").toAttestorEntry(fixedClock)
+        val entry = CoSignResponse(sigB64, ownerFp.uppercase(), "Alice", "ES256", sha256Hash, pubB64).toAttestorEntry(fixedClock)
         assertTrue(CoSignPayload.appendAttestor(data, entry) is CoSignAppendResult.DuplicateSigner)
     }
 
     @Test
     fun `a second witness after the first is appended`() {
-        val first = CoSignResponse(sigB64, witnessFp, "Bob", "ES256").toAttestorEntry(fixedClock)
+        val first = CoSignResponse(sigB64, witnessFp, "Bob", "ES256", sha256Hash, pubB64).toAttestorEntry(fixedClock)
         val once = (CoSignPayload.appendAttestor(ownerData(), first) as CoSignAppendResult.Appended).data
-        val second = CoSignResponse(sigB64, "0011223344", "Carol", "ES256").toAttestorEntry(fixedClock)
+        val second = CoSignResponse(sigB64, "0011223344", "Carol", "ES256", sha256Hash, pubB64).toAttestorEntry(fixedClock)
         val twice = CoSignPayload.appendAttestor(once, second)
         assertTrue(twice is CoSignAppendResult.Appended)
         assertEquals(3, (twice as CoSignAppendResult.Appended).data.signatures.size)

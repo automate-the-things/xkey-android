@@ -24,6 +24,7 @@ import android.widget.Spinner
 import com.automatethethings.xkey.crypto.KeyPresence
 import com.automatethethings.xkey.crypto.KeystoreManager
 import com.automatethethings.xkey.crypto.SoftwareKeyStore
+import com.automatethethings.xkey.media.CoSignPayload
 import com.automatethethings.xkey.media.CoSignResponse
 import com.automatethethings.xkey.media.ContentAuthenticityData
 import com.automatethethings.xkey.media.SignatureEntry
@@ -51,7 +52,11 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import java.io.File
+import java.security.KeyPair
+import java.security.KeyPairGenerator
 import java.security.KeyStore
+import java.security.Signature
+import java.security.spec.ECGenParameterSpec
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
@@ -174,7 +179,7 @@ class CoSignMediaBindingTest {
         assertTrue(payloads.single().contains(HASH_A))
 
         select(activity, fileB)
-        invoke(activity, "onResponseScanned", RESPONSE)
+        invoke(activity, "onResponseScanned", responseTo(HASH_A))
         // A refusal appends nothing; an append would land within this window.
         val deadline = System.nanoTime() + 5_000_000_000L
         while (System.nanoTime() < deadline && synchronized(appended) { appended.isEmpty() }) {
@@ -193,7 +198,7 @@ class CoSignMediaBindingTest {
         generated(activity)
         assertTrue(payloads.single().contains(HASH_B))
 
-        invoke(activity, "onResponseScanned", RESPONSE)
+        invoke(activity, "onResponseScanned", responseTo(HASH_B))
         MainLooperWait.until("the response was never appended") { synchronized(appended) { appended.isNotEmpty() } }
         assertEquals(listOf("B"), appended)
     }
@@ -259,11 +264,25 @@ class CoSignMediaBindingTest {
         val DER = byteArrayOf(1, 2, 3)
         val HASH_A = "a".repeat(64)
         val HASH_B = "b".repeat(64)
-        val RESPONSE = CoSignResponse(
-            signature = "AAEC",
-            fingerprint = "f".repeat(64),
-            signerName = "witness",
-            algorithm = "ES256"
-        ).toJsonString()
+        private val WITNESS: KeyPair =
+            KeyPairGenerator.getInstance("EC").apply { initialize(ECGenParameterSpec("secp256r1")) }.generateKeyPair()
+
+        /** A witness response genuinely signed over [hash] by [WITNESS]. */
+        fun responseTo(hash: String): String {
+            val signature = Signature.getInstance("SHA256withECDSA").run {
+                initSign(WITNESS.private)
+                update(ByteArray(hash.length / 2) { hash.substring(it * 2, it * 2 + 2).toInt(16).toByte() })
+                sign()
+            }
+            val encoder = java.util.Base64.getEncoder()
+            return CoSignResponse(
+                signature = encoder.encodeToString(signature),
+                fingerprint = CoSignPayload.fingerprint(WITNESS.public.encoded),
+                signerName = "witness",
+                algorithm = "ES256",
+                hash = hash,
+                publicKey = encoder.encodeToString(WITNESS.public.encoded)
+            ).toJsonString()
+        }
     }
 }
