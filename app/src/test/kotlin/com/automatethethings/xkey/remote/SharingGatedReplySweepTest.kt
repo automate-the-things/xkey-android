@@ -60,6 +60,8 @@ class SharingGatedReplySweepTest {
         "requireGeneralKeyUse" to "a gate, not a reply; its callers are classed",
         // Runs one prompted operation with the stored key, before and again after the prompt.
         "useGeneralKeyWithAuthentication" to "returns one operation's output, never the stored key",
+        // The software-key twin of the helper above: hands back one operation's output.
+        "withUsableSoftwareKey" to "returns one operation's output, never the stored key",
         // local.decrypt: the plaintext of the ciphertext the peer sent.
         "handleLocalDecrypt" to "returns one decryption's output, never the stored key",
         // local.symmetricEncrypt: the ciphertext of the data the peer sent.
