@@ -49,13 +49,13 @@ class CoSignInitiatorFingerprintTest {
         // Both namespaces hold a key for SHARED_ID; resolution prefers the credential.
         every { resolveKeystoreAlias(SHARED_ID, any()) } returns CREDENTIAL_ALIAS
         every { resolveKeystoreAlias(MISSING_ID, any()) } returns null
-        every { publicKeyDERAt(CREDENTIAL_ALIAS) } returns credentialDer
-        every { publicKeyDERAt(KeystoreManager.generalKeyAlias(SHARED_ID)) } returns generalDer
-        every { publicKeyDERAt(KeystoreManager.credentialAlias(MISSING_ID)) } returns null
-        every { publicKeyDERAt(KeystoreManager.generalKeyAlias(MISSING_ID)) } returns null
+        every { recordedPublicKeyDERAt(CREDENTIAL_ALIAS) } returns credentialDer
+        every { recordedPublicKeyDERAt(KeystoreManager.generalKeyAlias(SHARED_ID)) } returns generalDer
+        every { recordedPublicKeyDERAt(KeystoreManager.credentialAlias(MISSING_ID)) } returns null
+        every { recordedPublicKeyDERAt(KeystoreManager.generalKeyAlias(MISSING_ID)) } returns null
         // A FIDO2 key the desktop created: only the general alias holds it.
-        every { publicKeyDERAt(KeystoreManager.credentialAlias(DESKTOP_ID)) } returns null
-        every { publicKeyDERAt(KeystoreManager.generalKeyAlias(DESKTOP_ID)) } returns desktopFido2Der
+        every { recordedPublicKeyDERAt(KeystoreManager.credentialAlias(DESKTOP_ID)) } returns null
+        every { recordedPublicKeyDERAt(KeystoreManager.generalKeyAlias(DESKTOP_ID)) } returns desktopFido2Der
     }
 
     @Test

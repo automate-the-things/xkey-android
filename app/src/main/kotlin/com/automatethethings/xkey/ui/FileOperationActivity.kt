@@ -913,8 +913,8 @@ class FileOperationActivity : AppCompatActivity() {
                 val store = com.automatethethings.xkey.storage.KeyPolicyStore.of(XKeyDatabase.getInstance(this@FileOperationActivity), keystoreManager)
                 val alias = KeystoreManager.generalKeyAlias(key.keyId)
                 val selectedDer = key.publicKeyDer
-                    ?: store.withUsableKey(key.keyId, com.automatethethings.xkey.crypto.UserKeyKind.GENERAL) {
-                        keystoreManager.publicKeyDERAt(alias)
+                    ?: store.withUsableKey(key.keyId, com.automatethethings.xkey.crypto.UserKeyKind.GENERAL) { permit ->
+                        keystoreManager.publicKeyDERAt(alias, permit)
                     }
                     ?: throw com.automatethethings.xkey.crypto.KeyNotFoundException(key.keyId)
 

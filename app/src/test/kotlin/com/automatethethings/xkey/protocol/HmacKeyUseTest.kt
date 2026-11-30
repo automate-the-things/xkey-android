@@ -125,7 +125,7 @@ class HmacKeyUseTest {
         every { keystore.generalKeyExists(any()) } returns false
         every { keystore.isPerOperationKey(any()) } returns false
         // An HMAC key has no public key.
-        every { keystore.publicKeyDERAt(any()) } returns null
+        every { keystore.publicKeyDERAt(any(), any()) } returns null
 
         mockkObject(KeyPolicyStore.Companion)
         every { KeyPolicyStore.of(any(), any()) } returns

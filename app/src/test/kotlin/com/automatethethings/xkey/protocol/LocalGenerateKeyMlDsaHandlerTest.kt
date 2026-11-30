@@ -168,9 +168,9 @@ class LocalGenerateKeyMlDsaHandlerTest {
         // Every key here is a general key: a relaxed mock would name the credential.
         every { keystore.exportKind(any()) } returns com.automatethethings.xkey.crypto.UserKeyKind.GENERAL
         every { keystore.rowKeyKind(any(), any(), any(), any()) } returns com.automatethethings.xkey.crypto.UserKeyKind.GENERAL
-        every { keystore.publicKeyDERAt(KeystoreManager.generalKeyAlias("pq")) } returns spki
-        every { keystore.getPublicKeyDER("pq", com.automatethethings.xkey.crypto.UserKeyKind.GENERAL) } returns spki
-        coEvery { keystore.signApprovedMlDsa(any(), any(), any(), any()) } returns
+        every { keystore.publicKeyDERAt(KeystoreManager.generalKeyAlias("pq"), any()) } returns spki
+        every { keystore.getPublicKeyDER("pq", com.automatethethings.xkey.crypto.UserKeyKind.GENERAL, any()) } returns spki
+        coEvery { keystore.signApprovedMlDsa(any(), any(), any(), any(), any()) } returns
             ByteArray(MlDsaParameterSet.ML_DSA_65.signatureBytes) { 9 }
 
         val context = mockk<Context>(relaxed = true)
@@ -384,7 +384,7 @@ class LocalGenerateKeyMlDsaHandlerTest {
             Base64.getDecoder().decode(result.getString("signature")).size
         )
         coVerify {
-            keystore.signApprovedMlDsa(KeystoreManager.generalKeyAlias("pq"), spki, any(), MlDsaParameterSet.ML_DSA_65)
+            keystore.signApprovedMlDsa(KeystoreManager.generalKeyAlias("pq"), spki, any(), MlDsaParameterSet.ML_DSA_65, any())
         }
         coVerify(exactly = 0) { keystore.signApproved(any(), any(), any(), any()) }
     }
@@ -399,7 +399,7 @@ class LocalGenerateKeyMlDsaHandlerTest {
         )
 
         assertError(ErrorCodes.INVALID_ALGORITHM, response)
-        coVerify(exactly = 0) { keystore.signApprovedMlDsa(any(), any(), any(), any()) }
+        coVerify(exactly = 0) { keystore.signApprovedMlDsa(any(), any(), any(), any(), any()) }
     }
 
     @Test
@@ -416,8 +416,8 @@ class LocalGenerateKeyMlDsaHandlerTest {
             boundSignature
         }
         every { keystore.isPerOperationKey(alias) } returns true
-        coEvery { keystore.signApprovedMlDsa(alias, spki, any(), MlDsaParameterSet.ML_DSA_65, any(), any()) } coAnswers {
-            val signer = arg<CryptoObjectSigner?>(5) ?: throw BiometricRequiredException()
+        coEvery { keystore.signApprovedMlDsa(alias, spki, any(), MlDsaParameterSet.ML_DSA_65, any(), any(), any()) } coAnswers {
+            val signer = arg<CryptoObjectSigner?>(6) ?: throw BiometricRequiredException()
             signer.sign(alias, "ML-DSA-65", thirdArg())
         }
         handler = RequestHandler(

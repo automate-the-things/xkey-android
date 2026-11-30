@@ -66,7 +66,7 @@ class BlePolicyStoreDenialTest {
         every { Log.i(any(), any<String>()) } returns 0
         every { Log.w(any(), any<String>()) } returns 0
         every { Log.w(any(), any<String>(), any()) } returns 0
-        every { keystore.publicKeyDERAt(any()) } returns byteArrayOf(1)
+        every { keystore.publicKeyDERAt(any(), any()) } returns byteArrayOf(1)
         coEvery { keyDao.getByKeyId(any()) } answers { tables.key(firstArg()) }
         coEvery { keyDao.getFido2ByRpId(any()) } answers {
             listOfNotNull(tables.key(keyId)?.takeIf { it.rpId == firstArg<String>() })

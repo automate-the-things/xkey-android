@@ -23,6 +23,7 @@ import androidx.annotation.RequiresApi
 import androidx.annotation.VisibleForTesting
 import com.automatethethings.xkey.audit.AuditLogger
 import com.automatethethings.xkey.crypto.KeySecurityLevel
+import com.automatethethings.xkey.crypto.KeyUsePermit
 import com.automatethethings.xkey.crypto.KeystoreManager
 import com.automatethethings.xkey.crypto.MlDsaParameterSet
 import com.automatethethings.xkey.crypto.PqcBacking
@@ -313,11 +314,11 @@ class PivKeyManager(
         if (!algorithm.isAvailableOn(sdkInt)) {
             throw PivAlgorithmUnavailableException(algorithm, "this device runs API level $sdkInt")
         }
-        return PivSlotLocks.withSlot(slot) {
+        return PivSlotLocks.withSlot(slot) { permit ->
             // Before the revoke and the slot's alias: a curve the Keystore
             // cannot make in secure hardware never replaces the slot's key.
             requireSecureHardware(algorithm)
-            generateKeyLocked(slot, algorithm, backing)
+            generateKeyLocked(slot, algorithm, backing, permit)
         }
     }
 
@@ -331,7 +332,8 @@ class PivKeyManager(
     private suspend fun generateKeyLocked(
         slot: PivSlot,
         algorithm: PivAlgorithm,
-        backing: PqcBacking
+        backing: PqcBacking,
+        permit: KeyUsePermit
     ): PivSlotInfo {
         val alias = slot.keystoreAlias
         // Checked before the old key is touched: a refused backing leaves the slot as it was.
@@ -342,7 +344,7 @@ class PivKeyManager(
         // The slot's alias is the key ID KeyStoreSyncManager discovers it by, so
         // a share of it may be waiting: replacing the key is a revoke of that ID.
         val (publicKeyDer, now) = SharePermissionLedger.revoking(alias) {
-            replaceSlotKey(slot) {
+            replaceSlotKey(slot, permit) {
                 val publicKeyDer = try {
                     makeKey()
                 } catch (e: Exception) {
@@ -416,11 +418,11 @@ class PivKeyManager(
      * included, leaves the slot with its old key, row and certificate, or with
      * none of them.
      */
-    private suspend fun <T> replaceSlotKey(slot: PivSlot, replace: suspend () -> T): T =
+    private suspend fun <T> replaceSlotKey(slot: PivSlot, permit: KeyUsePermit, replace: suspend () -> T): T =
         try {
             replace()
         } catch (e: Throwable) {
-            withContext(NonCancellable) { discardUnrecordedKey(slot) }
+            withContext(NonCancellable) { discardUnrecordedKey(slot, permit) }
             throw e
         }
 
@@ -431,9 +433,9 @@ class PivKeyManager(
      * curve 25519 key that is not in secure hardware is not the row's key,
      * so it is removed. Best effort; the caller rethrows the original failure.
      */
-    private suspend fun discardUnrecordedKey(slot: PivSlot) {
+    private suspend fun discardUnrecordedKey(slot: PivSlot, permit: KeyUsePermit) {
         val row = runCatching { pivSlotDao.getBySlotId(slot.hexId) }.getOrNull()
-        val live = runCatching { liveSlotPublicKey(slot) }.getOrNull()
+        val live = runCatching { liveSlotPublicKey(slot, permit) }.getOrNull()
         // The old key could not be removed, so its row and certificate still describe it.
         if (row != null && live != null && live.contentEquals(row.publicKeyDer)) return
         runCatching { keyStore.deleteEntry(slot.keystoreAlias) }
@@ -466,9 +468,9 @@ class PivKeyManager(
      * [slot], or null if the alias is gone. This, not the `piv_slots` row, is
      * the proof of the slot's key.
      */
-    private fun liveSlotPublicKey(slot: PivSlot): ByteArray? {
+    private fun liveSlotPublicKey(slot: PivSlot, permit: KeyUsePermit): ByteArray? {
         val alias = slot.keystoreAlias
-        if (!keyStore.containsAlias(alias)) return mlDsaStore?.publicKeyDer(alias)
+        if (!keyStore.containsAlias(alias)) return mlDsaStore?.publicKeyDer(alias, permit)
         return keyStore.getCertificate(alias)?.publicKey?.encoded
     }
 
@@ -538,13 +540,13 @@ class PivKeyManager(
      * @throws PivCertificateKeyMismatchException If the certificate is for another key.
      */
     suspend fun importCertificate(slot: PivSlot, certDer: ByteArray) =
-        PivSlotLocks.withSlot(slot) { importCertificateLocked(slot, certDer) }
+        PivSlotLocks.withSlot(slot) { permit -> importCertificateLocked(slot, certDer, permit) }
 
-    private suspend fun importCertificateLocked(slot: PivSlot, certDer: ByteArray) {
+    private suspend fun importCertificateLocked(slot: PivSlot, certDer: ByteArray, permit: KeyUsePermit) {
         val existing = pivSlotDao.getBySlotId(slot.hexId)
             ?: throw PivSlotEmptyException(slot)
         if (!existing.hasKey) throw PivSlotEmptyException(slot)
-        val slotPublicKey = liveSlotPublicKey(slot) ?: run {
+        val slotPublicKey = liveSlotPublicKey(slot, permit) ?: run {
             Log.w(TAG, "PIV slot ${slot.hexId} row claims a key the Keystore does not hold")
             throw PivSlotEmptyException(slot)
         }
@@ -608,10 +610,10 @@ class PivKeyManager(
     suspend fun listSlots(): List<PivSlotInfo> {
         return pivSlotDao.getAll().mapNotNull { listed ->
             val slot = PivSlot.fromHexId(listed.slotId) ?: return@mapNotNull null
-            PivSlotLocks.withSlot(slot) {
+            PivSlotLocks.withSlot(slot) { permit ->
                 val entity = pivSlotDao.getBySlotId(slot.hexId) ?: return@withSlot null
                 val algorithm = PivAlgorithm.fromStoredName(entity.algorithm)
-                val livePublicKey = if (entity.hasKey) liveSlotPublicKey(slot) else null
+                val livePublicKey = if (entity.hasKey) liveSlotPublicKey(slot, permit) else null
                 PivSlotInfo(
                     slot = slot,
                     algorithm = algorithm,
@@ -656,9 +658,9 @@ class PivKeyManager(
      * @throws java.security.GeneralSecurityException If the signing operation fails.
      */
     suspend fun sign(slot: PivSlot, data: ByteArray, algorithm: PivAlgorithm? = null): ByteArray =
-        PivSlotLocks.withSlot(slot) { signLocked(slot, data, algorithm) }
+        PivSlotLocks.withSlot(slot) { permit -> signLocked(slot, data, algorithm, permit) }
 
-    private suspend fun signLocked(slot: PivSlot, data: ByteArray, algorithm: PivAlgorithm?): ByteArray {
+    private suspend fun signLocked(slot: PivSlot, data: ByteArray, algorithm: PivAlgorithm?, permit: KeyUsePermit): ByteArray {
         val alias = slot.keystoreAlias
         val recorded = recordedAlgorithm(slot)
         // A slot without a recorded algorithm predates the row; the legacy
@@ -684,7 +686,7 @@ class PivKeyManager(
                 throw IllegalStateException("No ${set.wireName} key in PIV slot ${slot.hexId} (${slot.label})")
             }
             signatureAlgorithm = set.wireName
-            signatureBytes = store.sign(alias, set, data)
+            signatureBytes = store.sign(alias, set, data, permit)
         } else {
             val privateKey = keyStore.getKey(alias, null)
                 ?: throw IllegalStateException("No key found in Android Keystore for PIV slot ${slot.hexId} (${slot.label})")
@@ -845,7 +847,8 @@ class PivKeyManager(
      * @param slot The PIV slot to get the public key for.
      * @return DER-encoded public key bytes, or null if the slot has no key.
      */
-    suspend fun getPublicKey(slot: PivSlot): ByteArray? = liveSlotPublicKey(slot)
+    suspend fun getPublicKey(slot: PivSlot): ByteArray? =
+        PivSlotLocks.withSlot(slot) { permit -> liveSlotPublicKey(slot, permit) }
 
     /**
      * Delete a key from a PIV slot.
@@ -909,15 +912,17 @@ class PivKeyManager(
  * [PivKeyManager.getCertificate] read the row's algorithm or certificate and
  * the Keystore entry for one answer, so they hold the lock too: a generation
  * that has replaced the Keystore key but not yet written its row is waited
- * for. [PivKeyManager.getPublicKey] reads only the Keystore and takes no
- * lock. Different slots do not wait for each other. The lock is not
- * reentrant: a locked body never calls a public locking method.
+ * for. [PivKeyManager.getPublicKey] holds it too: a software ML-DSA slot
+ * key's public key is read by opening its sealed record, which needs the
+ * [KeyUsePermit] only this lock hands its block. Different slots do not wait
+ * for each other. The lock is not reentrant: a locked body never calls a
+ * public locking method.
  */
 internal object PivSlotLocks {
     private val locks: Map<PivSlot, Mutex> = PivSlot.entries.associateWith { Mutex() }
 
-    suspend fun <T> withSlot(slot: PivSlot, block: suspend () -> T): T =
-        locks.getValue(slot).withLock { block() }
+    suspend fun <T> withSlot(slot: PivSlot, block: suspend (KeyUsePermit) -> T): T =
+        locks.getValue(slot).withLock { block(KeyUsePermit(setOf(slot.keystoreAlias))) }
 }
 
 /**

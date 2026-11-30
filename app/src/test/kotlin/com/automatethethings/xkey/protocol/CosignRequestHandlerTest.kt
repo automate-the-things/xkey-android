@@ -150,7 +150,7 @@ class CosignRequestHandlerTest {
         every { keystoreManager.exportKind(any()) } returns com.automatethethings.xkey.crypto.UserKeyKind.GENERAL
         every { keystoreManager.rowKeyKind(any(), any(), any(), any()) } returns com.automatethethings.xkey.crypto.UserKeyKind.GENERAL
         coEvery { keystoreManager.signApproved(any(), any(), any(), any()) } returns signature
-        every { keystoreManager.publicKeyDERAt(any()) } returns publicKeyDer
+        every { keystoreManager.publicKeyDERAt(any(), any()) } returns publicKeyDer
 
         // The screen first: the launcher registers its result receivers with it.
         screen = FakeScreen()
@@ -840,7 +840,7 @@ class CosignRequestHandlerTest {
         val response = async { handler().handleRequest(request()) }
         runCurrent()
         checkNotNull(screen.visible) { "the co-sign's prompt is up" }
-        every { keystoreManager.publicKeyDERAt(KeystoreManager.generalKeyAlias(signingKey.keyId)) } returns ByteArray(91) { 9 }
+        every { keystoreManager.publicKeyDERAt(KeystoreManager.generalKeyAlias(signingKey.keyId), any()) } returns ByteArray(91) { 9 }
         screen.answer(approved = true)
         runCurrent()
         assertError(ErrorCodes.OPERATION_DENIED, response.getCompleted())
@@ -874,7 +874,7 @@ class CosignRequestHandlerTest {
         runCurrent()
         checkNotNull(screen.visible) { "the co-sign's prompt is up" }
         // A file encryption's agreement key now holds the alias the owner approved.
-        every { keystoreManager.publicKeyDERAt(alias) } returns ByteArray(91) { 5 }
+        every { keystoreManager.publicKeyDERAt(alias, any()) } returns ByteArray(91) { 5 }
         coEvery { keystoreManager.signApproved(alias, publicKeyDer, any(), any()) } throws
             com.automatethethings.xkey.crypto.ApprovedKeyChangedException(alias)
         screen.answer(approved = true)
@@ -893,7 +893,7 @@ class CosignRequestHandlerTest {
             KeyIdReservations.process.withKeyLock("key:${signingKey.keyId}") {
                 held.complete(Unit)
                 done.await()
-                every { keystoreManager.publicKeyDERAt(KeystoreManager.generalKeyAlias(signingKey.keyId)) } returns ByteArray(91) { 9 }
+                every { keystoreManager.publicKeyDERAt(KeystoreManager.generalKeyAlias(signingKey.keyId), any()) } returns ByteArray(91) { 9 }
             }
         }
         held.await()
@@ -931,8 +931,8 @@ class CosignRequestHandlerTest {
     /** [keystoreManager] reads and signs through a real one over [entries]. */
     private fun servedByRealKeystore(entries: MutableMap<String, java.security.KeyPair>): KeystoreManager {
         val real = realKeystoreOver(entries)
-        every { keystoreManager.publicKeyDERAt(any()) } answers { real.publicKeyDERAt(firstArg()) }
-        every { keystoreManager.getPublicKeyDER(any(), any()) } answers { real.getPublicKeyDER(firstArg(), secondArg()) }
+        every { keystoreManager.publicKeyDERAt(any(), any()) } answers { real.publicKeyDERAt(firstArg(), secondArg()) }
+        every { keystoreManager.getPublicKeyDER(any(), any(), any()) } answers { real.getPublicKeyDER(firstArg(), secondArg(), thirdArg()) }
         coEvery { keystoreManager.signApproved(any(), any(), any(), any()) } coAnswers {
             real.signApproved(arg(0), arg(1), arg(2), arg(3))
         }
@@ -1008,13 +1008,13 @@ class CosignRequestHandlerTest {
         )
         val real = realKeystoreOver(entries)
         var signerAliasReads = 0
-        every { keystoreManager.publicKeyDERAt(any()) } answers {
+        every { keystoreManager.publicKeyDERAt(any(), any()) } answers {
             val alias = firstArg<String>()
-            real.publicKeyDERAt(alias).also {
+            real.publicKeyDERAt(alias, secondArg()).also {
                 if (alias == signingAlias && ++signerAliasReads == 2) entries[signingAlias] = swapped
             }
         }
-        every { keystoreManager.getPublicKeyDER(any(), any()) } answers { real.getPublicKeyDER(firstArg(), secondArg()) }
+        every { keystoreManager.getPublicKeyDER(any(), any(), any()) } answers { real.getPublicKeyDER(firstArg(), secondArg(), thirdArg()) }
         coEvery { keystoreManager.signApproved(any(), any(), any(), any()) } coAnswers {
             real.signApproved(arg(0), arg(1), arg(2), arg(3))
         }
@@ -1042,7 +1042,7 @@ class CosignRequestHandlerTest {
     /** A per-operation key whose keystore public key is [approvedPair]'s. */
     private fun perOperationRequest(): Request {
         coEvery { keyDao.getByKeyId(perOperationKey.keyId) } returns perOperationKey
-        every { keystoreManager.publicKeyDERAt(KeystoreManager.generalKeyAlias(perOperationKey.keyId)) } returns approvedPair.public.encoded
+        every { keystoreManager.publicKeyDERAt(KeystoreManager.generalKeyAlias(perOperationKey.keyId), any()) } returns approvedPair.public.encoded
         return request(keyId = perOperationKey.keyId)
     }
 

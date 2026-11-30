@@ -119,11 +119,11 @@ class LocalSignPolicyProbeGateTest {
         every { keystore.soleKind(any()) } returns UserKeyKind.GENERAL
         every { keystore.exportKind(any()) } returns UserKeyKind.GENERAL
         every { keystore.rowKeyKind(any(), any(), any(), any()) } returns UserKeyKind.GENERAL
-        every { keystore.publicKeyDERAt(any()) } returns ByteArray(91) { 3 }
+        every { keystore.publicKeyDERAt(any(), any()) } returns ByteArray(91) { 3 }
         every { keystore.hasSoftwareEd25519Key(any()) } returns false
         // The owner's delete is acknowledged once the request has passed dispatch.
         every { keystore.generalKeyExists(KEY) } answers { deleted = true; true }
-        every { keystore.pqcSoftwareKeyRequiresUserAuth(KEY) } returns false
+        every { keystore.pqcSoftwareKeyRequiresUserAuth(KEY, any()) } returns false
         every { keystore.isPerOperationKey(alias) } returns false
 
         val pairedDevices = mockk<PairedDeviceRepository>()
@@ -155,7 +155,7 @@ class LocalSignPolicyProbeGateTest {
 
         assertTrue("the sign reached the key's lookups", deleted)
         assertTrue("local.sign of a deleted key was refused: $answer", answer.has("error"))
-        verify(exactly = 0) { keystore.pqcSoftwareKeyRequiresUserAuth(any()) }
+        verify(exactly = 0) { keystore.pqcSoftwareKeyRequiresUserAuth(any(), any()) }
     }
 
     private suspend fun localSign(): JSONObject {

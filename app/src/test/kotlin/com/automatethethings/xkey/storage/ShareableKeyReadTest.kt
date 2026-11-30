@@ -42,8 +42,8 @@ class ShareableKeyReadTest {
     fun aSoftwareKeyBesideTheResolvedCredentialSharesTheCredential() = runTest {
         val keystore = mockk<KeystoreManager>(relaxed = true)
         every { keystore.exportKind(ID) } returns UserKeyKind.CREDENTIAL
-        every { keystore.getPublicKeyPEM(ID, UserKeyKind.CREDENTIAL) } returns CREDENTIAL_PEM
-        every { keystore.getPublicKeyPEM(ID, UserKeyKind.GENERAL) } returns GENERAL_PEM
+        every { keystore.getPublicKeyPEM(ID, UserKeyKind.CREDENTIAL, any()) } returns CREDENTIAL_PEM
+        every { keystore.getPublicKeyPEM(ID, UserKeyKind.GENERAL, any()) } returns GENERAL_PEM
         val material = byteArrayOf(1, 2, 3, 4)
         val software = SoftwareKey(ID, "AES", "symmetric", 128, exportable = true, shareable = true, material = material)
         val tables = FakeKeyPolicyTables()

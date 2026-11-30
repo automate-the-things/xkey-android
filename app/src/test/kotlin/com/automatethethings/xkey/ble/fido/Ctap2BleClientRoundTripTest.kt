@@ -163,7 +163,7 @@ class Ctap2BleClientRoundTripTest {
             if (keystoreKeys.containsKey(aliasOf(firstArg()))) KeySecurityLevel.TEE else null
         }
         every { keystore.keyRowAlias(any(), any(), any()) } answers { aliasOf(firstArg()) }
-        every { keystore.publicKeyDERAt(any()) } answers { keystoreKeys[firstArg()]?.public?.encoded }
+        every { keystore.publicKeyDERAt(any(), any()) } answers { keystoreKeys[firstArg()]?.public?.encoded }
         coEvery { keystore.signApproved(any(), any(), any(), any()) } answers {
             val pair = keystoreKeys[firstArg()] ?: error("no key under ${firstArg<String>()}")
             check(pair.public.encoded.contentEquals(secondArg<ByteArray>())) { "approved key changed" }

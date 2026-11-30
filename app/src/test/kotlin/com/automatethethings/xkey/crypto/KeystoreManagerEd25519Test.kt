@@ -180,8 +180,8 @@ class KeystoreManagerEd25519Test {
         every { android.util.Base64.decode(any<String>(), any()) } answers { java.util.Base64.getDecoder().decode(firstArg<String>()) }
         prefs.edit().putString("xkey_key_ed", java.util.Base64.getEncoder().encodeToString(legacy.private.encoded)).commit()
         val manager = manager(34, prefs)
-        every { manager.getPublicKeyDER("ed", UserKeyKind.CREDENTIAL) } returns credentialDer
-        every { manager.getPublicKeyDER("ed", UserKeyKind.GENERAL) } returns null
+        every { manager.getPublicKeyDER("ed", UserKeyKind.CREDENTIAL, any()) } returns credentialDer
+        every { manager.getPublicKeyDER("ed", UserKeyKind.GENERAL, any()) } returns null
         every { manager.getCOSEPublicKey("ed", any()) } returns null
         return manager
     }

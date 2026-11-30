@@ -121,14 +121,17 @@ class KeystoreManagerPqcLifecycleTest {
 
     private fun signApproved(keyId: String, spki: ByteArray, userAuthenticatedAt: Long? = null): ByteArray =
         runBlocking {
-            manager.signApprovedMlDsa(KeystoreManager.generalKeyAlias(keyId), spki, DATA, SET, userAuthenticatedAt)
+            manager.signApprovedMlDsa(KeystoreManager.generalKeyAlias(keyId), spki, DATA, SET, permitOf(keyId), userAuthenticatedAt)
         }
+
+    /** The use permit of [keyId]'s general key, as its use gate issues it. */
+    private fun permitOf(keyId: String) = KeyUsePermit(setOf(KeystoreManager.generalKeyAlias(keyId)))
 
     @Test
     fun `a per-use software key refuses to sign without a user authentication`() {
         val spki = generate("perUse", 0)
 
-        assertTrue(manager.pqcSoftwareKeyRequiresUserAuth("perUse"))
+        assertTrue(manager.pqcSoftwareKeyRequiresUserAuth("perUse", permitOf("perUse")))
         assertThrows(BiometricRequiredException::class.java) { signApproved("perUse", spki) }
         assertThrows("an old authentication is not this use", BiometricRequiredException::class.java) {
             signApproved("perUse", spki, userAuthenticatedAt = now - 60_000)
@@ -140,7 +143,7 @@ class KeystoreManagerPqcLifecycleTest {
     fun `a time-window software key signs only inside its window`() {
         val spki = generate("window", 30)
 
-        assertTrue(manager.pqcSoftwareKeyRequiresUserAuth("window"))
+        assertTrue(manager.pqcSoftwareKeyRequiresUserAuth("window", permitOf("window")))
         assertThrows(BiometricRequiredException::class.java) { signApproved("window", spki) }
         assertThrows(BiometricRequiredException::class.java) {
             signApproved("window", spki, userAuthenticatedAt = now - 31_000)
@@ -155,7 +158,7 @@ class KeystoreManagerPqcLifecycleTest {
     fun `a software key made without user authentication signs without one`() {
         val spki = generate("open", -1)
 
-        assertFalse(manager.pqcSoftwareKeyRequiresUserAuth("open"))
+        assertFalse(manager.pqcSoftwareKeyRequiresUserAuth("open", permitOf("open")))
         assertEquals(SET.signatureBytes, signApproved("open", spki).size)
     }
 
@@ -164,8 +167,8 @@ class KeystoreManagerPqcLifecycleTest {
         generate("direct", 0)
         val alias = KeystoreManager.generalKeyAlias("direct")
 
-        assertThrows(BiometricRequiredException::class.java) { store.sign(alias, SET, DATA) }
-        assertEquals(SET.signatureBytes, store.sign(alias, SET, DATA, userAuthenticatedAt = now).size)
+        assertThrows(BiometricRequiredException::class.java) { store.sign(alias, SET, DATA, KeyUsePermit(setOf(alias))) }
+        assertEquals(SET.signatureBytes, store.sign(alias, SET, DATA, KeyUsePermit(setOf(alias)), userAuthenticatedAt = now).size)
     }
 
     @Test
@@ -174,10 +177,10 @@ class KeystoreManagerPqcLifecycleTest {
             val keyId = "bc_${set.name}"
             val spki = manager.generateMlDsaKey(keyId, set, PqcBacking.SOFTWARE, authDurationSeconds = -1)
 
-            assertArrayEquals(spki, manager.getPublicKeyDER(keyId, UserKeyKind.GENERAL))
+            assertArrayEquals(spki, manager.getPublicKeyDER(keyId, UserKeyKind.GENERAL, permitOf(keyId)))
             assertEquals(KeySecurityLevel.SOFTWARE, manager.generalKeySecurityLevel(keyId))
             val signature = runBlocking {
-                manager.signApprovedMlDsa(KeystoreManager.generalKeyAlias(keyId), spki, DATA, set, null)
+                manager.signApprovedMlDsa(KeystoreManager.generalKeyAlias(keyId), spki, DATA, set, permitOf(keyId))
             }
             assertEquals(set.signatureBytes, signature.size)
             val verifier = org.bouncycastle.crypto.signers.MLDSASigner()
@@ -186,7 +189,7 @@ class KeystoreManagerPqcLifecycleTest {
             assertTrue("${set.wireName} signature must verify", verifier.verifySignature(signature))
             val other = MlDsaParameterSet.entries.first { it != set }
             assertThrows("${set.wireName} key never signs as ${other.wireName}", Exception::class.java) {
-                runBlocking { manager.signApprovedMlDsa(KeystoreManager.generalKeyAlias(keyId), spki, DATA, other, null) }
+                runBlocking { manager.signApprovedMlDsa(KeystoreManager.generalKeyAlias(keyId), spki, DATA, other, permitOf(keyId)) }
             }
         }
     }
@@ -329,14 +332,14 @@ class KeystoreManagerPqcLifecycleTest {
         every { keyStore.getCertificate("xkey_key_a") } returns certificate
 
         assertEquals(KeystoreManager.generalKeyAlias("xkey_key_a"), manager.resolveKeystoreAlias("xkey_key_a", UserKeyKind.GENERAL))
-        assertArrayEquals(spki, manager.getPublicKeyDER("xkey_key_a", UserKeyKind.GENERAL))
+        assertArrayEquals(spki, manager.getPublicKeyDER("xkey_key_a", UserKeyKind.GENERAL, permitOf("xkey_key_a")))
         assertEquals(KeySecurityLevel.SOFTWARE, manager.keySecurityLevel("xkey_key_a", UserKeyKind.GENERAL))
 
         assertTrue(manager.deleteGeneralKey("xkey_key_a"))
         verify(exactly = 0) { keyStore.deleteEntry("xkey_key_a") }
         assertFalse(manager.pqcSoftwareKeyExists("xkey_key_a"))
         assertTrue("key a is left", manager.generalKeyExists("a"))
-        assertArrayEquals(hardwareDer, manager.getPublicKeyDER("a", UserKeyKind.GENERAL))
+        assertArrayEquals(hardwareDer, manager.getPublicKeyDER("a", UserKeyKind.GENERAL, permitOf("a")))
     }
 
     @Test

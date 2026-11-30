@@ -174,7 +174,7 @@ class KeyShareAuditTest {
             DeviceLookup.Paired(PairedDeviceData(USB_PEER, USB_PEER_NAME, 0L))
 
         keystoreManager = mockk(relaxed = true)
-        every { keystoreManager.getPublicKeyPEM(any(), any()) } returns null
+        every { keystoreManager.getPublicKeyPEM(any(), any(), any()) } returns null
         // No Keystore key holds an id: a share reads the general namespace.
         every { keystoreManager.exportKind(any()) } returns com.automatethethings.xkey.crypto.UserKeyKind.GENERAL
         // ...and a key row describes the general key (#270 review r5).
@@ -219,7 +219,7 @@ class KeyShareAuditTest {
 
     @Test
     fun sharingAHardwareKeyRecordsOnePublicExport() = runTest {
-        every { keystoreManager.getPublicKeyPEM(KEY_ID, any()) } returns "-----BEGIN PUBLIC KEY-----\nAAAA\n-----END PUBLIC KEY-----"
+        every { keystoreManager.getPublicKeyPEM(KEY_ID, any(), any()) } returns "-----BEGIN PUBLIC KEY-----\nAAAA\n-----END PUBLIC KEY-----"
         coEvery { keyDao.getByKeyId(KEY_ID) } returns keyEntity(SharingPolicyType.ALL_PEERS)
 
         val result = success(served(importSharedKey()))
@@ -347,7 +347,7 @@ class KeyShareAuditTest {
      */
     @Test
     fun aRefusedHardwareExportRecordsTheStoredKeyType() = runTest {
-        every { keystoreManager.getPublicKeyPEM(KEY_ID, any()) } returns "-----BEGIN PUBLIC KEY-----\nAAAA\n-----END PUBLIC KEY-----"
+        every { keystoreManager.getPublicKeyPEM(KEY_ID, any(), any()) } returns "-----BEGIN PUBLIC KEY-----\nAAAA\n-----END PUBLIC KEY-----"
         coEvery { keyDao.getByKeyId(KEY_ID) } returns
             keyEntity(SharingPolicyType.PRIVATE, keyType = "signing")
 
@@ -847,7 +847,7 @@ class KeyShareAuditTest {
         // read before the approval, and the signer that refuses a swap.
         val alias = KeystoreManager.generalKeyAlias(KEY_ID)
         val approvedDer = ByteArray(91) { 4 }
-        every { keystoreManager.publicKeyDERAt(alias) } returns approvedDer
+        every { keystoreManager.publicKeyDERAt(alias, any()) } returns approvedDer
         coEvery { keystoreManager.signApproved(alias, approvedDer, any(), any()) } returns ByteArray(64)
 
         success(served(keyUse(MethodNames.LOCAL_SIGN, "data", "userVerificationRequired" to false, "algorithm" to "ES256"), peer = PEER))
@@ -1338,8 +1338,8 @@ class KeyShareAuditTest {
             assertTrue("$name answered no error", response.error != null)
             assertFalse("$name sent the credential's key", encoded in String(bytes))
         }
-        verify(exactly = 0) { keystore.getPublicKeyPEM(any(), any()) }
-        verify(exactly = 0) { keystore.getPublicKeyDER(any(), any()) }
+        verify(exactly = 0) { keystore.getPublicKeyPEM(any(), any(), any()) }
+        verify(exactly = 0) { keystore.getPublicKeyDER(any(), any(), any()) }
         assertTrue(
             "a refused export was recorded as a success",
             entries.none { it.operationType == AuditOperationType.KEY_EXPORTED && it.success }
@@ -1464,8 +1464,8 @@ class KeyShareAuditTest {
         assertFalse("importSharedKey sent the credential's key", encoded in String(shared))
 
         val credentialKind = com.automatethethings.xkey.crypto.UserKeyKind.CREDENTIAL
-        verify(exactly = 0) { keystore.getPublicKeyPEM(KEY_ID, credentialKind) }
-        verify(exactly = 0) { keystore.getPublicKeyDER(KEY_ID, credentialKind) }
+        verify(exactly = 0) { keystore.getPublicKeyPEM(KEY_ID, credentialKind, any()) }
+        verify(exactly = 0) { keystore.getPublicKeyDER(KEY_ID, credentialKind, any()) }
     }
 
     /**
@@ -1593,7 +1593,7 @@ class KeyShareAuditTest {
         for (lookup in lookups) {
             assertTrue(
                 "a lookup names the user key it reads: ${lookup.value}",
-                Regex(",\\s*(com\\.automatethethings\\.xkey\\.crypto\\.UserKeyKind\\.(GENERAL|CREDENTIAL)|[a-z]\\w*Kind)$").containsMatchIn(lookup.groupValues[2])
+                Regex(",\\s*(com\\.automatethethings\\.xkey\\.crypto\\.UserKeyKind\\.(GENERAL|CREDENTIAL)|[a-z]\\w*Kind)(,\\s*permit)?$").containsMatchIn(lookup.groupValues[2])
             )
         }
         for (raw in listOf("xkey_credential_", "xkey_key_", "KEY_ALIAS_PREFIX", "keyStore.", "containsAlias(")) {
@@ -1636,7 +1636,7 @@ class KeyShareAuditTest {
             assertTrue("$fn resolves with its kind", Regex(resolves).containsMatchIn(body))
         }
         val pem = manager.substring(manager.indexOf("fun getPublicKeyPEM("))
-        assertTrue("getPublicKeyPEM reads the DER of its kind", Regex("getPublicKeyDER\\(\\w+, kind\\)").containsMatchIn(pem.substring(0, pem.indexOf("\n    }\n"))))
+        assertTrue("getPublicKeyPEM reads the DER of its kind", Regex("getPublicKeyDER\\(\\w+, kind, permit\\)").containsMatchIn(pem.substringBefore("\n\n")))
 
         // No caller anywhere resolves a key id without a namespace.
         main.walkTopDown().filter { it.extension == "kt" }.forEach { file ->

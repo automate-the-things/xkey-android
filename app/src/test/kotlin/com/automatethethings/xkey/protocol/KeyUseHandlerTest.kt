@@ -229,8 +229,8 @@ class KeyUseHandlerTest {
         coEvery { keystore.symmetricDecrypt(any(), any(), any()) } answers { throw KeyNotFoundException(firstArg()) }
         coEvery { keystore.computeHMACWithAlgorithm(any(), any()) } answers { throw KeyNotFoundException(firstArg()) }
         coEvery { keystore.performECDH(any(), any()) } answers { throw KeyNotFoundException(firstArg()) }
-        every { keystore.getPublicKeyDER(any(), any()) } returns null
-        every { keystore.getPublicKeyPEM(any(), any()) } returns null
+        every { keystore.getPublicKeyDER(any(), any(), any()) } returns null
+        every { keystore.getPublicKeyPEM(any(), any(), any()) } returns null
         every { keystore.getPublicKeySSH(any(), any()) } returns null
         every { keystore.getCOSEPublicKey(any(), any()) } returns null
 
@@ -240,8 +240,8 @@ class KeyUseHandlerTest {
         coEvery { keystore.symmetricDecrypt(HW_AES, any(), any()) } returns hwPlaintext
         coEvery { keystore.computeHMACWithAlgorithm(HW_HMAC, any()) } returns HmacResult(hwMac, "HMAC-SHA256")
         coEvery { keystore.performECDH(HW_EC, any()) } returns sharedSecret
-        every { keystore.getPublicKeyDER(HW_EC, any()) } returns publicDer
-        every { keystore.getPublicKeyPEM(HW_EC, any()) } returns publicPem
+        every { keystore.getPublicKeyDER(HW_EC, any(), any()) } returns publicDer
+        every { keystore.getPublicKeyPEM(HW_EC, any(), any()) } returns publicPem
         every { keystore.getPublicKeySSH(HW_EC, any()) } returns publicSsh
         every { keystore.getCOSEPublicKey(HW_EC, any()) } returns publicCose
 
@@ -421,7 +421,7 @@ class KeyUseHandlerTest {
 
     @Test
     fun `getPublicKey answers EXPORT_FAILED when the keystore has no public key`() = runTest {
-        every { keystore.getPublicKeyDER(HW_EC, any()) } returns null
+        every { keystore.getPublicKeyDER(HW_EC, any(), any()) } returns null
         val response = call(MethodNames.LOCAL_GET_PUBLIC_KEY, """{"keyId":"$HW_EC","format":"der"}""")
         assertEquals(ErrorCodes.EXPORT_FAILED, errorCode(response))
     }
@@ -817,7 +817,7 @@ class KeyUseHandlerTest {
         io.mockk.coVerify(exactly = 0) { keystore.symmetricDecrypt(any(), any(), any()) }
         io.mockk.coVerify(exactly = 0) { keystore.computeHMACWithAlgorithm(any(), any()) }
         io.mockk.coVerify(exactly = 0) { keystore.performECDH(any(), any()) }
-        io.mockk.coVerify(exactly = 0) { keystore.getPublicKeyDER(any(), any()) }
+        io.mockk.coVerify(exactly = 0) { keystore.getPublicKeyDER(any(), any(), any()) }
         io.mockk.verify(exactly = 0) { anyConstructed<SoftwareKeyStore>().get(any()) }
         assertTrue("no key-use entry: $inserted", inserted.none { it.success && it.keyId != null })
     }

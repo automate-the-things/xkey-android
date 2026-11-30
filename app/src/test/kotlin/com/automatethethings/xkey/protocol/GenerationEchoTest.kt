@@ -137,7 +137,7 @@ class GenerationEchoTest {
     @Test
     fun `a local method echoes the generation on success`() = runTest {
         coEvery { keyDao.getByKeyId("k1") } returns mockk<KeyEntity>(relaxed = true)
-        every { keystoreManager.getPublicKeyPEM("k1", any()) } returns "PEM"
+        every { keystoreManager.getPublicKeyPEM("k1", any(), any()) } returns "PEM"
         // The export places the key through its row and material (#270 review r4).
         mockkStatic("com.automatethethings.xkey.storage.KeyDeletionReplayKt")
         every { com.automatethethings.xkey.storage.keyMaterialGeneration(any(), "k1", any(), any(), any()) } returns emptyMap()

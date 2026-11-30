@@ -134,7 +134,7 @@ class Fido2AssertionUserCheckTest {
         keystoreManager = mockk(relaxed = true)
         every { keystoreManager.soleKind(ID) } returns UserKeyKind.CREDENTIAL
         every { keystoreManager.resolveKeystoreAlias(ID, any()) } returns ALIAS
-        every { keystoreManager.publicKeyDERAt(ALIAS) } returns APPROVED_DER
+        every { keystoreManager.publicKeyDERAt(ALIAS, any()) } returns APPROVED_DER
         every { keystoreManager.isPerOperationKey(ALIAS) } returns false
         coEvery { keystoreManager.signApproved(ALIAS, APPROVED_DER, any(), any()) } answers {
             signed += thirdArg<ByteArray>()

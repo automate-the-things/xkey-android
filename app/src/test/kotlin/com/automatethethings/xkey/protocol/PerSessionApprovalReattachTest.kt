@@ -115,7 +115,7 @@ class PerSessionApprovalReattachTest {
         }
         // After a prompt the approved key signs under the alias it was read at.
         every { keystore.resolveKeystoreAlias(any(), any()) } answers { "xkey_credential_${firstArg<String>()}" }
-        every { keystore.publicKeyDERAt(any()) } returns ByteArray(91) { 3 }
+        every { keystore.publicKeyDERAt(any(), any()) } returns ByteArray(91) { 3 }
         coEvery { keystore.signApproved(any(), any(), any(), any()) } answers {
             if (!keystoreWindowOpen) throw BiometricRequiredException()
             ByteArray(64) { 7 }

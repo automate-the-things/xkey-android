@@ -120,9 +120,9 @@ class LegacySignUserVerificationTest {
         every { keystore.rowKeyKind(any(), any(), any(), any()) } returns UserKeyKind.GENERAL
         every { keystore.generalKeyExists(GENERAL_KEY) } returns true
         every { keystore.hasSoftwareEd25519Key(any()) } returns false
-        every { keystore.pqcSoftwareKeyRequiresUserAuth(any()) } returns false
+        every { keystore.pqcSoftwareKeyRequiresUserAuth(any(), any()) } returns false
         every { keystore.isPerOperationKey(any()) } returns false
-        every { keystore.publicKeyDERAt(any()) } returns ByteArray(91) { 3 }
+        every { keystore.publicKeyDERAt(any(), any()) } returns ByteArray(91) { 3 }
         coEvery { keystore.signWithoutBiometric(any(), any(), any()) } returns ByteArray(64) { 7 }
         coEvery { keystore.signApproved(any(), any(), any(), any(), any()) } returns ByteArray(64) { 8 }
 

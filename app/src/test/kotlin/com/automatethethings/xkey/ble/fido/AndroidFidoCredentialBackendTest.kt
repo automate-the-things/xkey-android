@@ -134,7 +134,7 @@ class AndroidFidoCredentialBackendTest {
         coEvery { signCounter.next(any()) } returns 5
         coEvery { keystore.signApproved(any(), any(), any(), any()) } returns byteArrayOf(0x30)
         every { keystore.keyRowAlias(any(), any(), any()) } answers { aliasOf(firstArg()) }
-        every { keystore.publicKeyDERAt(any()) } returns byteArrayOf(0x30, 0x01)
+        every { keystore.publicKeyDERAt(any(), any()) } returns byteArrayOf(0x30, 0x01)
         every { keystore.deleteKey(any(), any()) } returns com.automatethethings.xkey.crypto.GeneratedKeyDiscard.DELETED
     }
 
@@ -279,7 +279,7 @@ class AndroidFidoCredentialBackendTest {
     private fun withKeylessPasskey(vararg rows: KeyEntity) {
         coEvery { keyDao.getFido2ByRpId("example.com") } returns rows.toList()
         coEvery { keyDao.getByKeyId(keyless.keyId) } returns keyless
-        every { keystore.publicKeyDERAt(aliasOf(keyless.keyId)) } returns null
+        every { keystore.publicKeyDERAt(aliasOf(keyless.keyId), any()) } returns null
     }
 
     @Test

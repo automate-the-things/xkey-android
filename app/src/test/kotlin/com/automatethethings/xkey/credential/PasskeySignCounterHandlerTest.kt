@@ -142,7 +142,7 @@ class PasskeySignCounterHandlerTest {
         // The phone backend signs the passkey the owner approved, under the
         // alias its approval read (#177): the same faked signer records it.
         every { keystoreManager.resolveKeystoreAlias(ID, any()) } returns ALIAS
-        every { keystoreManager.publicKeyDERAt(ALIAS) } returns APPROVED_DER
+        every { keystoreManager.publicKeyDERAt(ALIAS, any()) } returns APPROVED_DER
         coEvery { keystoreManager.signApproved(ALIAS, APPROVED_DER, any(), any()) } answers {
             signed += thirdArg<ByteArray>()
             SIGNATURE

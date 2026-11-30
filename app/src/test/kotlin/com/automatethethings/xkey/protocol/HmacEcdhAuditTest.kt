@@ -405,7 +405,7 @@ class HmacEcdhAuditTest {
         // An approved local.sign signs under its key's lock, so two signs of
         // one key take turns: B signs with a second stored key of its own.
         coEvery { keystore.generalKeyExists("hw-ecdh-b") } returns true
-        every { keystore.publicKeyDERAt(any()) } returns ByteArray(91) { 3 }
+        every { keystore.publicKeyDERAt(any(), any()) } returns ByteArray(91) { 3 }
         coEvery { keystore.signApproved(any(), any(), any(), any()) } coAnswers {
             pauseFirst(); ByteArray(64) { 8 }
         }

@@ -237,7 +237,7 @@ class MediaSigningServiceFixture(private val dir: File) {
         mockkStatic(KeyStore::class)
         every { KeyStore.getInstance("AndroidKeyStore") } returns mockk(relaxed = true)
         mockkConstructor(KeystoreManager::class)
-        every { anyConstructed<KeystoreManager>().publicKeyDERAt(any()) } answers { publicKeyDer }
+        every { anyConstructed<KeystoreManager>().publicKeyDERAt(any(), any()) } answers { publicKeyDer }
         coEvery { anyConstructed<KeystoreManager>().signApproved(any(), any(), any(), any()) } answers {
             signFailure?.let { throw it }
             signCalls += SignCall(firstArg(), secondArg(), thirdArg(), arg(3))

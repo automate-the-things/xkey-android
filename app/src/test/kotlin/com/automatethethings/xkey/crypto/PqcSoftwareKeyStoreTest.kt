@@ -84,12 +84,12 @@ class PqcSoftwareKeyStoreTest {
             assertEquals(set.oid, info.algorithm.algorithm.id)
             assertNull("FIPS 204 SPKIs carry no parameters", info.algorithm.parameters)
             assertEquals(set.publicKeyBytes, info.publicKeyData.bytes.size)
-            assertArrayEquals(spki, store.publicKeyDer(alias))
+            assertArrayEquals(spki, store.publicKeyDer(alias, KeyUsePermit(setOf(alias))))
             assertEquals(set, store.parameterSet(alias))
             assertTrue(store.contains(alias))
 
             val data = "message for ${set.wireName}".toByteArray()
-            val signature = store.sign(alias, set, data)
+            val signature = store.sign(alias, set, data, KeyUsePermit(setOf(alias)))
             assertEquals(set.signatureBytes, signature.size)
             val verifier = MLDSASigner()
             verifier.init(false, PublicKeyFactory.createKey(spki))
@@ -109,7 +109,7 @@ class PqcSoftwareKeyStoreTest {
         assertFalse("PKCS#8 bytes on disk", contains(onDisk, privateTail))
         assertTrue("the sealed plaintext is zeroed after generate", sealedPlaintexts.single().all { it == 0.toByte() })
 
-        store.sign(alias, MlDsaParameterSet.ML_DSA_65, byteArrayOf(1, 2, 3))
+        store.sign(alias, MlDsaParameterSet.ML_DSA_65, byteArrayOf(1, 2, 3), KeyUsePermit(setOf(alias)))
         assertEquals(1, openedPlaintexts.size)
         assertTrue("the opened plaintext is zeroed after sign", openedPlaintexts.single().all { it == 0.toByte() })
     }
@@ -120,8 +120,8 @@ class PqcSoftwareKeyStoreTest {
         store.fileFor("xkey_key_a").copyTo(store.fileFor("xkey_key_b"))
 
         assertFalse(store.contains("xkey_key_b"))
-        assertNull(store.publicKeyDer("xkey_key_b"))
-        assertThrows(GeneralSecurityException::class.java) { store.sign("xkey_key_b", MlDsaParameterSet.ML_DSA_44, byteArrayOf(1)) }
+        assertNull(store.publicKeyDer("xkey_key_b", KeyUsePermit(setOf("xkey_key_b"))))
+        assertThrows(GeneralSecurityException::class.java) { store.sign("xkey_key_b", MlDsaParameterSet.ML_DSA_44, byteArrayOf(1), KeyUsePermit(setOf("xkey_key_b"))) }
     }
 
     @Test
@@ -132,14 +132,14 @@ class PqcSoftwareKeyStoreTest {
         val b = PqcSoftwareKeyStore.Record.decode(store.fileFor("xkey_key_b").readBytes())
         store.fileFor("xkey_key_a").writeBytes(a.copy(sealed = b.sealed).encode())
 
-        assertThrows(GeneralSecurityException::class.java) { store.sign("xkey_key_a", MlDsaParameterSet.ML_DSA_44, byteArrayOf(1)) }
+        assertThrows(GeneralSecurityException::class.java) { store.sign("xkey_key_a", MlDsaParameterSet.ML_DSA_44, byteArrayOf(1), KeyUsePermit(setOf("xkey_key_a"))) }
     }
 
     @Test
     fun `a key that does not exist does not sign`() {
         assertFalse(store.contains("xkey_key_none"))
         assertNull(store.parameterSet("xkey_key_none"))
-        assertThrows(GeneralSecurityException::class.java) { store.sign("xkey_key_none", MlDsaParameterSet.ML_DSA_44, byteArrayOf(1)) }
+        assertThrows(GeneralSecurityException::class.java) { store.sign("xkey_key_none", MlDsaParameterSet.ML_DSA_44, byteArrayOf(1), KeyUsePermit(setOf("xkey_key_none"))) }
     }
 
     @Test
@@ -147,14 +147,14 @@ class PqcSoftwareKeyStoreTest {
         store.generate("xkey_key_87", MlDsaParameterSet.ML_DSA_87)
 
         assertThrows(PqcKeyRecordException::class.java) {
-            store.sign("xkey_key_87", MlDsaParameterSet.ML_DSA_44, byteArrayOf(1))
+            store.sign("xkey_key_87", MlDsaParameterSet.ML_DSA_44, byteArrayOf(1), KeyUsePermit(setOf("xkey_key_87")))
         }
         assertThrows(PqcKeyRecordException::class.java) {
-            store.sign("xkey_key_87", MlDsaParameterSet.ML_DSA_65, byteArrayOf(1))
+            store.sign("xkey_key_87", MlDsaParameterSet.ML_DSA_65, byteArrayOf(1), KeyUsePermit(setOf("xkey_key_87")))
         }
         assertEquals(
             MlDsaParameterSet.ML_DSA_87.signatureBytes,
-            store.sign("xkey_key_87", MlDsaParameterSet.ML_DSA_87, byteArrayOf(1)).size
+            store.sign("xkey_key_87", MlDsaParameterSet.ML_DSA_87, byteArrayOf(1), KeyUsePermit(setOf("xkey_key_87"))).size
         )
     }
 
@@ -166,12 +166,12 @@ class PqcSoftwareKeyStoreTest {
             store.generate("xkey_key_auth", MlDsaParameterSet.ML_DSA_44, authDurationSeconds = 0)
             store.generate("xkey_key_open", MlDsaParameterSet.ML_DSA_44)
 
-            assertEquals(0, store.authDurationSeconds("xkey_key_auth"))
-            assertEquals(-1, store.authDurationSeconds("xkey_key_open"))
-            assertNull(store.authDurationSeconds("xkey_key_none"))
-            assertThrows(BiometricRequiredException::class.java) { store.sign("xkey_key_auth", MlDsaParameterSet.ML_DSA_44, byteArrayOf(1)) }
-            store.sign("xkey_key_auth", MlDsaParameterSet.ML_DSA_44, byteArrayOf(1), userAuthenticatedAt = 500_000L)
-            store.sign("xkey_key_open", MlDsaParameterSet.ML_DSA_44, byteArrayOf(1))
+            assertEquals(0, store.authDurationSeconds("xkey_key_auth", KeyUsePermit(setOf("xkey_key_auth"))))
+            assertEquals(-1, store.authDurationSeconds("xkey_key_open", KeyUsePermit(setOf("xkey_key_open"))))
+            assertNull(store.authDurationSeconds("xkey_key_none", KeyUsePermit(setOf("xkey_key_none"))))
+            assertThrows(BiometricRequiredException::class.java) { store.sign("xkey_key_auth", MlDsaParameterSet.ML_DSA_44, byteArrayOf(1), KeyUsePermit(setOf("xkey_key_auth"))) }
+            store.sign("xkey_key_auth", MlDsaParameterSet.ML_DSA_44, byteArrayOf(1), KeyUsePermit(setOf("xkey_key_auth")), userAuthenticatedAt = 500_000L)
+            store.sign("xkey_key_open", MlDsaParameterSet.ML_DSA_44, byteArrayOf(1), KeyUsePermit(setOf("xkey_key_open")))
         } finally {
             PqcSoftwareKeyStore.clock = defaultClock
         }
@@ -185,7 +185,7 @@ class PqcSoftwareKeyStoreTest {
         store.fileFor("xkey_key_old").writeBytes(bytes)
 
         assertFalse(store.contains("xkey_key_old"))
-        assertThrows(GeneralSecurityException::class.java) { store.sign("xkey_key_old", MlDsaParameterSet.ML_DSA_44, byteArrayOf(1)) }
+        assertThrows(GeneralSecurityException::class.java) { store.sign("xkey_key_old", MlDsaParameterSet.ML_DSA_44, byteArrayOf(1), KeyUsePermit(setOf("xkey_key_old"))) }
     }
 
     @Test
@@ -204,7 +204,7 @@ class PqcSoftwareKeyStoreTest {
 
         assertThrows(java.io.IOException::class.java) { store.delete("xkey_key_stuck") }
         assertTrue(store.contains("xkey_key_stuck"))
-        store.sign("xkey_key_stuck", MlDsaParameterSet.ML_DSA_44, byteArrayOf(1))
+        store.sign("xkey_key_stuck", MlDsaParameterSet.ML_DSA_44, byteArrayOf(1), KeyUsePermit(setOf("xkey_key_stuck")))
     }
 
     @Test
@@ -245,7 +245,7 @@ class PqcSoftwareKeyStoreTest {
             val onDisk = aesStore.fileFor(alias).readBytes() + aesStore.generationFileFor(alias).readBytes()
 
             assertFalse("${set.wireName} PKCS#8 on disk", contains(onDisk, pkcs8))
-            val spki = aesStore.publicKeyDer(alias)!!
+            val spki = aesStore.publicKeyDer(alias, KeyUsePermit(setOf(alias)))!!
             var secretWindows = 0
             for (start in 0..pkcs8.size - 16 step 16) {
                 val window = pkcs8.copyOfRange(start, start + 16)
@@ -258,7 +258,7 @@ class PqcSoftwareKeyStoreTest {
                 )
             }
             assertTrue("${set.wireName} PKCS#8 has secret bytes to check", secretWindows * 16 > pkcs8.size / 2)
-            assertEquals(set.signatureBytes, aesStore.sign(alias, set, byteArrayOf(1)).size)
+            assertEquals(set.signatureBytes, aesStore.sign(alias, set, byteArrayOf(1), KeyUsePermit(setOf(alias))).size)
         }
     }
 
@@ -299,14 +299,14 @@ class PqcSoftwareKeyStoreTest {
         assertEquals(listOf(a.wrapId), destroyed)
         ringStore.fileFor("xkey_key_a").writeBytes(saved)
         assertThrows(PqcKeyRecordException::class.java) {
-            ringStore.sign("xkey_key_a", MlDsaParameterSet.ML_DSA_44, byteArrayOf(1))
+            ringStore.sign("xkey_key_a", MlDsaParameterSet.ML_DSA_44, byteArrayOf(1), KeyUsePermit(setOf("xkey_key_a")))
         }
 
         ringStore.generate("xkey_key_b", MlDsaParameterSet.ML_DSA_44)
         assertEquals(listOf(a.wrapId, b.wrapId), destroyed)
         val b2 = PqcSoftwareKeyStore.Record.decode(ringStore.fileFor("xkey_key_b").readBytes())
         assertTrue("a replacing key gets a fresh wrap key", b2.wrapId != b.wrapId)
-        ringStore.sign("xkey_key_b", MlDsaParameterSet.ML_DSA_44, byteArrayOf(1))
+        ringStore.sign("xkey_key_b", MlDsaParameterSet.ML_DSA_44, byteArrayOf(1), KeyUsePermit(setOf("xkey_key_b")))
     }
 
     /** The PKCS#8 tail of a sealed plaintext: `len|alias|len|set|len|spki|generation|policy|pkcs8`. */

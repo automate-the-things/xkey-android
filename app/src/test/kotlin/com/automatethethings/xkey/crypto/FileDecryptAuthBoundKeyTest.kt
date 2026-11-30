@@ -51,7 +51,7 @@ class FileDecryptAuthBoundKeyTest {
     private val store = tables.store()
     private val keystore = mockk<KeystoreManager>(relaxed = true).also { keystore ->
         every { keystore.discardGeneratedKey(any()) } returns GeneratedKeyDiscard.DELETED
-        every { keystore.publicKeyDERAt(KeystoreManager.generalKeyAlias(KEY_ID)) } returns selectedDer
+        every { keystore.publicKeyDERAt(KeystoreManager.generalKeyAlias(KEY_ID), any()) } returns selectedDer
         // The recipient side of the agreement made for the file.
         coEvery { keystore.performECDH(match { it.startsWith(FileEncryptor.EPHEMERAL_KEY_PREFIX) }, any()) } returns sharedSecret
         coEvery { keystore.performECDH(KEY_ID, any()) } answers {
@@ -109,7 +109,7 @@ class FileDecryptAuthBoundKeyTest {
         val replacing: suspend () -> Unit = {
             prompts++
             authenticated = true
-            every { keystore.publicKeyDERAt(KeystoreManager.generalKeyAlias(KEY_ID)) } returns ByteArray(91) { 0x42 }
+            every { keystore.publicKeyDERAt(KeystoreManager.generalKeyAlias(KEY_ID), any()) } returns ByteArray(91) { 0x42 }
         }
 
         val failure = runCatching {

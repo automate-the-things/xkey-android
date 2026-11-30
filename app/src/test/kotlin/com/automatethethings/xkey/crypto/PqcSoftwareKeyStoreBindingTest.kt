@@ -117,9 +117,9 @@ class PqcSoftwareKeyStoreBindingTest {
         store.generate(A, SET)
         val spki = store.generate(A, SET)
 
-        assertTrue(spki.contentEquals(store.publicKeyDer(A)))
-        assertEquals(-1, store.authDurationSeconds(A))
-        assertEquals(SET.signatureBytes, store.sign(A, SET, byteArrayOf(1)).size)
+        assertTrue(spki.contentEquals(store.publicKeyDer(A, KeyUsePermit(setOf(A)))))
+        assertEquals(-1, store.authDurationSeconds(A, KeyUsePermit(setOf(A))))
+        assertEquals(SET.signatureBytes, store.sign(A, SET, byteArrayOf(1), KeyUsePermit(setOf(A))).size)
     }
 
     @Test
@@ -156,9 +156,9 @@ class PqcSoftwareKeyStoreBindingTest {
     }
 
     private fun assertRefused(alias: String) {
-        assertNull("publicKeyDer", store.publicKeyDer(alias))
-        assertThrows(GeneralSecurityException::class.java) { store.authDurationSeconds(alias) }
-        assertThrows(GeneralSecurityException::class.java) { store.sign(alias, SET, byteArrayOf(1)) }
+        assertNull("publicKeyDer", store.publicKeyDer(alias, KeyUsePermit(setOf(alias))))
+        assertThrows(GeneralSecurityException::class.java) { store.authDurationSeconds(alias, KeyUsePermit(setOf(alias))) }
+        assertThrows(GeneralSecurityException::class.java) { store.sign(alias, SET, byteArrayOf(1), KeyUsePermit(setOf(alias))) }
     }
 
     private companion object {

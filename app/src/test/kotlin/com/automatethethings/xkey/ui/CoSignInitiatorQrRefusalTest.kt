@@ -105,7 +105,7 @@ class CoSignInitiatorQrRefusalTest {
     fun aFailedCertificateReadRefusesTheQr() {
         for (failure in listOf<() -> ByteArray?>({ throw java.security.KeyStoreException("certificate") }, { null })) {
             val activity = initiator { keystore ->
-                every { keystore.getPublicKeyDER(KEY_ID, any()) } answers { failure() }
+                every { keystore.getRecordedPublicKeyDER(KEY_ID, any()) } answers { failure() }
             }
             val generate = CoSignActivity::class.java.getDeclaredMethod("generateInitiatorQR").apply { isAccessible = true }
             val thrown = runCatching { generate.invoke(activity) }.exceptionOrNull()
@@ -126,7 +126,7 @@ class CoSignInitiatorQrRefusalTest {
             payloads += firstArg<String>()
             android.graphics.Bitmap.createBitmap(1, 1, android.graphics.Bitmap.Config.ARGB_8888)
         }
-        val activity = initiator { keystore -> every { keystore.getPublicKeyDER(KEY_ID, any()) } returns der }
+        val activity = initiator { keystore -> every { keystore.getRecordedPublicKeyDER(KEY_ID, any()) } returns der }
         CoSignActivity::class.java.getDeclaredMethod("generateInitiatorQR").apply { isAccessible = true }.invoke(activity)
 
         assertEquals(1, payloads.size)
@@ -164,8 +164,8 @@ class CoSignInitiatorQrRefusalTest {
         }
         var readable = true
         val activity = initiator(listOf(KEY_ID, OTHER_KEY_ID)) { keystore ->
-            every { keystore.getPublicKeyDER(KEY_ID, any()) } answers { if (readable) der else null }
-            every { keystore.getPublicKeyDER(OTHER_KEY_ID, any()) } throws java.security.KeyStoreException("certificate")
+            every { keystore.getRecordedPublicKeyDER(KEY_ID, any()) } answers { if (readable) der else null }
+            every { keystore.getRecordedPublicKeyDER(OTHER_KEY_ID, any()) } throws java.security.KeyStoreException("certificate")
         }
         val generate = CoSignActivity::class.java.getDeclaredMethod("generateInitiatorQR").apply { isAccessible = true }
         val qr = get(activity, "qrImageView") as ImageView

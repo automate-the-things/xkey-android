@@ -82,7 +82,7 @@ class FileDecryptDeletedKeyTest {
         }.exceptionOrNull()
 
         assertTrue("a deleted key decrypted: $failure", failure is KeyPolicyStore.KeyDeletedException)
-        verify(exactly = 0) { keystore.publicKeyDERAt(any()) }
+        verify(exactly = 0) { keystore.publicKeyDERAt(any(), any()) }
         coVerify(exactly = 0) { keystore.performECDH(any(), any()) }
     }
 
@@ -99,7 +99,7 @@ class FileDecryptDeletedKeyTest {
         val alias = KeystoreManager.generalKeyAlias(KEY_ID)
         val keystore = mockk<KeystoreManager>(relaxed = true)
         every { keystore.isPerOperationKey(alias) } returns false
-        every { keystore.publicKeyDERAt(alias) } returnsMany listOf(byteArrayOf(1), byteArrayOf(2))
+        every { keystore.publicKeyDERAt(alias, any()) } returnsMany listOf(byteArrayOf(1), byteArrayOf(2))
         coEvery { keystore.performECDH(KEY_ID, any()) } throws BiometricRequiredException()
         var prompts = 0
 

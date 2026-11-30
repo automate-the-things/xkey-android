@@ -42,6 +42,21 @@ import org.bouncycastle.crypto.util.SubjectPublicKeyInfoFactory
 class PqcKeyRecordException(message: String) : GeneralSecurityException(message)
 
 /**
+ * Proof that the caller holds the use gate of the keys under [aliases]:
+ * [PqcSoftwareKeyStore] opens a sealed record only for a permit that covers
+ * its alias. Only the gates make one, and hand it to the block they run:
+ * [com.automatethethings.xkey.storage.KeyPolicyStore.withUsableKey] (and
+ * its prompt-turn forms) after refusing a deleted key, and the PIV slot
+ * lock. A key deleted while its material removal is still owed is refused
+ * by the gate, so no permit for it exists and its record is never opened.
+ * KeyUsePermitIssuersTest pins the callers of the constructor.
+ */
+class KeyUsePermit @PublishedApi internal constructor(private val aliases: Set<String>) {
+    /** Whether this permit was issued for the key under [alias]. */
+    internal fun covers(alias: String): Boolean = alias in aliases
+}
+
+/**
  * ML-DSA keys held in software (Bouncy Castle), one file per Keystore-style
  * alias under `filesDir/pqc_keys`.
  *
@@ -137,16 +152,30 @@ class PqcSoftwareKeyStore internal constructor(
     @Synchronized
     fun contains(alias: String): Boolean = record(alias) != null
 
-    /** The SubjectPublicKeyInfo DER of the key under [alias], or null when there is none or it does not open. */
+    /**
+     * The SubjectPublicKeyInfo DER of the key under [alias], or null when
+     * there is none or it does not open. The record is opened, so it needs
+     * the key's [permit].
+     */
     @Synchronized
-    fun publicKeyDer(alias: String): ByteArray? {
+    fun publicKeyDer(alias: String, permit: KeyUsePermit): ByteArray? {
         val record = record(alias) ?: return null
         return try {
-            openRecord(alias, record) { _, _ -> record.spki.copyOf() }
+            openRecord(alias, record, permit) { _, _ -> record.spki.copyOf() }
         } catch (e: GeneralSecurityException) {
             null
         }
     }
+
+    /**
+     * The public key a record under [alias] lists in the clear, read from
+     * the file without opening the record, or null when there is none. It is
+     * not checked against the sealed key, so it only identifies which record
+     * is there (a generation tag, which key a row names); it is never proof
+     * of a key to sign or approve with, which [publicKeyDer] is.
+     */
+    @Synchronized
+    fun recordedPublicKeyDer(alias: String): ByteArray? = record(alias)?.spki?.copyOf()
 
     /** The parameter set of the key under [alias], or null. */
     @Synchronized
@@ -160,9 +189,9 @@ class PqcSoftwareKeyStore internal constructor(
      * @throws PqcKeyRecordException when the record does not open for [alias].
      */
     @Synchronized
-    fun authDurationSeconds(alias: String): Int? {
+    fun authDurationSeconds(alias: String, permit: KeyUsePermit): Int? {
         val record = record(alias) ?: return null
-        return openRecord(alias, record) { authDurationSeconds, _ -> authDurationSeconds }
+        return openRecord(alias, record, permit) { authDurationSeconds, _ -> authDurationSeconds }
     }
 
     /**
@@ -179,11 +208,17 @@ class PqcSoftwareKeyStore internal constructor(
      *   not a [set] key, or it was sealed for another alias or set.
      */
     @Synchronized
-    fun sign(alias: String, set: MlDsaParameterSet, data: ByteArray, userAuthenticatedAt: Long? = null): ByteArray {
+    fun sign(
+        alias: String,
+        set: MlDsaParameterSet,
+        data: ByteArray,
+        permit: KeyUsePermit,
+        userAuthenticatedAt: Long? = null
+    ): ByteArray {
         val record = record(alias) ?: throw PqcKeyRecordException("No ML-DSA key under this alias")
         // Checked under the store's lock: a concurrent generate cannot swap the record after this.
         if (record.set != set) throw PqcKeyRecordException("ML-DSA key under this alias is not ${set.wireName}")
-        return openRecord(alias, record) { authDurationSeconds, key ->
+        return openRecord(alias, record, permit) { authDurationSeconds, key ->
             requireUserAuthentication(authDurationSeconds, userAuthenticatedAt)
             val signer = MLDSASigner()
             signer.init(true, ParametersWithRandom(key, random))
@@ -198,15 +233,19 @@ class PqcSoftwareKeyStore internal constructor(
      * wrap key was removed, a record with no stored generation, one sealed
      * for another alias or set, one whose clear public key is not the sealed
      * one or not its private key's, and one older than the alias's stored
-     * generation. Every plaintext is zeroed before it returns.
+     * generation. Every plaintext is zeroed before it returns. Nothing is
+     * opened without a [permit] issued for [alias] by the key's use gate.
      *
      * @throws PqcKeyRecordException when the record does not open or is refused.
+     * @throws IllegalArgumentException when [permit] is not [alias]'s.
      */
     private fun <T> openRecord(
         alias: String,
         record: Record,
+        permit: KeyUsePermit,
         use: (authDurationSeconds: Int, key: MLDSAPrivateKeyParameters) -> T
     ): T {
+        require(permit.covers(alias)) { "Key use permit is not for this key" }
         val plaintext = try {
             keyring.open(record.wrapId, record.sealed)
         } catch (e: GeneralSecurityException) {

@@ -366,8 +366,8 @@ class MediaSigningService : Service() {
         val where = try {
             // Under the material-use lock and its deleted-key recheck (#255 review).
             val data = com.automatethethings.xkey.storage.KeyPolicyStore.of(db, keystoreManager)
-                .withUsableKey(keyId, com.automatethethings.xkey.crypto.UserKeyKind.GENERAL) {
-                    signContentHash(keyId, keyEntity, contentHash)
+                .withUsableKey(keyId, com.automatethethings.xkey.crypto.UserKeyKind.GENERAL) { permit ->
+                    signContentHash(keyId, keyEntity, contentHash, permit)
                 }
             XmpMetadataHelper.persistSignature(data) { writeIntoMedia(uri, filePath, hashType, data) }
         } catch (e: kotlinx.coroutines.CancellationException) {
@@ -398,11 +398,12 @@ class MediaSigningService : Service() {
     private suspend fun signContentHash(
         keyId: String,
         keyEntity: com.automatethethings.xkey.storage.entity.KeyEntity,
-        contentHash: String
+        contentHash: String,
+        permit: com.automatethethings.xkey.crypto.KeyUsePermit
     ): ContentAuthenticityData {
         val hashBytes = contentHash.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
         val alias = KeystoreManager.generalKeyAlias(keyId)
-        val pubKeyDer = keystoreManager.publicKeyDERAt(alias)
+        val pubKeyDer = keystoreManager.publicKeyDERAt(alias, permit)
             ?: throw com.automatethethings.xkey.crypto.KeyNotFoundException(keyId)
         val signature = keystoreManager.signApproved(
             alias,

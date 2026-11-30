@@ -106,7 +106,7 @@ class KeyUseGateSweepTest {
         assertEquals("signSelected checks the row before and after the signature", 2, Regex("""\bstillSelected\(selected\)""").findAll(signSelected).count())
         val check = text.substringAfter("private suspend fun stillSelected(").substringBefore("\n    }\n")
         assertTrue("the check re-reads the row", "keyDao.getByKeyId(selected.row.keyId)" in check)
-        assertTrue("the check compares the key under the alias", "publicKeyDERAt(selected.alias)" in check)
+        assertTrue("the check compares the key under the alias", "keystorePublicKeyDERAt(selected.alias)" in check)
 
         val scanner = GateScopeScanner(text, listOf("withStoredKey", "signSelected"))
         // Every crypto call in the file is in the sign block handed to signSelected for the selected passkey.

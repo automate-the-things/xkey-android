@@ -235,7 +235,7 @@ class PromptEntryPointsTest {
         val check = code.substringAfter("fun revalidateApprovedKey(", "").substringBefore("\n    }")
         // The row and the key material signed with: the keystore key under
         // the alias must still be the one read before the approval.
-        listOf("getByKeyId(", "isSameKeyAs(", "publicKeyDERAt(snapshot.alias)", "contentEquals(").forEach {
+        listOf("getByKeyId(", "isSameKeyAs(", "publicKeyDERAt(snapshot.alias, permit)", "contentEquals(").forEach {
             assertTrue("revalidateApprovedKey does not call $it", it in check)
         }
         assertFalse("revalidateApprovedKey resolves the alias again", "getPublicKeyDER(" in check)
@@ -269,7 +269,7 @@ class PromptEntryPointsTest {
         assertTrue("signs or names a key after an approval by a second lookup: $split", split.isEmpty())
 
         val snapshot = code.substringAfter("fun approvalSnapshot(", "").substringBefore("\n\n")
-        assertTrue("approvalSnapshot does not read the alias it records", "publicKeyDERAt(alias)" in snapshot)
+        assertTrue("approvalSnapshot does not read the alias it records", "publicKeyDERAt(alias, permit)" in snapshot)
         val signer = code.substringAfter("class ApprovedKey(", "").substringBefore("\n}")
         assertTrue("ApprovedKey.sign does not sign under the snapshot's alias", "signApproved(snapshot.alias" in signer)
         val choke = code.substringAfter("fun <T> useApprovedKey(", "").substringBefore("\n\n")
@@ -315,7 +315,7 @@ class PromptEntryPointsTest {
         val gate = signer.indexOf("withAliasGate(alias)")
         assertTrue(
             "signApproved checks or signs outside its alias gate",
-            gate in 0 until signer.indexOf("publicKeyDERAt(alias)") &&
+            gate in 0 until signer.indexOf("keystorePublicKeyDERAt(alias)") &&
                 gate < signer.indexOf("signature.sign()")
         )
     }

@@ -159,7 +159,7 @@ class QueuedApprovalRaceTest {
         }
         // The passkey is approved and signed with under the one alias it resolves to.
         every { keystore.resolveKeystoreAlias(credentialId, any()) } returns "xkey_credential_$credentialId"
-        every { keystore.publicKeyDERAt("xkey_credential_$credentialId") } returns ByteArray(91) { 4 }
+        every { keystore.publicKeyDERAt("xkey_credential_$credentialId", any()) } returns ByteArray(91) { 4 }
         coEvery { keystore.signApproved("xkey_credential_$credentialId", any(), any(), any()) } returns ByteArray(70) { 3 }
 
         Dispatchers.setMain(UnconfinedTestDispatcher())

@@ -171,7 +171,7 @@ class KeyMaterialRemovalShareTest {
     @Test
     fun `a discovered ephemeral key whose share waits while file encryption completes sends nothing`() = runTest {
         val keystore = mockk<KeystoreManager>(relaxed = true)
-        every { keystore.getPublicKeyDER(any(), any()) } returns ByteArray(91) { 1 }
+        every { keystore.getPublicKeyDER(any(), any(), any()) } returns ByteArray(91) { 1 }
         coEvery { keystore.performECDH(any(), any()) } returns ByteArray(32) { 2 }
         val generated = CompletableFuture<String>()
         val release = CountDownLatch(1)

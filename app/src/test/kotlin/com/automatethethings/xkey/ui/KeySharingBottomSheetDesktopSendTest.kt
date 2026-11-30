@@ -126,7 +126,7 @@ class KeySharingBottomSheetDesktopSendTest {
         mockkStatic(KeyStore::class)
         every { KeyStore.getInstance("AndroidKeyStore") } returns mockk(relaxed = true)
         mockkConstructor(KeystoreManager::class)
-        every { anyConstructed<KeystoreManager>().getPublicKeyPEM(any(), any()) } answers { pem }
+        every { anyConstructed<KeystoreManager>().getPublicKeyPEM(any(), any(), any()) } answers { pem }
         mockkConstructor(SoftwareKeyStore::class)
         every { anyConstructed<SoftwareKeyStore>().get(any()) } answers { software() }
 

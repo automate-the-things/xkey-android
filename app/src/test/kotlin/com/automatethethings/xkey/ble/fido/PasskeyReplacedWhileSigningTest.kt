@@ -112,7 +112,7 @@ class PasskeyReplacedWhileSigningTest {
         coEvery { signCounter.next(any()) } returns 5
         every { keystore.keyRowAlias(keyId, any(), any()) } returns alias
         every { keystore.resolveKeystoreAlias(keyId, com.automatethethings.xkey.crypto.UserKeyKind.CREDENTIAL) } returns alias
-        every { keystore.publicKeyDERAt(any()) } answers { keys[firstArg()] }
+        every { keystore.publicKeyDERAt(any(), any()) } answers { keys[firstArg()] }
         // Signs with whatever key the alias holds now.
         coEvery { keystore.signWithoutBiometric(keyId, com.automatethethings.xkey.crypto.UserKeyKind.CREDENTIAL, any()) } answers { signatureBy(keys.getValue(alias)) }
         // Signs only while the alias holds the approved key, as Keystore's

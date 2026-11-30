@@ -160,7 +160,7 @@ class AuthBoundKeyUseTest {
         keystore = mockk(relaxed = true)
         every { keystore.exportKind(any()) } returns UserKeyKind.GENERAL
         every { keystore.rowKeyKind(any(), any(), any(), any()) } returns UserKeyKind.GENERAL
-        every { keystore.publicKeyDERAt(any()) } returns selectedDer
+        every { keystore.publicKeyDERAt(any(), any()) } returns selectedDer
         // The time-window key: its window expired, so silent use refuses
         // until a prompt succeeds.
         every { keystore.isPerOperationKey(KeystoreManager.generalKeyAlias(EC_TIME_WINDOW)) } returns false
@@ -258,7 +258,7 @@ class AuthBoundKeyUseTest {
         coEvery { launcher.requestAuthentication(any(), any(), any(), any(), any()) } answers {
             prompts++
             authenticated = true
-            every { keystore.publicKeyDERAt(any()) } returns replacementDer
+            every { keystore.publicKeyDERAt(any(), any()) } returns replacementDer
         }
 
         val response = call(MethodNames.LOCAL_ECDH, """{"keyId":"$EC_TIME_WINDOW","peerPublicKey":"$peerKey"}""")

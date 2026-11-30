@@ -82,7 +82,7 @@ inline fun <T : Any> KeyRead<T>.orRefuse(@StringRes unavailable: Int?, refuse: (
  * the co-sign screen's QRs name their key by this key's fingerprint.
  */
 fun KeystoreManager.readOwnPublicKeyDer(keyId: String, kind: UserKeyKind): KeyRead<ByteArray> =
-    readRefusingUnreadable { getPublicKeyDER(keyId, kind) }
+    readRefusingUnreadable { getRecordedPublicKeyDER(keyId, kind) }
 
 /**
  * The one read of a key's public key by a screen (the key detail screen's
@@ -104,7 +104,7 @@ fun KeystoreManager.readOwnPublicKey(keyId: String): KeyRead<String> =
     readRefusingUnreadable {
         val kind = soleKind(keyId)
         when {
-            kind != null -> getPublicKeyPEM(keyId, kind)
+            kind != null -> getRecordedPublicKeyPEM(keyId, kind)
             keyId in CA_KEY_ALIASES && UserKeyKind.entries.none { holdsUserKey(keyId, it) } -> caPublicKeyPem(keyId)
             else -> null
         }
@@ -165,15 +165,15 @@ suspend fun KeyPolicyStore.readShareable(
     softwareKey: (String) -> SoftwareKey?
 ): ShareableKey {
     val kind = keystore.rowOwnerKind(context, keyId, row)
-    return withUsableKey(keyId, kind) {
+    return withUsableKey(keyId, kind) { permit ->
         val software = softwareKey(keyId)
         when {
             software != null && kind != UserKeyKind.GENERAL -> {
                 software.material.fill(0)
-                ShareableKey(null, keystore.getPublicKeyPEM(keyId, kind))
+                ShareableKey(null, keystore.getPublicKeyPEM(keyId, kind, permit))
             }
             software != null -> ShareableKey(software, null)
-            else -> ShareableKey(null, keystore.getPublicKeyPEM(keyId, kind))
+            else -> ShareableKey(null, keystore.getPublicKeyPEM(keyId, kind, permit))
         }
     }
 }

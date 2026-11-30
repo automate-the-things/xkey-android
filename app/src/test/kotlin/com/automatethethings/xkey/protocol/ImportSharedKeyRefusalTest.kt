@@ -156,7 +156,7 @@ class ImportSharedKeyRefusalTest {
         every { pairedDevices.isRevocationPending(any()) } returns false
 
         val keystoreManager = mockk<KeystoreManager>(relaxed = true)
-        every { keystoreManager.getPublicKeyPEM(any(), any()) } returns null
+        every { keystoreManager.getPublicKeyPEM(any(), any(), any()) } returns null
         every { keystoreManager.exportKind(any()) } returns UserKeyKind.GENERAL
         every { keystoreManager.rowKeyKind(any(), any(), any(), any()) } returns UserKeyKind.GENERAL
         handler = RequestHandler(

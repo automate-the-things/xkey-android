@@ -1137,8 +1137,8 @@ class RequestHandler(
                     val approvedAlias = KeystoreManager.userKeyAlias(signParams.credentialId, signKind)
                     // Read inside the key's use gate: a software key's public
                     // key is read by opening its sealed record.
-                    val approvedDer = keyPolicyStore.withUsableKey(signParams.credentialId, signKind) {
-                        keystoreManager.publicKeyDERAt(approvedAlias)
+                    val approvedDer = keyPolicyStore.withUsableKey(signParams.credentialId, signKind) { permit ->
+                        keystoreManager.publicKeyDERAt(approvedAlias, permit)
                     } ?: throw ProtocolException("Credential not found", errorCode = ErrorCodes.KEY_NOT_FOUND)
                     biometricLauncher.requestAuthentication(
                         title = "xKey Authentication",
@@ -2252,10 +2252,10 @@ class RequestHandler(
         // the public key under its alias as it was before the approval. Both
         // are read in the same gate as the probe, since reading a software
         // key's public key opens its sealed record too.
-        val (keyRequiresUserAuth, selected, unlistedDer) = withUsableGeneralKey(signParams.keyId) {
-            val requiresUserAuth = keystoreManager.pqcSoftwareKeyRequiresUserAuth(signParams.keyId)
-            val snapshot = keyDao.getByKeyId(signParams.keyId)?.let { approvalSnapshot(it, signingAlias) }
-            Triple(requiresUserAuth, snapshot, if (snapshot == null) keystoreManager.publicKeyDERAt(signingAlias) else null)
+        val (keyRequiresUserAuth, selected, unlistedDer) = withUsableGeneralKey(signParams.keyId) { permit ->
+            val requiresUserAuth = keystoreManager.pqcSoftwareKeyRequiresUserAuth(signParams.keyId, permit)
+            val snapshot = keyDao.getByKeyId(signParams.keyId)?.let { approvalSnapshot(it, permit, signingAlias) }
+            Triple(requiresUserAuth, snapshot, if (snapshot == null) keystoreManager.publicKeyDERAt(signingAlias, permit) else null)
         }
         // A per-operation Keystore key is approved by the CryptoObject prompt that signs.
         val perOperation = keystoreManager.isPerOperationKey(signingAlias)
@@ -2353,17 +2353,17 @@ class RequestHandler(
                 val startTime = System.currentTimeMillis()
                 val signature = try {
                     // Under the material-use lock and its deleted-key recheck, reserved on the prompt's turn (#255 review).
-                    withSignerKeyUse(signParams.keyId, promptSigner) { cryptoObjectSigner ->
+                    withSignerKeyUse(signParams.keyId, promptSigner) { cryptoObjectSigner, permit ->
                         refusePasskeySigning(signParams.keyId)
                         if (signingKey != null) {
-                            signingKey.signMlDsa(data, set, userAuthenticatedAt, cryptoObjectSigner)
+                            signingKey.signMlDsa(data, set, permit, userAuthenticatedAt, cryptoObjectSigner)
                         } else {
                             val approvedDer = unlistedDer ?: throw ProtocolException(
                                 "Key not found: ${signParams.keyId}",
                                 errorCode = ErrorCodes.KEY_NOT_FOUND
                             )
                             keystoreManager.signApprovedMlDsa(
-                                signingAlias, approvedDer, data, set, userAuthenticatedAt, cryptoObjectSigner
+                                signingAlias, approvedDer, data, set, permit, userAuthenticatedAt, cryptoObjectSigner
                             )
                         }
                     }
@@ -2383,7 +2383,7 @@ class RequestHandler(
             val jcaAlgorithm = KeystoreManager.jcaSignatureAlgorithm(signAlgorithm)
             val startTime = System.currentTimeMillis()
             // Under the material-use lock and its deleted-key recheck, reserved on the prompt's turn (#255 review).
-            val signature = withSignerKeyUse(signParams.keyId, promptSigner) { cryptoObjectSigner ->
+            val signature = withSignerKeyUse(signParams.keyId, promptSigner) { cryptoObjectSigner, _ ->
                 refusePasskeySigning(signParams.keyId)
                 if (signingKey != null) {
                     signingKey.sign(data, jcaAlgorithm, cryptoObjectSigner)
@@ -2491,7 +2491,7 @@ class RequestHandler(
      * a general key of the same id is refused, never served by the general
      * key while local.getPublicKey exports the credential's.
      */
-    private suspend inline fun <T> withUsableGeneralKey(keyId: String, use: () -> T): T {
+    private suspend inline fun <T> withUsableGeneralKey(keyId: String, use: (com.automatethethings.xkey.crypto.KeyUsePermit) -> T): T {
         val kind = ownedKeyKind(keyId, keyDao.getByKeyId(keyId), ErrorCodes.OPERATION_DENIED)
         if (kind != com.automatethethings.xkey.crypto.UserKeyKind.GENERAL) {
             throw ProtocolException("Key $keyId names a credential, not a general key", errorCode = ErrorCodes.OPERATION_DENIED)
@@ -2519,7 +2519,7 @@ class RequestHandler(
         keyId: String,
         operationType: String,
         purpose: String,
-        use: suspend () -> T
+        use: suspend (com.automatethethings.xkey.crypto.KeyUsePermit) -> T
     ): T {
         val alias = KeystoreManager.generalKeyAlias(keyId)
         // The snapshot is read inside the use gate, never before it: a key
@@ -2531,16 +2531,16 @@ class RequestHandler(
             alias,
             authenticate = { authenticateKeyUse(operationType, purpose) },
             use = { prompted ->
-                withUsableGeneralKey(keyId) {
+                withUsableGeneralKey(keyId) { permit ->
                     if (prompted) {
-                        refuseKeyChangedDuringPrompt(keyId, alias, selectedRow, selectedDer)
-                        use()
+                        refuseKeyChangedDuringPrompt(keyId, alias, selectedRow, selectedDer, permit)
+                        use(permit)
                     } else {
                         try {
-                            use()
+                            use(permit)
                         } catch (e: BiometricRequiredException) {
                             selectedRow = keyDao.getByKeyId(keyId)
-                            selectedDer = keystoreManager.publicKeyDERAt(alias)
+                            selectedDer = keystoreManager.publicKeyDERAt(alias, permit)
                             throw e
                         }
                     }
@@ -2550,10 +2550,16 @@ class RequestHandler(
     }
 
     /** Refuses a key that is not the one [selectedRow] and [selectedDer] read before the prompt. */
-    private suspend fun refuseKeyChangedDuringPrompt(keyId: String, alias: String, selectedRow: KeyEntity?, selectedDer: ByteArray?) {
+    private suspend fun refuseKeyChangedDuringPrompt(
+        keyId: String,
+        alias: String,
+        selectedRow: KeyEntity?,
+        selectedDer: ByteArray?,
+        permit: com.automatethethings.xkey.crypto.KeyUsePermit
+    ) {
         val current = keyDao.getByKeyId(keyId)
         val sameRow = if (selectedRow == null) current == null else current != null && current.isSameKeyAs(selectedRow)
-        if (!sameRow || !keystoreManager.publicKeyDERAt(alias).contentEquals(selectedDer)) {
+        if (!sameRow || !keystoreManager.publicKeyDERAt(alias, permit).contentEquals(selectedDer)) {
             throw ProtocolException(
                 "Key $keyId changed while its authentication prompt waited",
                 errorCode = ErrorCodes.OPERATION_DENIED
@@ -2599,7 +2605,10 @@ class RequestHandler(
      * ([KeyPolicyStore.withKeyUseOnTurn]), so nothing of the key is held
      * while the prompt waits for the queue.
      */
-    private suspend fun <T> withGeneralKeyUseOnTurn(keyId: String, prompt: suspend (reserve: suspend () -> Unit) -> T): T {
+    private suspend fun <T> withGeneralKeyUseOnTurn(
+        keyId: String,
+        prompt: suspend (reserve: suspend () -> com.automatethethings.xkey.crypto.KeyUsePermit) -> T
+    ): T {
         val kind = ownedKeyKind(keyId, keyDao.getByKeyId(keyId), ErrorCodes.OPERATION_DENIED)
         if (kind != com.automatethethings.xkey.crypto.UserKeyKind.GENERAL) {
             throw ProtocolException("Key $keyId names a credential, not a general key", errorCode = ErrorCodes.OPERATION_DENIED)
@@ -2615,16 +2624,19 @@ class RequestHandler(
      * the use is reserved only once the prompt's turn has come and nothing
      * of the key is held while the prompt waits for the queue. A signature
      * made without that prompt, so with no use reserved, is refused.
+     * [sign] gets the gate's permit with no [promptSigner]; with one it gets
+     * null, as the use is reserved only inside the prompt, so before it only
+     * a Keystore key is read ([KeystoreManager.signApprovedMlDsa]).
      */
     private suspend fun <T> withSignerKeyUse(
         keyId: String,
         promptSigner: ((reserve: suspend () -> Unit) -> com.automatethethings.xkey.crypto.CryptoObjectSigner)?,
-        sign: suspend (com.automatethethings.xkey.crypto.CryptoObjectSigner?) -> T
+        sign: suspend (com.automatethethings.xkey.crypto.CryptoObjectSigner?, com.automatethethings.xkey.crypto.KeyUsePermit?) -> T
     ): T {
-        if (promptSigner == null) return withUsableGeneralKey(keyId) { sign(null) }
+        if (promptSigner == null) return withUsableGeneralKey(keyId) { permit -> sign(null, permit) }
         return withGeneralKeyUseOnTurn(keyId) { reserve ->
             val reserved = java.util.concurrent.atomic.AtomicBoolean(false)
-            val result = sign(promptSigner { reserve(); reserved.set(true) })
+            val result = sign(promptSigner { reserve(); reserved.set(true) }, null)
             if (!reserved.get()) {
                 throw ProtocolException("Key $keyId changed while its approval waited", errorCode = ErrorCodes.OPERATION_DENIED)
             }
@@ -3224,14 +3236,14 @@ class RequestHandler(
         // The use gate and every read below name that same kind, so a key
         // pending deletion is refused rather than exported.
         val exportKind = ownedKeyKind(pubKeyParams.keyId, keyEntity, ErrorCodes.EXPORT_FAILED)
-        val publicKey: String = keyPolicyStore.withUsableKey(pubKeyParams.keyId, exportKind) { when (pubKeyParams.format) {
+        val publicKey: String = keyPolicyStore.withUsableKey(pubKeyParams.keyId, exportKind) { permit -> when (pubKeyParams.format) {
             ExportFormats.DER -> {
-                val der = keystoreManager.getPublicKeyDER(pubKeyParams.keyId, exportKind)
+                val der = keystoreManager.getPublicKeyDER(pubKeyParams.keyId, exportKind, permit)
                     ?: throw ProtocolException("Cannot export public key", errorCode = ErrorCodes.EXPORT_FAILED)
                 Base64.getEncoder().encodeToString(der)
             }
             ExportFormats.PEM -> {
-                keystoreManager.getPublicKeyPEM(pubKeyParams.keyId, exportKind)
+                keystoreManager.getPublicKeyPEM(pubKeyParams.keyId, exportKind, permit)
                     ?: throw ProtocolException("Cannot export public key", errorCode = ErrorCodes.EXPORT_FAILED)
             }
             ExportFormats.SSH -> {
@@ -4661,7 +4673,7 @@ class RequestHandler(
         val passkeyAlias = KeystoreManager.userKeyAlias(keyId, passkeyKind)
         // Read inside the key's use gate: a software key's public key opens
         // its sealed record, and a deleted key is refused before that.
-        val asApproved = keyPolicyStore.withUsableKey(entity.keyId, passkeyKind) { approvalSnapshot(entity, passkeyAlias) }
+        val asApproved = keyPolicyStore.withUsableKey(entity.keyId, passkeyKind) { permit -> approvalSnapshot(entity, permit, passkeyAlias) }
 
         // This assertion's own prompt, its flags and its signature; nothing
         // here decides whether the user is checked or what the flags claim.
@@ -5541,7 +5553,7 @@ class RequestHandler(
         } else {
             com.automatethethings.xkey.crypto.UserKeyKind.CREDENTIAL
         }
-        val material = keyPolicyStore.withUsableKey(approved.keyId, kind) { keystoreManager.publicKeyDERAt(snapshot.alias) }
+        val material = keyPolicyStore.withUsableKey(approved.keyId, kind) { permit -> keystoreManager.publicKeyDERAt(snapshot.alias, permit) }
         if (!current.isSameKeyAs(approved) || !material.contentEquals(snapshot.publicKeyDer)) {
             throw ProtocolException(
                 "Key ${approved.keyId} changed while its approval waited",
@@ -5620,8 +5632,9 @@ class RequestHandler(
      */
     private fun approvalSnapshot(
         row: KeyEntity,
+        permit: com.automatethethings.xkey.crypto.KeyUsePermit,
         alias: String = KeystoreManager.generalKeyAlias(row.keyId)
-    ) = ApprovalSnapshot(row, alias, keystoreManager.publicKeyDERAt(alias))
+    ) = ApprovalSnapshot(row, alias, keystoreManager.publicKeyDERAt(alias, permit))
 
 
     /**
@@ -6039,8 +6052,8 @@ class RequestHandler(
             )
         val notice = OwnNotifications(operationType = "sign", rpName = null)
         // Read inside the key's use gate (see the passkey assertion).
-        val asApproved = keyPolicyStore.withUsableKey(signingKey.keyId, com.automatethethings.xkey.crypto.UserKeyKind.GENERAL) {
-            approvalSnapshot(signingKey)
+        val asApproved = keyPolicyStore.withUsableKey(signingKey.keyId, com.automatethethings.xkey.crypto.UserKeyKind.GENERAL) { permit ->
+            approvalSnapshot(signingKey, permit)
         }
         val publicKeyDer = asApproved.publicKeyDer
             ?: return Response.error(request.id, ErrorCodes.KEY_NOT_FOUND, "Could not retrieve public key")
@@ -6077,7 +6090,7 @@ class RequestHandler(
                         subtitle = subtitle,
                         locked = keyguardManager.isKeyguardLocked,
                         onLaunch = notice.onLaunch,
-                        onTurn = reserve
+                        onTurn = { reserve() }
                     )
                 }
             } else {
@@ -6667,6 +6680,7 @@ private class ApprovedKey(
     suspend fun signMlDsa(
         data: ByteArray,
         set: MlDsaParameterSet,
+        permit: com.automatethethings.xkey.crypto.KeyUsePermit?,
         userAuthenticatedAt: Long?,
         cryptoObjectSigner: com.automatethethings.xkey.crypto.CryptoObjectSigner? = null
     ): ByteArray {
@@ -6675,7 +6689,7 @@ private class ApprovedKey(
             errorCode = ErrorCodes.KEY_NOT_FOUND
         )
         return try {
-            keystore.signApprovedMlDsa(snapshot.alias, approvedDer, data, set, userAuthenticatedAt, cryptoObjectSigner)
+            keystore.signApprovedMlDsa(snapshot.alias, approvedDer, data, set, permit, userAuthenticatedAt, cryptoObjectSigner)
         } catch (e: com.automatethethings.xkey.crypto.ApprovedKeyChangedException) {
             throw ProtocolException(
                 "Key ${row.keyId} is not the key that was approved",

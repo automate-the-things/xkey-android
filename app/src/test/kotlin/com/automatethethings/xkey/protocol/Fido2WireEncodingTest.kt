@@ -137,7 +137,7 @@ class Fido2WireEncodingTest {
             val alias = KeystoreManager.userKeyAlias(stored, UserKeyKind.CREDENTIAL)
             every { keystoreManager.soleKind(stored) } returns UserKeyKind.CREDENTIAL
             every { keystoreManager.resolveKeystoreAlias(stored, UserKeyKind.CREDENTIAL) } returns alias
-            every { keystoreManager.publicKeyDERAt(alias) } returns APPROVED_DER
+            every { keystoreManager.publicKeyDERAt(alias, any()) } returns APPROVED_DER
             coEvery { keystoreManager.signApproved(alias, APPROVED_DER, any(), any()) } answers {
                 signed += thirdArg<ByteArray>()
                 SIGNATURE

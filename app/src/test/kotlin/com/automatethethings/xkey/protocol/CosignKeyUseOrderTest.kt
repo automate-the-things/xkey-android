@@ -124,7 +124,7 @@ class CosignKeyUseOrderTest {
         every { keystore.soleKind(any()) } returns UserKeyKind.GENERAL
         every { keystore.exportKind(any()) } returns UserKeyKind.GENERAL
         every { keystore.rowKeyKind(any(), any(), any(), any()) } returns UserKeyKind.GENERAL
-        every { keystore.publicKeyDERAt(any()) } returns ByteArray(91) { 3 }
+        every { keystore.publicKeyDERAt(any(), any()) } returns ByteArray(91) { 3 }
 
         // The launcher's crypto-bound prompt waits for its own turn on the
         // process-wide prompt queue, as the real one does; the on-turn form

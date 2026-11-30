@@ -322,7 +322,7 @@ class LegacySignPasskeySharingTest {
         assertEquals(ErrorCodes.KEY_NOT_FOUND, unknown.error?.code)
         assertEquals(unknown.error?.code, response.error?.code)
         assertEquals(unknown.error?.message?.replace("no-such-key", PRIVATE_ID), response.error?.message)
-        coVerify(exactly = 0) { keystore.getPublicKeyDER(PRIVATE_ID, any()) }
+        coVerify(exactly = 0) { keystore.getPublicKeyDER(PRIVATE_ID, any(), any()) }
     }
 
     @Test
@@ -331,7 +331,7 @@ class LegacySignPasskeySharingTest {
         val response = getPublicKey(SELECTED_ID)
 
         assertEquals(ErrorCodes.KEY_NOT_FOUND, response.error?.code)
-        coVerify(exactly = 0) { keystore.getPublicKeyDER(SELECTED_ID, any()) }
+        coVerify(exactly = 0) { keystore.getPublicKeyDER(SELECTED_ID, any(), any()) }
     }
 
     @Test
@@ -348,8 +348,8 @@ class LegacySignPasskeySharingTest {
         every { keystore.generalKeyExists(any()) } returns true
         every { keystore.exportKind(any()) } returns UserKeyKind.GENERAL
         every { keystore.rowKeyKind(any(), any(), any(), any()) } returns UserKeyKind.GENERAL
-        every { keystore.getPublicKeyDER(any(), any()) } returns ByteArray(91) { 2 }
-        every { keystore.publicKeyDERAt(any()) } returns ByteArray(91) { 2 }
+        every { keystore.getPublicKeyDER(any(), any(), any()) } returns ByteArray(91) { 2 }
+        every { keystore.publicKeyDERAt(any(), any()) } returns ByteArray(91) { 2 }
         coEvery { keystore.signApproved(any(), any(), any(), any()) } returns ByteArray(64) { 7 }
         coEvery { keystore.signApproved(any(), any(), any(), any(), any()) } returns ByteArray(64) { 7 }
     }

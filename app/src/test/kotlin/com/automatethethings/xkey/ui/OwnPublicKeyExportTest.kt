@@ -101,7 +101,7 @@ class OwnPublicKeyExportTest {
 
     @Test
     fun aReadableStoreExportsTheCredentialsPublicKey() {
-        every { keystore.getPublicKeyPEM(ID, UserKeyKind.CREDENTIAL) } returns "credential pem"
+        every { keystore.getRecordedPublicKeyPEM(ID, UserKeyKind.CREDENTIAL) } returns "credential pem"
         val read = keystore.readOwnPublicKey(ID)
         assertTrue("$read", read is KeyRead.Value && read.value == "credential pem")
     }

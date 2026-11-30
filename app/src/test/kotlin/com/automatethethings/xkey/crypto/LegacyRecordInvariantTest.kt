@@ -89,7 +89,7 @@ class LegacyRecordInvariantTest {
         keystore = spyk(KeystoreManager(keystoreContext))
         every { keystore.ed25519Prefs() } returns prefs
         every { keystore.softwareKeys() } answers { software!! }
-        every { keystore.getPublicKeyPEM(any(), any()) } returns "CREDENTIAL PUBLIC KEY"
+        every { keystore.getPublicKeyPEM(any(), any(), any()) } returns "CREDENTIAL PUBLIC KEY"
         // A credential shares the software key's id.
         entries += "xkey_credential_$ID"
     }
