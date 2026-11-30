@@ -217,6 +217,7 @@ class FidoGattCtap2ClientTest {
         }
         every { keystore.keyRowAlias(any(), any(), any()) } answers { aliasOf(firstArg()) }
         every { keystore.publicKeyDERAt(any(), any()) } answers { keystoreKeys[firstArg()]?.public?.encoded }
+        every { keystore.keystorePublicKeyDERAt(any()) } answers { keystoreKeys[firstArg()]?.public?.encoded }
         every { keystore.deleteKey(any(), any()) } answers {
             if (secondArg<UserKeyKind>() == UserKeyKind.CREDENTIAL && keystoreKeys.remove(aliasOf(firstArg())) != null) {
                 GeneratedKeyDiscard.DELETED

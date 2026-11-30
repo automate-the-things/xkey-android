@@ -205,7 +205,9 @@ class SignAfterDeleteTest {
         val signerUses = handlerScan.calls(Regex("""\bcryptoObjectSigner\b(?!\s*(:|->))"""))
         assertTrue("the sweep finds the signer's uses", signerUses.isNotEmpty())
         val ungatedSigner = signerUses.filterNot { use ->
-            handlerScan.gatesAround(use.offset).any { handlerText.startsWith("{ cryptoObjectSigner ->", it.body.first) } ||
+            handlerScan.gatesAround(use.offset).any { gate ->
+                Regex("""\{ cryptoObjectSigner(, \w+)? ->""").matchesAt(handlerText, gate.body.first)
+            } ||
                 handlerScan.enclosingFunction(use.offset)?.let { "cryptoObjectSigner:" in handlerText.substring(it.offset, it.body.first) } == true
         }.map { "Handler.kt:${it.line + 1}" }
         assertEquals("a CryptoObjectSigner used outside a gate", emptyList<String>(), ungatedSigner)
@@ -217,7 +219,7 @@ class SignAfterDeleteTest {
         // The prompting retry runs each use (before and after its prompt) inside withUsableGeneralKey.
         val retry = handler.substringAfter("fun <T> useGeneralKeyWithAuthentication(").substringBefore("\n    }\n")
         assertTrue("useGeneralKeyWithAuthentication runs each use inside withUsableGeneralKey",
-            Regex("""withUsableGeneralKey\(keyId\)\s*\{[^}]*\buse\(\)""").containsMatchIn(retry))
+            Regex("""withUsableGeneralKey\(keyId\)\s*\{[^}]*\buse\((permit)?\)""").containsMatchIn(retry))
         val onTurn = handler.substringAfter("fun <T> withGeneralKeyUseOnTurn(").substringBefore("\n    }\n")
         assertTrue("withGeneralKeyUseOnTurn resolves the id's key", "ownedKeyKind(" in onTurn)
         assertTrue("withGeneralKeyUseOnTurn reserves on the turn", "keyPolicyStore.withKeyUseOnTurn(" in onTurn)

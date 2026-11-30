@@ -135,6 +135,8 @@ class Fido2AssertionUserCheckTest {
         every { keystoreManager.soleKind(ID) } returns UserKeyKind.CREDENTIAL
         every { keystoreManager.resolveKeystoreAlias(ID, any()) } returns ALIAS
         every { keystoreManager.publicKeyDERAt(ALIAS, any()) } returns APPROVED_DER
+        every { keystoreManager.keystorePublicKeyDERAt(ALIAS) } returns APPROVED_DER
+        every { keystoreManager.recordedPublicKeyDERAt(ALIAS) } returns APPROVED_DER
         every { keystoreManager.isPerOperationKey(ALIAS) } returns false
         coEvery { keystoreManager.signApproved(ALIAS, APPROVED_DER, any(), any()) } answers {
             signed += thirdArg<ByteArray>()

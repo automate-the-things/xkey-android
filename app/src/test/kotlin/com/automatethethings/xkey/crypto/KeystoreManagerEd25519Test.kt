@@ -182,6 +182,8 @@ class KeystoreManagerEd25519Test {
         val manager = manager(34, prefs)
         every { manager.getPublicKeyDER("ed", UserKeyKind.CREDENTIAL, any()) } returns credentialDer
         every { manager.getPublicKeyDER("ed", UserKeyKind.GENERAL, any()) } returns null
+        every { manager.getRecordedPublicKeyDER("ed", UserKeyKind.CREDENTIAL) } returns credentialDer
+        every { manager.getRecordedPublicKeyDER("ed", UserKeyKind.GENERAL) } returns null
         every { manager.getCOSEPublicKey("ed", any()) } returns null
         return manager
     }
