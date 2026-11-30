@@ -602,6 +602,9 @@ class CoSignActivity : AppCompatActivity() {
      * selected key, never leaves an earlier key's QR on screen.
      */
     private fun clearInitiatorQR() {
+        // A QR still being read for the earlier attempt or key is never drawn.
+        initiatorQrJob?.cancel()
+        initiatorQrJob = null
         if (!::qrImageView.isInitialized) return
         qrImageView.setImageDrawable(null)
         qrImageView.visibility = View.GONE
@@ -631,21 +634,36 @@ class CoSignActivity : AppCompatActivity() {
         // (a phone-registered FIDO2 row is a credential, every other row a
         // general key: [initiatorKeyKind]).
         val kind = initiatorKeyKind(keystoreManager, keyId, signingKeyTypes[selectedKeyIndex], signingKeyMaterials[selectedKeyIndex])
-        val pubKeyDer = keystoreManager
-            .readOwnPublicKeyDer(keyId, kind)
-            .orRefuse(R.string.cosign_owner_key_unavailable) { refusal ->
-                Snackbar.make(rootLayout, getString(refusal), Snackbar.LENGTH_SHORT).show()
-            } ?: return
-        val fingerprint = MediaHasher.hashBytes(pubKeyDer)
+        // The key's validated public key, read inside its use gate: a
+        // software record that does not open is refused, never named as the
+        // owner. A key change or a later attempt cancels this read
+        // ([clearInitiatorQR]), so its QR is never drawn under another key.
+        val keystore = keystoreManager
+        initiatorQrJob = lifecycleScope.launch {
+            var refusal: Int? = null
+            val pubKeyDer = withContext(Dispatchers.IO) {
+                val gate = com.automatethethings.xkey.storage.KeyPolicyStore.of(XKeyDatabase.getInstance(this@CoSignActivity), keystore)
+                keystore.readOwnPublicKeyDer(gate, keyId, kind)
+                    .orRefuse(R.string.cosign_owner_key_unavailable) { refusal = it }
+            }
+            if (pubKeyDer == null) {
+                refusal?.let { Snackbar.make(rootLayout, getString(it), Snackbar.LENGTH_SHORT).show() }
+                return@launch
+            }
+            val fingerprint = MediaHasher.hashBytes(pubKeyDer)
 
-        val qrPayload = CoSignRequest.of(data, fingerprint).toJsonString()
+            val qrPayload = CoSignRequest.of(data, fingerprint).toJsonString()
 
-        val bitmap = QrCodeGenerator.generate(qrPayload, dpToPx(256))
-        qrImageView.setImageBitmap(bitmap)
-        qrImageView.visibility = View.VISIBLE
+            val bitmap = QrCodeGenerator.generate(qrPayload, dpToPx(256))
+            qrImageView.setImageBitmap(bitmap)
+            qrImageView.visibility = View.VISIBLE
 
-        AuditLogger.logCoSignInitiated(data.contentHash)
+            AuditLogger.logCoSignInitiated(data.contentHash)
+        }
     }
+
+    /** The read of the QR [generateInitiatorQR] draws, while it runs. */
+    private var initiatorQrJob: Job? = null
 
     private fun signAsWitness(request: CoSignRequest, keyId: String) {
         lifecycleScope.launch(Dispatchers.IO) {
@@ -657,9 +675,11 @@ class CoSignActivity : AppCompatActivity() {
                 // The witness's owner identity, read before signing through the
                 // screens' refusal choke point (#255 verify r3): no response
                 // is made without it, and the key id never stands in for it.
+                // The key's validated public key, read inside its use gate.
                 var refusal = R.string.cosign_owner_key_unavailable
+                val gate = com.automatethethings.xkey.storage.KeyPolicyStore.of(db, keystoreManager)
                 val pubKeyDer = keystoreManager
-                    .readOwnPublicKeyDer(keyId, com.automatethethings.xkey.crypto.UserKeyKind.GENERAL)
+                    .readOwnPublicKeyDer(gate, keyId, com.automatethethings.xkey.crypto.UserKeyKind.GENERAL)
                     .orRefuse(R.string.cosign_owner_key_unavailable) { refusal = it }
                 if (pubKeyDer == null) {
                     withContext(Dispatchers.Main) {
@@ -672,7 +692,7 @@ class CoSignActivity : AppCompatActivity() {
                 // A key that needs authentication gets a prompt, on the one
                 // turn its use holds, under the material-use lock and its
                 // deleted-key recheck (#255 review).
-                val signature = com.automatethethings.xkey.storage.KeyPolicyStore.of(db, keystoreManager)
+                val signature = gate
                     .withKeyUseInOneTurn(keyId, com.automatethethings.xkey.crypto.UserKeyKind.GENERAL, "sign") {
                         // The prompt shows from the main thread.
                         withContext(Dispatchers.Main) {

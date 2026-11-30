@@ -89,7 +89,7 @@ class CoSignInitiatorQrRefusalTest {
         spinner.setSelection(0)
 
         val generate = CoSignActivity::class.java.getDeclaredMethod("generateInitiatorQR").apply { isAccessible = true }
-        val failure = runCatching { generate.invoke(activity) }.exceptionOrNull()
+        val failure = runCatching { generated(activity, generate) }.exceptionOrNull()
         assertNull("Generate QR threw on an unreadable key store: ${failure?.cause ?: failure}", failure)
 
         val qr = get(activity, "qrImageView") as ImageView
@@ -105,10 +105,10 @@ class CoSignInitiatorQrRefusalTest {
     fun aFailedCertificateReadRefusesTheQr() {
         for (failure in listOf<() -> ByteArray?>({ throw java.security.KeyStoreException("certificate") }, { null })) {
             val activity = initiator { keystore ->
-                every { keystore.getRecordedPublicKeyDER(KEY_ID, any()) } answers { failure() }
+                every { keystore.getPublicKeyDER(KEY_ID, any(), any()) } answers { failure() }
             }
             val generate = CoSignActivity::class.java.getDeclaredMethod("generateInitiatorQR").apply { isAccessible = true }
-            val thrown = runCatching { generate.invoke(activity) }.exceptionOrNull()
+            val thrown = runCatching { generated(activity, generate) }.exceptionOrNull()
             assertNull("Generate QR threw on a failed certificate read: ${thrown?.cause ?: thrown}", thrown)
 
             val qr = get(activity, "qrImageView") as ImageView
@@ -126,8 +126,8 @@ class CoSignInitiatorQrRefusalTest {
             payloads += firstArg<String>()
             android.graphics.Bitmap.createBitmap(1, 1, android.graphics.Bitmap.Config.ARGB_8888)
         }
-        val activity = initiator { keystore -> every { keystore.getRecordedPublicKeyDER(KEY_ID, any()) } returns der }
-        CoSignActivity::class.java.getDeclaredMethod("generateInitiatorQR").apply { isAccessible = true }.invoke(activity)
+        val activity = initiator { keystore -> every { keystore.getPublicKeyDER(KEY_ID, any(), any()) } returns der }
+        generated(activity, CoSignActivity::class.java.getDeclaredMethod("generateInitiatorQR").apply { isAccessible = true })
 
         assertEquals(1, payloads.size)
         val fingerprint = com.automatethethings.xkey.media.MediaHasher.hashBytes(der)
@@ -164,34 +164,43 @@ class CoSignInitiatorQrRefusalTest {
         }
         var readable = true
         val activity = initiator(listOf(KEY_ID, OTHER_KEY_ID)) { keystore ->
-            every { keystore.getRecordedPublicKeyDER(KEY_ID, any()) } answers { if (readable) der else null }
-            every { keystore.getRecordedPublicKeyDER(OTHER_KEY_ID, any()) } throws java.security.KeyStoreException("certificate")
+            every { keystore.getPublicKeyDER(KEY_ID, any(), any()) } answers { if (readable) der else null }
+            every { keystore.getPublicKeyDER(OTHER_KEY_ID, any(), any()) } throws java.security.KeyStoreException("certificate")
         }
         val generate = CoSignActivity::class.java.getDeclaredMethod("generateInitiatorQR").apply { isAccessible = true }
         val qr = get(activity, "qrImageView") as ImageView
         val spinner = get(activity, "keySpinner") as Spinner
 
-        generate.invoke(activity)
+        generated(activity, generate)
         assertEquals("the readable key's QR is drawn", View.VISIBLE, qr.visibility)
 
         // A refused regenerate of the same key leaves no earlier QR behind.
         readable = false
-        generate.invoke(activity)
+        generated(activity, generate)
         assertNotEquals("a refused QR left the earlier QR visible", View.VISIBLE, qr.visibility)
         assertNull("a refused QR left the earlier QR's image", qr.drawable)
 
         // A key change clears the QR before any generate.
         readable = true
-        generate.invoke(activity)
+        generated(activity, generate)
         assertEquals(View.VISIBLE, qr.visibility)
         spinner.setSelection(1)
         shadowOf(Looper.getMainLooper()).idle()
         assertNotEquals("the earlier key's QR shows under the newly selected key", View.VISIBLE, qr.visibility)
 
         // And the new key's refusal draws nothing.
-        generate.invoke(activity)
+        generated(activity, generate)
         assertNotEquals("a refused QR is visible", View.VISIBLE, qr.visibility)
         assertNull(qr.drawable)
+    }
+
+    /** Runs Generate QR and waits until its key read and drawing have finished. */
+    private fun generated(activity: CoSignActivity, generate: java.lang.reflect.Method) {
+        generate.invoke(activity)
+        MainLooperWait.until("Generate QR never finished") {
+            (get(activity, "initiatorQrJob") as kotlinx.coroutines.Job?)?.isCompleted != false
+        }
+        shadowOf(Looper.getMainLooper()).idle()
     }
 
     /** A started screen whose own key load has finished, so it cannot overwrite the keys a test sets. */

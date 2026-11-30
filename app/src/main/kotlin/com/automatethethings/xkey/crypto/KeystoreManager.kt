@@ -2346,16 +2346,22 @@ class KeystoreManager(
         getPublicKeyDER(keyId, kind, permit)?.let(::publicKeyPem)
 
     /**
-     * A key's public key as a screen shows it (a QR, a copied PEM), read
-     * outside the key's use gate, so without opening anything: the Keystore
+     * The public key that identifies [keyId]'s key of [kind], read outside
+     * the key's use gate, so without opening anything: the Keystore
      * certificate, or the public key a software ML-DSA record lists in the
-     * clear ([recordedPublicKeyDERAt]). No signature, approval or export to a
-     * desktop reads it; those read [getPublicKeyDER] inside the gate.
+     * clear ([recordedPublicKeyDERAt]), which is not checked against the
+     * sealed key. For deciding which key a row names only; no signature,
+     * approval or export reads it. A public key that leaves the app (a copied
+     * PEM, a QR, a fingerprint, a share) is read with [getPublicKeyDER] inside
+     * the gate ([com.automatethethings.xkey.storage.readOwnPublicKey]).
      */
     fun getRecordedPublicKeyDER(keyId: String, kind: UserKeyKind): ByteArray? =
         resolveKeystoreAlias(keyId, kind)?.let(::recordedPublicKeyDERAt)
 
-    /** [getRecordedPublicKeyDER] in PEM, laid out as [getPublicKeyPEM]. */
+    /**
+     * [getRecordedPublicKeyDER] in PEM, laid out as [getPublicKeyPEM]; for
+     * identification only, like it. No export reads it.
+     */
     fun getRecordedPublicKeyPEM(keyId: String, kind: UserKeyKind): String? =
         getRecordedPublicKeyDER(keyId, kind)?.let(::publicKeyPem)
 

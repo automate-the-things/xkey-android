@@ -21,7 +21,10 @@ import com.automatethethings.xkey.crypto.KeystoreManager
 import com.automatethethings.xkey.crypto.SoftwareKeyStore
 import com.automatethethings.xkey.crypto.SyncCodec
 import com.automatethethings.xkey.crypto.UserKeyKind
+import com.automatethethings.xkey.storage.dao.KeyPolicyDao
+import io.mockk.coEvery
 import io.mockk.every
+import kotlinx.coroutines.runBlocking
 import io.mockk.mockk
 import io.mockk.mockkStatic
 import io.mockk.spyk
@@ -54,6 +57,12 @@ class CaPublicKeyExportTest {
     /** User keys by Keystore alias, some with an id that is a CA's raw alias. */
     private val userKeys = mutableMapOf<String, ByteArray>()
     private lateinit var keystore: KeystoreManager
+    private val gate = KeyPolicyStore(
+        mockk<KeyPolicyDao>(relaxed = true) { coEvery { deletion(any()) } returns null },
+        object : KeyPolicyStore.Transactor {
+            override suspend fun <T> run(block: suspend () -> T): T = block()
+        }
+    )
 
     @Before
     fun setUp() {
@@ -133,17 +142,17 @@ class CaPublicKeyExportTest {
     fun aCaIdBothNamespacesHoldExportsNothing() {
         userKeys["xkey_key_${AndroidCA.ROOT_CA_ALIAS}"] = ecPublicKeyDer()
         userKeys["xkey_credential_${AndroidCA.ROOT_CA_ALIAS}"] = ecPublicKeyDer()
-        assertTrue(keystore.readOwnPublicKey(AndroidCA.ROOT_CA_ALIAS) == KeyRead.Unavailable)
+        assertTrue(runBlocking { keystore.readOwnPublicKey(gate, AndroidCA.ROOT_CA_ALIAS) } == KeyRead.Unavailable)
     }
 
     @Test
     fun aCaIdWithAnUnreadableStoreIsRefused() {
         every { keystore.ed25519Prefs() } throws java.security.GeneralSecurityException("master key unavailable")
-        for (alias in certificates.keys) assertTrue(alias, keystore.readOwnPublicKey(alias) == KeyRead.Unreadable)
+        for (alias in certificates.keys) assertTrue(alias, runBlocking { keystore.readOwnPublicKey(gate, alias) } == KeyRead.Unreadable)
     }
 
     private fun assertExports(alias: String, der: ByteArray) {
-        val read = keystore.readOwnPublicKey(alias)
+        val read = runBlocking { keystore.readOwnPublicKey(gate, alias) }
         assertTrue("$alias: $read", read is KeyRead.Value)
         val pem = (read as KeyRead.Value).value
         assertTrue(pem, pem.startsWith("-----BEGIN PUBLIC KEY-----\n") && pem.endsWith("-----END PUBLIC KEY-----"))
