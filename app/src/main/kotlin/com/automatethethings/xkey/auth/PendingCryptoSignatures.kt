@@ -17,6 +17,7 @@ package com.automatethethings.xkey.auth
 
 import androidx.biometric.BiometricPrompt
 import com.automatethethings.xkey.auth.BiometricActivityLauncher.CryptoSigningResult
+import com.automatethethings.xkey.crypto.BiometricHelper
 import com.automatethethings.xkey.ui.CryptoSigningCancellations
 import kotlinx.coroutines.CancellableContinuation
 import kotlinx.coroutines.CancellationException
@@ -126,7 +127,9 @@ internal class PendingCryptoSignatures(
                         // The launch may have posted the notification before
                         // the start threw: its prompt is ended, so a late
                         // delivery of that intent never signs.
-                        if (prompts.settle(key, PromptOwnership.Outcome.FAILED) { cancelPrompt(id.toString()) } &&
+                        if (prompts.settle(key, PromptOwnership.Outcome.FAILED) {
+                                BiometricHelper.dismissSafely { cancelPrompt(id.toString()) }
+                            } &&
                             pending.remove(id, continuation)
                         ) {
                             continuation.resumeWithException(e)
@@ -169,9 +172,11 @@ internal class PendingCryptoSignatures(
                 // runs this at once and its entry is never left held.
                 continuation.invokeOnCancellation {
                     pending.remove(id, continuation)
-                    // The prompt goes down before the next one comes up.
+                    // The prompt goes down before the next one comes up. A
+                    // cancellation handler must never throw: what escapes it
+                    // takes the app process down.
                     prompts.end(key) { wasActive ->
-                        if (wasActive) cancelPrompt(id.toString())
+                        if (wasActive) BiometricHelper.dismissSafely { cancelPrompt(id.toString()) }
                     }
                 }
             }

@@ -239,7 +239,7 @@ class BiometricHelper(
         // app process down. The dismissal runs on the main thread, where the
         // prompt's fragment lives, and what it throws is logged there.
         continuation.invokeOnCancellation {
-            dismissSafely(executor) { biometricPrompt.cancelAuthentication() }
+            dismissSafely(executor, biometricPrompt)
         }
 
         if (cryptoObject != null) {
@@ -337,25 +337,43 @@ class BiometricHelper(
         private const val TAG = "BiometricHelper"
 
         /**
-         * Dismisses a prompt with [cancel] on [mainExecutor], and never
-         * throws. `BiometricPrompt.cancelAuthentication` throws while the
-         * prompt's fragment is not yet attached (its view model is still
+         * Dismisses a prompt with [cancel] on the calling thread, which must
+         * be the main thread, and never throws.
+         * `BiometricPrompt.cancelAuthentication` throws while the prompt's
+         * fragment is not attached (not yet, or no longer: its view model is
          * null); there is nothing on screen to dismiss then, so what it
-         * throws is logged and dropped.
+         * throws is logged and dropped. Every dismissal of a prompt in the
+         * app goes through here.
          */
-        internal fun dismissSafely(mainExecutor: Executor, cancel: () -> Unit) {
-            val dismiss = Runnable {
-                try {
-                    cancel()
-                } catch (e: RuntimeException) {
-                    Log.w(TAG, "The prompt could not be dismissed; it was not attached", e)
-                }
-            }
+        internal fun dismissSafely(cancel: () -> Unit) {
             try {
-                mainExecutor.execute(dismiss)
+                cancel()
+            } catch (e: RuntimeException) {
+                logDropped("The prompt could not be dismissed; it was not attached", e)
+            }
+        }
+
+        /** Logs a dismissal dropped; never throws, so neither does [dismissSafely]. */
+        private fun logDropped(message: String, e: RuntimeException) {
+            try {
+                Log.w(TAG, message, e)
+            } catch (_: RuntimeException) {
+                // No logger on a plain JVM: the dismissal is dropped all the same.
+            }
+        }
+
+        /** Dismisses [prompt], when there is one, as [dismissSafely] does: never throws. */
+        internal fun dismissSafely(prompt: BiometricPrompt?) {
+            if (prompt != null) dismissSafely { prompt.cancelAuthentication() }
+        }
+
+        /** Posts the dismissal of [prompt] to [mainExecutor]; never throws. */
+        internal fun dismissSafely(mainExecutor: Executor, prompt: BiometricPrompt) {
+            try {
+                mainExecutor.execute { dismissSafely(prompt) }
             } catch (e: RuntimeException) {
                 // The main looper has quit: no prompt is on screen.
-                Log.w(TAG, "The prompt's dismissal could not be posted", e)
+                logDropped("The prompt's dismissal could not be posted", e)
             }
         }
 

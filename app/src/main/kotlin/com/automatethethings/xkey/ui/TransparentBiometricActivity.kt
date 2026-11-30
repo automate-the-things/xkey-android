@@ -31,6 +31,7 @@ import androidx.fragment.app.FragmentActivity
 import com.automatethethings.xkey.R
 import com.automatethethings.xkey.auth.NotificationKeys
 import com.automatethethings.xkey.auth.PromptOwnership
+import com.automatethethings.xkey.crypto.BiometricHelper
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
@@ -175,7 +176,7 @@ class TransparentBiometricActivity : FragmentActivity() {
             )
         }
         finishWithResult()
-        biometricPrompt?.cancelAuthentication()
+        BiometricHelper.dismissSafely(biometricPrompt)
         // Finishing first, so the start below creates an instance rather
         // than reaching this one again.
         startActivity(Intent(intent).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
@@ -201,7 +202,7 @@ class TransparentBiometricActivity : FragmentActivity() {
         accountList?.dismiss()
         accountList = null
         super.onDestroy()
-        biometricPrompt?.cancelAuthentication()
+        BiometricHelper.dismissSafely(biometricPrompt)
         biometricPrompt = null
     }
 
@@ -343,7 +344,7 @@ class TransparentBiometricActivity : FragmentActivity() {
      */
     private fun handleCancellation() {
         if (hasFinished) return
-        biometricPrompt?.cancelAuthentication()
+        BiometricHelper.dismissSafely(biometricPrompt)
         sendErrorResult(
             errorCode = BiometricPrompt.ERROR_USER_CANCELED,
             errorMessage = "User cancelled authentication"
@@ -444,7 +445,7 @@ class TransparentBiometricActivity : FragmentActivity() {
                 live[requestId]?.get()
             } ?: return
             val dismiss = Runnable {
-                instance.biometricPrompt?.cancelAuthentication()
+                BiometricHelper.dismissSafely(instance.biometricPrompt)
                 instance.finishWithResult()
             }
             if (Looper.myLooper() == Looper.getMainLooper()) {

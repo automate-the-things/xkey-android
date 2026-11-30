@@ -70,6 +70,40 @@ class CryptoSigningCancellationTest {
         assertNull("nothing is delivered", activity.delivered)
     }
 
+    /** A prompt whose fragment is gone throws from its dismissal; the cancel still finishes. */
+    @Test
+    fun cancellingARequestWhosePromptIsDetachedStillFinishes() = runTest {
+        val waiting = async { pending.await(::launchActivity) }
+        runCurrent()
+        val activity = activities.values.single()
+        activity.prompt.detached = true
+
+        waiting.cancel()
+        runCurrent()
+        activity.mainThread.drain()
+
+        assertTrue(waiting.isCancelled)
+        assertEquals("the dismissal is tried", 1, activity.prompt.cancellations)
+        assertTrue("the activity finishes", activity.finished)
+        assertNull("nothing is delivered", activity.delivered)
+    }
+
+    /** An activity gone with a detached prompt still answers whoever waits on it. */
+    @Test
+    fun anActivityGoneWithADetachedPromptStillAnswersItsRequest() = runTest {
+        val waiting = async { pending.await(::launchActivity) }
+        runCurrent()
+        val activity = activities.values.single()
+        activity.prompt.detached = true
+
+        activity.controller.release(recreating = false)
+        runCurrent()
+
+        assertEquals("the dismissal is tried", 1, activity.prompt.cancellations)
+        val result = waiting.await() as CryptoSigningResult.Error
+        assertEquals(BiometricPrompt.ERROR_USER_CANCELED, result.code)
+    }
+
     /** The user's touch racing the revocation: the key is never used. */
     @Test
     fun aSuccessAfterTheCancelSignsAndDeliversNothing() = runTest {
@@ -476,8 +510,12 @@ class CryptoSigningCancellationTest {
 
     private class FakePrompt : CryptoSigningController.Prompt {
         var cancellations = 0
+
+        /** Its fragment gone: the library throws from the dismissal then. */
+        var detached = false
         override fun cancelAuthentication() {
             cancellations++
+            if (detached) throw NullPointerException("the prompt's view model is null")
         }
     }
 
