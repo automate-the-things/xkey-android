@@ -907,8 +907,15 @@ class FileOperationActivity : AppCompatActivity() {
                 // The selected key's public key, read once before hashing:
                 // the fingerprint names it and the signer signs only if the
                 // key under the alias is still it.
+                // A key with no stored public key has it read inside its use
+                // gate: a software key's public key is read by opening its
+                // sealed record, which a deleted key's must never be.
+                val store = com.automatethethings.xkey.storage.KeyPolicyStore.of(XKeyDatabase.getInstance(this@FileOperationActivity), keystoreManager)
                 val alias = KeystoreManager.generalKeyAlias(key.keyId)
-                val selectedDer = key.publicKeyDer ?: keystoreManager.publicKeyDERAt(alias)
+                val selectedDer = key.publicKeyDer
+                    ?: store.withUsableKey(key.keyId, com.automatethethings.xkey.crypto.UserKeyKind.GENERAL) {
+                        keystoreManager.publicKeyDERAt(alias)
+                    }
                     ?: throw com.automatethethings.xkey.crypto.KeyNotFoundException(key.keyId)
 
                 // Hash the file content
@@ -917,7 +924,6 @@ class FileOperationActivity : AppCompatActivity() {
 
                 // Sign the hash, under the material-use lock and its
                 // deleted-key recheck (#255 review).
-                val store = com.automatethethings.xkey.storage.KeyPolicyStore.of(XKeyDatabase.getInstance(this@FileOperationActivity), keystoreManager)
                 // A key that needs authentication gets a prompt, on the one
                 // turn its use holds; the prompt shows from the main thread.
                 val signatureBytes = store.withKeyUseInOneTurn(key.keyId, com.automatethethings.xkey.crypto.UserKeyKind.GENERAL, "sign") {

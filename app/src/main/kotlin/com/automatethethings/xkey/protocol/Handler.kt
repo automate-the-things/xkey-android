@@ -1135,8 +1135,11 @@ class RequestHandler(
                     // public key under it. Only that key signs after the prompt.
                     // The alias of the passkey's own namespace (#255 review r3).
                     val approvedAlias = KeystoreManager.userKeyAlias(signParams.credentialId, signKind)
-                    val approvedDer = keystoreManager.publicKeyDERAt(approvedAlias)
-                        ?: throw ProtocolException("Credential not found", errorCode = ErrorCodes.KEY_NOT_FOUND)
+                    // Read inside the key's use gate: a software key's public
+                    // key is read by opening its sealed record.
+                    val approvedDer = keyPolicyStore.withUsableKey(signParams.credentialId, signKind) {
+                        keystoreManager.publicKeyDERAt(approvedAlias)
+                    } ?: throw ProtocolException("Credential not found", errorCode = ErrorCodes.KEY_NOT_FOUND)
                     biometricLauncher.requestAuthentication(
                         title = "xKey Authentication",
                         subtitle = "Verify your identity to sign",
@@ -4656,7 +4659,7 @@ class RequestHandler(
                 errorCode = ErrorCodes.KEY_NOT_FOUND
             )
         val passkeyAlias = KeystoreManager.userKeyAlias(keyId, passkeyKind)
-        val asApproved = approvalSnapshot(entity, passkeyAlias)
+        val asApproved = gatedApprovalSnapshot(entity, passkeyKind, passkeyAlias)
 
         // This assertion's own prompt, its flags and its signature; nothing
         // here decides whether the user is checked or what the flags claim.
@@ -5525,7 +5528,14 @@ class RequestHandler(
         // The row and the key material signed with, read from the one alias
         // the approval read and the signer signs with: a key put under that
         // alias while the prompt waited is not the key the owner approved.
-        val material = keystoreManager.publicKeyDERAt(snapshot.alias)
+        // Read inside the key's use gate: a software key's public key is
+        // read by opening its sealed record.
+        val kind = if (snapshot.alias == KeystoreManager.generalKeyAlias(approved.keyId)) {
+            com.automatethethings.xkey.crypto.UserKeyKind.GENERAL
+        } else {
+            com.automatethethings.xkey.crypto.UserKeyKind.CREDENTIAL
+        }
+        val material = keyPolicyStore.withUsableKey(approved.keyId, kind) { keystoreManager.publicKeyDERAt(snapshot.alias) }
         if (!current.isSameKeyAs(approved) || !material.contentEquals(snapshot.publicKeyDer)) {
             throw ProtocolException(
                 "Key ${approved.keyId} changed while its approval waited",
@@ -5606,6 +5616,19 @@ class RequestHandler(
         row: KeyEntity,
         alias: String = KeystoreManager.generalKeyAlias(row.keyId)
     ) = ApprovalSnapshot(row, alias, keystoreManager.publicKeyDERAt(alias))
+
+    /**
+     * [approvalSnapshot] for a caller outside the key's use gate: the public
+     * key is read inside the gate of [row]'s key of [kind], since a software
+     * key's public key is read by opening its sealed record. A key whose
+     * delete was acknowledged is refused before anything opens. A caller
+     * already inside the gate calls [approvalSnapshot] directly.
+     */
+    private suspend fun gatedApprovalSnapshot(
+        row: KeyEntity,
+        kind: com.automatethethings.xkey.crypto.UserKeyKind,
+        alias: String = KeystoreManager.generalKeyAlias(row.keyId)
+    ) = keyPolicyStore.withUsableKey(row.keyId, kind) { approvalSnapshot(row, alias) }
 
     /**
      * The confirmed peer of the connection this request arrived on.
@@ -6021,7 +6044,7 @@ class RequestHandler(
                 "Co-signing needs the owner's approval and no prompt is available"
             )
         val notice = OwnNotifications(operationType = "sign", rpName = null)
-        val asApproved = approvalSnapshot(signingKey)
+        val asApproved = gatedApprovalSnapshot(signingKey, com.automatethethings.xkey.crypto.UserKeyKind.GENERAL)
         val publicKeyDer = asApproved.publicKeyDer
             ?: return Response.error(request.id, ErrorCodes.KEY_NOT_FOUND, "Could not retrieve public key")
         val title = "Co-sign request"
