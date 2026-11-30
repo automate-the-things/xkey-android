@@ -31,6 +31,8 @@ import com.automatethethings.xkey.crypto.SoftwareKey
 import com.automatethethings.xkey.crypto.SoftwareKeyOps
 import com.automatethethings.xkey.crypto.SoftwareKeyStore
 import com.automatethethings.xkey.crypto.UserKeyKind
+import com.automatethethings.xkey.settings.BiometricAuthMode
+import com.automatethethings.xkey.settings.BiometricSettingsData
 import com.automatethethings.xkey.settings.DeviceLookup
 import com.automatethethings.xkey.settings.PairedDeviceData
 import com.automatethethings.xkey.settings.PairedDeviceRepository
@@ -43,6 +45,7 @@ import com.automatethethings.xkey.storage.entity.KeyPolicyEntity
 import com.automatethethings.xkey.storage.entity.SharingPolicyType
 import com.automatethethings.xkey.testing.releaseMocks
 import io.mockk.coEvery
+import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkConstructor
@@ -234,12 +237,32 @@ class PostPromptKeyUseRecheckTest {
             if (!authenticated) throw BiometricRequiredException()
             secret(0x22).also { afterOperation() }
         }
+        // The passkey signs as a general key made through local.generateKey;
+        // the general signing key is a key local.sign may use.
+        every { keystore.soleKind(SIGN_ID) } returns UserKeyKind.GENERAL
+        every { keystore.generalKeyExists(LOCAL_SIGN_ID) } returns true
+        // A signature made after the prompt: a passkey's in the time-window
+        // mode, or local.sign's with the approved key.
+        coEvery { keystore.signApproved(any(), any(), any(), any(), any()) } answers {
+            secret(0x33).also { afterOperation() }
+        }
 
         launcher = mockk(relaxed = true)
         coEvery { launcher.requestAuthentication(any(), any(), any(), any(), any()) } answers {
             prompts++
             authenticated = true
             whilePromptOpen()
+        }
+        // The key-bound prompt: it makes its data (the handler's checks run
+        // there), the owner answers, and the key signs under that prompt.
+        coEvery {
+            launcher.requestCryptoSignatureOnTurn(any(), any(), any(), any(), any(), any(), any(), any())
+        } coAnswers {
+            prompts++
+            authenticated = true
+            secondArg<suspend () -> ByteArray>().invoke()
+            whilePromptOpen()
+            secret(0x11).also { afterOperation() }
         }
 
         handler = RequestHandler(
@@ -402,6 +425,72 @@ class PostPromptKeyUseRecheckTest {
         runTest { assertDeletedRefused(Path.ECDH, Moment.AFTER_OPERATION) }
 
     // -----------------------------------------------------------------
+    // Signatures: the edit commits after the key signed under its prompt
+    // -----------------------------------------------------------------
+
+    @Test
+    fun `passkey sign answers when sharing is unchanged after its key-bound prompt`() = runTest {
+        assertAnswered(Path.SIGN)
+        coVerify(exactly = 1) { launcher.requestCryptoSignatureOnTurn(any(), any(), any(), any(), any(), any(), any(), any()) }
+        coVerify(exactly = 0) { keystore.signApproved(any(), any(), any(), any(), any()) }
+    }
+
+    @Test
+    fun `passkey sign wipes its signature when the passkey turns private after it signed`() =
+        runTest { assertNarrowedRefused(Path.SIGN, Moment.AFTER_OPERATION) }
+
+    @Test
+    fun `passkey sign wipes its signature when this peer's grant is withdrawn after it signed`() =
+        runTest { assertGrantWithdrawnRefused(Path.SIGN, Moment.AFTER_OPERATION) }
+
+    @Test
+    fun `passkey sign wipes its signature when the passkey is deleted after it signed`() =
+        runTest { assertDeletedRefused(Path.SIGN, Moment.AFTER_OPERATION) }
+
+    @Test
+    fun `time-window passkey sign answers when sharing is unchanged after its prompt`() = runTest {
+        assertAnswered(Path.SIGN_TIME_WINDOW)
+        coVerify(exactly = 0) { launcher.requestCryptoSignatureOnTurn(any(), any(), any(), any(), any(), any(), any(), any()) }
+        coVerify(exactly = 1) { keystore.signApproved(any(), any(), any(), any(), any()) }
+    }
+
+    @Test
+    fun `time-window passkey sign wipes its signature when the passkey turns private after it signed`() =
+        runTest { assertNarrowedRefused(Path.SIGN_TIME_WINDOW, Moment.AFTER_OPERATION) }
+
+    @Test
+    fun `time-window passkey sign wipes its signature when this peer's grant is withdrawn after it signed`() =
+        runTest { assertGrantWithdrawnRefused(Path.SIGN_TIME_WINDOW, Moment.AFTER_OPERATION) }
+
+    @Test
+    fun `time-window passkey sign wipes its signature when the passkey is deleted after it signed`() =
+        runTest { assertDeletedRefused(Path.SIGN_TIME_WINDOW, Moment.AFTER_OPERATION) }
+
+    @Test
+    fun `local sign answers when its key is unchanged after its prompt`() = runTest {
+        rows[LOCAL_SIGN_ID] = signingRow(LOCAL_SIGN_ID)
+
+        val response = call(Path.LOCAL_SIGN)
+
+        assertFalse(response.toString(), response.has("error"))
+        assertTrue(response.toString(), response.has("result"))
+        assertEquals("one prompt", 1, prompts)
+    }
+
+    /**
+     * local.sign's check after the prompt refuses a passkey (a passkey signs
+     * only assertions); a key that is not one has no sharing to narrow, so
+     * its edit after the signature is a passkey row written for the key.
+     */
+    @Test
+    fun `local sign wipes its signature when a passkey row is written for its key after it signed`() = runTest {
+        rows[LOCAL_SIGN_ID] = signingRow(LOCAL_SIGN_ID)
+        afterOperation = { rows[LOCAL_SIGN_ID] = sharedKey(LOCAL_SIGN_ID, SharingPolicyType.ALL_PEERS) }
+
+        assertReleasedNothing(Path.LOCAL_SIGN, call(Path.LOCAL_SIGN))
+    }
+
+    // -----------------------------------------------------------------
     // A software key: the user check passes, then the edit commits while
     // the key is in use (from its usage record), before the response
     // -----------------------------------------------------------------
@@ -446,12 +535,21 @@ class PostPromptKeyUseRecheckTest {
     // Helpers
     // -----------------------------------------------------------------
 
-    private enum class Path(val method: String, val keyId: String, val params: String) {
+    private enum class Path(val method: String, val keyId: String, val params: String, val timeWindow: Boolean = false) {
         DECRYPT(MethodNames.LOCAL_DECRYPT, RSA_ID, """{"keyId":"$RSA_ID","ciphertext":"$SEALED"}"""),
         SYMMETRIC_ENCRYPT(MethodNames.LOCAL_SYMMETRIC_ENCRYPT, AES_ID, """{"keyId":"$AES_ID","plaintext":"$PAYLOAD"}"""),
         SYMMETRIC_DECRYPT(MethodNames.LOCAL_SYMMETRIC_DECRYPT, AES_ID, """{"keyId":"$AES_ID","ciphertext":"$SEALED"}"""),
         HMAC(MethodNames.LOCAL_HMAC, AES_ID, """{"keyId":"$AES_ID","data":"$PAYLOAD"}"""),
         ECDH(MethodNames.LOCAL_ECDH, EC_ID, """{"keyId":"$EC_ID","peerPublicKey":"$PEER_KEY"}"""),
+
+        /** A passkey's signature through its key-bound prompt (the default per-operation mode). */
+        SIGN(MethodNames.SIGN, SIGN_ID, """{"credentialId":"$SIGN_ID","dataHash":"$DIGEST"}"""),
+
+        /** A passkey's signature after the time-window mode's prompt. */
+        SIGN_TIME_WINDOW(MethodNames.SIGN, SIGN_ID, """{"credentialId":"$SIGN_ID","dataHash":"$DIGEST"}""", timeWindow = true),
+
+        /** local.sign of a general key that is not a passkey, after its prompt. */
+        LOCAL_SIGN(MethodNames.LOCAL_SIGN, LOCAL_SIGN_ID, """{"keyId":"$LOCAL_SIGN_ID","data":"$PAYLOAD","algorithm":"ES256"}"""),
     }
 
     private suspend fun assertAnswered(path: Path) {
@@ -660,7 +758,14 @@ class PostPromptKeyUseRecheckTest {
         userName = "user@example.com"
     )
 
-    private suspend fun call(path: Path): JSONObject = call(path.method, path.params)
+    /** A general signing key that is not a passkey: no relying party, no sharing policy of a passkey's. */
+    private fun signingRow(keyId: String) =
+        sharedKey(keyId, SharingPolicyType.PRIVATE).copy(keyType = KeyTypes.SIGNING, rpId = null)
+
+    private suspend fun call(path: Path): JSONObject {
+        if (path.timeWindow) handler.updateSettings(BiometricSettingsData(authMode = BiometricAuthMode.TIME_WINDOW))
+        return call(path.method, path.params)
+    }
 
     private suspend fun call(method: String, params: String): JSONObject =
         withContext(RequestHandler.servedConnection(binding, PEER, "served:$PEER")) {
@@ -674,6 +779,9 @@ class PostPromptKeyUseRecheckTest {
         const val EC_ID = "ec-tw"
         const val AES_ID = "aes-tw"
         const val RSA_ID = "rsa-tw"
+        const val SIGN_ID = "passkey-sign"
+        const val LOCAL_SIGN_ID = "signing-key"
+        val DIGEST: String = Base64.getEncoder().encodeToString(ByteArray(32) { 0x5a })
         const val SW_AES_ID = "sw-aes"
         const val SW_HMAC_ID = "sw-hmac"
         val SOFTWARE_IDS = setOf(SW_AES_ID, SW_HMAC_ID)
