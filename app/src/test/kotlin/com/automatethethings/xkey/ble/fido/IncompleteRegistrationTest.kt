@@ -85,6 +85,7 @@ class IncompleteRegistrationTest {
         coEvery { keystore.signApproved(any(), any(), any(), any()) } returns byteArrayOf(0x30)
         every { keystore.keyRowAlias(any(), any(), any()) } answers { "xkey_credential_" + firstArg<String>() }
         every { keystore.publicKeyDERAt(any(), any()) } returns byteArrayOf(0x30, 0x01)
+        every { keystore.keystorePublicKeyDERAt(any()) } returns byteArrayOf(0x30, 0x01)
         every { keystore.deleteKey(any(), any()) } returns com.automatethethings.xkey.crypto.GeneratedKeyDiscard.DELETED
         coEvery { sharePermission.canShare(any(), null) } answers {
             firstArg<KeyEntity>().sharingPolicy == SharingPolicyType.ALL_PEERS

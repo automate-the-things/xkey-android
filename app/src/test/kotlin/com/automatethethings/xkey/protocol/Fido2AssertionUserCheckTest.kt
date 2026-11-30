@@ -414,6 +414,7 @@ class Fido2AssertionUserCheckTest {
         val response = assertion(handler(), userVerificationRequired = true)
 
         assertNotNull("a cancelled key-bound prompt must be an error", response.error)
+        assertKeyBoundPrompts(1)
         assertTrue("a cancelled prompt was signed", signed.isEmpty())
         assertEquals(7L, keyCount)
         assertEquals(7L, metadataCount)
