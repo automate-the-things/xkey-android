@@ -15,6 +15,8 @@
 package com.automatethethings.xkey.crypto
 
 import android.os.Build
+import android.os.Looper
+import android.util.Log
 import androidx.annotation.VisibleForTesting
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
@@ -22,12 +24,17 @@ import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
 import com.automatethethings.xkey.auth.NotificationKeys
 import com.automatethethings.xkey.auth.PromptOwnership
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.AbstractCoroutineContextElement
 import kotlin.coroutines.CoroutineContext
 import java.util.concurrent.Executor
+import java.util.concurrent.atomic.AtomicReference
+import kotlin.coroutines.cancellation.CancellationException
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
@@ -186,6 +193,10 @@ class BiometricHelper(
     /**
      * Shows one Class 3 prompt, bound to [cryptoObject] when there is one, and
      * waits for its answer. Only a queue turn ([inTurn]) calls this.
+     *
+     * A cancelled prompt returns only once its dismissal ran: prompts on one
+     * activity share its biometric state, so a dismissal still pending when
+     * the turn goes to the next prompt would cancel that prompt instead.
      */
     private suspend fun prompt(
         title: String,
@@ -193,6 +204,28 @@ class BiometricHelper(
         description: String?,
         cryptoObject: BiometricPrompt.CryptoObject?,
         allowDeviceCredential: Boolean = false
+    ) {
+        val pendingDismissal = AtomicReference<CompletableDeferred<Unit>?>(null)
+        try {
+            showAndWait(title, subtitle, description, cryptoObject, allowDeviceCredential, pendingDismissal)
+        } catch (e: CancellationException) {
+            pendingDismissal.get()?.let { awaitDismissal(it) }
+            throw e
+        }
+    }
+
+    /**
+     * Shows the prompt [prompt] describes and waits for its answer; on
+     * cancellation it dismisses the prompt on the main thread and puts the
+     * posted dismissal, when it could not run inline, in [pendingDismissal].
+     */
+    private suspend fun showAndWait(
+        title: String,
+        subtitle: String,
+        description: String?,
+        cryptoObject: BiometricPrompt.CryptoObject?,
+        allowDeviceCredential: Boolean,
+        pendingDismissal: AtomicReference<CompletableDeferred<Unit>?>,
     ): Unit = suspendCancellableCoroutine { continuation ->
         val callback = object : BiometricPrompt.AuthenticationCallback() {
             override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
@@ -234,8 +267,12 @@ class BiometricHelper(
         val promptInfo = promptInfoBuilder.build()
         val biometricPrompt = BiometricPrompt(activity, executor, callback)
 
+        // A cancellation handler must never throw: what escapes it takes the
+        // app process down. The dismissal runs on the main thread, where the
+        // prompt's fragment lives, and what it throws is logged there; when
+        // it has to be posted, [prompt] waits for it before the turn ends.
         continuation.invokeOnCancellation {
-            biometricPrompt.cancelAuthentication()
+            pendingDismissal.set(dismissSafely(executor, biometricPrompt))
         }
 
         if (cryptoObject != null) {
@@ -329,6 +366,83 @@ class BiometricHelper(
             @Suppress("UNCHECKED_CAST")
             return result as T
         }
+
+        private const val TAG = "BiometricHelper"
+
+        /**
+         * Dismisses a prompt with [cancel] on the calling thread, which must
+         * be the main thread, and never throws.
+         * `BiometricPrompt.cancelAuthentication` throws while the prompt's
+         * fragment is not attached (not yet, or no longer: its view model is
+         * null); there is nothing on screen to dismiss then, so what it
+         * throws is logged and dropped. Every dismissal of a prompt in the
+         * app goes through here.
+         */
+        internal fun dismissSafely(cancel: () -> Unit) {
+            try {
+                cancel()
+            } catch (e: RuntimeException) {
+                logDropped("The prompt could not be dismissed; it was not attached", e)
+            }
+        }
+
+        /** Logs a dismissal dropped or late; never throws, so neither does [dismissSafely]. */
+        private fun logDropped(message: String, e: RuntimeException? = null) {
+            try {
+                Log.w(TAG, message, e)
+            } catch (_: RuntimeException) {
+                // No logger on a plain JVM: the dismissal is dropped all the same.
+            }
+        }
+
+        /** Dismisses [prompt], when there is one, as [dismissSafely] does: never throws. */
+        internal fun dismissSafely(prompt: BiometricPrompt?) {
+            if (prompt != null) dismissSafely { prompt.cancelAuthentication() }
+        }
+
+        /**
+         * Dismisses [prompt] on the main thread and never throws: inline when
+         * the caller is on it, which returns null, otherwise posted to
+         * [mainExecutor], which returns what completes once the dismissal
+         * ran. Null too when it could not be posted: the main looper has
+         * quit, so no prompt is on screen.
+         */
+        internal fun dismissSafely(mainExecutor: Executor, prompt: BiometricPrompt): CompletableDeferred<Unit>? {
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                dismissSafely(prompt)
+                return null
+            }
+            val dismissed = CompletableDeferred<Unit>()
+            return try {
+                mainExecutor.execute {
+                    try {
+                        dismissSafely(prompt)
+                    } finally {
+                        dismissed.complete(Unit)
+                    }
+                }
+                dismissed
+            } catch (e: RuntimeException) {
+                logDropped("The prompt's dismissal could not be posted", e)
+                null
+            }
+        }
+
+        /**
+         * Waits, whatever cancelled the caller, until a posted dismissal
+         * ran, at most [DISMISSAL_WAIT_MILLIS]: a stuck main thread must not
+         * hold the prompt queue for ever. A wait cut short is logged.
+         */
+        private suspend fun awaitDismissal(dismissed: CompletableDeferred<Unit>) {
+            withContext(NonCancellable) {
+                if (withTimeoutOrNull(DISMISSAL_WAIT_MILLIS) { dismissed.await() } == null) {
+                    logDropped("The prompt's dismissal had not run after $DISMISSAL_WAIT_MILLIS ms")
+                }
+            }
+        }
+
+        /** How long a cancelled prompt's turn waits for its posted dismissal. */
+        private const val DISMISSAL_WAIT_MILLIS = 5_000L
 
         private const val DEFAULT_TITLE = "xKey Authentication"
         private const val DEFAULT_SUBTITLE = "Verify your identity"

@@ -154,7 +154,9 @@ class CredentialHandlerResidueTest {
 
     /**
      * If the key backing a credential has gone — revoked, or invalidated by a
-     * lock-screen change — the ceremony must fail as an assertion failure. A
+     * lock-screen change — the ceremony must fail as an assertion failure, or
+     * answer that there is no credential (a credential with no key has no
+     * kind, so the handler stops there; the provider contract allows both). A
      * raw Keystore exception would escape the provider contract.
      */
     @Test
@@ -180,6 +182,8 @@ class CredentialHandlerResidueTest {
                 "the failure must name the assertion, not leak a Keystore message: ${e.message}",
                 e.message!!.contains("sign", ignoreCase = true)
             )
+        } catch (e: NoCredentialsFoundException) {
+            // The credential's key is gone, so it is reported as no credential.
         }
     }
 

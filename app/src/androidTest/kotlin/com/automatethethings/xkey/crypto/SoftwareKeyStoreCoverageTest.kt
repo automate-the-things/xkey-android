@@ -17,11 +17,13 @@ package com.automatethethings.xkey.crypto
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -137,13 +139,14 @@ class SoftwareKeyStoreCoverageTest {
     }
 
     @Test
-    fun readingAKeyWithoutItsMetadataYieldsNothing() {
+    fun readingAKeyWithoutItsMetadataIsUnreadable() {
         val keyId = newKeyId("orphan-material")
         store.put(softwareKey(keyId))
 
         assertTrue(File(directory, "${sanitized(keyId)}.meta").delete())
 
-        assertNull(store.get(keyId))
+        // The material is this id's but cannot be read: never reported as no key.
+        assertThrows(KeyPresenceUnreadableException::class.java) { store.get(keyId) }
         assertTrue("the material file alone still counts as present", store.contains(keyId))
     }
 
@@ -153,9 +156,9 @@ class SoftwareKeyStoreCoverageTest {
         val material = ByteArray(32) { 0x7F }
         store.put(softwareKey(keyId, material = material))
 
-        // A record written by an older build, or truncated mid-write, carries no
-        // fields; the store must not infer that the key is exportable.
-        File(directory, "${sanitized(keyId)}.meta").writeText("{}")
+        // A record written by an older build carries no fields but the id its
+        // material belongs to; the store must not infer that the key is exportable.
+        File(directory, "${sanitized(keyId)}.meta").writeText(JSONObject().put("keyId", keyId).toString())
 
         val stored = store.get(keyId)!!
         assertEquals(keyId, stored.keyId)
