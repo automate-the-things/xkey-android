@@ -4659,7 +4659,9 @@ class RequestHandler(
                 errorCode = ErrorCodes.KEY_NOT_FOUND
             )
         val passkeyAlias = KeystoreManager.userKeyAlias(keyId, passkeyKind)
-        val asApproved = gatedApprovalSnapshot(entity, passkeyKind, passkeyAlias)
+        // Read inside the key's use gate: a software key's public key opens
+        // its sealed record, and a deleted key is refused before that.
+        val asApproved = keyPolicyStore.withUsableKey(entity.keyId, passkeyKind) { approvalSnapshot(entity, passkeyAlias) }
 
         // This assertion's own prompt, its flags and its signature; nothing
         // here decides whether the user is checked or what the flags claim.
@@ -5621,18 +5623,6 @@ class RequestHandler(
         alias: String = KeystoreManager.generalKeyAlias(row.keyId)
     ) = ApprovalSnapshot(row, alias, keystoreManager.publicKeyDERAt(alias))
 
-    /**
-     * [approvalSnapshot] for a caller outside the key's use gate: the public
-     * key is read inside the gate of [row]'s key of [kind], since a software
-     * key's public key is read by opening its sealed record. A key whose
-     * delete was acknowledged is refused before anything opens. A caller
-     * already inside the gate calls [approvalSnapshot] directly.
-     */
-    private suspend fun gatedApprovalSnapshot(
-        row: KeyEntity,
-        kind: com.automatethethings.xkey.crypto.UserKeyKind,
-        alias: String = KeystoreManager.generalKeyAlias(row.keyId)
-    ) = keyPolicyStore.withUsableKey(row.keyId, kind) { approvalSnapshot(row, alias) }
 
     /**
      * The confirmed peer of the connection this request arrived on.
@@ -6048,7 +6038,10 @@ class RequestHandler(
                 "Co-signing needs the owner's approval and no prompt is available"
             )
         val notice = OwnNotifications(operationType = "sign", rpName = null)
-        val asApproved = gatedApprovalSnapshot(signingKey, com.automatethethings.xkey.crypto.UserKeyKind.GENERAL)
+        // Read inside the key's use gate (see the passkey assertion).
+        val asApproved = keyPolicyStore.withUsableKey(signingKey.keyId, com.automatethethings.xkey.crypto.UserKeyKind.GENERAL) {
+            approvalSnapshot(signingKey)
+        }
         val publicKeyDer = asApproved.publicKeyDer
             ?: return Response.error(request.id, ErrorCodes.KEY_NOT_FOUND, "Could not retrieve public key")
         val title = "Co-sign request"

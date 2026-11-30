@@ -224,16 +224,10 @@ class FileEncryptor(
         var selectedDer: ByteArray? = null
         val sharedSecret = keystoreManager.useWithAuthentication(alias, authenticate) { prompted ->
             keyPolicyStore.withUsableKey(localKeyId, UserKeyKind.GENERAL) {
-                if (prompted) {
-                    if (!keystoreManager.publicKeyDERAt(alias).contentEquals(selectedDer)) throw ApprovedKeyChangedException(alias)
-                    keystoreManager.performECDH(localKeyId, ephemeralPubKeyDer)
-                } else {
-                    try {
-                        keystoreManager.performECDH(localKeyId, ephemeralPubKeyDer)
-                    } catch (e: BiometricRequiredException) {
-                        selectedDer = keystoreManager.publicKeyDERAt(alias)
-                        throw e
-                    }
+                if (prompted && !keystoreManager.publicKeyDERAt(alias).contentEquals(selectedDer)) throw ApprovedKeyChangedException(alias)
+                try { keystoreManager.performECDH(localKeyId, ephemeralPubKeyDer) } catch (e: BiometricRequiredException) {
+                    if (!prompted) selectedDer = keystoreManager.publicKeyDERAt(alias)
+                    throw e
                 }
             }
         }
