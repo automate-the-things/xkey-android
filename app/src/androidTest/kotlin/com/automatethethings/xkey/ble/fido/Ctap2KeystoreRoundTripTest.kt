@@ -154,7 +154,7 @@ class Ctap2KeystoreRoundTripTest {
         val row = db.keyDao().getFido2ByRpId(rpId).single()
         assertNotNull(db.credentialMetadataDao().getByCredentialId(row.keyId))
         val alias = keystoreManager.keyRowAlias(row.keyId, KeyTypes.FIDO2, row.publicKeyDer)
-        assertArrayEquals(publicKey.encoded, keystoreManager.publicKeyDERAt(alias))
+        assertArrayEquals(publicKey.encoded, keystoreManager.keystorePublicKeyDERAt(alias))
 
         for (expected in 1L..2L) {
             val clientDataHash = sha256("get-assertion-$expected".toByteArray())
