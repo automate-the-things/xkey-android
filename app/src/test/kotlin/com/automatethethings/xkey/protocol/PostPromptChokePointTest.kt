@@ -90,10 +90,8 @@ class PostPromptChokePointTest {
         val handler = File(root, "com/automatethethings/xkey/protocol/Handler.kt").readText()
 
         val declaration = handler.substringAfter("fun <T> withUsableSoftwareKey(").substringBefore("{")
-        assertTrue(
-            "withUsableSoftwareKey takes its callback crossinline, so no callback returns past its check",
-            Regex("""\bcrossinline\s+use\s*:""").containsMatchIn(declaration)
-        )
+        val notCrossinline = listOf("protocol/Handler.kt: withUsableSoftwareKey's callback is not crossinline")
+            .filterNot { Regex("""\bcrossinline\s+use\s*:""").containsMatchIn(declaration) }
 
         val scanner = GateScopeScanner(handler, KEY_USE_CALLBACKS)
         assertTrue(
@@ -108,7 +106,7 @@ class PostPromptChokePointTest {
         assertEquals(
             "a key-use callback returns out of its handler past the check after the prompt",
             emptyList<String>(),
-            escapes
+            notCrossinline + escapes
         )
     }
 
