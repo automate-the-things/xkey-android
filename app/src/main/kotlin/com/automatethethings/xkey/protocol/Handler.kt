@@ -2187,7 +2187,13 @@ class RequestHandler(
             audit = { auditKeyCreated(genParams, algorithmName, strongBox = false) }
         )
 
-        Log.i(TAG, "Generated software key: ${genParams.keyId}, algo=$algorithmName, exportable=true")
+        // The row stores the request's flag and the settings' window as they
+        // are; its uses read them through the same decision, so a key made
+        // with verification off asks once the settings require it.
+        val userCheck = softwareKeyNeedsUserCheck(
+            genParams.requireUserVerification, authDurationSeconds, currentSettings.uvPolicy
+        )
+        Log.i(TAG, "Generated software key: ${genParams.keyId}, algo=$algorithmName, exportable=true, userCheck=$userCheck")
 
         val result = LocalGenerateKeyResult(
             keyId = genParams.keyId,
@@ -3081,9 +3087,26 @@ class RequestHandler(
         )
     }
 
-    /** Whether [row] records a user-authentication policy for its key's uses. */
-    private fun recordsUserCheck(row: KeyEntity): Boolean =
-        row.biometricRequired || row.authDurationSeconds >= 0
+    /**
+     * Whether a software key needs a user check, from its effective policy:
+     * the key's stored policy and the user-verification policy in force
+     * ([uvPolicy]). A key with an auth window ([authDurationSeconds] >= 0)
+     * is auth-bound and is checked under any settings. A key that only asked
+     * for the user ([requested]) and has no window was made while settings
+     * asked for no verification, the mode for a device with no enrolled
+     * biometric: it is checked only while the settings require verification.
+     * Generation and every use read this one decision; stored rows are read
+     * through it as they are.
+     */
+    private fun softwareKeyNeedsUserCheck(
+        requested: Boolean,
+        authDurationSeconds: Int,
+        uvPolicy: UserVerificationPolicy
+    ): Boolean = authDurationSeconds >= 0 || (requested && uvPolicy != UserVerificationPolicy.DISABLED)
+
+    /** [softwareKeyNeedsUserCheck] for [row] under the settings in force. */
+    private fun softwareKeyNeedsUserCheck(row: KeyEntity): Boolean =
+        softwareKeyNeedsUserCheck(row.biometricRequired, row.authDurationSeconds, currentSettings.uvPolicy)
 
     /**
      * Whether a software key [keyId] with a policy is held: a Keystore key
@@ -3117,7 +3140,7 @@ class RequestHandler(
      */
     private suspend fun checkSoftwareKeyUser(keyId: String, operation: String): KeyEntity? {
         val row = keyDao.getByKeyId(keyId) ?: return null
-        if (!recordsUserCheck(row) || !softwareKeyHeld(keyId) || softwareKeyUserWindowOpen(row)) return null
+        if (!softwareKeyNeedsUserCheck(row) || !softwareKeyHeld(keyId) || softwareKeyUserWindowOpen(row)) return null
         val launcher = biometricLauncher ?: throw ProtocolException(
             "$operation with key $keyId needs a user check and none can be shown",
             errorCode = ErrorCodes.OPERATION_DENIED
@@ -3160,7 +3183,7 @@ class RequestHandler(
             return
         }
         val row = keyDao.getByKeyId(keyId) ?: return
-        if (!recordsUserCheck(row) || !softwareKeyHeld(keyId) || softwareKeyUserWindowOpen(row)) return
+        if (!softwareKeyNeedsUserCheck(row) || !softwareKeyHeld(keyId) || softwareKeyUserWindowOpen(row)) return
         throw ProtocolException(
             "$operation with key $keyId needs a user check",
             errorCode = ErrorCodes.OPERATION_DENIED
