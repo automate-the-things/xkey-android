@@ -21,9 +21,11 @@ import android.content.Context
 import android.os.Looper
 import android.util.Log
 import com.automatethethings.xkey.auth.BiometricActivityLauncher
+import com.automatethethings.xkey.auth.SessionAuthManager
 import com.automatethethings.xkey.crypto.BiometricException
 import com.automatethethings.xkey.crypto.BiometricUnavailableException
 import com.automatethethings.xkey.crypto.KeystoreManager
+import com.automatethethings.xkey.crypto.PqcSoftwareKeyStore
 import com.automatethethings.xkey.crypto.SoftwareKey
 import com.automatethethings.xkey.crypto.SoftwareKeyStore
 import com.automatethethings.xkey.crypto.UserCancelledException
@@ -172,7 +174,10 @@ class SoftwareKeyUserCheckTest {
         releaseMocks()
     }
 
-    private fun handler(launcher: BiometricActivityLauncher?): RequestHandler {
+    private fun handler(
+        launcher: BiometricActivityLauncher?,
+        sessionAuthManager: SessionAuthManager? = null
+    ): RequestHandler {
         val pairedDevices = mockk<PairedDeviceRepository>()
         every { pairedDevices.lookupDevice(any()) } returns DeviceLookup.Paired(
             mockk<PairedDeviceData>(relaxed = true) {
@@ -184,7 +189,7 @@ class SoftwareKeyUserCheckTest {
             context = context,
             keystoreManager = keystore,
             biometricLauncher = launcher,
-            sessionAuthManager = null,
+            sessionAuthManager = sessionAuthManager,
             pairedDeviceRepository = pairedDevices,
             pinManager = mockk(relaxed = true)
         ).also { it.setConnectedDevicePublicKeyHex(PEER) }
@@ -374,6 +379,57 @@ class SoftwareKeyUserCheckTest {
         }
     }
 
+    // A key stored with its own auth window (5 s) is used without a new check
+    // only while that window, counted from the last user check, is open, and
+    // only while the settings policy allows it too: a longer settings window
+    // or an approved session never stretches the key's own window.
+    @Test(timeout = 60_000)
+    fun `a cached approval never outlasts the key's own stored auth window`() = runBlocking(Dispatchers.Default) {
+        recordPolicy(biometricRequired = true, authDurationSeconds = 5)
+        var now = START
+        val savedClock = PqcSoftwareKeyStore.clock
+        PqcSoftwareKeyStore.clock = { now }
+        try {
+            val modes = listOf(
+                "a 300 s window" to BiometricSettingsData(
+                    uvPolicy = UserVerificationPolicy.REQUIRED,
+                    authMode = BiometricAuthMode.TIME_WINDOW,
+                    timeWindowSeconds = 300
+                ),
+                "per session" to BiometricSettingsData(
+                    uvPolicy = UserVerificationPolicy.REQUIRED,
+                    authMode = BiometricAuthMode.PER_SESSION
+                )
+            )
+            for ((mode, settings) in modes) {
+                for ((method, params) in uses()) {
+                    now = START
+                    val prompted = handler(launcher, SessionAuthManager(clock = { now }))
+                        .also { it.updateSettings(settings) }
+
+                    events.clear()
+                    val first = call(prompted, method, params)
+                    assertFalse("$method under $mode, first use: $first", first.has("error"))
+                    assertEquals("$method under $mode checks the user first", listOf("check", "get"), events.toList())
+
+                    now = START + 4_000
+                    events.clear()
+                    val inside = call(prompted, method, params)
+                    assertFalse("$method under $mode at 4 s: $inside", inside.has("error"))
+                    assertEquals("$method under $mode at 4 s uses the open window", listOf("get"), events.toList())
+
+                    now = START + 6_000
+                    events.clear()
+                    val past = call(prompted, method, params)
+                    assertFalse("$method under $mode at 6 s: $past", past.has("error"))
+                    assertEquals("$method under $mode at 6 s checks the user again", listOf("check", "get"), events.toList())
+                }
+            }
+        } finally {
+            PqcSoftwareKeyStore.clock = savedClock
+        }
+    }
+
     private fun uvSettings(policy: UserVerificationPolicy) = BiometricSettingsData(
         uvPolicy = policy,
         authMode = BiometricAuthMode.PER_OPERATION
@@ -410,6 +466,7 @@ class SoftwareKeyUserCheckTest {
         const val NEW_HMAC = "sw-new-hmac-default-flag"
         const val SHARED_AES = "sw-shared-in"
         const val PEER = "aa01"
+        const val START = 1_000_000L
         val MATERIAL = mapOf(
             SW_AES to ("AES-256" to ByteArray(32) { 1 }),
             SW_HMAC to ("HMAC-SHA256" to ByteArray(32) { 2 }),

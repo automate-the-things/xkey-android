@@ -278,6 +278,14 @@ class RequestHandler(
     private var currentSettings: BiometricSettingsData = BiometricSettingsData()
 
     /**
+     * When this handler last checked the user for a software key's use, on
+     * [PqcSoftwareKeyStore.userAuthenticationTime]'s clock, or null before
+     * any check. A key's own stored auth window runs from here.
+     */
+    @Volatile
+    private var softwareKeyCheckedAt: Long? = null
+
+    /**
      * Public key hex of the currently connected device.
      *
      * Updated via [setConnectedDevicePublicKeyHex] after pairing confirmation.
@@ -3132,16 +3140,25 @@ class RequestHandler(
         runCatching { com.automatethethings.xkey.crypto.SoftwareKeyStore(context).contains(keyId) }.getOrDefault(true)
 
     /**
-     * Whether the user check [row]'s policy asks for is already met by an
-     * open session or time window under the settings policy. A key checked
-     * on every use, or settings that ask for no user verification, leave no
-     * window open.
+     * Whether the user check [row]'s policy asks for is already met. Both
+     * must hold: the settings policy leaves a session or time window open,
+     * and the key's own stored window since this handler's last user check
+     * ([softwareKeyCheckedAt]) has not run out. A cached approval never
+     * outlasts either. A key checked on every use (0), settings that ask for
+     * no user verification, or no recorded check leave no window open; a key
+     * stored with -1 defers to the settings policy alone, and any other
+     * negative value is treated as no window.
      */
     private suspend fun softwareKeyUserWindowOpen(row: KeyEntity): Boolean {
         val sessions = sessionAuthManager ?: return false
         if (row.authDurationSeconds == 0) return false
+        if (row.authDurationSeconds < -1) return false
         if (currentSettings.uvPolicy == UserVerificationPolicy.DISABLED) return false
-        return !sessions.isBiometricRequired(currentSettings, requestSessionId())
+        if (sessions.isBiometricRequired(currentSettings, requestSessionId())) return false
+        if (row.authDurationSeconds == -1) return true
+        val checkedAt = softwareKeyCheckedAt ?: return false
+        val now = PqcSoftwareKeyStore.userAuthenticationTime()
+        return now >= checkedAt && now - checkedAt < row.authDurationSeconds * 1000L
     }
 
     /**
@@ -3168,7 +3185,10 @@ class RequestHandler(
                 showOnLockScreen = keyguardManager.isKeyguardLocked,
                 onLaunch = notice.onLaunch
             )
-            sessionAuthManager?.recordAuthentication(requestSessionId())
+            sessionAuthManager?.let { sessions ->
+                sessions.recordAuthentication(requestSessionId())
+                softwareKeyCheckedAt = PqcSoftwareKeyStore.userAuthenticationTime()
+            }
         } catch (e: kotlin.coroutines.cancellation.CancellationException) {
             throw e
         } catch (e: XKeyCryptoException) {
