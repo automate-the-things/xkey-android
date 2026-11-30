@@ -1216,8 +1216,8 @@ class RequestHandler(
             // One queue turn covers the key's own prompt and, if needed, the
             // explicit one and the signature after it.
             val signature = BiometricHelper.inOneTurn("sign") {
-                val first = keyPolicyStore.withKeyUseInOneTurn(signParams.credentialId, signKind, "sign") {
-                    releasedAfterPrompt(
+                val first = releasedAfterPrompt(
+                    keyPolicyStore.withKeyUseInOneTurn(signParams.credentialId, signKind, "sign") {
                         keystoreManager.sign(
                             credentialId = signParams.credentialId,
                             kind = signKind,
@@ -1227,8 +1227,8 @@ class RequestHandler(
                             subtitle = "Verify your identity to sign",
                             onTurn = onTurn
                         )
-                    ) { requirePasskeyUse(signParams.credentialId, peer) }
-                }
+                    }
+                ) { requirePasskeyUse(signParams.credentialId, peer) }
                 if (prompted || userVerifiedBy(promptCompleted = false)) {
                     first
                 } else {
@@ -1241,8 +1241,8 @@ class RequestHandler(
                         onTurn = onTurn
                     )
                     prompted = true
-                    keyPolicyStore.withKeyUseInOneTurn(signParams.credentialId, signKind, "sign") {
-                        releasedAfterPrompt(
+                    releasedAfterPrompt(
+                        keyPolicyStore.withKeyUseInOneTurn(signParams.credentialId, signKind, "sign") {
                             keystoreManager.sign(
                                 credentialId = signParams.credentialId,
                                 kind = signKind,
@@ -1252,8 +1252,8 @@ class RequestHandler(
                                 subtitle = "Verify your identity to sign",
                                 onTurn = onTurn
                             )
-                        ) { requirePasskeyUse(signParams.credentialId, peer) }
-                    }
+                        }
+                    ) { requirePasskeyUse(signParams.credentialId, peer) }
                 }
             }
 
@@ -4966,9 +4966,16 @@ class RequestHandler(
             )
             // The key-bound prompt made its data before it showed, so the
             // checks above ran before the owner answered. Decide again on the
-            // credential and its sharing as stored now, before release.
+            // credential and its sharing as stored now, before release. The
+            // key's lock, held here, keeps its material in place; its row's
+            // sharing and the peer's grant take no lock, so read them again.
             releasedAfterPrompt(Triple(signCount, authData, signature)) {
-                recheck(revalidateApprovedKey(asApproved))
+                val stored = keyDao.getByKeyId(keyId)?.takeIf { it.isSameKeyAs(current.row) }
+                    ?: throw ProtocolException(
+                        "Key $keyId changed while its approval waited",
+                        errorCode = ErrorCodes.OPERATION_DENIED
+                    )
+                recheck(stored)
             }
         }
     }
