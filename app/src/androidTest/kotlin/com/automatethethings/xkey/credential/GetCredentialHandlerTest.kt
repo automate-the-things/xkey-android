@@ -18,7 +18,6 @@ package com.automatethethings.xkey.credential
 import android.content.Context
 import android.os.Build
 import android.os.Bundle
-import androidx.biometric.BiometricManager
 import androidx.credentials.GetPasswordOption
 import androidx.credentials.provider.BeginGetPasswordOption
 import androidx.credentials.provider.ProviderGetCredentialRequest
@@ -37,6 +36,9 @@ import com.automatethethings.xkey.storage.dao.KeyDao
 import com.automatethethings.xkey.storage.entity.CredentialMetadataEntity
 import com.automatethethings.xkey.storage.entity.KeyEntity
 import com.automatethethings.xkey.ui.MainActivity
+import io.mockk.coEvery
+import io.mockk.every
+import io.mockk.mockk
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.After
@@ -46,7 +48,6 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
-import org.junit.Assume.assumeFalse
 import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Test
@@ -54,6 +55,7 @@ import org.junit.runner.RunWith
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.security.Signature
+import java.util.concurrent.ConcurrentLinkedQueue
 
 /**
  * Instrumented tests for [GetCredentialHandler], the WebAuthn assertion
@@ -393,41 +395,71 @@ class GetCredentialHandlerTest {
 
     @Test
     fun verifiedAssertion_setsTheUserVerifiedFlagAndStillProducesAVerifiableSignature() {
-        assumeNoUsableBiometric()
+        assertVerifiedAssertion(biometricEnrolled = true)
+    }
+
+    /**
+     * A phone with a screen lock and no enrolled biometric verifies the user
+     * through the screen lock: the auth-bound key's prompt accepts the device
+     * credential, and the assertion carries UV=1 all the same.
+     */
+    @Test
+    fun verifiedAssertion_onAPinOnlyPhone_verifiesThroughTheScreenLock() {
+        assertVerifiedAssertion(biometricEnrolled = false)
+    }
+
+    /**
+     * Asserts with an auth-bound credential through a prompt the test
+     * answers: the user verifies, whatever authenticators the phone running
+     * the test has, so the case never waits for a person. [biometricEnrolled]
+     * is what the handler is told about a strong biometric; either way the
+     * prompt must accept the screen lock, and the assertion must carry UP|UV
+     * inside a signature that verifies.
+     */
+    private fun assertVerifiedAssertion(biometricEnrolled: Boolean) {
         val rpId = nextRpId()
         // An auth-bound key record is what makes the handler commit to UV=1
         // before it builds (and therefore signs) the authenticator data.
         val credential = seedCredential(rpId, biometricRequired = true)
         val clientDataHash = CredentialRequestFixtures.BROWSER_CLIENT_DATA_HASH
 
-        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
-            var helper: BiometricHelper? = null
-            scenario.onActivity { activity -> helper = BiometricHelper(activity) }
-            val verifyingHandler = GetCredentialHandler(context, helper)
+        // The user verifies at the prompt. Any other prompt (a crypto-object
+        // one) is unstubbed and fails the case loudly.
+        val screenLockAccepted = ConcurrentLinkedQueue<Boolean>()
+        val helper = mockk<BiometricHelper>()
+        every { helper.isBiometricAvailable() } returns biometricEnrolled
+        coEvery { helper.authenticateWithoutCrypto(any(), any(), any(), any(), any()) } answers {
+            screenLockAccepted += arg<Boolean>(4)
+        }
+        val verifyingHandler = GetCredentialHandler(context, helper)
 
-            val response = runBlocking {
-                verifyingHandler.handleGetCredential(
-                    CredentialRequestFixtures.providerGetRequest(
-                        requestJson = CredentialRequestFixtures.getRequestJson(rpId),
-                        clientDataHash = clientDataHash
-                    ),
-                    credential.credentialId
-                )
-            }
-
-            val inner = JSONObject(response).getJSONObject("response")
-            val authData = CredentialRequestFixtures.decodeUrl(inner.getString("authenticatorData"))
-            assertEquals("UP|UV", 0x05, AuthenticatorData(authData).flags)
-
-            val verifier = Signature.getInstance("SHA256withECDSA")
-            verifier.initVerify(keystoreManager.getPublicKey(credential.credentialId, com.automatethethings.xkey.crypto.UserKeyKind.CREDENTIAL)!!)
-            verifier.update(authData + clientDataHash)
-            assertTrue(
-                "The UV bit is inside the signed authenticator data, so the " +
-                    "signature must cover it",
-                verifier.verify(CredentialRequestFixtures.decodeUrl(inner.getString("signature")))
+        val response = runBlocking {
+            verifyingHandler.handleGetCredential(
+                CredentialRequestFixtures.providerGetRequest(
+                    requestJson = CredentialRequestFixtures.getRequestJson(rpId),
+                    clientDataHash = clientDataHash
+                ),
+                credential.credentialId
             )
         }
+
+        assertEquals(
+            "the user was verified once, at a prompt that accepts the screen lock",
+            listOf(true),
+            screenLockAccepted.toList()
+        )
+        val inner = JSONObject(response).getJSONObject("response")
+        val authData = CredentialRequestFixtures.decodeUrl(inner.getString("authenticatorData"))
+        assertEquals("UP|UV", 0x05, AuthenticatorData(authData).flags)
+
+        val verifier = Signature.getInstance("SHA256withECDSA")
+        verifier.initVerify(keystoreManager.getPublicKey(credential.credentialId, com.automatethethings.xkey.crypto.UserKeyKind.CREDENTIAL)!!)
+        verifier.update(authData + clientDataHash)
+        assertTrue(
+            "The UV bit is inside the signed authenticator data, so the " +
+                "signature must cover it",
+            verifier.verify(CredentialRequestFixtures.decodeUrl(inner.getString("signature")))
+        )
     }
 
     @Test
@@ -685,17 +717,6 @@ class GetCredentialHandlerTest {
      * device; [biometricRequired] only sets the recorded policy, which is what
      * the handler consults when deciding whether to assert `UV`.
      */
-    /**
-     * Skips the test on a device that could actually show a prompt, where it
-     * would wait for a real user instead of finishing.
-     */
-    private fun assumeNoUsableBiometric() {
-        val available = BiometricManager.from(context)
-            .canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG) ==
-            BiometricManager.BIOMETRIC_SUCCESS
-        assumeFalse("a device with an enrolled biometric would wait for a real user", available)
-    }
-
     private fun seedCredential(
         rpId: String,
         userName: String = "user@example.com",
