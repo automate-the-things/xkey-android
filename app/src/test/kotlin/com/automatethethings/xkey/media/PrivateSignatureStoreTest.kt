@@ -14,6 +14,7 @@
  */
 package com.automatethethings.xkey.media
 
+import com.automatethethings.xkey.testing.ReleaseMocks
 import android.content.ContentResolver
 import android.net.Uri
 import io.mockk.every
@@ -35,6 +36,9 @@ import java.io.IOException
  * kept where verification still finds it, never dropped with a log line.
  */
 class PrivateSignatureStoreTest {
+    @get:Rule
+    val releaseMocks = ReleaseMocks()
+
 
     @get:Rule
     val tempFolder = TemporaryFolder()

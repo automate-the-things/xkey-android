@@ -14,6 +14,8 @@
  */
 package com.automatethethings.xkey.password
 
+import com.automatethethings.xkey.testing.ReleaseMocks
+import org.junit.Rule
 import com.automatethethings.xkey.crypto.KeystoreAeadCipher
 import io.mockk.coEvery
 import io.mockk.every
@@ -33,6 +35,9 @@ import javax.crypto.AEADBadTagException
  * no secret ([PasswordRepository.listWithoutSecrets]).
  */
 class PasswordRepositoryHelpersTest {
+    @get:Rule
+    val releaseMocks = ReleaseMocks()
+
 
     private val marker: Byte = 0x7f
     private val default = PasswordEntity.DEFAULT_TENANT

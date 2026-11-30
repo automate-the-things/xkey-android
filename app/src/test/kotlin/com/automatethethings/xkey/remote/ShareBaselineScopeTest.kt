@@ -16,7 +16,7 @@ package com.automatethethings.xkey.remote
 
 import com.automatethethings.xkey.protocol.SharePermission
 import io.mockk.mockk
-import io.mockk.unmockkAll
+import com.automatethethings.xkey.testing.releaseMocks
 import java.io.File
 import java.io.IOException
 import kotlinx.coroutines.CompletableDeferred
@@ -45,7 +45,7 @@ class ShareBaselineScopeTest {
     fun setUp() = stubAndroidLog()
 
     @After
-    fun tearDown() = unmockkAll()
+    fun tearDown() = releaseMocks()
 
     @Test
     fun `a share whose load fails leaves the ledger holding nothing for the key`() = runBlocking {
@@ -105,7 +105,11 @@ class ShareBaselineScopeTest {
         }
         assertEquals("one Baseline construction, in the ledger", listOf("RemoteShareClient.kt"), constructions)
         val ledger = sources.getValue("RemoteShareClient.kt")
-        assertEquals("acquire is called only by withBaseline and the test seam", 2, ACQUIRE_CALL.findAll(ledger).count())
+        assertEquals(
+            "acquire is called only by withBaseline, ReplyScope.baseline and the test seam",
+            3,
+            ACQUIRE_CALL.findAll(ledger).count()
+        )
         val seamCallers = sources.filter { (_, text) -> SEAM_CALL in text }.keys
         assertEquals("no production code calls baselineForTest", emptySet<String>(), seamCallers)
     }

@@ -39,7 +39,7 @@ import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkObject
 import io.mockk.mockkStatic
-import io.mockk.unmockkAll
+import com.automatethethings.xkey.testing.releaseMocks
 import java.util.Base64
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -119,10 +119,10 @@ class LocalSignEd25519Test {
         every { keystore.soleKind(any()) } returns UserKeyKind.GENERAL
         every { keystore.exportKind(any()) } returns UserKeyKind.GENERAL
         every { keystore.rowKeyKind(any(), any(), any(), any()) } returns UserKeyKind.GENERAL
-        every { keystore.publicKeyDERAt(any()) } returns ByteArray(44) { 3 }
+        every { keystore.publicKeyDERAt(any(), any()) } returns ByteArray(44) { 3 }
         every { keystore.generalKeyExists(KEY) } returns true
         every { keystore.hasSoftwareEd25519Key(any()) } returns false
-        every { keystore.pqcSoftwareKeyRequiresUserAuth(KEY) } returns false
+        every { keystore.pqcSoftwareKeyRequiresUserAuth(KEY, any()) } returns false
         every { keystore.isPerOperationKey(alias) } returns true
         coEvery { keystore.signApproved(alias, any(), any(), any(), any()) } coAnswers {
             val signer = arg<CryptoObjectSigner?>(4) ?: throw BiometricRequiredException()
@@ -161,7 +161,7 @@ class LocalSignEd25519Test {
     fun tearDown() {
         PromptOwnership.process.forgetSettled()
         Dispatchers.resetMain()
-        unmockkAll()
+        releaseMocks()
     }
 
     @Test(timeout = 60_000)

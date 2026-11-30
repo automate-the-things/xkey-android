@@ -37,7 +37,7 @@ import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkObject
 import io.mockk.mockkStatic
-import io.mockk.unmockkAll
+import com.automatethethings.xkey.testing.releaseMocks
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -124,7 +124,7 @@ class CosignKeyUseOrderTest {
         every { keystore.soleKind(any()) } returns UserKeyKind.GENERAL
         every { keystore.exportKind(any()) } returns UserKeyKind.GENERAL
         every { keystore.rowKeyKind(any(), any(), any(), any()) } returns UserKeyKind.GENERAL
-        every { keystore.publicKeyDERAt(any()) } returns ByteArray(91) { 3 }
+        every { keystore.publicKeyDERAt(any(), any()) } returns ByteArray(91) { 3 }
 
         // The launcher's crypto-bound prompt waits for its own turn on the
         // process-wide prompt queue, as the real one does; the on-turn form
@@ -160,7 +160,7 @@ class CosignKeyUseOrderTest {
     fun tearDown() {
         PromptOwnership.process.forgetSettled()
         Dispatchers.resetMain()
-        unmockkAll()
+        releaseMocks()
     }
 
     @Test(timeout = 60_000)

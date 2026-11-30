@@ -31,7 +31,7 @@ import io.mockk.just
 import io.mockk.mockk
 import io.mockk.mockkConstructor
 import io.mockk.mockkObject
-import io.mockk.unmockkAll
+import com.automatethethings.xkey.testing.releaseMocks
 import io.mockk.verify
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -85,7 +85,7 @@ class UsbAccessoryGateTest {
     @After
     fun tearDown() {
         serviceScope().cancel()
-        unmockkAll()
+        releaseMocks()
     }
 
     // --- Reflection ---------------------------------------------------------

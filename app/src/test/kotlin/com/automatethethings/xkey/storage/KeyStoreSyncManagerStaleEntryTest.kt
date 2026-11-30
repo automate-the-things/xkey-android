@@ -32,7 +32,7 @@ import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkStatic
 import io.mockk.spyk
-import io.mockk.unmockkAll
+import com.automatethethings.xkey.testing.releaseMocks
 import io.mockk.verify
 import java.security.KeyStore
 import java.util.Collections
@@ -74,7 +74,7 @@ class KeyStoreSyncManagerStaleEntryTest {
 
     @After
     fun tearDown() {
-        unmockkAll()
+        releaseMocks()
     }
 
     @Test

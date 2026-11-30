@@ -31,7 +31,7 @@ import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkObject
 import io.mockk.mockkStatic
-import io.mockk.unmockkAll
+import com.automatethethings.xkey.testing.releaseMocks
 import java.io.File
 import java.security.KeyPairGenerator
 import java.security.Signature
@@ -137,7 +137,7 @@ class Fido2WireEncodingTest {
             val alias = KeystoreManager.userKeyAlias(stored, UserKeyKind.CREDENTIAL)
             every { keystoreManager.soleKind(stored) } returns UserKeyKind.CREDENTIAL
             every { keystoreManager.resolveKeystoreAlias(stored, UserKeyKind.CREDENTIAL) } returns alias
-            every { keystoreManager.publicKeyDERAt(alias) } returns APPROVED_DER
+            every { keystoreManager.publicKeyDERAt(alias, any()) } returns APPROVED_DER
             coEvery { keystoreManager.signApproved(alias, APPROVED_DER, any(), any()) } answers {
                 signed += thirdArg<ByteArray>()
                 SIGNATURE
@@ -147,7 +147,8 @@ class Fido2WireEncodingTest {
         handler = RequestHandler(
             context = context,
             keystoreManager = keystoreManager,
-            biometricLauncher = null,
+            // Every assertion takes its own prompt, so one must be available.
+            biometricLauncher = mockk(relaxed = true),
             sessionAuthManager = null
         )
     }
@@ -155,7 +156,7 @@ class Fido2WireEncodingTest {
     @After
     fun tearDown() {
         Dispatchers.resetMain()
-        unmockkAll()
+        releaseMocks()
     }
 
     @Test
@@ -359,7 +360,9 @@ class Fido2WireEncodingTest {
             file.isFile
         )
         val source = file.readText()
-        val assertion = bodyRange(source, "private suspend fun handleLocalSignFido2Assertion(", null)
+        // The assertion builds its data and signs in signRpcAssertion, the
+        // one place the handler calls for its prompt, flags and signature.
+        val assertion = bodyRange(source, "private suspend fun signRpcAssertion(", null)
         val text = source.substring(assertion)
 
         val digests = occurrences(text, "MessageDigest")

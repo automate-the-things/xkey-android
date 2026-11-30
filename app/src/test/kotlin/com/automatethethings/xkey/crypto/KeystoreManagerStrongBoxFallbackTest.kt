@@ -24,7 +24,7 @@ import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkObject
 import io.mockk.mockkStatic
-import io.mockk.unmockkAll
+import com.automatethethings.xkey.testing.releaseMocks
 import java.security.KeyPair
 import java.security.KeyPairGenerator
 import java.security.KeyStore
@@ -86,7 +86,7 @@ class KeystoreManagerStrongBoxFallbackTest {
     }
 
     @After
-    fun tearDown() = unmockkAll()
+    fun tearDown() = releaseMocks()
 
     @Test
     fun `a per-operation key made in the TEE accepts biometric or device credential`() = runTest {

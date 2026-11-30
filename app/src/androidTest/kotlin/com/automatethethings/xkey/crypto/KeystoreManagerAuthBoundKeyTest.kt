@@ -266,8 +266,8 @@ class KeystoreManagerAuthBoundKeyTest {
         val keyId = newGeneralKeyId("aes-export")
         runBlocking { keystoreManager.generateSymmetricKey(keyId, 256, -1) }
 
-        assertNull("no DER", keystoreManager.getPublicKeyDER(keyId, UserKeyKind.GENERAL))
-        assertNull("no PEM", keystoreManager.getPublicKeyPEM(keyId, UserKeyKind.GENERAL))
+        assertNull("no DER", keystoreManager.getRecordedPublicKeyDER(keyId, UserKeyKind.GENERAL))
+        assertNull("no PEM", keystoreManager.getRecordedPublicKeyPEM(keyId, UserKeyKind.GENERAL))
         assertNull("no OpenSSH form", keystoreManager.getPublicKeySSH(keyId, UserKeyKind.GENERAL))
         assertNull("no COSE form", keystoreManager.getCOSEPublicKey(keyId, UserKeyKind.GENERAL))
         assertNull("no public key object", keystoreManager.getPublicKey(keyId, UserKeyKind.GENERAL))

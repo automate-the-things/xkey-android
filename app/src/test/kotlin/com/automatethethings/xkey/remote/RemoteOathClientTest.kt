@@ -11,7 +11,7 @@ import com.automatethethings.xkey.protocol.ProtocolException
 import com.automatethethings.xkey.protocol.RequestHandler
 import io.mockk.mockk
 import io.mockk.spyk
-import io.mockk.unmockkAll
+import com.automatethethings.xkey.testing.releaseMocks
 import kotlinx.coroutines.async
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -51,7 +51,7 @@ class RemoteOathClientTest {
 
     @After
     fun tearDown() {
-        unmockkAll()
+        releaseMocks()
     }
 
     private fun client(s: MessageSender = sender) = RemoteOathClient(desktopOf(s, router))

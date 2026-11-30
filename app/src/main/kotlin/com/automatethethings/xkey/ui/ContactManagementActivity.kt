@@ -125,6 +125,11 @@ class ContactManagementActivity : AppCompatActivity() {
 
     private val keyDao by lazy { XKeyDatabase.getInstance(this).keyDao() }
 
+    /** The key-use gate an exported public key is read inside ([readOwnPublicKey]). */
+    private val keyPolicyStore by lazy {
+        com.automatethethings.xkey.storage.KeyPolicyStore.of(XKeyDatabase.getInstance(this), keystoreManager)
+    }
+
     private val keystoreManager by lazy { KeystoreManager(this) }
 
     // -------------------------------------------------------------------------
@@ -1021,8 +1026,10 @@ class ContactManagementActivity : AppCompatActivity() {
         val keys = keyDao.getAll().mapNotNull { key ->
             // A key whose store cannot be read is refused, never thrown out
             // of this coroutine nor read from another namespace (#255 review r6).
-            // A key with no public half is skipped quietly (no message).
-            keystoreManager.readOwnPublicKey(key.keyId).orRefuse(null) { refused = true }?.let { pem ->
+            // A key with no public half is skipped quietly (no message). The
+            // key's validated public key, read inside its use gate: a software
+            // record that does not open is skipped, never put in a QR.
+            keystoreManager.readOwnPublicKey(keyPolicyStore, key.keyId).orRefuse(null) { refused = true }?.let { pem ->
                 OwnPublicKey(
                     keyId = key.keyId,
                     label = key.label,

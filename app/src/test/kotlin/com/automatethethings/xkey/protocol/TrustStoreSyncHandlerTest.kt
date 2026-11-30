@@ -39,7 +39,7 @@ import io.mockk.mockk
 import io.mockk.mockkConstructor
 import io.mockk.mockkObject
 import io.mockk.mockkStatic
-import io.mockk.unmockkAll
+import com.automatethethings.xkey.testing.releaseMocks
 import java.io.File
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CoroutineScope
@@ -129,7 +129,7 @@ class TrustStoreSyncHandlerTest {
         auditHolder<AuditLogDao>("daoRef").set(null)
         auditHolder<CoroutineScope>("scopeRef").set(null)
         Dispatchers.resetMain()
-        unmockkAll()
+        releaseMocks()
     }
 
     @Suppress("UNCHECKED_CAST")

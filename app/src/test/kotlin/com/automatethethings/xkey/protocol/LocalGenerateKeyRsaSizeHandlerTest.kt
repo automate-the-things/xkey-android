@@ -32,7 +32,7 @@ import io.mockk.mockk
 import io.mockk.mockkObject
 import io.mockk.mockkStatic
 import io.mockk.slot
-import io.mockk.unmockkAll
+import com.automatethethings.xkey.testing.releaseMocks
 import io.mockk.verify
 import java.nio.file.Files
 import java.security.KeyFactory
@@ -102,7 +102,7 @@ class LocalGenerateKeyRsaSizeHandlerTest {
     fun tearDown() {
         Dispatchers.resetMain()
         mainThread.shutdownNow()
-        unmockkAll()
+        releaseMocks()
     }
 
     /** A keystore that makes an RSA key of the size asked for (2048 when none), or a P-256 key. */

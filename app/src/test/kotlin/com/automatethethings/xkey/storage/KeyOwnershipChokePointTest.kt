@@ -89,7 +89,7 @@ class KeyOwnershipChokePointTest {
         val manager = source("crypto/KeystoreManager.kt")
         val rowKeyKind = body(manager, "rowKeyKind")
         assertTrue("rowKeyKind does not match through matchRowPublicKey", "matchRowPublicKey(" in rowKeyKind)
-        assertTrue("the match ignores the DER key", "getPublicKeyDER(" in rowKeyKind)
+        assertTrue("the match ignores the DER key", "getRecordedPublicKeyDER(" in rowKeyKind)
         assertTrue("the match ignores the COSE key", "getCOSEPublicKey(" in rowKeyKind)
         val match = body(manager, "matchRowPublicKey")
         assertTrue("the match reads one encoding", "row.der" in match && "row.cose" in match)

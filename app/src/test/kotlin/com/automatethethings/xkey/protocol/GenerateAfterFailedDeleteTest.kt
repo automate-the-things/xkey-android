@@ -37,7 +37,7 @@ import io.mockk.mockk
 import io.mockk.mockkObject
 import io.mockk.mockkStatic
 import io.mockk.runs
-import io.mockk.unmockkAll
+import com.automatethethings.xkey.testing.releaseMocks
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.runBlocking
@@ -153,7 +153,7 @@ class GenerateAfterFailedDeleteTest {
     @After
     fun tearDown() {
         Dispatchers.resetMain()
-        unmockkAll()
+        releaseMocks()
     }
 
     private fun generate(keyId: String) {

@@ -54,7 +54,7 @@ import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkStatic
 import io.mockk.slot
-import io.mockk.unmockkAll
+import com.automatethethings.xkey.testing.releaseMocks
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
@@ -134,12 +134,13 @@ class AndroidFidoCredentialBackendTest {
         coEvery { signCounter.next(any()) } returns 5
         coEvery { keystore.signApproved(any(), any(), any(), any()) } returns byteArrayOf(0x30)
         every { keystore.keyRowAlias(any(), any(), any()) } answers { aliasOf(firstArg()) }
-        every { keystore.publicKeyDERAt(any()) } returns byteArrayOf(0x30, 0x01)
+        every { keystore.publicKeyDERAt(any(), any()) } returns byteArrayOf(0x30, 0x01)
+        every { keystore.keystorePublicKeyDERAt(any()) } returns byteArrayOf(0x30, 0x01)
         every { keystore.deleteKey(any(), any()) } returns com.automatethethings.xkey.crypto.GeneratedKeyDiscard.DELETED
     }
 
     @After
-    fun tearDown() = unmockkAll()
+    fun tearDown() = releaseMocks()
 
     @Test
     fun `credentials lists only the passkeys the sharing policy shows a BLE client`() = runTest {
@@ -279,7 +280,8 @@ class AndroidFidoCredentialBackendTest {
     private fun withKeylessPasskey(vararg rows: KeyEntity) {
         coEvery { keyDao.getFido2ByRpId("example.com") } returns rows.toList()
         coEvery { keyDao.getByKeyId(keyless.keyId) } returns keyless
-        every { keystore.publicKeyDERAt(aliasOf(keyless.keyId)) } returns null
+        every { keystore.publicKeyDERAt(aliasOf(keyless.keyId), any()) } returns null
+        every { keystore.keystorePublicKeyDERAt(aliasOf(keyless.keyId)) } returns null
     }
 
     @Test

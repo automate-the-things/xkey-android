@@ -36,7 +36,7 @@ import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkObject
 import io.mockk.mockkStatic
-import io.mockk.unmockkAll
+import com.automatethethings.xkey.testing.releaseMocks
 import java.io.File
 import java.util.Base64
 import kotlinx.coroutines.CompletableDeferred
@@ -135,7 +135,7 @@ class SignAfterDeleteTest {
     @After
     fun tearDown() {
         Dispatchers.resetMain()
-        unmockkAll()
+        releaseMocks()
     }
 
     @Test
@@ -171,15 +171,23 @@ class SignAfterDeleteTest {
     @Test
     fun `every crypto call of a user key in the protocol handlers runs inside withUsableKey`() {
         val root = listOf(File("src/main/kotlin"), File("app/src/main/kotlin")).first { it.isDirectory }
-        val crypto = Regex(
-            """keystoreManager\.(sign|signWithoutBiometric|signWithAlgorithm|rsaDecrypt\w*|decrypt\w*|encrypt\w*|symmetric\w*|computeHMAC\w*|performECDH|ecdh\w*)\(""" +
+        // pqcSoftwareKeyRequiresUserAuth opens a software ML-DSA key's sealed
+        // record to read its policy, so it is a use of that key's material.
+        // The KeystoreManager calls are found on every name the file binds to
+        // a KeystoreManager (GateScopeScanner.receivers), not one spelling.
+        fun crypto(scanner: GateScopeScanner) = Regex(
+            GateScopeScanner.receiverCall(
+                "KeystoreManager",
+                scanner.receivers("KeystoreManager"),
+                """sign|signWithoutBiometric|signWithAlgorithm|rsaDecrypt\w*|decrypt\w*|encrypt\w*|symmetric\w*|computeHMAC\w*|performECDH|ecdh\w*|pqcSoftwareKeyRequiresUserAuth"""
+            ) +
                 """|requestCryptoSignature(OnTurn)?\(|approvals\.sign\(|SoftwareKeyOps\.(aesGcm\w*|hmac|sign\w*|ecdh\w*)\("""
         )
         // CosignApprovalPrompts is the co-sign prompt itself: its caller's
         // `approvals.sign(` is swept here instead.
         val swept = File(root, "com/automatethethings/xkey/protocol").listFiles { f -> f.extension == "kt" && f.name != "CosignApprovalPrompts.kt" }!!
             .map { file -> file.readText().let { text -> Triple(file, text, GateScopeScanner(text, GATES)) } }
-        val calls = swept.flatMap { (file, text, scanner) -> scanner.calls(crypto).map { Triple(file, text, scanner) to it } }
+        val calls = swept.flatMap { (file, text, scanner) -> scanner.calls(crypto(scanner)).map { Triple(file, text, scanner) to it } }
         assertTrue("the sweep finds the handlers' key uses", calls.count { it.first.first.name == "Handler.kt" } >= 10)
         val bypasses = calls.filterNot { (scan, call) ->
             val (_, text, scanner) = scan
@@ -197,7 +205,9 @@ class SignAfterDeleteTest {
         val signerUses = handlerScan.calls(Regex("""\bcryptoObjectSigner\b(?!\s*(:|->))"""))
         assertTrue("the sweep finds the signer's uses", signerUses.isNotEmpty())
         val ungatedSigner = signerUses.filterNot { use ->
-            handlerScan.gatesAround(use.offset).any { handlerText.startsWith("{ cryptoObjectSigner ->", it.body.first) } ||
+            handlerScan.gatesAround(use.offset).any { gate ->
+                Regex("""\{ cryptoObjectSigner(, \w+)? ->""").matchesAt(handlerText, gate.body.first)
+            } ||
                 handlerScan.enclosingFunction(use.offset)?.let { "cryptoObjectSigner:" in handlerText.substring(it.offset, it.body.first) } == true
         }.map { "Handler.kt:${it.line + 1}" }
         assertEquals("a CryptoObjectSigner used outside a gate", emptyList<String>(), ungatedSigner)
@@ -206,6 +216,10 @@ class SignAfterDeleteTest {
         val gate = handler.substringAfter("fun <T> withUsableGeneralKey(").substringBefore("\n    }\n")
         assertTrue("withUsableGeneralKey resolves the id's key", "ownedKeyKind(" in gate)
         assertTrue("withUsableGeneralKey runs inside withUsableKey", "keyPolicyStore.withUsableKey(" in gate)
+        // The prompting retry runs each use (before and after its prompt) inside withUsableGeneralKey.
+        val retry = handler.substringAfter("fun <T> useGeneralKeyWithAuthentication(").substringBefore("\n    }\n")
+        assertTrue("useGeneralKeyWithAuthentication runs each use inside withUsableGeneralKey",
+            Regex("""withUsableGeneralKey\(keyId\)\s*\{[^}]*\buse\((permit)?\)""").containsMatchIn(retry))
         val onTurn = handler.substringAfter("fun <T> withGeneralKeyUseOnTurn(").substringBefore("\n    }\n")
         assertTrue("withGeneralKeyUseOnTurn resolves the id's key", "ownedKeyKind(" in onTurn)
         assertTrue("withGeneralKeyUseOnTurn reserves on the turn", "keyPolicyStore.withKeyUseOnTurn(" in onTurn)
@@ -283,7 +297,8 @@ class SignAfterDeleteTest {
          */
         val GATES = listOf(
             "withUsableKey", "withUsableGeneralKey", "withKeyUseOnTurn", "withGeneralKeyUseOnTurn",
-            "withKeyUseInOneTurn", "withSignerKeyUse", "withUsableSoftwareKey", "CryptoObjectSigner"
+            "withKeyUseInOneTurn", "withSignerKeyUse", "withUsableSoftwareKey", "CryptoObjectSigner",
+            "useGeneralKeyWithAuthentication"
         )
 
         private fun compact(s: String) = s.filterNot(Char::isWhitespace)

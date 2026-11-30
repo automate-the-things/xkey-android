@@ -29,7 +29,7 @@ import com.automatethethings.xkey.settings.PairedDeviceRepository
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkStatic
-import io.mockk.unmockkAll
+import com.automatethethings.xkey.testing.releaseMocks
 import java.security.SecureRandom
 import java.util.Collections
 import org.junit.After
@@ -216,7 +216,7 @@ class GattServerCccdOrderTest(private val row: String) {
     fun tearDown() {
         server.destroy()
         awaitScopeFinished(server)
-        unmockkAll()
+        releaseMocks()
     }
 
     @Test

@@ -19,7 +19,7 @@ import android.bluetooth.BluetoothProfile
 import android.util.Log
 import io.mockk.every
 import io.mockk.mockkStatic
-import io.mockk.unmockkAll
+import com.automatethethings.xkey.testing.releaseMocks
 import java.security.SecureRandom
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -67,7 +67,7 @@ class BleClientEventOrderTest {
     fun tearDown() {
         harness?.close()
         harness = null
-        unmockkAll()
+        releaseMocks()
     }
 
     private fun harness(): BleClientHarness = BleClientHarness(mtu = 247).also { harness = it }

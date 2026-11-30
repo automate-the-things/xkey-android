@@ -42,7 +42,7 @@ import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkObject
 import io.mockk.mockkStatic
-import io.mockk.unmockkAll
+import com.automatethethings.xkey.testing.releaseMocks
 import java.util.Base64
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -134,16 +134,16 @@ class LocalSignKeyUseOrderTest {
         every { keystore.soleKind(any()) } returns UserKeyKind.GENERAL
         every { keystore.exportKind(any()) } returns UserKeyKind.GENERAL
         every { keystore.rowKeyKind(any(), any(), any(), any()) } returns UserKeyKind.GENERAL
-        every { keystore.publicKeyDERAt(any()) } returns ByteArray(91) { 3 }
+        every { keystore.publicKeyDERAt(any(), any()) } returns ByteArray(91) { 3 }
         every { keystore.generalKeyExists(KEY) } returns true
-        every { keystore.pqcSoftwareKeyRequiresUserAuth(KEY) } returns false
+        every { keystore.pqcSoftwareKeyRequiresUserAuth(KEY, any()) } returns false
         every { keystore.isPerOperationKey(alias) } returns true
         coEvery { keystore.signApproved(alias, any(), any(), any(), any()) } coAnswers {
             val signer = arg<CryptoObjectSigner?>(4) ?: throw BiometricRequiredException()
             signer.sign(alias, arg(3), arg(2))
         }
-        coEvery { keystore.signApprovedMlDsa(alias, any(), any(), any(), any(), any()) } coAnswers {
-            val signer = arg<CryptoObjectSigner?>(5) ?: throw BiometricRequiredException()
+        coEvery { keystore.signApprovedMlDsa(alias, any(), any(), any(), any(), any(), any()) } coAnswers {
+            val signer = arg<CryptoObjectSigner?>(6) ?: throw BiometricRequiredException()
             signer.sign(alias, "ML-DSA-65", arg(2))
         }
 
@@ -190,7 +190,7 @@ class LocalSignKeyUseOrderTest {
     fun tearDown() {
         PromptOwnership.process.forgetSettled()
         Dispatchers.resetMain()
-        unmockkAll()
+        releaseMocks()
     }
 
     @Test(timeout = 60_000)

@@ -904,30 +904,48 @@ class FileOperationActivity : AppCompatActivity() {
 
         lifecycleScope.launch(Dispatchers.IO) {
             try {
+                // The selected key's public key, read once before hashing:
+                // the fingerprint names it and the signer signs only if the
+                // key under the alias is still it.
+                // A key with no stored public key has it read inside its use
+                // gate: a software key's public key is read by opening its
+                // sealed record, which a deleted key's must never be.
+                val store = com.automatethethings.xkey.storage.KeyPolicyStore.of(XKeyDatabase.getInstance(this@FileOperationActivity), keystoreManager)
+                val alias = KeystoreManager.generalKeyAlias(key.keyId)
+                val selectedDer = key.publicKeyDer
+                    ?: store.withUsableKey(key.keyId, com.automatethethings.xkey.crypto.UserKeyKind.GENERAL) { permit ->
+                        keystoreManager.publicKeyDERAt(alias, permit)
+                    }
+                    ?: throw com.automatethethings.xkey.crypto.KeyNotFoundException(key.keyId)
+
                 // Hash the file content
                 val hashHex = MediaHasher.hashCanonicalUri(contentResolver, uri)
                 val hashBytes = hexToBytes(hashHex)
 
                 // Sign the hash, under the material-use lock and its
                 // deleted-key recheck (#255 review).
-                val store = com.automatethethings.xkey.storage.KeyPolicyStore.of(XKeyDatabase.getInstance(this@FileOperationActivity), keystoreManager)
-                val signatureBytes = store.withUsableKey(key.keyId, com.automatethethings.xkey.crypto.UserKeyKind.GENERAL) { keystoreManager.signWithAlgorithm(
-                    key.keyId,
-                    hashBytes,
-                    key.algorithm
-                ) }
+                // A key that needs authentication gets a prompt, on the one
+                // turn its use holds; the prompt shows from the main thread.
+                val signatureBytes = store.withKeyUseInOneTurn(key.keyId, com.automatethethings.xkey.crypto.UserKeyKind.GENERAL, "sign") {
+                    withContext(Dispatchers.Main) {
+                        keystoreManager.signApprovedWithPrompt(
+                            alias,
+                            selectedDer,
+                            hashBytes,
+                            KeystoreManager.jcaSignatureAlgorithm(key.algorithm),
+                            com.automatethethings.xkey.crypto.BiometricHelper(this@FileOperationActivity),
+                            title = getString(R.string.file_operation_sign_auth_title),
+                            subtitle = getString(R.string.file_operation_sign_auth_subtitle)
+                        )
+                    }
+                }
 
                 val signatureBase64 = android.util.Base64.encodeToString(
                     signatureBytes, android.util.Base64.NO_WRAP
                 )
 
                 // Build ContentAuthenticityData
-                val publicKeyDer = key.publicKeyDer
-                val fingerprint = if (publicKeyDer != null) {
-                    MediaHasher.hashBytes(publicKeyDer)
-                } else {
-                    key.keyId
-                }
+                val fingerprint = MediaHasher.hashBytes(selectedDer)
 
                 val signatureEntry = SignatureEntry(
                     keyFingerprint = fingerprint,
@@ -1320,7 +1338,15 @@ class FileOperationActivity : AppCompatActivity() {
                     write = { staged ->
                         contentResolver.openInputStream(uri)?.use { input ->
                             FileOutputStream(staged).use { output ->
-                                fileEncryptor.decryptWithKey(key.keyId, input, output)
+                                // A key whose window expired prompts once, then agrees again.
+                                fileEncryptor.decryptWithKey(key.keyId, input, output) {
+                                    withContext(Dispatchers.Main) {
+                                        com.automatethethings.xkey.crypto.BiometricHelper(this@FileOperationActivity).authenticateWithoutCrypto(
+                                            title = getString(R.string.file_operation_decrypt_auth_title),
+                                            subtitle = getString(R.string.file_operation_decrypt_auth_subtitle)
+                                        )
+                                    }
+                                }
                             }
                         } ?: throw IllegalStateException("Cannot open input file")
                     },

@@ -30,7 +30,7 @@ import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkStatic
 import io.mockk.spyk
-import io.mockk.unmockkAll
+import com.automatethethings.xkey.testing.releaseMocks
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertTrue
@@ -93,7 +93,7 @@ class Ed25519ValueReadFailureTest {
     @After
     fun tearDown() {
         com.automatethethings.xkey.crypto.PqcSoftwareKeyStore.clearSharedForTest()
-        unmockkAll()
+        releaseMocks()
     }
 
     @Test

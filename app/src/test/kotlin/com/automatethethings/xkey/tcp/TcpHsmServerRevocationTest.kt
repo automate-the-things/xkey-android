@@ -32,7 +32,7 @@ import io.mockk.mockk
 import io.mockk.mockkObject
 import io.mockk.mockkStatic
 import io.mockk.runs
-import io.mockk.unmockkAll
+import com.automatethethings.xkey.testing.releaseMocks
 import io.mockk.verify
 import java.io.IOException
 import java.io.OutputStream
@@ -123,7 +123,7 @@ class TcpHsmServerRevocationTest {
         server.stopAndAwaitStopped()
         Dispatchers.resetMain()
         mainThread.shutdownNow()
-        unmockkAll()
+        releaseMocks()
     }
 
     /** Unpairing the connected desktop closes its connection; the phone has nothing left to send on. */

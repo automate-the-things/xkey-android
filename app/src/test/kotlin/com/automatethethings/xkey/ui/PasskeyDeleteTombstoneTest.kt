@@ -15,6 +15,8 @@
 
 package com.automatethethings.xkey.ui
 
+import com.automatethethings.xkey.testing.ReleaseMocks
+import org.junit.Rule
 import com.automatethethings.xkey.storage.KeyMaterial
 import com.automatethethings.xkey.storage.KeyPolicyStore
 import com.automatethethings.xkey.storage.dao.CredentialMetadataDao
@@ -42,6 +44,9 @@ import java.io.File
  * the credential provider keeps offering it.
  */
 class PasskeyDeleteTombstoneTest {
+    @get:Rule
+    val releaseMocks = ReleaseMocks()
+
 
     private var inTransaction = false
     private val putDeletionInTransaction = mutableListOf<Boolean>()

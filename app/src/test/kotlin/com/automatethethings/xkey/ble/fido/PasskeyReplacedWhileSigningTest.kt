@@ -30,7 +30,7 @@ import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkStatic
-import io.mockk.unmockkAll
+import com.automatethethings.xkey.testing.releaseMocks
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -112,7 +112,8 @@ class PasskeyReplacedWhileSigningTest {
         coEvery { signCounter.next(any()) } returns 5
         every { keystore.keyRowAlias(keyId, any(), any()) } returns alias
         every { keystore.resolveKeystoreAlias(keyId, com.automatethethings.xkey.crypto.UserKeyKind.CREDENTIAL) } returns alias
-        every { keystore.publicKeyDERAt(any()) } answers { keys[firstArg()] }
+        every { keystore.publicKeyDERAt(any(), any()) } answers { keys[firstArg()] }
+        every { keystore.keystorePublicKeyDERAt(any()) } answers { keys[firstArg()] }
         // Signs with whatever key the alias holds now.
         coEvery { keystore.signWithoutBiometric(keyId, com.automatethethings.xkey.crypto.UserKeyKind.CREDENTIAL, any()) } answers { signatureBy(keys.getValue(alias)) }
         // Signs only while the alias holds the approved key, as Keystore's
@@ -127,7 +128,7 @@ class PasskeyReplacedWhileSigningTest {
     }
 
     @After
-    fun tearDown() = unmockkAll()
+    fun tearDown() = releaseMocks()
 
     private fun stored(authDuration: Int) {
         val original = row(1, byteArrayOf(0x0A), authDuration)

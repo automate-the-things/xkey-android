@@ -19,7 +19,7 @@ import android.content.Context
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkStatic
-import io.mockk.unmockkAll
+import com.automatethethings.xkey.testing.releaseMocks
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -69,7 +69,7 @@ class SoftwareKeyDigestIdentityTest {
 
     @After
     fun tearDown() {
-        unmockkAll()
+        releaseMocks()
     }
 
     @Test

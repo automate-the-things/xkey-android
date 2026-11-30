@@ -19,7 +19,7 @@ import com.automatethethings.xkey.settings.BootstrapMethod
 import com.automatethethings.xkey.settings.BootstrapSettingsData
 import io.mockk.every
 import io.mockk.mockkStatic
-import io.mockk.unmockkAll
+import com.automatethethings.xkey.testing.releaseMocks
 import kotlinx.coroutines.runBlocking
 import org.json.JSONException
 import org.junit.After
@@ -200,7 +200,7 @@ class BootstrapNoiseTamperTest {
     fun tearDown() {
         responder?.close()
         responder = null
-        unmockkAll()
+        releaseMocks()
     }
 
     private fun start(tamper: Tamper): HostileResponder = HostileResponder(tamper).also { responder = it }

@@ -23,7 +23,7 @@ import com.automatethethings.xkey.settings.PairedDeviceRepository
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkStatic
-import io.mockk.unmockkAll
+import com.automatethethings.xkey.testing.releaseMocks
 import java.lang.reflect.InvocationTargetException
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
@@ -59,7 +59,7 @@ class StreamIdEchoTest {
 
     @After
     fun tearDown() {
-        unmockkAll()
+        releaseMocks()
     }
 
     @Test

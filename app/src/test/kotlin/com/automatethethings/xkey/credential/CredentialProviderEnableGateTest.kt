@@ -14,6 +14,8 @@
  */
 package com.automatethethings.xkey.credential
 
+import com.automatethethings.xkey.testing.ReleaseMocks
+import org.junit.Rule
 import android.content.Context
 import androidx.credentials.provider.BeginCreateCredentialRequest
 import androidx.credentials.provider.BeginCreateCredentialResponse
@@ -43,6 +45,9 @@ import org.junit.Test
  * Android storage is touched.
  */
 class CredentialProviderEnableGateTest {
+    @get:Rule
+    val releaseMocks = ReleaseMocks()
+
 
     private val createEntry = mockk<CreateEntry>()
     private val storedPasskeyEntry = mockk<PublicKeyCredentialEntry>()

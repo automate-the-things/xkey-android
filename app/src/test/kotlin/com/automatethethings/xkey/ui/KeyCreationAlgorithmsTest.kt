@@ -14,6 +14,8 @@
  */
 package com.automatethethings.xkey.ui
 
+import com.automatethethings.xkey.testing.ReleaseMocks
+import org.junit.Rule
 import com.automatethethings.xkey.crypto.KeystoreManager
 import com.automatethethings.xkey.crypto.MlDsaParameterSet
 import com.automatethethings.xkey.crypto.PqcBacking
@@ -28,6 +30,9 @@ import org.junit.Test
 
 /** The algorithms the Key Management create dialog offers per purpose. */
 class KeyCreationAlgorithmsTest {
+    @get:Rule
+    val releaseMocks = ReleaseMocks()
+
 
     private fun internals(options: List<KeyCreationAlgorithms.Option>) = options.map { it.internal }
 

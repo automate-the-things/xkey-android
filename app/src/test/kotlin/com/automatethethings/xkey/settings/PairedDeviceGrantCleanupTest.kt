@@ -47,7 +47,7 @@ import io.mockk.mockk
 import io.mockk.mockkObject
 import io.mockk.mockkStatic
 import io.mockk.runs
-import io.mockk.unmockkAll
+import com.automatethethings.xkey.testing.releaseMocks
 import io.mockk.verify
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.concurrent.thread
@@ -139,7 +139,7 @@ class PairedDeviceGrantCleanupTest {
     fun tearDown() {
         PairedDeviceRepository.removeRemovalListener(cleanup)
         scope.cancel()
-        unmockkAll()
+        releaseMocks()
     }
 
     private fun peersWithGrants(): List<Pair<String, String>> =

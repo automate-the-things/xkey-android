@@ -36,7 +36,7 @@ import io.mockk.mockk
 import io.mockk.mockkConstructor
 import io.mockk.mockkObject
 import io.mockk.mockkStatic
-import io.mockk.unmockkAll
+import com.automatethethings.xkey.testing.releaseMocks
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.nio.file.Files
@@ -89,7 +89,7 @@ class RemoteShareClientTest {
 
     @After
     fun tearDown() {
-        unmockkAll()
+        releaseMocks()
     }
 
     private fun b64(s: String) = Base64.getEncoder().encodeToString(s.toByteArray(Charsets.UTF_8))
@@ -256,6 +256,23 @@ class RemoteShareClientTest {
 
         client.importSharedKey(backend = "software", keyId = "k3", format = null)
         assertEquals(setOf("backend", "key_id"), params().keyNames())
+    }
+
+    // The phone-initiated import is this outbound request and its parsed
+    // reply. It never runs in a served request's reply scope, and the
+    // handler's refusal of local.importSharedKey outside one must not reach it.
+    @Test
+    fun `a phone-initiated import completes outside any reply scope`() = runTest {
+        org.junit.Assert.assertNull(
+            "the test runs outside a reply scope",
+            kotlinx.coroutines.currentCoroutineContext()[SharePermissionLedger.ReplyScope]
+        )
+        sender.succeedWith("""{"public_key_pem":"${b64(pem)}","algorithm":"EC","key_type":"public","exportable":true}""")
+
+        val imported = client.importSharedKey(backend = "software", keyId = "k3", format = null)
+
+        assertEquals(pem, imported.publicKeyPem)
+        assertEquals("EC", imported.algorithm)
     }
 
     @Test

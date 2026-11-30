@@ -338,7 +338,7 @@ class KeystoreManagerGeneralKeysTest {
         }
 
         assertFalse("regeneration must mint a new key", first.contentEquals(second))
-        assertArrayEquals(second, keystoreManager.getPublicKeyDER(keyId, UserKeyKind.GENERAL))
+        assertArrayEquals(second, keystoreManager.getRecordedPublicKeyDER(keyId, UserKeyKind.GENERAL))
     }
 
     @Test

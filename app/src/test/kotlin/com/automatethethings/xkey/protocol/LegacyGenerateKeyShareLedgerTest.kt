@@ -33,7 +33,7 @@ import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkObject
 import io.mockk.mockkStatic
-import io.mockk.unmockkAll
+import com.automatethethings.xkey.testing.releaseMocks
 import io.mockk.verify
 import java.nio.file.Files
 import java.security.KeyStore
@@ -86,7 +86,7 @@ class LegacyGenerateKeyShareLedgerTest {
     fun tearDown() {
         Dispatchers.resetMain()
         mainThread.shutdownNow()
-        unmockkAll()
+        releaseMocks()
     }
 
     /**

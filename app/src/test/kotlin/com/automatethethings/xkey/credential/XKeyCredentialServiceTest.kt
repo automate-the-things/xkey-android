@@ -45,7 +45,7 @@ import io.mockk.mockk
 import io.mockk.mockkConstructor
 import io.mockk.mockkObject
 import io.mockk.mockkStatic
-import io.mockk.unmockkAll
+import com.automatethethings.xkey.testing.releaseMocks
 import io.mockk.verify
 import java.security.KeyStore
 import java.util.concurrent.CountDownLatch
@@ -111,7 +111,7 @@ class XKeyCredentialServiceTest {
 
     @After
     fun tearDown() {
-        unmockkAll()
+        releaseMocks()
     }
 
     private fun setSwitch(enabled: Boolean) {

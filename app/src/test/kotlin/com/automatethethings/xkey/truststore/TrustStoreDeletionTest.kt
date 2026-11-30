@@ -17,7 +17,7 @@ package com.automatethethings.xkey.truststore
 import android.content.Context
 import io.mockk.every
 import io.mockk.mockk
-import io.mockk.unmockkAll
+import com.automatethethings.xkey.testing.releaseMocks
 import java.io.File
 import java.io.IOException
 import kotlinx.coroutines.test.runTest
@@ -58,7 +58,7 @@ class TrustStoreDeletionTest {
 
     @After
     fun tearDown() {
-        unmockkAll()
+        releaseMocks()
     }
 
     /** A repository whose file deleter refuses the DER file of [fingerprint]. */

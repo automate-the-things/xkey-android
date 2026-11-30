@@ -30,7 +30,7 @@ import com.automatethethings.xkey.settings.PairedDeviceRepository
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkStatic
-import io.mockk.unmockkAll
+import com.automatethethings.xkey.testing.releaseMocks
 import io.mockk.verify
 import java.security.SecureRandom
 import java.util.Collections
@@ -136,7 +136,7 @@ class GattServerQueueLifecycleTest {
     fun tearDown() {
         server.destroy()
         awaitScopeFinished(server)
-        unmockkAll()
+        releaseMocks()
     }
 
     /**

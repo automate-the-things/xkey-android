@@ -24,6 +24,7 @@ import androidx.biometric.BiometricManager
 import com.automatethethings.xkey.auth.BiometricActivityLauncher
 import com.automatethethings.xkey.crypto.BiometricRequiredException
 import com.automatethethings.xkey.crypto.CryptoObjectSigner
+import com.automatethethings.xkey.crypto.GeneratedKeyDiscard
 import com.automatethethings.xkey.crypto.KeySecurityLevel
 import com.automatethethings.xkey.crypto.KeystoreManager
 import com.automatethethings.xkey.crypto.MlDsaParameterSet
@@ -43,7 +44,7 @@ import io.mockk.mockk
 import io.mockk.mockkObject
 import io.mockk.mockkStatic
 import io.mockk.slot
-import io.mockk.unmockkAll
+import com.automatethethings.xkey.testing.releaseMocks
 import io.mockk.verify
 import java.security.KeyStore
 import java.security.SecureRandom
@@ -167,9 +168,9 @@ class LocalGenerateKeyMlDsaHandlerTest {
         // Every key here is a general key: a relaxed mock would name the credential.
         every { keystore.exportKind(any()) } returns com.automatethethings.xkey.crypto.UserKeyKind.GENERAL
         every { keystore.rowKeyKind(any(), any(), any(), any()) } returns com.automatethethings.xkey.crypto.UserKeyKind.GENERAL
-        every { keystore.publicKeyDERAt(KeystoreManager.generalKeyAlias("pq")) } returns spki
-        every { keystore.getPublicKeyDER("pq", com.automatethethings.xkey.crypto.UserKeyKind.GENERAL) } returns spki
-        coEvery { keystore.signApprovedMlDsa(any(), any(), any(), any()) } returns
+        every { keystore.publicKeyDERAt(KeystoreManager.generalKeyAlias("pq"), any()) } returns spki
+        every { keystore.getPublicKeyDER("pq", com.automatethethings.xkey.crypto.UserKeyKind.GENERAL, any()) } returns spki
+        coEvery { keystore.signApprovedMlDsa(any(), any(), any(), any(), any()) } returns
             ByteArray(MlDsaParameterSet.ML_DSA_65.signatureBytes) { 9 }
 
         val context = mockk<Context>(relaxed = true)
@@ -199,7 +200,7 @@ class LocalGenerateKeyMlDsaHandlerTest {
     fun tearDown() {
         PqcHardware.backend = savedBackend
         Dispatchers.resetMain()
-        unmockkAll()
+        releaseMocks()
     }
 
     @Test
@@ -227,7 +228,7 @@ class LocalGenerateKeyMlDsaHandlerTest {
             material += "c"
             spki
         }
-        every { keystore.deleteGeneralKey("c") } answers { material.remove("c") }
+        every { keystore.discardGeneratedMlDsaKey("c") } answers { if (material.remove("c")) GeneratedKeyDiscard.DELETED else GeneratedKeyDiscard.ABSENT }
 
         val request = CoroutineScope(Dispatchers.Default).launch {
             generate("""{"keyId":"c","algorithm":"ML-DSA-65","requireUserVerification":false}""")
@@ -248,7 +249,7 @@ class LocalGenerateKeyMlDsaHandlerTest {
             material += "f"
             spki
         }
-        every { keystore.deleteGeneralKey("f") } answers { material.remove("f") }
+        every { keystore.discardGeneratedMlDsaKey("f") } answers { if (material.remove("f")) GeneratedKeyDiscard.DELETED else GeneratedKeyDiscard.ABSENT }
         every { keystore.generalKeyExists("f") } answers { "f" in material }
         var inserts = 0
         coEvery { policies.insertKey(match { it.keyId == "f" }) } answers {
@@ -278,10 +279,16 @@ class LocalGenerateKeyMlDsaHandlerTest {
         val unitSource = java.io.File(root, "crypto/MlDsaKeyCommit.kt").readText()
         val calls = generateCall.findAll(unitSource).map { it.range.first }.toList()
         assertEquals("one generateMlDsaKey call", 1, calls.size)
-        val nonCancellable = unitSource.indexOf("withContext(NonCancellable)")
-        assertTrue("the generation is outside the NonCancellable unit", nonCancellable in 0 until calls[0])
-        assertTrue("the row commit is not in the same unit", unitSource.indexOf("commit(", calls[0]) > calls[0])
-        assertTrue("uncommitted material is not removed", unitSource.indexOf("deleteGeneralKey(", calls[0]) > calls[0])
+        // The generation is the generate step of the one creation unit, which
+        // runs it and the row commit under NonCancellable.
+        val step = unitSource.indexOf("createKeyAndCommit(")
+        assertTrue("the generation is outside the creation unit", step in 0 until calls[0])
+        assertTrue("the row commit is not in the same unit", unitSource.indexOf("commit = commit", calls[0]) > calls[0])
+        assertTrue("uncommitted material is not removed", unitSource.indexOf("discardGeneratedMlDsaKey(", calls[0]) > calls[0])
+        val commitUnit = java.io.File(root, "crypto/KeyCreationCommit.kt").readText()
+        val nonCancellable = commitUnit.indexOf("withContext(NonCancellable)")
+        assertTrue("the creation unit is not NonCancellable", nonCancellable >= 0)
+        assertTrue("the unit does not commit what it generates", commitUnit.indexOf("commit(generate())", nonCancellable) > nonCancellable)
 
         val unitCall = Regex("""(?<!fun <T> KeystoreManager)\.generateMlDsaKeyAndCommit\(""")
         val users = root.walk()
@@ -377,7 +384,7 @@ class LocalGenerateKeyMlDsaHandlerTest {
             Base64.getDecoder().decode(result.getString("signature")).size
         )
         coVerify {
-            keystore.signApprovedMlDsa(KeystoreManager.generalKeyAlias("pq"), spki, any(), MlDsaParameterSet.ML_DSA_65)
+            keystore.signApprovedMlDsa(KeystoreManager.generalKeyAlias("pq"), spki, any(), MlDsaParameterSet.ML_DSA_65, any())
         }
         coVerify(exactly = 0) { keystore.signApproved(any(), any(), any(), any()) }
     }
@@ -392,7 +399,7 @@ class LocalGenerateKeyMlDsaHandlerTest {
         )
 
         assertError(ErrorCodes.INVALID_ALGORITHM, response)
-        coVerify(exactly = 0) { keystore.signApprovedMlDsa(any(), any(), any(), any()) }
+        coVerify(exactly = 0) { keystore.signApprovedMlDsa(any(), any(), any(), any(), any()) }
     }
 
     @Test
@@ -409,8 +416,8 @@ class LocalGenerateKeyMlDsaHandlerTest {
             boundSignature
         }
         every { keystore.isPerOperationKey(alias) } returns true
-        coEvery { keystore.signApprovedMlDsa(alias, spki, any(), MlDsaParameterSet.ML_DSA_65, any(), any()) } coAnswers {
-            val signer = arg<CryptoObjectSigner?>(5) ?: throw BiometricRequiredException()
+        coEvery { keystore.signApprovedMlDsa(alias, spki, any(), MlDsaParameterSet.ML_DSA_65, any(), any(), any()) } coAnswers {
+            val signer = arg<CryptoObjectSigner?>(6) ?: throw BiometricRequiredException()
             signer.sign(alias, "ML-DSA-65", thirdArg())
         }
         handler = RequestHandler(

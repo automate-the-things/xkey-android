@@ -2024,15 +2024,25 @@ class KeyDetailActivity : AppCompatActivity() {
      * Exports the public key in PEM format to clipboard.
      */
     private fun exportPublicKey(key: KeyEntity) {
-        // The key's one namespace (#255 review r3); an id held in both shows
-        // none, and a store that cannot be read is refused on screen, never
-        // thrown out of this button (#255 review r6).
-        val pem = keystoreManager.readOwnPublicKey(key.keyId).orRefuse(R.string.key_public_key_unavailable) { refusal ->
-            Snackbar.make(coordinatorLayout, getString(refusal), Snackbar.LENGTH_SHORT).show()
-        } ?: return
-        val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        clipboard.setPrimaryClip(ClipData.newPlainText("Public Key", pem))
-        Snackbar.make(coordinatorLayout, getString(R.string.key_public_key_copied), Snackbar.LENGTH_SHORT).show()
+        lifecycleScope.launch {
+            // The key's one namespace (#255 review r3); an id held in both shows
+            // none, and a store that cannot be read is refused on screen, never
+            // thrown out of this button (#255 review r6). The key's validated
+            // public key, read inside its use gate: a software record that does
+            // not open is refused, never copied.
+            var refused: Int? = null
+            val pem = withContext(Dispatchers.IO) {
+                keystoreManager.readOwnPublicKey(keyPolicyStore, key.keyId)
+                    .orRefuse(R.string.key_public_key_unavailable) { refused = it }
+            }
+            if (pem == null) {
+                refused?.let { Snackbar.make(coordinatorLayout, getString(it), Snackbar.LENGTH_SHORT).show() }
+                return@launch
+            }
+            val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            clipboard.setPrimaryClip(ClipData.newPlainText("Public Key", pem))
+            Snackbar.make(coordinatorLayout, getString(R.string.key_public_key_copied), Snackbar.LENGTH_SHORT).show()
+        }
     }
 
     /**

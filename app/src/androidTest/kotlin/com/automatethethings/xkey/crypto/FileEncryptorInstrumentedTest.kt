@@ -89,7 +89,8 @@ class FileEncryptorInstrumentedTest {
             authDurationSeconds = -1,
             preferStrongBox = false
         )
-        recipientPublicKeyDer = keystoreManager.getPublicKeyDER(recipientKeyId, com.automatethethings.xkey.crypto.UserKeyKind.GENERAL)!!
+        // The recipient's public key, read without opening anything: an ES256 Keystore key's certificate.
+        recipientPublicKeyDer = keystoreManager.getRecordedPublicKeyDER(recipientKeyId, com.automatethethings.xkey.crypto.UserKeyKind.GENERAL)!!
         Unit
     }
 

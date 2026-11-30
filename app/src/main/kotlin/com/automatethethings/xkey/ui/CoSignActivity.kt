@@ -114,6 +114,37 @@ class CoSignActivity : AppCompatActivity() {
     /** The signature read of [selectedUri]; an append waits for it. */
     private var mediaLoad: Job? = null
 
+    /**
+     * One media selection: the file chosen and the count of selections made
+     * so far. Every job that suspends for the selected media records the
+     * selection it started for, and publishes only through [isCurrentMedia].
+     */
+    private data class MediaSelection(val generation: Long, val uri: Uri?)
+
+    /** Bumped on every selection ([selectMedia]); an older job's selection no longer matches. */
+    private var mediaGeneration = 0L
+
+    private fun currentMedia(): MediaSelection = MediaSelection(mediaGeneration, selectedUri)
+
+    /**
+     * The one publish check (main thread): a job's result (signature card,
+     * request QR, witness QR, appended response) shows only while the media
+     * it was started for is still the selected one. Another selection made
+     * while the job was suspended leaves its result unshown.
+     */
+    private fun isCurrentMedia(selection: MediaSelection): Boolean = selection == currentMedia()
+
+    /**
+     * The content hash of the request QR shown for the selected media, or
+     * null when none is. A scanned response is appended only to a selection
+     * that showed a request, and only while the file still has that hash.
+     */
+    private var publishedRequest: Pair<MediaSelection, String>? = null
+
+    /** The published request's hash, if it was published for the current selection. */
+    private fun currentRequestHash(): String? =
+        publishedRequest?.takeIf { isCurrentMedia(it.first) }?.second
+
     private fun coSignScanIntent(): Intent = Intent(this, QrScannerActivity::class.java)
         .putExtra(QrScannerActivity.EXTRA_PAYLOAD_KIND, QrPayloadKind.COSIGN.name)
 
@@ -141,6 +172,9 @@ class CoSignActivity : AppCompatActivity() {
         outState.putString(STATE_MEDIA_URI, selectedUri?.toString())
         outState.putBoolean(STATE_WITNESS_MODE, witnessSection.visibility == View.VISIBLE)
         outState.putString(STATE_KEY_ID, selectedKeyId() ?: pendingKeyId)
+        // A response scan can outlive this instance; the restored one accepts
+        // a response only for the request this one showed.
+        outState.putString(STATE_REQUEST_HASH, currentRequestHash())
     }
 
     private fun restoreExchange(state: Bundle) {
@@ -150,9 +184,8 @@ class CoSignActivity : AppCompatActivity() {
         }
         state.getString(STATE_MEDIA_URI)?.let { uri ->
             val restored = Uri.parse(uri)
-            selectedUri = restored
-            selectedFileText.text = restored.lastPathSegment ?: uri
-            loadSignatures(restored)
+            selectMedia(restored)
+            state.getString(STATE_REQUEST_HASH)?.let { publishedRequest = currentMedia() to it }
         }
     }
 
@@ -518,11 +551,6 @@ class CoSignActivity : AppCompatActivity() {
     }
 
     private fun onMediaSelected(uri: Uri) {
-        selectedUri = uri
-        currentSignatureData = null
-        qrImageView.visibility = View.GONE
-        selectedFileText.text = uri.lastPathSegment ?: uri.toString()
-
         try {
             contentResolver.takePersistableUriPermission(
                 uri,
@@ -532,18 +560,38 @@ class CoSignActivity : AppCompatActivity() {
             // The provider grants no persistable permission; the session grant still covers this screen.
         }
 
-        loadSignatures(uri)
+        selectMedia(uri)
     }
 
-    /** Reads the media's signature data into [currentSignatureData] and the card. */
-    private fun loadSignatures(uri: Uri) {
+    /**
+     * Makes [uri] the selected media, for a pick and for a restore alike. It
+     * starts a new [MediaSelection], so every job still suspended for the
+     * previous one (the request QR's key read, the signature read) publishes
+     * nothing; the request QR job and the signature read are also cancelled,
+     * and the previous media's request is no longer one a response answers.
+     */
+    private fun selectMedia(uri: Uri) {
+        mediaLoad?.cancel()
+        mediaLoad = null
+        clearInitiatorQR()
+        mediaGeneration++
+        selectedUri = uri
+        currentSignatureData = null
+        publishedRequest = null
+        selectedFileText.text = uri.lastPathSegment ?: uri.toString()
+        loadSignatures(uri, currentMedia())
+    }
+
+    /** Reads the media's signature data into [currentSignatureData] and the card, while [selection] is current. */
+    private fun loadSignatures(uri: Uri, selection: MediaSelection) {
         mediaLoad = lifecycleScope.launch(Dispatchers.IO) {
             try {
                 val mimeType = contentResolver.getType(uri)
                 val sigData = XmpMetadataHelper.readSignatureFromUri(contentResolver, uri, mimeType)
-                currentSignatureData = sigData
 
                 withContext(Dispatchers.Main) {
+                    if (!isCurrentMedia(selection)) return@withContext
+                    currentSignatureData = sigData
                     updateSignaturesDisplay(sigData)
                     if (sigData == null) {
                         Snackbar.make(rootLayout, getString(R.string.cosign_no_signature_data), Snackbar.LENGTH_LONG).show()
@@ -551,6 +599,7 @@ class CoSignActivity : AppCompatActivity() {
                 }
             } catch (e: Exception) {
                 withContext(Dispatchers.Main) {
+                    if (!isCurrentMedia(selection)) return@withContext
                     Snackbar.make(
                         rootLayout,
                         getString(R.string.cosign_read_signatures_error, e.message ?: ""),
@@ -602,6 +651,9 @@ class CoSignActivity : AppCompatActivity() {
      * selected key, never leaves an earlier key's QR on screen.
      */
     private fun clearInitiatorQR() {
+        // A QR still being read for the earlier attempt or key is never drawn.
+        initiatorQrJob?.cancel()
+        initiatorQrJob = null
         if (!::qrImageView.isInitialized) return
         qrImageView.setImageDrawable(null)
         qrImageView.visibility = View.GONE
@@ -631,23 +683,48 @@ class CoSignActivity : AppCompatActivity() {
         // (a phone-registered FIDO2 row is a credential, every other row a
         // general key: [initiatorKeyKind]).
         val kind = initiatorKeyKind(keystoreManager, keyId, signingKeyTypes[selectedKeyIndex], signingKeyMaterials[selectedKeyIndex])
-        val pubKeyDer = keystoreManager
-            .readOwnPublicKeyDer(keyId, kind)
-            .orRefuse(R.string.cosign_owner_key_unavailable) { refusal ->
-                Snackbar.make(rootLayout, getString(refusal), Snackbar.LENGTH_SHORT).show()
-            } ?: return
-        val fingerprint = MediaHasher.hashBytes(pubKeyDer)
+        // The key's validated public key, read inside its use gate: a
+        // software record that does not open is refused, never named as the
+        // owner. A key change or a later attempt cancels this read
+        // ([clearInitiatorQR]), so its QR is never drawn under another key.
+        val keystore = keystoreManager
+        // The media this QR is for: a selection made while the key read is
+        // suspended cancels this job, and [isCurrentMedia] refuses to show
+        // its QR should the read finish anyway.
+        val selection = currentMedia()
+        initiatorQrJob = lifecycleScope.launch {
+            var refusal: Int? = null
+            val pubKeyDer = withContext(Dispatchers.IO) {
+                val gate = com.automatethethings.xkey.storage.KeyPolicyStore.of(XKeyDatabase.getInstance(this@CoSignActivity), keystore)
+                keystore.readOwnPublicKeyDer(gate, keyId, kind)
+                    .orRefuse(R.string.cosign_owner_key_unavailable) { refusal = it }
+            }
+            if (!isCurrentMedia(selection)) return@launch
+            if (pubKeyDer == null) {
+                refusal?.let { Snackbar.make(rootLayout, getString(it), Snackbar.LENGTH_SHORT).show() }
+                return@launch
+            }
+            val fingerprint = MediaHasher.hashBytes(pubKeyDer)
 
-        val qrPayload = CoSignRequest.of(data, fingerprint).toJsonString()
+            val qrPayload = CoSignRequest.of(data, fingerprint).toJsonString()
 
-        val bitmap = QrCodeGenerator.generate(qrPayload, dpToPx(256))
-        qrImageView.setImageBitmap(bitmap)
-        qrImageView.visibility = View.VISIBLE
+            val bitmap = QrCodeGenerator.generate(qrPayload, dpToPx(256))
+            qrImageView.setImageBitmap(bitmap)
+            qrImageView.visibility = View.VISIBLE
+            publishedRequest = selection to data.contentHash
 
-        AuditLogger.logCoSignInitiated(data.contentHash)
+            AuditLogger.logCoSignInitiated(data.contentHash)
+        }
     }
 
+    /** The read of the QR [generateInitiatorQR] draws, while it runs. */
+    private var initiatorQrJob: Job? = null
+
     private fun signAsWitness(request: CoSignRequest, keyId: String) {
+        // The witness QR answers the scanned request, not the selected media;
+        // it is still published through [isCurrentMedia], so a media
+        // selection made while the prompt is up drops it.
+        val selection = currentMedia()
         lifecycleScope.launch(Dispatchers.IO) {
             try {
                 val db = XKeyDatabase.getInstance(this@CoSignActivity)
@@ -657,9 +734,11 @@ class CoSignActivity : AppCompatActivity() {
                 // The witness's owner identity, read before signing through the
                 // screens' refusal choke point (#255 verify r3): no response
                 // is made without it, and the key id never stands in for it.
+                // The key's validated public key, read inside its use gate.
                 var refusal = R.string.cosign_owner_key_unavailable
+                val gate = com.automatethethings.xkey.storage.KeyPolicyStore.of(db, keystoreManager)
                 val pubKeyDer = keystoreManager
-                    .readOwnPublicKeyDer(keyId, com.automatethethings.xkey.crypto.UserKeyKind.GENERAL)
+                    .readOwnPublicKeyDer(gate, keyId, com.automatethethings.xkey.crypto.UserKeyKind.GENERAL)
                     .orRefuse(R.string.cosign_owner_key_unavailable) { refusal = it }
                 if (pubKeyDer == null) {
                     withContext(Dispatchers.Main) {
@@ -669,18 +748,24 @@ class CoSignActivity : AppCompatActivity() {
                 }
                 val fingerprint = MediaHasher.hashBytes(pubKeyDer)
 
-                // Under the material-use lock and its deleted-key recheck (#255 review).
-                val signature = com.automatethethings.xkey.storage.KeyPolicyStore.of(db, keystoreManager)
-                    .withUsableKey(keyId, com.automatethethings.xkey.crypto.UserKeyKind.GENERAL) {
-                        // The key named and the key signed with are one: the
-                        // signature is made only by the key under the general
-                        // alias whose public key the fingerprint names.
-                        keystoreManager.signApproved(
-                            KeystoreManager.generalKeyAlias(keyId),
-                            pubKeyDer,
-                            request.hashBytes(),
-                            KeystoreManager.jcaSignatureAlgorithm(keyEntity.algorithm)
-                        )
+                // A key that needs authentication gets a prompt, on the one
+                // turn its use holds, under the material-use lock and its
+                // deleted-key recheck (#255 review).
+                val signature = gate
+                    .withKeyUseInOneTurn(keyId, com.automatethethings.xkey.crypto.UserKeyKind.GENERAL, "sign") {
+                        // The prompt shows from the main thread.
+                        withContext(Dispatchers.Main) {
+                            signWitnessHash(
+                                keystoreManager,
+                                keyId,
+                                pubKeyDer,
+                                request.hashBytes(),
+                                keyEntity.algorithm,
+                                com.automatethethings.xkey.crypto.BiometricHelper(this@CoSignActivity),
+                                title = getString(R.string.cosign_witness_auth_title),
+                                subtitle = getString(R.string.cosign_witness_auth_subtitle)
+                            )
+                        }
                     }
                 val signatureBase64 = android.util.Base64.encodeToString(signature, android.util.Base64.NO_WRAP)
 
@@ -693,14 +778,16 @@ class CoSignActivity : AppCompatActivity() {
 
                 val bitmap = QrCodeGenerator.generate(responsePayload, dpToPx(256))
 
-                withContext(Dispatchers.Main) {
+                val shown = withContext(Dispatchers.Main) {
+                    if (!isCurrentMedia(selection)) return@withContext false
                     witnessQrImage.setImageBitmap(bitmap)
                     witnessQrImage.visibility = View.VISIBLE
                     witnessQrLabel.visibility = View.VISIBLE
                     Snackbar.make(rootLayout, getString(R.string.cosign_success), Snackbar.LENGTH_SHORT).show()
+                    true
                 }
 
-                AuditLogger.logCoSignReceived(request.contentHash, fingerprint)
+                if (shown) AuditLogger.logCoSignReceived(request.contentHash, fingerprint)
 
             } catch (e: Exception) {
                 withContext(Dispatchers.Main) {
@@ -783,6 +870,21 @@ class CoSignActivity : AppCompatActivity() {
                 return
             }
         }
+        // A response answers the request QR shown for the selected media. The
+        // response does not carry the hash it signed, so it is bound here: no
+        // request shown for this selection (none yet, or one for a file
+        // selected before) means no append. The append then checks that the
+        // file still has the hash that request carried.
+        val selection = currentMedia()
+        val requestHash = currentRequestHash()
+        if (requestHash == null) {
+            Snackbar.make(
+                rootLayout,
+                getString(R.string.cosign_response_refused, getString(R.string.cosign_error_not_for_media)),
+                Snackbar.LENGTH_LONG
+            ).show()
+            return
+        }
         val entry = response.toAttestorEntry(Clock.systemUTC())
         val pendingLoad = mediaLoad
 
@@ -790,8 +892,10 @@ class CoSignActivity : AppCompatActivity() {
             try {
                 // A reload that finished after the append would show the old signatures.
                 pendingLoad?.join()
-                val result = appendToMedia(uri, entry)
+                val result = appendToMedia(uri, entry, requestHash)
                 withContext(Dispatchers.Main) {
+                    // The file was written; another file selected meanwhile keeps its own card.
+                    if (!isCurrentMedia(selection)) return@withContext
                     when (result) {
                         is CoSignAppendResult.Appended -> {
                             currentSignatureData = result.data
@@ -830,9 +934,11 @@ class CoSignActivity : AppCompatActivity() {
      * Appends [entry] to the media at [uri]: copies it to a temp file under
      * cacheDir, checks the file's own signature data for a duplicate signer,
      * appends, and writes the file back over [uri]. The temp file is always
-     * deleted. A duplicate leaves the media untouched.
+     * deleted. A duplicate leaves the media untouched, and so does a file
+     * whose content hash is not [requestHash], the hash the answered request
+     * QR carried.
      */
-    private fun appendToMedia(uri: Uri, entry: SignatureEntry): CoSignAppendResult {
+    private fun appendToMedia(uri: Uri, entry: SignatureEntry, requestHash: String): CoSignAppendResult {
         val temp = File.createTempFile("cosign-", ".jpg", cacheDir)
         try {
             val input = contentResolver.openInputStream(uri)
@@ -841,6 +947,9 @@ class CoSignActivity : AppCompatActivity() {
 
             val existing = XmpMetadataHelper.readSignature(temp.absolutePath)
                 ?: throw IllegalStateException(getString(R.string.cosign_no_signature_data))
+            if (!existing.contentHash.equals(requestHash, ignoreCase = true)) {
+                throw IllegalStateException(getString(R.string.cosign_error_not_for_media))
+            }
             val result = CoSignPayload.appendAttestor(existing, entry)
             if (result is CoSignAppendResult.Appended) {
                 XmpMetadataHelper.appendSignature(temp.absolutePath, entry)
@@ -911,6 +1020,7 @@ class CoSignActivity : AppCompatActivity() {
         const val STATE_MEDIA_URI = "cosign_media_uri"
         const val STATE_WITNESS_MODE = "cosign_witness_mode"
         const val STATE_KEY_ID = "cosign_key_id"
+        const val STATE_REQUEST_HASH = "cosign_request_hash"
     }
 }
 
@@ -935,3 +1045,35 @@ internal fun initiatorKeyKind(
     } else {
         com.automatethethings.xkey.crypto.UserKeyKind.GENERAL
     }
+
+/**
+ * The witness's signature over [hash], made only by the general key of
+ * [keyId] whose public key is [approvedPublicKeyDer], the key the shown
+ * fingerprint names.
+ *
+ * It signs through the prompting signer
+ * ([KeystoreManager.signApprovedWithPrompt]): a key that needs the user's
+ * authentication gets one prompt. The caller runs it on the main thread,
+ * on the one turn of the prompt queue its key use holds
+ * (`withKeyUseInOneTurn`). A refused or cancelled prompt throws, and
+ * nothing is signed.
+ */
+internal suspend fun signWitnessHash(
+    keystoreManager: KeystoreManager,
+    keyId: String,
+    approvedPublicKeyDer: ByteArray,
+    hash: ByteArray,
+    algorithm: String,
+    biometricHelper: com.automatethethings.xkey.crypto.BiometricHelper,
+    title: String,
+    subtitle: String
+): ByteArray =
+    keystoreManager.signApprovedWithPrompt(
+        KeystoreManager.generalKeyAlias(keyId),
+        approvedPublicKeyDer,
+        hash,
+        KeystoreManager.jcaSignatureAlgorithm(algorithm),
+        biometricHelper,
+        title = title,
+        subtitle = subtitle
+    )

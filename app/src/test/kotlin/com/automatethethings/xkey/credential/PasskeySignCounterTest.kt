@@ -14,6 +14,8 @@
  */
 package com.automatethethings.xkey.credential
 
+import com.automatethethings.xkey.testing.ReleaseMocks
+import org.junit.Rule
 import com.automatethethings.xkey.storage.dao.CredentialMetadataDao
 import com.automatethethings.xkey.storage.dao.KeyDao
 import com.automatethethings.xkey.storage.entity.CredentialMetadataEntity
@@ -44,6 +46,9 @@ import org.junit.Test
  * whichever path served it, and two assertions must never sign one value.
  */
 class PasskeySignCounterTest {
+    @get:Rule
+    val releaseMocks = ReleaseMocks()
+
 
     /**
      * The two stores a passkey's counter lives in, faked over in-memory

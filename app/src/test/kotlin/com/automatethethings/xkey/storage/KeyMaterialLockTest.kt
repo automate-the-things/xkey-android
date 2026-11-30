@@ -15,6 +15,8 @@
 
 package com.automatethethings.xkey.storage
 
+import com.automatethethings.xkey.testing.ReleaseMocks
+import org.junit.Rule
 import com.automatethethings.xkey.storage.dao.KeyPolicyDao
 import io.mockk.coEvery
 import io.mockk.mockk
@@ -37,6 +39,9 @@ import java.util.UUID
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class KeyMaterialLockTest {
+    @get:Rule
+    val releaseMocks = ReleaseMocks()
+
 
     private val dao = mockk<KeyPolicyDao>(relaxed = true)
     private val store = KeyPolicyStore(

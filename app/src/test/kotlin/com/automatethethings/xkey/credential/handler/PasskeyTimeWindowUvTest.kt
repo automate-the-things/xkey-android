@@ -35,7 +35,7 @@ import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkObject
 import io.mockk.mockkStatic
-import io.mockk.unmockkAll
+import com.automatethethings.xkey.testing.releaseMocks
 import java.security.KeyStore
 import kotlinx.coroutines.test.runTest
 import org.json.JSONObject
@@ -104,7 +104,7 @@ class PasskeyTimeWindowUvTest {
     }
 
     @After
-    fun tearDown() = unmockkAll()
+    fun tearDown() = releaseMocks()
 
     @Test
     fun `a time-window key is prompted for before UV is reported`() = runTest {

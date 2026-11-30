@@ -15,6 +15,7 @@
 package com.automatethethings.xkey.ui
 
 import android.util.Log
+import com.automatethethings.xkey.crypto.GeneratedKeyDiscard
 import com.automatethethings.xkey.crypto.KeystoreManager
 import com.automatethethings.xkey.crypto.MlDsaParameterSet
 import com.automatethethings.xkey.crypto.PqcBacking
@@ -24,7 +25,7 @@ import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkStatic
-import io.mockk.unmockkAll
+import com.automatethethings.xkey.testing.releaseMocks
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -59,7 +60,9 @@ class KeyManagementMlDsaCreateTest {
         every { Log.w(any(), any<String>(), any()) } returns 0
         every { Log.e(any(), any<String>(), any()) } returns 0
         keystore = mockk(relaxed = true)
-        every { keystore.deleteGeneralKey(any()) } answers { material.remove(firstArg<String>()) }
+        every { keystore.discardGeneratedMlDsaKey(any()) } answers {
+            if (material.remove(firstArg<String>())) GeneratedKeyDiscard.DELETED else GeneratedKeyDiscard.ABSENT
+        }
         keyPolicyStore = mockk(relaxed = true)
         coEvery { keyPolicyStore.insertKey(any()) } answers {
             rows += firstArg<KeyEntity>().keyId
@@ -69,7 +72,7 @@ class KeyManagementMlDsaCreateTest {
 
     @After
     fun tearDown() {
-        unmockkAll()
+        releaseMocks()
     }
 
     private fun row(keyId: String, der: ByteArray) = KeyEntity(
@@ -83,7 +86,7 @@ class KeyManagementMlDsaCreateTest {
     )
 
     private suspend fun create(keyId: String) =
-        createMlDsaKeyRow(keystore, keyPolicyStore, keyId, set, PqcBacking.SOFTWARE, -1) { row(keyId, it) }
+        createMlDsaKeyRow(keystore, keyPolicyStore, KeyPolicyStore.KeyMaterialHeld(keyId), keyId, set, PqcBacking.SOFTWARE, -1) { row(keyId, it) }
 
     @Test
     fun `closing the screen while an ML-DSA key is made leaves both the key and its row or neither`() {

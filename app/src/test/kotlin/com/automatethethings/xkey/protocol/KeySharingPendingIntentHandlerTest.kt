@@ -40,7 +40,7 @@ import io.mockk.mockk
 import io.mockk.mockkObject
 import io.mockk.mockkStatic
 import io.mockk.runs
-import io.mockk.unmockkAll
+import com.automatethethings.xkey.testing.releaseMocks
 import kotlin.coroutines.Continuation
 import kotlin.coroutines.EmptyCoroutineContext
 import kotlin.coroutines.intrinsics.suspendCoroutineUninterceptedOrReturn
@@ -156,7 +156,7 @@ class KeySharingPendingIntentHandlerTest {
 
     @After
     fun tearDown() {
-        unmockkAll()
+        releaseMocks()
     }
 
     /** Invokes the handler's private suspend [name]; the faked tables never suspend. */
@@ -716,8 +716,10 @@ class KeySharingPendingIntentHandlerTest {
         every { keystore.holdsInternalKey(id) } returns false
         every { keystore.userKeyGeneration(id) } answers { held }
         every { keystore.deleteUserKeyGeneration(id, any()) } answers { held = held - secondArg<Map<String, String>>().keys; emptyMap() }
-        every { keystore.getPublicKeyDER(id, com.automatethethings.xkey.crypto.UserKeyKind.GENERAL) } returns generalDer
-        every { keystore.getPublicKeyDER(id, com.automatethethings.xkey.crypto.UserKeyKind.CREDENTIAL) } returns byteArrayOf(9, 9)
+        every { keystore.getPublicKeyDER(id, com.automatethethings.xkey.crypto.UserKeyKind.GENERAL, any()) } returns generalDer
+        every { keystore.getRecordedPublicKeyDER(id, com.automatethethings.xkey.crypto.UserKeyKind.GENERAL) } returns generalDer
+        every { keystore.getPublicKeyDER(id, com.automatethethings.xkey.crypto.UserKeyKind.CREDENTIAL, any()) } returns byteArrayOf(9, 9)
+        every { keystore.getRecordedPublicKeyDER(id, com.automatethethings.xkey.crypto.UserKeyKind.CREDENTIAL) } returns byteArrayOf(9, 9)
         fakeSoftwareKeyStore(java.nio.file.Files.createTempDirectory("software-keys").toFile().apply { deleteOnExit() })
         tables.addKey(id, SharingPolicyType.PRIVATE, keyType = "fido2", publicKeyDer = generalDer)
 
@@ -741,7 +743,8 @@ class KeySharingPendingIntentHandlerTest {
         every { keystore.holdsInternalKey(id) } returns false
         every { keystore.userKeyGeneration(id) } answers { held }
         every { keystore.deleteUserKeyGeneration(id, any()) } answers { held = held - secondArg<Map<String, String>>().keys; emptyMap() }
-        every { keystore.getPublicKeyDER(id, com.automatethethings.xkey.crypto.UserKeyKind.CREDENTIAL) } returns byteArrayOf(9, 9)
+        every { keystore.getPublicKeyDER(id, com.automatethethings.xkey.crypto.UserKeyKind.CREDENTIAL, any()) } returns byteArrayOf(9, 9)
+        every { keystore.getRecordedPublicKeyDER(id, com.automatethethings.xkey.crypto.UserKeyKind.CREDENTIAL) } returns byteArrayOf(9, 9)
         val software = fakeSoftwareKeyStore(java.nio.file.Files.createTempDirectory("software-keys").toFile().apply { deleteOnExit() })
         software += id
         tables.addKey(id, SharingPolicyType.PRIVATE, keyType = "symmetric")
@@ -768,8 +771,10 @@ class KeySharingPendingIntentHandlerTest {
         every { keystore.holdsInternalKey(id) } returns false
         every { keystore.userKeyGeneration(id) } answers { held }
         every { keystore.deleteUserKeyGeneration(id, any()) } answers { held = held - secondArg<Map<String, String>>().keys; emptyMap() }
-        every { keystore.getPublicKeyDER(id, com.automatethethings.xkey.crypto.UserKeyKind.GENERAL) } returns byteArrayOf(1, 2, 3)
-        every { keystore.getPublicKeyDER(id, com.automatethethings.xkey.crypto.UserKeyKind.CREDENTIAL) } returns byteArrayOf(9, 9)
+        every { keystore.getPublicKeyDER(id, com.automatethethings.xkey.crypto.UserKeyKind.GENERAL, any()) } returns byteArrayOf(1, 2, 3)
+        every { keystore.getRecordedPublicKeyDER(id, com.automatethethings.xkey.crypto.UserKeyKind.GENERAL) } returns byteArrayOf(1, 2, 3)
+        every { keystore.getPublicKeyDER(id, com.automatethethings.xkey.crypto.UserKeyKind.CREDENTIAL, any()) } returns byteArrayOf(9, 9)
+        every { keystore.getRecordedPublicKeyDER(id, com.automatethethings.xkey.crypto.UserKeyKind.CREDENTIAL) } returns byteArrayOf(9, 9)
         every { keystore.getCOSEPublicKey(id, com.automatethethings.xkey.crypto.UserKeyKind.GENERAL) } returns byteArrayOf(0xA5.toByte(), 7)
         every { keystore.getCOSEPublicKey(id, com.automatethethings.xkey.crypto.UserKeyKind.CREDENTIAL) } returns credentialCose
         fakeSoftwareKeyStore(java.nio.file.Files.createTempDirectory("software-keys").toFile().apply { deleteOnExit() })
@@ -796,8 +801,10 @@ class KeySharingPendingIntentHandlerTest {
         every { keystore.holdsInternalKey(id) } returns false
         every { keystore.userKeyGeneration(id) } answers { held }
         every { keystore.deleteUserKeyGeneration(id, any()) } answers { held = held - secondArg<Map<String, String>>().keys; emptyMap() }
-        every { keystore.getPublicKeyDER(id, com.automatethethings.xkey.crypto.UserKeyKind.GENERAL) } returns null
-        every { keystore.getPublicKeyDER(id, com.automatethethings.xkey.crypto.UserKeyKind.CREDENTIAL) } returns byteArrayOf(9, 9)
+        every { keystore.getPublicKeyDER(id, com.automatethethings.xkey.crypto.UserKeyKind.GENERAL, any()) } returns null
+        every { keystore.getRecordedPublicKeyDER(id, com.automatethethings.xkey.crypto.UserKeyKind.GENERAL) } returns null
+        every { keystore.getPublicKeyDER(id, com.automatethethings.xkey.crypto.UserKeyKind.CREDENTIAL, any()) } returns byteArrayOf(9, 9)
+        every { keystore.getRecordedPublicKeyDER(id, com.automatethethings.xkey.crypto.UserKeyKind.CREDENTIAL) } returns byteArrayOf(9, 9)
         every { keystore.getCOSEPublicKey(id, any()) } returns null
         every { keystore.holdsEd25519Keys() } returns true
         every { keystore.legacyEd25519PublicKeyDer("xkey_key_$id") } returns pair.public.encoded
@@ -822,7 +829,8 @@ class KeySharingPendingIntentHandlerTest {
         every { keystore.rowKeyKind(id, any(), any(), any()) } answers { callOriginal() }
         every { keystore.holdsInternalKey(id) } returns false
         every { keystore.userKeyGeneration(id) } returns mapOf("keystore:xkey_credential_$id" to "1", "keystore:xkey_key_$id" to "1")
-        every { keystore.getPublicKeyDER(id, any()) } returns byteArrayOf(9, 9)
+        every { keystore.getPublicKeyDER(id, any(), any()) } returns byteArrayOf(9, 9)
+        every { keystore.getRecordedPublicKeyDER(id, any()) } returns byteArrayOf(9, 9)
         fakeSoftwareKeyStore(java.nio.file.Files.createTempDirectory("software-keys").toFile().apply { deleteOnExit() })
         tables.addKey(id, SharingPolicyType.PRIVATE, keyType = "fido2", publicKeyDer = null)
 

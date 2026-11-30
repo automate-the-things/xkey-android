@@ -24,6 +24,7 @@ import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkStatic
 import io.mockk.spyk
+import com.automatethethings.xkey.testing.releaseMocks
 import io.mockk.unmockkAll
 import io.mockk.verify
 import kotlinx.coroutines.test.runTest
@@ -120,7 +121,7 @@ class KeyPresenceUnreadableTest {
     @After
     fun tearDown() {
         com.automatethethings.xkey.crypto.PqcSoftwareKeyStore.clearSharedForTest()
-        unmockkAll()
+        releaseMocks()
     }
 
     /** The legacy general Ed25519 key and a credential share [GENERAL_AND_CREDENTIAL]. */
@@ -170,7 +171,7 @@ class KeyPresenceUnreadableTest {
                 "keyExists(GENERAL)" to { keystore.keyExists(id, UserKeyKind.GENERAL) },
                 "keySecurityLevel(GENERAL)" to { keystore.keySecurityLevel(id, UserKeyKind.GENERAL) },
                 "generalKeySecurityLevel" to { keystore.generalKeySecurityLevel(id) },
-                "getPublicKeyPEM(exportKind)" to { keystore.getPublicKeyPEM(id, keystore.exportKind(id)) }
+                "getRecordedPublicKeyPEM(exportKind)" to { keystore.getRecordedPublicKeyPEM(id, keystore.exportKind(id)) }
             )
             for ((name, path) in paths) assertRefuses("$name of $id", path)
         }
@@ -190,7 +191,7 @@ class KeyPresenceUnreadableTest {
             assertTrue("$id shared with an unreadable store: $failure", failure is KeyPresenceUnreadableException)
             assertFalse("$id read its software key", softwareRead)
         }
-        verify(exactly = 0) { keystore.getPublicKeyPEM(any(), any()) }
+        verify(exactly = 0) { keystore.getPublicKeyPEM(any(), any(), any()) }
     }
 
     /**
@@ -283,7 +284,7 @@ class KeyPresenceUnreadableTest {
                     "soleKind" to { keystore.soleKind(id) },
                     "userKeyIdInUse" to { keystore.userKeyIdInUse(id) },
                     "holdsAnyKey" to { keystore.holdsAnyKey(id) },
-                    "getPublicKeyPEM(GENERAL)" to { keystore.getPublicKeyPEM(id, UserKeyKind.GENERAL) }
+                    "getRecordedPublicKeyPEM(GENERAL)" to { keystore.getRecordedPublicKeyPEM(id, UserKeyKind.GENERAL) }
                 )
                 for ((name, path) in paths) assertRefuses("$backend: $name of $id", path)
             }

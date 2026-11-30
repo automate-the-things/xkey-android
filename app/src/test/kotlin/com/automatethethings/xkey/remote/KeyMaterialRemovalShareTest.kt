@@ -27,7 +27,7 @@ import com.automatethethings.xkey.storage.entity.SharingPolicyType
 import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
-import io.mockk.unmockkAll
+import com.automatethethings.xkey.testing.releaseMocks
 import io.mockk.verify
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
@@ -70,7 +70,7 @@ class KeyMaterialRemovalShareTest {
 
     @After
     fun tearDown() {
-        unmockkAll()
+        releaseMocks()
     }
 
     private fun session(s: ScriptedMessageSender, stillCurrent: (ShareSession) -> Boolean): ShareSession {
@@ -171,7 +171,7 @@ class KeyMaterialRemovalShareTest {
     @Test
     fun `a discovered ephemeral key whose share waits while file encryption completes sends nothing`() = runTest {
         val keystore = mockk<KeystoreManager>(relaxed = true)
-        every { keystore.getPublicKeyDER(any(), any()) } returns ByteArray(91) { 1 }
+        every { keystore.getPublicKeyDER(any(), any(), any()) } returns ByteArray(91) { 1 }
         coEvery { keystore.performECDH(any(), any()) } returns ByteArray(32) { 2 }
         val generated = CompletableFuture<String>()
         val release = CountDownLatch(1)

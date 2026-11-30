@@ -365,32 +365,31 @@ class RequestHandlerBiometricGateTest {
     /**
      * The same request with an activity attached takes the crypto-bound
      * branch: the key was created while verification was disabled, so it is
-     * not bound to an authenticator and the signature object is already
-     * usable. No prompt is shown, and the response must still report the
-     * verification the caller asked for.
+     * not bound to an authenticator and signs without a prompt. With no
+     * verification window or approved session, that silent signature is not
+     * evidence the user was verified: the request prompts. On a device where
+     * the prompt cannot succeed, it answers with an error and no signature.
      */
     @Test
-    fun signThroughTheActivityHelperSignsWithoutShowingAPrompt() {
+    fun signThroughTheActivityHelperPromptsForAnUnboundKey() {
+        assumeNoUsableBiometric()
         val credentialId = generateCredential("uv-sign-$runId")
 
         withActivityAttached {
             handler.updateSettings(verificationRequired())
 
-            val result = call(
+            val response = call(
                 "sign",
                 JSONObject()
                     .put("credentialId", credentialId)
                     .put("dataHash", b64(randomNonce()))
                     .put("userVerificationRequired", true)
-            ).ok()
-
-            assertTrue(
-                "a signature must come back",
-                result.getString("signature").isNotEmpty()
             )
+
+            assertTrue("a silent signature must not stand unverified", response.isError())
             assertTrue(
-                "the crypto-bound path reports the user as verified",
-                result.getBoolean("userVerified")
+                "a prompt that cannot run must not be reported as a missing activity",
+                !response.errorMessage().contains("No activity")
             )
         }
     }

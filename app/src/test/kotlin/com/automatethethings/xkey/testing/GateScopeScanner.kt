@@ -29,6 +29,11 @@ package com.automatethethings.xkey.testing
  * A crypto call is gated only when it lies inside the block of a gate whose
  * key id matches the call's first argument. A call after a closed gate block,
  * or inside a gate on another key, is ungated however close it sits.
+ *
+ * The sweeps find crypto calls on every name the source binds to the
+ * crypto class ([receivers]), not on one spelling of it, so a call on
+ * `val manager = KeystoreManager(context)` is swept like one on
+ * `keystoreManager`.
  */
 class GateScopeScanner(private val source: String, gateNames: List<String>) {
 
@@ -41,8 +46,14 @@ class GateScopeScanner(private val source: String, gateNames: List<String>) {
     /** A gate call; [body] is the offsets of its block, braces included. */
     data class Gate(val name: String, val keyId: String, val line: Int, val offset: Int, val body: IntRange)
 
-    /** A function declaration with a body; [body] is the offsets of that body. */
-    data class Function(val name: String, val offset: Int, val body: IntRange, val isPrivate: Boolean)
+    /** A function declaration with a body; [body] is the offsets of that body, [parameters] its parameter names in order. */
+    data class Function(
+        val name: String,
+        val offset: Int,
+        val body: IntRange,
+        val isPrivate: Boolean,
+        val parameters: List<String> = emptyList()
+    )
 
     private val masker = Masker(source)
 
@@ -80,21 +91,106 @@ class GateScopeScanner(private val source: String, gateNames: List<String>) {
 
     /**
      * Whether [call] sits in a private helper whose every call is in the block
-     * of a gate on a key the helper call is passed. A helper never called, or
-     * referenced as a value (`::helper`), is not gated.
+     * of a gate on the key the helper call passes for the parameter [call]'s
+     * key is made from. The argument is mapped to that parameter by position
+     * or by name: a gate on `a` around `helper(a, b)` does not cover a use of
+     * the helper's second parameter. A helper never called, referenced as a
+     * value (`::helper`), or using a key made from none of its parameters, is
+     * not gated.
      */
     fun isGatedThroughHelper(call: Call): Boolean {
         val helper = enclosingFunction(call.offset)?.takeIf { it.isPrivate } ?: return false
+        val keyParameters = keyParameters(helper, call.keyId)
+        if (keyParameters.isEmpty()) return false
         val name = Regex.escape(helper.name)
         if (Regex("""::\s*$name\b""").containsMatchIn(code)) return false
         val uses = Regex("""\b$name\s*\(""").findAll(code)
             .filter { it.range.first !in helper.body && !isDeclared(it.range.first) }
             .toList()
         return uses.isNotEmpty() && uses.all { use ->
-            val passed = arguments(use.range.last).ranges.map { unnamed(text(it)) }
+            val passed = passedFor(arguments(use.range.last), keyParameters, helper.parameters)
             gatesAround(use.range.first).any { gate -> passed.any { sameKey(gate.keyId, it) } }
         }
     }
+
+    /**
+     * Whether [call] sits in an `internal` helper whose every use in
+     * [module] (this file's scanner and every other main source file the
+     * helper is visible to) is in the block of a gate on the key the use
+     * passes for the parameter [call]'s key is made from. An internal helper
+     * can be called from any file of the module, so one ungated use in any
+     * of them, a reference as a value, or no use at all leaves it ungated.
+     */
+    fun isGatedThroughInternalHelper(call: Call, module: List<GateScopeScanner>): Boolean {
+        val helper = enclosingFunction(call.offset)?.takeIf { !it.isPrivate } ?: return false
+        val lineStart = code.lastIndexOf('\n', helper.offset) + 1
+        if (!Regex("""\binternal\b""").containsMatchIn(code.substring(lineStart, helper.offset))) return false
+        val keyParameters = keyParameters(helper, call.keyId)
+        if (keyParameters.isEmpty()) return false
+        val name = Regex.escape(helper.name)
+        if (module.any { Regex("""::\s*$name\b""").containsMatchIn(it.code) }) return false
+        val uses = module.flatMap { scanner ->
+            Regex("""\b$name\s*\(""").findAll(scanner.code)
+                .filter { !(scanner === this && it.range.first in helper.body) && !scanner.isDeclared(it.range.first) }
+                .map { scanner to it }
+                .toList()
+        }
+        return uses.isNotEmpty() && uses.all { (scanner, use) ->
+            val passed = scanner.passedFor(scanner.arguments(use.range.last), keyParameters, helper.parameters)
+            scanner.gatesAround(use.range.first).any { gate -> passed.any { sameKey(gate.keyId, it) } }
+        }
+    }
+
+    /**
+     * The names this source binds to [type]: declared with it (`name: Type`),
+     * made from it (`val name = Type(...)`, `by lazy { Type(...) }`), or read
+     * from a name already bound (`val name = app.keystoreManager`). The
+     * type's conventional name (`keystoreManager` for `KeystoreManager`)
+     * always counts, for a property this source inherits.
+     */
+    fun receivers(type: String): Set<String> {
+        val t = Regex.escape(type)
+        val names = mutableSetOf(type.replaceFirstChar(Char::lowercaseChar))
+        Regex("""\b(\w+)\s*:\s*$t\b(?!\s*\.)""").findAll(code).forEach { names += it.groupValues[1] }
+        Regex("""\b(?:val|var)\s+(\w+)\s*(?::[^=\n]*)?(?:=|by\s+lazy\s*\{)\s*$t\s*\(""").findAll(code)
+            .forEach { names += it.groupValues[1] }
+        val reads = Regex("""\b(?:val|var)\s+(\w+)\s*(?::[^=\n]*)?=\s*([^\n]*?)\s*$""", RegexOption.MULTILINE).findAll(code)
+            .mapNotNull { m -> Regex("""(?<![\w])(\w+)(?:!!)?$""").find(m.groupValues[2])?.let { m.groupValues[1] to it.groupValues[1] } }
+            .toList()
+        while (reads.any { (name, read) -> read in names && names.add(name) }) Unit
+        return names
+    }
+
+    /** Every call of one of [methods] (a regex alternation) on a name bound to [type] ([receivers]), or on a [type] made in place. */
+    fun callsOn(type: String, methods: String): List<Call> = calls(Regex(receiverCall(type, receivers(type), methods)))
+
+    /**
+     * The parameters of [helper] the key expression [keyId] is made from:
+     * named in it, or in the initializer of a local it names, at any depth.
+     * A parameter a local of the same name shadows does not count.
+     */
+    private fun keyParameters(helper: Function, keyId: String): Set<String> {
+        val body = code.substring(helper.body.first, helper.body.last + 1)
+        val locals = Regex("""\b(?:val|var)\s+(\w+)\s*(?::[^=\n]*)?=([^\n]*)""").findAll(body)
+            .map { it.groupValues[1] to it.groupValues[2] }.toList()
+        val names = identifiers(keyId).toMutableSet()
+        while (locals.any { (local, init) -> local in names && names.addAll(identifiers(init)) }) Unit
+        val shadowed = locals.map { it.first }.toSet()
+        return helper.parameters.filter { it in names && it !in shadowed }.toSet()
+    }
+
+    /** The arguments a helper call passes for [wanted], mapped by name, or by position among the unnamed ones. */
+    private fun passedFor(args: Arguments, wanted: Set<String>, parameters: List<String>): List<String> {
+        val texts = args.ranges.map(::text)
+        val named = texts.mapNotNull { arg -> NAMED.find(arg)?.let { it.groupValues[1] to it.groupValues[2].trim() } }.toMap()
+        val positional = texts.takeWhile { NAMED.find(it) == null }
+        return wanted.mapNotNull { p -> named[p] ?: positional.getOrNull(parameters.indexOf(p)) }
+    }
+
+    /** The bare names in [expression]: no member after a `.`, nothing in a string. */
+    private fun identifiers(expression: String): Set<String> =
+        Regex("""(?<![.\w])[A-Za-z_]\w*""").findAll(expression.replace(Regex(""""(?:\\.|[^"\\])*""""), " "))
+            .map { it.value }.toSet()
 
     private class Arguments(val ranges: List<IntRange>, val close: Int)
 
@@ -142,10 +238,12 @@ class GateScopeScanner(private val source: String, gateNames: List<String>) {
 
     private fun findFunctions(): List<Function> =
         Regex("""\bfun\s+(<[^>]*>\s*)?(?:[\w.<>?, ]+\.)?`?(\w+)`?\s*\(""").findAll(code).mapNotNull { m ->
-            val body = bodyAfter(arguments(m.range.last).close + 1) ?: return@mapNotNull null
+            val args = arguments(m.range.last)
+            val body = bodyAfter(args.close + 1) ?: return@mapNotNull null
             val lineStart = code.lastIndexOf('\n', m.range.first) + 1
             val isPrivate = Regex("""\bprivate\b""").containsMatchIn(code.substring(lineStart, m.range.first))
-            Function(m.groupValues[2], m.range.first, body, isPrivate)
+            val parameters = args.ranges.mapNotNull { PARAMETER.find(text(it))?.groupValues?.get(1) }
+            Function(m.groupValues[2], m.range.first, body, isPrivate, parameters)
         }.toList()
 
     /** The body after a function's parameter list closes at [from] - 1: a block, an expression, or none. */
@@ -354,6 +452,24 @@ class GateScopeScanner(private val source: String, gateNames: List<String>) {
         fun sameKey(gate: String, call: String): Boolean =
             gate.filterNot(Char::isWhitespace) == call.filterNot(Char::isWhitespace)
 
+        /**
+         * A call of one of [methods] (a regex alternation) on one of
+         * [receivers], or on a [type] made in place (`KeystoreManager(ctx).sign(`),
+         * as a pattern for [calls].
+         */
+        fun receiverCall(type: String, receivers: Set<String>, methods: String): String {
+            val names = receivers.sortedByDescending { it.length }.map(Regex::escape) + """${Regex.escape(type)}\([^)]*\)"""
+            return """\b(${names.joinToString("|")})\s*\.($methods)\("""
+        }
+
         private fun unnamed(argument: String): String = argument.replace(Regex("""^\w+\s*=(?!=)\s*"""), "").trim()
+
+        /** A named argument: `name = value`. */
+        private val NAMED = Regex("""^(\w+)\s*=(?!=)\s*(.*)$""", RegexOption.DOT_MATCHES_ALL)
+
+        /** A parameter declaration's name, past annotations and modifiers. */
+        private val PARAMETER = Regex(
+            """^(?:@[\w.]+(?:\([^)]*\))?\s+)*(?:(?:vararg|noinline|crossinline|private|internal|protected|override|val|var)\s+)*`?(\w+)`?\s*:"""
+        )
     }
 }

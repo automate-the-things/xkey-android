@@ -38,7 +38,7 @@ import com.google.android.material.floatingactionbutton.ExtendedFloatingActionBu
 import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
-import io.mockk.unmockkAll
+import com.automatethethings.xkey.testing.releaseMocks
 import io.mockk.verify
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -93,7 +93,7 @@ class PasswordManagementActivityTest {
     @After
     fun tearDown() {
         PasswordManagementActivity.repositoryForTest = null
-        unmockkAll()
+        releaseMocks()
     }
 
     @Test

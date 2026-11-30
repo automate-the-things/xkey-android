@@ -18,6 +18,7 @@ import androidx.annotation.StringRes
 import com.automatethethings.xkey.R
 import com.automatethethings.xkey.ca.AndroidCA
 import com.automatethethings.xkey.crypto.KeyPresenceUnreadableException
+import com.automatethethings.xkey.crypto.KeyUsePermit
 import com.automatethethings.xkey.crypto.KeystoreManager
 import com.automatethethings.xkey.crypto.SoftwareKey
 import com.automatethethings.xkey.crypto.UserKeyKind
@@ -78,20 +79,48 @@ inline fun <T : Any> KeyRead<T>.orRefuse(@StringRes unavailable: Int?, refuse: (
     }
 
 /**
- * A key's public key, DER-encoded, read by a screen ([readRefusingUnreadable]):
- * the co-sign screen's QRs name their key by this key's fingerprint.
+ * The one read of a public key that leaves the app (a copied PEM, a contacts
+ * QR, a co-sign QR's or witness's fingerprint): the key's validated public
+ * key, read inside its use gate ([KeyPolicyStore.withUsableKey]) with the
+ * gate's permit ([KeystoreManager.getPublicKeyDER]). A software ML-DSA key's
+ * sealed record is opened and checked, so a record whose clear public key
+ * was substituted, or an obsolete record put back under the alias, is
+ * refused ([KeyRead.Unavailable]), never published under the key's
+ * identity. A key whose delete was acknowledged is refused by the gate
+ * before anything is opened. The clear public key a record lists
+ * ([KeystoreManager.getRecordedPublicKeyDER]) only identifies a key (its
+ * kind, its owner, its tag) and is never exported.
  */
-fun KeystoreManager.readOwnPublicKeyDer(keyId: String, kind: UserKeyKind): KeyRead<ByteArray> =
-    readRefusingUnreadable { getPublicKeyDER(keyId, kind) }
+private suspend fun <T : Any> KeystoreManager.readExported(
+    gate: KeyPolicyStore,
+    keyId: String,
+    kind: UserKeyKind,
+    read: KeystoreManager.(KeyUsePermit) -> T?
+): T? =
+    try {
+        gate.withUsableKey(keyId, kind) { permit -> read(permit) }
+    } catch (e: KeyPolicyStore.KeyDeletedException) {
+        null
+    }
 
 /**
- * The one read of a key's public key by a screen (the key detail screen's
- * copy and the contacts screen's QR export): the key's one namespace
- * ([KeystoreManager.soleKind]) and its PEM, through [readRefusingUnreadable].
- * Unavailable is no public key (none in one namespace, or an id both hold);
- * Unreadable is a store the key could live in that cannot be read. The
- * screen takes it through [orRefuse], never an exception out of its button
- * or coroutine, and never a fallback to another namespace.
+ * A key's public key, DER-encoded, as it leaves the app ([readExported]),
+ * through [readRefusingUnreadable]: the co-sign screen's QRs and its
+ * witness name their key by this key's fingerprint.
+ */
+suspend fun KeystoreManager.readOwnPublicKeyDer(gate: KeyPolicyStore, keyId: String, kind: UserKeyKind): KeyRead<ByteArray> =
+    readRefusingUnreadable { readExported(gate, keyId, kind) { permit -> getPublicKeyDER(keyId, kind, permit) } }
+
+/**
+ * The one read of a key's public key by a screen that exports it (the key
+ * detail screen's copy and the contacts screen's QR export): the key's one
+ * namespace ([KeystoreManager.soleKind]) and its validated PEM
+ * ([readExported], inside the key's use gate), through [readRefusingUnreadable].
+ * Unavailable is no public key (none in one namespace, an id both hold, a
+ * software record that does not open, or a deleted key); Unreadable is a
+ * store the key could live in that cannot be read. The screen takes it
+ * through [orRefuse], never an exception out of its button or coroutine,
+ * and never a fallback to another namespace.
  *
  * The root and intermediate CA keys are listed by their raw Keystore
  * aliases ([CA_KEY_ALIASES]) and are no user key. A user key may hold such
@@ -100,11 +129,11 @@ fun KeystoreManager.readOwnPublicKeyDer(keyId: String, kind: UserKeyKind): KeyRe
  * ([caPublicKeyPem]) is read only when neither namespace holds the id. The
  * alias resolves in no namespace for any write, delete or private-key use.
  */
-fun KeystoreManager.readOwnPublicKey(keyId: String): KeyRead<String> =
+suspend fun KeystoreManager.readOwnPublicKey(gate: KeyPolicyStore, keyId: String): KeyRead<String> =
     readRefusingUnreadable {
         val kind = soleKind(keyId)
         when {
-            kind != null -> getPublicKeyPEM(keyId, kind)
+            kind != null -> readExported(gate, keyId, kind) { permit -> getPublicKeyPEM(keyId, kind, permit) }
             keyId in CA_KEY_ALIASES && UserKeyKind.entries.none { holdsUserKey(keyId, it) } -> caPublicKeyPem(keyId)
             else -> null
         }
@@ -165,15 +194,15 @@ suspend fun KeyPolicyStore.readShareable(
     softwareKey: (String) -> SoftwareKey?
 ): ShareableKey {
     val kind = keystore.rowOwnerKind(context, keyId, row)
-    return withUsableKey(keyId, kind) {
+    return withUsableKey(keyId, kind) { permit ->
         val software = softwareKey(keyId)
         when {
             software != null && kind != UserKeyKind.GENERAL -> {
                 software.material.fill(0)
-                ShareableKey(null, keystore.getPublicKeyPEM(keyId, kind))
+                ShareableKey(null, keystore.getPublicKeyPEM(keyId, kind, permit))
             }
             software != null -> ShareableKey(software, null)
-            else -> ShareableKey(null, keystore.getPublicKeyPEM(keyId, kind))
+            else -> ShareableKey(null, keystore.getPublicKeyPEM(keyId, kind, permit))
         }
     }
 }

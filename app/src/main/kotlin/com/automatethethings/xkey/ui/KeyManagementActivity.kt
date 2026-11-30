@@ -58,6 +58,7 @@ import com.automatethethings.xkey.crypto.KeystoreManager
 import com.automatethethings.xkey.crypto.MlDsaParameterSet
 import com.automatethethings.xkey.crypto.PqcBacking
 import com.automatethethings.xkey.crypto.PqcHardware
+import com.automatethethings.xkey.crypto.createKeyAndCommit
 import com.automatethethings.xkey.crypto.generateMlDsaKeyAndCommit
 import com.automatethethings.xkey.crypto.publicKeySizeBits
 import com.automatethethings.xkey.storage.KeyStoreSyncManager
@@ -1207,12 +1208,13 @@ class KeyManagementActivity : AppCompatActivity() {
                 val mlDsaSet = KeyCreationAlgorithms.mlDsaSet(algorithm)
                 // The material write and its row insert in the store's one
                 // serialisation of this id's key material (#193 r8).
-                keyPolicyStore.withKeyMaterial(keyId, com.automatethethings.xkey.storage.keyMaterialDeleter(this@KeyManagementActivity, keystoreManager)) {
+                keyPolicyStore.withKeyMaterial(keyId, com.automatethethings.xkey.storage.keyMaterialDeleter(this@KeyManagementActivity, keystoreManager)) { held ->
                     if (mlDsaSet != null) {
                         // The ML-DSA path stores its own row with the key it makes.
                         createMlDsaKeyRow(
                             keystoreManager,
                             keyPolicyStore,
+                            held,
                             keyId,
                             mlDsaSet,
                             backing ?: PqcBacking.SOFTWARE,
@@ -1220,10 +1222,16 @@ class KeyManagementActivity : AppCompatActivity() {
                         ) { der -> entity(der, mlDsaSet.publicKeyBytes * 8) }
                         return@withKeyMaterial
                     }
+                    // Generation, its row and its audit entry as one step: a key
+                    // whose row cannot be stored, or whose screen closes, is not left behind.
+                    createKeyAndCommit(
+                        held,
+                        generate = {
                     when (keyType) {
                         "signing", "tls", "ssh" -> {
-                            publicKeyDer = keystoreManager.generateKeyForAlgorithm(keyId, algorithm, authDuration)
-                            keySizeBits = publicKeySizeBits(publicKeyDer)
+                            val der = keystoreManager.generateKeyForAlgorithm(keyId, algorithm, authDuration)
+                            publicKeyDer = der
+                            keySizeBits = publicKeySizeBits(der)
                                 ?: nominalKeySizeBits(algorithm)
                         }
                         "encryption" -> {
@@ -1231,12 +1239,13 @@ class KeyManagementActivity : AppCompatActivity() {
                             // still read back off the key rather than assumed, so a
                             // row can never describe something that was not produced.
                             val requestedBits = KeyCreationAlgorithms.oaepModulusBits(algorithm)
-                            publicKeyDer = keystoreManager.generateRSAEncryptionKey(
+                            val der = keystoreManager.generateRSAEncryptionKey(
                                 keyId,
                                 requestedBits,
                                 authDuration
                             )
-                            keySizeBits = publicKeySizeBits(publicKeyDer) ?: requestedBits
+                            publicKeyDer = der
+                            keySizeBits = publicKeySizeBits(der) ?: requestedBits
                         }
                         "secret" -> {
                             keySizeBits = KeyCreationAlgorithms.aesKeyBits(algorithm)
@@ -1244,11 +1253,24 @@ class KeyManagementActivity : AppCompatActivity() {
                         }
                         "hmac" -> {
                             keySizeBits = KeyCreationAlgorithms.hmacKeyBits(algorithm)
-                            keystoreManager.generateHMACKey(keyId, algorithm)
+                            keystoreManager.generateHMACKey(keyId, algorithm, authDuration)
                         }
                     }
-
-                    keyPolicyStore.insertKey(entity(publicKeyDer, keySizeBits))
+                            Unit
+                        },
+                        discard = { keystoreManager.discardGeneratedKey(KeystoreManager.generalKeyAlias(keyId)) },
+                        commit = { keyPolicyStore.insertKey(entity(publicKeyDer, keySizeBits)) },
+                        audit = {
+                            com.automatethethings.xkey.audit.AuditLogger.logKeyCreated(
+                                keyId = keyId,
+                                keyLabel = label,
+                                keyType = keyType,
+                                algorithm = algorithm,
+                                strongBox = runCatching { keystoreManager.generalKeySecurityLevel(keyId) }.getOrNull() ==
+                                    com.automatethethings.xkey.crypto.KeySecurityLevel.STRONGBOX
+                            )
+                        }
+                    )
                 }
                 Snackbar.make(rootLayout, getString(R.string.key_create_success), Snackbar.LENGTH_SHORT).show()
             } catch (e: Exception) {
@@ -1896,13 +1918,14 @@ internal val UserKeyDelete.refusal: Int?
 internal suspend fun createMlDsaKeyRow(
     keystoreManager: KeystoreManager,
     store: KeyPolicyStore,
+    held: KeyPolicyStore.KeyMaterialHeld,
     keyId: String,
     set: MlDsaParameterSet,
     backing: PqcBacking,
     authDurationSeconds: Int,
     row: (ByteArray) -> KeyEntity
 ): ByteArray =
-    keystoreManager.generateMlDsaKeyAndCommit(keyId, set, backing, authDurationSeconds) { publicKeyDer ->
+    keystoreManager.generateMlDsaKeyAndCommit(held, keyId, set, backing, authDurationSeconds) { publicKeyDer ->
         store.insertKey(row(publicKeyDer))
         publicKeyDer
     }

@@ -15,6 +15,8 @@
 
 package com.automatethethings.xkey.ui
 
+import com.automatethethings.xkey.testing.ReleaseMocks
+import org.junit.Rule
 import com.automatethethings.xkey.storage.InternalKeyException
 import com.automatethethings.xkey.storage.KeyMaterial
 import com.automatethethings.xkey.storage.KeyPolicyStore
@@ -42,6 +44,9 @@ import java.io.File
  * [InternalKeyException] refusal into [UserKeyDelete.PROTECTED].
  */
 class UserKeyDeleteTest {
+    @get:Rule
+    val releaseMocks = ReleaseMocks()
+
 
     private val dao = mockk<KeyPolicyDao>(relaxed = true) {
         // No earlier delete of any id is owed.

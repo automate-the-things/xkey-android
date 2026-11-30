@@ -1,5 +1,7 @@
 package com.automatethethings.xkey.settings
 
+import com.automatethethings.xkey.testing.ReleaseMocks
+import org.junit.Rule
 import android.content.SharedPreferences
 import io.mockk.every
 import io.mockk.mockk
@@ -18,6 +20,9 @@ import org.junit.Test
  * over every pairing. Only the display list reads it as empty.
  */
 class PairedDeviceStoreReadTest {
+    @get:Rule
+    val releaseMocks = ReleaseMocks()
+
 
     private val unreadable = mockk<SharedPreferences>(relaxed = true).also {
         every { it.getString(any(), any()) } throws SecurityException("keystore unavailable")

@@ -30,7 +30,7 @@ import io.mockk.mockk
 import io.mockk.mockkObject
 import io.mockk.mockkStatic
 import io.mockk.spyk
-import io.mockk.unmockkAll
+import com.automatethethings.xkey.testing.releaseMocks
 import java.io.File
 import java.io.IOException
 import kotlinx.coroutines.test.runTest
@@ -85,7 +85,7 @@ class PivSlotReplaceFailureTest {
     fun tearDown() {
         PqcHardware.backend = savedBackend
         PqcSoftwareKeyStore.clearSharedForTest()
-        unmockkAll()
+        releaseMocks()
     }
 
     @Test
@@ -195,14 +195,14 @@ class PivSlotReplaceFailureTest {
         assertEquals(setOf("generateKeyLocked"), enclosingFunctions(text, Regex("""(?<!fun )\bslotKeyMaker\(""")).toSet())
 
         val locked = body(text, "generateKeyLocked")
-        val guard = locked.indexOf("replaceSlotKey(slot)")
+        val guard = locked.indexOf("replaceSlotKey(slot, permit)")
         assertTrue("generateKeyLocked replaces through replaceSlotKey", guard >= 0)
         assertTrue("the key is made inside replaceSlotKey", guard < locked.indexOf("makeKey()"))
         assertTrue("the row is written inside replaceSlotKey", guard < locked.indexOf("pivSlotDao.upsert("))
 
         val replace = body(text, "replaceSlotKey")
         assertTrue("every failure, cancellation included, is caught", replace.contains("catch (e: Throwable)"))
-        assertTrue("the failure path empties the slot", replace.contains("discardUnrecordedKey(slot)"))
+        assertTrue("the failure path empties the slot", replace.contains("discardUnrecordedKey(slot, permit)"))
         assertTrue("the failure path cannot be cancelled", replace.contains("withContext(NonCancellable)"))
 
         val discard = body(text, "discardUnrecordedKey")

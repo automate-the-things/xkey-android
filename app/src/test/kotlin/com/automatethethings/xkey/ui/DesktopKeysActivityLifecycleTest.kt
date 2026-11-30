@@ -29,7 +29,7 @@ import io.mockk.Called
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.mockk
-import io.mockk.unmockkAll
+import com.automatethethings.xkey.testing.releaseMocks
 import io.mockk.verify
 import kotlinx.coroutines.CompletableDeferred
 import org.junit.After
@@ -67,7 +67,7 @@ class DesktopKeysActivityLifecycleTest {
     }
 
     @After
-    fun tearDown() = unmockkAll()
+    fun tearDown() = releaseMocks()
 
     private fun DesktopKeysActivity.assertNoSession() {
         assertFalse(shown(R.id.desktopKeysProgress))

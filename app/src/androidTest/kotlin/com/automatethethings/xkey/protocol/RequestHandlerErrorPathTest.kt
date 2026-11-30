@@ -1371,7 +1371,9 @@ class RequestHandlerErrorPathTest {
      * handler-wide peer never stands in for it.
      */
     private fun servedCaller(): CoroutineContext =
-        RequestHandler.servedConnection(SessionBindingProvider { null }, servedPeer, "test:connection")
+        RequestHandler.servedConnection(SessionBindingProvider { null }, servedPeer, "test:connection") +
+            // The reply scope a served transport installs around a request.
+            com.automatethethings.xkey.remote.SharePermissionLedger.ReplyScope()
 
     /**
      * Returns the result of a successful response.

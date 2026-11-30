@@ -14,6 +14,8 @@
  */
 package com.automatethethings.xkey.ui
 
+import com.automatethethings.xkey.testing.ReleaseMocks
+import org.junit.Rule
 import com.automatethethings.xkey.protocol.ErrorCodes
 import com.automatethethings.xkey.protocol.ProtocolException
 import com.automatethethings.xkey.protocol.RemoteAttestKeyResult
@@ -46,6 +48,9 @@ import java.util.Base64
 
 /** JVM tests for [DesktopKeysController], the view-free half of the desktop keys screen. */
 class DesktopKeysControllerTest {
+    @get:Rule
+    val releaseMocks = ReleaseMocks()
+
 
     private val tpm = RemoteBackendInfo(
         name = "tpm2", type = "tpm2", hardwareBacked = true, signing = true, decryption = true,

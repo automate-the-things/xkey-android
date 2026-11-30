@@ -18,7 +18,7 @@ import android.content.ContentResolver
 import android.net.Uri
 import io.mockk.every
 import io.mockk.mockk
-import io.mockk.unmockkAll
+import com.automatethethings.xkey.testing.releaseMocks
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -49,7 +49,7 @@ class MediaHasherUriTest {
 
     @After
     fun tearDown() {
-        unmockkAll()
+        releaseMocks()
     }
 
     /** A stream that records whether the hasher closed it. */

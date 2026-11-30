@@ -25,7 +25,7 @@ import com.automatethethings.xkey.transport.StreamMessageFraming
 import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
-import io.mockk.unmockkAll
+import com.automatethethings.xkey.testing.releaseMocks
 import io.mockk.verify
 import kotlinx.coroutines.test.runTest
 import org.json.JSONArray
@@ -82,7 +82,7 @@ class SealStoreMethodsTest {
 
     @After
     fun tearDown() {
-        unmockkAll()
+        releaseMocks()
     }
 
     private suspend fun call(method: String, params: String? = null, on: SealStoreMethods = methods): Response =

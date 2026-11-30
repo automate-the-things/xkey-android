@@ -20,12 +20,16 @@ import com.automatethethings.xkey.crypto.KeystoreManager
 import com.automatethethings.xkey.crypto.SoftwareKeyStore
 import com.automatethethings.xkey.crypto.UserKeyKind
 import com.automatethethings.xkey.storage.KeyRead
+import com.automatethethings.xkey.storage.KeyPolicyStore
+import com.automatethethings.xkey.storage.dao.KeyPolicyDao
 import com.automatethethings.xkey.storage.readOwnPublicKey
+import io.mockk.coEvery
+import kotlinx.coroutines.runBlocking
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkStatic
 import io.mockk.spyk
-import io.mockk.unmockkAll
+import com.automatethethings.xkey.testing.releaseMocks
 import org.junit.After
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -48,6 +52,12 @@ class OwnPublicKeyExportTest {
     private val entries = hashSetOf("xkey_credential_$ID")
     private lateinit var keystore: KeystoreManager
     private lateinit var software: SoftwareKeyStore
+    private val gate = KeyPolicyStore(
+        mockk<KeyPolicyDao>(relaxed = true) { coEvery { deletion(any()) } returns null },
+        object : KeyPolicyStore.Transactor {
+            override suspend fun <T> run(block: suspend () -> T): T = block()
+        }
+    )
 
     @Before
     fun setUp() {
@@ -78,31 +88,31 @@ class OwnPublicKeyExportTest {
     @After
     fun tearDown() {
         com.automatethethings.xkey.crypto.PqcSoftwareKeyStore.clearSharedForTest()
-        unmockkAll()
+        releaseMocks()
     }
 
     @Test
     fun anUnreadableEd25519StoreIsARefusalNotACrash() {
         every { keystore.ed25519Prefs() } throws java.security.GeneralSecurityException("master key unavailable")
-        assertTrue(keystore.readOwnPublicKey(ID) == KeyRead.Unreadable)
+        assertTrue(runBlocking { keystore.readOwnPublicKey(gate, ID) } == KeyRead.Unreadable)
     }
 
     @Test
     fun anUnreadableSoftwareStoreIsARefusalNotACrash() {
         every { software.presence(any()) } returns KeyPresence.UNREADABLE
-        assertTrue(keystore.readOwnPublicKey(ID) == KeyRead.Unreadable)
+        assertTrue(runBlocking { keystore.readOwnPublicKey(gate, ID) } == KeyRead.Unreadable)
     }
 
     @Test
     fun aSoftwareKeyBesideACredentialExportsNoPublicKey() {
         every { software.presence(ID) } returns KeyPresence.PRESENT
-        assertTrue(keystore.readOwnPublicKey(ID) == KeyRead.Unavailable)
+        assertTrue(runBlocking { keystore.readOwnPublicKey(gate, ID) } == KeyRead.Unavailable)
     }
 
     @Test
     fun aReadableStoreExportsTheCredentialsPublicKey() {
-        every { keystore.getPublicKeyPEM(ID, UserKeyKind.CREDENTIAL) } returns "credential pem"
-        val read = keystore.readOwnPublicKey(ID)
+        every { keystore.getPublicKeyPEM(ID, UserKeyKind.CREDENTIAL, any()) } returns "credential pem"
+        val read = runBlocking { keystore.readOwnPublicKey(gate, ID) }
         assertTrue("$read", read is KeyRead.Value && read.value == "credential pem")
     }
 
@@ -124,8 +134,8 @@ class OwnPublicKeyExportTest {
             val at = source.indexOf(start)
             assertTrue("$file has $start", at >= 0)
             val body = source.substring(at, source.indexOf("\n    }\n", at))
-            assertTrue("$file reads through readOwnPublicKey", "readOwnPublicKey(" in body)
-            assertTrue("$file handles the refusal", "readOwnPublicKey(key.keyId).orRefuse(" in body)
+            assertTrue("$file reads through the gated readOwnPublicKey", "readOwnPublicKey(keyPolicyStore, key.keyId)" in body)
+            assertTrue("$file handles the refusal", ".orRefuse(" in body)
         }
         val resolvers = Regex("""\.(soleKind|exportKind|resolveKey|resolveKeystoreAlias|holdsUserKey|userKeyPresence|userKeyIdInUse)\(""")
         for (file in ui.walk().filter { it.extension == "kt" }) {

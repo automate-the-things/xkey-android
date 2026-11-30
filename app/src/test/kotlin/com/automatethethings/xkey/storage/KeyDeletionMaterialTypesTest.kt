@@ -28,7 +28,7 @@ import io.mockk.mockk
 import io.mockk.mockkConstructor
 import io.mockk.mockkStatic
 import io.mockk.spyk
-import io.mockk.unmockkAll
+import com.automatethethings.xkey.testing.releaseMocks
 import kotlinx.coroutines.async
 import kotlinx.coroutines.test.runCurrent
 import org.junit.After
@@ -118,7 +118,7 @@ class KeyDeletionMaterialTypesTest {
     fun tearDown() {
         com.automatethethings.xkey.crypto.PqcSoftwareKeyStore.clearSharedForTest()
         files.deleteRecursively()
-        unmockkAll()
+        releaseMocks()
     }
 
     private fun keystoreKey(alias: String, certificate: Boolean) {
@@ -378,8 +378,8 @@ class KeyDeletionMaterialTypesTest {
         val generalDer = byteArrayOf(1, 2, 3)
         keystoreKey("xkey_credential_k", certificate = true)
         keystoreKey("xkey_key_k", certificate = true)
-        every { keystore.getPublicKeyDER("k", UserKeyKind.GENERAL) } returns generalDer
-        every { keystore.getPublicKeyDER("k", UserKeyKind.CREDENTIAL) } returns byteArrayOf(9)
+        every { keystore.getRecordedPublicKeyDER("k", UserKeyKind.GENERAL) } returns generalDer
+        every { keystore.getRecordedPublicKeyDER("k", UserKeyKind.CREDENTIAL) } returns byteArrayOf(9)
 
         val unowned = tables.addKey("k", com.automatethethings.xkey.storage.entity.SharingPolicyType.PRIVATE, keyType = "fido2", publicKeyDer = byteArrayOf(7))
         org.junit.Assert.assertThrows(com.automatethethings.xkey.crypto.KeyOwnershipUnknownException::class.java) {
@@ -406,7 +406,7 @@ class KeyDeletionMaterialTypesTest {
         val store = tables.store()
         softwareKey("k")
         keystoreKey("xkey_credential_k", certificate = true)
-        every { keystore.getPublicKeyDER("k", UserKeyKind.CREDENTIAL) } returns byteArrayOf(9)
+        every { keystore.getRecordedPublicKeyDER("k", UserKeyKind.CREDENTIAL) } returns byteArrayOf(9)
 
         val row = tables.addKey("k", com.automatethethings.xkey.storage.entity.SharingPolicyType.PRIVATE, keyType = "symmetric")
         assertEquals(KeyPolicyStore.KeyDelete.DELETED, store.deleteKey("k", row, keyMaterialDeleter(context, keystore, row = tables.key("k"))))
@@ -430,8 +430,8 @@ class KeyDeletionMaterialTypesTest {
         val generalDer = byteArrayOf(1, 2, 3)
         keystoreKey("xkey_credential_k", certificate = true)
         keystoreKey("xkey_key_k", certificate = true)
-        every { keystore.getPublicKeyDER("k", UserKeyKind.GENERAL) } answers { generalDer.takeIf { "xkey_key_k" in entries } }
-        every { keystore.getPublicKeyDER("k", UserKeyKind.CREDENTIAL) } answers { byteArrayOf(9).takeIf { "xkey_credential_k" in entries } }
+        every { keystore.getRecordedPublicKeyDER("k", UserKeyKind.GENERAL) } answers { generalDer.takeIf { "xkey_key_k" in entries } }
+        every { keystore.getRecordedPublicKeyDER("k", UserKeyKind.CREDENTIAL) } answers { byteArrayOf(9).takeIf { "xkey_credential_k" in entries } }
         val row = tables.addKey("k", com.automatethethings.xkey.storage.entity.SharingPolicyType.PRIVATE, keyType = "fido2", publicKeyDer = generalDer)
 
         stuck += "xkey_credential_k"
@@ -498,8 +498,8 @@ class KeyDeletionMaterialTypesTest {
         val credentialCose = byteArrayOf(0xA5.toByte(), 1, 2)
         keystoreKey("xkey_credential_k", certificate = true)
         keystoreKey("xkey_key_k", certificate = true)
-        every { keystore.getPublicKeyDER("k", UserKeyKind.GENERAL) } returns byteArrayOf(1, 2, 3)
-        every { keystore.getPublicKeyDER("k", UserKeyKind.CREDENTIAL) } returns byteArrayOf(9)
+        every { keystore.getRecordedPublicKeyDER("k", UserKeyKind.GENERAL) } returns byteArrayOf(1, 2, 3)
+        every { keystore.getRecordedPublicKeyDER("k", UserKeyKind.CREDENTIAL) } returns byteArrayOf(9)
         every { keystore.getCOSEPublicKey("k", UserKeyKind.GENERAL) } returns byteArrayOf(0xA5.toByte(), 7)
         every { keystore.getCOSEPublicKey("k", UserKeyKind.CREDENTIAL) } returns credentialCose
         val row = tables.addKey(
@@ -645,9 +645,9 @@ class KeyDeletionMaterialTypesTest {
         assertEquals(UserKeyKind.CREDENTIAL, keystore.soleKind("c"))
 
         org.junit.Assert.assertThrows(KeyPolicyStore.KeyDeletedException::class.java) {
-            kotlinx.coroutines.runBlocking { store.withUsableKey("c", UserKeyKind.CREDENTIAL) { keystore.getPublicKeyDER("c", UserKeyKind.CREDENTIAL) } }
+            kotlinx.coroutines.runBlocking { store.withUsableKey("c", UserKeyKind.CREDENTIAL) { permit -> keystore.getPublicKeyDER("c", UserKeyKind.CREDENTIAL, permit) } }
         }
-        assertEquals(null, store.withUsableKey("c", UserKeyKind.GENERAL) { keystore.getPublicKeyDER("c", UserKeyKind.GENERAL) })
+        assertEquals(null, store.withUsableKey("c", UserKeyKind.GENERAL) { permit -> keystore.getPublicKeyDER("c", UserKeyKind.GENERAL, permit) })
     }
 
     /**

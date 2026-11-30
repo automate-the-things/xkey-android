@@ -21,7 +21,7 @@ import com.automatethethings.xkey.protocol.RpcId
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.spyk
-import io.mockk.unmockkAll
+import com.automatethethings.xkey.testing.releaseMocks
 import io.mockk.verify
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runCurrent
@@ -73,7 +73,7 @@ class RemoteBackupClientTest {
 
     @After
     fun tearDown() {
-        unmockkAll()
+        releaseMocks()
     }
 
     // --- Fixtures -----------------------------------------------------------

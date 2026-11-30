@@ -45,7 +45,7 @@ import com.automatethethings.xkey.transport.StreamMessageFraming
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkStatic
-import io.mockk.unmockkAll
+import com.automatethethings.xkey.testing.releaseMocks
 import io.mockk.verify
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
@@ -226,7 +226,7 @@ class PasswordStoreMethodsTest {
 
     @After
     fun tearDown() {
-        unmockkAll()
+        releaseMocks()
     }
 
     private suspend fun call(method: String, params: String? = null): Response =

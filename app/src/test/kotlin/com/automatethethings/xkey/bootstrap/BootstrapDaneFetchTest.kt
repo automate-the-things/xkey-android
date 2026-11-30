@@ -19,7 +19,7 @@ import com.automatethethings.xkey.settings.BootstrapMethod
 import com.automatethethings.xkey.settings.BootstrapSettingsData
 import io.mockk.every
 import io.mockk.mockkStatic
-import io.mockk.unmockkAll
+import com.automatethethings.xkey.testing.releaseMocks
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -62,7 +62,7 @@ class BootstrapDaneFetchTest {
     fun tearDown() {
         dns?.close()
         dns = null
-        unmockkAll()
+        releaseMocks()
     }
 
     /** A resolver that answers every TLSA query with one DANE-EE record. */

@@ -14,6 +14,7 @@
  */
 package com.automatethethings.xkey.media
 
+import com.automatethethings.xkey.testing.ReleaseMocks
 import android.app.Application
 import android.content.ContentResolver
 import android.net.Uri
@@ -36,6 +37,9 @@ import java.io.ByteArrayInputStream
 @RunWith(RobolectricTestRunner::class)
 @Config(application = Application::class, sdk = [34])
 class XmpMetadataHelperTest {
+    @get:Rule
+    val releaseMocks = ReleaseMocks()
+
 
     /** A JPEG with [data] embedded, served by a resolver that types it [type]. */
     private fun assertEmbeddedSignatureFound(type: String?) {

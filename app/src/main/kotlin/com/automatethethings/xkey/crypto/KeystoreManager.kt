@@ -141,6 +141,58 @@ class HmacResult(val mac: ByteArray, val algorithm: String)
 class DecryptResult(val plaintext: ByteArray, val algorithm: String)
 
 /**
+ * The key under [alias] needs the user's authentication for each use (no
+ * time window), and the operation asked of it cannot carry that
+ * authentication: the prompt activity binds only a Signature as its
+ * CryptoObject, so only a signature's prompt authorizes a key's operation.
+ * Such a key can never decrypt, encrypt or agree a key; one made with a
+ * time-window setting can.
+ */
+class PerOperationKeyException(
+    val alias: String
+) : XKeyCryptoException(
+    "The key under $alias needs authentication bound to each use, which this operation cannot prompt for; " +
+        "create the key with a time-window authentication setting"
+)
+
+/**
+ * The one retry of a key operation that is not a signature (decrypt,
+ * encrypt, key agreement) when its key needs fresh user authentication.
+ * [use] runs silently first (`prompted` false). Should it refuse with
+ * [BiometricRequiredException]:
+ *
+ * - a key bound to each use ([isPerOperationKey] of [alias]) is refused
+ *   with [PerOperationKeyException] and no prompt, since the prompt these
+ *   operations reach binds no Cipher or KeyAgreement as its CryptoObject
+ *   (the prompt activity binds only a Signature);
+ * - any other key gets one [authenticate], a prompt with no CryptoObject
+ *   that opens the key's time window, and [use] runs once more with
+ *   `prompted` true. [authenticate] runs outside any use gate [use]
+ *   takes, so nothing of the key is held while the prompt waits; [use]
+ *   checks, after a prompt, that the key is still the one selected
+ *   before it.
+ *
+ * A cancelled or failed prompt ends the operation with its own
+ * exception; a second refusal ends it with [BiometricRequiredException].
+ *
+ * An extension, not a member, so the decision runs the same wherever the
+ * manager is stood in for.
+ */
+suspend fun <T> KeystoreManager.useWithAuthentication(
+    alias: String,
+    authenticate: suspend () -> Unit,
+    use: suspend (prompted: Boolean) -> T
+): T {
+    try {
+        return use(false)
+    } catch (e: BiometricRequiredException) {
+        if (isPerOperationKey(alias)) throw PerOperationKeyException(alias)
+    }
+    authenticate()
+    return use(true)
+}
+
+/**
  * Signs with a per-operation Keystore key (user authentication required for
  * every use): initialises a Signature with [jcaAlgorithm] for the key under
  * [alias], passes it to the biometric prompt as its CryptoObject, and once
@@ -150,6 +202,47 @@ class DecryptResult(val plaintext: ByteArray, val algorithm: String)
  */
 fun interface CryptoObjectSigner {
     suspend fun sign(alias: String, jcaAlgorithm: String, data: ByteArray): ByteArray
+}
+
+/**
+ * Signs with the per-operation Keystore key under [alias] through
+ * [promptSigner], the key-bound prompt, where the signed data is made only
+ * once the prompt's turn has come: [promptSigner] calls `signedData` then,
+ * and [signedData] may reserve the key's use and take a counter.
+ *
+ * The variant of [KeystoreManager.signApproved] for data that must not
+ * exist before its prompt's turn: the key under [alias] must be the
+ * approved one before the prompt, and only a signature over the data made
+ * on the turn that verifies under [approvedPublicKeyDer] is returned,
+ * whatever the alias held while the prompt waited.
+ *
+ * An extension rather than a member, so a mocked [KeystoreManager] still
+ * runs this check around its own members.
+ *
+ * @throws KeyNotFoundException if [alias] holds no key.
+ * @throws ApprovedKeyChangedException if the key under [alias] is not the
+ *   approved one, or the signature is not the approved key's.
+ * @throws SigningException if the prompt signed without making its data.
+ */
+suspend fun KeystoreManager.signApprovedOnTurn(
+    alias: String,
+    approvedPublicKeyDer: ByteArray,
+    jcaAlgorithm: String,
+    signedData: suspend () -> ByteArray,
+    promptSigner: suspend (alias: String, jcaAlgorithm: String, signedData: suspend () -> ByteArray) -> ByteArray
+): ByteArray {
+    val current = keystorePublicKeyDERAt(alias) ?: throw KeyNotFoundException(alias)
+    if (!current.contentEquals(approvedPublicKeyDer)) throw ApprovedKeyChangedException(alias)
+    var made: ByteArray? = null
+    val signature = promptSigner(alias, jcaAlgorithm) {
+        check(made == null) { "The data of one signature is made once" }
+        signedData().also { made = it }
+    }
+    val data = made ?: throw SigningException("The prompt for $alias signed without making its data")
+    if (!verifiesUnder(approvedPublicKeyDer, jcaAlgorithm, null, data, signature)) {
+        throw ApprovedKeyChangedException(alias)
+    }
+    return signature
 }
 
 /**
@@ -588,7 +681,7 @@ class KeystoreManager(
         val (privateKey, selectedPublicKeyDer) = withAliasGate(alias) {
             val key = keyStore.getKey(alias, null) as? PrivateKey
                 ?: throw KeyNotFoundException(credentialId)
-            key to (publicKeyDERAt(alias) ?: throw KeyNotFoundException(credentialId))
+            key to (keystorePublicKeyDERAt(alias) ?: throw KeyNotFoundException(credentialId))
         }
 
         // First, try to sign without biometric (uses cached auth if within timeout)
@@ -1073,18 +1166,6 @@ class KeystoreManager(
                 else -> generateRSAKeyPair(alias, algorithm, authDurationSeconds, preferStrongBox, keySizeBits)
             }
 
-            // Log key creation. The audit line only; callers read the level
-            // themselves and see a failure.
-            val strongBoxBacked =
-                runCatching { generalKeySecurityLevel(keyId) }.getOrNull() == KeySecurityLevel.STRONGBOX
-            AuditLogger.logKeyCreated(
-                keyId = keyId,
-                keyLabel = keyId,
-                keyType = "signing",
-                algorithm = algorithm,
-                strongBox = strongBoxBacked
-            )
-
             return keyPair.public.encoded
         } catch (e: UnsupportedAlgorithmException) {
             throw e
@@ -1490,12 +1571,14 @@ class KeystoreManager(
      *
      * @param keyId Unique key identifier.
      * @param algorithm "HMAC-SHA256" or "HMAC-SHA512".
+     * @param authDurationSeconds Authentication validity: -1 = no auth, 0 = per-op, >0 = seconds.
      * @throws KeyGenerationException if key generation fails.
      * @throws UnsupportedAlgorithmException if the algorithm is not supported.
      */
     suspend fun generateHMACKey(
         keyId: String,
-        algorithm: String = "HMAC-SHA256"
+        algorithm: String = "HMAC-SHA256",
+        authDurationSeconds: Int = -1
     ) {
         val alias = buildGeneralAlias(keyId)
 
@@ -1517,6 +1600,7 @@ class KeystoreManager(
                 KeyProperties.PURPOSE_SIGN or KeyProperties.PURPOSE_VERIFY
             )
 
+            applyAuthDuration(specBuilder, authDurationSeconds)
             val keyGenerator = KeyGenerator.getInstance(jcaAlgorithm, KEYSTORE_PROVIDER)
             keyGenerator.init(specBuilder.build())
             withAliasGate(alias) { keyGenerator.generateKey() }
@@ -1573,10 +1657,33 @@ class KeystoreManager(
      * no alias resolution: what an approval snapshots and rechecks for the
      * alias its signer ([signApproved]) signs with.
      *
+     * A software ML-DSA key's public key is read by opening its sealed
+     * record, so it needs the [permit] of the key's use gate
+     * ([com.automatethethings.xkey.storage.KeyPolicyStore.withUsableKey]).
+     *
      * @return DER-encoded public key bytes, or null if [alias] holds no key.
      */
-    fun publicKeyDERAt(alias: String): ByteArray? =
-        keyStore.getCertificate(alias)?.publicKey?.encoded ?: pqcStore.publicKeyDer(alias)
+    fun publicKeyDERAt(alias: String, permit: KeyUsePermit): ByteArray? =
+        keystorePublicKeyDERAt(alias) ?: pqcStore.publicKeyDer(alias, permit)
+
+    /**
+     * The public key of the Android Keystore entry under [alias] only, or
+     * null when the Keystore holds none there: for a signer that signs only
+     * with a Keystore private key, which needs no permit as nothing sealed
+     * is opened.
+     */
+    fun keystorePublicKeyDERAt(alias: String): ByteArray? =
+        keyStore.getCertificate(alias)?.publicKey?.encoded
+
+    /**
+     * The public key that identifies the key under [alias] without opening
+     * anything: the Keystore certificate, or the public key a software
+     * ML-DSA record lists in the clear ([PqcSoftwareKeyStore.recordedPublicKeyDer]).
+     * For deciding which key a row or alias names (ownership, tags), never
+     * for an approval or a signature, which read [publicKeyDERAt].
+     */
+    fun recordedPublicKeyDERAt(alias: String): ByteArray? =
+        keystorePublicKeyDERAt(alias) ?: pqcStore.recordedPublicKeyDer(alias)
 
     /**
      * The Keystore alias the key of key row [keyId] (of [keyType]) lives under.
@@ -1596,10 +1703,10 @@ class KeystoreManager(
         val credential = credentialAlias(keyId)
         if (storedPublicKeyDer != null && storedPublicKeyDer.isNotEmpty()) {
             listOf(credential, general)
-                .firstOrNull { publicKeyDERAt(it)?.contentEquals(storedPublicKeyDer) == true }
+                .firstOrNull { recordedPublicKeyDERAt(it)?.contentEquals(storedPublicKeyDer) == true }
                 ?.let { return it }
         }
-        return if (publicKeyDERAt(credential) != null) credential else general
+        return if (recordedPublicKeyDERAt(credential) != null) credential else general
     }
 
     /**
@@ -1634,7 +1741,7 @@ class KeystoreManager(
         cryptoObjectSigner: CryptoObjectSigner? = null
     ): ByteArray {
         val signed: ByteArray? = withAliasGate(alias) {
-            val current = publicKeyDERAt(alias) ?: throw KeyNotFoundException(alias)
+            val current = keystorePublicKeyDERAt(alias) ?: throw KeyNotFoundException(alias)
             if (!current.contentEquals(approvedPublicKeyDer)) throw ApprovedKeyChangedException(alias)
             val privateKey = keyStore.getKey(alias, null) as? PrivateKey
                 ?: throw KeyNotFoundException(alias)
@@ -1649,6 +1756,71 @@ class KeystoreManager(
             }
         }
         return signed ?: signBoundToPrompt(alias, approvedPublicKeyDer, data, jcaAlgorithm, null, cryptoObjectSigner)
+    }
+
+    /**
+     * [signApproved] for a screen that can show a prompt: signs [data] with
+     * the key under [alias] only if it is still [approvedPublicKeyDer], and
+     * prompts when the key needs the user's authentication instead of failing.
+     *
+     * - A per-operation key signs through a CryptoObject-bound prompt
+     *   ([signBoundToPrompt] via [signApproved]).
+     * - A time-window key whose window expired gets one prompt in
+     *   [signWithPrompt], which signs through [signApproved] again.
+     *
+     * Whichever path ran, only a signature that verifies under
+     * [approvedPublicKeyDer] is returned, so a key replaced under [alias]
+     * while the prompt waited never signs.
+     *
+     * @throws KeyNotFoundException if [alias] holds no key.
+     * @throws ApprovedKeyChangedException if the key under [alias] is not the approved one.
+     * @throws SigningException if signing fails.
+     */
+    suspend fun signApprovedWithPrompt(
+        alias: String,
+        approvedPublicKeyDer: ByteArray,
+        data: ByteArray,
+        jcaAlgorithm: String,
+        biometricHelper: BiometricHelper,
+        title: String,
+        subtitle: String,
+        onTurn: (key: String) -> Unit = {}
+    ): ByteArray {
+        // A per-operation key: the prompt bound to its Signature, which
+        // signBoundToPrompt checks against the approved key.
+        val promptSigner = CryptoObjectSigner { signingAlias, algorithm, bytes ->
+            val privateKey = withAliasGate(signingAlias) {
+                keyStore.getKey(signingAlias, null) as? PrivateKey ?: throw KeyNotFoundException(signingAlias)
+            }
+            signWithPrompt(
+                signingAlias, privateKey, approvedPublicKeyDer, algorithm, bytes,
+                biometricHelper, title, subtitle, onTurn
+            )
+        }
+        try {
+            return signApproved(alias, approvedPublicKeyDer, data, jcaAlgorithm, promptSigner)
+        } catch (e: BiometricRequiredException) {
+            // The key's authentication window expired: prompt below.
+        }
+        val privateKey = withAliasGate(alias) {
+            val current = keystorePublicKeyDERAt(alias) ?: throw KeyNotFoundException(alias)
+            if (!current.contentEquals(approvedPublicKeyDer)) throw ApprovedKeyChangedException(alias)
+            keyStore.getKey(alias, null) as? PrivateKey ?: throw KeyNotFoundException(alias)
+        }
+        val signature = try {
+            signWithPrompt(
+                alias, privateKey, approvedPublicKeyDer, jcaAlgorithm, data,
+                biometricHelper, title, subtitle, onTurn
+            )
+        } catch (e: XKeyCryptoException) {
+            throw e
+        } catch (e: Exception) {
+            throw SigningException("Signing with $jcaAlgorithm failed", e)
+        }
+        if (!verifiesUnder(approvedPublicKeyDer, jcaAlgorithm, null, data, signature)) {
+            throw ApprovedKeyChangedException(alias)
+        }
+        return signature
     }
 
     /**
@@ -1716,11 +1888,12 @@ class KeystoreManager(
     /**
      * True when the Keystore key under [alias] needs the user's
      * authentication for every use (validity 0): such a key signs only with
-     * a Signature its prompt authorized as a CryptoObject. An unreadable
-     * [KeyInfo] reads as not per-operation.
+     * a Signature its prompt authorized as a CryptoObject, and no other
+     * operation of it can run at all ([useWithAuthentication]). A private or
+     * a secret key. An unreadable [KeyInfo] reads as not per-operation.
      */
     fun isPerOperationKey(alias: String): Boolean = try {
-        val key = if (keyStore.containsAlias(alias)) keyStore.getKey(alias, null) as? PrivateKey else null
+        val key = if (keyStore.containsAlias(alias)) keyStore.getKey(alias, null) else null
         if (key == null) {
             false
         } else {
@@ -1762,6 +1935,8 @@ class KeystoreManager(
      *   software key checks it against its sealed policy; the Keystore
      *   enforces a hardware key's own.
      * @param cryptoObjectSigner As for [signApproved].
+     * @param permit The key's use gate's permit; null only before a
+     *   per-operation key's prompt reserves the use, when only a Keystore key signs.
      * @throws BiometricRequiredException if the key requires user authentication.
      * @throws SigningException if signing fails.
      */
@@ -1771,17 +1946,23 @@ class KeystoreManager(
         approvedPublicKeyDer: ByteArray,
         data: ByteArray,
         set: MlDsaParameterSet,
+        permit: KeyUsePermit?,
         userAuthenticatedAt: Long? = null,
         cryptoObjectSigner: CryptoObjectSigner? = null
     ): ByteArray {
         var jcaAlgorithm = ""
         val signed: ByteArray? = withAliasGate(alias) {
-            val current = publicKeyDERAt(alias) ?: throw KeyNotFoundException(alias)
+            // With no permit the use is not reserved yet (a per-operation
+            // key's prompt reserves it): only a Keystore key is read, and a
+            // software key under the alias is not the approved key.
+            val current = (if (permit != null) publicKeyDERAt(alias, permit) else keystorePublicKeyDERAt(alias))
+                ?: throw KeyNotFoundException(alias)
             if (!current.contentEquals(approvedPublicKeyDer)) throw ApprovedKeyChangedException(alias)
             MlDsaParameterSet.requireSpkiSet(current, set)
             if (!keyStore.containsAlias(alias)) {
+                if (permit == null) throw ApprovedKeyChangedException(alias)
                 try {
-                    return@withAliasGate pqcStore.sign(alias, set, data, userAuthenticatedAt)
+                    return@withAliasGate pqcStore.sign(alias, set, data, permit, userAuthenticatedAt)
                 } catch (e: PqcKeyRecordException) {
                     throw SigningException("Signing with ${set.wireName} failed", e)
                 }
@@ -1833,13 +2014,6 @@ class KeystoreManager(
                 }
             }
         }
-        AuditLogger.logKeyCreated(
-            keyId = keyId,
-            keyLabel = keyId,
-            keyType = "general",
-            algorithm = set.wireName,
-            strongBox = runCatching { generalKeySecurityLevel(keyId) }.getOrNull() == KeySecurityLevel.STRONGBOX
-        )
         return spki
     }
 
@@ -2027,6 +2201,7 @@ class KeystoreManager(
             }
             return HmacResult(mac.doFinal(data), name)
         } catch (e: Exception) {
+            if (requiresUserAuthentication(e)) throw BiometricRequiredException()
             throw HMACException("Failed to compute HMAC", e)
         }
     }
@@ -2092,11 +2267,12 @@ class KeystoreManager(
      * Get a general key's public key in DER format (X.509 SubjectPublicKeyInfo).
      *
      * @param keyId Key identifier.
+     * @param permit The key's use permit ([publicKeyDERAt]).
      * @return DER-encoded public key bytes, or null if the key does not exist.
      */
-    fun getPublicKeyDER(keyId: String, kind: UserKeyKind): ByteArray? {
+    fun getPublicKeyDER(keyId: String, kind: UserKeyKind, permit: KeyUsePermit): ByteArray? {
         val alias = resolveKeystoreAlias(keyId, kind) ?: return null
-        return publicKeyDERAt(alias)
+        return publicKeyDERAt(alias, permit)
     }
 
     /**
@@ -2130,7 +2306,8 @@ class KeystoreManager(
             matchRowPublicKey(
                 row,
                 {
-                    runCatching { getPublicKeyDER(keyId, kind) }.getOrNull()
+                    // Which key the row names, read without opening a sealed record.
+                    runCatching { getRecordedPublicKeyDER(keyId, kind) }.getOrNull()
                         ?: if ("$ED25519_ENTRY$alias" in generation) legacyEd25519PublicKeyDer(alias) else null
                 },
                 { getCOSEPublicKey(keyId, kind) }
@@ -2165,8 +2342,30 @@ class KeystoreManager(
      * @param keyId Key identifier.
      * @return PEM-encoded public key string, or null if the key does not exist.
      */
-    fun getPublicKeyPEM(keyId: String, kind: UserKeyKind): String? {
-        val der = getPublicKeyDER(keyId, kind) ?: return null
+    fun getPublicKeyPEM(keyId: String, kind: UserKeyKind, permit: KeyUsePermit): String? =
+        getPublicKeyDER(keyId, kind, permit)?.let(::publicKeyPem)
+
+    /**
+     * The public key that identifies [keyId]'s key of [kind], read outside
+     * the key's use gate, so without opening anything: the Keystore
+     * certificate, or the public key a software ML-DSA record lists in the
+     * clear ([recordedPublicKeyDERAt]), which is not checked against the
+     * sealed key. For deciding which key a row names only; no signature,
+     * approval or export reads it. A public key that leaves the app (a copied
+     * PEM, a QR, a fingerprint, a share) is read with [getPublicKeyDER] inside
+     * the gate ([com.automatethethings.xkey.storage.readOwnPublicKey]).
+     */
+    fun getRecordedPublicKeyDER(keyId: String, kind: UserKeyKind): ByteArray? =
+        resolveKeystoreAlias(keyId, kind)?.let(::recordedPublicKeyDERAt)
+
+    /**
+     * [getRecordedPublicKeyDER] in PEM, laid out as [getPublicKeyPEM]; for
+     * identification only, like it. No export reads it.
+     */
+    fun getRecordedPublicKeyPEM(keyId: String, kind: UserKeyKind): String? =
+        getRecordedPublicKeyDER(keyId, kind)?.let(::publicKeyPem)
+
+    private fun publicKeyPem(der: ByteArray): String {
         val base64 = Base64.encodeToString(der, Base64.NO_WRAP)
 
         val sb = StringBuilder()
@@ -2640,18 +2839,20 @@ class KeystoreManager(
     }
 
     /**
-     * The tag of the software ML-DSA record at [alias] (the digest of its
-     * public key), or null if there is none; a store that cannot be read
-     * throws [KeyPresenceUnreadableException].
+     * The tag of the software ML-DSA record at [alias] (the digest of the
+     * public key it lists), or null if there is none; a store that cannot be
+     * read throws [KeyPresenceUnreadableException]. The record is never
+     * opened: a tag is read before any use gate (ownership, deletes), where a
+     * deleted key whose removal is still owed must not be unsealed.
      */
     private fun pqcTag(alias: String): String? {
         if (!alias.startsWith(KEY_ALIAS_PREFIX_GENERAL)) return null
-        val held = try {
-            pqcStore.contains(alias)
+        val listed = try {
+            pqcStore.recordedPublicKeyDer(alias)
         } catch (e: Exception) {
             throw KeyPresenceUnreadableException(alias, e)
         }
-        return if (held) digestHex(pqcStore.publicKeyDer(alias) ?: ByteArray(0)) else null
+        return listed?.let { digestHex(it) }
     }
 
     /**
@@ -2842,10 +3043,11 @@ class KeystoreManager(
     /**
      * Whether [keyId] is a software ML-DSA key sealed with a user-authentication
      * policy, so its signer must authenticate the user first whatever the
-     * request asks. A record that does not open counts as requiring it.
+     * request asks. A record that does not open counts as requiring it. The
+     * policy is sealed, so reading it needs the key's [permit].
      */
-    fun pqcSoftwareKeyRequiresUserAuth(keyId: String): Boolean = try {
-        (pqcStore.authDurationSeconds(buildGeneralAlias(keyId)) ?: PqcSoftwareKeyStore.NO_USER_AUTHENTICATION) >= 0
+    fun pqcSoftwareKeyRequiresUserAuth(keyId: String, permit: KeyUsePermit): Boolean = try {
+        (pqcStore.authDurationSeconds(buildGeneralAlias(keyId), permit) ?: PqcSoftwareKeyStore.NO_USER_AUTHENTICATION) >= 0
     } catch (e: PqcKeyRecordException) {
         true
     }

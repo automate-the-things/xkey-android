@@ -26,7 +26,7 @@ import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkStatic
 import io.mockk.spyk
-import io.mockk.unmockkAll
+import com.automatethethings.xkey.testing.releaseMocks
 import kotlinx.coroutines.test.runTest
 import org.json.JSONObject
 import org.junit.After
@@ -91,7 +91,7 @@ class UnmigratedSoftwareKeyDeletionTest {
     fun tearDown() {
         com.automatethethings.xkey.crypto.PqcSoftwareKeyStore.clearSharedForTest()
         files.deleteRecursively()
-        unmockkAll()
+        releaseMocks()
     }
 
     private fun store(context: Context = this.context) = SoftwareKeyStore(

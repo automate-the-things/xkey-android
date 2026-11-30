@@ -26,7 +26,7 @@ import com.automatethethings.xkey.remote.desktopOf
 import com.automatethethings.xkey.tcp.TcpHsmServer
 import io.mockk.every
 import io.mockk.mockk
-import io.mockk.unmockkAll
+import com.automatethethings.xkey.testing.releaseMocks
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
@@ -86,7 +86,7 @@ class DesktopBackupServiceTest {
 
     @After
     fun tearDown() {
-        unmockkAll()
+        releaseMocks()
         backupsDir().deleteRecursively()
     }
 

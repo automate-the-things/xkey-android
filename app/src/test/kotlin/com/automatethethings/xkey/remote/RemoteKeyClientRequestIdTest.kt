@@ -17,7 +17,7 @@ package com.automatethethings.xkey.remote
 import com.automatethethings.xkey.protocol.RequestHandler
 import com.automatethethings.xkey.protocol.RpcId
 import io.mockk.mockk
-import io.mockk.unmockkAll
+import com.automatethethings.xkey.testing.releaseMocks
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -44,7 +44,7 @@ class RemoteKeyClientRequestIdTest {
 
     @After
     fun tearDown() {
-        unmockkAll()
+        releaseMocks()
     }
 
     @Test

@@ -24,7 +24,7 @@ import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkStatic
 import io.mockk.spyk
-import io.mockk.unmockkAll
+import com.automatethethings.xkey.testing.releaseMocks
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -89,7 +89,7 @@ class LegacyRecordInvariantTest {
         keystore = spyk(KeystoreManager(keystoreContext))
         every { keystore.ed25519Prefs() } returns prefs
         every { keystore.softwareKeys() } answers { software!! }
-        every { keystore.getPublicKeyPEM(any(), any()) } returns "CREDENTIAL PUBLIC KEY"
+        every { keystore.getPublicKeyPEM(any(), any(), any()) } returns "CREDENTIAL PUBLIC KEY"
         // A credential shares the software key's id.
         entries += "xkey_credential_$ID"
     }
@@ -97,7 +97,7 @@ class LegacyRecordInvariantTest {
     @After
     fun tearDown() {
         com.automatethethings.xkey.crypto.PqcSoftwareKeyStore.clearSharedForTest()
-        unmockkAll()
+        releaseMocks()
     }
 
     /** A record's metadata beside its present material, or null for no metadata file. */

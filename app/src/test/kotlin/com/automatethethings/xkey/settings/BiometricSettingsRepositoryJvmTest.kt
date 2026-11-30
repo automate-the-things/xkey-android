@@ -14,6 +14,7 @@
  */
 package com.automatethethings.xkey.settings
 
+import com.automatethethings.xkey.testing.ReleaseMocks
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.Preferences
@@ -53,6 +54,9 @@ import java.util.concurrent.atomic.AtomicReference
  * `UsbHsmSettingsAuditTest`, so entries are captured synchronously.
  */
 class BiometricSettingsRepositoryJvmTest {
+    @get:Rule
+    val releaseMocks = ReleaseMocks()
+
 
     @get:Rule
     val tmp = TemporaryFolder()

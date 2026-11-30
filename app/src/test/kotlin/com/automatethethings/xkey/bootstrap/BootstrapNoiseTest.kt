@@ -19,7 +19,7 @@ import com.automatethethings.xkey.settings.BootstrapMethod
 import com.automatethethings.xkey.settings.BootstrapSettingsData
 import io.mockk.every
 import io.mockk.mockkStatic
-import io.mockk.unmockkAll
+import com.automatethethings.xkey.testing.releaseMocks
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
@@ -64,7 +64,7 @@ class BootstrapNoiseTest {
     fun tearDown() {
         responder?.close()
         responder = null
-        unmockkAll()
+        releaseMocks()
     }
 
     private fun settingsFor(server: NoiseBootstrapResponder) = BootstrapSettingsData(

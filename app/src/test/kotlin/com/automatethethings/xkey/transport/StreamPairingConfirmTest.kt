@@ -36,7 +36,7 @@ import io.mockk.mockk
 import io.mockk.mockkObject
 import io.mockk.mockkStatic
 import io.mockk.runs
-import io.mockk.unmockkAll
+import com.automatethethings.xkey.testing.releaseMocks
 import io.mockk.verify
 import java.net.InetAddress
 import java.net.ServerSocket
@@ -125,7 +125,7 @@ class StreamPairingConfirmTest {
         listener.close()
         Dispatchers.resetMain()
         mainThread.shutdownNow()
-        unmockkAll()
+        releaseMocks()
     }
 
     // ---------------------------------------------------------------------

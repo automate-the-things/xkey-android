@@ -14,6 +14,8 @@
  */
 package com.automatethethings.xkey.audit
 
+import com.automatethethings.xkey.testing.ReleaseMocks
+import org.junit.Rule
 import android.util.Log
 import io.mockk.coEvery
 import io.mockk.every
@@ -45,6 +47,9 @@ import java.util.concurrent.atomic.AtomicReference
  * uninitialized state after each test, so the tests are order independent.
  */
 class AuditLoggerDispatchTest {
+    @get:Rule
+    val releaseMocks = ReleaseMocks()
+
 
     private val inserted = mutableListOf<AuditLogEntity>()
     private lateinit var dao: AuditLogDao

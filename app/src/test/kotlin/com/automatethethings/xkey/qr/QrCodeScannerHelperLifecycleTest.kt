@@ -15,6 +15,8 @@
 
 package com.automatethethings.xkey.qr
 
+import com.automatethethings.xkey.testing.ReleaseMocks
+import org.junit.Rule
 import android.app.Application
 import androidx.camera.view.PreviewView
 import androidx.lifecycle.LifecycleOwner
@@ -37,6 +39,9 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(application = Application::class, sdk = [34])
 class QrCodeScannerHelperLifecycleTest {
+    @get:Rule
+    val releaseMocks = ReleaseMocks()
+
 
     /** Stands in for the camera: [show] decodes at once, [showPending] when [finishPending] runs. */
     private class FakeFrames : QrCodeScannerHelper.FrameSource {

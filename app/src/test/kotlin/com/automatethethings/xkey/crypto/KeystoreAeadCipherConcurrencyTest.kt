@@ -21,7 +21,7 @@ import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkConstructor
 import io.mockk.mockkStatic
-import io.mockk.unmockkAll
+import com.automatethethings.xkey.testing.releaseMocks
 import java.security.KeyStore
 import java.security.SecureRandom
 import java.security.spec.AlgorithmParameterSpec
@@ -92,7 +92,7 @@ class KeystoreAeadCipherConcurrencyTest {
 
     @After
     fun tearDown() {
-        unmockkAll()
+        releaseMocks()
     }
 
     @Test
@@ -149,7 +149,7 @@ class KeystoreAeadCipherConcurrencyTest {
         assertEquals("one wrap key is generated", 1, generations.get())
         val store = PqcSoftwareKeyStore(context, KeystoreAeadCipher(PqcSoftwareKeyStore.WRAP_KEY_ALIAS))
         for (i in 0 until THREADS) {
-            val signature = store.sign("xkey_key_race$i", MlDsaParameterSet.ML_DSA_44, byteArrayOf(i.toByte()))
+            val signature = store.sign("xkey_key_race$i", MlDsaParameterSet.ML_DSA_44, byteArrayOf(i.toByte()), KeyUsePermit(setOf("xkey_key_race$i")))
             assertEquals(MlDsaParameterSet.ML_DSA_44.signatureBytes, signature.size)
         }
     }

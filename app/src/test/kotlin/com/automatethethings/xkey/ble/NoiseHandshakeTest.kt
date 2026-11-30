@@ -22,7 +22,7 @@ import com.automatethethings.xkey.settings.InMemorySharedPreferences
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkStatic
-import io.mockk.unmockkAll
+import com.automatethethings.xkey.testing.releaseMocks
 import io.mockk.verify
 import java.security.MessageDigest
 import java.security.SecureRandom
@@ -95,7 +95,7 @@ class NoiseHandshakeTest {
 
     @After
     fun tearDown() {
-        unmockkAll()
+        releaseMocks()
     }
 
     // -----------------------------------------------------------------

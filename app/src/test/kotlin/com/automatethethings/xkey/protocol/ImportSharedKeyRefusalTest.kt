@@ -43,7 +43,7 @@ import io.mockk.mockkConstructor
 import io.mockk.mockkObject
 import io.mockk.mockkStatic
 import io.mockk.runs
-import io.mockk.unmockkAll
+import com.automatethethings.xkey.testing.releaseMocks
 import java.security.KeyStore
 import java.util.Base64
 import kotlinx.coroutines.Dispatchers
@@ -156,7 +156,7 @@ class ImportSharedKeyRefusalTest {
         every { pairedDevices.isRevocationPending(any()) } returns false
 
         val keystoreManager = mockk<KeystoreManager>(relaxed = true)
-        every { keystoreManager.getPublicKeyPEM(any(), any()) } returns null
+        every { keystoreManager.getPublicKeyPEM(any(), any(), any()) } returns null
         every { keystoreManager.exportKind(any()) } returns UserKeyKind.GENERAL
         every { keystoreManager.rowKeyKind(any(), any(), any(), any()) } returns UserKeyKind.GENERAL
         handler = RequestHandler(
@@ -172,7 +172,7 @@ class ImportSharedKeyRefusalTest {
     @After
     fun tearDown() {
         Dispatchers.resetMain()
-        unmockkAll()
+        releaseMocks()
         com.automatethethings.xkey.crypto.PqcSoftwareKeyStore.clearSharedForTest()
     }
 
@@ -345,7 +345,7 @@ class ImportSharedKeyRefusalTest {
         source = "software"
     )
 
-    private suspend fun served(): ByteArray =
+    private suspend fun served(): ByteArray = com.automatethethings.xkey.remote.SharePermissionLedger.withReplyScope {
         withContext(RequestHandler.servedConnection(SessionBindingProvider { null }, PEER, "test:connection")) {
             handler.handleRawRequest(
                 Request(
@@ -355,6 +355,7 @@ class ImportSharedKeyRefusalTest {
                 ).toJson()
             )
         }
+    }
 
     private companion object {
         const val KEY_ID = "shared-sym"

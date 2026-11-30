@@ -264,7 +264,7 @@ class KeystoreManagerAliasTest {
     fun getPublicKeyReadsTheNamespaceItIsGiven() {
         val (keyId, der) = generalKey("ES256", "public-key-namespace")
 
-        assertNotNull("the DER export reads the general namespace", keystoreManager.getPublicKeyDER(keyId, UserKeyKind.GENERAL))
+        assertNotNull("the DER export reads the general namespace", keystoreManager.getRecordedPublicKeyDER(keyId, UserKeyKind.GENERAL))
         val publicKey = keystoreManager.getPublicKey(keyId, UserKeyKind.GENERAL)
         assertNotNull("getPublicKey reads it too", publicKey)
         assertArrayEquals(der, publicKey!!.encoded)
@@ -277,15 +277,15 @@ class KeystoreManagerAliasTest {
     fun exportsThePublicKeyAsDer() {
         val (keyId, der) = generalKey("ES256", "der")
 
-        assertArrayEquals(der, keystoreManager.getPublicKeyDER(keyId, UserKeyKind.GENERAL))
-        assertNull(keystoreManager.getPublicKeyDER("missing-${System.nanoTime()}", UserKeyKind.GENERAL))
+        assertArrayEquals(der, keystoreManager.getRecordedPublicKeyDER(keyId, UserKeyKind.GENERAL))
+        assertNull(keystoreManager.getRecordedPublicKeyDER("missing-${System.nanoTime()}", UserKeyKind.GENERAL))
     }
 
     @Test
     fun exportsThePublicKeyAsPem() {
         val (keyId, der) = generalKey("ES256", "pem")
 
-        val pem = keystoreManager.getPublicKeyPEM(keyId, UserKeyKind.GENERAL)!!
+        val pem = keystoreManager.getRecordedPublicKeyPEM(keyId, UserKeyKind.GENERAL)!!
         val lines = pem.lines()
 
         assertEquals("-----BEGIN PUBLIC KEY-----", lines.first())
@@ -297,7 +297,7 @@ class KeystoreManagerAliasTest {
 
     @Test
     fun returnsNoPemForAnUnknownIdentifier() {
-        assertNull(keystoreManager.getPublicKeyPEM("missing-${System.nanoTime()}", UserKeyKind.GENERAL))
+        assertNull(keystoreManager.getRecordedPublicKeyPEM("missing-${System.nanoTime()}", UserKeyKind.GENERAL))
     }
 
     @Test

@@ -34,7 +34,7 @@ import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkStatic
-import io.mockk.unmockkAll
+import com.automatethethings.xkey.testing.releaseMocks
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -163,7 +163,8 @@ class Ctap2BleClientRoundTripTest {
             if (keystoreKeys.containsKey(aliasOf(firstArg()))) KeySecurityLevel.TEE else null
         }
         every { keystore.keyRowAlias(any(), any(), any()) } answers { aliasOf(firstArg()) }
-        every { keystore.publicKeyDERAt(any()) } answers { keystoreKeys[firstArg()]?.public?.encoded }
+        every { keystore.publicKeyDERAt(any(), any()) } answers { keystoreKeys[firstArg()]?.public?.encoded }
+        every { keystore.keystorePublicKeyDERAt(any()) } answers { keystoreKeys[firstArg()]?.public?.encoded }
         coEvery { keystore.signApproved(any(), any(), any(), any()) } answers {
             val pair = keystoreKeys[firstArg()] ?: error("no key under ${firstArg<String>()}")
             check(pair.public.encoded.contentEquals(secondArg<ByteArray>())) { "approved key changed" }
@@ -188,7 +189,7 @@ class Ctap2BleClientRoundTripTest {
     fun tearDown() {
         client.session.close()
         scope.cancel()
-        unmockkAll()
+        releaseMocks()
     }
 
     @Test

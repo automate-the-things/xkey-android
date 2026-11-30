@@ -20,7 +20,7 @@ import com.automatethethings.xkey.protocol.Request
 import com.automatethethings.xkey.protocol.RequestHandler
 import com.automatethethings.xkey.protocol.RpcId
 import io.mockk.mockk
-import io.mockk.unmockkAll
+import com.automatethethings.xkey.testing.releaseMocks
 import kotlinx.coroutines.test.runTest
 import org.json.JSONObject
 import org.junit.After
@@ -70,7 +70,7 @@ class RemoteKeyClientTest {
 
     @After
     fun tearDown() {
-        unmockkAll()
+        releaseMocks()
     }
 
     private fun succeedWith(resultJson: String) = sender.succeedWith(resultJson)

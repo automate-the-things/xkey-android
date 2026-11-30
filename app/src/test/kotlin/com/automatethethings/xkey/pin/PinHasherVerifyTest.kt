@@ -17,7 +17,7 @@ package com.automatethethings.xkey.pin
 
 import io.mockk.every
 import io.mockk.mockkObject
-import io.mockk.unmockkAll
+import com.automatethethings.xkey.testing.releaseMocks
 import org.junit.After
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -43,7 +43,7 @@ class PinHasherVerifyTest {
     }
 
     @After
-    fun tearDown() = unmockkAll()
+    fun tearDown() = releaseMocks()
 
     @Test
     fun `the right PIN verifies`() {

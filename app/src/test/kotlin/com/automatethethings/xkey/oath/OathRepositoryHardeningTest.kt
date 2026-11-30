@@ -15,6 +15,8 @@
 
 package com.automatethethings.xkey.oath
 
+import com.automatethethings.xkey.testing.ReleaseMocks
+import org.junit.Rule
 import android.app.Application
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
@@ -51,6 +53,9 @@ import java.util.concurrent.atomic.AtomicInteger
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], application = Application::class)
 class OathRepositoryHardeningTest {
+    @get:Rule
+    val releaseMocks = ReleaseMocks()
+
 
     private lateinit var database: XKeyDatabase
     private lateinit var dao: OathCredentialDao

@@ -161,7 +161,7 @@ class SharedKeyStore(
 /**
  * Stubs `android.util.Log`, which throws "not mocked" in JVM unit tests.
  *
- * Call from `@Before`; pair with `unmockkAll()` in `@After`.
+ * Call from `@Before`; pair with `releaseMocks()` in `@After`.
  */
 fun stubAndroidLog() {
     mockkStatic(Log::class)

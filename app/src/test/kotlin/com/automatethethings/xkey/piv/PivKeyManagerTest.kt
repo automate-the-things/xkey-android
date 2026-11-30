@@ -35,6 +35,7 @@ import io.mockk.mockk
 import io.mockk.mockkConstructor
 import io.mockk.mockkObject
 import io.mockk.mockkStatic
+import com.automatethethings.xkey.testing.releaseMocks
 import io.mockk.unmockkAll
 import io.mockk.unmockkObject
 import io.mockk.verify
@@ -140,7 +141,7 @@ class PivKeyManagerTest {
         // The Keystore probe's answers are kept for the process.
         PivKeyManager.forgetHardwareProbes()
         PqcSoftwareKeyStore.clearSharedForTest()
-        unmockkAll()
+        releaseMocks()
         foreignProviders.forEach { (position, provider) -> Security.insertProviderAt(provider, position) }
     }
 

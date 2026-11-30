@@ -14,6 +14,7 @@
  */
 package com.automatethethings.xkey.media
 
+import com.automatethethings.xkey.testing.ReleaseMocks
 import android.util.Log
 import androidx.exifinterface.media.ExifInterface
 import io.mockk.every
@@ -60,6 +61,9 @@ import org.junit.rules.TemporaryFolder
  * class and not those, because it has no androidTest stage.
  */
 class XmpMetadataHelperExifFillByteTest {
+    @get:Rule
+    val releaseMocks = ReleaseMocks()
+
 
     @get:Rule
     val tempFolder = TemporaryFolder()

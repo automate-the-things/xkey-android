@@ -21,7 +21,7 @@ import android.util.Log
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkStatic
-import io.mockk.unmockkAll
+import com.automatethethings.xkey.testing.releaseMocks
 import java.io.File
 import java.security.KeyPairGenerator
 import java.security.KeyStore
@@ -106,7 +106,7 @@ class KeystoreManagerPerOperationSignTest {
     fun tearDown() {
         com.automatethethings.xkey.crypto.PqcSoftwareKeyStore.clearSharedForTest()
         PqcHardware.backend = savedBackend
-        unmockkAll()
+        releaseMocks()
     }
 
     @Test
@@ -160,7 +160,7 @@ class KeystoreManagerPerOperationSignTest {
 
     @Test
     fun `signApprovedMlDsa signs a per-operation hardware key through the CryptoObject signer`() = runBlocking {
-        val result = manager.signApprovedMlDsa(PQ_ALIAS, mlDsaSpki, data, SET, null, mlDsaSigner())
+        val result = manager.signApprovedMlDsa(PQ_ALIAS, mlDsaSpki, data, SET, null, null, mlDsaSigner())
 
         assertEquals(listOf(PQ_ALIAS to "ML-DSA"), signerCalls)
         assertTrue(verifiesMlDsa(result))
@@ -169,7 +169,7 @@ class KeystoreManagerPerOperationSignTest {
     @Test
     fun `signApprovedMlDsa refuses a per-operation hardware key with no CryptoObject signer`() {
         assertThrows(BiometricRequiredException::class.java) {
-            runBlocking { manager.signApprovedMlDsa(PQ_ALIAS, mlDsaSpki, data, SET) }
+            runBlocking { manager.signApprovedMlDsa(PQ_ALIAS, mlDsaSpki, data, SET, null) }
         }
     }
 

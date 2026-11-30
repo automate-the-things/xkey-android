@@ -27,7 +27,7 @@ import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkStatic
-import io.mockk.unmockkAll
+import com.automatethethings.xkey.testing.releaseMocks
 import io.mockk.verify
 import java.io.IOException
 import java.net.InetAddress
@@ -133,7 +133,7 @@ class TcpHsmServerHandshakeTimeoutTest {
         server.stopAndAwaitStopped()
         Dispatchers.resetMain()
         mainThread.shutdownNow()
-        unmockkAll()
+        releaseMocks()
     }
 
     /**

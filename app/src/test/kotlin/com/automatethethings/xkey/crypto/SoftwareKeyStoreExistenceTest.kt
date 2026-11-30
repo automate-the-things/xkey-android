@@ -14,6 +14,7 @@
  */
 package com.automatethethings.xkey.crypto
 
+import com.automatethethings.xkey.testing.ReleaseMocks
 import android.content.Context
 import io.mockk.every
 import io.mockk.mockk
@@ -31,6 +32,9 @@ import java.io.File
  * failed every creation with an internal error.
  */
 class SoftwareKeyStoreExistenceTest {
+    @get:Rule
+    val releaseMocks = ReleaseMocks()
+
 
     @get:Rule
     val tmp = TemporaryFolder()

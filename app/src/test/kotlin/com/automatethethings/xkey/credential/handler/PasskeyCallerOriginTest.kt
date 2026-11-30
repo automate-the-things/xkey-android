@@ -38,7 +38,7 @@ import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkObject
 import io.mockk.mockkStatic
-import io.mockk.unmockkAll
+import com.automatethethings.xkey.testing.releaseMocks
 import java.security.KeyStore
 import kotlinx.coroutines.test.runTest
 import org.json.JSONArray
@@ -104,7 +104,7 @@ class PasskeyCallerOriginTest {
     }
 
     @After
-    fun tearDown() = unmockkAll()
+    fun tearDown() = releaseMocks()
 
     // ---------------------------------------------------------------
     // Assertion

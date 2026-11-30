@@ -24,7 +24,7 @@ import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.confirmVerified
 import io.mockk.slot
-import io.mockk.unmockkAll
+import com.automatethethings.xkey.testing.releaseMocks
 import io.mockk.verify
 import kotlinx.coroutines.CompletableDeferred
 import org.junit.After
@@ -62,7 +62,7 @@ class DesktopBackupDialogsCreateTest {
     @After
     fun tearDown() {
         host.close()
-        unmockkAll()
+        releaseMocks()
     }
 
     // ------------------------------------------------------------ entry menu

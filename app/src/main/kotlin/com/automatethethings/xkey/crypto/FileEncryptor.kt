@@ -173,13 +173,19 @@ class FileEncryptor(
      * @param localKeyId Key identifier for the local EC private key in the Keystore.
      * @param input Input stream of .xkeyenc formatted ciphertext.
      * @param output Output stream where decrypted plaintext is written.
+     * @param authenticate The prompt that opens the window of a time-window
+     *   key whose window expired; the agreement then runs once more. With none
+     *   such a key's refusal ends the decryption.
      * @throws DecryptionException if the file version is unsupported, the file is truncated,
      *         or any step of the decryption process fails.
+     * @throws PerOperationKeyException if the key needs authentication for each use.
+     * @throws ApprovedKeyChangedException if the key was replaced while the prompt waited.
      */
     suspend fun decryptWithKey(
         localKeyId: String,
         input: InputStream,
-        output: OutputStream
+        output: OutputStream,
+        authenticate: suspend () -> Unit = { throw BiometricRequiredException() }
     ) {
         // Read version
         val version = input.read()
@@ -209,8 +215,21 @@ class FileEncryptor(
 
         // Perform ECDH with the local key inside its use gate (#255 review r4):
         // a key whose delete was acknowledged is refused here, before any crypto.
-        val sharedSecret = keyPolicyStore.withUsableKey(localKeyId, UserKeyKind.GENERAL) {
-            keystoreManager.performECDH(localKeyId, ephemeralPubKeyDer)
+        // A key whose window expired gets one prompt, outside the gate, and
+        // agrees again only if it is still the key selected before the prompt.
+        // The snapshot is read inside the gate, by the refused first attempt,
+        // never before it: a deleted key is refused before its public key (for
+        // a software key, its sealed material) is touched.
+        val alias = KeystoreManager.generalKeyAlias(localKeyId)
+        var selectedDer: ByteArray? = null
+        val sharedSecret = keystoreManager.useWithAuthentication(alias, authenticate) { prompted ->
+            keyPolicyStore.withUsableKey(localKeyId, UserKeyKind.GENERAL) { permit ->
+                if (prompted && !keystoreManager.publicKeyDERAt(alias, permit).contentEquals(selectedDer)) throw ApprovedKeyChangedException(alias)
+                try { keystoreManager.performECDH(localKeyId, ephemeralPubKeyDer) } catch (e: BiometricRequiredException) {
+                    if (!prompted) selectedDer = keystoreManager.publicKeyDERAt(alias, permit)
+                    throw e
+                }
+            }
         }
 
         // HKDF derive AES key

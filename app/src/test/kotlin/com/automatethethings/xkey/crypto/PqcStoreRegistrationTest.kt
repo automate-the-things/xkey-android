@@ -15,6 +15,7 @@
 
 package com.automatethethings.xkey.crypto
 
+import com.automatethethings.xkey.testing.ReleaseMocks
 import android.content.Context
 import com.automatethethings.xkey.XKeyApplication
 import io.mockk.every
@@ -34,6 +35,9 @@ import org.junit.rules.TemporaryFolder
  * Android killed the app) finds it before any other screen has run.
  */
 class PqcStoreRegistrationTest {
+    @get:Rule
+    val releaseMocks = ReleaseMocks()
+
 
     @get:Rule
     val tmp = TemporaryFolder()

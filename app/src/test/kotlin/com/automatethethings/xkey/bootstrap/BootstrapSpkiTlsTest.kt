@@ -19,7 +19,7 @@ import com.automatethethings.xkey.settings.BootstrapMethod
 import com.automatethethings.xkey.settings.BootstrapSettingsData
 import io.mockk.every
 import io.mockk.mockkStatic
-import io.mockk.unmockkAll
+import com.automatethethings.xkey.testing.releaseMocks
 import kotlinx.coroutines.runBlocking
 import org.bouncycastle.asn1.x500.X500Name
 import org.bouncycastle.asn1.x509.BasicConstraints
@@ -71,7 +71,7 @@ class BootstrapSpkiTlsTest {
     fun tearDown() {
         server?.close()
         server = null
-        unmockkAll()
+        releaseMocks()
     }
 
     private fun pinOf(certificate: X509Certificate): String =

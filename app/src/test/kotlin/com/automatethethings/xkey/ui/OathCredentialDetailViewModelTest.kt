@@ -14,6 +14,8 @@
  */
 package com.automatethethings.xkey.ui
 
+import com.automatethethings.xkey.testing.ReleaseMocks
+import org.junit.Rule
 import com.automatethethings.xkey.oath.OathCredentialEntity
 import com.automatethethings.xkey.ui.OathCredentialDetailUiState.Gone
 import com.automatethethings.xkey.ui.OathCredentialDetailUiState.Shown
@@ -34,6 +36,9 @@ import org.junit.Test
  * secret anywhere in the state.
  */
 class OathCredentialDetailViewModelTest {
+    @get:Rule
+    val releaseMocks = ReleaseMocks()
+
 
     /** The RFC 4226 / RFC 6238 SHA-1 test secret. */
     private val secret = "12345678901234567890".toByteArray(Charsets.US_ASCII)

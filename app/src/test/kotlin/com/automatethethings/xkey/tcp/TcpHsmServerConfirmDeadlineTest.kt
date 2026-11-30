@@ -29,7 +29,7 @@ import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkStatic
-import io.mockk.unmockkAll
+import com.automatethethings.xkey.testing.releaseMocks
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
@@ -139,7 +139,7 @@ class TcpHsmServerConfirmDeadlineTest {
         server.stopAndAwaitStopped()
         Dispatchers.resetMain()
         mainThread.shutdownNow()
-        unmockkAll()
+        releaseMocks()
     }
 
     /**

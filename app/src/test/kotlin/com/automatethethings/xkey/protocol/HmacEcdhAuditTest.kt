@@ -41,7 +41,7 @@ import io.mockk.mockk
 import io.mockk.mockkConstructor
 import io.mockk.mockkObject
 import io.mockk.mockkStatic
-import io.mockk.unmockkAll
+import com.automatethethings.xkey.testing.releaseMocks
 import java.security.KeyStore
 import java.util.Base64
 import java.util.concurrent.atomic.AtomicReference
@@ -119,6 +119,18 @@ class HmacEcdhAuditTest {
         coEvery { keyDao.getByKeyId("hw-hmac") } returns
             // The row says SHA-512; the Keystore key runs SHA-256 (below).
             KeyEntity(keyId = "hw-hmac", keyType = "secret", algorithm = "HMAC-SHA512", label = "hmac", keySizeBits = 256, source = "local")
+        // The software keys carry the row local.generateKey writes beside their
+        // material: exportable, shareable to every peer, no user verification.
+        listOf("sw-hmac" to "HMAC-SHA256", "sw-odd" to "HS256").forEach { (id, algorithm) ->
+            coEvery { keyDao.getByKeyId(id) } returns KeyEntity(
+                keyId = id, keyType = "secret", algorithm = algorithm, label = id,
+                keySizeBits = 256, strongBoxBacked = false,
+                biometricRequired = false, authDurationSeconds = 0,
+                exportable = true, shareable = true,
+                sharingPolicy = com.automatethethings.xkey.storage.entity.SharingPolicyType.ALL_PEERS,
+                source = "local"
+            )
+        }
         val database = mockk<XKeyDatabase>(relaxed = true)
         every { database.keyDao() } returns keyDao
         // No key here is deleted or carries a stored policy (#193 store).
@@ -214,7 +226,7 @@ class HmacEcdhAuditTest {
         holder<AuditLogDao>("daoRef").set(null)
         holder<CoroutineScope>("scopeRef").set(null)
         Dispatchers.resetMain()
-        unmockkAll()
+        releaseMocks()
     }
 
     @Test
@@ -239,7 +251,7 @@ class HmacEcdhAuditTest {
         val entries = inserted.filter { it.operationType == AuditOperationType.HMAC_REQUEST }
         assertEquals(1, entries.size)
         assertEquals("sw-hmac", entries[0].keyId)
-        assertEquals("the software key's stored type", "symmetric", entries[0].keyType)
+        assertEquals("the type the software key's row stores", "secret", entries[0].keyType)
         assertTrue(entries[0].success)
         assertNoSecrets(response.getJSONObject("result").getString("mac"))
     }
@@ -393,7 +405,7 @@ class HmacEcdhAuditTest {
         // An approved local.sign signs under its key's lock, so two signs of
         // one key take turns: B signs with a second stored key of its own.
         coEvery { keystore.generalKeyExists("hw-ecdh-b") } returns true
-        every { keystore.publicKeyDERAt(any()) } returns ByteArray(91) { 3 }
+        every { keystore.publicKeyDERAt(any(), any()) } returns ByteArray(91) { 3 }
         coEvery { keystore.signApproved(any(), any(), any(), any()) } coAnswers {
             pauseFirst(); ByteArray(64) { 8 }
         }

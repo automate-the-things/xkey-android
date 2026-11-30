@@ -23,7 +23,7 @@ import io.mockk.mockk
 import io.mockk.mockkConstructor
 import io.mockk.mockkObject
 import io.mockk.slot
-import io.mockk.unmockkAll
+import com.automatethethings.xkey.testing.releaseMocks
 import io.mockk.verify
 import kotlinx.coroutines.test.runTest
 import org.json.JSONArray
@@ -78,7 +78,7 @@ class SyncEngineStatusTest {
 
     @After
     fun tearDown() {
-        unmockkAll()
+        releaseMocks()
     }
 
     /** A cipher that decrypts the marker transform, counted by MockK. */

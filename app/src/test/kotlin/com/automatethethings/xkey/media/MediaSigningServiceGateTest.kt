@@ -84,7 +84,7 @@ class MediaSigningServiceGateTest {
     }
 
     private fun assertKeyStoreUntouched() {
-        verify(exactly = 0) { anyConstructed<KeystoreManager>().publicKeyDERAt(any()) }
+        verify(exactly = 0) { anyConstructed<KeystoreManager>().publicKeyDERAt(any(), any()) }
         assertTrue("nothing may be signed", fixture.signCalls.isEmpty())
     }
 

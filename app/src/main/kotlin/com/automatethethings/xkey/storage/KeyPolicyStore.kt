@@ -16,6 +16,7 @@ package com.automatethethings.xkey.storage
 
 import com.automatethethings.xkey.audit.AuditLogger
 import com.automatethethings.xkey.crypto.BiometricHelper
+import com.automatethethings.xkey.crypto.KeyUsePermit
 import com.automatethethings.xkey.crypto.KeystoreManager
 import com.automatethethings.xkey.crypto.ResolvedKey
 import com.automatethethings.xkey.crypto.UserKeyKind
@@ -772,9 +773,11 @@ class KeyPolicyStore(
      * the deleted key; a delete that starts while a use runs waits until it
      * ends. Uses of one key by two desktops run side by side. The dispatch
      * gate's earlier [requireUsable] refuses early; this one refuses late.
-     * [block] must not take [keyId]'s exclusive lock.
+     * [block] must not take [keyId]'s exclusive lock. [block] is handed the
+     * [KeyUsePermit] a sealed software key opens only with, issued for the
+     * key of [kind] (any kind when null) once the key passed the check.
      */
-    suspend inline fun <T> withUsableKey(keyId: String, kind: UserKeyKind? = null, block: () -> T): T {
+    suspend inline fun <T> withUsableKey(keyId: String, kind: UserKeyKind? = null, block: (KeyUsePermit) -> T): T {
         val lock = acquireMaterialLock(keyId)
         try {
             lock.mutex.withLock {
@@ -782,7 +785,7 @@ class KeyPolicyStore(
                 lock.beginUse()
             }
             try {
-                return block()
+                return block(usePermit(keyId, kind))
             } finally {
                 lock.endUse()
             }
@@ -804,12 +807,13 @@ class KeyPolicyStore(
      * ([lockKeyMaterial], which takes the mutex only and never prompts) never
      * waits on a request that waits for the turn, and a turn's holder waiting
      * for the mutex waits only on such a delete. `reserve` refuses a deleted
-     * key ([requireUsable]) and runs at most once.
+     * key ([requireUsable]) and runs at most once; it returns the use's
+     * [KeyUsePermit] ([withUsableKey]).
      */
     suspend fun <T> withKeyUseOnTurn(
         keyId: String,
         kind: UserKeyKind?,
-        prompt: suspend (reserve: suspend () -> Unit) -> T
+        prompt: suspend (reserve: suspend () -> KeyUsePermit) -> T
     ): T {
         val held = java.util.concurrent.atomic.AtomicReference<MaterialLock?>()
         try {
@@ -826,6 +830,7 @@ class KeyPolicyStore(
                     throw e
                 }
                 held.set(lock)
+                usePermit(keyId, kind)
             }
         } finally {
             held.getAndSet(null)?.let { lock ->
@@ -845,13 +850,24 @@ class KeyPolicyStore(
         keyId: String,
         kind: UserKeyKind?,
         operation: String,
-        block: suspend () -> T
+        block: suspend (KeyUsePermit) -> T
     ): T = withKeyUseOnTurn(keyId, kind) { reserve ->
         BiometricHelper.inOneTurn(operation) {
-            reserve()
-            block()
+            block(reserve())
         }
     }
+
+    /**
+     * The permit of a use of [keyId]'s key of [kind] (either kind when
+     * null): made only by the gates above, once [requireUsable] passed and
+     * the use is held.
+     */
+    @PublishedApi
+    internal fun usePermit(keyId: String, kind: UserKeyKind?): KeyUsePermit =
+        KeyUsePermit(
+            (if (kind != null) listOf(kind) else UserKeyKind.entries)
+                .mapTo(HashSet()) { KeystoreManager.userKeyAlias(keyId, it) }
+        )
 
     /**
      * [keyId]'s exclusive material lock, for the store's deletes and

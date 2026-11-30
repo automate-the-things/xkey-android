@@ -38,6 +38,8 @@ import com.automatethethings.xkey.remote.ConfirmedConnection
 import com.automatethethings.xkey.remote.ConnectionChangedException
 import com.automatethethings.xkey.remote.ConnectionSenders
 import com.automatethethings.xkey.remote.SessionSender
+import com.automatethethings.xkey.remote.SharePermissionLedger
+import com.automatethethings.xkey.remote.SharePermissionRevokedException
 import com.automatethethings.xkey.settings.PairedDeviceRemovalListener
 import com.automatethethings.xkey.settings.PairedDeviceRepository
 import com.automatethethings.xkey.settings.PeerNotPairedException
@@ -656,27 +658,62 @@ class StreamPairingSession(
             val inbound = !isResponse(plaintext)
             if (inbound && connection.inputEnded) continue
 
-            val responseBytes = try {
-                runRequest(connection, plaintext, inbound)
-            } catch (e: IOException) {
-                Log.i(TAG, "[$transportLabel] connection ended while a request ran: ${e.message}")
-                break
-            }
-            // Null: a response to one of our outbound requests, or a request
-            // whose peer went away while it ran.
-            if (responseBytes != null && !connection.inputEnded) {
-                try {
-                    send(connection, fitOneFrame(plaintext, responseBytes), phoneInitiated = false)
-                } catch (e: IOException) {
-                    Log.e(TAG, "[$transportLabel] failed to send response", e)
-                    break
-                }
-            }
+            if (!answerFrame(connection, plaintext, inbound)) break
             if (connection.closeAfterReply) {
                 Log.i(TAG, "[$transportLabel] pairing.confirm did not confirm the peer; closing the connection")
                 break
             }
         }
+    }
+
+    /**
+     * Runs one decrypted frame and sends its reply, both in one reply scope:
+     * a handler whose reply discloses what a key's sharing permission gates
+     * takes the key's baseline from it, and admission checks it. A reply
+     * admission refuses for a revoke is answered with OPERATION_DENIED for
+     * the same request, and the connection goes on.
+     *
+     * @return false when the connection ended and the loop must stop
+     */
+    private suspend fun answerFrame(connection: Connection, plaintext: ByteArray, inbound: Boolean): Boolean =
+        SharePermissionLedger.withReplyScope { reply ->
+            val responseBytes = try {
+                runRequest(connection, plaintext, inbound)
+            } catch (e: IOException) {
+                Log.i(TAG, "[$transportLabel] connection ended while a request ran: ${e.message}")
+                return@withReplyScope false
+            }
+            // Null: a response to one of our outbound requests, or a request
+            // whose peer went away while it ran.
+            if (responseBytes != null && !connection.inputEnded) {
+                try {
+                    try {
+                        send(
+                            connection, fitOneFrame(plaintext, responseBytes), phoneInitiated = false,
+                            check = reply::requireUnchanged
+                        )
+                    } catch (e: SharePermissionRevokedException) {
+                        Log.w(TAG, "[$transportLabel] response refused at admission: ${e.message}")
+                        reply.refused()
+                        send(connection, deniedReply(plaintext), phoneInitiated = false)
+                    }
+                } catch (e: IOException) {
+                    Log.e(TAG, "[$transportLabel] failed to send response", e)
+                    return@withReplyScope false
+                }
+            }
+            true
+        }
+
+    /** The OPERATION_DENIED reply to [request], sent in place of a reply admission refused. */
+    private fun deniedReply(request: ByteArray): ByteArray {
+        val requestText = String(request, Charsets.UTF_8)
+        return ProtocolResponse.error(
+            RpcId.read(requestText) ?: RpcId.NULL,
+            ErrorCodes.OPERATION_DENIED,
+            "The key's sharing permission was revoked before the reply was sent",
+            generation = readGeneration(requestText)
+        ).toJson()
     }
 
     /**

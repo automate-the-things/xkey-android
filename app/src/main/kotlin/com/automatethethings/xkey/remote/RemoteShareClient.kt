@@ -28,7 +28,10 @@ import com.automatethethings.xkey.protocol.Response
 import com.automatethethings.xkey.protocol.SharePermission
 import com.automatethethings.xkey.storage.entity.KeyEntity
 import com.automatethethings.xkey.storage.entity.SharingPolicyType
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.delay
@@ -512,6 +515,81 @@ internal object SharePermissionLedger {
      */
     suspend fun <T> withBaseline(keyId: String, block: suspend (Baseline) -> T): T =
         acquire(keyId).use { block(it) }
+
+    /**
+     * The sharing baselines of one served request and its reply.
+     *
+     * A served transport runs one request and its reply send in
+     * [withReplyScope], which installs the scope in the coroutine context the
+     * handler runs in. A handler whose reply discloses anything a key's
+     * sharing permission gates takes the key's [baseline] from it before it
+     * reads the permission, the record or the material; the transport admits
+     * the reply only while [requireUnchanged] holds, under its own admission
+     * lock, so a revoke that started or committed since the baseline refuses
+     * the reply before a nonce is consumed. The scope closes every baseline
+     * it took when it ends.
+     */
+    class ReplyScope internal constructor() : AbstractCoroutineContextElement(ReplyScope) {
+        companion object Key : CoroutineContext.Key<ReplyScope>
+
+        private val held = ArrayList<Baseline>()
+        private val onRefused = ArrayList<() -> Unit>()
+        private var ended = false
+
+        /**
+         * Takes [keyId]'s baseline for this reply, held until the scope ends.
+         * [refusal] runs once if the reply is refused at admission.
+         *
+         * @throws SharePermissionRevokedException if the scope has ended
+         */
+        fun baseline(keyId: String, refusal: () -> Unit = {}): Baseline = synchronized(lock) {
+            if (ended) throw SharePermissionRevokedException(keyId)
+            val baseline = acquire(keyId)
+            held += baseline
+            onRefused += refusal
+            baseline
+        }
+
+        /**
+         * Admission check of the reply: every baseline taken for it is
+         * unchanged. Synchronous, for the transport's admission critical section.
+         *
+         * @throws SharePermissionRevokedException otherwise
+         */
+        fun requireUnchanged() = synchronized(lock) {
+            for (baseline in held) SharePermissionLedger.requireUnchanged(baseline.keyId, baseline.revision)
+        }
+
+        /** Records that admission refused the reply: runs each handler's refusal once. */
+        fun refused() {
+            val run = synchronized(lock) { ArrayList(onRefused).also { onRefused.clear() } }
+            for (refusal in run) refusal()
+        }
+
+        internal fun end() {
+            val taken = synchronized(lock) {
+                ended = true
+                onRefused.clear()
+                ArrayList(held).also { held.clear() }
+            }
+            for (baseline in taken) baseline.close()
+        }
+    }
+
+    /**
+     * Runs [block], one served request and its reply send, in a [ReplyScope]
+     * installed in its coroutine context. Every baseline a handler took from
+     * the scope is closed when [block] ends, whether it returns, throws or is
+     * cancelled.
+     */
+    suspend fun <T> withReplyScope(block: suspend (ReplyScope) -> T): T {
+        val scope = ReplyScope()
+        try {
+            return withContext(scope) { block(scope) }
+        } finally {
+            scope.end()
+        }
+    }
 
     /** A baseline a test holds across steps; production code takes one only through [withBaseline]. */
     @androidx.annotation.VisibleForTesting

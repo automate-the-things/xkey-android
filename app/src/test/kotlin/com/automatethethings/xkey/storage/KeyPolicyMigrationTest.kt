@@ -19,7 +19,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkStatic
-import io.mockk.unmockkAll
+import com.automatethethings.xkey.testing.releaseMocks
 import org.junit.After
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -51,7 +51,7 @@ class KeyPolicyMigrationTest {
 
     @After
     fun tearDown() {
-        unmockkAll()
+        releaseMocks()
     }
 
     /** The one key-wide update of the fallback: its SQL with any bound arguments substituted in order. */

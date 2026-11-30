@@ -27,7 +27,7 @@ import com.automatethethings.xkey.ui.DesktopKeysTestService.Companion.key
 import com.automatethethings.xkey.ui.DesktopKeysTestService.Companion.publicKey
 import io.mockk.coEvery
 import io.mockk.coVerify
-import io.mockk.unmockkAll
+import com.automatethethings.xkey.testing.releaseMocks
 import kotlinx.coroutines.CompletableDeferred
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -63,7 +63,7 @@ class DesktopKeysActivityUiTest {
     }
 
     @After
-    fun tearDown() = unmockkAll()
+    fun tearDown() = releaseMocks()
 
     /** Opens the screen and walks to the detail of key k1 of [backendRow]. */
     private fun openDetail(backendRow: Int = 0): DesktopKeysActivity {

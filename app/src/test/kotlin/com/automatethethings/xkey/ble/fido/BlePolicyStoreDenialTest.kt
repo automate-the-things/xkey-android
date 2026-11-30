@@ -31,7 +31,7 @@ import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkStatic
-import io.mockk.unmockkAll
+import com.automatethethings.xkey.testing.releaseMocks
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -66,7 +66,8 @@ class BlePolicyStoreDenialTest {
         every { Log.i(any(), any<String>()) } returns 0
         every { Log.w(any(), any<String>()) } returns 0
         every { Log.w(any(), any<String>(), any()) } returns 0
-        every { keystore.publicKeyDERAt(any()) } returns byteArrayOf(1)
+        every { keystore.publicKeyDERAt(any(), any()) } returns byteArrayOf(1)
+        every { keystore.keystorePublicKeyDERAt(any()) } returns byteArrayOf(1)
         coEvery { keyDao.getByKeyId(any()) } answers { tables.key(firstArg()) }
         coEvery { keyDao.getFido2ByRpId(any()) } answers {
             listOfNotNull(tables.key(keyId)?.takeIf { it.rpId == firstArg<String>() })
@@ -74,7 +75,7 @@ class BlePolicyStoreDenialTest {
     }
 
     @After
-    fun tearDown() = unmockkAll()
+    fun tearDown() = releaseMocks()
 
     /** An ALL_PEERS ES256 passkey for example.com, with its policy row. */
     private fun addPasskey(): Long {

@@ -46,7 +46,7 @@ import io.mockk.mockkConstructor
 import io.mockk.mockkObject
 import io.mockk.mockkStatic
 import io.mockk.runs
-import io.mockk.unmockkAll
+import com.automatethethings.xkey.testing.releaseMocks
 import io.mockk.unmockkObject
 import io.mockk.verify
 import java.security.KeyPairGenerator
@@ -174,7 +174,7 @@ class KeyShareAuditTest {
             DeviceLookup.Paired(PairedDeviceData(USB_PEER, USB_PEER_NAME, 0L))
 
         keystoreManager = mockk(relaxed = true)
-        every { keystoreManager.getPublicKeyPEM(any(), any()) } returns null
+        every { keystoreManager.getPublicKeyPEM(any(), any(), any()) } returns null
         // No Keystore key holds an id: a share reads the general namespace.
         every { keystoreManager.exportKind(any()) } returns com.automatethethings.xkey.crypto.UserKeyKind.GENERAL
         // ...and a key row describes the general key (#270 review r5).
@@ -192,7 +192,7 @@ class KeyShareAuditTest {
     @After
     fun tearDown() {
         Dispatchers.resetMain()
-        unmockkAll()
+        releaseMocks()
         com.automatethethings.xkey.crypto.PqcSoftwareKeyStore.clearSharedForTest()
     }
 
@@ -219,7 +219,7 @@ class KeyShareAuditTest {
 
     @Test
     fun sharingAHardwareKeyRecordsOnePublicExport() = runTest {
-        every { keystoreManager.getPublicKeyPEM(KEY_ID, any()) } returns "-----BEGIN PUBLIC KEY-----\nAAAA\n-----END PUBLIC KEY-----"
+        every { keystoreManager.getPublicKeyPEM(KEY_ID, any(), any()) } returns "-----BEGIN PUBLIC KEY-----\nAAAA\n-----END PUBLIC KEY-----"
         coEvery { keyDao.getByKeyId(KEY_ID) } returns keyEntity(SharingPolicyType.ALL_PEERS)
 
         val result = success(served(importSharedKey()))
@@ -347,7 +347,7 @@ class KeyShareAuditTest {
      */
     @Test
     fun aRefusedHardwareExportRecordsTheStoredKeyType() = runTest {
-        every { keystoreManager.getPublicKeyPEM(KEY_ID, any()) } returns "-----BEGIN PUBLIC KEY-----\nAAAA\n-----END PUBLIC KEY-----"
+        every { keystoreManager.getPublicKeyPEM(KEY_ID, any(), any()) } returns "-----BEGIN PUBLIC KEY-----\nAAAA\n-----END PUBLIC KEY-----"
         coEvery { keyDao.getByKeyId(KEY_ID) } returns
             keyEntity(SharingPolicyType.PRIVATE, keyType = "signing")
 
@@ -762,9 +762,12 @@ class KeyShareAuditTest {
             .map { Regex("fun (?:<[^>]*> )?(\\w+)").find(it)!!.groupValues[1] }
         assertEquals(setOf("withUsableSoftwareKey", "auditKeyType", "handleImportSharedKey"), readers.toSet())
         assertTrue(
-            "the choke point reads the record inside the general key's use gate",
+            "the choke point reads the record inside the general key's use gate, after the user check",
             Regex(
+                // The user check the key's recorded policy asks for is
+                // required inside the gate, before the record is read.
                 "fun <T> withUsableSoftwareKey\\([\\s\\S]*?withUsableGeneralKey\\([^)]*\\)\\s*\\{\\s*" +
+                    "requireSoftwareKeyUserChecked\\([^)]*\\)\\s*" +
                     "com\\.automatethethings\\.xkey\\.crypto\\.SoftwareKeyStore\\(context\\)\\.get\\("
             ).containsMatchIn(source)
         )
@@ -844,7 +847,7 @@ class KeyShareAuditTest {
         // read before the approval, and the signer that refuses a swap.
         val alias = KeystoreManager.generalKeyAlias(KEY_ID)
         val approvedDer = ByteArray(91) { 4 }
-        every { keystoreManager.publicKeyDERAt(alias) } returns approvedDer
+        every { keystoreManager.publicKeyDERAt(alias, any()) } returns approvedDer
         coEvery { keystoreManager.signApproved(alias, approvedDer, any(), any()) } returns ByteArray(64)
 
         success(served(keyUse(MethodNames.LOCAL_SIGN, "data", "userVerificationRequired" to false, "algorithm" to "ES256"), peer = PEER))
@@ -1131,7 +1134,8 @@ class KeyShareAuditTest {
         handler = RequestHandler(
             context = context,
             keystoreManager = keystore,
-            biometricLauncher = null,
+            // Every assertion takes its own prompt, so one must be available.
+            biometricLauncher = mockk(relaxed = true),
             sessionAuthManager = null,
             pairedDeviceRepository = pairedDevices
         )
@@ -1334,8 +1338,8 @@ class KeyShareAuditTest {
             assertTrue("$name answered no error", response.error != null)
             assertFalse("$name sent the credential's key", encoded in String(bytes))
         }
-        verify(exactly = 0) { keystore.getPublicKeyPEM(any(), any()) }
-        verify(exactly = 0) { keystore.getPublicKeyDER(any(), any()) }
+        verify(exactly = 0) { keystore.getPublicKeyPEM(any(), any(), any()) }
+        verify(exactly = 0) { keystore.getPublicKeyDER(any(), any(), any()) }
         assertTrue(
             "a refused export was recorded as a success",
             entries.none { it.operationType == AuditOperationType.KEY_EXPORTED && it.success }
@@ -1460,8 +1464,8 @@ class KeyShareAuditTest {
         assertFalse("importSharedKey sent the credential's key", encoded in String(shared))
 
         val credentialKind = com.automatethethings.xkey.crypto.UserKeyKind.CREDENTIAL
-        verify(exactly = 0) { keystore.getPublicKeyPEM(KEY_ID, credentialKind) }
-        verify(exactly = 0) { keystore.getPublicKeyDER(KEY_ID, credentialKind) }
+        verify(exactly = 0) { keystore.getPublicKeyPEM(KEY_ID, credentialKind, any()) }
+        verify(exactly = 0) { keystore.getPublicKeyDER(KEY_ID, credentialKind, any()) }
     }
 
     /**
@@ -1589,7 +1593,7 @@ class KeyShareAuditTest {
         for (lookup in lookups) {
             assertTrue(
                 "a lookup names the user key it reads: ${lookup.value}",
-                Regex(",\\s*(com\\.automatethethings\\.xkey\\.crypto\\.UserKeyKind\\.(GENERAL|CREDENTIAL)|[a-z]\\w*Kind)$").containsMatchIn(lookup.groupValues[2])
+                Regex(",\\s*(com\\.automatethethings\\.xkey\\.crypto\\.UserKeyKind\\.(GENERAL|CREDENTIAL)|[a-z]\\w*Kind)(,\\s*permit)?$").containsMatchIn(lookup.groupValues[2])
             )
         }
         for (raw in listOf("xkey_credential_", "xkey_key_", "KEY_ALIAS_PREFIX", "keyStore.", "containsAlias(")) {
@@ -1632,7 +1636,7 @@ class KeyShareAuditTest {
             assertTrue("$fn resolves with its kind", Regex(resolves).containsMatchIn(body))
         }
         val pem = manager.substring(manager.indexOf("fun getPublicKeyPEM("))
-        assertTrue("getPublicKeyPEM reads the DER of its kind", Regex("getPublicKeyDER\\(\\w+, kind\\)").containsMatchIn(pem.substring(0, pem.indexOf("\n    }\n"))))
+        assertTrue("getPublicKeyPEM reads the DER of its kind", Regex("getPublicKeyDER\\(\\w+, kind, permit\\)").containsMatchIn(pem.substringBefore("\n\n")))
 
         // No caller anywhere resolves a key id without a namespace.
         main.walkTopDown().filter { it.extension == "kt" }.forEach { file ->
@@ -1705,8 +1709,10 @@ class KeyShareAuditTest {
 
     /** Handles [request] as one arriving on a served connection whose peer is [peer]. */
     private suspend fun served(request: ByteArray, peer: String? = PEER, connection: String = "test:connection"): ByteArray =
-        withContext(RequestHandler.servedConnection(SessionBindingProvider { null }, peer, connection)) {
-            handler.handleRawRequest(request)
+        com.automatethethings.xkey.remote.SharePermissionLedger.withReplyScope {
+            withContext(RequestHandler.servedConnection(SessionBindingProvider { null }, peer, connection)) {
+                handler.handleRawRequest(request)
+            }
         }
 
     private fun givenSoftwareKey(

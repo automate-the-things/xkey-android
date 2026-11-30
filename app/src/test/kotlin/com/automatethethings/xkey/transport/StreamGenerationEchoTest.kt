@@ -27,7 +27,7 @@ import com.automatethethings.xkey.settings.PairedDeviceRepository
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkStatic
-import io.mockk.unmockkAll
+import com.automatethethings.xkey.testing.releaseMocks
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import kotlinx.coroutines.Dispatchers
@@ -76,7 +76,7 @@ class StreamGenerationEchoTest {
     fun tearDown() {
         Dispatchers.resetMain()
         mainThread.shutdownNow()
-        unmockkAll()
+        releaseMocks()
     }
 
     // -----------------------------------------------------------------

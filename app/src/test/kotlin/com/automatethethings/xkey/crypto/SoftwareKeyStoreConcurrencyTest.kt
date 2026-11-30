@@ -14,6 +14,7 @@
  */
 package com.automatethethings.xkey.crypto
 
+import com.automatethethings.xkey.testing.ReleaseMocks
 import android.content.Context
 import io.mockk.every
 import io.mockk.mockk
@@ -40,6 +41,9 @@ import java.util.concurrent.atomic.AtomicReference
  * test rather than hanging the build.
  */
 class SoftwareKeyStoreConcurrencyTest {
+    @get:Rule
+    val releaseMocks = ReleaseMocks()
+
 
     @get:Rule
     val tmp = TemporaryFolder()

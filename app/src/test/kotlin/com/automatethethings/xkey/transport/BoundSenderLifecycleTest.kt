@@ -19,7 +19,7 @@ import com.automatethethings.xkey.remote.ConnectionSenders
 import com.automatethethings.xkey.remote.stubAndroidLog
 import com.automatethethings.xkey.tcp.TcpHsmServer
 import com.automatethethings.xkey.usb.UsbAccessoryServer
-import io.mockk.unmockkAll
+import com.automatethethings.xkey.testing.releaseMocks
 import java.io.IOException
 import java.lang.reflect.Field
 import kotlinx.coroutines.runBlocking
@@ -43,7 +43,7 @@ class BoundSenderLifecycleTest {
     fun setUp() = stubAndroidLog()
 
     @After
-    fun tearDown() = unmockkAll()
+    fun tearDown() = releaseMocks()
 
     @Test
     fun `a stream teardown drops the cached sender and zeroes the session keys`() = runBlocking {

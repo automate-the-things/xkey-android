@@ -47,7 +47,7 @@ import io.mockk.mockkConstructor
 import io.mockk.mockkObject
 import io.mockk.mockkStatic
 import io.mockk.runs
-import io.mockk.unmockkAll
+import com.automatethethings.xkey.testing.releaseMocks
 import io.mockk.verify
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -222,7 +222,7 @@ class SetKeyPolicyHandlerTest {
     @After
     fun tearDown() {
         Dispatchers.resetMain()
-        unmockkAll()
+        releaseMocks()
     }
 
     private fun handler(
@@ -337,8 +337,10 @@ class SetKeyPolicyHandlerTest {
 
     /** Handles [request] as one arriving on a served connection whose peer is [callerPeer]. */
     private suspend fun RequestHandler.handleFromCaller(request: Request, callerPeer: String?): Response =
-        withContext(RequestHandler.servedConnection(SessionBindingProvider { null }, callerPeer, "caller")) {
-            handleRequest(request)
+        com.automatethethings.xkey.remote.SharePermissionLedger.withReplyScope {
+            withContext(RequestHandler.servedConnection(SessionBindingProvider { null }, callerPeer, "caller")) {
+                handleRequest(request)
+            }
         }
 
     private fun assertUpdated(response: Response) {

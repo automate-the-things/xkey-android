@@ -35,7 +35,7 @@ import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkConstructor
 import io.mockk.mockkStatic
-import io.mockk.unmockkAll
+import com.automatethethings.xkey.testing.releaseMocks
 import io.mockk.verify
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -128,7 +128,7 @@ class UsbAccessoryServerSlotTest {
         opened.forEach { it.disconnect() }
         runBlocking { withTimeout(5_000) { opened.forEach { it.sessionJob?.join() } } }
         openFiles.forEach { it.close() }
-        unmockkAll()
+        releaseMocks()
     }
 
     private fun openableDescriptor(): ParcelFileDescriptor {

@@ -47,7 +47,7 @@ import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkObject
 import io.mockk.mockkStatic
-import io.mockk.unmockkAll
+import com.automatethethings.xkey.testing.releaseMocks
 import java.util.Base64
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -142,7 +142,7 @@ class PasskeySignCounterHandlerTest {
         // The phone backend signs the passkey the owner approved, under the
         // alias its approval read (#177): the same faked signer records it.
         every { keystoreManager.resolveKeystoreAlias(ID, any()) } returns ALIAS
-        every { keystoreManager.publicKeyDERAt(ALIAS) } returns APPROVED_DER
+        every { keystoreManager.publicKeyDERAt(ALIAS, any()) } returns APPROVED_DER
         coEvery { keystoreManager.signApproved(ALIAS, APPROVED_DER, any(), any()) } answers {
             signed += thirdArg<ByteArray>()
             SIGNATURE
@@ -155,7 +155,7 @@ class PasskeySignCounterHandlerTest {
     @After
     fun tearDown() {
         Dispatchers.resetMain()
-        unmockkAll()
+        releaseMocks()
     }
 
     // -----------------------------------------------------------------

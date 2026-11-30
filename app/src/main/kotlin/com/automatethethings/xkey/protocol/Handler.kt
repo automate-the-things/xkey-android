@@ -42,6 +42,7 @@ import com.automatethethings.xkey.crypto.KeyNotFoundException
 import com.automatethethings.xkey.crypto.KeyInfoUnavailableException
 import com.automatethethings.xkey.crypto.KeySecurityLevel
 import com.automatethethings.xkey.crypto.KeystoreManager
+import com.automatethethings.xkey.crypto.useWithAuthentication
 import com.automatethethings.xkey.crypto.MlDsaParameterSet
 import com.automatethethings.xkey.crypto.PqcBacking
 import com.automatethethings.xkey.crypto.PqcHardware
@@ -58,6 +59,8 @@ import com.automatethethings.xkey.crypto.UserVerificationPrompt
 import com.automatethethings.xkey.crypto.XKeyCryptoException
 import com.automatethethings.xkey.crypto.publicKeySizeBits
 import com.automatethethings.xkey.crypto.generateMlDsaKeyAndCommit
+import com.automatethethings.xkey.crypto.createKeyAndCommit
+import com.automatethethings.xkey.crypto.signApprovedOnTurn
 import com.automatethethings.xkey.remote.SharePermissionLedger
 import com.automatethethings.xkey.storage.KeyPolicyStore
 import com.automatethethings.xkey.storage.XKeyDatabase
@@ -234,11 +237,11 @@ class RequestHandler(
     // Unified key storage DAO
     private val keyDao: KeyDao = XKeyDatabase.getInstance(context).keyDao()
 
+    // FIDO2 credential metadata: a credential's relying party
+    private val credentialMetadataDao = XKeyDatabase.getInstance(context).credentialMetadataDao()
+
     // The one signature counter a passkey has, shared with the credential provider
-    private val passkeySignCounter = PasskeySignCounter(
-        XKeyDatabase.getInstance(context).credentialMetadataDao(),
-        keyDao
-    )
+    private val passkeySignCounter = PasskeySignCounter(credentialMetadataDao, keyDao)
 
     // Per-key sharing policy DAO
     private val keySharingPolicyDao: KeySharingPolicyDao = XKeyDatabase.getInstance(context).keySharingPolicyDao()
@@ -273,6 +276,14 @@ class RequestHandler(
      */
     @Volatile
     private var currentSettings: BiometricSettingsData = BiometricSettingsData()
+
+    /**
+     * When this handler last checked the user for a software key's use, on
+     * [PqcSoftwareKeyStore.userAuthenticationTime]'s clock, or null before
+     * any check. A key's own stored auth window runs from here.
+     */
+    @Volatile
+    private var softwareKeyCheckedAt: Long? = null
 
     /**
      * Public key hex of the currently connected device.
@@ -685,6 +696,11 @@ class RequestHandler(
         } catch (e: BiometricLockoutException) {
             Log.e(TAG, "Biometric lockout: ${e.message}")
             Response.error(request.id, ErrorCodes.BIOMETRIC_LOCKOUT, e.message ?: "Biometric lockout")
+        } catch (e: com.automatethethings.xkey.crypto.PerOperationKeyException) {
+            // A key bound to each use, asked for an operation no prompt can
+            // carry: an honest refusal, never a prompt that cannot help.
+            Log.e(TAG, "Per-operation key refused: ${e.message}")
+            Response.error(request.id, ErrorCodes.OPERATION_DENIED, e.message ?: "Key needs authentication for each use")
         } catch (e: BiometricRequiredException) {
             Log.e(TAG, "Biometric required: ${e.message}")
             Response.error(request.id, ErrorCodes.BIOMETRIC_FAILED, e.message ?: "Biometric authentication required")
@@ -957,6 +973,12 @@ class RequestHandler(
                 "Credential not found",
                 errorCode = ErrorCodes.KEY_NOT_FOUND
             )
+        // A passkey signs only for a peer its sharing policy admits, decided
+        // before any prompt and again inside each use of the key, before its
+        // signature leaves that use.
+        val peer = currentPeerPublicKeyHex()
+        requirePasskeyUse(signParams.credentialId, peer)
+
 
         // Decode data hash
         val dataHash = signParams.getDataHashBytes()
@@ -974,28 +996,30 @@ class RequestHandler(
         if (!biometricRequired) {
             // Try signing without biometric (session/time-window still valid, or UV disabled)
             try {
-                signature = keyPolicyStore.withUsableKey(signParams.credentialId, signKind) { keystoreManager.signWithoutBiometric(
-                    credentialId = signParams.credentialId,
-                    kind = signKind,
-                    dataHash = dataHash
-                ) }
-                userVerified = currentSettings.uvPolicy == UserVerificationPolicy.REQUIRED
+                signature = keyPolicyStore.withUsableKey(signParams.credentialId, signKind) {
+                    keystoreManager.signWithoutBiometric(
+                        credentialId = signParams.credentialId,
+                        kind = signKind,
+                        dataHash = dataHash
+                    ).also { requirePasskeyUse(signParams.credentialId, peer) }
+                }
+                userVerified = userVerifiedBy(promptCompleted = false)
                 Log.d(TAG, "Signed without biometric prompt (cached auth or UV disabled)")
             } catch (e: BiometricRequiredException) {
                 // Key requires biometric but SessionAuthManager said we don't need it
                 // This can happen if key was created with different settings
                 // Fall through to biometric authentication
                 Log.d(TAG, "Key requires biometric despite session auth - falling back to prompt")
-                return@withContext signWithBiometric(request, signParams, signKind, dataHash)
+                return@withContext signWithBiometric(request, signParams, signKind, dataHash, peer)
             } catch (e: SigningException) {
                 // Signing failed - likely auth timeout or key invalidation
                 // Fall through to biometric authentication to retry
                 Log.d(TAG, "Signing failed (${e.message}) - falling back to biometric prompt")
-                return@withContext signWithBiometric(request, signParams, signKind, dataHash)
+                return@withContext signWithBiometric(request, signParams, signKind, dataHash, peer)
             }
         } else {
             // Biometric authentication is required
-            return@withContext signWithBiometric(request, signParams, signKind, dataHash)
+            return@withContext signWithBiometric(request, signParams, signKind, dataHash, peer)
         }
 
         val signatureBase64 = Base64.getEncoder().encodeToString(signature)
@@ -1028,7 +1052,8 @@ class RequestHandler(
         request: Request,
         signParams: SignParams,
         signKind: com.automatethethings.xkey.crypto.UserKeyKind,
-        dataHash: ByteArray
+        dataHash: ByteArray,
+        peer: String?
     ): Response {
         // On a locked phone the notification opens the launcher's own prompt
         // (OwnNotifications), so its result completes this request.
@@ -1048,17 +1073,22 @@ class RequestHandler(
                     // The alias of the passkey's own namespace (#255 review r3).
                     // The key's use is reserved only once the prompt's turn
                     // has come (#255 review r4): never held while queued.
-                    val signature = keyPolicyStore.withKeyUseOnTurn(signParams.credentialId, signKind) { reserve ->
-                        biometricLauncher.requestCryptoSignatureOnTurn(
-                            credentialId = signParams.credentialId,
-                            signedData = { reserve(); dataHash },
-                            title = "xKey Authentication",
-                            subtitle = "Verify your identity to sign",
-                            showOnLockScreen = keyguardManager.isKeyguardLocked,
-                            keyAlias = com.automatethethings.xkey.crypto.KeystoreManager.userKeyAlias(signParams.credentialId, signKind),
-                            onLaunch = notice.onLaunch
-                        )
-                    }
+                    // The data is made before the prompt shows, so its check
+                    // runs before the owner answers; the signature is released
+                    // only once sharing is decided again after the prompt.
+                    val signature = releasedAfterPrompt(
+                        keyPolicyStore.withKeyUseOnTurn(signParams.credentialId, signKind) { reserve ->
+                            biometricLauncher.requestCryptoSignatureOnTurn(
+                                credentialId = signParams.credentialId,
+                                signedData = { reserve(); requirePasskeyUse(signParams.credentialId, peer); dataHash },
+                                title = "xKey Authentication",
+                                subtitle = "Verify your identity to sign",
+                                showOnLockScreen = keyguardManager.isKeyguardLocked,
+                                keyAlias = com.automatethethings.xkey.crypto.KeystoreManager.userKeyAlias(signParams.credentialId, signKind),
+                                onLaunch = notice.onLaunch
+                            )
+                        }
+                    ) { requirePasskeyUse(signParams.credentialId, peer) }
 
                     // Record successful authentication for session tracking
                     sessionAuthManager?.recordAuthentication(requestSessionId())
@@ -1066,7 +1096,7 @@ class RequestHandler(
                     val signatureBase64 = Base64.getEncoder().encodeToString(signature)
                     val result = SignResult(
                         signature = signatureBase64,
-                        userVerified = true
+                        userVerified = userVerifiedBy(promptCompleted = true)
                     )
 
                     Log.i(TAG, "Signed data for credential: ${signParams.credentialId} (via crypto-bound launcher)")
@@ -1084,20 +1114,23 @@ class RequestHandler(
                     // A PER_SESSION session that has not been approved yet always prompts: the
                     // Keystore window may still be open from an earlier session (a USB detach and
                     // reattach, #134), and that approval does not carry over.
-                    val sessionUnapproved = currentSettings.authMode == BiometricAuthMode.PER_SESSION &&
-                        sessionAuthManager?.isBiometricRequired(currentSettings, requestSessionId()) != false
-                    if (!sessionUnapproved) try {
+                    // More generally, a signature made without a prompt stands only on
+                    // the session manager's evidence: an open verification window or an
+                    // approved session. Without it, the request always prompts.
+                    if (userVerifiedBy(promptCompleted = false)) try {
                         Log.d(TAG, "Trying signWithoutBiometric (optimistic for TIME_WINDOW/PER_SESSION)")
-                        val signature = keyPolicyStore.withUsableKey(signParams.credentialId, signKind) { keystoreManager.signWithoutBiometric(
-                            credentialId = signParams.credentialId,
-                            kind = signKind,
-                            dataHash = dataHash
-                        ) }
+                        val signature = keyPolicyStore.withUsableKey(signParams.credentialId, signKind) {
+                            keystoreManager.signWithoutBiometric(
+                                credentialId = signParams.credentialId,
+                                kind = signKind,
+                                dataHash = dataHash
+                            ).also { requirePasskeyUse(signParams.credentialId, peer) }
+                        }
 
                         val signatureBase64 = Base64.getEncoder().encodeToString(signature)
                         val result = SignResult(
                             signature = signatureBase64,
-                            userVerified = true
+                            userVerified = userVerifiedBy(promptCompleted = false)
                         )
 
                         Log.i(TAG, "Signed data for credential: ${signParams.credentialId} (within auth window, no biometric needed)")
@@ -1115,8 +1148,11 @@ class RequestHandler(
                     // public key under it. Only that key signs after the prompt.
                     // The alias of the passkey's own namespace (#255 review r3).
                     val approvedAlias = KeystoreManager.userKeyAlias(signParams.credentialId, signKind)
-                    val approvedDer = keystoreManager.publicKeyDERAt(approvedAlias)
-                        ?: throw ProtocolException("Credential not found", errorCode = ErrorCodes.KEY_NOT_FOUND)
+                    // Read inside the key's use gate: a software key's public
+                    // key is read by opening its sealed record.
+                    val approvedDer = keyPolicyStore.withUsableKey(signParams.credentialId, signKind) { permit ->
+                        keystoreManager.publicKeyDERAt(approvedAlias, permit)
+                    } ?: throw ProtocolException("Credential not found", errorCode = ErrorCodes.KEY_NOT_FOUND)
                     biometricLauncher.requestAuthentication(
                         title = "xKey Authentication",
                         subtitle = "Verify your identity to sign",
@@ -1131,12 +1167,15 @@ class RequestHandler(
                     Log.d(TAG, "Biometric succeeded, signing within auth window")
                     val signature = try {
                         keyPolicyStore.withUsableKey(signParams.credentialId, signKind) {
-                            keystoreManager.signApproved(
-                                approvedAlias,
-                                approvedDer,
-                                dataHash,
-                                KeystoreManager.PASSKEY_SIGNATURE_ALGORITHM
-                            )
+                            requirePasskeyUse(signParams.credentialId, peer)
+                            releasedAfterPrompt(
+                                keystoreManager.signApproved(
+                                    approvedAlias,
+                                    approvedDer,
+                                    dataHash,
+                                    KeystoreManager.PASSKEY_SIGNATURE_ALGORITHM
+                                )
+                            ) { requirePasskeyUse(signParams.credentialId, peer) }
                         }
                     } catch (e: com.automatethethings.xkey.crypto.ApprovedKeyChangedException) {
                         throw ProtocolException(
@@ -1148,7 +1187,7 @@ class RequestHandler(
                     val signatureBase64 = Base64.getEncoder().encodeToString(signature)
                     val result = SignResult(
                         signature = signatureBase64,
-                        userVerified = true
+                        userVerified = userVerifiedBy(promptCompleted = true)
                     )
 
                     Log.i(TAG, "Signed data for credential: ${signParams.credentialId} (via generic biometric + sign)")
@@ -1166,23 +1205,61 @@ class RequestHandler(
             // The activity's own prompt answers no launcher request; it takes
             // its queue turn, and the notification only wakes the phone for it.
             // Its turn first, then the key's use (#255 review r4).
-            val signature = keyPolicyStore.withKeyUseInOneTurn(signParams.credentialId, signKind, "sign") { keystoreManager.sign(
-                credentialId = signParams.credentialId,
-                kind = signKind,
-                dataHash = dataHash,
-                biometricHelper = helper,
-                title = "xKey Authentication",
-                subtitle = "Verify your identity to sign",
-                onTurn = notice::wake
-            ) }
+            // Whether this request showed a prompt: the key's own, or the one
+            // shown when the key signed silently with no window or approved
+            // session to stand on.
+            var prompted = false
+            val onTurn: (String) -> Unit = { key ->
+                prompted = true
+                notice.wake(key)
+            }
+            // One queue turn covers the key's own prompt and, if needed, the
+            // explicit one and the signature after it.
+            val signature = BiometricHelper.inOneTurn("sign") {
+                val first = keyPolicyStore.withKeyUseInOneTurn(signParams.credentialId, signKind, "sign") {
+                    keystoreManager.sign(
+                        credentialId = signParams.credentialId,
+                        kind = signKind,
+                        dataHash = dataHash,
+                        biometricHelper = helper,
+                        title = "xKey Authentication",
+                        subtitle = "Verify your identity to sign",
+                        onTurn = onTurn
+                    ).let { made -> releasedAfterPrompt(made) { requirePasskeyUse(signParams.credentialId, peer) } }
+                }
+                if (prompted || userVerifiedBy(promptCompleted = false)) {
+                    first
+                } else {
+                    // The key signed with no prompt and nothing to stand on:
+                    // that signature is dropped, the user verifies on this
+                    // turn, and the key signs again.
+                    helper.authenticateWithoutCrypto(
+                        title = "xKey Authentication",
+                        subtitle = "Verify your identity to sign",
+                        onTurn = onTurn
+                    )
+                    prompted = true
+                    keyPolicyStore.withKeyUseInOneTurn(signParams.credentialId, signKind, "sign") {
+                        keystoreManager.sign(
+                            credentialId = signParams.credentialId,
+                            kind = signKind,
+                            dataHash = dataHash,
+                            biometricHelper = helper,
+                            title = "xKey Authentication",
+                            subtitle = "Verify your identity to sign",
+                            onTurn = onTurn
+                        ).let { made -> releasedAfterPrompt(made) { requirePasskeyUse(signParams.credentialId, peer) } }
+                    }
+                }
+            }
 
-            // Record successful authentication for session tracking
-            sessionAuthManager?.recordAuthentication(requestSessionId())
+            // Only a prompt this request completed is an authentication to record.
+            if (prompted) sessionAuthManager?.recordAuthentication(requestSessionId())
 
             val signatureBase64 = Base64.getEncoder().encodeToString(signature)
             val result = SignResult(
                 signature = signatureBase64,
-                userVerified = true
+                userVerified = userVerifiedBy(promptCompleted = prompted)
             )
 
             Log.i(TAG, "Signed data for credential: ${signParams.credentialId} (via crypto-bound helper)")
@@ -1487,7 +1564,11 @@ class RequestHandler(
      * Handles the listKeys method.
      */
     private suspend fun handleListKeys(request: Request): Response {
-        val credentials = keystoreManager.listCredentials()
+        // Only the passkeys this peer may use are named to it.
+        val peer = currentPeerPublicKeyHex()
+        val credentials = keystoreManager.listCredentials().filter { credentialId ->
+            passkeyUsableBy(credentialId, keyDao.getByKeyId(credentialId), peer)
+        }
 
         val result = JSONObject()
         val credentialsArray = org.json.JSONArray()
@@ -1563,6 +1644,7 @@ class RequestHandler(
                 throw ProtocolException("Key already exists: $keyId", errorCode = ErrorCodes.KEY_EXISTS)
             }
             val authDurationSeconds = calculateAuthDuration(currentSettings)
+            refusePerOperationCipherKey(genParams, algorithmName, authDurationSeconds)
             approveLocalKeyGeneration(genParams)
             // The approval waited: recheck under the id's lock, since every
             // generator replaces an existing alias, destroying that key.
@@ -1591,6 +1673,31 @@ class RequestHandler(
         } finally {
             keyIds.release(reservation)
         }
+    }
+
+    /**
+     * Refuses, before any prompt, key or row, a Keystore key bound to each
+     * use ([authDurationSeconds] 0) whose only operations are decrypt,
+     * encrypt, key agreement or a MAC: an AES key, an HMAC key, or an RSA
+     * key typed [KeyTypes.ENCRYPTION]. The prompt those operations reach
+     * binds no Cipher or Mac as its CryptoObject (the prompt activity binds
+     * only a Signature), so such a key could never be used. EC keys are
+     * never refused here (they sign through their prompt), nor RSA keys of
+     * any other type, which sign through theirs.
+     */
+    private fun refusePerOperationCipherKey(genParams: LocalGenerateKeyParams, algorithmName: String, authDurationSeconds: Int) {
+        if (authDurationSeconds != 0 || genParams.exportable) return
+        if (CoseAlgorithms.mlDsaSet(genParams.algorithm) != null) return
+        val mac = algorithmName.startsWith("HMAC")
+        val cipherOnly = mac || algorithmName.startsWith("AES") ||
+            (CoseAlgorithms.isRsa(genParams.algorithm) && genParams.keyType == KeyTypes.ENCRYPTION)
+        if (!cipherOnly) return
+        val uses = if (mac) "compute a MAC" else "encrypt or decrypt"
+        throw ProtocolException(
+            "A $algorithmName ${genParams.keyType} key that needs authentication for each use could never " +
+                "$uses; choose a time-window authentication setting to create it",
+            errorCode = ErrorCodes.INVALID_PARAMS
+        )
     }
 
     /** Asks the owner to approve a `local.generateKey` when verification applies. */
@@ -1660,28 +1767,92 @@ class RequestHandler(
         // material lives in SoftwareKeyStore (app-encrypted) so it can be
         // exported/shared, instead of the non-exportable hardware Keystore.
         CoseAlgorithms.mlDsaSet(genParams.algorithm)?.let { set ->
-            return createMlDsaKey(request, genParams, set, authDurationSeconds)
+            return createMlDsaKey(request, genParams, set, authDurationSeconds, held)
         }
         if (genParams.exportable) {
             return generateSoftwareKey(request, genParams, algorithmName, authDurationSeconds, held)
         }
 
         // Generate key based on algorithm type
-        val publicKeyDer: ByteArray
-        val keySizeBits: Int
         val isSymmetric = algorithmName.startsWith("AES") || algorithmName.startsWith("HMAC")
 
         if (isSymmetric) {
-            // Symmetric or HMAC key
-            if (algorithmName.startsWith("AES")) {
-                val bits = genParams.resolvedKeySizeBits() ?: 256
-                keystoreManager.generateSymmetricKey(genParams.keyId, bits, authDurationSeconds)
-                keySizeBits = bits
-            } else {
-                keystoreManager.generateHMACKey(genParams.keyId, algorithmName)
-                keySizeBits = genParams.resolvedKeySizeBits() ?: 256
-            }
-            publicKeyDer = ByteArray(0) // No public key for symmetric/HMAC
+            // Generation, its row and its audit entry as one step: a key whose
+            // row cannot be stored, or whose request is cancelled, is not left behind.
+            val result = createKeyAndCommit(
+                held,
+                generate = {
+                    // Symmetric or HMAC key
+                    if (algorithmName.startsWith("AES")) {
+                        val bits = genParams.resolvedKeySizeBits() ?: 256
+                        keystoreManager.generateSymmetricKey(genParams.keyId, bits, authDurationSeconds)
+                        bits
+                    } else {
+                        keystoreManager.generateHMACKey(genParams.keyId, algorithmName, authDurationSeconds)
+                        genParams.resolvedKeySizeBits() ?: 256
+                    }
+                },
+                discard = { keystoreManager.discardGeneratedKey(com.automatethethings.xkey.crypto.KeystoreManager.userKeyAlias(genParams.keyId, com.automatethethings.xkey.crypto.UserKeyKind.GENERAL)) },
+                commit = { keySizeBits -> commitSymmetricKey(genParams, algorithmName, authDurationSeconds, keySizeBits) },
+                audit = { result -> auditKeyCreated(genParams, algorithmName, result.strongBoxBacked) }
+            )
+            return Response.success(request.id, result.toJson())
+        }
+
+        // Asymmetric key generation, its row and its audit entry as one step.
+        val result = createKeyAndCommit(
+            held,
+            generate = {
+                keystoreManager.generateKeyForAlgorithm(
+                    keyId = genParams.keyId,
+                    algorithm = algorithmName,
+                    authDurationSeconds = authDurationSeconds,
+                    preferStrongBox = genParams.preferStrongBox,
+                    keySizeBits = if (CoseAlgorithms.isRsa(genParams.algorithm)) genParams.keySizeBits else null
+                )
+            },
+            discard = { keystoreManager.discardGeneratedKey(com.automatethethings.xkey.crypto.KeystoreManager.userKeyAlias(genParams.keyId, com.automatethethings.xkey.crypto.UserKeyKind.GENERAL)) },
+            commit = { publicKeyDer -> commitAsymmetricKey(genParams, algorithmName, authDurationSeconds, publicKeyDer) },
+            audit = { result -> auditKeyCreated(genParams, algorithmName, result.strongBoxBacked) }
+        )
+
+        Log.i(TAG, "Generated key: ${genParams.keyId}, algo=$algorithmName, type=${genParams.keyType}")
+
+        // Log FIDO2 registration for passkey operations
+        if (genParams.keyType == KeyTypes.FIDO2) {
+            AuditLogger.logFido2Registration(
+                keyId = genParams.keyId,
+                keyLabel = genParams.rpName ?: genParams.label ?: genParams.keyId,
+                rpId = genParams.rpId ?: "unknown",
+                userName = genParams.userName
+            )
+        }
+
+        return Response.success(request.id, result.toJson())
+    }
+
+    /** Records the creation of the key [genParams] asked for, once its row is stored. */
+    private fun auditKeyCreated(genParams: LocalGenerateKeyParams, algorithmName: String, strongBox: Boolean) {
+        AuditLogger.logKeyCreated(
+            keyId = genParams.keyId,
+            keyLabel = genParams.label ?: genParams.keyId,
+            keyType = genParams.keyType,
+            algorithm = algorithmName,
+            strongBox = strongBox
+        )
+    }
+
+    /**
+     * Checks the symmetric or HMAC key createLocalKey just made and stores its
+     * row; the commit of its [createKeyAndCommit] step.
+     */
+    private suspend fun commitSymmetricKey(
+        genParams: LocalGenerateKeyParams,
+        algorithmName: String,
+        authDurationSeconds: Int,
+        keySizeBits: Int
+    ): LocalGenerateKeyResult {
+        run {
             // The exact alias just generated (xkey_key_<id>), never a
             // credential that shares the id.
             val level = generatedKeyLevel(
@@ -1714,7 +1885,7 @@ class RequestHandler(
                 )
             )
 
-            val result = LocalGenerateKeyResult.withLevel(
+            return LocalGenerateKeyResult.withLevel(
                 keyId = genParams.keyId,
                 publicKey = "",
                 publicKeyCose = null,
@@ -1722,20 +1893,22 @@ class RequestHandler(
                 keySizeBits = keySizeBits,
                 level = level
             )
-            return Response.success(request.id, result.toJson())
         }
+    }
 
-        // Asymmetric key generation
-        publicKeyDer = keystoreManager.generateKeyForAlgorithm(
-            keyId = genParams.keyId,
-            algorithm = algorithmName,
-            authDurationSeconds = authDurationSeconds,
-            preferStrongBox = genParams.preferStrongBox,
-            keySizeBits = if (CoseAlgorithms.isRsa(genParams.algorithm)) genParams.keySizeBits else null
-        )
+    /**
+     * Checks the asymmetric key createLocalKey just made (its size and level)
+     * and stores its row; the commit of its [createKeyAndCommit] step.
+     */
+    private suspend fun commitAsymmetricKey(
+        genParams: LocalGenerateKeyParams,
+        algorithmName: String,
+        authDurationSeconds: Int,
+        publicKeyDer: ByteArray
+    ): LocalGenerateKeyResult {
         // The size of the key that was made, read off its public key; only a
         // key with no readable size (EdDSA) falls back to the algorithm's own.
-        keySizeBits = generatedKeySize(genParams, publicKeyDer)
+        val keySizeBits = generatedKeySize(genParams, publicKeyDer)
             ?: genParams.resolvedKeySizeBits()
             ?: CoseAlgorithms.getKeySizeBits(genParams.algorithm)
         val level = generatedKeyLevel(
@@ -1787,7 +1960,7 @@ class RequestHandler(
         val publicKeyBase64 = Base64.getEncoder().encodeToString(publicKeyDer)
         val publicKeyCoseBase64 = publicKeyCose?.let { Base64.getEncoder().encodeToString(it) }
 
-        val result = LocalGenerateKeyResult.withLevel(
+        return LocalGenerateKeyResult.withLevel(
             keyId = genParams.keyId,
             publicKey = publicKeyBase64,
             publicKeyCose = publicKeyCoseBase64,
@@ -1795,20 +1968,6 @@ class RequestHandler(
             keySizeBits = keySizeBits,
             level = level
         )
-
-        Log.i(TAG, "Generated key: ${genParams.keyId}, algo=$algorithmName, type=${genParams.keyType}")
-
-        // Log FIDO2 registration for passkey operations
-        if (genParams.keyType == KeyTypes.FIDO2) {
-            AuditLogger.logFido2Registration(
-                keyId = genParams.keyId,
-                keyLabel = genParams.rpName ?: genParams.label ?: genParams.keyId,
-                rpId = genParams.rpId ?: "unknown",
-                userName = genParams.userName
-            )
-        }
-
-        return Response.success(request.id, result.toJson())
     }
 
     /**
@@ -1853,7 +2012,8 @@ class RequestHandler(
         request: Request,
         genParams: LocalGenerateKeyParams,
         set: com.automatethethings.xkey.crypto.MlDsaParameterSet,
-        authDurationSeconds: Int
+        authDurationSeconds: Int,
+        held: KeyPolicyStore.KeyMaterialHeld
     ): Response {
         val backing = mlDsaBacking(genParams, set)
         val keySizeBits = set.publicKeyBytes * 8
@@ -1861,6 +2021,7 @@ class RequestHandler(
         val (publicKeyDer, level) = persistAudited(write = {
             try {
                 keystoreManager.generateMlDsaKeyAndCommit(
+                    held = held,
                     keyId = genParams.keyId,
                     set = set,
                     backing = backing,
@@ -1994,7 +2155,12 @@ class RequestHandler(
         val keySizeBits = genParams.resolvedKeySizeBits() ?: 256
         val material = ByteArray(keySizeBits / 8).also { java.security.SecureRandom().nextBytes(it) }
 
-        com.automatethethings.xkey.crypto.SoftwareKeyStore(context).put(
+        // The material write, its row and its audit entry as one step: material
+        // whose row cannot be stored, or whose request is cancelled, is removed.
+        val softwareKeys = com.automatethethings.xkey.crypto.SoftwareKeyStore(context)
+        createKeyAndCommit(
+            held,
+            generate = { softwareKeys.put(
             com.automatethethings.xkey.crypto.SoftwareKey(
                 keyId = genParams.keyId,
                 algorithm = algorithmName,
@@ -2004,9 +2170,9 @@ class RequestHandler(
                 shareable = genParams.shareable,
                 material = material
             )
-        )
-
-        keyPolicyStore.insertKey(
+        ) },
+            discard = { softwareKeys.delete(genParams.keyId) },
+            commit = { keyPolicyStore.insertKey(
             KeyEntity(
                 keyId = genParams.keyId,
                 keyType = genParams.keyType,
@@ -2032,9 +2198,17 @@ class RequestHandler(
                 },
                 source = "local"
             )
+        ) },
+            audit = { auditKeyCreated(genParams, algorithmName, strongBox = false) }
         )
 
-        Log.i(TAG, "Generated software key: ${genParams.keyId}, algo=$algorithmName, exportable=true")
+        // The row stores the request's flag and the settings' window as they
+        // are; its uses read them through the same decision, so a key made
+        // with verification off asks once the settings require it.
+        val userCheck = softwareKeyNeedsUserCheck(
+            genParams.requireUserVerification, authDurationSeconds, currentSettings.uvPolicy
+        )
+        Log.i(TAG, "Generated software key: ${genParams.keyId}, algo=$algorithmName, exportable=true, userCheck=$userCheck")
 
         val result = LocalGenerateKeyResult(
             keyId = genParams.keyId,
@@ -2082,14 +2256,28 @@ class RequestHandler(
         if (!keystoreManager.generalKeyExists(signParams.keyId)) {
             throw ProtocolException("Key not found: ${signParams.keyId}", errorCode = ErrorCodes.KEY_NOT_FOUND)
         }
+        // A passkey signs only FIDO2 assertions, never data a desktop chose.
+        refusePasskeySigning(signParams.keyId)
 
         val data = signParams.getDataBytes()
 
         // Check if biometric is needed. A software ML-DSA key sealed with a
         // user-authentication policy needs this request's own prompt whatever
         // the request asks: software enforces its policy, not the Keystore.
-        val keyRequiresUserAuth = keystoreManager.pqcSoftwareKeyRequiresUserAuth(signParams.keyId)
+        // The probe opens the sealed record, so it runs inside the key's use
+        // gate: a key deleted after dispatch, its material still owed, is
+        // refused there before anything opens.
         val signingAlias = KeystoreManager.generalKeyAlias(signParams.keyId)
+        // The stored key as it was before the approval, so the key signed
+        // with is the one the owner approved. A key with no row is held to
+        // the public key under its alias as it was before the approval. Both
+        // are read in the same gate as the probe, since reading a software
+        // key's public key opens its sealed record too.
+        val (keyRequiresUserAuth, selected, unlistedDer) = withUsableGeneralKey(signParams.keyId) { permit ->
+            val requiresUserAuth = keystoreManager.pqcSoftwareKeyRequiresUserAuth(signParams.keyId, permit)
+            val snapshot = keyDao.getByKeyId(signParams.keyId)?.let { approvalSnapshot(it, permit, signingAlias) }
+            Triple(requiresUserAuth, snapshot, if (snapshot == null) keystoreManager.publicKeyDERAt(signingAlias, permit) else null)
+        }
         // A per-operation Keystore key is approved by the CryptoObject prompt that signs.
         val perOperation = keystoreManager.isPerOperationKey(signingAlias)
         val biometricRequired = if (keyRequiresUserAuth || perOperation) {
@@ -2102,12 +2290,9 @@ class RequestHandler(
         // When the user authenticated for this request, for the software key check.
         var userAuthenticatedAt: Long? = null
 
-        // The stored key as it was before the approval, so the key signed
-        // with is the one the owner approved. A key with no row is held to
-        // the public key under its alias as it was before the approval.
-        val selected = keyDao.getByKeyId(signParams.keyId)?.let { approvalSnapshot(it, signingAlias) }
-        val unlistedDer = if (selected == null) keystoreManager.publicKeyDERAt(signingAlias) else null
         val launcher = biometricLauncher
+        // Whether the key's own prompt ran for this request.
+        var cryptoPrompted = false
         // The per-operation prompt reserves the key's use once its turn has come (#255 review at 9b6c00f5).
         val promptSigner: ((reserve: suspend () -> Unit) -> com.automatethethings.xkey.crypto.CryptoObjectSigner)? = if (perOperation && launcher != null) {
             { reserve ->
@@ -2116,14 +2301,17 @@ class RequestHandler(
                 try {
                     launcher.requestCryptoSignatureOnTurn(
                         credentialId = signParams.keyId,
-                        signedData = { reserve(); bytes },
+                        signedData = { reserve(); refusePasskeySigning(signParams.keyId); bytes },
                         title = "Signing Request",
                         subtitle = "Verify your identity to sign data",
                         showOnLockScreen = keyguardManager.isKeyguardLocked,
                         keyAlias = alias,
                         onLaunch = notice.onLaunch,
                         signatureAlgorithm = jcaAlgorithm
-                    ).also { sessionAuthManager?.recordAuthentication(requestSessionId()) }
+                    ).also {
+                        cryptoPrompted = true
+                        sessionAuthManager?.recordAuthentication(requestSessionId())
+                    }
                 } finally {
                     notice.close()
                 }
@@ -2148,6 +2336,14 @@ class RequestHandler(
             } finally {
                 notice.close()
             }
+        }
+        // Verification is due and nothing here can verify the user: refused,
+        // never signed as if verified.
+        if (biometricRequired && !approved && promptSigner == null) {
+            throw ProtocolException(
+                "User verification is required but no prompt is available",
+                errorCode = ErrorCodes.OPERATION_DENIED
+            )
         }
         if (approved && selected == null && !keystoreManager.generalKeyExists(signParams.keyId)) {
             throw ProtocolException("Key not found: ${signParams.keyId}", errorCode = ErrorCodes.KEY_NOT_FOUND)
@@ -2178,16 +2374,17 @@ class RequestHandler(
                 val startTime = System.currentTimeMillis()
                 val signature = try {
                     // Under the material-use lock and its deleted-key recheck, reserved on the prompt's turn (#255 review).
-                    withSignerKeyUse(signParams.keyId, promptSigner) { cryptoObjectSigner ->
+                    withSignerKeyUse(signParams.keyId, promptSigner) { cryptoObjectSigner, permit ->
+                        refusePasskeySigning(signParams.keyId)
                         if (signingKey != null) {
-                            signingKey.signMlDsa(data, set, userAuthenticatedAt, cryptoObjectSigner)
+                            signingKey.signMlDsa(data, set, permit, userAuthenticatedAt, cryptoObjectSigner)
                         } else {
                             val approvedDer = unlistedDer ?: throw ProtocolException(
                                 "Key not found: ${signParams.keyId}",
                                 errorCode = ErrorCodes.KEY_NOT_FOUND
                             )
                             keystoreManager.signApprovedMlDsa(
-                                signingAlias, approvedDer, data, set, userAuthenticatedAt, cryptoObjectSigner
+                                signingAlias, approvedDer, data, set, permit, userAuthenticatedAt, cryptoObjectSigner
                             )
                         }
                     }
@@ -2202,12 +2399,15 @@ class RequestHandler(
                         errorCode = ErrorCodes.INVALID_ALGORITHM
                     )
                 }
-                return@useApprovedKeyOrAlias Triple(set.wireName, signature, System.currentTimeMillis() - startTime)
+                // The per-operation prompt checked the key before it showed.
+                val released = releasedAfterPrompt(signature) { refusePasskeySigning(signParams.keyId) }
+                return@useApprovedKeyOrAlias Triple(set.wireName, released, System.currentTimeMillis() - startTime)
             }
             val jcaAlgorithm = KeystoreManager.jcaSignatureAlgorithm(signAlgorithm)
             val startTime = System.currentTimeMillis()
             // Under the material-use lock and its deleted-key recheck, reserved on the prompt's turn (#255 review).
-            val signature = withSignerKeyUse(signParams.keyId, promptSigner) { cryptoObjectSigner ->
+            val signature = withSignerKeyUse(signParams.keyId, promptSigner) { cryptoObjectSigner, _ ->
+                refusePasskeySigning(signParams.keyId)
                 if (signingKey != null) {
                     signingKey.sign(data, jcaAlgorithm, cryptoObjectSigner)
                 } else {
@@ -2225,7 +2425,9 @@ class RequestHandler(
                     }
                 }
             }
-            Triple(signAlgorithm, signature, System.currentTimeMillis() - startTime)
+            // The per-operation prompt checked the key before it showed.
+            val released = releasedAfterPrompt(signature) { refusePasskeySigning(signParams.keyId) }
+            Triple(signAlgorithm, released, System.currentTimeMillis() - startTime)
         }
 
         // Record usage
@@ -2243,7 +2445,7 @@ class RequestHandler(
         val result = LocalSignResult(
             signature = Base64.getEncoder().encodeToString(signature),
             algorithm = signAlgorithm,
-            userVerified = biometricRequired || currentSettings.uvPolicy == UserVerificationPolicy.REQUIRED
+            userVerified = userVerifiedBy(promptCompleted = approved || cryptoPrompted)
         )
 
         Log.i(TAG, "Signed data with key: ${signParams.keyId}, algo=$signAlgorithm")
@@ -2270,7 +2472,7 @@ class RequestHandler(
         // The requesting desktop, captured before anything can suspend.
         val caller = auditCaller()
         val startTime = System.currentTimeMillis()
-        val decrypted = withUsableGeneralKey(decryptParams.keyId) { keystoreManager.rsaDecryptWithAlgorithm(decryptParams.keyId, ciphertext) }
+        val decrypted = useGeneralKeyWithAuthentication(decryptParams.keyId, "decrypt", "decrypt data") { keystoreManager.rsaDecryptWithAlgorithm(decryptParams.keyId, ciphertext) }
         val durationMs = System.currentTimeMillis() - startTime
 
         keyDao.recordUsage(decryptParams.keyId)
@@ -2314,12 +2516,111 @@ class RequestHandler(
      * a general key of the same id is refused, never served by the general
      * key while local.getPublicKey exports the credential's.
      */
-    private suspend inline fun <T> withUsableGeneralKey(keyId: String, use: () -> T): T {
+    private suspend inline fun <T> withUsableGeneralKey(keyId: String, use: (com.automatethethings.xkey.crypto.KeyUsePermit) -> T): T {
         val kind = ownedKeyKind(keyId, keyDao.getByKeyId(keyId), ErrorCodes.OPERATION_DENIED)
         if (kind != com.automatethethings.xkey.crypto.UserKeyKind.GENERAL) {
             throw ProtocolException("Key $keyId names a credential, not a general key", errorCode = ErrorCodes.OPERATION_DENIED)
         }
         return keyPolicyStore.withUsableKey(keyId, com.automatethethings.xkey.crypto.UserKeyKind.GENERAL, use)
+    }
+
+    /**
+     * [withUsableGeneralKey] for a decrypt, encrypt or key agreement whose key
+     * may need fresh authentication, through the one retry of such an
+     * operation ([com.automatethethings.xkey.crypto.useWithAuthentication]):
+     * a time-window key whose window expired gets one prompt
+     * ([authenticateKeyUse]) and runs once more; a key bound to each use is
+     * refused with no prompt.
+     *
+     * Each run takes the use gate on its own, and the prompt waits between
+     * them holding nothing of the key, as a prompt that waits for its queue
+     * turn must. So the second run first checks that the key is still the
+     * one selected before the prompt (its row and its public key, read from
+     * the one alias the operation uses): a key deleted and regenerated while
+     * the prompt waited is refused with [ErrorCodes.OPERATION_DENIED], never
+     * used under the authentication given for the other.
+     */
+    private suspend fun <T> useGeneralKeyWithAuthentication(
+        keyId: String,
+        operationType: String,
+        purpose: String,
+        use: suspend (com.automatethethings.xkey.crypto.KeyUsePermit) -> T
+    ): T {
+        val alias = KeystoreManager.generalKeyAlias(keyId)
+        // The snapshot is read inside the use gate, never before it: a key
+        // deleted after dispatch is refused by the gate before its public key
+        // (for a software key, its sealed material) is touched.
+        var selectedRow: KeyEntity? = null
+        var selectedDer: ByteArray? = null
+        return keystoreManager.useWithAuthentication(
+            alias,
+            authenticate = { authenticateKeyUse(operationType, purpose) },
+            use = { prompted ->
+                withUsableGeneralKey(keyId) { permit ->
+                    if (prompted) {
+                        refuseKeyChangedDuringPrompt(keyId, alias, selectedRow, selectedDer, permit)
+                        use(permit)
+                    } else {
+                        try {
+                            use(permit)
+                        } catch (e: BiometricRequiredException) {
+                            selectedRow = keyDao.getByKeyId(keyId)
+                            selectedDer = keystoreManager.publicKeyDERAt(alias, permit)
+                            throw e
+                        }
+                    }
+                }
+            }
+        )
+    }
+
+    /** Refuses a key that is not the one [selectedRow] and [selectedDer] read before the prompt. */
+    private suspend fun refuseKeyChangedDuringPrompt(
+        keyId: String,
+        alias: String,
+        selectedRow: KeyEntity?,
+        selectedDer: ByteArray?,
+        permit: com.automatethethings.xkey.crypto.KeyUsePermit
+    ) {
+        val current = keyDao.getByKeyId(keyId)
+        val sameRow = if (selectedRow == null) current == null else current != null && current.isSameKeyAs(selectedRow)
+        if (!sameRow || !keystoreManager.publicKeyDERAt(alias, permit).contentEquals(selectedDer)) {
+            throw ProtocolException(
+                "Key $keyId changed while its authentication prompt waited",
+                errorCode = ErrorCodes.OPERATION_DENIED
+            )
+        }
+    }
+
+    /**
+     * The prompt that opens a time-window key's window for a key use: no
+     * CryptoObject, since the prompt activity binds only a Signature, never
+     * the operation's Cipher or KeyAgreement. On a locked phone the notification opens this same prompt.
+     */
+    private suspend fun authenticateKeyUse(operationType: String, purpose: String) {
+        val title = "Key Use"
+        val subtitle = "Verify your identity to $purpose with this key"
+        if (biometricLauncher != null) {
+            val notice = OwnNotifications(operationType = operationType, rpName = null)
+            try {
+                biometricLauncher.requestAuthentication(
+                    title = title,
+                    subtitle = subtitle,
+                    showOnLockScreen = keyguardManager.isKeyguardLocked,
+                    onLaunch = notice.onLaunch
+                )
+            } finally {
+                notice.close()
+            }
+        } else {
+            val helper = biometricHelper()
+                ?: throw ProtocolException(
+                    "No activity available for biometric prompt",
+                    errorCode = ErrorCodes.INTERNAL_ERROR
+                )
+            helper.authenticateWithoutCrypto(title = title, subtitle = subtitle)
+        }
+        sessionAuthManager?.recordAuthentication(requestSessionId())
     }
 
     /**
@@ -2329,7 +2630,10 @@ class RequestHandler(
      * ([KeyPolicyStore.withKeyUseOnTurn]), so nothing of the key is held
      * while the prompt waits for the queue.
      */
-    private suspend fun <T> withGeneralKeyUseOnTurn(keyId: String, prompt: suspend (reserve: suspend () -> Unit) -> T): T {
+    private suspend fun <T> withGeneralKeyUseOnTurn(
+        keyId: String,
+        prompt: suspend (reserve: suspend () -> com.automatethethings.xkey.crypto.KeyUsePermit) -> T
+    ): T {
         val kind = ownedKeyKind(keyId, keyDao.getByKeyId(keyId), ErrorCodes.OPERATION_DENIED)
         if (kind != com.automatethethings.xkey.crypto.UserKeyKind.GENERAL) {
             throw ProtocolException("Key $keyId names a credential, not a general key", errorCode = ErrorCodes.OPERATION_DENIED)
@@ -2345,16 +2649,19 @@ class RequestHandler(
      * the use is reserved only once the prompt's turn has come and nothing
      * of the key is held while the prompt waits for the queue. A signature
      * made without that prompt, so with no use reserved, is refused.
+     * [sign] gets the gate's permit with no [promptSigner]; with one it gets
+     * null, as the use is reserved only inside the prompt, so before it only
+     * a Keystore key is read ([KeystoreManager.signApprovedMlDsa]).
      */
     private suspend fun <T> withSignerKeyUse(
         keyId: String,
         promptSigner: ((reserve: suspend () -> Unit) -> com.automatethethings.xkey.crypto.CryptoObjectSigner)?,
-        sign: suspend (com.automatethethings.xkey.crypto.CryptoObjectSigner?) -> T
+        sign: suspend (com.automatethethings.xkey.crypto.CryptoObjectSigner?, com.automatethethings.xkey.crypto.KeyUsePermit?) -> T
     ): T {
-        if (promptSigner == null) return withUsableGeneralKey(keyId) { sign(null) }
+        if (promptSigner == null) return withUsableGeneralKey(keyId) { permit -> sign(null, permit) }
         return withGeneralKeyUseOnTurn(keyId) { reserve ->
             val reserved = java.util.concurrent.atomic.AtomicBoolean(false)
-            val result = sign(promptSigner { reserve(); reserved.set(true) })
+            val result = sign(promptSigner { reserve(); reserved.set(true) }, null)
             if (!reserved.get()) {
                 throw ProtocolException("Key $keyId changed while its approval waited", errorCode = ErrorCodes.OPERATION_DENIED)
             }
@@ -2402,7 +2709,7 @@ class RequestHandler(
         }
 
         val startTime = System.currentTimeMillis()
-        val ciphertext = withUsableGeneralKey(symParams.keyId) { keystoreManager.symmetricEncrypt(symParams.keyId, plaintext, aad) }
+        val ciphertext = useGeneralKeyWithAuthentication(symParams.keyId, "symmetricEncrypt", "encrypt data") { keystoreManager.symmetricEncrypt(symParams.keyId, plaintext, aad) }
         val durationMs = System.currentTimeMillis() - startTime
 
         keyDao.recordUsage(symParams.keyId)
@@ -2462,7 +2769,7 @@ class RequestHandler(
         }
 
         val startTime = System.currentTimeMillis()
-        val plaintext = withUsableGeneralKey(symParams.keyId) { keystoreManager.symmetricDecrypt(symParams.keyId, ciphertext, aad) }
+        val plaintext = useGeneralKeyWithAuthentication(symParams.keyId, "symmetricDecrypt", "decrypt data") { keystoreManager.symmetricDecrypt(symParams.keyId, ciphertext, aad) }
         val durationMs = System.currentTimeMillis() - startTime
 
         keyDao.recordUsage(symParams.keyId)
@@ -2599,7 +2906,9 @@ class RequestHandler(
         }
 
         val startTime = System.currentTimeMillis()
-        val hmac = withUsableGeneralKey(hmacParams.keyId) { keystoreManager.computeHMACWithAlgorithm(hmacParams.keyId, hmacData) }
+        // A key made under required user verification is bound to user
+        // authentication: a lapsed window gets one prompt, then the MAC.
+        val hmac = useGeneralKeyWithAuthentication(hmacParams.keyId, "hmac", "compute a MAC") { keystoreManager.computeHMACWithAlgorithm(hmacParams.keyId, hmacData) }
         val durationMs = System.currentTimeMillis() - startTime
 
         keyDao.recordUsage(hmacParams.keyId)
@@ -2640,7 +2949,7 @@ class RequestHandler(
         val peerPublicKey = decodeBase64Strict("peerPublicKey", ecdhParams.peerPublicKey)
         val caller = auditCaller()
         val startTime = System.currentTimeMillis()
-        val sharedSecret = withUsableGeneralKey(ecdhParams.keyId) { keystoreManager.performECDH(ecdhParams.keyId, peerPublicKey) }
+        val sharedSecret = useGeneralKeyWithAuthentication(ecdhParams.keyId, "ecdh", "agree a key") { keystoreManager.performECDH(ecdhParams.keyId, peerPublicKey) }
         val durationMs = System.currentTimeMillis() - startTime
 
         keyDao.recordUsage(ecdhParams.keyId)
@@ -2753,20 +3062,164 @@ class RequestHandler(
      * delete that waited for the use deletes the material only after it, and
      * a use that waited for a delete reads nothing deleted. Returns [use]'s
      * result, or null if [keyId] has no software key.
+     *
+     * A software key's row records the user-authentication policy it was made
+     * under, and software enforces it, not the Keystore: before the gate the
+     * user is checked ([checkSoftwareKeyUser]) when the policy asks for it,
+     * and inside the gate, before the material is read, a use with neither
+     * that check nor an open session or time window is denied
+     * ([requireSoftwareKeyUserChecked]). No prompt waits inside the gate.
+     * A record with no row, read inside the gate, is used only when it is
+     * one a desktop shared in ([requireSoftwareKeyRowOrClass]); an orphan
+     * has no policy to enforce and is refused, its material zeroed.
      */
     private suspend inline fun <T> withUsableSoftwareKey(
         keyId: String,
         otherType: String,
         operation: String,
         use: (com.automatethethings.xkey.crypto.SoftwareKey) -> T
-    ): T? =
-        withUsableGeneralKey(keyId) {
+    ): T? {
+        val approved = checkSoftwareKeyUser(keyId, operation)
+        return withUsableGeneralKey(keyId) {
+            requireSoftwareKeyUserChecked(keyId, approved, operation)
             com.automatethethings.xkey.crypto.SoftwareKeyStore(context).get(keyId)?.useAndZero { sw ->
+                requireSoftwareKeyRowOrClass(keyId, sw, operation)
                 requireSoftwareKeyType(sw, otherType = otherType, operation = operation)
                 requireKnownSoftwareAlgorithm(sw, operation = operation)
                 use(sw)
             }
         }
+    }
+
+    /**
+     * Refuses a software key [sw] with no row unless it is in a
+     * [NoRowKeyClass]: with no row there is no user-authentication or
+     * sharing policy to hold it to. Runs inside the use gate, so the row read
+     * is the one the use runs under.
+     */
+    private suspend fun requireSoftwareKeyRowOrClass(keyId: String, sw: com.automatethethings.xkey.crypto.SoftwareKey, operation: String) {
+        if (keyDao.getByKeyId(keyId) != null || noRowKeyClass(sw) != null) return
+        Log.w(TAG, "$operation refused: software key has no row")
+        throw ProtocolException(
+            "Key $keyId has no policy row and cannot be used",
+            errorCode = ErrorCodes.OPERATION_DENIED
+        )
+    }
+
+    /**
+     * Whether a software key needs a user check, from its effective policy:
+     * the key's stored policy and the user-verification policy in force
+     * ([uvPolicy]). A key with an auth window ([authDurationSeconds] >= 0)
+     * is auth-bound and is checked under any settings. A key that only asked
+     * for the user ([requested]) and has no window was made while settings
+     * asked for no verification, the mode for a device with no enrolled
+     * biometric: it is checked only while the settings require verification.
+     * Generation and every use read this one decision; stored rows are read
+     * through it as they are.
+     */
+    private fun softwareKeyNeedsUserCheck(
+        requested: Boolean,
+        authDurationSeconds: Int,
+        uvPolicy: UserVerificationPolicy
+    ): Boolean = authDurationSeconds >= 0 || (requested && uvPolicy != UserVerificationPolicy.DISABLED)
+
+    /** [softwareKeyNeedsUserCheck] for [row] under the settings in force. */
+    private fun softwareKeyNeedsUserCheck(row: KeyEntity): Boolean =
+        softwareKeyNeedsUserCheck(row.biometricRequired, row.authDurationSeconds, currentSettings.uvPolicy)
+
+    /**
+     * Whether a software key [keyId] with a policy is held: a Keystore key
+     * under the id is held to its policy by the Keystore. A store whose
+     * presence cannot be read is taken to hold it.
+     */
+    private fun softwareKeyHeld(keyId: String): Boolean =
+        runCatching { com.automatethethings.xkey.crypto.SoftwareKeyStore(context).contains(keyId) }.getOrDefault(true)
+
+    /**
+     * Whether the user check [row]'s policy asks for is already met. Both
+     * must hold: the settings policy leaves a session or time window open,
+     * and the key's own stored window since this handler's last user check
+     * ([softwareKeyCheckedAt]) has not run out. A cached approval never
+     * outlasts either. A key checked on every use (0), settings that ask for
+     * no user verification, or no recorded check leave no window open; a key
+     * stored with -1 defers to the settings policy alone, and any other
+     * negative value is treated as no window.
+     */
+    private suspend fun softwareKeyUserWindowOpen(row: KeyEntity): Boolean {
+        val sessions = sessionAuthManager ?: return false
+        if (row.authDurationSeconds == 0) return false
+        if (row.authDurationSeconds < -1) return false
+        if (currentSettings.uvPolicy == UserVerificationPolicy.DISABLED) return false
+        if (sessions.isBiometricRequired(currentSettings, requestSessionId())) return false
+        if (row.authDurationSeconds == -1) return true
+        val checkedAt = softwareKeyCheckedAt ?: return false
+        val now = PqcSoftwareKeyStore.userAuthenticationTime()
+        return now >= checkedAt && now - checkedAt < row.authDurationSeconds * 1000L
+    }
+
+    /**
+     * Checks the user for a use of software key [keyId] when its row records
+     * a policy and no session or window is open, through the prompt the
+     * handler's other uses show. Returns the row the user approved when this
+     * request completed a check, or null when no check ran. The approval is
+     * for that row only: [requireSoftwareKeyUserChecked] refuses the use when
+     * the key under [keyId] is no longer it. A refused, cancelled or unavailable check, or no prompt to show
+     * it on, denies the use with OPERATION_DENIED.
+     */
+    private suspend fun checkSoftwareKeyUser(keyId: String, operation: String): KeyEntity? {
+        val row = keyDao.getByKeyId(keyId) ?: return null
+        if (!softwareKeyNeedsUserCheck(row) || !softwareKeyHeld(keyId) || softwareKeyUserWindowOpen(row)) return null
+        val launcher = biometricLauncher ?: throw ProtocolException(
+            "$operation with key $keyId needs a user check and none can be shown",
+            errorCode = ErrorCodes.OPERATION_DENIED
+        )
+        val notice = OwnNotifications(operationType = "key use", rpName = null)
+        try {
+            launcher.requestAuthentication(
+                title = "Key Use Request",
+                subtitle = "Verify your identity to use this key",
+                showOnLockScreen = keyguardManager.isKeyguardLocked,
+                onLaunch = notice.onLaunch
+            )
+            sessionAuthManager?.let { sessions ->
+                sessions.recordAuthentication(requestSessionId())
+                softwareKeyCheckedAt = PqcSoftwareKeyStore.userAuthenticationTime()
+            }
+        } catch (e: kotlin.coroutines.cancellation.CancellationException) {
+            throw e
+        } catch (e: XKeyCryptoException) {
+            throw ProtocolException("$operation with key $keyId was not approved", errorCode = ErrorCodes.OPERATION_DENIED)
+        } catch (e: IllegalStateException) {
+            throw ProtocolException("$operation with key $keyId needs a user check and none can be shown", errorCode = ErrorCodes.OPERATION_DENIED)
+        } finally {
+            notice.close()
+        }
+        return row
+    }
+
+    /**
+     * Inside [keyId]'s use gate, before its material is read: a row that
+     * records a policy needs this request's check or an open session or
+     * window, read again now the key is held. A check binds to the row it
+     * approved ([approved]): when the key under [keyId] is no longer that row
+     * (deleted, or deleted and made again while the check waited), the use
+     * fails as for a missing key, before any material is read.
+     */
+    private suspend fun requireSoftwareKeyUserChecked(keyId: String, approved: KeyEntity?, operation: String) {
+        if (approved != null) {
+            val current = keyDao.getByKeyId(keyId)
+            if (current == null || !current.isSameKeyAs(approved)) {
+                throw ProtocolException("Key not found: $keyId", errorCode = ErrorCodes.KEY_NOT_FOUND)
+            }
+            return
+        }
+        val row = keyDao.getByKeyId(keyId) ?: return
+        if (!softwareKeyNeedsUserCheck(row) || !softwareKeyHeld(keyId) || softwareKeyUserWindowOpen(row)) return
+        throw ProtocolException(
+            "$operation with key $keyId needs a user check",
+            errorCode = ErrorCodes.OPERATION_DENIED
+        )
+    }
 
     /** [op]'s result with its duration in milliseconds. */
     private inline fun <T> timed(op: () -> T): Pair<T, Long> {
@@ -2809,7 +3262,10 @@ class RequestHandler(
             ?: throw ProtocolException("Missing parameters", errorCode = ErrorCodes.INVALID_PARAMS)
 
         val pubKeyParams = LocalGetPublicKeyParams.fromJson(params)
+        // A passkey this peer may not use is not named to it: refused as an
+        // unknown key, as local.listKeys leaves it out.
         val keyEntity = keyDao.getByKeyId(pubKeyParams.keyId)
+            ?.takeIf { passkeyUsableBy(it.keyId, it, currentPeerPublicKeyHex()) }
             ?: throw ProtocolException("Key not found: ${pubKeyParams.keyId}", errorCode = ErrorCodes.KEY_NOT_FOUND)
 
         // An ML-DSA key has a SubjectPublicKeyInfo (DER, PEM) and no SSH or
@@ -2834,14 +3290,14 @@ class RequestHandler(
         // The use gate and every read below name that same kind, so a key
         // pending deletion is refused rather than exported.
         val exportKind = ownedKeyKind(pubKeyParams.keyId, keyEntity, ErrorCodes.EXPORT_FAILED)
-        val publicKey: String = keyPolicyStore.withUsableKey(pubKeyParams.keyId, exportKind) { when (pubKeyParams.format) {
+        val publicKey: String = keyPolicyStore.withUsableKey(pubKeyParams.keyId, exportKind) { permit -> when (pubKeyParams.format) {
             ExportFormats.DER -> {
-                val der = keystoreManager.getPublicKeyDER(pubKeyParams.keyId, exportKind)
+                val der = keystoreManager.getPublicKeyDER(pubKeyParams.keyId, exportKind, permit)
                     ?: throw ProtocolException("Cannot export public key", errorCode = ErrorCodes.EXPORT_FAILED)
                 Base64.getEncoder().encodeToString(der)
             }
             ExportFormats.PEM -> {
-                keystoreManager.getPublicKeyPEM(pubKeyParams.keyId, exportKind)
+                keystoreManager.getPublicKeyPEM(pubKeyParams.keyId, exportKind, permit)
                     ?: throw ProtocolException("Cannot export public key", errorCode = ErrorCodes.EXPORT_FAILED)
             }
             ExportFormats.SSH -> {
@@ -2892,8 +3348,11 @@ class RequestHandler(
             listParams.source != null -> keyDao.getBySource(listParams.source)
             else -> keyDao.getAll()
         }
+        // Only the passkeys this peer may use are named to it.
+        val peer = currentPeerPublicKeyHex()
+        val listed = entities.filter { passkeyUsableBy(it.keyId, it, peer) }
 
-        val keys = entities.map { entity ->
+        val keys = listed.map { entity ->
             KeyInfo(
                 keyId = entity.keyId,
                 keyType = entity.keyType,
@@ -4101,6 +4560,117 @@ class RequestHandler(
         return allowed
     }
 
+    /**
+     * Whether [row] is a passkey: a FIDO2 key bound to a relying party. The
+     * row a key sync writes for a credential the legacy generateKey made
+     * names no relying party, and that path writes no credential metadata,
+     * so an RP-less FIDO2 row is exempt only when no credential metadata of
+     * its key names a relying party either: a key the metadata calls a
+     * passkey keeps its sharing policy whatever its row records. Listing
+     * and every signing path read this one decision.
+     */
+    private suspend fun isPasskeyRow(row: KeyEntity): Boolean =
+        row.keyType == KeyTypes.FIDO2 && (
+            !row.rpId.isNullOrEmpty() ||
+                !credentialMetadataDao.getByCredentialId(row.keyId)?.rpId.isNullOrEmpty()
+            )
+
+    /**
+     * The one decision on whether the legacy methods and local.listKeys may
+     * name or use the key [keyId], with [row], for this peer: a passkey only
+     * as its sharing policy allows ([canShareKeyWithPeer]); any other key
+     * with a row as before. A key with no row has no sharing policy to read,
+     * so it is admitted only in a class that legitimately has none
+     * ([noRowKeyClass]); any other is refused.
+     */
+    private suspend fun passkeyUsableBy(keyId: String, row: KeyEntity?, peerPublicKeyHex: String?): Boolean =
+        if (row == null) noRowKeyClass(keyId) != null
+        else !isPasskeyRow(row) || canShareKeyWithPeer(row, peerPublicKeyHex)
+
+    /**
+     * The classes of user key that legitimately have no key row. A key with
+     * no row outside them is an orphan (its row was never written, its write
+     * failed, or it is gone) and is refused, never treated as unrestricted.
+     */
+    private enum class NoRowKeyClass {
+        /**
+         * A credential the legacy generateKey made ([createCredential]):
+         * that path writes no key row and no credential metadata. A later key
+         * sync writes a FIDO2 row naming no relying party for it.
+         */
+        LEGACY_CREDENTIAL,
+
+        /**
+         * A symmetric key a desktop shared in ([handleShareSymmetric]): it is
+         * put in the software store, neither exportable nor shareable, and
+         * writes no key row; a key sync never discovers software keys. A
+         * software key this phone made is exportable and has its row written
+         * with it.
+         */
+        SHARED_SYMMETRIC,
+    }
+
+    /**
+     * The [NoRowKeyClass] of [keyId], which has no row, when it is a legacy
+     * credential: a credential, in that namespace alone, whose credential
+     * metadata (if any) names no relying party. A passkey the credential
+     * provider made whose row was not written names one, and is refused.
+     * Null for any other key.
+     */
+    private suspend fun noRowKeyClass(keyId: String): NoRowKeyClass? {
+        if (keystoreManager.soleKind(keyId) != com.automatethethings.xkey.crypto.UserKeyKind.CREDENTIAL) return null
+        val metadata = credentialMetadataDao.getByCredentialId(keyId)
+        return if (metadata?.rpId.isNullOrEmpty()) NoRowKeyClass.LEGACY_CREDENTIAL else null
+    }
+
+    /** The [NoRowKeyClass] of a software key [sw] with no row: only one a desktop shared in. */
+    private fun noRowKeyClass(sw: com.automatethethings.xkey.crypto.SoftwareKey): NoRowKeyClass? =
+        if (!sw.exportable && !sw.shareable && sw.keyType == "symmetric") NoRowKeyClass.SHARED_SYMMETRIC else null
+
+    /** Refuses the use of [keyId] when [passkeyUsableBy] does not admit it. */
+    private suspend fun requirePasskeyUse(keyId: String, peerPublicKeyHex: String?) {
+        if (!passkeyUsableBy(keyId, keyDao.getByKeyId(keyId), peerPublicKeyHex)) {
+            throw ProtocolException(
+                "Credential is not shareable with this peer",
+                errorCode = ErrorCodes.OPERATION_DENIED
+            )
+        }
+    }
+
+    /**
+     * Refuses local.sign of [keyId] when its row is a passkey ([isPasskeyRow]),
+     * whatever its sharing policy: a passkey made through local.generateKey
+     * is a general key, and local.sign would sign authenticatorData and a
+     * client data hash the desktop chose, with flags and a counter of its
+     * choosing. A passkey signs only an assertion, through
+     * [signRpcAssertion], which checks its sharing policy, its relying party
+     * and its counter. local.sign calls this before any prompt and again
+     * inside the key use that signs, so a row written while the prompt
+     * waited is refused too.
+     */
+    private suspend fun refusePasskeySigning(keyId: String) {
+        val row = keyDao.getByKeyId(keyId) ?: return
+        if (isPasskeyRow(row)) {
+            throw ProtocolException(
+                "Key $keyId is a passkey; it signs only FIDO2 assertions",
+                errorCode = ErrorCodes.OPERATION_DENIED
+            )
+        }
+    }
+
+    /**
+     * Whether this request's signature verified the user: a prompt the
+     * request completed ([promptCompleted]), or, with verification on, a
+     * window or approved session the session manager still holds for this
+     * session. The request asking for verification is not evidence that it
+     * happened, and neither is the path a signature took.
+     */
+    private suspend fun userVerifiedBy(promptCompleted: Boolean): Boolean =
+        promptCompleted || (
+            currentSettings.uvPolicy != UserVerificationPolicy.DISABLED &&
+                sessionAuthManager?.isBiometricRequired(currentSettings, requestSessionId()) == false
+            )
+
     /** The one share decision ([SharePermission]), shared with every outbound share path. */
     private val sharePermission by lazy { SharePermission(keySharingPolicyDao, pairedDeviceRepository, keyPolicyStore) }
 
@@ -4150,17 +4720,6 @@ class RequestHandler(
             throw ProtocolException("Credential is not shareable with this peer", errorCode = ErrorCodes.OPERATION_DENIED)
         }
 
-        // Biometric authentication if required
-        val biometricRequired = if (assertionParams.userVerificationRequired) {
-            sessionAuthManager?.isBiometricRequired(currentSettings, requestSessionId()) ?: true
-        } else {
-            false
-        }
-
-        // Tracks whether verification ACTUALLY happened, which is what the UV bit
-        // must report. The request asking for it is not evidence that it occurred.
-        var userVerified = false
-
         // The passkey as the owner approves it, rechecked under the lock. Its
         // alias is resolved once, here, and signed with under the lock.
         // The one namespace holding the passkey (#255 review r3): a
@@ -4173,97 +4732,18 @@ class RequestHandler(
                 errorCode = ErrorCodes.KEY_NOT_FOUND
             )
         val passkeyAlias = KeystoreManager.userKeyAlias(keyId, passkeyKind)
-        val asApproved = approvalSnapshot(entity, passkeyAlias)
-        if (biometricRequired && biometricLauncher != null) {
-            val notice = OwnNotifications(operationType = "sign", rpName = entity.rpName)
-            try {
-                biometricLauncher.requestAuthentication(
-                    title = "xKey Authentication",
-                    subtitle = "Verify your identity to use this passkey",
-                    showOnLockScreen = keyguardManager.isKeyguardLocked,
-                    onLaunch = notice.onLaunch
-                )
-                sessionAuthManager?.recordAuthentication(requestSessionId())
-                userVerified = true
-            } finally {
-                notice.close()
-            }
-        }
+        // Read inside the key's use gate: a software key's public key opens
+        // its sealed record, and a deleted key is refused before that.
+        val asApproved = keyPolicyStore.withUsableKey(entity.keyId, passkeyKind) { permit -> approvalSnapshot(entity, permit, passkeyAlias) }
 
-        // The UV bit is signed inside authenticator data, so a response that
-        // overstates it cannot be corrected afterwards. Refuse the ceremony
-        // outright when the peer required verification that did not happen,
-        // unless the owner has turned strict user verification off.
-        UserVerificationCompliance.enforce(
-            requirement = if (assertionParams.userVerificationRequired) {
-                UvRequirement.REQUIRED
-            } else {
-                UvRequirement.DISCOURAGED
-            },
-            verificationPerformed = userVerified,
-            strict = currentSettings.strictUserVerification,
-            ceremony = "Passkey assertion for ${assertionParams.rpId}"
+        // This assertion's own prompt, its flags and its signature; nothing
+        // here decides whether the user is checked or what the flags claim.
+        val (newSignCount, authData, signature) = signRpcAssertion(
+            asApproved = asApproved,
+            passkeyKind = passkeyKind,
+            peerPublicKeyHex = peerPublicKeyHex,
+            assertionParams = assertionParams
         )
-
-        // Other assertions with this passkey may have signed while this one
-        // waited for its approval. Reload the credential under its lock and
-        // hold the lock across the counter increment, the signature and the
-        // counter write, so each assertion signs a distinct, increasing count.
-        // Still the passkey the owner approved (its row was read by this id);
-        // its counter may have moved.
-        val (newSignCount, authData, signature) = useApprovedKey(asApproved) { current ->
-            if (!canShareKeyWithPeer(current.row, peerPublicKeyHex)) {
-                throw ProtocolException(
-                    "Credential is not shareable with this peer",
-                    errorCode = ErrorCodes.OPERATION_DENIED
-                )
-            }
-
-            // Still the one namespace the approval read (#255 review r3): the
-            // gate and the signature name it, so the assertion signs with the
-            // key the relying party registered; an id now held in both, or
-            // moved to the other namespace, is refused.
-            if (keystoreManager.soleKind(keyId) != passkeyKind) {
-                throw ProtocolException(
-                    "Credential not found: $keyId",
-                    errorCode = ErrorCodes.KEY_NOT_FOUND
-                )
-            }
-
-            // The credential provider serves this passkey too, so the counter
-            // comes from the one both paths share. It advances before signing:
-            // a failed signature leaves a gap, never a reused value.
-            val newSignCount = passkeySignCounter.next(keyId)
-
-            // Build authenticator data
-            // rpIdHash (32 bytes) || flags (1 byte) || signCount (4 bytes, big-endian)
-            val rpIdHash = java.security.MessageDigest.getInstance("SHA-256")
-                .digest(assertionParams.rpId.toByteArray(Charsets.UTF_8))
-
-            val flags: Byte = UserVerificationCompliance.flags(
-                userPresent = true,
-                userVerified = userVerified,
-                attestedCredentialData = false
-            )
-
-            val authData = ByteArray(37)
-            System.arraycopy(rpIdHash, 0, authData, 0, 32)
-            authData[32] = flags
-            // signCount as 4-byte big-endian
-            authData[33] = ((newSignCount shr 24) and 0xFF).toByte()
-            authData[34] = ((newSignCount shr 16) and 0xFF).toByte()
-            authData[35] = ((newSignCount shr 8) and 0xFF).toByte()
-            authData[36] = (newSignCount and 0xFF).toByte()
-
-            // Sign authenticatorData || clientDataHash, unhashed, with the
-            // credential key the owner approved, under the alias its
-            // approval read.
-            val signature = keyPolicyStore.withUsableKey(keyId, passkeyKind) {
-                current.signWebAuthn(authData, assertionParams.getClientDataHashBytes())
-            }
-
-            Triple(newSignCount, authData, signature)
-        }
 
         val result = LocalSignFido2AssertionResult(
             authenticatorData = Base64.getEncoder().encodeToString(authData),
@@ -4283,6 +4763,217 @@ class RequestHandler(
         )
 
         Response.success(request.id, result.toJson())
+    }
+
+    /**
+     * The user check and the signature of one `local.signFido2Assertion`:
+     * the only code in this file that prompts for an RPC passkey assertion,
+     * builds its flags or signs it.
+     *
+     * Every assertion takes its own prompt. A session approval cached by
+     * [SessionAuthManager] is no check of this assertion, so it never skips
+     * one (the prompt is still recorded there); UP and UV are built from the
+     * [AssertionUserCheck] the prompt gave, and the relying party's
+     * requirement is checked against that same value.
+     *
+     * A passkey that needs the user for every use
+     * ([KeystoreManager.isPerOperationKey]) signs through its key-bound
+     * prompt instead of a second, generic one. On that prompt's turn, and
+     * under the approved key's lock and recheck, its use is reserved and the
+     * counter taken, so the one prompt both checks the user and authorizes
+     * the signature over the data it was shown.
+     *
+     * With user verification turned off ([UserVerificationPolicy.DISABLED])
+     * and not required by the relying party, any other passkey's prompt asks
+     * only that the owner confirm presence, with no biometric, and the
+     * assertion claims UP and not UV ([AssertionUserCheck.PRESENT]).
+     *
+     * With no launcher, or a prompt that is cancelled or fails, nothing is
+     * signed and the counter does not move.
+     *
+     * @return the sign count, the authenticator data and its signature.
+     */
+    private suspend fun signRpcAssertion(
+        asApproved: ApprovalSnapshot,
+        passkeyKind: com.automatethethings.xkey.crypto.UserKeyKind,
+        peerPublicKeyHex: String?,
+        assertionParams: LocalSignFido2AssertionParams
+    ): Triple<Long, ByteArray, ByteArray> {
+        val entity = asApproved.row
+        val keyId = entity.keyId
+        val launcher = biometricLauncher ?: throw ProtocolException(
+            "No phone prompt is available to check the user for this passkey assertion",
+            errorCode = ErrorCodes.OPERATION_DENIED
+        )
+        val requirement = if (assertionParams.userVerificationRequired) {
+            UvRequirement.REQUIRED
+        } else {
+            UvRequirement.DISCOURAGED
+        }
+        val clientDataHash = assertionParams.getClientDataHashBytes()
+        val showOnLockScreen = keyguardManager.isKeyguardLocked
+
+        // The UV bit is signed inside authenticator data, so a response that
+        // overstates it cannot be corrected afterwards. Refuse the ceremony
+        // when the peer required verification this check did not give,
+        // unless the owner has turned strict user verification off.
+        fun requireCompliant(check: AssertionUserCheck) {
+            UserVerificationCompliance.enforce(
+                requirement = requirement,
+                verificationPerformed = check.verified,
+                strict = currentSettings.strictUserVerification,
+                ceremony = "Passkey assertion for ${assertionParams.rpId}"
+            )
+        }
+
+        // Still shareable with this peer, and still the one namespace the
+        // approval read (#255 review r3): the gate and the signature name it,
+        // so the assertion signs with the key the relying party registered;
+        // an id now held in both, or moved to the other namespace, is refused.
+        suspend fun recheck(row: KeyEntity) {
+            if (!canShareKeyWithPeer(row, peerPublicKeyHex)) {
+                throw ProtocolException(
+                    "Credential is not shareable with this peer",
+                    errorCode = ErrorCodes.OPERATION_DENIED
+                )
+            }
+            if (keystoreManager.soleKind(keyId) != passkeyKind) {
+                throw ProtocolException(
+                    "Credential not found: $keyId",
+                    errorCode = ErrorCodes.KEY_NOT_FOUND
+                )
+            }
+        }
+
+        // rpIdHash (32 bytes) || flags (1 byte) || signCount (4 bytes,
+        // big-endian), the flags from what [check] established.
+        fun authenticatorData(check: AssertionUserCheck, signCount: Long): ByteArray {
+            val rpIdHash = java.security.MessageDigest.getInstance("SHA-256")
+                .digest(assertionParams.rpId.toByteArray(Charsets.UTF_8))
+            val flags: Byte = UserVerificationCompliance.flags(
+                userPresent = check.present,
+                userVerified = check.verified,
+                attestedCredentialData = false
+            )
+            val authData = ByteArray(37)
+            System.arraycopy(rpIdHash, 0, authData, 0, 32)
+            authData[32] = flags
+            authData[33] = ((signCount shr 24) and 0xFF).toByte()
+            authData[34] = ((signCount shr 16) and 0xFF).toByte()
+            authData[35] = ((signCount shr 8) and 0xFF).toByte()
+            authData[36] = (signCount and 0xFF).toByte()
+            return authData
+        }
+
+        // A per-operation key signs only through its key-bound prompt: the key
+        // signs nothing until the user authenticates in it, and then only the
+        // data it was shown, so that prompt is the check. Any other key takes
+        // this assertion's own prompt first; a cached approval never stands in.
+        // With user verification turned off, that prompt asks only for
+        // presence, never a biometric, so a phone with none enrolled still
+        // answers, and the flags claim no verification. That holds when the
+        // relying party does not require verification, and when it does but
+        // the owner has turned strict verification off ([requireCompliant]
+        // then admits the unverified result). With strict verification on, a
+        // required verification still takes the biometric and fails closed
+        // without one.
+        val perOperation = keystoreManager.isPerOperationKey(asApproved.alias)
+        val presenceOnly = !perOperation &&
+            currentSettings.uvPolicy == UserVerificationPolicy.DISABLED &&
+            (!assertionParams.userVerificationRequired || !currentSettings.strictUserVerification)
+        val check = if (perOperation) {
+            AssertionUserCheck.KEY_BOUND
+        } else if (presenceOnly) {
+            val notice = OwnNotifications(operationType = "sign", rpName = entity.rpName)
+            try {
+                val confirmed = launcher.requestAccountChoice(
+                    title = "xKey Authentication",
+                    subtitle = "Confirm you are present to use this passkey for ${entity.rpName ?: assertionParams.rpId}",
+                    accounts = listOf("Confirm"),
+                    showOnLockScreen = showOnLockScreen,
+                    onLaunch = notice.onLaunch
+                )
+                if (confirmed != 0) throw UserCancelledException()
+                AssertionUserCheck.PRESENT
+            } finally {
+                notice.close()
+            }
+        } else {
+            val notice = OwnNotifications(operationType = "sign", rpName = entity.rpName)
+            try {
+                launcher.requestAuthentication(
+                    title = "xKey Authentication",
+                    subtitle = "Verify your identity to use this passkey",
+                    showOnLockScreen = showOnLockScreen,
+                    onLaunch = notice.onLaunch
+                )
+                AssertionUserCheck.VERIFIED
+            } finally {
+                notice.close()
+            }.also { sessionAuthManager?.recordAuthentication(requestSessionId()) }
+        }
+        requireCompliant(check)
+
+        // Other assertions with this passkey may have signed while this one
+        // waited for its prompt. Reload the credential under its lock and hold
+        // the lock across the counter increment, the signature and the counter
+        // write, so each assertion signs a distinct, increasing count. The
+        // counter is the one the credential provider shares; it advances
+        // before signing, so a failed signature leaves a gap, never a reused
+        // value. The key's use is reserved and the counter taken only when the
+        // data is made: at once for a key that signs without a prompt, on the
+        // key-bound prompt's turn for a per-operation key.
+        return useApprovedKey(asApproved) { current ->
+            recheck(current.row)
+            var made: Pair<Long, ByteArray>? = null
+            val signature = keyPolicyStore.withKeyUseOnTurn(keyId, passkeyKind) { reserve ->
+                current.signWebAuthn(
+                    authenticatorData = {
+                        reserve()
+                        recheck(current.row)
+                        val signCount = passkeySignCounter.next(keyId)
+                        authenticatorData(check, signCount).also { made = signCount to it }
+                    },
+                    clientDataHash = clientDataHash,
+                    promptSigner = if (!perOperation) null else ({ alias, jcaAlgorithm, signedData ->
+                        val notice = OwnNotifications(operationType = "sign", rpName = entity.rpName)
+                        try {
+                            launcher.requestCryptoSignatureOnTurn(
+                                credentialId = keyId,
+                                signedData = signedData,
+                                title = "xKey Authentication",
+                                subtitle = "Verify your identity to use this passkey",
+                                showOnLockScreen = showOnLockScreen,
+                                keyAlias = alias,
+                                onLaunch = notice.onLaunch,
+                                signatureAlgorithm = jcaAlgorithm
+                            ).also { sessionAuthManager?.recordAuthentication(requestSessionId()) }
+                        } finally {
+                            notice.close()
+                        }
+                    })
+                )
+            }
+            // A signature whose data was not made on the prompt's turn
+            // reserved no use and took no counter: refuse it.
+            val (signCount, authData) = made ?: throw ProtocolException(
+                "Key $keyId changed while its approval waited",
+                errorCode = ErrorCodes.OPERATION_DENIED
+            )
+            // The key-bound prompt made its data before it showed, so the
+            // checks above ran before the owner answered. Decide again on the
+            // credential and its sharing as stored now, before release. The
+            // key's lock, held here, keeps its material in place; its row's
+            // sharing and the peer's grant take no lock, so read them again.
+            releasedAfterPrompt(Triple(signCount, authData, signature)) {
+                val stored = keyDao.getByKeyId(keyId)?.takeIf { it.isSameKeyAs(current.row) }
+                    ?: throw ProtocolException(
+                        "Key $keyId changed while its approval waited",
+                        errorCode = ErrorCodes.OPERATION_DENIED
+                    )
+                recheck(stored)
+            }
+        }
     }
 
     /**
@@ -4928,7 +5619,14 @@ class RequestHandler(
         // The row and the key material signed with, read from the one alias
         // the approval read and the signer signs with: a key put under that
         // alias while the prompt waited is not the key the owner approved.
-        val material = keystoreManager.publicKeyDERAt(snapshot.alias)
+        // Read inside the key's use gate: a software key's public key is
+        // read by opening its sealed record.
+        val kind = if (snapshot.alias == KeystoreManager.generalKeyAlias(approved.keyId)) {
+            com.automatethethings.xkey.crypto.UserKeyKind.GENERAL
+        } else {
+            com.automatethethings.xkey.crypto.UserKeyKind.CREDENTIAL
+        }
+        val material = keyPolicyStore.withUsableKey(approved.keyId, kind) { permit -> keystoreManager.publicKeyDERAt(snapshot.alias, permit) }
         if (!current.isSameKeyAs(approved) || !material.contentEquals(snapshot.publicKeyDer)) {
             throw ProtocolException(
                 "Key ${approved.keyId} changed while its approval waited",
@@ -5007,8 +5705,10 @@ class RequestHandler(
      */
     private fun approvalSnapshot(
         row: KeyEntity,
+        permit: com.automatethethings.xkey.crypto.KeyUsePermit,
         alias: String = KeystoreManager.generalKeyAlias(row.keyId)
-    ) = ApprovalSnapshot(row, alias, keystoreManager.publicKeyDERAt(alias))
+    ) = ApprovalSnapshot(row, alias, keystoreManager.publicKeyDERAt(alias, permit))
+
 
     /**
      * The confirmed peer of the connection this request arrived on.
@@ -5211,7 +5911,19 @@ class RequestHandler(
             return Response.error(request.id, ErrorCodes.INVALID_PARAMS, "Missing key_id")
         }
         val peerPublicKeyHex = requireConfirmedPeer("importSharedKey")
+        // The reply discloses what the key's sharing permission gates, so the
+        // served transport admits it only while the permission is unchanged
+        // since before it was first read. Without a reply scope nothing could
+        // check that at admission: nothing is disclosed (fails closed).
+        val reply = currentCoroutineContext()[SharePermissionLedger.ReplyScope]
+            ?: return Response.error(
+                request.id, ErrorCodes.OPERATION_DENIED, "importSharedKey is answered only on a served connection"
+            )
+        // Runs if admission refuses the reply, so the audit never holds only
+        // the success record of an export that was not sent.
+        var refusedAtAdmission: (() -> Unit)? = null
         return try {
+            reply.baseline(keyId) { refusedAtAdmission?.invoke() }
             // The share permission is decided before the key is read: for a
             // refused peer the read only tells which kind of key is refused,
             // and the software material it decrypted is zeroed at once.
@@ -5288,6 +6000,18 @@ class RequestHandler(
                     deviceId = peerPublicKeyHex,
                     deviceName = peerName
                 )
+                refusedAtAdmission = {
+                    AuditLogger.logKeyExported(
+                        keyId = keyId,
+                        keyLabel = entity.label,
+                        keyType = keyType,
+                        format = format,
+                        deviceId = peerPublicKeyHex,
+                        deviceName = peerName,
+                        success = false,
+                        errorMessage = "The sharing permission of $keyId was revoked before the reply was sent"
+                    )
+                }
                 Response.success(request.id, result)
             } finally {
                 software?.material?.fill(0)
@@ -5400,7 +6124,10 @@ class RequestHandler(
                 "Co-signing needs the owner's approval and no prompt is available"
             )
         val notice = OwnNotifications(operationType = "sign", rpName = null)
-        val asApproved = approvalSnapshot(signingKey)
+        // Read inside the key's use gate (see the passkey assertion).
+        val asApproved = keyPolicyStore.withUsableKey(signingKey.keyId, com.automatethethings.xkey.crypto.UserKeyKind.GENERAL) { permit ->
+            approvalSnapshot(signingKey, permit)
+        }
         val publicKeyDer = asApproved.publicKeyDer
             ?: return Response.error(request.id, ErrorCodes.KEY_NOT_FOUND, "Could not retrieve public key")
         val title = "Co-sign request"
@@ -5436,7 +6163,7 @@ class RequestHandler(
                         subtitle = subtitle,
                         locked = keyguardManager.isKeyguardLocked,
                         onLaunch = notice.onLaunch,
-                        onTurn = reserve
+                        onTurn = { reserve() }
                     )
                 }
             } else {
@@ -5951,10 +6678,54 @@ class RequestHandler(
 }
 
 /**
+ * The one check after a prompt. Every path that shows the owner a prompt
+ * and then releases what a key made under it (a signature, an assertion, a
+ * decryption or a derived secret) passes that result through here once the
+ * prompt has returned and before the result leaves the phone.
+ *
+ * A sharing edit (a policy narrowed to private, a peer's grant withdrawn)
+ * and a key's deletion take neither the key's lock nor its use, so either
+ * can commit while the prompt waits for the owner; a check made before the
+ * prompt, or on its turn, cannot see it. [stillAllowed] decides again from
+ * the store as it is now (the credential is still there and usable, and the
+ * requesting peer may still use it), never from a row read before the
+ * prompt, and throws the refusal the check before the prompt gives. On a
+ * refusal the result is dropped, wiped when it is bytes, and never returned.
+ */
+internal suspend fun <T> releasedAfterPrompt(result: T, stillAllowed: suspend () -> Unit): T {
+    try {
+        stillAllowed()
+    } catch (e: Throwable) {
+        (result as? ByteArray)?.fill(0)
+        throw e
+    }
+    return result
+}
+
+/**
  * A key as approved: its row, the one keystore [alias] its signer signs with,
  * and the public key read from exactly that alias.
  */
 private class ApprovalSnapshot(val row: KeyEntity, val alias: String, val publicKeyDer: ByteArray?)
+
+/**
+ * What the user check of one RPC passkey assertion established; its flags
+ * report exactly this.
+ */
+private enum class AssertionUserCheck(val present: Boolean, val verified: Boolean) {
+    /** The phone prompt verified the user, by biometric or device credential. */
+    VERIFIED(present = true, verified = true),
+
+    /** The key signs only through the prompt that verifies the user for this one signature. */
+    KEY_BOUND(present = true, verified = true),
+
+    /**
+     * The owner confirmed on the phone that they are present, with no
+     * biometric or device credential: user verification is turned off and
+     * the relying party did not require it.
+     */
+    PRESENT(present = true, verified = false)
+}
 
 /**
  * A key the owner approved, rechecked under its lock: [row] is its current
@@ -6007,6 +6778,7 @@ private class ApprovedKey(
     suspend fun signMlDsa(
         data: ByteArray,
         set: MlDsaParameterSet,
+        permit: com.automatethethings.xkey.crypto.KeyUsePermit?,
         userAuthenticatedAt: Long?,
         cryptoObjectSigner: com.automatethethings.xkey.crypto.CryptoObjectSigner? = null
     ): ByteArray {
@@ -6015,7 +6787,7 @@ private class ApprovedKey(
             errorCode = ErrorCodes.KEY_NOT_FOUND
         )
         return try {
-            keystore.signApprovedMlDsa(snapshot.alias, approvedDer, data, set, userAuthenticatedAt, cryptoObjectSigner)
+            keystore.signApprovedMlDsa(snapshot.alias, approvedDer, data, set, permit, userAuthenticatedAt, cryptoObjectSigner)
         } catch (e: com.automatethethings.xkey.crypto.ApprovedKeyChangedException) {
             throw ProtocolException(
                 "Key ${row.keyId} is not the key that was approved",
@@ -6026,15 +6798,44 @@ private class ApprovedKey(
 
     /**
      * Signs a WebAuthn assertion: `authenticatorData || clientDataHash`
-     * under [alias], through [sign].
+     * under [alias]. With no [promptSigner] it signs through [sign]. With
+     * one, the per-operation key signs only through that key-bound prompt
+     * ([signApprovedOnTurn]), and [authenticatorData] is made once the
+     * prompt's turn has come; the signature counts only if it verifies under
+     * the approved public key.
      *
      * The data goes to the signer unhashed: SHA256withECDSA
      * ([KeystoreManager.PASSKEY_SIGNATURE_ALGORITHM]) hashes it once, which
      * is the signature a relying party verifies. This is the only place a
      * WebAuthn assertion is signed in this file.
      */
-    suspend fun signWebAuthn(authenticatorData: ByteArray, clientDataHash: ByteArray): ByteArray =
-        sign(authenticatorData + clientDataHash, KeystoreManager.PASSKEY_SIGNATURE_ALGORITHM)
+    suspend fun signWebAuthn(
+        authenticatorData: suspend () -> ByteArray,
+        clientDataHash: ByteArray,
+        promptSigner: (suspend (alias: String, jcaAlgorithm: String, signedData: suspend () -> ByteArray) -> ByteArray)? = null
+    ): ByteArray {
+        if (promptSigner == null) {
+            return sign(authenticatorData() + clientDataHash, KeystoreManager.PASSKEY_SIGNATURE_ALGORITHM)
+        }
+        val approvedDer = snapshot.publicKeyDer ?: throw ProtocolException(
+            "Key ${row.keyId} had no public key when it was approved",
+            errorCode = ErrorCodes.KEY_NOT_FOUND
+        )
+        return try {
+            keystore.signApprovedOnTurn(
+                alias = snapshot.alias,
+                approvedPublicKeyDer = approvedDer,
+                jcaAlgorithm = KeystoreManager.PASSKEY_SIGNATURE_ALGORITHM,
+                signedData = { authenticatorData() + clientDataHash },
+                promptSigner = promptSigner
+            )
+        } catch (e: com.automatethethings.xkey.crypto.ApprovedKeyChangedException) {
+            throw ProtocolException(
+                "Key ${row.keyId} is not the key that was approved",
+                errorCode = ErrorCodes.OPERATION_DENIED
+            )
+        }
+    }
 }
 
 /**

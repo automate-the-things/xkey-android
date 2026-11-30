@@ -410,7 +410,7 @@ class AndroidFidoCredentialBackend(
      */
     private fun select(entity: KeyEntity, rpId: String): SelectedPasskey {
         val alias = keystoreManager.keyRowAlias(entity.keyId, KeyTypeFido2, entity.publicKeyDer)
-        val publicKeyDer = keystoreManager.publicKeyDERAt(alias)
+        val publicKeyDer = keystoreManager.keystorePublicKeyDERAt(alias)
             ?: throw FidoRefusedException(Ctap2.ERR_NO_CREDENTIALS, "The passkey's key is not in Keystore")
         return SelectedPasskey(entity, rpId, alias, publicKeyDer)
     }
@@ -582,8 +582,8 @@ class AndroidFidoCredentialBackend(
             stillSelected(selected)
             signedData()
         }
-        stillSelected(selected)
-        signature
+        // The prompt has returned: released only through the one after-prompt check.
+        com.automatethethings.xkey.protocol.releasedAfterPrompt(signature) { stillSelected(selected) }
     }
 
     /**
@@ -599,7 +599,7 @@ class AndroidFidoCredentialBackend(
     private suspend fun stillSelected(selected: SelectedPasskey) {
         val now = keyDao.getByKeyId(selected.row.keyId)
         val same = now != null && now.isSameKeyAs(selected.row) && usable(now, selected.rpId) && shared(now) &&
-            keystoreManager.publicKeyDERAt(selected.alias)?.contentEquals(selected.publicKeyDer) == true
+            keystoreManager.keystorePublicKeyDERAt(selected.alias)?.contentEquals(selected.publicKeyDer) == true
         if (!same) {
             throw FidoRefusedException(Ctap2.ERR_OPERATION_DENIED, "The passkey changed or its sharing changed while it signed")
         }

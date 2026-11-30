@@ -21,7 +21,7 @@ import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkConstructor
 import io.mockk.mockkStatic
-import io.mockk.unmockkAll
+import com.automatethethings.xkey.testing.releaseMocks
 import java.io.File
 import java.security.KeyStore
 import java.security.SecureRandom
@@ -104,7 +104,7 @@ class PqcSoftwareKeyStoreRollbackTest {
 
     @After
     fun tearDown() {
-        unmockkAll()
+        releaseMocks()
     }
 
     @Test
@@ -116,7 +116,7 @@ class PqcSoftwareKeyStoreRollbackTest {
         store.fileFor(ALIAS).writeBytes(record)
         store.generationFileFor(ALIAS).delete()
 
-        assertThrows(PqcKeyRecordException::class.java) { store.sign(ALIAS, set, data) }
+        assertThrows(PqcKeyRecordException::class.java) { store.sign(ALIAS, set, data, KeyUsePermit(setOf(ALIAS))) }
     }
 
     @Test
@@ -129,7 +129,7 @@ class PqcSoftwareKeyStoreRollbackTest {
         store.fileFor(ALIAS).writeBytes(record)
         store.generationFileFor(ALIAS).writeBytes(generation)
 
-        assertThrows(PqcKeyRecordException::class.java) { store.sign(ALIAS, set, data) }
+        assertThrows(PqcKeyRecordException::class.java) { store.sign(ALIAS, set, data, KeyUsePermit(setOf(ALIAS))) }
     }
 
     @Test
@@ -142,7 +142,7 @@ class PqcSoftwareKeyStoreRollbackTest {
         store.fileFor(ALIAS).writeBytes(record)
         store.generationFileFor(ALIAS).writeBytes(generation)
 
-        assertThrows(PqcKeyRecordException::class.java) { store.sign(ALIAS, set, data) }
+        assertThrows(PqcKeyRecordException::class.java) { store.sign(ALIAS, set, data, KeyUsePermit(setOf(ALIAS))) }
     }
 
     @Test
@@ -150,7 +150,7 @@ class PqcSoftwareKeyStoreRollbackTest {
         store.generate(ALIAS, set)
         store.generationFileFor(ALIAS).delete()
 
-        assertThrows(PqcKeyRecordException::class.java) { store.sign(ALIAS, set, data) }
+        assertThrows(PqcKeyRecordException::class.java) { store.sign(ALIAS, set, data, KeyUsePermit(setOf(ALIAS))) }
     }
 
     @Test
@@ -161,9 +161,9 @@ class PqcSoftwareKeyStoreRollbackTest {
         assertThrows(Exception::class.java) { store.delete(ALIAS) }
 
         failKeystoreDeletes = false
-        assertNotNull(store.sign(ALIAS, set, data))
+        assertNotNull(store.sign(ALIAS, set, data, KeyUsePermit(setOf(ALIAS))))
         assertTrue(store.delete(ALIAS))
-        assertThrows(PqcKeyRecordException::class.java) { store.sign(ALIAS, set, data) }
+        assertThrows(PqcKeyRecordException::class.java) { store.sign(ALIAS, set, data, KeyUsePermit(setOf(ALIAS))) }
     }
 
     @Test
@@ -177,7 +177,7 @@ class PqcSoftwareKeyStoreRollbackTest {
         assertThrows(Exception::class.java) { store.delete(ALIAS) }
 
         store.fileFor(ALIAS).writeBytes(record)
-        assertThrows(PqcKeyRecordException::class.java) { store.sign(ALIAS, set, data) }
+        assertThrows(PqcKeyRecordException::class.java) { store.sign(ALIAS, set, data, KeyUsePermit(setOf(ALIAS))) }
     }
 
     private companion object {
