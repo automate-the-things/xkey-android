@@ -1065,17 +1065,22 @@ class RequestHandler(
                     // The alias of the passkey's own namespace (#255 review r3).
                     // The key's use is reserved only once the prompt's turn
                     // has come (#255 review r4): never held while queued.
-                    val signature = keyPolicyStore.withKeyUseOnTurn(signParams.credentialId, signKind) { reserve ->
-                        biometricLauncher.requestCryptoSignatureOnTurn(
-                            credentialId = signParams.credentialId,
-                            signedData = { reserve(); requirePasskeyUse(signParams.credentialId, peer); dataHash },
-                            title = "xKey Authentication",
-                            subtitle = "Verify your identity to sign",
-                            showOnLockScreen = keyguardManager.isKeyguardLocked,
-                            keyAlias = com.automatethethings.xkey.crypto.KeystoreManager.userKeyAlias(signParams.credentialId, signKind),
-                            onLaunch = notice.onLaunch
-                        )
-                    }
+                    // The data is made before the prompt shows, so its check
+                    // runs before the owner answers; the signature is released
+                    // only once sharing is decided again after the prompt.
+                    val signature = releasedAfterPrompt(
+                        keyPolicyStore.withKeyUseOnTurn(signParams.credentialId, signKind) { reserve ->
+                            biometricLauncher.requestCryptoSignatureOnTurn(
+                                credentialId = signParams.credentialId,
+                                signedData = { reserve(); requirePasskeyUse(signParams.credentialId, peer); dataHash },
+                                title = "xKey Authentication",
+                                subtitle = "Verify your identity to sign",
+                                showOnLockScreen = keyguardManager.isKeyguardLocked,
+                                keyAlias = com.automatethethings.xkey.crypto.KeystoreManager.userKeyAlias(signParams.credentialId, signKind),
+                                onLaunch = notice.onLaunch
+                            )
+                        }
+                    ) { requirePasskeyUse(signParams.credentialId, peer) }
 
                     // Record successful authentication for session tracking
                     sessionAuthManager?.recordAuthentication(requestSessionId())
@@ -1155,12 +1160,14 @@ class RequestHandler(
                     val signature = try {
                         keyPolicyStore.withUsableKey(signParams.credentialId, signKind) {
                             requirePasskeyUse(signParams.credentialId, peer)
-                            keystoreManager.signApproved(
-                                approvedAlias,
-                                approvedDer,
-                                dataHash,
-                                KeystoreManager.PASSKEY_SIGNATURE_ALGORITHM
-                            )
+                            releasedAfterPrompt(
+                                keystoreManager.signApproved(
+                                    approvedAlias,
+                                    approvedDer,
+                                    dataHash,
+                                    KeystoreManager.PASSKEY_SIGNATURE_ALGORITHM
+                                )
+                            ) { requirePasskeyUse(signParams.credentialId, peer) }
                         }
                     } catch (e: com.automatethethings.xkey.crypto.ApprovedKeyChangedException) {
                         throw ProtocolException(
@@ -1202,15 +1209,17 @@ class RequestHandler(
             // explicit one and the signature after it.
             val signature = BiometricHelper.inOneTurn("sign") {
                 val first = keyPolicyStore.withKeyUseInOneTurn(signParams.credentialId, signKind, "sign") {
-                    keystoreManager.sign(
-                        credentialId = signParams.credentialId,
-                        kind = signKind,
-                        dataHash = dataHash,
-                        biometricHelper = helper,
-                        title = "xKey Authentication",
-                        subtitle = "Verify your identity to sign",
-                        onTurn = onTurn
-                    ).also { requirePasskeyUse(signParams.credentialId, peer) }
+                    releasedAfterPrompt(
+                        keystoreManager.sign(
+                            credentialId = signParams.credentialId,
+                            kind = signKind,
+                            dataHash = dataHash,
+                            biometricHelper = helper,
+                            title = "xKey Authentication",
+                            subtitle = "Verify your identity to sign",
+                            onTurn = onTurn
+                        )
+                    ) { requirePasskeyUse(signParams.credentialId, peer) }
                 }
                 if (prompted || userVerifiedBy(promptCompleted = false)) {
                     first
@@ -1225,15 +1234,17 @@ class RequestHandler(
                     )
                     prompted = true
                     keyPolicyStore.withKeyUseInOneTurn(signParams.credentialId, signKind, "sign") {
-                        keystoreManager.sign(
-                            credentialId = signParams.credentialId,
-                            kind = signKind,
-                            dataHash = dataHash,
-                            biometricHelper = helper,
-                            title = "xKey Authentication",
-                            subtitle = "Verify your identity to sign",
-                            onTurn = onTurn
-                        ).also { requirePasskeyUse(signParams.credentialId, peer) }
+                        releasedAfterPrompt(
+                            keystoreManager.sign(
+                                credentialId = signParams.credentialId,
+                                kind = signKind,
+                                dataHash = dataHash,
+                                biometricHelper = helper,
+                                title = "xKey Authentication",
+                                subtitle = "Verify your identity to sign",
+                                onTurn = onTurn
+                            )
+                        ) { requirePasskeyUse(signParams.credentialId, peer) }
                     }
                 }
             }
@@ -2384,7 +2395,9 @@ class RequestHandler(
                         errorCode = ErrorCodes.INVALID_ALGORITHM
                     )
                 }
-                return@useApprovedKeyOrAlias Triple(set.wireName, signature, System.currentTimeMillis() - startTime)
+                // The per-operation prompt checked the key before it showed.
+                val released = releasedAfterPrompt(signature) { refusePasskeySigning(signParams.keyId) }
+                return@useApprovedKeyOrAlias Triple(set.wireName, released, System.currentTimeMillis() - startTime)
             }
             val jcaAlgorithm = KeystoreManager.jcaSignatureAlgorithm(signAlgorithm)
             val startTime = System.currentTimeMillis()
@@ -2408,7 +2421,9 @@ class RequestHandler(
                     }
                 }
             }
-            Triple(signAlgorithm, signature, System.currentTimeMillis() - startTime)
+            // The per-operation prompt checked the key before it showed.
+            val released = releasedAfterPrompt(signature) { refusePasskeySigning(signParams.keyId) }
+            Triple(signAlgorithm, released, System.currentTimeMillis() - startTime)
         }
 
         // Record usage
@@ -4799,8 +4814,8 @@ class RequestHandler(
         // approval read (#255 review r3): the gate and the signature name it,
         // so the assertion signs with the key the relying party registered;
         // an id now held in both, or moved to the other namespace, is refused.
-        suspend fun recheck(current: ApprovedKey) {
-            if (!canShareKeyWithPeer(current.row, peerPublicKeyHex)) {
+        suspend fun recheck(row: KeyEntity) {
+            if (!canShareKeyWithPeer(row, peerPublicKeyHex)) {
                 throw ProtocolException(
                     "Credential is not shareable with this peer",
                     errorCode = ErrorCodes.OPERATION_DENIED
@@ -4893,13 +4908,13 @@ class RequestHandler(
         // data is made: at once for a key that signs without a prompt, on the
         // key-bound prompt's turn for a per-operation key.
         return useApprovedKey(asApproved) { current ->
-            recheck(current)
+            recheck(current.row)
             var made: Pair<Long, ByteArray>? = null
             val signature = keyPolicyStore.withKeyUseOnTurn(keyId, passkeyKind) { reserve ->
                 current.signWebAuthn(
                     authenticatorData = {
                         reserve()
-                        recheck(current)
+                        recheck(current.row)
                         val signCount = passkeySignCounter.next(keyId)
                         authenticatorData(check, signCount).also { made = signCount to it }
                     },
@@ -4929,7 +4944,12 @@ class RequestHandler(
                 "Key $keyId changed while its approval waited",
                 errorCode = ErrorCodes.OPERATION_DENIED
             )
-            Triple(signCount, authData, signature)
+            // The key-bound prompt made its data before it showed, so the
+            // checks above ran before the owner answered. Decide again on the
+            // credential and its sharing as stored now, before release.
+            releasedAfterPrompt(Triple(signCount, authData, signature)) {
+                recheck(revalidateApprovedKey(asApproved))
+            }
         }
     }
 
@@ -6632,6 +6652,31 @@ class RequestHandler(
         val digest = java.security.MessageDigest.getInstance("SHA-256")
         return digest.digest(publicKeyDer).joinToString("") { "%02x".format(it) }
     }
+}
+
+/**
+ * The one check after a prompt. Every path that shows the owner a prompt
+ * and then releases what a key made under it (a signature, an assertion, a
+ * decryption or a derived secret) passes that result through here once the
+ * prompt has returned and before the result leaves the phone.
+ *
+ * A sharing edit (a policy narrowed to private, a peer's grant withdrawn)
+ * and a key's deletion take neither the key's lock nor its use, so either
+ * can commit while the prompt waits for the owner; a check made before the
+ * prompt, or on its turn, cannot see it. [stillAllowed] decides again from
+ * the store as it is now (the credential is still there and usable, and the
+ * requesting peer may still use it), never from a row read before the
+ * prompt, and throws the refusal the check before the prompt gives. On a
+ * refusal the result is dropped, wiped when it is bytes, and never returned.
+ */
+internal suspend fun <T> releasedAfterPrompt(result: T, stillAllowed: suspend () -> Unit): T {
+    try {
+        stillAllowed()
+    } catch (e: Throwable) {
+        (result as? ByteArray)?.fill(0)
+        throw e
+    }
+    return result
 }
 
 /**
