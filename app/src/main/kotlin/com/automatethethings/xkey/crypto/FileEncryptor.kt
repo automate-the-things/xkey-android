@@ -217,12 +217,24 @@ class FileEncryptor(
         // a key whose delete was acknowledged is refused here, before any crypto.
         // A key whose window expired gets one prompt, outside the gate, and
         // agrees again only if it is still the key selected before the prompt.
+        // The snapshot is read inside the gate, by the refused first attempt,
+        // never before it: a deleted key is refused before its public key (for
+        // a software key, its sealed material) is touched.
         val alias = KeystoreManager.generalKeyAlias(localKeyId)
-        val selectedDer = keystoreManager.publicKeyDERAt(alias)
+        var selectedDer: ByteArray? = null
         val sharedSecret = keystoreManager.useWithAuthentication(alias, authenticate) { prompted ->
             keyPolicyStore.withUsableKey(localKeyId, UserKeyKind.GENERAL) {
-                if (prompted && !keystoreManager.publicKeyDERAt(alias).contentEquals(selectedDer)) throw ApprovedKeyChangedException(alias)
-                keystoreManager.performECDH(localKeyId, ephemeralPubKeyDer)
+                if (prompted) {
+                    if (!keystoreManager.publicKeyDERAt(alias).contentEquals(selectedDer)) throw ApprovedKeyChangedException(alias)
+                    keystoreManager.performECDH(localKeyId, ephemeralPubKeyDer)
+                } else {
+                    try {
+                        keystoreManager.performECDH(localKeyId, ephemeralPubKeyDer)
+                    } catch (e: BiometricRequiredException) {
+                        selectedDer = keystoreManager.publicKeyDERAt(alias)
+                        throw e
+                    }
+                }
             }
         }
 
