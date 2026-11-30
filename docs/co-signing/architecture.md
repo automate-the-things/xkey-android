@@ -42,11 +42,13 @@ sequenceDiagram
     WApp-->>Witness: Dialog "Sign this content as <key>?" with hash and owner key
     Witness->>WApp: Approve
     WApp->>WApp: signApproved(general key alias, public key, hash bytes, JCA algorithm)
-    WApp-->>Witness: Response QR {"v":1,"sig","fp","name","alg"}
+    WApp-->>Witness: Response QR {"v":1,"sig","fp","name","alg","hash","pub"}
     WApp->>WApp: AuditLogger.logCoSignReceived(hash, fingerprint)
 
     Owner->>OApp: Scan the response QR
-    OApp->>OApp: CoSignResponse.parse, appendAttestor (refuses a signer already present)
+    OApp->>OApp: CoSignResponse.parse (refuses a response without "hash" or "pub")
+    OApp->>OApp: acceptResponse: hash == shown request, fp == SHA-256(pub), sig verifies under pub
+    OApp->>OApp: appendAttestor (refuses a signer already present)
     OApp->>OApp: Copy to a cache temp file, appendSignature, write back over the URI
     OApp->>OApp: AuditLogger.logCoSignReceived(hash, fingerprint)
 ```
@@ -67,8 +69,15 @@ Things that follow from the code:
   or `ssh`. Signing always uses the general key alias, so a key stored under
   another alias fails. A FIDO2 credential is stored under
   `credentialAlias`, not the general alias, so it cannot co-sign here.
-- The owner's phone does not check the witness signature when it appends
-  it. The check happens when someone verifies the file.
+- The response stays at `"v":1`. It adds two fields: `hash` is the
+  request's hash as lowercase hex, and `pub` is the witness's public key as
+  base64 SPKI DER. The owner's phone appends a response only if `hash`
+  equals the hash of the request it is showing, `fp` is the lowercase hex
+  SHA-256 of `pub`, and `sig` verifies under `pub` over the hash bytes
+  (`CoSignPayload.acceptResponse`, `SignatureVerifier`). A response to
+  another file's request is refused, and the selected file is not changed.
+  A response without `hash` or `pub` comes from a witness app that is too old
+  and is refused with a message saying so.
 - Scanning goes through `QrScannerActivity` with the co-sign payload kind.
 
 ## Answering `cosign.request`
@@ -99,7 +108,10 @@ same handler. It signs only after these checks, in this order:
 5. **The approved key signs.** The phone records the key's row and its
    public key before the prompt and checks both again after approval. A key
    deleted meanwhile gives `KEY_NOT_FOUND`; one changed or replaced under its
-   ID or alias gives `OPERATION_DENIED`.
+   ID or alias gives `OPERATION_DENIED`. Once the key has signed, the phone
+   checks again (`releasedAfterPrompt`) that the session is still a paired
+   peer and the key row is unchanged and usable. If not, the signature is
+   wiped and never returned.
 6. **Per-use keys sign in the prompt.** A key with `authDurationSeconds` 0
    signs through a `CryptoObject` in the prompt itself. The phone returns the
    signature only if it verifies under the approved public key; otherwise the
