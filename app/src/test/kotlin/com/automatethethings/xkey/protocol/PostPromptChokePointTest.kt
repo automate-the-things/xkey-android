@@ -14,8 +14,11 @@
  */
 package com.automatethethings.xkey.protocol
 
+import com.automatethethings.xkey.crypto.DecryptResult
+import com.automatethethings.xkey.crypto.HmacResult
 import com.automatethethings.xkey.testing.GateScopeScanner
 import java.io.File
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -77,6 +80,90 @@ class PostPromptChokePointTest {
     }
 
     /**
+     * Every [releasedAfterPrompt] call in app/src/main is in [RESULT_TYPES]
+     * with each type its result can have, and a refusal of each of those
+     * types wipes every byte it holds. A new call, or a new caller of a
+     * generic key-use helper ([GENERIC_CALLERS]), fails here until its type
+     * is listed; a listed type with no wipe in [wipeOfRefusedResult] fails
+     * the refusal below.
+     */
+    @Test
+    fun `every result the check after a prompt refuses is wiped`() {
+        val root = listOf(File("src/main/kotlin"), File("app/src/main/kotlin")).first { it.isDirectory }
+        val declarationLine = Regex("""\bfun\b""")
+        fun callsIn(file: File, call: Regex): List<String> {
+            val text = file.readText()
+            val scanner = GateScopeScanner(text, emptyList())
+            val name = file.relativeTo(root).invariantSeparatorsPath.substringAfter("com/automatethethings/xkey/")
+            val ordinals = mutableMapOf<String, Int>()
+            return scanner.calls(call).filterNot { found ->
+                declarationLine.containsMatchIn(text.substring(text.lastIndexOf('\n', found.offset) + 1, found.offset))
+            }.map { found ->
+                val function = scanner.enclosingFunction(found.offset)?.name ?: "<top level>"
+                "$name:$function#${ordinals.merge(function, 1, Int::plus)}"
+            }
+        }
+
+        val calls = root.walkTopDown().filter { it.extension == "kt" }
+            .flatMap { callsIn(it, Regex("""\breleasedAfterPrompt\(""")) }.toList()
+        assertTrue("the sweep finds the handler's calls", calls.count { it.startsWith("protocol/Handler.kt:") } >= 10)
+        assertEquals(
+            "a releasedAfterPrompt call is not listed with its result type, or a listed one is gone",
+            RESULT_TYPES.keys.sorted(),
+            calls.sorted()
+        )
+        val handler = File(root, "com/automatethethings/xkey/protocol/Handler.kt")
+        for ((helper, callers) in GENERIC_CALLERS) {
+            assertEquals(
+                "a caller of $helper is not listed with the type it passes the check, or a listed one is gone",
+                callers.keys.sorted(),
+                callsIn(handler, Regex("""\b$helper\(""")).sorted()
+            )
+            val listed = RESULT_TYPES.getValue("protocol/Handler.kt:$helper#1")
+            assertEquals(
+                "a type a caller of $helper passes is not listed for its call of the check",
+                emptySet<String>(),
+                callers.values.toSet() - listed.toSet()
+            )
+        }
+
+        val unwiped = RESULT_TYPES.flatMap { (site, types) ->
+            types.mapNotNull { type -> leftUnwiped(type)?.let { "$site, $type: $it" } }
+        }
+        assertEquals("a result releasedAfterPrompt refuses is not wiped", emptyList<String>(), unwiped)
+    }
+
+    @Test
+    fun `a result type with no wipe never passes the check after a prompt`() {
+        val unlisted = Pair(1L, ByteArray(4) { 9 })
+        for (refused in listOf(false, true)) {
+            val failure = runCatching {
+                runBlocking { releasedAfterPrompt(unlisted) { if (refused) throw Refusal() } }
+            }.exceptionOrNull()
+            assertTrue(
+                "a result with no wipe passed the check (refused=$refused): $failure",
+                failure is IllegalStateException
+            )
+        }
+    }
+
+    /** Refuses a sample of [type] through the check; why it was not wiped, or null. */
+    private fun leftUnwiped(type: String): String? {
+        val sample = SAMPLES[type] ?: return "no sample of this type in SAMPLES"
+        val (result, bytes) = sample()
+        val failure = runCatching {
+            runBlocking { releasedAfterPrompt(result) { throw Refusal() } }
+        }.exceptionOrNull()
+        return when {
+            failure !is Refusal -> "the refusal was not thrown: $failure"
+            bytes.any { array -> array.any { it != 0.toByte() } } -> "bytes left unwiped"
+            else -> null
+        }
+    }
+
+    private class Refusal : Exception("refused after the prompt")
+
+    /**
      * A key-use callback hands its output back to the helper that runs it;
      * it never returns out of its handler. Such a return (an unlabelled
      * `return` in an inline callback) leaves past the helper's check after
@@ -129,6 +216,56 @@ class PostPromptChokePointTest {
             "protocol/Handler.kt:useGeneralKeyWithAuthentication" to 1,
             "protocol/Handler.kt:withUsableSoftwareKey" to 1,
             "protocol/Handler.kt:handleCosignRequest" to 1,
+        )
+
+        /**
+         * Each [releasedAfterPrompt] call, as file:function#n (its n-th call
+         * in that function), with every type its result can have.
+         */
+        val RESULT_TYPES: Map<String, List<String>> = mapOf(
+            "protocol/Handler.kt:signWithBiometric#1" to listOf("ByteArray"),
+            "protocol/Handler.kt:signWithBiometric#2" to listOf("ByteArray"),
+            "protocol/Handler.kt:signWithBiometric#3" to listOf("ByteArray"),
+            "protocol/Handler.kt:signWithBiometric#4" to listOf("ByteArray"),
+            "protocol/Handler.kt:handleLocalSign#1" to listOf("ByteArray"),
+            "protocol/Handler.kt:handleLocalSign#2" to listOf("ByteArray"),
+            "protocol/Handler.kt:signRpcAssertion#1" to listOf("SignedAssertion"),
+            // Generic: each type a caller in GENERIC_CALLERS passes.
+            "protocol/Handler.kt:useGeneralKeyWithAuthentication#1" to listOf("DecryptResult", "ByteArray", "HmacResult"),
+            "protocol/Handler.kt:withUsableSoftwareKey#1" to listOf("ByteArray", "null"),
+            "protocol/Handler.kt:handleCosignRequest#1" to listOf("ByteArray"),
+            "ble/fido/AndroidFidoCredentialBackend.kt:signSelected#1" to listOf("ByteArray"),
+        )
+
+        /** Each caller of a generic key-use helper, with the type its use returns. */
+        val GENERIC_CALLERS: Map<String, Map<String, String>> = mapOf(
+            "useGeneralKeyWithAuthentication" to mapOf(
+                "protocol/Handler.kt:handleLocalDecrypt#1" to "DecryptResult",
+                "protocol/Handler.kt:handleLocalSymmetricEncrypt#1" to "ByteArray",
+                "protocol/Handler.kt:handleLocalSymmetricDecrypt#1" to "ByteArray",
+                "protocol/Handler.kt:handleLocalHMAC#1" to "HmacResult",
+                "protocol/Handler.kt:handleLocalECDH#1" to "ByteArray",
+            ),
+            "withUsableSoftwareKey" to mapOf(
+                "protocol/Handler.kt:handleLocalSymmetricEncrypt#1" to "ByteArray",
+                "protocol/Handler.kt:handleLocalSymmetricDecrypt#1" to "ByteArray",
+                "protocol/Handler.kt:handleLocalHMAC#1" to "ByteArray",
+            ),
+        )
+
+        /** A result of each type, with secret bytes in every array it holds. */
+        val SAMPLES: Map<String, () -> Pair<Any?, List<ByteArray>>> = mapOf(
+            "ByteArray" to { ByteArray(8) { 1 }.let { it to listOf(it) } },
+            "HmacResult" to { ByteArray(32) { 2 }.let { HmacResult(it, "HmacSHA256") to listOf(it) } },
+            "DecryptResult" to {
+                ByteArray(16) { 3 }.let { DecryptResult(it, "RSA/ECB/OAEPWithSHA-256AndMGF1Padding") to listOf(it) }
+            },
+            "SignedAssertion" to {
+                val authenticatorData = ByteArray(37) { 4 }
+                val signature = ByteArray(70) { 5 }
+                SignedAssertion(7L, authenticatorData, signature) to listOf(authenticatorData, signature)
+            },
+            "null" to { null to emptyList() },
         )
 
         private const val WRAPPER = "shows the prompt for a caller listed here; the key use is the caller's"
