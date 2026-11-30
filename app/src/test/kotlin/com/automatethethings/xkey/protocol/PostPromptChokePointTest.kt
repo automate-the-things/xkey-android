@@ -76,7 +76,46 @@ class PostPromptChokePointTest {
         )
     }
 
+    /**
+     * A key-use callback hands its output back to the helper that runs it;
+     * it never returns out of its handler. Such a return (an unlabelled
+     * `return` in an inline callback) leaves past the helper's check after
+     * the prompt, and releases the output unchecked. withUsableSoftwareKey
+     * takes its callback crossinline, so the compiler refuses one there, and
+     * no callback of a key-use helper in the handler holds one.
+     */
+    @Test
+    fun `no key-use callback returns out of its handler past the check after the prompt`() {
+        val root = listOf(File("src/main/kotlin"), File("app/src/main/kotlin")).first { it.isDirectory }
+        val handler = File(root, "com/automatethethings/xkey/protocol/Handler.kt").readText()
+
+        val declaration = handler.substringAfter("fun <T> withUsableSoftwareKey(").substringBefore("{")
+        assertTrue(
+            "withUsableSoftwareKey takes its callback crossinline, so no callback returns past its check",
+            Regex("""\bcrossinline\s+use\s*:""").containsMatchIn(declaration)
+        )
+
+        val scanner = GateScopeScanner(handler, KEY_USE_CALLBACKS)
+        assertTrue(
+            "the sweep finds the software key uses",
+            scanner.gates.count { it.name == "withUsableSoftwareKey" } >= 3
+        )
+        val escapes = scanner.calls(Regex("""\breturn\b(?!@)""")).filter { ret ->
+            // A return in a function declared inside the callback returns from that function.
+            val function = scanner.enclosingFunction(ret.offset)
+            scanner.gatesAround(ret.offset).any { gate -> function == null || function.offset < gate.body.first }
+        }.map { "protocol/Handler.kt:${it.line + 1} in ${scanner.enclosingFunction(it.offset)?.name}" }
+        assertEquals(
+            "a key-use callback returns out of its handler past the check after the prompt",
+            emptyList<String>(),
+            escapes
+        )
+    }
+
     private companion object {
+        /** Each helper that runs a key-use callback; its callback returns its output to it. */
+        val KEY_USE_CALLBACKS = listOf("withUsableSoftwareKey", "withUsableGeneralKey", "withUsableKey")
+
         /** A prompt, or a call of a function that shows one for its caller. */
         val PROMPTS = Regex(
             """\brequestAuthentication\(|\brequestCryptoSignature(OnTurn)?\(|\binOneTurn\(|\bapprovals\.(sign|approve)\(""" +
