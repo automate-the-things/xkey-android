@@ -15,6 +15,7 @@
 package com.automatethethings.xkey.crypto
 
 import android.os.Build
+import android.util.Log
 import androidx.annotation.VisibleForTesting
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
@@ -234,8 +235,11 @@ class BiometricHelper(
         val promptInfo = promptInfoBuilder.build()
         val biometricPrompt = BiometricPrompt(activity, executor, callback)
 
+        // A cancellation handler must never throw: what escapes it takes the
+        // app process down. The dismissal runs on the main thread, where the
+        // prompt's fragment lives, and what it throws is logged there.
         continuation.invokeOnCancellation {
-            biometricPrompt.cancelAuthentication()
+            dismissSafely(executor) { biometricPrompt.cancelAuthentication() }
         }
 
         if (cryptoObject != null) {
@@ -328,6 +332,31 @@ class BiometricHelper(
             }
             @Suppress("UNCHECKED_CAST")
             return result as T
+        }
+
+        private const val TAG = "BiometricHelper"
+
+        /**
+         * Dismisses a prompt with [cancel] on [mainExecutor], and never
+         * throws. `BiometricPrompt.cancelAuthentication` throws while the
+         * prompt's fragment is not yet attached (its view model is still
+         * null); there is nothing on screen to dismiss then, so what it
+         * throws is logged and dropped.
+         */
+        internal fun dismissSafely(mainExecutor: Executor, cancel: () -> Unit) {
+            val dismiss = Runnable {
+                try {
+                    cancel()
+                } catch (e: RuntimeException) {
+                    Log.w(TAG, "The prompt could not be dismissed; it was not attached", e)
+                }
+            }
+            try {
+                mainExecutor.execute(dismiss)
+            } catch (e: RuntimeException) {
+                // The main looper has quit: no prompt is on screen.
+                Log.w(TAG, "The prompt's dismissal could not be posted", e)
+            }
         }
 
         private const val DEFAULT_TITLE = "xKey Authentication"
