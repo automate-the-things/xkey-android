@@ -1,0 +1,416 @@
+/*
+ * Copyright (c) 2025 Jeremy Hahn
+ * Copyright (c) 2025 Automate The Things, LLC
+ *
+ * This file is part of xKey.
+ *
+ * xKey is dual-licensed:
+ *
+ * 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+ *    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+ *
+ * 2. Commercial License
+ *    Contact licensing@automatethethings.com for commercial licensing options.
+ */
+package com.automatethethings.xkey.protocol
+
+import android.app.KeyguardManager
+import android.app.NotificationManager
+import android.content.Context
+import android.os.Looper
+import android.util.Log
+import com.automatethethings.xkey.audit.AuditLogDao
+import com.automatethethings.xkey.audit.AuditLogger
+import com.automatethethings.xkey.auth.BiometricActivityLauncher
+import com.automatethethings.xkey.crypto.BiometricRequiredException
+import com.automatethethings.xkey.crypto.DecryptResult
+import com.automatethethings.xkey.crypto.HmacResult
+import com.automatethethings.xkey.crypto.KeystoreCapabilities
+import com.automatethethings.xkey.crypto.KeystoreManager
+import com.automatethethings.xkey.crypto.SoftwareKeyStore
+import com.automatethethings.xkey.crypto.UserKeyKind
+import com.automatethethings.xkey.settings.DeviceLookup
+import com.automatethethings.xkey.settings.PairedDeviceData
+import com.automatethethings.xkey.settings.PairedDeviceRepository
+import com.automatethethings.xkey.storage.XKeyDatabase
+import com.automatethethings.xkey.storage.dao.KeyDao
+import com.automatethethings.xkey.storage.dao.KeyPolicyDao
+import com.automatethethings.xkey.storage.dao.KeySharingPolicyDao
+import com.automatethethings.xkey.storage.entity.KeyEntity
+import com.automatethethings.xkey.storage.entity.KeyPolicyEntity
+import com.automatethethings.xkey.storage.entity.SharingPolicyType
+import com.automatethethings.xkey.testing.releaseMocks
+import io.mockk.coEvery
+import io.mockk.every
+import io.mockk.mockk
+import io.mockk.mockkConstructor
+import io.mockk.mockkObject
+import io.mockk.mockkStatic
+import java.security.KeyStore
+import java.util.Base64
+import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+
+/**
+ * A decrypt, symmetric encrypt or decrypt, HMAC or key agreement whose key
+ * needed a prompt releases its result only through the one check after the
+ * prompt ([releasedAfterPrompt]).
+ *
+ * The key's window expired, so its first use asks for the owner; the prompt
+ * waits for the owner holding nothing of the key. A sharing edit (the key's
+ * policy narrowed to private) or the key's deletion can commit meanwhile;
+ * the result made after the prompt is never answered to the peer then, and
+ * its bytes are wiped. Each fake prompt below applies the edit, then returns.
+ */
+@OptIn(ExperimentalCoroutinesApi::class)
+class PostPromptKeyUseRecheckTest {
+
+    @get:Rule
+    val tmp = TemporaryFolder()
+
+    private lateinit var handler: RequestHandler
+    private lateinit var keystore: KeystoreManager
+    private lateinit var launcher: BiometricActivityLauncher
+
+    private val rows = mutableMapOf<String, KeyEntity>()
+    private val policyRows = mutableMapOf<String, KeyPolicyEntity>()
+
+    /** Whether this peer holds a grant for a Selected Peers key. */
+    @Volatile private var granted = true
+
+    /** Every secret the key use made, to check it is wiped on a refusal. */
+    private val made = mutableListOf<ByteArray>()
+
+    /** True once the prompt succeeded; the key refuses silent use until then. */
+    private var authenticated = false
+    private var prompts = 0
+
+    /** The edit the open prompt commits before it returns. */
+    private var whilePromptOpen: () -> Unit = {}
+
+    @Suppress("UNCHECKED_CAST")
+    private fun <T> holder(name: String): AtomicReference<T?> =
+        AuditLogger::class.java.getDeclaredField(name)
+            .apply { isAccessible = true }
+            .get(AuditLogger) as AtomicReference<T?>
+
+    @Before
+    fun setUp() {
+        mockkStatic(Log::class)
+        every { Log.v(any(), any<String>()) } returns 0
+        every { Log.d(any(), any<String>()) } returns 0
+        every { Log.i(any(), any<String>()) } returns 0
+        every { Log.w(any(), any<String>()) } returns 0
+        every { Log.e(any(), any<String>()) } returns 0
+        every { Log.w(any(), any<String>(), any()) } returns 0
+        every { Log.e(any(), any<String>(), any()) } returns 0
+
+        mockkStatic(Looper::class)
+        every { Looper.getMainLooper() } returns mockk(relaxed = true)
+
+        val keyDao = mockk<KeyDao>(relaxed = true)
+        coEvery { keyDao.getByKeyId(any()) } answers { rows[firstArg()] }
+        val policies = mockk<KeyPolicyDao>(relaxed = true)
+        coEvery { policies.deletion(any()) } returns null
+        coEvery { policies.policyRow(any()) } answers { policyRows[firstArg()] }
+        val grants = mockk<KeySharingPolicyDao>(relaxed = true)
+        coEvery { grants.isPeerGranted(any(), PEER) } answers { granted }
+        val database = mockk<XKeyDatabase>(relaxed = true)
+        every { database.keyDao() } returns keyDao
+        every { database.keyPolicyDao() } returns policies
+        every { database.keySharingPolicyDao() } returns grants
+        mockkObject(XKeyDatabase.Companion)
+        every { XKeyDatabase.getInstance(any()) } returns database
+
+        mockkObject(KeystoreCapabilities)
+        every { KeystoreCapabilities.supportsEcdh(any()) } returns true
+
+        Dispatchers.setMain(UnconfinedTestDispatcher())
+
+        holder<AuditLogDao>("daoRef").set(mockk(relaxed = true))
+        holder<CoroutineScope>("scopeRef").set(CoroutineScope(Dispatchers.Unconfined))
+
+        mockkStatic(KeyStore::class)
+        every { KeyStore.getInstance("AndroidKeyStore") } returns mockk(relaxed = true)
+        mockkConstructor(SoftwareKeyStore::class)
+        every { anyConstructed<SoftwareKeyStore>().get(any()) } returns null
+
+        val context = mockk<Context>(relaxed = true)
+        every { context.filesDir } returns tmp.root
+        every { context.applicationContext } returns context
+        every { context.getSystemService(Context.KEYGUARD_SERVICE) } returns
+            mockk<KeyguardManager>(relaxed = true)
+        every { context.getSystemService(NotificationManager::class.java) } returns
+            mockk<NotificationManager>(relaxed = true)
+
+        val pairedDevices = mockk<PairedDeviceRepository>(relaxed = true)
+        every { pairedDevices.lookupDevice(any()) } returns DeviceLookup.NotPaired
+        every { pairedDevices.lookupDevice(PEER) } returns DeviceLookup.Paired(
+            mockk<PairedDeviceData>(relaxed = true) {
+                every { deviceName } returns "Desktop"
+                every { requireAttestationForKeyUse } returns false
+            }
+        )
+
+        authenticated = false
+        prompts = 0
+        made.clear()
+        whilePromptOpen = {}
+        keystore = mockk(relaxed = true)
+        every { keystore.exportKind(any()) } returns UserKeyKind.GENERAL
+        every { keystore.rowKeyKind(any(), any(), any(), any()) } returns UserKeyKind.GENERAL
+        every { keystore.publicKeyDERAt(any(), any()) } returns SELECTED_DER
+        every { keystore.isPerOperationKey(any()) } returns false
+        // Each key's window expired: silent use refuses until a prompt succeeds.
+        coEvery { keystore.rsaDecryptWithAlgorithm(RSA_ID, any()) } answers {
+            if (!authenticated) throw BiometricRequiredException()
+            DecryptResult(secret(0x77), "RSA/ECB/OAEPWithSHA-256AndMGF1Padding")
+        }
+        coEvery { keystore.symmetricEncrypt(AES_ID, any(), any()) } answers {
+            if (!authenticated) throw BiometricRequiredException()
+            secret(0x55)
+        }
+        coEvery { keystore.symmetricDecrypt(AES_ID, any(), any()) } answers {
+            if (!authenticated) throw BiometricRequiredException()
+            secret(0x66)
+        }
+        coEvery { keystore.computeHMACWithAlgorithm(AES_ID, any()) } answers {
+            if (!authenticated) throw BiometricRequiredException()
+            HmacResult(secret(0x44), "HmacSHA256")
+        }
+        coEvery { keystore.performECDH(EC_ID, any()) } answers {
+            if (!authenticated) throw BiometricRequiredException()
+            secret(0x22)
+        }
+
+        launcher = mockk(relaxed = true)
+        coEvery { launcher.requestAuthentication(any(), any(), any(), any(), any()) } answers {
+            prompts++
+            authenticated = true
+            whilePromptOpen()
+        }
+
+        handler = RequestHandler(
+            context = context,
+            keystoreManager = keystore,
+            biometricLauncher = launcher,
+            sessionAuthManager = null,
+            pairedDeviceRepository = pairedDevices,
+            pinManager = mockk(relaxed = true)
+        )
+    }
+
+    @After
+    fun tearDown() {
+        holder<AuditLogDao>("daoRef").set(null)
+        holder<CoroutineScope>("scopeRef").set(null)
+        Dispatchers.resetMain()
+        releaseMocks()
+    }
+
+    // -----------------------------------------------------------------
+    // Sharing unchanged while the prompt is open: the result is answered
+    // -----------------------------------------------------------------
+
+    @Test
+    fun `decrypt answers when sharing is unchanged while its prompt is open`() = runTest { assertAnswered(Path.DECRYPT) }
+
+    @Test
+    fun `symmetricEncrypt answers when sharing is unchanged while its prompt is open`() = runTest { assertAnswered(Path.SYMMETRIC_ENCRYPT) }
+
+    @Test
+    fun `symmetricDecrypt answers when sharing is unchanged while its prompt is open`() = runTest { assertAnswered(Path.SYMMETRIC_DECRYPT) }
+
+    @Test
+    fun `hmac answers when sharing is unchanged while its prompt is open`() = runTest { assertAnswered(Path.HMAC) }
+
+    @Test
+    fun `ecdh answers when sharing is unchanged while its prompt is open`() = runTest { assertAnswered(Path.ECDH) }
+
+    // -----------------------------------------------------------------
+    // Sharing narrowed to private while the prompt is open
+    // -----------------------------------------------------------------
+
+    @Test
+    fun `decrypt releases nothing when its key turns private while its prompt is open`() = runTest { assertNarrowedRefused(Path.DECRYPT) }
+
+    @Test
+    fun `symmetricEncrypt releases nothing when its key turns private while its prompt is open`() = runTest { assertNarrowedRefused(Path.SYMMETRIC_ENCRYPT) }
+
+    @Test
+    fun `symmetricDecrypt releases nothing when its key turns private while its prompt is open`() = runTest { assertNarrowedRefused(Path.SYMMETRIC_DECRYPT) }
+
+    @Test
+    fun `hmac releases nothing when its key turns private while its prompt is open`() = runTest { assertNarrowedRefused(Path.HMAC) }
+
+    @Test
+    fun `ecdh releases nothing when its key turns private while its prompt is open`() = runTest { assertNarrowedRefused(Path.ECDH) }
+
+    // -----------------------------------------------------------------
+    // This peer's grant withdrawn while the prompt is open
+    // -----------------------------------------------------------------
+
+    @Test
+    fun `decrypt releases nothing when this peer's grant is withdrawn while its prompt is open`() = runTest { assertGrantWithdrawnRefused(Path.DECRYPT) }
+
+    @Test
+    fun `symmetricEncrypt releases nothing when this peer's grant is withdrawn while its prompt is open`() = runTest { assertGrantWithdrawnRefused(Path.SYMMETRIC_ENCRYPT) }
+
+    @Test
+    fun `symmetricDecrypt releases nothing when this peer's grant is withdrawn while its prompt is open`() = runTest { assertGrantWithdrawnRefused(Path.SYMMETRIC_DECRYPT) }
+
+    @Test
+    fun `hmac releases nothing when this peer's grant is withdrawn while its prompt is open`() = runTest { assertGrantWithdrawnRefused(Path.HMAC) }
+
+    @Test
+    fun `ecdh releases nothing when this peer's grant is withdrawn while its prompt is open`() = runTest { assertGrantWithdrawnRefused(Path.ECDH) }
+
+    // -----------------------------------------------------------------
+    // The key deleted while the prompt is open
+    // -----------------------------------------------------------------
+
+    @Test
+    fun `decrypt releases nothing when its key is deleted while its prompt is open`() = runTest { assertDeletedRefused(Path.DECRYPT) }
+
+    @Test
+    fun `symmetricEncrypt releases nothing when its key is deleted while its prompt is open`() = runTest { assertDeletedRefused(Path.SYMMETRIC_ENCRYPT) }
+
+    @Test
+    fun `symmetricDecrypt releases nothing when its key is deleted while its prompt is open`() = runTest { assertDeletedRefused(Path.SYMMETRIC_DECRYPT) }
+
+    @Test
+    fun `hmac releases nothing when its key is deleted while its prompt is open`() = runTest { assertDeletedRefused(Path.HMAC) }
+
+    @Test
+    fun `ecdh releases nothing when its key is deleted while its prompt is open`() = runTest { assertDeletedRefused(Path.ECDH) }
+
+    // -----------------------------------------------------------------
+    // Helpers
+    // -----------------------------------------------------------------
+
+    private enum class Path(val method: String, val keyId: String, val params: String) {
+        DECRYPT(MethodNames.LOCAL_DECRYPT, RSA_ID, """{"keyId":"$RSA_ID","ciphertext":"$SEALED"}"""),
+        SYMMETRIC_ENCRYPT(MethodNames.LOCAL_SYMMETRIC_ENCRYPT, AES_ID, """{"keyId":"$AES_ID","plaintext":"$PAYLOAD"}"""),
+        SYMMETRIC_DECRYPT(MethodNames.LOCAL_SYMMETRIC_DECRYPT, AES_ID, """{"keyId":"$AES_ID","ciphertext":"$SEALED"}"""),
+        HMAC(MethodNames.LOCAL_HMAC, AES_ID, """{"keyId":"$AES_ID","data":"$PAYLOAD"}"""),
+        ECDH(MethodNames.LOCAL_ECDH, EC_ID, """{"keyId":"$EC_ID","peerPublicKey":"$PEER_KEY"}"""),
+    }
+
+    private suspend fun assertAnswered(path: Path) {
+        rows[path.keyId] = sharedKey(path.keyId, SharingPolicyType.ALL_PEERS)
+
+        val response = call(path)
+
+        assertFalse(response.toString(), response.has("error"))
+        assertTrue(response.toString(), response.has("result"))
+        assertEquals("one prompt", 1, prompts)
+    }
+
+    /**
+     * The narrowing as the policy store commits it: its policy row denies
+     * every peer. The key row itself is unchanged, so the key is still the
+     * one selected before the prompt.
+     */
+    private suspend fun assertNarrowedRefused(path: Path) {
+        rows[path.keyId] = sharedKey(path.keyId, SharingPolicyType.ALL_PEERS)
+        whilePromptOpen = {
+            policyRows[path.keyId] = KeyPolicyEntity(
+                keyId = path.keyId,
+                keyInstance = 1L,
+                sharingPolicy = SharingPolicyType.ALL_PEERS,
+                denial = SharingPolicyType.PRIVATE
+            )
+        }
+
+        assertReleasedNothing(path, call(path))
+    }
+
+    /** A Selected Peers key whose grant to this peer is withdrawn; the key row is unchanged. */
+    private suspend fun assertGrantWithdrawnRefused(path: Path) {
+        rows[path.keyId] = sharedKey(path.keyId, SharingPolicyType.SELECTED_PEERS)
+        granted = true
+        whilePromptOpen = { granted = false }
+
+        assertReleasedNothing(path, call(path))
+    }
+
+    private suspend fun assertDeletedRefused(path: Path) {
+        rows[path.keyId] = sharedKey(path.keyId, SharingPolicyType.ALL_PEERS)
+        whilePromptOpen = { rows.remove(path.keyId) }
+
+        assertReleasedNothing(path, call(path))
+    }
+
+    /** The refusal, no result, and every secret the use made wiped. */
+    private fun assertReleasedNothing(path: Path, response: JSONObject) {
+        assertEquals("one prompt", 1, prompts)
+        assertEquals(
+            "a ${path.name} result was released after the prompt: $response",
+            ErrorCodes.OPERATION_DENIED,
+            response.optJSONObject("error")?.getInt("code")
+        )
+        assertFalse(response.toString(), response.has("result"))
+        for (bytes in made) {
+            assertTrue("a refused ${path.name} result is wiped", bytes.all { it == 0.toByte() })
+        }
+    }
+
+    private fun secret(fill: Int): ByteArray = ByteArray(32) { fill.toByte() }.also { made += it }
+
+    /**
+     * A general key whose row is a passkey's (one made through
+     * local.generateKey), so its sharing policy decides which peer may use it.
+     */
+    private fun sharedKey(keyId: String, policy: SharingPolicyType) = KeyEntity(
+        id = 1L,
+        keyId = keyId,
+        keyType = KeyTypes.FIDO2,
+        algorithm = "ES256",
+        label = keyId,
+        keySizeBits = 256,
+        shareable = policy != SharingPolicyType.PRIVATE,
+        sharingPolicy = policy,
+        source = "local",
+        rpId = RP_ID,
+        rpName = "Example",
+        userId = "dXNlcg",
+        userName = "user@example.com"
+    )
+
+    private suspend fun call(path: Path): JSONObject =
+        withContext(RequestHandler.servedConnection(binding, PEER, "served:$PEER")) {
+            val request = """{"id":1,"method":"${path.method}","params":${path.params}}"""
+            JSONObject(String(handler.handleRawRequest(request.toByteArray(Charsets.UTF_8)), Charsets.UTF_8))
+        }
+
+    private companion object {
+        const val PEER = "aa01"
+        const val RP_ID = "example.com"
+        const val EC_ID = "ec-tw"
+        const val AES_ID = "aes-tw"
+        const val RSA_ID = "rsa-tw"
+        val SELECTED_DER = ByteArray(91) { 0x41 }
+        val PEER_KEY: String = Base64.getEncoder().encodeToString(ByteArray(91) { (it + 7).toByte() })
+        val PAYLOAD: String = Base64.getEncoder().encodeToString("payload".toByteArray())
+        val SEALED: String = Base64.getEncoder().encodeToString(ByteArray(64) { 0x33 })
+        val binding = SessionBindingProvider {
+            SessionBinding(ByteArray(32) { 3 }, ByteArray(32) { 4 }, ByteArray(0))
+        }
+    }
+}
