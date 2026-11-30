@@ -110,6 +110,13 @@ class PostPromptKeyUseRecheckTest {
     private var whilePromptOpen: () -> Unit = {}
 
     /**
+     * The edit that commits once a key's operation, run after its prompt, has
+     * made its result (recorded in [made]) and before the handler releases it:
+     * the result exists, so only the check after the prompt can refuse it.
+     */
+    private var afterOperation: () -> Unit = {}
+
+    /**
      * The edit a software key's use commits after its user check, while the
      * key is in use: its usage record runs it, after the output is made and
      * before the response is.
@@ -198,6 +205,7 @@ class PostPromptKeyUseRecheckTest {
         prompts = 0
         made.clear()
         whilePromptOpen = {}
+        afterOperation = {}
         whileKeyInUse = {}
         editedWhileInUse = false
         keystore = mockk(relaxed = true)
@@ -208,23 +216,23 @@ class PostPromptKeyUseRecheckTest {
         // Each key's window expired: silent use refuses until a prompt succeeds.
         coEvery { keystore.rsaDecryptWithAlgorithm(RSA_ID, any()) } answers {
             if (!authenticated) throw BiometricRequiredException()
-            DecryptResult(secret(0x77), "RSA/ECB/OAEPWithSHA-256AndMGF1Padding")
+            DecryptResult(secret(0x77), "RSA/ECB/OAEPWithSHA-256AndMGF1Padding").also { afterOperation() }
         }
         coEvery { keystore.symmetricEncrypt(AES_ID, any(), any()) } answers {
             if (!authenticated) throw BiometricRequiredException()
-            secret(0x55)
+            secret(0x55).also { afterOperation() }
         }
         coEvery { keystore.symmetricDecrypt(AES_ID, any(), any()) } answers {
             if (!authenticated) throw BiometricRequiredException()
-            secret(0x66)
+            secret(0x66).also { afterOperation() }
         }
         coEvery { keystore.computeHMACWithAlgorithm(AES_ID, any()) } answers {
             if (!authenticated) throw BiometricRequiredException()
-            HmacResult(secret(0x44), "HmacSHA256")
+            HmacResult(secret(0x44), "HmacSHA256").also { afterOperation() }
         }
         coEvery { keystore.performECDH(EC_ID, any()) } answers {
             if (!authenticated) throw BiometricRequiredException()
-            secret(0x22)
+            secret(0x22).also { afterOperation() }
         }
 
         launcher = mockk(relaxed = true)
@@ -329,6 +337,71 @@ class PostPromptKeyUseRecheckTest {
     fun `ecdh releases nothing when its key is deleted while its prompt is open`() = runTest { assertDeletedRefused(Path.ECDH) }
 
     // -----------------------------------------------------------------
+    // The edit commits after the operation made its result: only the check
+    // after the prompt stands between that result and the peer
+    // -----------------------------------------------------------------
+
+    @Test
+    fun `decrypt wipes its plaintext when its key turns private after the operation`() =
+        runTest { assertNarrowedRefused(Path.DECRYPT, Moment.AFTER_OPERATION) }
+
+    @Test
+    fun `symmetricEncrypt wipes its ciphertext when its key turns private after the operation`() =
+        runTest { assertNarrowedRefused(Path.SYMMETRIC_ENCRYPT, Moment.AFTER_OPERATION) }
+
+    @Test
+    fun `symmetricDecrypt wipes its plaintext when its key turns private after the operation`() =
+        runTest { assertNarrowedRefused(Path.SYMMETRIC_DECRYPT, Moment.AFTER_OPERATION) }
+
+    @Test
+    fun `hmac wipes its mac when its key turns private after the operation`() =
+        runTest { assertNarrowedRefused(Path.HMAC, Moment.AFTER_OPERATION) }
+
+    @Test
+    fun `ecdh wipes its shared secret when its key turns private after the operation`() =
+        runTest { assertNarrowedRefused(Path.ECDH, Moment.AFTER_OPERATION) }
+
+    @Test
+    fun `decrypt wipes its plaintext when this peer's grant is withdrawn after the operation`() =
+        runTest { assertGrantWithdrawnRefused(Path.DECRYPT, Moment.AFTER_OPERATION) }
+
+    @Test
+    fun `symmetricEncrypt wipes its ciphertext when this peer's grant is withdrawn after the operation`() =
+        runTest { assertGrantWithdrawnRefused(Path.SYMMETRIC_ENCRYPT, Moment.AFTER_OPERATION) }
+
+    @Test
+    fun `symmetricDecrypt wipes its plaintext when this peer's grant is withdrawn after the operation`() =
+        runTest { assertGrantWithdrawnRefused(Path.SYMMETRIC_DECRYPT, Moment.AFTER_OPERATION) }
+
+    @Test
+    fun `hmac wipes its mac when this peer's grant is withdrawn after the operation`() =
+        runTest { assertGrantWithdrawnRefused(Path.HMAC, Moment.AFTER_OPERATION) }
+
+    @Test
+    fun `ecdh wipes its shared secret when this peer's grant is withdrawn after the operation`() =
+        runTest { assertGrantWithdrawnRefused(Path.ECDH, Moment.AFTER_OPERATION) }
+
+    @Test
+    fun `decrypt wipes its plaintext when its key is deleted after the operation`() =
+        runTest { assertDeletedRefused(Path.DECRYPT, Moment.AFTER_OPERATION) }
+
+    @Test
+    fun `symmetricEncrypt wipes its ciphertext when its key is deleted after the operation`() =
+        runTest { assertDeletedRefused(Path.SYMMETRIC_ENCRYPT, Moment.AFTER_OPERATION) }
+
+    @Test
+    fun `symmetricDecrypt wipes its plaintext when its key is deleted after the operation`() =
+        runTest { assertDeletedRefused(Path.SYMMETRIC_DECRYPT, Moment.AFTER_OPERATION) }
+
+    @Test
+    fun `hmac wipes its mac when its key is deleted after the operation`() =
+        runTest { assertDeletedRefused(Path.HMAC, Moment.AFTER_OPERATION) }
+
+    @Test
+    fun `ecdh wipes its shared secret when its key is deleted after the operation`() =
+        runTest { assertDeletedRefused(Path.ECDH, Moment.AFTER_OPERATION) }
+
+    // -----------------------------------------------------------------
     // A software key: the user check passes, then the edit commits while
     // the key is in use (from its usage record), before the response
     // -----------------------------------------------------------------
@@ -396,9 +469,9 @@ class PostPromptKeyUseRecheckTest {
      * every peer. The key row itself is unchanged, so the key is still the
      * one selected before the prompt.
      */
-    private suspend fun assertNarrowedRefused(path: Path) {
+    private suspend fun assertNarrowedRefused(path: Path, moment: Moment = Moment.PROMPT_OPEN) {
         rows[path.keyId] = sharedKey(path.keyId, SharingPolicyType.ALL_PEERS)
-        whilePromptOpen = {
+        commitAt(moment) {
             policyRows[path.keyId] = KeyPolicyEntity(
                 keyId = path.keyId,
                 keyInstance = 1L,
@@ -407,27 +480,62 @@ class PostPromptKeyUseRecheckTest {
             )
         }
 
-        assertReleasedNothing(path, call(path))
+        assertRefused(path, moment, call(path))
     }
 
     /** A Selected Peers key whose grant to this peer is withdrawn; the key row is unchanged. */
-    private suspend fun assertGrantWithdrawnRefused(path: Path) {
+    private suspend fun assertGrantWithdrawnRefused(path: Path, moment: Moment = Moment.PROMPT_OPEN) {
         rows[path.keyId] = sharedKey(path.keyId, SharingPolicyType.SELECTED_PEERS)
         granted = true
-        whilePromptOpen = { granted = false }
+        commitAt(moment) { granted = false }
 
-        assertReleasedNothing(path, call(path))
+        assertRefused(path, moment, call(path))
     }
 
-    private suspend fun assertDeletedRefused(path: Path) {
+    private suspend fun assertDeletedRefused(path: Path, moment: Moment = Moment.PROMPT_OPEN) {
         rows[path.keyId] = sharedKey(path.keyId, SharingPolicyType.ALL_PEERS)
-        whilePromptOpen = { rows.remove(path.keyId) }
+        commitAt(moment) { rows.remove(path.keyId) }
 
-        assertReleasedNothing(path, call(path))
+        assertRefused(path, moment, call(path))
     }
 
-    /** The refusal, no result, and every secret the use made wiped. */
+    /**
+     * When an edit commits: while the prompt is open, so the use after the
+     * prompt is refused before its operation runs; or after that operation
+     * made its result, so the check after the prompt must refuse and wipe it.
+     */
+    private enum class Moment { PROMPT_OPEN, AFTER_OPERATION }
+
+    private fun commitAt(moment: Moment, edit: () -> Unit) {
+        when (moment) {
+            Moment.PROMPT_OPEN -> whilePromptOpen = edit
+            Moment.AFTER_OPERATION -> afterOperation = edit
+        }
+    }
+
+    private fun assertRefused(path: Path, moment: Moment, response: JSONObject) {
+        when (moment) {
+            Moment.PROMPT_OPEN -> assertRefusedBeforeOperation(path, response)
+            Moment.AFTER_OPERATION -> assertReleasedNothing(path, response)
+        }
+    }
+
+    /** The refusal and no result: the edit committed before the operation, so it never ran. */
+    private fun assertRefusedBeforeOperation(path: Path, response: JSONObject) {
+        assertDenied(path, response)
+        assertTrue("a ${path.name} operation ran after its key changed: ${made.size} outputs", made.isEmpty())
+    }
+
+    /** The refusal, no result, and every byte of the result the operation made wiped. */
     private fun assertReleasedNothing(path: Path, response: JSONObject) {
+        assertDenied(path, response)
+        assertTrue("the ${path.name} operation made its result before the edit", made.isNotEmpty())
+        for (bytes in made) {
+            assertTrue("a refused ${path.name} result is wiped", bytes.all { it == 0.toByte() })
+        }
+    }
+
+    private fun assertDenied(path: Path, response: JSONObject) {
         assertEquals("one prompt", 1, prompts)
         assertEquals(
             "a ${path.name} result was released after the prompt: $response",
@@ -435,9 +543,6 @@ class PostPromptKeyUseRecheckTest {
             response.optJSONObject("error")?.getInt("code")
         )
         assertFalse(response.toString(), response.has("result"))
-        for (bytes in made) {
-            assertTrue("a refused ${path.name} result is wiped", bytes.all { it == 0.toByte() })
-        }
     }
 
     private fun secret(fill: Int): ByteArray = ByteArray(32) { fill.toByte() }.also { made += it }
