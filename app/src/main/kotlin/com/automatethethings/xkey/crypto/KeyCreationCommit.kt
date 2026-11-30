@@ -29,7 +29,8 @@ import kotlinx.coroutines.withContext
  * A caller cancelled before the step starts makes nothing. Once started, the
  * step runs to its end whatever happens to the caller: [generate] makes the
  * key material, [commit] checks it and stores its row. If either throws, the
- * material is removed by [discard] (best effort; a failed removal is logged)
+ * material is removed by [discard] (best effort; a removal that throws or
+ * returns [GeneratedKeyDiscard.FAILED] is logged)
  * and the error is rethrown, so no key is left without its row. [audit]
  * records the creation exactly once, after the row is stored, and never for a
  * key whose row was not stored; an audit that throws does not remove a stored
@@ -40,7 +41,7 @@ import kotlinx.coroutines.withContext
 suspend fun <M, T> createKeyAndCommit(
     held: KeyPolicyStore.KeyMaterialHeld,
     generate: suspend () -> M,
-    discard: () -> Unit,
+    discard: () -> Any?,
     commit: suspend (M) -> T,
     audit: (T) -> Unit
 ): T {
@@ -49,8 +50,13 @@ suspend fun <M, T> createKeyAndCommit(
         val committed = try {
             commit(generate())
         } catch (e: Throwable) {
-            runCatching { discard() }.onFailure {
-                Log.w(TAG, "Could not remove uncommitted key ${held.keyId}: ${it.message}")
+            // A discard reports a failed removal either by throwing or by
+            // returning GeneratedKeyDiscard.FAILED; both leave the key behind.
+            val removal = runCatching { discard() }
+            val removalFailure = removal.exceptionOrNull()?.message
+                ?: "its removal failed".takeIf { removal.getOrNull() == GeneratedKeyDiscard.FAILED }
+            if (removalFailure != null || removal.isFailure) {
+                Log.w(TAG, "Could not remove uncommitted key ${held.keyId}: $removalFailure")
             }
             throw e
         }
