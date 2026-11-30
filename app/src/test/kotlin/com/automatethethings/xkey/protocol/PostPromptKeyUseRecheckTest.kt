@@ -27,6 +27,8 @@ import com.automatethethings.xkey.crypto.DecryptResult
 import com.automatethethings.xkey.crypto.HmacResult
 import com.automatethethings.xkey.crypto.KeystoreCapabilities
 import com.automatethethings.xkey.crypto.KeystoreManager
+import com.automatethethings.xkey.crypto.SoftwareKey
+import com.automatethethings.xkey.crypto.SoftwareKeyOps
 import com.automatethethings.xkey.crypto.SoftwareKeyStore
 import com.automatethethings.xkey.crypto.UserKeyKind
 import com.automatethethings.xkey.settings.DeviceLookup
@@ -49,6 +51,9 @@ import io.mockk.mockkStatic
 import java.security.KeyStore
 import java.util.Base64
 import java.util.concurrent.atomic.AtomicReference
+import javax.crypto.Cipher
+import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.SecretKeySpec
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -104,6 +109,14 @@ class PostPromptKeyUseRecheckTest {
     /** The edit the open prompt commits before it returns. */
     private var whilePromptOpen: () -> Unit = {}
 
+    /**
+     * The edit a software key's use commits after its user check, while the
+     * key is in use: its usage record runs it, after the output is made and
+     * before the response is.
+     */
+    private var whileKeyInUse: () -> Unit = {}
+    private var editedWhileInUse = false
+
     @Suppress("UNCHECKED_CAST")
     private fun <T> holder(name: String): AtomicReference<T?> =
         AuditLogger::class.java.getDeclaredField(name)
@@ -126,6 +139,10 @@ class PostPromptKeyUseRecheckTest {
 
         val keyDao = mockk<KeyDao>(relaxed = true)
         coEvery { keyDao.getByKeyId(any()) } answers { rows[firstArg()] }
+        coEvery { keyDao.recordUsage(any(), any()) } answers {
+            whileKeyInUse()
+            editedWhileInUse = true
+        }
         val policies = mockk<KeyPolicyDao>(relaxed = true)
         coEvery { policies.deletion(any()) } returns null
         coEvery { policies.policyRow(any()) } answers { policyRows[firstArg()] }
@@ -150,6 +167,15 @@ class PostPromptKeyUseRecheckTest {
         every { KeyStore.getInstance("AndroidKeyStore") } returns mockk(relaxed = true)
         mockkConstructor(SoftwareKeyStore::class)
         every { anyConstructed<SoftwareKeyStore>().get(any()) } returns null
+        // Two software keys, each read as a fresh decrypted copy per use, as
+        // SoftwareKeyStore reads one; the real AES-GCM and HMAC run on them.
+        every { anyConstructed<SoftwareKeyStore>().contains(any()) } answers { firstArg<String>() in SOFTWARE_IDS }
+        every { anyConstructed<SoftwareKeyStore>().get(SW_AES_ID) } answers { softwareKey(SW_AES_ID, "AES") }
+        every { anyConstructed<SoftwareKeyStore>().get(SW_HMAC_ID) } answers { softwareKey(SW_HMAC_ID, "HMAC-SHA256") }
+        mockkObject(SoftwareKeyOps)
+        every { SoftwareKeyOps.aesGcmEncrypt(any(), any(), any()) } answers { (callOriginal() as ByteArray).also { made += it } }
+        every { SoftwareKeyOps.aesGcmDecrypt(any(), any(), any()) } answers { (callOriginal() as ByteArray).also { made += it } }
+        every { SoftwareKeyOps.hmac(any(), any(), any()) } answers { (callOriginal() as ByteArray).also { made += it } }
 
         val context = mockk<Context>(relaxed = true)
         every { context.filesDir } returns tmp.root
@@ -172,6 +198,8 @@ class PostPromptKeyUseRecheckTest {
         prompts = 0
         made.clear()
         whilePromptOpen = {}
+        whileKeyInUse = {}
+        editedWhileInUse = false
         keystore = mockk(relaxed = true)
         every { keystore.exportKind(any()) } returns UserKeyKind.GENERAL
         every { keystore.rowKeyKind(any(), any(), any(), any()) } returns UserKeyKind.GENERAL
@@ -301,6 +329,47 @@ class PostPromptKeyUseRecheckTest {
     fun `ecdh releases nothing when its key is deleted while its prompt is open`() = runTest { assertDeletedRefused(Path.ECDH) }
 
     // -----------------------------------------------------------------
+    // A software key: the user check passes, then the edit commits while
+    // the key is in use (from its usage record), before the response
+    // -----------------------------------------------------------------
+
+    @Test
+    fun `software symmetricEncrypt answers when nothing changes after its user check`() =
+        runTest { assertSoftwareAnswered(SoftwarePath.SYMMETRIC_ENCRYPT) }
+
+    @Test
+    fun `software symmetricDecrypt answers when nothing changes after its user check`() =
+        runTest { assertSoftwareAnswered(SoftwarePath.SYMMETRIC_DECRYPT) }
+
+    @Test
+    fun `software hmac answers when nothing changes after its user check`() =
+        runTest { assertSoftwareAnswered(SoftwarePath.HMAC) }
+
+    @Test
+    fun `software symmetricEncrypt releases nothing when its key turns private after its user check`() =
+        runTest { assertSoftwareNarrowedRefused(SoftwarePath.SYMMETRIC_ENCRYPT) }
+
+    @Test
+    fun `software symmetricDecrypt releases nothing when its key turns private after its user check`() =
+        runTest { assertSoftwareNarrowedRefused(SoftwarePath.SYMMETRIC_DECRYPT) }
+
+    @Test
+    fun `software hmac releases nothing when its key turns private after its user check`() =
+        runTest { assertSoftwareNarrowedRefused(SoftwarePath.HMAC) }
+
+    @Test
+    fun `software symmetricEncrypt releases nothing when its key is deleted after its user check`() =
+        runTest { assertSoftwareDeletedRefused(SoftwarePath.SYMMETRIC_ENCRYPT) }
+
+    @Test
+    fun `software symmetricDecrypt releases nothing when its key is deleted after its user check`() =
+        runTest { assertSoftwareDeletedRefused(SoftwarePath.SYMMETRIC_DECRYPT) }
+
+    @Test
+    fun `software hmac releases nothing when its key is deleted after its user check`() =
+        runTest { assertSoftwareDeletedRefused(SoftwarePath.HMAC) }
+
+    // -----------------------------------------------------------------
     // Helpers
     // -----------------------------------------------------------------
 
@@ -373,6 +442,99 @@ class PostPromptKeyUseRecheckTest {
 
     private fun secret(fill: Int): ByteArray = ByteArray(32) { fill.toByte() }.also { made += it }
 
+    /** A software key's local use: the method and the key it names. */
+    private enum class SoftwarePath(val method: String, val keyId: String) {
+        SYMMETRIC_ENCRYPT(MethodNames.LOCAL_SYMMETRIC_ENCRYPT, SW_AES_ID),
+        SYMMETRIC_DECRYPT(MethodNames.LOCAL_SYMMETRIC_DECRYPT, SW_AES_ID),
+        HMAC(MethodNames.LOCAL_HMAC, SW_HMAC_ID),
+    }
+
+    private suspend fun call(path: SoftwarePath): JSONObject {
+        val params = when (path) {
+            SoftwarePath.SYMMETRIC_ENCRYPT -> """{"keyId":"${path.keyId}","plaintext":"$PAYLOAD"}"""
+            SoftwarePath.SYMMETRIC_DECRYPT -> """{"keyId":"${path.keyId}","ciphertext":"${sealedUnderSoftwareKey()}"}"""
+            SoftwarePath.HMAC -> """{"keyId":"${path.keyId}","data":"$PAYLOAD"}"""
+        }
+        return call(path.method, params)
+    }
+
+    private suspend fun assertSoftwareAnswered(path: SoftwarePath) {
+        rows[path.keyId] = softwareRow(path.keyId)
+
+        val response = call(path)
+
+        assertFalse(response.toString(), response.has("error"))
+        assertTrue(response.toString(), response.has("result"))
+        assertEquals("one user check", 1, prompts)
+        assertTrue("the software key ran", made.isNotEmpty())
+        assertTrue("the use reached its usage record", editedWhileInUse)
+    }
+
+    /** The narrowing as the policy store commits it, after the user check passed. */
+    private suspend fun assertSoftwareNarrowedRefused(path: SoftwarePath) {
+        rows[path.keyId] = softwareRow(path.keyId)
+        whileKeyInUse = {
+            policyRows[path.keyId] = KeyPolicyEntity(
+                keyId = path.keyId,
+                keyInstance = 1L,
+                sharingPolicy = SharingPolicyType.ALL_PEERS,
+                denial = SharingPolicyType.PRIVATE
+            )
+        }
+
+        assertSoftwareReleasedNothing(path, call(path), ErrorCodes.OPERATION_DENIED)
+    }
+
+    /** The key's row gone, after the user check passed: the key the user approved is no longer there. */
+    private suspend fun assertSoftwareDeletedRefused(path: SoftwarePath) {
+        rows[path.keyId] = softwareRow(path.keyId)
+        whileKeyInUse = { rows.remove(path.keyId) }
+
+        assertSoftwareReleasedNothing(path, call(path), ErrorCodes.KEY_NOT_FOUND)
+    }
+
+    /** The refusal, no result, and the output the software key made wiped. */
+    private fun assertSoftwareReleasedNothing(path: SoftwarePath, response: JSONObject, code: Int) {
+        assertEquals("one user check", 1, prompts)
+        assertTrue("the edit committed while the key was in use", editedWhileInUse)
+        assertEquals(
+            "a software ${path.name} result was released after its user check: $response",
+            code,
+            response.optJSONObject("error")?.getInt("code")
+        )
+        assertFalse(response.toString(), response.has("result"))
+        assertTrue("the software key ran", made.isNotEmpty())
+        for (bytes in made) {
+            assertTrue("a refused software ${path.name} output is wiped", bytes.all { it == 0.toByte() })
+        }
+    }
+
+    /**
+     * A software key's row: a key made through local.generateKey, so its
+     * sharing policy decides which peer may use it, checked by the user on
+     * every use (an auth window of 0).
+     */
+    private fun softwareRow(keyId: String) =
+        sharedKey(keyId, SharingPolicyType.ALL_PEERS).copy(biometricRequired = true, authDurationSeconds = 0)
+
+    private fun softwareKey(keyId: String, algorithm: String) = SoftwareKey(
+        keyId = keyId,
+        algorithm = algorithm,
+        keyType = "symmetric",
+        keySize = 256,
+        exportable = true,
+        shareable = true,
+        material = SW_MATERIAL.copyOf()
+    )
+
+    /** "payload" sealed under the software AES key, iv(12) || ciphertext || tag. */
+    private fun sealedUnderSoftwareKey(): String {
+        val iv = ByteArray(12) { 9 }
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(SW_MATERIAL, "AES"), GCMParameterSpec(128, iv))
+        return Base64.getEncoder().encodeToString(iv + cipher.doFinal("payload".toByteArray()))
+    }
+
     /**
      * A general key whose row is a passkey's (one made through
      * local.generateKey), so its sharing policy decides which peer may use it.
@@ -393,9 +555,11 @@ class PostPromptKeyUseRecheckTest {
         userName = "user@example.com"
     )
 
-    private suspend fun call(path: Path): JSONObject =
+    private suspend fun call(path: Path): JSONObject = call(path.method, path.params)
+
+    private suspend fun call(method: String, params: String): JSONObject =
         withContext(RequestHandler.servedConnection(binding, PEER, "served:$PEER")) {
-            val request = """{"id":1,"method":"${path.method}","params":${path.params}}"""
+            val request = """{"id":1,"method":"$method","params":$params}"""
             JSONObject(String(handler.handleRawRequest(request.toByteArray(Charsets.UTF_8)), Charsets.UTF_8))
         }
 
@@ -405,6 +569,10 @@ class PostPromptKeyUseRecheckTest {
         const val EC_ID = "ec-tw"
         const val AES_ID = "aes-tw"
         const val RSA_ID = "rsa-tw"
+        const val SW_AES_ID = "sw-aes"
+        const val SW_HMAC_ID = "sw-hmac"
+        val SOFTWARE_IDS = setOf(SW_AES_ID, SW_HMAC_ID)
+        val SW_MATERIAL = ByteArray(32) { (it * 3 + 1).toByte() }
         val SELECTED_DER = ByteArray(91) { 0x41 }
         val PEER_KEY: String = Base64.getEncoder().encodeToString(ByteArray(91) { (it + 7).toByte() })
         val PAYLOAD: String = Base64.getEncoder().encodeToString("payload".toByteArray())

@@ -2723,8 +2723,10 @@ class RequestHandler(
         val caller = auditCaller()
 
         // Software-backed keys are operated on outside the Keystore, inside the key's use gate.
-        // Bad key material answers as the Keystore path does.
-        withUsableSoftwareKey(symParams.keyId, otherType = "HMAC", operation = "AES-GCM") { sw ->
+        // Bad key material answers as the Keystore path does. The callback
+        // returns the ciphertext; the response is built from it only once
+        // withUsableSoftwareKey has released it.
+        val softwareCiphertext = withUsableSoftwareKey(symParams.keyId, otherType = "HMAC", operation = "AES-GCM") { sw ->
             val (ct, swDurationMs) = timedSoftwareOp(::EncryptionException, "AES-GCM encryption failed", "invalid AES key") { com.automatethethings.xkey.crypto.SoftwareKeyOps.aesGcmEncrypt(sw.material, plaintext, aad) }
             keyDao.recordUsage(symParams.keyId)
             logKeyUse(
@@ -2734,9 +2736,12 @@ class RequestHandler(
                 caller = caller,
                 softwareKey = sw
             )
+            ct
+        }
+        if (softwareCiphertext != null) {
             return Response.success(
                 request.id,
-                LocalSymmetricResult(data = Base64.getEncoder().encodeToString(ct), payloadField = LocalSymmetricResult.FIELD_CIPHERTEXT).toJson()
+                LocalSymmetricResult(data = Base64.getEncoder().encodeToString(softwareCiphertext), payloadField = LocalSymmetricResult.FIELD_CIPHERTEXT).toJson()
             )
         }
 
@@ -2784,7 +2789,9 @@ class RequestHandler(
 
         // Software-backed keys are operated on outside the Keystore, inside the key's use gate.
         // A tag mismatch or a short input answers as the Keystore path does.
-        withUsableSoftwareKey(symParams.keyId, otherType = "HMAC", operation = "AES-GCM") { sw ->
+        // The callback returns the plaintext; the response is built from it
+        // only once withUsableSoftwareKey has released it.
+        val softwarePlaintext = withUsableSoftwareKey(symParams.keyId, otherType = "HMAC", operation = "AES-GCM") { sw ->
             val (pt, swDurationMs) = timedSoftwareOp(::DecryptionException, "AES-GCM decryption failed", "ciphertext too short") { com.automatethethings.xkey.crypto.SoftwareKeyOps.aesGcmDecrypt(sw.material, ciphertext, aad) }
             keyDao.recordUsage(symParams.keyId)
             logKeyUse(
@@ -2794,9 +2801,12 @@ class RequestHandler(
                 caller = caller,
                 softwareKey = sw
             )
+            pt
+        }
+        if (softwarePlaintext != null) {
             return Response.success(
                 request.id,
-                LocalSymmetricResult(data = Base64.getEncoder().encodeToString(pt), payloadField = LocalSymmetricResult.FIELD_PLAINTEXT).toJson()
+                LocalSymmetricResult(data = Base64.getEncoder().encodeToString(softwarePlaintext), payloadField = LocalSymmetricResult.FIELD_PLAINTEXT).toJson()
             )
         }
 
@@ -2920,7 +2930,9 @@ class RequestHandler(
         val caller = auditCaller()
 
         // Software-backed keys are operated on outside the Keystore, inside the key's use gate.
-        withUsableSoftwareKey(hmacParams.keyId, otherType = "AES", operation = "HMAC") { sw ->
+        // The callback returns the MAC; the response is built from it only
+        // once withUsableSoftwareKey has released it.
+        val softwareMac = withUsableSoftwareKey(hmacParams.keyId, otherType = "AES", operation = "HMAC") { sw ->
             val (swMac, swDurationMs) = timed { com.automatethethings.xkey.crypto.SoftwareKeyOps.hmac(sw.material, hmacData, sw.algorithm) }
             keyDao.recordUsage(hmacParams.keyId)
             // The MAC and the data stay out of the entry.
@@ -2931,9 +2943,12 @@ class RequestHandler(
                 caller = caller,
                 softwareKey = sw
             )
+            swMac
+        }
+        if (softwareMac != null) {
             return Response.success(
                 request.id,
-                LocalHMACResult(mac = Base64.getEncoder().encodeToString(swMac)).toJson()
+                LocalHMACResult(mac = Base64.getEncoder().encodeToString(softwareMac)).toJson()
             )
         }
 
@@ -3104,16 +3119,31 @@ class RequestHandler(
      * A record with no row, read inside the gate, is used only when it is
      * one a desktop shared in ([requireSoftwareKeyRowOrClass]); an orphan
      * has no policy to enforce and is refused, its material zeroed.
+     *
+     * The requesting peer may use the key as the Keystore path of the same
+     * operation allows ([requireGeneralKeyUse]): a passkey row is held to its
+     * sharing policy inside the gate and again in the check after the prompt.
+     *
+     * [use] makes the operation's output, records the use and returns the
+     * output here; it never builds the response nor returns out of its
+     * handler, and is crossinline (a suspend type, so it may record and log)
+     * so the compiler refuses a return that would leave past the check below. When the user was checked for this
+     * use, the output is released only through [releasedAfterPrompt], after
+     * every suspending call [use] made, and is wiped on a refusal; the
+     * handler builds its response from what this returns.
      */
     private suspend inline fun <T> withUsableSoftwareKey(
         keyId: String,
         otherType: String,
         operation: String,
-        use: (com.automatethethings.xkey.crypto.SoftwareKey) -> T
+        crossinline use: suspend (com.automatethethings.xkey.crypto.SoftwareKey) -> T
     ): T? {
+        // The requesting desktop, captured before anything can suspend.
+        val peer = currentPeerPublicKeyHex()
         val approved = checkSoftwareKeyUser(keyId, operation)
         val result = withUsableGeneralKey(keyId) {
             requireSoftwareKeyUserChecked(keyId, approved, operation)
+            requireGeneralKeyUse(keyId, peer)
             com.automatethethings.xkey.crypto.SoftwareKeyStore(context).get(keyId)?.useAndZero { sw ->
                 requireSoftwareKeyRowOrClass(keyId, sw, operation)
                 requireSoftwareKeyType(sw, otherType = otherType, operation = operation)
@@ -3122,12 +3152,13 @@ class RequestHandler(
             }
         }
         // A use that followed the user check is released only through the
-        // check after the prompt: the key still there, usable and the row
-        // the user approved.
+        // check after the prompt: the key still there, usable, the row the
+        // user approved, and still this peer's to use.
         if (approved == null) return result
         return releasedAfterPrompt(result) {
             keyPolicyStore.requireUsable(keyId, com.automatethethings.xkey.crypto.UserKeyKind.GENERAL)
             requireSoftwareKeyUserChecked(keyId, approved, operation)
+            requireGeneralKeyUse(keyId, peer)
         }
     }
 
