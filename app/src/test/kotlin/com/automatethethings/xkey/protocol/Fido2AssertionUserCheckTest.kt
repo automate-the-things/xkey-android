@@ -275,6 +275,63 @@ class Fido2AssertionUserCheckTest {
     }
 
     @Test
+    fun aDisabledVerificationPolicyWithStrictVerificationOffAsksOnlyForPresenceEvenWhenVerificationIsRequested() = runTest {
+        noBiometric()
+        coEvery { biometricLauncher.requestAccountChoice(any(), any(), any(), any(), any()) } returns 0
+        val handler = handler(SessionAuthManager(clock = { NOW }))
+        handler.updateSettings(
+            BiometricSettingsData(uvPolicy = UserVerificationPolicy.DISABLED, strictUserVerification = false)
+        )
+
+        val response = withConnection { assertion(handler, userVerificationRequired = true) }
+
+        assertNull("no error expected: ${response.error?.message}", response.error)
+        assertGenericPrompts(0)
+        assertPresencePrompts(1)
+        val flags = flagsOf(response)
+        assertTrue("user presence is claimed", flags and UserVerificationCompliance.FLAG_UP != 0)
+        assertTrue("user verification is not claimed", flags and UserVerificationCompliance.FLAG_UV == 0)
+    }
+
+    @Test
+    fun aDisabledVerificationPolicyWithStrictVerificationOnFailsClosedWhenVerificationIsRequested() = runTest {
+        noBiometric()
+        coEvery { biometricLauncher.requestAccountChoice(any(), any(), any(), any(), any()) } returns 0
+        val handler = handler(SessionAuthManager(clock = { NOW }))
+        handler.updateSettings(
+            BiometricSettingsData(uvPolicy = UserVerificationPolicy.DISABLED, strictUserVerification = true)
+        )
+
+        val response = withConnection { assertion(handler, userVerificationRequired = true) }
+
+        assertNotNull("required verification with no biometric is refused", response.error)
+        assertGenericPrompts(1)
+        assertPresencePrompts(0)
+        assertTrue("an unverified assertion was signed", signed.isEmpty())
+    }
+
+    @Test
+    fun aDisabledVerificationPolicyWithStrictVerificationOffSignsNothingWhenPresenceIsCancelled() = runTest {
+        keyCount = 4
+        metadataCount = 4
+        noBiometric()
+        coEvery { biometricLauncher.requestAccountChoice(any(), any(), any(), any(), any()) } returns null
+        val handler = handler(SessionAuthManager(clock = { NOW }))
+        handler.updateSettings(
+            BiometricSettingsData(uvPolicy = UserVerificationPolicy.DISABLED, strictUserVerification = false)
+        )
+
+        val response = withConnection { assertion(handler, userVerificationRequired = true) }
+
+        assertNotNull("a cancelled presence check is refused", response.error)
+        assertPresencePrompts(1)
+        assertGenericPrompts(0)
+        assertTrue("a cancelled presence check was signed", signed.isEmpty())
+        assertEquals(4L, keyCount)
+        assertEquals(4L, metadataCount)
+    }
+
+    @Test
     fun aDisabledVerificationPolicyLeavesAPerOperationPasskeyOnItsKeyBoundPrompt() = runTest {
         perOperationKey()
         coEvery {

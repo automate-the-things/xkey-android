@@ -4794,14 +4794,18 @@ class RequestHandler(
         // signs nothing until the user authenticates in it, and then only the
         // data it was shown, so that prompt is the check. Any other key takes
         // this assertion's own prompt first; a cached approval never stands in.
-        // With user verification turned off and not required by the relying
-        // party, that prompt asks only for presence, never a biometric, so a
-        // phone with none enrolled still answers, and the flags claim no
-        // verification.
+        // With user verification turned off, that prompt asks only for
+        // presence, never a biometric, so a phone with none enrolled still
+        // answers, and the flags claim no verification. That holds when the
+        // relying party does not require verification, and when it does but
+        // the owner has turned strict verification off ([requireCompliant]
+        // then admits the unverified result). With strict verification on, a
+        // required verification still takes the biometric and fails closed
+        // without one.
         val perOperation = keystoreManager.isPerOperationKey(asApproved.alias)
         val presenceOnly = !perOperation &&
             currentSettings.uvPolicy == UserVerificationPolicy.DISABLED &&
-            !assertionParams.userVerificationRequired
+            (!assertionParams.userVerificationRequired || !currentSettings.strictUserVerification)
         val check = if (perOperation) {
             AssertionUserCheck.KEY_BOUND
         } else if (presenceOnly) {
