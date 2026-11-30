@@ -55,7 +55,21 @@ class SharingGatedReplySweepTest {
         // Legacy sign: one signature over the data the peer sent.
         "handleSign" to "returns one signature, no key material",
         // The prompted legacy signature handleSign makes.
-        "signWithBiometric" to "returns one signature, no key material"
+        "signWithBiometric" to "returns one signature, no key material",
+        // Refuses a general-key use of a passkey this peer may not use; its callers are classed here.
+        "requireGeneralKeyUse" to "a gate, not a reply; its callers are classed",
+        // Runs one prompted operation with the stored key, before and again after the prompt.
+        "useGeneralKeyWithAuthentication" to "returns one operation's output, never the stored key",
+        // local.decrypt: the plaintext of the ciphertext the peer sent.
+        "handleLocalDecrypt" to "returns one decryption's output, never the stored key",
+        // local.symmetricEncrypt: the ciphertext of the data the peer sent.
+        "handleLocalSymmetricEncrypt" to "returns one encryption's output, never the stored key",
+        // local.symmetricDecrypt: the plaintext of the ciphertext the peer sent.
+        "handleLocalSymmetricDecrypt" to "returns one decryption's output, never the stored key",
+        // local.hmac: one MAC over the data the peer sent.
+        "handleLocalHMAC" to "returns one MAC, never the stored key",
+        // local.ecdh: the secret agreed with the public key the peer sent.
+        "handleLocalECDH" to "returns one agreed secret, never the stored key"
     )
 
     @Test
