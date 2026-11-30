@@ -4869,7 +4869,7 @@ class RequestHandler(
         passkeyKind: com.automatethethings.xkey.crypto.UserKeyKind,
         peerPublicKeyHex: String?,
         assertionParams: LocalSignFido2AssertionParams
-    ): Triple<Long, ByteArray, ByteArray> {
+    ): SignedAssertion {
         val entity = asApproved.row
         val keyId = entity.keyId
         val launcher = biometricLauncher ?: throw ProtocolException(
@@ -5036,7 +5036,7 @@ class RequestHandler(
             // credential and its sharing as stored now, before release. The
             // key's lock, held here, keeps its material in place; its row's
             // sharing and the peer's grant take no lock, so read them again.
-            releasedAfterPrompt(Triple(signCount, authData, signature)) {
+            releasedAfterPrompt(SignedAssertion(signCount, authData, signature)) {
                 val stored = keyDao.getByKeyId(keyId)?.takeIf { it.isSameKeyAs(current.row) }
                     ?: throw ProtocolException(
                         "Key $keyId changed while its approval waited",
@@ -6786,20 +6786,54 @@ class RequestHandler(
  * the store as it is now (the credential is still there and usable, and the
  * requesting peer may still use it), never from a row read before the
  * prompt, and throws the refusal the check before the prompt gives. On a
- * refusal the result is dropped, wiped when it is bytes, and never returned.
+ * refusal the result is wiped ([wipeOfRefusedResult]) and never returned.
+ * A result of a type with no wipe is refused before the check runs, on
+ * every pass, so a key use that adds one fails in the first test that
+ * reaches it, never by leaving its bytes in memory on a refusal.
  */
 internal suspend fun <T> releasedAfterPrompt(result: T, stillAllowed: suspend () -> Unit): T {
+    val wipe = wipeOfRefusedResult(result)
     try {
         stillAllowed()
     } catch (e: Throwable) {
-        when (result) {
-            is ByteArray -> result.fill(0)
-            is com.automatethethings.xkey.crypto.HmacResult -> result.mac.fill(0)
-            is com.automatethethings.xkey.crypto.DecryptResult -> result.plaintext.fill(0)
-        }
+        wipe()
         throw e
     }
     return result
+}
+
+/**
+ * How [releasedAfterPrompt] wipes [result] when it is refused: every byte
+ * array it holds is zeroed. Each type a key use passes there has a branch
+ * here; null is a use that made nothing. Any other type throws, whether or
+ * not it would be refused: its secret bytes would otherwise stay in memory.
+ * PostPromptChokePointTest lists every call with its result type and fails
+ * on a call whose type has no wipe here.
+ */
+internal fun wipeOfRefusedResult(result: Any?): () -> Unit = when (result) {
+    null -> ({})
+    is ByteArray -> ({ result.fill(0) })
+    is com.automatethethings.xkey.crypto.HmacResult -> ({ result.mac.fill(0) })
+    is com.automatethethings.xkey.crypto.DecryptResult -> ({ result.plaintext.fill(0) })
+    is SignedAssertion -> ({
+        result.authenticatorData.fill(0)
+        result.signature.fill(0)
+    })
+    else -> throw IllegalStateException(
+        "${result.javaClass.name} reaches the check after the prompt with no wipe for a refusal"
+    )
+}
+
+/**
+ * One RPC passkey assertion as signed: the counter it took, its
+ * authenticator data and the signature over that data and the client data
+ * hash. It is released only through [releasedAfterPrompt], which wipes both
+ * arrays on a refusal.
+ */
+internal class SignedAssertion(val signCount: Long, val authenticatorData: ByteArray, val signature: ByteArray) {
+    operator fun component1(): Long = signCount
+    operator fun component2(): ByteArray = authenticatorData
+    operator fun component3(): ByteArray = signature
 }
 
 /**
