@@ -2539,6 +2539,13 @@ class RequestHandler(
      * the one alias the operation uses): a key deleted and regenerated while
      * the prompt waited is refused with [ErrorCodes.OPERATION_DENIED], never
      * used under the authentication given for the other.
+     *
+     * Each run first checks that the requesting peer may use the key
+     * ([requireGeneralKeyUse]), and the second run's result leaves only
+     * through [releasedAfterPrompt], which makes that check again, with the
+     * key's row and use, once the prompt is over: a sharing edit or a delete
+     * that committed while the prompt waited releases nothing, and the bytes
+     * the use made are wiped.
      */
     private suspend fun <T> useGeneralKeyWithAuthentication(
         keyId: String,
@@ -2547,6 +2554,8 @@ class RequestHandler(
         use: suspend (com.automatethethings.xkey.crypto.KeyUsePermit) -> T
     ): T {
         val alias = KeystoreManager.generalKeyAlias(keyId)
+        // The requesting desktop, captured before anything can suspend.
+        val peer = currentPeerPublicKeyHex()
         // The snapshot is read inside the use gate, never before it: a key
         // deleted after dispatch is refused by the gate before its public key
         // (for a software key, its sealed material) is touched.
@@ -2557,9 +2566,14 @@ class RequestHandler(
             authenticate = { authenticateKeyUse(operationType, purpose) },
             use = { prompted ->
                 withUsableGeneralKey(keyId) { permit ->
+                    requireGeneralKeyUse(keyId, peer)
                     if (prompted) {
                         refuseKeyChangedDuringPrompt(keyId, alias, selectedRow, selectedDer, permit)
-                        use(permit)
+                        releasedAfterPrompt(use(permit)) {
+                            keyPolicyStore.requireUsable(keyId, com.automatethethings.xkey.crypto.UserKeyKind.GENERAL)
+                            refuseKeyChangedDuringPrompt(keyId, alias, selectedRow, selectedDer, permit)
+                            requireGeneralKeyUse(keyId, peer)
+                        }
                     } else {
                         try {
                             use(permit)
@@ -2572,6 +2586,24 @@ class RequestHandler(
                 }
             }
         )
+    }
+
+    /**
+     * Refuses the use of the general key [keyId] by [peerPublicKeyHex] when
+     * its row is a passkey ([isPasskeyRow]) its sharing policy, as the store
+     * enforces it now, does not share with that peer. Any other general key,
+     * and one with no row (a symmetric key a desktop shared in), is the
+     * owner's to use as before; its ownership and deletion are the use gate's
+     * ([withUsableGeneralKey]).
+     */
+    private suspend fun requireGeneralKeyUse(keyId: String, peerPublicKeyHex: String?) {
+        val row = keyDao.getByKeyId(keyId) ?: return
+        if (isPasskeyRow(row) && !canShareKeyWithPeer(row, peerPublicKeyHex)) {
+            throw ProtocolException(
+                "Credential is not shareable with this peer",
+                errorCode = ErrorCodes.OPERATION_DENIED
+            )
+        }
     }
 
     /** Refuses a key that is not the one [selectedRow] and [selectedDer] read before the prompt. */
@@ -3080,7 +3112,7 @@ class RequestHandler(
         use: (com.automatethethings.xkey.crypto.SoftwareKey) -> T
     ): T? {
         val approved = checkSoftwareKeyUser(keyId, operation)
-        return withUsableGeneralKey(keyId) {
+        val result = withUsableGeneralKey(keyId) {
             requireSoftwareKeyUserChecked(keyId, approved, operation)
             com.automatethethings.xkey.crypto.SoftwareKeyStore(context).get(keyId)?.useAndZero { sw ->
                 requireSoftwareKeyRowOrClass(keyId, sw, operation)
@@ -3088,6 +3120,14 @@ class RequestHandler(
                 requireKnownSoftwareAlgorithm(sw, operation = operation)
                 use(sw)
             }
+        }
+        // A use that followed the user check is released only through the
+        // check after the prompt: the key still there, usable and the row
+        // the user approved.
+        if (approved == null) return result
+        return releasedAfterPrompt(result) {
+            keyPolicyStore.requireUsable(keyId, com.automatethethings.xkey.crypto.UserKeyKind.GENERAL)
+            requireSoftwareKeyUserChecked(keyId, approved, operation)
         }
     }
 
@@ -6197,8 +6237,11 @@ class RequestHandler(
         // rechecked and used under its lock, so nothing replaces it meanwhile.
         return useApprovedKey(asApproved) { approvedKey ->
             // Under the material-use lock and its deleted-key recheck (#255
-            // review): a key deleted while the prompt waited is refused.
-            val signatureBytes = withUsableGeneralKey(approvedKey.row.keyId) { if (promptSignature != null) {
+            // review): a key deleted while the prompt waited is refused. The
+            // signature leaves only through the check after the prompt: the
+            // peer is still paired and the key is still there, usable and the
+            // one approved, as the store holds them once the prompt is over.
+            val signatureBytes = releasedAfterPrompt(withUsableGeneralKey(approvedKey.row.keyId) { if (promptSignature != null) {
                 // The prompt signed with whatever key its alias held by then:
                 // only the approved key's signature over this hash is answered.
                 if (!signedBy(publicKeyDer, jcaAlgorithm!!, hashBytes, promptSignature)) {
@@ -6223,7 +6266,20 @@ class RequestHandler(
                         "Co-sign failed: ${e.message}"
                     )
                 }
-            } }
+            } }) {
+                requirePairedPeer("Co-signing")
+                keyPolicyStore.requireUsable(approvedKey.row.keyId, com.automatethethings.xkey.crypto.UserKeyKind.GENERAL)
+                val current = keyDao.getByKeyId(approvedKey.row.keyId) ?: throw ProtocolException(
+                    "Key ${approvedKey.row.keyId} was deleted while its approval waited",
+                    errorCode = ErrorCodes.KEY_NOT_FOUND
+                )
+                if (!current.isSameKeyAs(approvedKey.row)) {
+                    throw ProtocolException(
+                        "Key ${approvedKey.row.keyId} changed while its approval waited",
+                        errorCode = ErrorCodes.OPERATION_DENIED
+                    )
+                }
+            }
             // The fingerprint answered is of the key approved and rechecked.
             val fingerprint = computeFingerprint(publicKeyDer)
 
@@ -6678,10 +6734,19 @@ class RequestHandler(
 }
 
 /**
- * The one check after a prompt. Every path that shows the owner a prompt
- * and then releases what a key made under it (a signature, an assertion, a
- * decryption or a derived secret) passes that result through here once the
- * prompt has returned and before the result leaves the phone.
+ * The one check after a prompt. Each path that shows the owner a prompt
+ * and then releases what a key made under it passes that result through
+ * here once the prompt has returned and before the result leaves the phone:
+ * - a passkey assertion over JSON-RPC (signWithBiometric, signRpcAssertion)
+ *   and over BLE (AndroidFidoCredentialBackend.signSelected);
+ * - local.sign of a general key (handleLocalSign);
+ * - local.decrypt, local.symmetricEncrypt, local.symmetricDecrypt,
+ *   local.hmac and local.ecdh with a key whose window the prompt opened
+ *   (useGeneralKeyWithAuthentication);
+ * - a software key's use after its user check (withUsableSoftwareKey);
+ * - cosign.request (handleCosignRequest).
+ * PostPromptChokePointTest finds every prompt in the app and fails on one
+ * that is neither routed here nor listed with the reason it needs no check.
  *
  * A sharing edit (a policy narrowed to private, a peer's grant withdrawn)
  * and a key's deletion take neither the key's lock nor its use, so either
@@ -6696,7 +6761,11 @@ internal suspend fun <T> releasedAfterPrompt(result: T, stillAllowed: suspend ()
     try {
         stillAllowed()
     } catch (e: Throwable) {
-        (result as? ByteArray)?.fill(0)
+        when (result) {
+            is ByteArray -> result.fill(0)
+            is com.automatethethings.xkey.crypto.HmacResult -> result.mac.fill(0)
+            is com.automatethethings.xkey.crypto.DecryptResult -> result.plaintext.fill(0)
+        }
         throw e
     }
     return result
