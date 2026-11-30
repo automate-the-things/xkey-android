@@ -1216,19 +1216,17 @@ class RequestHandler(
             // One queue turn covers the key's own prompt and, if needed, the
             // explicit one and the signature after it.
             val signature = BiometricHelper.inOneTurn("sign") {
-                val first = releasedAfterPrompt(
-                    keyPolicyStore.withKeyUseInOneTurn(signParams.credentialId, signKind, "sign") {
-                        keystoreManager.sign(
-                            credentialId = signParams.credentialId,
-                            kind = signKind,
-                            dataHash = dataHash,
-                            biometricHelper = helper,
-                            title = "xKey Authentication",
-                            subtitle = "Verify your identity to sign",
-                            onTurn = onTurn
-                        )
-                    }
-                ) { requirePasskeyUse(signParams.credentialId, peer) }
+                val first = keyPolicyStore.withKeyUseInOneTurn(signParams.credentialId, signKind, "sign") {
+                    keystoreManager.sign(
+                        credentialId = signParams.credentialId,
+                        kind = signKind,
+                        dataHash = dataHash,
+                        biometricHelper = helper,
+                        title = "xKey Authentication",
+                        subtitle = "Verify your identity to sign",
+                        onTurn = onTurn
+                    ).let { made -> releasedAfterPrompt(made) { requirePasskeyUse(signParams.credentialId, peer) } }
+                }
                 if (prompted || userVerifiedBy(promptCompleted = false)) {
                     first
                 } else {
@@ -1241,19 +1239,17 @@ class RequestHandler(
                         onTurn = onTurn
                     )
                     prompted = true
-                    releasedAfterPrompt(
-                        keyPolicyStore.withKeyUseInOneTurn(signParams.credentialId, signKind, "sign") {
-                            keystoreManager.sign(
-                                credentialId = signParams.credentialId,
-                                kind = signKind,
-                                dataHash = dataHash,
-                                biometricHelper = helper,
-                                title = "xKey Authentication",
-                                subtitle = "Verify your identity to sign",
-                                onTurn = onTurn
-                            )
-                        }
-                    ) { requirePasskeyUse(signParams.credentialId, peer) }
+                    keyPolicyStore.withKeyUseInOneTurn(signParams.credentialId, signKind, "sign") {
+                        keystoreManager.sign(
+                            credentialId = signParams.credentialId,
+                            kind = signKind,
+                            dataHash = dataHash,
+                            biometricHelper = helper,
+                            title = "xKey Authentication",
+                            subtitle = "Verify your identity to sign",
+                            onTurn = onTurn
+                        ).let { made -> releasedAfterPrompt(made) { requirePasskeyUse(signParams.credentialId, peer) } }
+                    }
                 }
             }
 
