@@ -11,6 +11,7 @@
     <string name="cosign_request_refused">Request refused: %1$s</string>
     <string name="cosign_response_refused">Response refused: %1$s</string>
     <string name="cosign_error_not_json">it is not a co-sign payload</string>
+    <string name="cosign_error_not_for_media">it answers no co-sign request shown for the selected media</string>
     <string name="cosign_error_version">unsupported payload version</string>
     <string name="cosign_error_missing_field">the field \"%1$s\" is missing</string>
     <string name="cosign_error_hash_algorithm">unsupported hash algorithm %1$s</string>
