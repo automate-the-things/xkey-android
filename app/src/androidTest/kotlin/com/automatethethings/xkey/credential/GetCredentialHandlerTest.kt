@@ -18,6 +18,7 @@ package com.automatethethings.xkey.credential
 import android.content.Context
 import android.os.Build
 import android.os.Bundle
+import androidx.biometric.BiometricManager
 import androidx.credentials.GetPasswordOption
 import androidx.credentials.provider.BeginGetPasswordOption
 import androidx.credentials.provider.ProviderGetCredentialRequest
@@ -45,6 +46,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
+import org.junit.Assume.assumeFalse
 import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Test
@@ -391,6 +393,7 @@ class GetCredentialHandlerTest {
 
     @Test
     fun verifiedAssertion_setsTheUserVerifiedFlagAndStillProducesAVerifiableSignature() {
+        assumeNoUsableBiometric()
         val rpId = nextRpId()
         // An auth-bound key record is what makes the handler commit to UV=1
         // before it builds (and therefore signs) the authenticator data.
@@ -682,6 +685,17 @@ class GetCredentialHandlerTest {
      * device; [biometricRequired] only sets the recorded policy, which is what
      * the handler consults when deciding whether to assert `UV`.
      */
+    /**
+     * Skips the test on a device that could actually show a prompt, where it
+     * would wait for a real user instead of finishing.
+     */
+    private fun assumeNoUsableBiometric() {
+        val available = BiometricManager.from(context)
+            .canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG) ==
+            BiometricManager.BIOMETRIC_SUCCESS
+        assumeFalse("a device with an enrolled biometric would wait for a real user", available)
+    }
+
     private fun seedCredential(
         rpId: String,
         userName: String = "user@example.com",
