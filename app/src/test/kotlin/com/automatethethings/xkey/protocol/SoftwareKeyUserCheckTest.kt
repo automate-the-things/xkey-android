@@ -28,9 +28,12 @@ import com.automatethethings.xkey.crypto.SoftwareKey
 import com.automatethethings.xkey.crypto.SoftwareKeyStore
 import com.automatethethings.xkey.crypto.UserCancelledException
 import com.automatethethings.xkey.crypto.UserKeyKind
+import com.automatethethings.xkey.settings.BiometricAuthMode
+import com.automatethethings.xkey.settings.BiometricSettingsData
 import com.automatethethings.xkey.settings.DeviceLookup
 import com.automatethethings.xkey.settings.PairedDeviceData
 import com.automatethethings.xkey.settings.PairedDeviceRepository
+import com.automatethethings.xkey.settings.UserVerificationPolicy
 import com.automatethethings.xkey.storage.XKeyDatabase
 import com.automatethethings.xkey.storage.dao.KeyDao
 import com.automatethethings.xkey.storage.dao.KeyPolicyDao
@@ -322,6 +325,60 @@ class SoftwareKeyUserCheckTest {
         }
     }
 
+    // Settings that ask for no user verification are the mode for a device
+    // with no enrolled biometric. An exportable key made under them with the
+    // request's default flag records the flag (it asked for the user) and no
+    // auth window; under those settings its uses ask for no check. Once the
+    // settings require verification, the same key's uses ask again.
+    @Test(timeout = 60_000)
+    fun `an exportable key made with verification off and the default flag is used with no prompt until verification is required`() {
+        val tables = com.automatethethings.xkey.storage.FakeKeyPolicyTables()
+        val made = mutableMapOf<String, KeyEntity?>()
+        mockkObject(com.automatethethings.xkey.storage.KeyPolicyStore.Companion) {
+            every { com.automatethethings.xkey.storage.KeyPolicyStore.of(any(), any()) } returns
+                tables.store(com.automatethethings.xkey.storage.KeyPolicyStore.KeyResolver { id, kind -> keystore.resolveKey(id, kind) })
+            runBlocking(Dispatchers.Default) {
+                val maker = handler(launcher).also { it.updateSettings(uvSettings(UserVerificationPolicy.DISABLED)) }
+                for ((id, algorithm) in listOf(NEW_AES to "AES-256", NEW_HMAC to "HMAC-SHA256")) {
+                    val request = JSONObject().put("keyId", id).put("algorithm", algorithm).put("exportable", true)
+                    val answer = call(maker, MethodNames.LOCAL_GENERATE_KEY, request.toString())
+                    assertFalse("$algorithm made with verification off: $answer", answer.has("error"))
+                    made[id] = tables.key(id)
+                }
+            }
+        }
+        val aes = made.getValue(NEW_AES)!!
+        val hmac = made.getValue(NEW_HMAC)!!
+        assertTrue("the row records the request's default flag", aes.biometricRequired && hmac.biometricRequired)
+        assertEquals("the row records no auth window", -1, aes.authDurationSeconds)
+        rows[SW_AES] = aes.copy(keyId = SW_AES)
+        rows[SW_HMAC] = hmac.copy(keyId = SW_HMAC)
+
+        runBlocking(Dispatchers.Default) {
+            val off = handler(launcher).also { it.updateSettings(uvSettings(UserVerificationPolicy.DISABLED)) }
+            for ((method, params) in uses()) {
+                events.clear()
+                val answer = call(off, method, params)
+                assertFalse("$method with verification off: $answer", answer.has("error"))
+                assertEquals("$method with verification off reads the material with no check", listOf("get"), events.toList())
+            }
+            coVerify(exactly = 0) { launcher.requestAuthentication(any(), any(), any(), any(), any()) }
+
+            val required = handler(launcher).also { it.updateSettings(uvSettings(UserVerificationPolicy.REQUIRED)) }
+            for ((method, params) in uses()) {
+                events.clear()
+                val answer = call(required, method, params)
+                assertFalse("$method with verification required and the check completed: $answer", answer.has("error"))
+                assertEquals("$method with verification required checks the user first", listOf("check", "get"), events.toList())
+            }
+        }
+    }
+
+    private fun uvSettings(policy: UserVerificationPolicy) = BiometricSettingsData(
+        uvPolicy = policy,
+        authMode = BiometricAuthMode.PER_OPERATION
+    )
+
     private suspend fun call(handler: RequestHandler, method: String, params: String): JSONObject {
         val request = """{"jsonrpc":"2.0","id":1,"method":"$method","params":$params}"""
         return withContext(RequestHandler.servedConnection(binding, PEER, "test:connection")) {
@@ -349,6 +406,8 @@ class SoftwareKeyUserCheckTest {
         const val SW_AES = "sw-aes-policy"
         const val SW_HMAC = "sw-hmac-policy"
         const val NEW_KEY = "sw-new-exportable"
+        const val NEW_AES = "sw-new-aes-default-flag"
+        const val NEW_HMAC = "sw-new-hmac-default-flag"
         const val SHARED_AES = "sw-shared-in"
         const val PEER = "aa01"
         val MATERIAL = mapOf(
