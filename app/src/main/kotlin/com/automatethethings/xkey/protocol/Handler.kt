@@ -4509,10 +4509,17 @@ class RequestHandler(
     /**
      * Whether [row] is a passkey: a FIDO2 key bound to a relying party. The
      * row a key sync writes for a credential the legacy generateKey made
-     * names no relying party.
+     * names no relying party, and that path writes no credential metadata,
+     * so an RP-less FIDO2 row is exempt only when no credential metadata of
+     * its key names a relying party either: a key the metadata calls a
+     * passkey keeps its sharing policy whatever its row records. Listing
+     * and every signing path read this one decision.
      */
-    private fun isPasskeyRow(row: KeyEntity): Boolean =
-        row.keyType == KeyTypes.FIDO2 && !row.rpId.isNullOrEmpty()
+    private suspend fun isPasskeyRow(row: KeyEntity): Boolean =
+        row.keyType == KeyTypes.FIDO2 && (
+            !row.rpId.isNullOrEmpty() ||
+                !credentialMetadataDao.getByCredentialId(row.keyId)?.rpId.isNullOrEmpty()
+            )
 
     /**
      * The one decision on whether the legacy methods and local.listKeys may
