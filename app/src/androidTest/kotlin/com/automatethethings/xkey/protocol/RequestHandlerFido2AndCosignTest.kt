@@ -18,6 +18,7 @@ package com.automatethethings.xkey.protocol
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.automatethethings.xkey.auth.ApprovingPrompt
 import com.automatethethings.xkey.auth.SessionAuthManager
 import com.automatethethings.xkey.crypto.KeystoreManager
 import com.automatethethings.xkey.settings.AttestationBiometricPolicy
@@ -69,7 +70,21 @@ class RequestHandlerFido2AndCosignTest {
 
     companion object {
         private lateinit var context: Context
+        /**
+         * The handler under test. Its prompt approves ([ApprovingPrompt]):
+         * an assertion always asks the owner, so a case expecting one gets it
+         * through the real presence prompt, with the real key and counter.
+         */
         private lateinit var handler: RequestHandler
+
+        /** The prompt [handler] asks; a case asserts the prompts it expects. */
+        private val prompt = ApprovingPrompt()
+
+        /**
+         * A handler with no prompt at all, for the cases that pin what the
+         * handler refuses when it cannot ask the owner.
+         */
+        private lateinit var promptlessHandler: RequestHandler
         private lateinit var keystoreManager: KeystoreManager
         private lateinit var pairedDevices: PairedDeviceRepository
 
@@ -112,6 +127,13 @@ class RequestHandlerFido2AndCosignTest {
             handler = RequestHandler(
                 context = context,
                 keystoreManager = keystoreManager,
+                biometricLauncher = prompt.launcher,
+                sessionAuthManager = SessionAuthManager(),
+                pairedDeviceRepository = pairedDevices
+            )
+            promptlessHandler = RequestHandler(
+                context = context,
+                keystoreManager = keystoreManager,
                 biometricLauncher = null,
                 sessionAuthManager = SessionAuthManager(),
                 pairedDeviceRepository = pairedDevices
@@ -144,10 +166,17 @@ class RequestHandlerFido2AndCosignTest {
     /** The peer each request is served for; null is an anonymous connection. */
     private var servedPeer: String? = null
 
-    /** Baseline: a confirmed peer and no user verification, so nothing prompts. */
+    /** Set by a case that sends its requests to [promptlessHandler]. */
+    private var promptless = false
+
+    /**
+     * Baseline: a confirmed peer and no user verification, so an assertion
+     * asks the owner for presence only, and the approving prompt confirms.
+     */
     @Before
     fun resetHandlerState() {
-        handler.setConnectedDevicePublicKeyHex(peerKeyHex)
+        promptless = false
+        prompt.reset()
         servedPeer = peerKeyHex
         pairedDevices.updateDeviceSettings(
             publicKeyHex = peerKeyHex,
@@ -155,12 +184,15 @@ class RequestHandlerFido2AndCosignTest {
             requireAttestationForKeyAttestation = false,
             attestationGracePeriodMinutes = 60
         )
-        handler.updateSettings(
-            BiometricSettingsData(
-                uvPolicy = UserVerificationPolicy.DISABLED,
-                attestationBiometricPolicy = AttestationBiometricPolicy.NEVER
+        for (each in listOf(handler, promptlessHandler)) {
+            each.setConnectedDevicePublicKeyHex(peerKeyHex)
+            each.updateSettings(
+                BiometricSettingsData(
+                    uvPolicy = UserVerificationPolicy.DISABLED,
+                    attestationBiometricPolicy = AttestationBiometricPolicy.NEVER
+                )
             )
-        )
+        }
     }
 
     // ------------------------------------------------------------------
@@ -265,6 +297,8 @@ class RequestHandlerFido2AndCosignTest {
                 .put("rpId", rpId)
                 .put("userVerificationRequired", false)
         ).ok()
+        assertEquals("the assertion must ask the owner for presence", 1, prompt.presenceAsked.get())
+        assertEquals("with verification off it must not ask for a biometric", 0, prompt.verificationAsked.get())
 
         val authData = Base64.getDecoder().decode(result.getString("authenticatorData"))
         assertEquals("authenticator data is 32 + 1 + 4 bytes", 37, authData.size)
@@ -317,6 +351,7 @@ class RequestHandlerFido2AndCosignTest {
 
         val first = assertionResult(credentialId)
         val second = assertionResult(credentialId)
+        assertEquals("each assertion must ask the owner for presence", 2, prompt.presenceAsked.get())
 
         assertEquals(1L, first.getLong("signCount"))
         assertEquals(2L, second.getLong("signCount"))
@@ -457,13 +492,14 @@ class RequestHandlerFido2AndCosignTest {
     /**
      * Co-signing is an Android-side extension: the desktop hands over a
      * content hash and the phone signs it only once the owner approves a
-     * prompt on the phone (#177). This suite's handler has no biometric
-     * launcher, so a well-formed request is refused with BIOMETRIC_FAILED and
-     * nothing is signed. The approved path, with its result shape, is pinned
-     * by the JVM test CosignRequestHandlerTest.
+     * prompt on the phone (#177). Sent to the handler with no biometric
+     * launcher ([promptlessHandler]), a well-formed request is refused with
+     * BIOMETRIC_FAILED and nothing is signed. The approved path, with its
+     * result shape, is pinned by the JVM test CosignRequestHandlerTest.
      */
     @Test
     fun cosignRequestWithNoApprovalPromptSignsNothing() {
+        promptless = true
         val keyId = generateSigningKey("cosign-$runId")
         val contentHash = MessageDigest.getInstance("SHA-256").digest("a witnessed document".toByteArray())
         val contentHashHex = contentHash.joinToString("") { "%02x".format(it) }
@@ -486,10 +522,13 @@ class RequestHandlerFido2AndCosignTest {
 
     /**
      * `keyId` is optional: the handler falls back to a stored signing key
-     * (never a FIDO2 key) rather than refusing the request as malformed.
+     * (never a FIDO2 key) rather than refusing the request as malformed. The
+     * promptless handler stops it at the approval step, which a request only
+     * reaches once a key was selected.
      */
     @Test
     fun cosignRequestFallsBackToAStoredSigningKey() {
+        promptless = true
         generateSigningKey("cosign-fallback-$runId")
         val contentHashHex = "ab".repeat(32)
 
@@ -699,7 +738,8 @@ class RequestHandlerFido2AndCosignTest {
     private fun dispatch(method: String, params: JSONObject?): Response {
         val request = Request(nextRequestId.getAndIncrement(), method, params)
         val caller = RequestHandler.servedConnection(SessionBindingProvider { null }, servedPeer, "test:connection")
-        return runBlocking(caller) { handler.handleRequest(request) }
+        val target = if (promptless) promptlessHandler else handler
+        return runBlocking(caller) { target.handleRequest(request) }
     }
 
     /**
