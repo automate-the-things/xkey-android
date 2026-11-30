@@ -21,12 +21,12 @@ import androidx.fragment.app.FragmentActivity
 import com.automatethethings.xkey.auth.PromptOwnership
 import com.automatethethings.xkey.testing.MainLooperWait
 import com.automatethethings.xkey.testing.ReleaseMocks
+import com.automatethethings.xkey.testing.ThreadWait
 import com.automatethethings.xkey.testing.releaseMocks
 import io.mockk.every
 import io.mockk.mockkConstructor
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.ExecutorCoroutineDispatcher
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
@@ -43,6 +43,8 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.Executor
+import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -63,8 +65,11 @@ class BiometricPromptCancellationTest {
     val releaseMocks = ReleaseMocks()
 
     private lateinit var activity: FragmentActivity
-    private lateinit var session: ExecutorCoroutineDispatcher
+    private lateinit var pool: ExecutorService
     private lateinit var scope: CoroutineScope
+
+    /** Tasks posted to the session thread and not yet finished. */
+    private val sessionTasks = AtomicInteger()
 
     /** What escaped into the coroutine machinery. */
     private val escaped = ConcurrentLinkedQueue<Throwable>()
@@ -72,16 +77,29 @@ class BiometricPromptCancellationTest {
     private val cancelCalls = AtomicInteger()
     private val cancelledOnMain = ConcurrentLinkedQueue<Boolean>()
 
+    /** Shows and dismissals of every prompt, in the order they ran. */
+    private val events = ConcurrentLinkedQueue<String>()
+
     @Before
     fun setUp() {
         activity = Robolectric.buildActivity(FragmentActivity::class.java).setup().get()
         mockkConstructor(BiometricPrompt::class)
         every { anyConstructed<BiometricPrompt>().authenticate(any<BiometricPrompt.PromptInfo>()) } answers {
-            shown.incrementAndGet()
+            events += "show ${shown.incrementAndGet()}"
         }
-        session = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        pool = Executors.newSingleThreadExecutor()
+        val session = Executor { task ->
+            sessionTasks.incrementAndGet()
+            pool.execute {
+                try {
+                    task.run()
+                } finally {
+                    sessionTasks.decrementAndGet()
+                }
+            }
+        }
         scope = CoroutineScope(
-            SupervisorJob() + session + CoroutineExceptionHandler { _, e -> escaped += e }
+            SupervisorJob() + session.asCoroutineDispatcher() + CoroutineExceptionHandler { _, e -> escaped += e }
         )
     }
 
@@ -89,7 +107,7 @@ class BiometricPromptCancellationTest {
     fun tearDown() {
         scope.cancel()
         MainLooperWait.holds { PromptOwnership.process.entries == 0 }
-        session.close()
+        pool.shutdown()
         releaseMocks()
     }
 
@@ -132,6 +150,63 @@ class BiometricPromptCancellationTest {
         MainLooperWait.until("the job completed") { job.isCompleted }
         MainLooperWait.until("the prompt was dismissed") { cancelCalls.get() == 1 }
         assertEquals("dismissed once, on the main thread", listOf(true), cancelledOnMain.toList())
+        assertTrue("nothing escaped the cancellation: ${escaped.toList()}", escaped.isEmpty())
+    }
+
+    @Test
+    fun `a prompt cancelled on the main thread is dismissed before the cancel returns`() {
+        every { anyConstructed<BiometricPrompt>().cancelAuthentication() } answers {
+            cancelCalls.incrementAndGet()
+            Unit
+        }
+        val job = showPrompt()
+
+        // This test runs on the main thread, as an activity's own cancel does.
+        job.cancel()
+
+        assertEquals("dismissed inline, not posted", 1, cancelCalls.get())
+        MainLooperWait.until("the job completed") { job.isCompleted }
+        assertTrue("nothing escaped the cancellation: ${escaped.toList()}", escaped.isEmpty())
+    }
+
+    /**
+     * Prompts on one activity share its biometric state: a dismissal that
+     * runs after the next prompt showed cancels that prompt. A cancelled
+     * prompt's turn therefore goes to the next only once its dismissal ran,
+     * also when the cancel comes from another thread and the dismissal has
+     * to be posted to the main thread.
+     */
+    @Test
+    fun `the next queued prompt shows only after the cancelled prompt's dismissal ran`() {
+        every { anyConstructed<BiometricPrompt>().cancelAuthentication() } answers {
+            events += "dismiss"
+            cancelCalls.incrementAndGet()
+            Unit
+        }
+        val first = showPrompt()
+        val second = scope.launch { BiometricHelper(activity).authenticateWithoutCrypto() }
+        MainLooperWait.until("the second prompt waits for its turn") {
+            PromptOwnership.process.entries == 2
+        }
+
+        // The session's own thread cancels, as CTAP CANCEL or a disconnect does.
+        val canceller = Thread { first.cancel() }
+        canceller.start()
+        canceller.join()
+        // Let the session thread run as far as it can before the main
+        // thread runs anything: what it does now, it does before the
+        // posted dismissal.
+        ThreadWait.until("the session thread ran all it could") { sessionTasks.get() == 0 }
+
+        MainLooperWait.until("the second prompt was shown") { shown.get() == 2 }
+        MainLooperWait.until("the first job completed") { first.isCompleted }
+        assertEquals(
+            "the first prompt was dismissed before the second showed",
+            listOf("show 1", "dismiss", "show 2"),
+            events.toList()
+        )
+        assertTrue("the second prompt still waits for its answer", second.isActive)
+        assertEquals("only the first prompt was dismissed", 1, cancelCalls.get())
         assertTrue("nothing escaped the cancellation: ${escaped.toList()}", escaped.isEmpty())
     }
 }
