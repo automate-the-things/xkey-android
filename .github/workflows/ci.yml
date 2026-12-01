@@ -572,6 +572,28 @@ jobs:
           cp scripts/testdata/code-review-v51218-tests.py "$d/testdata/"
           cp .github/workflows/code-review.yml "$d/code-review.yml"
           python3 -I "$d/testdata/code-review-v51218-tests.py"
+      # Supersede, scope and gate run inside the review job on GitHub (code-review v5.13.0).
+      # It loads the evaluator of code-review-v51210-tests.py from its own directory.
+      - name: Code review folded-job tests
+        run: python3 -I scripts/testdata/code-review-v5130-tests.py .github/workflows/code-review.yml
+      # The merge queue job reports Code Review on a queue entry (code-review v5.14.0).
+      # The copy reads code-review.yml beside its testdata directory, so it runs from that layout.
+      - name: Code review merge-queue tests
+        run: |
+          d=$(mktemp -d)
+          mkdir "$d/testdata"
+          cp scripts/testdata/code-review-v5140-tests.py "$d/testdata/"
+          cp .github/workflows/code-review.yml "$d/code-review.yml"
+          python3 -I "$d/testdata/code-review-v5140-tests.py"
+      # Merge queue trigger, queue concurrency, CI Gate and hosted runners (ci-template v1.64).
+      # The copy reads ci.yml beside its testdata directory, so it runs from that layout.
+      - name: CI merge-queue tests
+        run: |
+          d=$(mktemp -d)
+          mkdir "$d/testdata"
+          cp scripts/testdata/merge-queue-tests.py "$d/testdata/"
+          cp .github/workflows/ci.yml "$d/ci.yml"
+          python3 -I "$d/testdata/merge-queue-tests.py"
 
   # Every stage runs in the project's own devcontainer image and no other. One
   # image job builds the images once from build/docker/devcontainer/Dockerfile
