@@ -48,7 +48,10 @@ class AuthBoundKeyUseChokePointTest {
                 if (exempt[path]?.let { line.contains(it) } == true) continue
                 // The call is inside the retry's block: the nearest retry
                 // call before it opens a block still open at the call.
-                val start = retry.findAll(source.substring(0, call.range.first)).lastOrNull()?.range?.first
+                // Its arguments come first: a lambda among them (the use's
+                // bookkeeping) opens and closes before the block.
+                val start = retry.findAll(source.substring(0, call.range.first)).lastOrNull()?.range?.last
+                    ?.let { closingParen(source, it) }
                 if (start == null || !openAt(source, start, call.range.first)) unguarded += "$path: ${line.trim()}"
             }
         }
@@ -63,6 +66,18 @@ class AuthBoundKeyUseChokePointTest {
         assertTrue("the helper exists", helper >= 0)
         val body = handler.substring(helper, handler.indexOf("\n    }\n", helper))
         assertTrue("the helper runs the shared retry", body.contains("keystoreManager.useWithAuthentication("))
+    }
+
+    /** The index of the `)` closing the `(` at [open]. */
+    private fun closingParen(source: String, open: Int): Int {
+        var depth = 0
+        for (i in open until source.length) {
+            when (source[i]) {
+                '(' -> depth++
+                ')' -> if (--depth == 0) return i
+            }
+        }
+        return source.length
     }
 
     /** True when a brace opened after [from] is still open at [at]. */
