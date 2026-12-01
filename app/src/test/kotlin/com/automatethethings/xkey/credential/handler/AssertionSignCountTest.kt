@@ -204,18 +204,192 @@ class AssertionSignCountTest {
             "useGeneralKeyWithAuthentication takes the general-key gate",
             "withUsableGeneralKey(keyId)" in authenticated.substring(0, authenticated.indexOf("\n    }\n"))
         )
+        // A use is gated only inside the trailing lambda of a gate call (a
+        // gate's own argument list, such as useGeneralKeyWithAuthentication's
+        // record, is not the use), read in the code with its comments and
+        // string text blanked, however many lines the arguments take.
         val unguarded = root.walkTopDown()
             .filter { it.isFile && it.extension == "kt" }
             .flatMap { file ->
-                val lines = file.readLines()
-                lines.mapIndexedNotNull { i, line ->
-                    val code = line.substringBefore("//")
-                    val guarded = (maxOf(0, i - 2)..i).any { at -> gates.any { it in lines[at] } }
-                    if (call.containsMatchIn(code) && !guarded) "${file.name}:${i + 1}" else null
-                }
+                val text = file.readText()
+                val code = codeOnly(text)
+                val gated = gateBodies(code, gates)
+                call.findAll(code)
+                    .filter { use -> gated.none { use.range.first in it } }
+                    .map { use -> "${file.name}:${text.substring(0, use.range.first).count { it == '\n' } + 1}" }
             }
             .toList()
         assertEquals("a signature outside the material-use lock", emptyList<String>(), unguarded)
+    }
+
+    /**
+     * The sweep above counts a use as gated only inside a gate call's
+     * trailing lambda: not in the gate's own arguments, not after the gate
+     * returns, not in a gate's declaration, and a gate named in a comment or
+     * a string gates nothing.
+     */
+    @Test
+    fun `the material-use sweep reads a gate's trailing lambda`() {
+        val gates = listOf("withUsableKey(", "useGeneralKeyWithAuthentication(")
+        val source = """
+            |fun a() = useGeneralKeyWithAuthentication(
+            |    id, "decrypt", "decrypt data",
+            |    record = { made ->
+            |        log("${'$'}{made.size} {(")
+            |    }
+            |) { USE_GATED_1 }
+            |fun b() = useGeneralKeyWithAuthentication(id, "x", "y", record = { USE_IN_RECORD }) { it }
+            |fun c() { keyPolicyStore.withUsableKey(id, kind) { first(); USE_GATED_2 }; USE_AFTER_GATE }
+            |// withUsableKey(id, kind) {
+            |fun d() { USE_UNDER_COMMENT }
+            |fun e() { val s = "withUsableKey(id) {"; USE_AFTER_STRING }
+            |fun <T> withUsableKey(id: String) { USE_IN_DECLARATION }
+            |fun f() { val c = '{'; withUsableKey(id) { /* } */ USE_GATED_3 } }
+        """.trimMargin()
+        val code = codeOnly(source)
+        assertEquals("the code reading keeps every offset", source.length, code.length)
+        val gated = gateBodies(code, gates)
+        val outside = Regex("""USE_\w+""").findAll(code)
+            .filter { use -> gated.none { use.range.first in it } }
+            .map { it.value }
+            .toList()
+        assertEquals(
+            listOf("USE_IN_RECORD", "USE_AFTER_GATE", "USE_UNDER_COMMENT", "USE_AFTER_STRING", "USE_IN_DECLARATION"),
+            outside
+        )
+    }
+
+    /**
+     * [text] with its comments and string literal text blanked (newlines
+     * and string template expressions kept), so its brackets balance and a
+     * name in a comment or a string is not code. Offsets are unchanged.
+     */
+    private fun codeOnly(text: String): String {
+        val out = StringBuilder(text)
+        fun blank(from: Int, to: Int) {
+            for (k in from until minOf(to, text.length)) if (out[k] != '\n') out[k] = ' '
+        }
+        // Each open string template: whether its string is raw, and the
+        // brace depth its closing brace returns to.
+        val templates = ArrayDeque<Pair<Boolean, Int>>()
+        var mode = 0 // 0 code, 1 string, 2 raw string
+        var depth = 0
+        var i = 0
+        while (i < text.length) {
+            val c = text[i]
+            when (mode) {
+                0 -> when {
+                    text.startsWith("//", i) -> {
+                        val end = text.indexOf('\n', i).let { if (it < 0) text.length else it }
+                        blank(i, end)
+                        i = end
+                    }
+                    text.startsWith("/*", i) -> {
+                        var nested = 0
+                        var j = i
+                        while (j < text.length) {
+                            if (text.startsWith("/*", j)) {
+                                nested++
+                                j += 2
+                            } else if (text.startsWith("*/", j)) {
+                                nested--
+                                j += 2
+                                if (nested == 0) break
+                            } else {
+                                j++
+                            }
+                        }
+                        blank(i, j)
+                        i = j
+                    }
+                    text.startsWith("\"\"\"", i) -> {
+                        mode = 2
+                        i += 3
+                    }
+                    c == '"' -> {
+                        mode = 1
+                        i++
+                    }
+                    c == '\'' -> {
+                        var j = if (text.getOrNull(i + 1) == '\\') i + 3 else i + 2
+                        while (j < text.length && text[j] != '\'') j++
+                        blank(i, j + 1)
+                        i = j + 1
+                    }
+                    c == '{' -> {
+                        depth++
+                        i++
+                    }
+                    c == '}' -> {
+                        if (templates.isNotEmpty() && templates.last().second == depth) {
+                            mode = if (templates.removeLast().first) 2 else 1
+                            blank(i, i + 1)
+                        } else {
+                            depth--
+                        }
+                        i++
+                    }
+                    else -> i++
+                }
+                else -> when {
+                    mode == 1 && c == '\\' -> {
+                        blank(i, i + 2)
+                        i += 2
+                    }
+                    text.startsWith("\${", i) -> {
+                        templates.addLast((mode == 2) to depth)
+                        blank(i, i + 2)
+                        mode = 0
+                        i += 2
+                    }
+                    mode == 1 && c == '"' -> {
+                        mode = 0
+                        i++
+                    }
+                    mode == 2 && text.startsWith("\"\"\"", i) && !text.startsWith("\"\"\"\"", i) -> {
+                        mode = 0
+                        i += 3
+                    }
+                    else -> {
+                        blank(i, i + 1)
+                        i++
+                    }
+                }
+            }
+        }
+        return out.toString()
+    }
+
+    /**
+     * The offsets of each gate call's trailing lambda in [code] (read by
+     * [codeOnly]): a gate's declaration and its own argument list are not
+     * gated.
+     */
+    private fun gateBodies(code: String, gates: List<String>): List<IntRange> = gates.flatMap { gate ->
+        Regex("""(?<!\w)""" + Regex.escape(gate)).findAll(code).mapNotNull { at ->
+            val lineStart = code.lastIndexOf('\n', at.range.first) + 1
+            val before = code.substring(lineStart, at.range.first)
+            if (Regex("""\bfun\s+(<[^>]*>\s*)?([\w.<>?]+\.)?$""").containsMatchIn(before)) return@mapNotNull null
+            val close = matching(code, at.range.last, '(', ')') ?: return@mapNotNull null
+            var open = close + 1
+            while (open < code.length && code[open].isWhitespace()) open++
+            if (code.getOrNull(open) != '{') return@mapNotNull null
+            matching(code, open, '{', '}')?.let { open..it }
+        }.toList()
+    }
+
+    /** The offset of the bracket that closes the one at [open], or null. */
+    private fun matching(code: String, open: Int, opening: Char, closing: Char): Int? {
+        var depth = 0
+        for (i in open until code.length) {
+            if (code[i] == opening) {
+                depth++
+            } else if (code[i] == closing) {
+                depth--
+                if (depth == 0) return i
+            }
+        }
+        return null
     }
 
     private fun request(): ProviderGetCredentialRequest {
