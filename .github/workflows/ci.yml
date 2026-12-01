@@ -8,8 +8,9 @@
 # CI_PREFLIGHT_RUNS_ON (read again), for a push to main and a same-repository
 # pull request. merge_group and every other event stay ubuntu-latest. Without
 # `balanced`, preflight is ubuntu-latest on every event, as in v1.64.
-# (adapted: under `balanced` preflight takes the v1.63 main-only label and this
-# file's own runs-on from before v1.64, the v1.49 repo line: CI_PREFLIGHT_RUNS_ON
+# (adapted: under `balanced` preflight does not take the v1.63 main-only label,
+# which only its own step checks, see preflight. It takes this file's own
+# runs-on from before v1.64, the v1.49 repo line: CI_PREFLIGHT_RUNS_ON
 # when it is set, otherwise ubuntu-latest, never bigdisk by default. No `Runner
 # labels` step here, see v1.51; scripts/testdata/merge-queue-tests.py M7/M8
 # hold the cases.)
@@ -42,7 +43,7 @@
 # events do not change. A runner unit that carries a main label must not also
 # carry bigdisk or bigdisk-docker, or pull request jobs can take it.
 # (adapted: applied behind v1.64's CI_RUNNER_POOL switch; preflight's own
-# main-label runs-on is withdrawn by v1.64 and taken again by v1.65, see there.)
+# main-label runs-on is withdrawn by v1.64 and not taken by v1.65, see there.)
 # v1.62: in `Balanced runner pool`, when this repository's oldest queued
 # self-hosted job of either label (bigdisk, bigdisk-docker) has waited more
 # than WAIT_LIMIT (600 s) and the hosted pool has a free slot (H <
@@ -303,14 +304,20 @@ jobs:
     # pull_request) is withdrawn. Off github.com it is the forge's
     # ubuntu-latest label, as before.
     # v1.65 (the v1.64 defect): when the repository variable CI_RUNNER_POOL is
-    # `balanced`, preflight takes the v1.63 main-only label on a push to main
-    # and this file's runs-on from before v1.64 (CI_PREFLIGHT_RUNS_ON on a push
-    # to main or a same-repository pull request, read once, otherwise
-    # ubuntu-latest), so a balanced repository can keep its preflight out of
-    # the hosted queue. A merge_group run and every other event still take
-    # ubuntu-latest there. Without `balanced`, ubuntu-latest on every event,
-    # as in v1.64.
-    runs-on: ${{ vars.CI_RUNNER_POOL == 'balanced' && (github.server_url == 'https://github.com' && github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.CI_MAIN_RUNNER_LABEL && vars.CI_MAIN_RUNNER_LABEL_DOCKER && fromJSON(format('["self-hosted","linux","x64","{0}"]', vars.CI_MAIN_RUNNER_LABEL)) || github.server_url == 'https://github.com' && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON(vars.CI_PREFLIGHT_RUNS_ON || '"ubuntu-latest"') || 'ubuntu-latest') || 'ubuntu-latest' }}   # v1.65
+    # `balanced`, preflight takes this file's runs-on from before v1.64
+    # (CI_PREFLIGHT_RUNS_ON on a push to main or a same-repository pull
+    # request, read once, otherwise ubuntu-latest), so a balanced repository
+    # can keep its preflight out of the hosted queue. A merge_group run and
+    # every other event still take ubuntu-latest there. Without `balanced`,
+    # ubuntu-latest on every event, as in v1.64.
+    # Adapted: the template's v1.63 main-only label is not read here. Only
+    # the `Balanced runner pool` step below checks CI_MAIN_RUNNER_LABEL, and
+    # it runs inside this job, after runs-on is resolved: a label with a quote
+    # would break fromJSON when the job is scheduled, and any other bad label
+    # would leave preflight waiting for a runner that does not exist. The
+    # checked labels reach the image jobs and CI Gate through this job's
+    # runner and runner_docker outputs.
+    runs-on: ${{ vars.CI_RUNNER_POOL == 'balanced' && (github.server_url == 'https://github.com' && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON(vars.CI_PREFLIGHT_RUNS_ON || '"ubuntu-latest"') || 'ubuntu-latest') || 'ubuntu-latest' }}   # v1.65
     timeout-minutes: 10
     permissions:
       actions: read     # Balanced runner pool: list this repository's runs and jobs
