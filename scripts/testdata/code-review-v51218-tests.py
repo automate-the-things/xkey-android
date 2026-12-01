@@ -47,8 +47,9 @@ def evaluate(expr, ctx):
     return eval(py, {"__builtins__": {}})
 
 
-def ctx(server, action, pr=7, run_id=1001):
-    return {"github.server_url": server, "github.event.action": action,
+def ctx(server, action, pr=7, run_id=1001, event="pull_request_target"):
+    # v5.14.0: the group reads github.event_name (merge_group is alone).
+    return {"github.server_url": server, "github.event.action": action, "github.event_name": event,
             "github.event.pull_request.number": pr, "github.run_id": run_id}
 
 
@@ -59,7 +60,10 @@ def job(text, name):
 
 def main():
     text = open(CR).read()
-    check(text.startswith("# code-review-template: v5.12.18 --"), "V1 the header names v5.12.18")
+    # v5.13.0: line 1 moves on; V1 accepts v5.12.18 or a later version (V2 still
+    # requires the v5.12.18 entry).
+    check(re.match(r"# code-review-template: (v5\.12\.(1[89]|[2-9]\d)|v5\.(1[3-9]|[2-9]\d)\.\d+) --", text) is not None,
+          "V1 the header names v5.12.18 or later")
     check("# v5.12.18 (2026-11-29, Tenant Agent order 16:21Z (4)" in text, "V2 the header has the v5.12.18 entry")
 
     expr, cancel = workflow_group(text)
@@ -102,7 +106,11 @@ def main():
     # J: the job-level groups and the supersede job are unchanged.
     check("\n  supersede:\n" in text, "J1 the supersede job (v5.12.8) stays")
     rv = job(text, "review")
-    check("format('code-review-{0}-{1}', github.event.pull_request.number, github.event.pull_request.head.sha) }}\n      cancel-in-progress: false" in rv,
+    # v5.13.0: the review group gains a GitHub-only `gate-codex-` infix for a
+    # labeled event that requests no review (code-review-v5130-tests.py);
+    # every other event's group is v5.12.2's, still not cancelling.
+    check("${{ format('code-review-{0}{1}-{2}',\n" in rv
+          and "&& !startsWith(github.event.label.name, 'effort:') && 'gate-codex-' || '',\n        github.event.pull_request.number, github.event.pull_request.head.sha) }}\n      cancel-in-progress: false" in rv,
           "J2 the review job's per-PR-and-head group, not cancelling, is unchanged")
     gt = job(text, "gate")
     check("format('code-review-gate-{0}-{1}', github.event.pull_request.number, github.event.pull_request.head.sha) }}\n      cancel-in-progress: true" in gt,
