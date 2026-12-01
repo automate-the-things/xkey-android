@@ -1,5 +1,20 @@
-# ci-template: v1.65 — CI for a Kotlin/Gradle Android app, kept in step with a
+# ci-template: v1.66 — CI for a Kotlin/Gradle Android app, kept in step with a
 # shared template; change both together.
+# v1.66 (2026-12-01): under CI_RUNNER_POOL=balanced, preflight no longer takes
+# the main-only label: a push to main with CI_MAIN_RUNNER_LABEL and
+# CI_MAIN_RUNNER_LABEL_DOCKER both set runs preflight on ubuntu-latest, and
+# preflight's runs-on never reads the label's value. Also under `balanced`, a
+# merge_group run is placed like a trusted same-repository pull request, in
+# preflight's runs-on and in `Balanced runner pool` (the balance, on its
+# refs/heads/gh-readonly-queue/* ref). A queue entry is never a fork head. A
+# fork's pull request and every other non-PR event stay hosted, and without
+# `balanced` merge_group is hosted as in v1.64.
+# (adapted: preflight here never read the main-only label, see v1.65, so the
+# first change is already in place and its runs-on still reads no main-only
+# label; a push to main takes CI_PREFLIGHT_RUNS_ON or ubuntu-latest as in
+# v1.65. merge_group is added beside the same-repository pull request in that
+# runs-on and in the step's event filter. No `Runner labels` step here, see
+# v1.51; scripts/testdata/merge-queue-tests.py M7 holds the runs-on case.)
 # v1.65 (2026-12-01, the v1.64 defect: a balanced repository's preflight
 # waited in the hosted queue): when the repository variable CI_RUNNER_POOL is
 # `balanced`, preflight takes the v1.63 runs-on expression exactly: the
@@ -317,7 +332,14 @@ jobs:
     # would leave preflight waiting for a runner that does not exist. The
     # checked labels reach the image jobs and CI Gate through this job's
     # runner and runner_docker outputs.
-    runs-on: ${{ vars.CI_RUNNER_POOL == 'balanced' && (github.server_url == 'https://github.com' && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON(vars.CI_PREFLIGHT_RUNS_ON || '"ubuntu-latest"') || 'ubuntu-latest') || 'ubuntu-latest' }}   # v1.65
+    # v1.66: under `balanced`, a merge_group run is placed like a trusted
+    # same-repository pull request: CI_PREFLIGHT_RUNS_ON, otherwise
+    # ubuntu-latest. A queue entry is always a ref of this repository
+    # (refs/heads/gh-readonly-queue/...), never a fork head. A fork's pull
+    # request and every other non-PR event stay on ubuntu-latest. The
+    # template's other v1.66 change (no main-only label in preflight's
+    # runs-on) is already the case here, as above.
+    runs-on: ${{ vars.CI_RUNNER_POOL == 'balanced' && (github.server_url == 'https://github.com' && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || github.event_name == 'merge_group') && fromJSON(vars.CI_PREFLIGHT_RUNS_ON || '"ubuntu-latest"') || 'ubuntu-latest') || 'ubuntu-latest' }}   # v1.66
     timeout-minutes: 10
     permissions:
       actions: read     # Balanced runner pool: list this repository's runs and jobs
@@ -350,6 +372,9 @@ jobs:
       # CI_MAIN_RUNNER_LABEL_DOCKER both set and valid, it makes no call and
       # outputs [self-hosted, linux, x64, <each label>] with a ::notice.
       # Unset or empty is v1.62; an invalid value is v1.62 with a ::warning.
+      # v1.66: under `balanced`, a merge_group run on
+      # refs/heads/gh-readonly-queue/* is balanced like a same-repository pull
+      # request; any other non-PR event stays hosted.
       - name: Balanced runner pool
         id: runner
         env:
@@ -406,11 +431,15 @@ jobs:
                 exit 0
               fi ;;
           esac
-          # The self-hosted runners refuse every event but a push to main and a pull request.
+          # The self-hosted runners take a push to main, a pull request and
+          # (v1.66) a merge_group run on its queue ref,
+          # balanced below like a same-repository pull request: a queue ref
+          # is this repository's, never a fork head. Every other event stays
+          # hosted.
           case "$EVENT:$REF" in
-            push:refs/heads/main | pull_request:*) ;;
+            push:refs/heads/main | pull_request:* | merge_group:refs/heads/gh-readonly-queue/*) ;;
             *)
-              echo "::notice::runner selection: event $EVENT on $REF is not a push to main or a pull request, which the self-hosted runners refuse; every job of this run takes the GitHub-hosted default, ubuntu-latest"
+              echo "::notice::runner selection: event $EVENT on $REF is not a push to main, a pull request or a merge queue run, which the self-hosted runners refuse; every job of this run takes the GitHub-hosted default, ubuntu-latest"
               emit "$HOSTED" "$HOSTED"
               exit 0 ;;
           esac
@@ -620,6 +649,9 @@ jobs:
       # Every reader of review attempts knows the folded review job, and the queue job reads re-reviews and carried approvals (code-review v5.14.2).
       - name: Code review attempt reader tests
         run: python3 -I scripts/testdata/code-review-v5142-tests.py .github/workflows/code-review.yml
+      # A requested review cancelled before its guard started is a failed attempt (code-review v5.14.3).
+      - name: Code review cancelled-while-queued tests
+        run: python3 -I scripts/testdata/code-review-v5143-tests.py .github/workflows/code-review.yml
       # Merge queue trigger, queue concurrency, CI Gate and hosted runners (ci-template v1.64).
       # The copy reads ci.yml beside its testdata directory, so it runs from that layout.
       - name: CI merge-queue tests
