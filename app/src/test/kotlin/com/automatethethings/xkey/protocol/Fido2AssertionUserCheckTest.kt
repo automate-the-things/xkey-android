@@ -78,6 +78,9 @@ class Fido2AssertionUserCheckTest {
     @Volatile private var metadataCount = 0L
     @Volatile private var keyCount = 0L
 
+    /** The passkey row's sharing policy as stored now; a test may narrow it while a prompt waits. */
+    @Volatile private var sharing = SharingPolicyType.ALL_PEERS
+
     /** Every input the faked signers were asked to sign. */
     private val signed = mutableListOf<ByteArray>()
 
@@ -420,6 +423,53 @@ class Fido2AssertionUserCheckTest {
         assertEquals(7L, metadataCount)
     }
 
+    @Test
+    fun anAssertionWhosePasskeyWasMadePrivateAfterItSignedIsRefusedAndItsBytesWiped() = runTest {
+        perOperationKey()
+        val signature = byteArrayOf(0x30, 0x02, 0x01, 0x7F)
+        every { keystoreManager.verifiesUnder(APPROVED_DER, any(), null, any(), signature) } answers {
+            signed.any { it.contentEquals(arg<ByteArray>(3)) }
+        }
+        // The key-bound prompt signs, and while it waited for the owner the
+        // passkey's sharing was narrowed to private.
+        coEvery {
+            biometricLauncher.requestCryptoSignatureOnTurn(any(), any(), any(), any(), any(), any(), any(), any())
+        } coAnswers {
+            signed += secondArg<suspend () -> ByteArray>()()
+            sharing = SharingPolicyType.PRIVATE
+            signature
+        }
+        // What the assertion passes to the check after its prompt.
+        val released = mutableListOf<Any?>()
+        mockkStatic(HANDLER_FILE)
+        coEvery { releasedAfterPrompt<Any?>(any(), any()) } coAnswers {
+            released += firstArg<Any?>()
+            callOriginal()
+        }
+
+        val response = assertion(handler(), userVerificationRequired = true)
+
+        assertEquals(ErrorCodes.OPERATION_DENIED, response.error?.code)
+        assertNull("a refused assertion returned a result", response.result)
+        assertKeyBoundPrompts(1)
+        val result = released.single() ?: throw AssertionError("the assertion released nothing through the check")
+        val bytes = byteArraysOf(result)
+        val authData = bytes.singleOrNull { it !== signature }
+            ?: throw AssertionError("the refused result holds no one authenticator data: ${bytes.map { it.size }}")
+        assertTrue("the refused result holds the signature the prompt made", bytes.any { it === signature })
+        assertEquals("authenticator data is rpIdHash, flags and the counter", 37, authData.size)
+        assertTrue("a refused assertion's signature is wiped", signature.all { it == 0.toByte() })
+        assertTrue("a refused assertion's authenticator data is wiped", authData.all { it == 0.toByte() })
+    }
+
+    /** Every byte array [result] holds in its fields, whatever its class. */
+    private fun byteArraysOf(result: Any): List<ByteArray> =
+        generateSequence<Class<*>>(result.javaClass) { it.superclass }
+            .flatMap { it.declaredFields.asSequence() }
+            .filterNot { java.lang.reflect.Modifier.isStatic(it.modifiers) }
+            .mapNotNull { field -> field.isAccessible = true; field.get(result) as? ByteArray }
+            .toList()
+
     // -----------------------------------------------------------------
     // Helpers
     // -----------------------------------------------------------------
@@ -515,7 +565,7 @@ class Fido2AssertionUserCheckTest {
             every { rpId } returns RP_ID
             every { rpName } returns "Example"
             every { userId } returns "dXNlcg"
-            every { sharingPolicy } returns SharingPolicyType.ALL_PEERS
+            every { sharingPolicy } answers { sharing }
             every { biometricRequired } returns false
             every { signCount } answers { keyCount }
         }
@@ -528,6 +578,7 @@ class Fido2AssertionUserCheckTest {
 
     private companion object {
         const val ID = "credential-388"
+        const val HANDLER_FILE = "com.automatethethings.xkey.protocol.HandlerKt"
         const val RP_ID = "example.com"
         const val CONNECTION = "usb:one"
         const val NOW = 1_000_000L

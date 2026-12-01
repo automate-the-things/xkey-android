@@ -22,6 +22,7 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.drawable.BitmapDrawable
+import android.util.Base64
 import android.widget.ImageView
 import android.widget.Spinner
 import androidx.core.content.FileProvider
@@ -49,6 +50,7 @@ import com.automatethethings.xkey.audit.AuditLogDao
 import com.automatethethings.xkey.audit.AuditOperationType
 import com.automatethethings.xkey.crypto.KeystoreManager
 import com.automatethethings.xkey.media.ContentAuthenticityData
+import com.automatethethings.xkey.media.CoSignPayload
 import com.automatethethings.xkey.media.CoSignRequest
 import com.automatethethings.xkey.media.CoSignResponse
 import com.automatethethings.xkey.media.SignatureEntry
@@ -69,6 +71,10 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
 import java.io.FileOutputStream
+import java.security.KeyPair
+import java.security.KeyPairGenerator
+import java.security.Signature
+import java.security.spec.ECGenParameterSpec
 
 /**
  * The co-signing request and response flows of [CoSignActivity].
@@ -166,7 +172,7 @@ class CoSignFlowTest {
                     contentHash = contentHash,
                     signatures = listOf(
                         SignatureEntry(
-                            keyFingerprint = "fingerprint-$runId",
+                            keyFingerprint = creatorFingerprint,
                             signerName = signerName,
                             algorithm = KEY_ALGORITHM,
                             value = "c2lnbmF0dXJl",
@@ -334,7 +340,7 @@ class CoSignFlowTest {
         val scenario = launch()
         pickMedia(scenario, signedJpeg)
         assertShownTextInTree(scenario, "Hash: ${contentHash.take(HASH_PREVIEW_LENGTH)}...")
-        stubScanner(response(witnessFingerprint))
+        stubScanner(response(witnessKeys))
 
         clickClickableWithExactText(scenario, context.getString(R.string.cosign_scan_response))
         assertCoSignScannerLaunched()
@@ -351,7 +357,7 @@ class CoSignFlowTest {
         pickMedia(scenario, signedJpeg)
         assertShownTextInTree(scenario, "Hash: ${contentHash.take(HASH_PREVIEW_LENGTH)}...")
         val before = signedJpeg.readBytes()
-        stubScanner(response(creatorFingerprint))
+        stubScanner(response(creatorKeys))
 
         clickClickableWithExactText(scenario, context.getString(R.string.cosign_scan_response))
 
@@ -405,7 +411,7 @@ class CoSignFlowTest {
         clickClickableWithExactText(scenario, context.getString(R.string.cosign_scan_response))
         val scanner = awaitResumedScanner()
         recreateBehindTheScanner(scenario)
-        finishScanner(scanner, response(witnessFingerprint))
+        finishScanner(scanner, response(witnessKeys))
 
         assertAttestorSaved()
         assertShownTextInTree(scenario, context.getString(R.string.cosign_appended, witnessName))
@@ -437,20 +443,41 @@ class CoSignFlowTest {
     // Helpers: scanner
     // -----------------------------------------------------------------
 
-    private val creatorFingerprint get() = "fingerprint-$runId"
-    private val witnessFingerprint get() = "witness-fingerprint-$runId"
+    /**
+     * Software EC keys stand in for the creator's and the witness's phones: the
+     * owner accepts a response only if its public key matches its fingerprint
+     * and its signature verifies over this run's content hash.
+     */
+    private val creatorKeys: KeyPair by lazy { ecKeyPair() }
+    private val witnessKeys: KeyPair by lazy { ecKeyPair() }
+    private val creatorFingerprint get() = CoSignPayload.fingerprint(creatorKeys.public.encoded)
+    private val witnessFingerprint get() = CoSignPayload.fingerprint(witnessKeys.public.encoded)
     private val witnessName get() = "UITestWitness$runId"
 
     private fun request(hash: String): String =
         CoSignRequest(hash, "SHA-256", "owner-fingerprint-$runId").toJsonString()
 
-    private fun response(fingerprint: String): String =
-        CoSignResponse(
-            signature = "c2lnbmF0dXJl",
-            fingerprint = fingerprint,
+    private fun response(keys: KeyPair): String {
+        val signature = Signature.getInstance("SHA256withECDSA").run {
+            initSign(keys.private)
+            update(hexToBytes(contentHash))
+            sign()
+        }
+        return CoSignResponse(
+            signature = Base64.encodeToString(signature, Base64.NO_WRAP),
+            fingerprint = CoSignPayload.fingerprint(keys.public.encoded),
             signerName = witnessName,
-            algorithm = KEY_ALGORITHM
+            algorithm = KEY_ALGORITHM,
+            hash = contentHash,
+            publicKey = Base64.encodeToString(keys.public.encoded, Base64.NO_WRAP)
         ).toJsonString()
+    }
+
+    private fun ecKeyPair(): KeyPair =
+        KeyPairGenerator.getInstance("EC").apply { initialize(ECGenParameterSpec("secp256r1")) }.generateKeyPair()
+
+    private fun hexToBytes(hex: String): ByteArray =
+        ByteArray(hex.length / 2) { hex.substring(it * 2, it * 2 + 2).toInt(16).toByte() }
 
     /** Stubs [QrScannerActivity] to return [value] as a scan. */
     private fun stubScanner(value: String) {

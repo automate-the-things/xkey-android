@@ -2243,6 +2243,19 @@ class RequestHandler(
         val signParams = LocalSignParams.fromJson(params)
         // The requesting desktop, captured before anything can suspend.
         val caller = auditCaller()
+        // The usage record and audit entry of the signature, written inside
+        // the check after the prompt and before it decides, so nothing
+        // suspends between that check and the signature's release.
+        // signWithAlgorithm ran signAlgorithm (it refuses any other name).
+        val recordSignature: suspend (String, Long) -> Unit = { signAlgorithm, durationMs ->
+            keyDao.recordUsage(signParams.keyId)
+            logKeyUse(
+                KeyUse.SIGN, signParams.keyId,
+                executedAlgorithm = signAlgorithm,
+                durationMs = durationMs,
+                caller = caller
+            )
+        }
 
         // A legacy software Ed25519 key is listed and deleted only; it never signs.
         if (!keystoreManager.generalKeyExists(signParams.keyId) &&
@@ -2350,7 +2363,7 @@ class RequestHandler(
         }
 
         // The key is rechecked and signed with under its lock.
-        val (signAlgorithm, signature, durationMs) = useApprovedKeyOrAlias(selected, signParams.keyId) { signingKey ->
+        val (signAlgorithm, signature, _) = useApprovedKeyOrAlias(selected, signParams.keyId) { signingKey ->
             // `algorithm` is an optional override; default to the key's own
             // algorithm from the key store.
             val signAlgorithm = signParams.algorithm.ifEmpty {
@@ -2400,8 +2413,12 @@ class RequestHandler(
                     )
                 }
                 // The per-operation prompt checked the key before it showed.
-                val released = releasedAfterPrompt(signature) { refusePasskeySigning(signParams.keyId) }
-                return@useApprovedKeyOrAlias Triple(set.wireName, released, System.currentTimeMillis() - startTime)
+                val durationMs = System.currentTimeMillis() - startTime
+                val released = releasedAfterPrompt(signature) {
+                    recordSignature(set.wireName, durationMs)
+                    refusePasskeySigning(signParams.keyId)
+                }
+                return@useApprovedKeyOrAlias Triple(set.wireName, released, durationMs)
             }
             val jcaAlgorithm = KeystoreManager.jcaSignatureAlgorithm(signAlgorithm)
             val startTime = System.currentTimeMillis()
@@ -2426,21 +2443,13 @@ class RequestHandler(
                 }
             }
             // The per-operation prompt checked the key before it showed.
-            val released = releasedAfterPrompt(signature) { refusePasskeySigning(signParams.keyId) }
-            Triple(signAlgorithm, released, System.currentTimeMillis() - startTime)
+            val durationMs = System.currentTimeMillis() - startTime
+            val released = releasedAfterPrompt(signature) {
+                recordSignature(signAlgorithm, durationMs)
+                refusePasskeySigning(signParams.keyId)
+            }
+            Triple(signAlgorithm, released, durationMs)
         }
-
-        // Record usage
-        keyDao.recordUsage(signParams.keyId)
-
-        // Log signing request
-        // signWithAlgorithm ran signAlgorithm (it refuses any other name).
-        logKeyUse(
-            KeyUse.SIGN, signParams.keyId,
-            executedAlgorithm = signAlgorithm,
-            durationMs = durationMs,
-            caller = caller
-        )
 
         val result = LocalSignResult(
             signature = Base64.getEncoder().encodeToString(signature),
@@ -2472,18 +2481,22 @@ class RequestHandler(
         // The requesting desktop, captured before anything can suspend.
         val caller = auditCaller()
         val startTime = System.currentTimeMillis()
-        val decrypted = useGeneralKeyWithAuthentication(decryptParams.keyId, "decrypt", "decrypt data") { keystoreManager.rsaDecryptWithAlgorithm(decryptParams.keyId, ciphertext) }
-        val durationMs = System.currentTimeMillis() - startTime
-
-        keyDao.recordUsage(decryptParams.keyId)
-
-        // The OAEP parameters the cipher ran (KeystoreManager.rsaOaepSpec).
-        logKeyUse(
-            KeyUse.DECRYPT, decryptParams.keyId,
-            executedAlgorithm = decrypted.algorithm,
-            durationMs = durationMs,
-            caller = caller
-        )
+        // Recorded and audited inside the use, before the check after a
+        // prompt decides; nothing is written here once it has returned.
+        val decrypted = useGeneralKeyWithAuthentication(
+            decryptParams.keyId, "decrypt", "decrypt data",
+            record = { decrypted ->
+                val durationMs = System.currentTimeMillis() - startTime
+                keyDao.recordUsage(decryptParams.keyId)
+                // The OAEP parameters the cipher ran (KeystoreManager.rsaOaepSpec).
+                logKeyUse(
+                    KeyUse.DECRYPT, decryptParams.keyId,
+                    executedAlgorithm = decrypted.algorithm,
+                    durationMs = durationMs,
+                    caller = caller
+                )
+            }
+        ) { keystoreManager.rsaDecryptWithAlgorithm(decryptParams.keyId, ciphertext) }
 
         val result = LocalDecryptResult(
             plaintext = Base64.getEncoder().encodeToString(decrypted.plaintext)
@@ -2539,14 +2552,32 @@ class RequestHandler(
      * the one alias the operation uses): a key deleted and regenerated while
      * the prompt waited is refused with [ErrorCodes.OPERATION_DENIED], never
      * used under the authentication given for the other.
+     *
+     * Each run first checks that the requesting peer may use the key
+     * ([requireGeneralKeyUse]), and the second run's result leaves only
+     * through [releasedAfterPrompt], which makes that check again, with the
+     * key's row and use, once the prompt is over: a sharing edit or a delete
+     * that committed while the prompt waited releases nothing, and the bytes
+     * the use made are wiped.
+     *
+     * [record] writes the use's usage record and audit entry from its
+     * result. It runs here, inside the use gate, once the use made its
+     * result: on a prompted run, inside that check and before its decision,
+     * so nothing suspends between the check and the result's release. A
+     * sharing edit or a delete that commits while the use is recorded is
+     * refused by the check, never released; the caller records nothing after
+     * this returns (PostPromptChokePointTest).
      */
     private suspend fun <T> useGeneralKeyWithAuthentication(
         keyId: String,
         operationType: String,
         purpose: String,
+        record: suspend (T) -> Unit,
         use: suspend (com.automatethethings.xkey.crypto.KeyUsePermit) -> T
     ): T {
         val alias = KeystoreManager.generalKeyAlias(keyId)
+        // The requesting desktop, captured before anything can suspend.
+        val peer = currentPeerPublicKeyHex()
         // The snapshot is read inside the use gate, never before it: a key
         // deleted after dispatch is refused by the gate before its public key
         // (for a software key, its sealed material) is touched.
@@ -2557,21 +2588,52 @@ class RequestHandler(
             authenticate = { authenticateKeyUse(operationType, purpose) },
             use = { prompted ->
                 withUsableGeneralKey(keyId) { permit ->
+                    requireGeneralKeyUse(keyId, peer)
                     if (prompted) {
                         refuseKeyChangedDuringPrompt(keyId, alias, selectedRow, selectedDer, permit)
-                        use(permit)
+                        val made = use(permit)
+                        releasedAfterPrompt(made) {
+                            // The bookkeeping suspends, so it runs before the
+                            // decision below, never between it and the release;
+                            // a failure there wipes the result too.
+                            record(made)
+                            keyPolicyStore.requireUsable(keyId, com.automatethethings.xkey.crypto.UserKeyKind.GENERAL)
+                            refuseKeyChangedDuringPrompt(keyId, alias, selectedRow, selectedDer, permit)
+                            requireGeneralKeyUse(keyId, peer)
+                        }
                     } else {
-                        try {
+                        val made = try {
                             use(permit)
                         } catch (e: BiometricRequiredException) {
                             selectedRow = keyDao.getByKeyId(keyId)
                             selectedDer = keystoreManager.publicKeyDERAt(alias, permit)
                             throw e
                         }
+                        // Inside the use gate, as a software key's use is recorded.
+                        record(made)
+                        made
                     }
                 }
             }
         )
+    }
+
+    /**
+     * Refuses the use of the general key [keyId] by [peerPublicKeyHex] when
+     * its row is a passkey ([isPasskeyRow]) its sharing policy, as the store
+     * enforces it now, does not share with that peer. Any other general key,
+     * and one with no row (a symmetric key a desktop shared in), is the
+     * owner's to use as before; its ownership and deletion are the use gate's
+     * ([withUsableGeneralKey]).
+     */
+    private suspend fun requireGeneralKeyUse(keyId: String, peerPublicKeyHex: String?) {
+        val row = keyDao.getByKeyId(keyId) ?: return
+        if (isPasskeyRow(row) && !canShareKeyWithPeer(row, peerPublicKeyHex)) {
+            throw ProtocolException(
+                "Credential is not shareable with this peer",
+                errorCode = ErrorCodes.OPERATION_DENIED
+            )
+        }
     }
 
     /** Refuses a key that is not the one [selectedRow] and [selectedDer] read before the prompt. */
@@ -2691,8 +2753,10 @@ class RequestHandler(
         val caller = auditCaller()
 
         // Software-backed keys are operated on outside the Keystore, inside the key's use gate.
-        // Bad key material answers as the Keystore path does.
-        withUsableSoftwareKey(symParams.keyId, otherType = "HMAC", operation = "AES-GCM") { sw ->
+        // Bad key material answers as the Keystore path does. The callback
+        // returns the ciphertext; the response is built from it only once
+        // withUsableSoftwareKey has released it.
+        val softwareCiphertext = withUsableSoftwareKey(symParams.keyId, otherType = "HMAC", operation = "AES-GCM") { sw ->
             val (ct, swDurationMs) = timedSoftwareOp(::EncryptionException, "AES-GCM encryption failed", "invalid AES key") { com.automatethethings.xkey.crypto.SoftwareKeyOps.aesGcmEncrypt(sw.material, plaintext, aad) }
             keyDao.recordUsage(symParams.keyId)
             logKeyUse(
@@ -2702,25 +2766,31 @@ class RequestHandler(
                 caller = caller,
                 softwareKey = sw
             )
+            ct
+        }
+        if (softwareCiphertext != null) {
             return Response.success(
                 request.id,
-                LocalSymmetricResult(data = Base64.getEncoder().encodeToString(ct), payloadField = LocalSymmetricResult.FIELD_CIPHERTEXT).toJson()
+                LocalSymmetricResult(data = Base64.getEncoder().encodeToString(softwareCiphertext), payloadField = LocalSymmetricResult.FIELD_CIPHERTEXT).toJson()
             )
         }
 
         val startTime = System.currentTimeMillis()
-        val ciphertext = useGeneralKeyWithAuthentication(symParams.keyId, "symmetricEncrypt", "encrypt data") { keystoreManager.symmetricEncrypt(symParams.keyId, plaintext, aad) }
-        val durationMs = System.currentTimeMillis() - startTime
-
-        keyDao.recordUsage(symParams.keyId)
-
-        // Log encryption request
-        logKeyUse(
-            KeyUse.ENCRYPT, symParams.keyId,
-            executedAlgorithm = KeystoreManager.EXECUTED_AES_GCM,
-            durationMs = durationMs,
-            caller = caller
-        )
+        // Recorded and audited inside the use, before the check after a
+        // prompt decides; nothing is written here once it has returned.
+        val ciphertext = useGeneralKeyWithAuthentication(
+            symParams.keyId, "symmetricEncrypt", "encrypt data",
+            record = {
+                val durationMs = System.currentTimeMillis() - startTime
+                keyDao.recordUsage(symParams.keyId)
+                logKeyUse(
+                    KeyUse.ENCRYPT, symParams.keyId,
+                    executedAlgorithm = KeystoreManager.EXECUTED_AES_GCM,
+                    durationMs = durationMs,
+                    caller = caller
+                )
+            }
+        ) { keystoreManager.symmetricEncrypt(symParams.keyId, plaintext, aad) }
 
         val result = LocalSymmetricResult(
             data = Base64.getEncoder().encodeToString(ciphertext),
@@ -2752,7 +2822,9 @@ class RequestHandler(
 
         // Software-backed keys are operated on outside the Keystore, inside the key's use gate.
         // A tag mismatch or a short input answers as the Keystore path does.
-        withUsableSoftwareKey(symParams.keyId, otherType = "HMAC", operation = "AES-GCM") { sw ->
+        // The callback returns the plaintext; the response is built from it
+        // only once withUsableSoftwareKey has released it.
+        val softwarePlaintext = withUsableSoftwareKey(symParams.keyId, otherType = "HMAC", operation = "AES-GCM") { sw ->
             val (pt, swDurationMs) = timedSoftwareOp(::DecryptionException, "AES-GCM decryption failed", "ciphertext too short") { com.automatethethings.xkey.crypto.SoftwareKeyOps.aesGcmDecrypt(sw.material, ciphertext, aad) }
             keyDao.recordUsage(symParams.keyId)
             logKeyUse(
@@ -2762,25 +2834,31 @@ class RequestHandler(
                 caller = caller,
                 softwareKey = sw
             )
+            pt
+        }
+        if (softwarePlaintext != null) {
             return Response.success(
                 request.id,
-                LocalSymmetricResult(data = Base64.getEncoder().encodeToString(pt), payloadField = LocalSymmetricResult.FIELD_PLAINTEXT).toJson()
+                LocalSymmetricResult(data = Base64.getEncoder().encodeToString(softwarePlaintext), payloadField = LocalSymmetricResult.FIELD_PLAINTEXT).toJson()
             )
         }
 
         val startTime = System.currentTimeMillis()
-        val plaintext = useGeneralKeyWithAuthentication(symParams.keyId, "symmetricDecrypt", "decrypt data") { keystoreManager.symmetricDecrypt(symParams.keyId, ciphertext, aad) }
-        val durationMs = System.currentTimeMillis() - startTime
-
-        keyDao.recordUsage(symParams.keyId)
-
-        // Log decryption request
-        logKeyUse(
-            KeyUse.DECRYPT, symParams.keyId,
-            executedAlgorithm = KeystoreManager.EXECUTED_AES_GCM,
-            durationMs = durationMs,
-            caller = caller
-        )
+        // Recorded and audited inside the use, before the check after a
+        // prompt decides; nothing is written here once it has returned.
+        val plaintext = useGeneralKeyWithAuthentication(
+            symParams.keyId, "symmetricDecrypt", "decrypt data",
+            record = {
+                val durationMs = System.currentTimeMillis() - startTime
+                keyDao.recordUsage(symParams.keyId)
+                logKeyUse(
+                    KeyUse.DECRYPT, symParams.keyId,
+                    executedAlgorithm = KeystoreManager.EXECUTED_AES_GCM,
+                    durationMs = durationMs,
+                    caller = caller
+                )
+            }
+        ) { keystoreManager.symmetricDecrypt(symParams.keyId, ciphertext, aad) }
 
         val result = LocalSymmetricResult(
             data = Base64.getEncoder().encodeToString(plaintext),
@@ -2888,7 +2966,9 @@ class RequestHandler(
         val caller = auditCaller()
 
         // Software-backed keys are operated on outside the Keystore, inside the key's use gate.
-        withUsableSoftwareKey(hmacParams.keyId, otherType = "AES", operation = "HMAC") { sw ->
+        // The callback returns the MAC; the response is built from it only
+        // once withUsableSoftwareKey has released it.
+        val softwareMac = withUsableSoftwareKey(hmacParams.keyId, otherType = "AES", operation = "HMAC") { sw ->
             val (swMac, swDurationMs) = timed { com.automatethethings.xkey.crypto.SoftwareKeyOps.hmac(sw.material, hmacData, sw.algorithm) }
             keyDao.recordUsage(hmacParams.keyId)
             // The MAC and the data stay out of the entry.
@@ -2899,25 +2979,33 @@ class RequestHandler(
                 caller = caller,
                 softwareKey = sw
             )
+            swMac
+        }
+        if (softwareMac != null) {
             return Response.success(
                 request.id,
-                LocalHMACResult(mac = Base64.getEncoder().encodeToString(swMac)).toJson()
+                LocalHMACResult(mac = Base64.getEncoder().encodeToString(softwareMac)).toJson()
             )
         }
 
         val startTime = System.currentTimeMillis()
         // A key made under required user verification is bound to user
         // authentication: a lapsed window gets one prompt, then the MAC.
-        val hmac = useGeneralKeyWithAuthentication(hmacParams.keyId, "hmac", "compute a MAC") { keystoreManager.computeHMACWithAlgorithm(hmacParams.keyId, hmacData) }
-        val durationMs = System.currentTimeMillis() - startTime
-
-        keyDao.recordUsage(hmacParams.keyId)
-        logKeyUse(
-            KeyUse.HMAC, hmacParams.keyId,
-            executedAlgorithm = hmac.algorithm,
-            durationMs = durationMs,
-            caller = caller
-        )
+        // Recorded and audited inside the use, before the check after a
+        // prompt decides; nothing is written here once it has returned.
+        val hmac = useGeneralKeyWithAuthentication(
+            hmacParams.keyId, "hmac", "compute a MAC",
+            record = { hmac ->
+                val durationMs = System.currentTimeMillis() - startTime
+                keyDao.recordUsage(hmacParams.keyId)
+                logKeyUse(
+                    KeyUse.HMAC, hmacParams.keyId,
+                    executedAlgorithm = hmac.algorithm,
+                    durationMs = durationMs,
+                    caller = caller
+                )
+            }
+        ) { keystoreManager.computeHMACWithAlgorithm(hmacParams.keyId, hmacData) }
 
         val result = LocalHMACResult(
             mac = Base64.getEncoder().encodeToString(hmac.mac)
@@ -2949,18 +3037,22 @@ class RequestHandler(
         val peerPublicKey = decodeBase64Strict("peerPublicKey", ecdhParams.peerPublicKey)
         val caller = auditCaller()
         val startTime = System.currentTimeMillis()
-        val sharedSecret = useGeneralKeyWithAuthentication(ecdhParams.keyId, "ecdh", "agree a key") { keystoreManager.performECDH(ecdhParams.keyId, peerPublicKey) }
-        val durationMs = System.currentTimeMillis() - startTime
-
-        keyDao.recordUsage(ecdhParams.keyId)
-
-        // Log the key agreement; the shared secret and peer key stay out of it.
-        logKeyUse(
-            KeyUse.KEY_DERIVATION, ecdhParams.keyId,
-            executedAlgorithm = KeystoreManager.EXECUTED_ECDH,
-            durationMs = durationMs,
-            caller = caller
-        )
+        // Recorded and audited inside the use, before the check after a
+        // prompt decides; nothing is written here once it has returned.
+        val sharedSecret = useGeneralKeyWithAuthentication(
+            ecdhParams.keyId, "ecdh", "agree a key",
+            record = {
+                val durationMs = System.currentTimeMillis() - startTime
+                keyDao.recordUsage(ecdhParams.keyId)
+                // Log the key agreement; the shared secret and peer key stay out of it.
+                logKeyUse(
+                    KeyUse.KEY_DERIVATION, ecdhParams.keyId,
+                    executedAlgorithm = KeystoreManager.EXECUTED_ECDH,
+                    durationMs = durationMs,
+                    caller = caller
+                )
+            }
+        ) { keystoreManager.performECDH(ecdhParams.keyId, peerPublicKey) }
 
         val result = LocalECDHResult(
             sharedSecret = Base64.getEncoder().encodeToString(sharedSecret)
@@ -3072,22 +3164,46 @@ class RequestHandler(
      * A record with no row, read inside the gate, is used only when it is
      * one a desktop shared in ([requireSoftwareKeyRowOrClass]); an orphan
      * has no policy to enforce and is refused, its material zeroed.
+     *
+     * The requesting peer may use the key as the Keystore path of the same
+     * operation allows ([requireGeneralKeyUse]): a passkey row is held to its
+     * sharing policy inside the gate and again in the check after the prompt.
+     *
+     * [use] makes the operation's output, records the use and returns the
+     * output here; it never builds the response nor returns out of its
+     * handler, and is crossinline (a suspend type, so it may record and log)
+     * so the compiler refuses a return that would leave past the check below. When the user was checked for this
+     * use, the output is released only through [releasedAfterPrompt], after
+     * every suspending call [use] made, and is wiped on a refusal; the
+     * handler builds its response from what this returns.
      */
     private suspend inline fun <T> withUsableSoftwareKey(
         keyId: String,
         otherType: String,
         operation: String,
-        use: (com.automatethethings.xkey.crypto.SoftwareKey) -> T
+        crossinline use: suspend (com.automatethethings.xkey.crypto.SoftwareKey) -> T
     ): T? {
+        // The requesting desktop, captured before anything can suspend.
+        val peer = currentPeerPublicKeyHex()
         val approved = checkSoftwareKeyUser(keyId, operation)
-        return withUsableGeneralKey(keyId) {
+        val result = withUsableGeneralKey(keyId) {
             requireSoftwareKeyUserChecked(keyId, approved, operation)
+            requireGeneralKeyUse(keyId, peer)
             com.automatethethings.xkey.crypto.SoftwareKeyStore(context).get(keyId)?.useAndZero { sw ->
                 requireSoftwareKeyRowOrClass(keyId, sw, operation)
                 requireSoftwareKeyType(sw, otherType = otherType, operation = operation)
                 requireKnownSoftwareAlgorithm(sw, operation = operation)
                 use(sw)
             }
+        }
+        // A use that followed the user check is released only through the
+        // check after the prompt: the key still there, usable, the row the
+        // user approved, and still this peer's to use.
+        if (approved == null) return result
+        return releasedAfterPrompt(result) {
+            keyPolicyStore.requireUsable(keyId, com.automatethethings.xkey.crypto.UserKeyKind.GENERAL)
+            requireSoftwareKeyUserChecked(keyId, approved, operation)
+            requireGeneralKeyUse(keyId, peer)
         }
     }
 
@@ -4798,7 +4914,7 @@ class RequestHandler(
         passkeyKind: com.automatethethings.xkey.crypto.UserKeyKind,
         peerPublicKeyHex: String?,
         assertionParams: LocalSignFido2AssertionParams
-    ): Triple<Long, ByteArray, ByteArray> {
+    ): SignedAssertion {
         val entity = asApproved.row
         val keyId = entity.keyId
         val launcher = biometricLauncher ?: throw ProtocolException(
@@ -4965,7 +5081,7 @@ class RequestHandler(
             // credential and its sharing as stored now, before release. The
             // key's lock, held here, keeps its material in place; its row's
             // sharing and the peer's grant take no lock, so read them again.
-            releasedAfterPrompt(Triple(signCount, authData, signature)) {
+            releasedAfterPrompt(SignedAssertion(signCount, authData, signature)) {
                 val stored = keyDao.getByKeyId(keyId)?.takeIf { it.isSameKeyAs(current.row) }
                     ?: throw ProtocolException(
                         "Key $keyId changed while its approval waited",
@@ -6197,8 +6313,11 @@ class RequestHandler(
         // rechecked and used under its lock, so nothing replaces it meanwhile.
         return useApprovedKey(asApproved) { approvedKey ->
             // Under the material-use lock and its deleted-key recheck (#255
-            // review): a key deleted while the prompt waited is refused.
-            val signatureBytes = withUsableGeneralKey(approvedKey.row.keyId) { if (promptSignature != null) {
+            // review): a key deleted while the prompt waited is refused. The
+            // signature leaves only through the check after the prompt: the
+            // peer is still paired and the key is still there, usable and the
+            // one approved, as the store holds them once the prompt is over.
+            val signatureBytes = releasedAfterPrompt(withUsableGeneralKey(approvedKey.row.keyId) { if (promptSignature != null) {
                 // The prompt signed with whatever key its alias held by then:
                 // only the approved key's signature over this hash is answered.
                 if (!signedBy(publicKeyDer, jcaAlgorithm!!, hashBytes, promptSignature)) {
@@ -6223,7 +6342,20 @@ class RequestHandler(
                         "Co-sign failed: ${e.message}"
                     )
                 }
-            } }
+            } }) {
+                requirePairedPeer("Co-signing")
+                keyPolicyStore.requireUsable(approvedKey.row.keyId, com.automatethethings.xkey.crypto.UserKeyKind.GENERAL)
+                val current = keyDao.getByKeyId(approvedKey.row.keyId) ?: throw ProtocolException(
+                    "Key ${approvedKey.row.keyId} was deleted while its approval waited",
+                    errorCode = ErrorCodes.KEY_NOT_FOUND
+                )
+                if (!current.isSameKeyAs(approvedKey.row)) {
+                    throw ProtocolException(
+                        "Key ${approvedKey.row.keyId} changed while its approval waited",
+                        errorCode = ErrorCodes.OPERATION_DENIED
+                    )
+                }
+            }
             // The fingerprint answered is of the key approved and rechecked.
             val fingerprint = computeFingerprint(publicKeyDer)
 
@@ -6678,10 +6810,19 @@ class RequestHandler(
 }
 
 /**
- * The one check after a prompt. Every path that shows the owner a prompt
- * and then releases what a key made under it (a signature, an assertion, a
- * decryption or a derived secret) passes that result through here once the
- * prompt has returned and before the result leaves the phone.
+ * The one check after a prompt. Each path that shows the owner a prompt
+ * and then releases what a key made under it passes that result through
+ * here once the prompt has returned and before the result leaves the phone:
+ * - a passkey assertion over JSON-RPC (signWithBiometric, signRpcAssertion)
+ *   and over BLE (AndroidFidoCredentialBackend.signSelected);
+ * - local.sign of a general key (handleLocalSign);
+ * - local.decrypt, local.symmetricEncrypt, local.symmetricDecrypt,
+ *   local.hmac and local.ecdh with a key whose window the prompt opened
+ *   (useGeneralKeyWithAuthentication);
+ * - a software key's use after its user check (withUsableSoftwareKey);
+ * - cosign.request (handleCosignRequest).
+ * PostPromptChokePointTest finds every prompt in the app and fails on one
+ * that is neither routed here nor listed with the reason it needs no check.
  *
  * A sharing edit (a policy narrowed to private, a peer's grant withdrawn)
  * and a key's deletion take neither the key's lock nor its use, so either
@@ -6690,16 +6831,54 @@ class RequestHandler(
  * the store as it is now (the credential is still there and usable, and the
  * requesting peer may still use it), never from a row read before the
  * prompt, and throws the refusal the check before the prompt gives. On a
- * refusal the result is dropped, wiped when it is bytes, and never returned.
+ * refusal the result is wiped ([wipeOfRefusedResult]) and never returned.
+ * A result of a type with no wipe is refused before the check runs, on
+ * every pass, so a key use that adds one fails in the first test that
+ * reaches it, never by leaving its bytes in memory on a refusal.
  */
 internal suspend fun <T> releasedAfterPrompt(result: T, stillAllowed: suspend () -> Unit): T {
+    val wipe = wipeOfRefusedResult(result)
     try {
         stillAllowed()
     } catch (e: Throwable) {
-        (result as? ByteArray)?.fill(0)
+        wipe()
         throw e
     }
     return result
+}
+
+/**
+ * How [releasedAfterPrompt] wipes [result] when it is refused: every byte
+ * array it holds is zeroed. Each type a key use passes there has a branch
+ * here; null is a use that made nothing. Any other type throws, whether or
+ * not it would be refused: its secret bytes would otherwise stay in memory.
+ * PostPromptChokePointTest lists every call with its result type and fails
+ * on a call whose type has no wipe here.
+ */
+internal fun wipeOfRefusedResult(result: Any?): () -> Unit = when (result) {
+    null -> ({})
+    is ByteArray -> ({ result.fill(0) })
+    is com.automatethethings.xkey.crypto.HmacResult -> ({ result.mac.fill(0) })
+    is com.automatethethings.xkey.crypto.DecryptResult -> ({ result.plaintext.fill(0) })
+    is SignedAssertion -> ({
+        result.authenticatorData.fill(0)
+        result.signature.fill(0)
+    })
+    else -> throw IllegalStateException(
+        "${result.javaClass.name} reaches the check after the prompt with no wipe for a refusal"
+    )
+}
+
+/**
+ * One RPC passkey assertion as signed: the counter it took, its
+ * authenticator data and the signature over that data and the client data
+ * hash. It is released only through [releasedAfterPrompt], which wipes both
+ * arrays on a refusal.
+ */
+internal class SignedAssertion(val signCount: Long, val authenticatorData: ByteArray, val signature: ByteArray) {
+    operator fun component1(): Long = signCount
+    operator fun component2(): ByteArray = authenticatorData
+    operator fun component3(): ByteArray = signature
 }
 
 /**

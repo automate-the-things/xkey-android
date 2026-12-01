@@ -16,6 +16,9 @@ package com.automatethethings.xkey.media
 
 import org.json.JSONException
 import org.json.JSONObject
+import java.security.KeyFactory
+import java.security.MessageDigest
+import java.security.spec.X509EncodedKeySpec
 import java.time.Clock
 import java.time.Instant
 import java.util.Base64
@@ -50,15 +53,23 @@ data class CoSignRequest(
 }
 
 /**
- * The witness's co-sign response QR: `{"v":1,"sig","fp","name","alg"}`.
+ * The witness's co-sign response QR:
+ * `{"v":1,"sig","fp","name","alg","hash","pub"}`.
  *
- * [signature] is the base64 signature over the request's digest bytes.
+ * [signature] is the base64 signature over the request's digest bytes;
+ * [hash] is that request's [CoSignRequest.contentHash], so the response
+ * names the request it answers; [publicKey] is the witness key's base64
+ * SPKI DER, whose [CoSignPayload.fingerprint] is [fingerprint]. The owner
+ * appends the co-signature only once [CoSignPayload.acceptResponse] has
+ * checked all three against the request it is showing.
  */
 data class CoSignResponse(
     val signature: String,
     val fingerprint: String,
     val signerName: String,
-    val algorithm: String
+    val algorithm: String,
+    val hash: String,
+    val publicKey: String
 ) {
     fun toJsonString(): String = JSONObject().apply {
         put("v", CoSignPayload.VERSION)
@@ -66,10 +77,12 @@ data class CoSignResponse(
         put("fp", fingerprint)
         put("name", signerName)
         put("alg", algorithm)
+        put("hash", hash)
+        put("pub", publicKey)
     }.toString()
 
     /** The co-signature as an ATTESTOR entry, timestamped (ISO-8601) by [clock]. */
-    fun toAttestorEntry(clock: Clock): SignatureEntry = SignatureEntry(
+    internal fun toAttestorEntry(clock: Clock): SignatureEntry = SignatureEntry(
         keyFingerprint = fingerprint,
         signerName = signerName,
         algorithm = algorithm,
@@ -77,6 +90,29 @@ data class CoSignResponse(
         timestamp = Instant.now(clock).toString(),
         role = SignerRole.ATTESTOR
     )
+}
+
+/** Why a response that parsed is not a co-signature of the request it is checked against. */
+enum class CoSignRefusal {
+    /** The response names another request's hash. */
+    OTHER_REQUEST,
+
+    /** The response's public key is not SPKI DER the verifier reads. */
+    INVALID_PUBLIC_KEY,
+
+    /** The response's fingerprint is not its public key's. */
+    FINGERPRINT_MISMATCH,
+
+    /** The signature does not verify under the public key over the request's hash. */
+    BAD_SIGNATURE,
+}
+
+/** The outcome of [CoSignPayload.acceptResponse]. */
+sealed class CoSignAcceptance {
+    /** The co-signature checked against its request, as the ATTESTOR entry to append. */
+    data class Accepted(val entry: SignatureEntry) : CoSignAcceptance()
+
+    data class Refused(val reason: CoSignRefusal) : CoSignAcceptance()
 }
 
 /** Why a scanned co-sign payload was refused. */
@@ -98,6 +134,12 @@ sealed class CoSignPayloadError {
 
     /** The response's signature is not base64. */
     data object InvalidSignature : CoSignPayloadError()
+
+    /**
+     * The response lacks [field] (`hash` or `pub`), which binds it to its
+     * request: it comes from a witness app older than this one.
+     */
+    data class WitnessTooOld(val field: String) : CoSignPayloadError()
 }
 
 sealed class CoSignParseResult<out T> {
@@ -112,7 +154,11 @@ sealed class CoSignAppendResult {
     data class DuplicateSigner(val fingerprint: String) : CoSignAppendResult()
 }
 
-/** Parses the co-sign QR payloads and appends a witness co-signature. Pure: no Android APIs. */
+/**
+ * Parses the co-sign QR payloads, checks a witness's response against the
+ * request it answers and appends the co-signature. Only the signature check
+ * ([SignatureVerifier]) touches an Android API.
+ */
 object CoSignPayload {
     const val VERSION = 1
 
@@ -145,8 +191,54 @@ object CoSignPayload {
         val fp = field(json, "fp") ?: return missing("fp")
         val name = field(json, "name") ?: return missing("name")
         val alg = field(json, "alg") ?: return missing("alg")
+        val hash = field(json, "hash") ?: return failed(CoSignPayloadError.WitnessTooOld("hash"))
+        val pub = field(json, "pub") ?: return failed(CoSignPayloadError.WitnessTooOld("pub"))
         if (!isBase64(sig)) return failed(CoSignPayloadError.InvalidSignature)
-        return CoSignParseResult.Ok(CoSignResponse(sig, fp, name, alg))
+        if (hash.length !in DIGEST_HEX_LENGTH.values || !LOWER_HEX.matches(hash)) {
+            return failed(CoSignPayloadError.InvalidHash)
+        }
+        return CoSignParseResult.Ok(CoSignResponse(sig, fp, name, alg, hash, pub))
+    }
+
+    /**
+     * The one check before a co-signature is appended: [response] is
+     * accepted only when it names [requestHash], the hash of the request QR
+     * the owner is showing; its fingerprint is its public key's
+     * ([fingerprint]); and its signature verifies under that key over
+     * [requestHash]'s digest bytes ([SignatureVerifier]). A response to
+     * another request, from another key or not signed over this hash is
+     * refused, and [appendAttestor] never sees it.
+     */
+    fun acceptResponse(response: CoSignResponse, requestHash: String, clock: Clock): CoSignAcceptance {
+        if (response.hash != requestHash.lowercase()) return CoSignAcceptance.Refused(CoSignRefusal.OTHER_REQUEST)
+        val publicKeyDer = try {
+            Base64.getDecoder().decode(response.publicKey)
+        } catch (_: IllegalArgumentException) {
+            return CoSignAcceptance.Refused(CoSignRefusal.INVALID_PUBLIC_KEY)
+        }
+        if (!isSpki(publicKeyDer)) return CoSignAcceptance.Refused(CoSignRefusal.INVALID_PUBLIC_KEY)
+        if (!fingerprint(publicKeyDer).equals(response.fingerprint, ignoreCase = true)) {
+            return CoSignAcceptance.Refused(CoSignRefusal.FINGERPRINT_MISMATCH)
+        }
+        val signature = Base64.getDecoder().decode(response.signature)
+        val digest = SignatureVerifier.hexToBytes(requestHash.lowercase())
+        if (!SignatureVerifier.verify(publicKeyDer, digest, signature, response.algorithm)) {
+            return CoSignAcceptance.Refused(CoSignRefusal.BAD_SIGNATURE)
+        }
+        return CoSignAcceptance.Accepted(response.toAttestorEntry(clock))
+    }
+
+    /** A key's fingerprint: the lowercase hex SHA-256 of its SPKI DER, as a witness names its key. */
+    fun fingerprint(publicKeyDer: ByteArray): String =
+        MessageDigest.getInstance("SHA-256").digest(publicKeyDer).joinToString("") { "%02x".format(it) }
+
+    private fun isSpki(der: ByteArray): Boolean = listOf("EC", "RSA").any { type ->
+        try {
+            KeyFactory.getInstance(type).generatePublic(X509EncodedKeySpec(der))
+            true
+        } catch (_: Exception) {
+            false
+        }
     }
 
     /**

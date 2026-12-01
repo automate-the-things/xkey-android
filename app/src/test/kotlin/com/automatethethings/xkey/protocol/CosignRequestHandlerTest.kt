@@ -826,6 +826,59 @@ class CosignRequestHandlerTest {
         assertNothingSigned()
     }
 
+    /**
+     * The peer is decided again once the prompt returns: a peer unpaired
+     * while the owner looked at its co-sign gets no co-signature, though the
+     * owner approved the prompt that went up for it.
+     */
+    @Test
+    fun `a peer unpaired while its approval waits is answered no co-signature`() = runTest {
+        val paired = mutableSetOf(blePeerHex)
+        val repo = mockk<PairedDeviceRepository>()
+        every { repo.isDeviceKnown(any()) } answers { firstArg<String>() in paired }
+        val handler = RequestHandler(
+            context = context,
+            keystoreManager = keystoreManager,
+            biometricLauncher = launcher,
+            sessionAuthManager = null,
+            pairedDeviceRepository = repo
+        )
+        screen.autoAnswer = null
+        val response = async { handler.onConnection(blePeerHex, request()) }
+        runCurrent()
+        checkNotNull(screen.visible) { "the co-sign's prompt is up" }
+        paired.remove(blePeerHex)
+        screen.answer(approved = true)
+        runCurrent()
+
+        val answered = response.getCompleted()
+        assertError(ErrorCodes.OPERATION_DENIED, answered)
+        assertNull("no co-signature for an unpaired peer", answered.result)
+    }
+
+    @Test
+    fun `a peer still paired when its approval lands is answered its co-signature`() = runTest {
+        val repo = mockk<PairedDeviceRepository>()
+        every { repo.isDeviceKnown(any()) } answers { firstArg<String>() == blePeerHex }
+        val handler = RequestHandler(
+            context = context,
+            keystoreManager = keystoreManager,
+            biometricLauncher = launcher,
+            sessionAuthManager = null,
+            pairedDeviceRepository = repo
+        )
+        screen.autoAnswer = null
+        val response = async { handler.onConnection(blePeerHex, request()) }
+        runCurrent()
+        checkNotNull(screen.visible) { "the co-sign's prompt is up" }
+        screen.answer(approved = true)
+        runCurrent()
+
+        val answered = response.getCompleted()
+        assertNull("no error expected: ${answered.error?.message}", answered.error)
+        assertTrue("the co-signature is answered", answered.result?.has("signature") == true)
+    }
+
     @Test
     fun `a signing key replaced under its id while its approval waits signs nothing`() = runTest {
         val replaced = signingKey.copy(id = signingKey.id + 1, publicKeyDer = ByteArray(91) { 9 })

@@ -43,15 +43,16 @@ import androidx.lifecycle.lifecycleScope
 import com.automatethethings.xkey.R
 import com.automatethethings.xkey.audit.AuditLogger
 import com.automatethethings.xkey.crypto.KeystoreManager
+import com.automatethethings.xkey.media.CoSignAcceptance
 import com.automatethethings.xkey.media.CoSignAppendResult
 import com.automatethethings.xkey.media.CoSignParseResult
 import com.automatethethings.xkey.media.CoSignPayload
 import com.automatethethings.xkey.media.CoSignPayloadError
+import com.automatethethings.xkey.media.CoSignRefusal
 import com.automatethethings.xkey.media.CoSignRequest
 import com.automatethethings.xkey.media.CoSignResponse
 import com.automatethethings.xkey.media.ContentAuthenticityData
 import com.automatethethings.xkey.media.MediaHasher
-import com.automatethethings.xkey.media.SignatureEntry
 import com.automatethethings.xkey.media.XmpMetadataHelper
 import com.automatethethings.xkey.qr.QrCodeGenerator
 import com.automatethethings.xkey.storage.XKeyDatabase
@@ -746,7 +747,7 @@ class CoSignActivity : AppCompatActivity() {
                     }
                     return@launch
                 }
-                val fingerprint = MediaHasher.hashBytes(pubKeyDer)
+                val fingerprint = CoSignPayload.fingerprint(pubKeyDer)
 
                 // A key that needs authentication gets a prompt, on the one
                 // turn its use holds, under the material-use lock and its
@@ -773,7 +774,11 @@ class CoSignActivity : AppCompatActivity() {
                     signature = signatureBase64,
                     fingerprint = fingerprint,
                     signerName = keyEntity.label,
-                    algorithm = keyEntity.algorithm
+                    algorithm = keyEntity.algorithm,
+                    // The request answered and the key that answers it, so
+                    // the owner can bind this response to its request.
+                    hash = request.contentHash,
+                    publicKey = android.util.Base64.encodeToString(pubKeyDer, android.util.Base64.NO_WRAP)
                 ).toJsonString()
 
                 val bitmap = QrCodeGenerator.generate(responsePayload, dpToPx(256))
@@ -870,11 +875,13 @@ class CoSignActivity : AppCompatActivity() {
                 return
             }
         }
-        // A response answers the request QR shown for the selected media. The
-        // response does not carry the hash it signed, so it is bound here: no
+        // A response answers the request QR shown for the selected media: no
         // request shown for this selection (none yet, or one for a file
-        // selected before) means no append. The append then checks that the
-        // file still has the hash that request carried.
+        // selected before) means no append. The response names the hash it
+        // signed and carries its key, and is accepted only when that hash is
+        // the shown request's, its fingerprint is its key's and its signature
+        // verifies over the hash. The append then checks that the file still
+        // has that hash.
         val selection = currentMedia()
         val requestHash = currentRequestHash()
         if (requestHash == null) {
@@ -885,14 +892,25 @@ class CoSignActivity : AppCompatActivity() {
             ).show()
             return
         }
-        val entry = response.toAttestorEntry(Clock.systemUTC())
+        val accepted = when (val checked = CoSignPayload.acceptResponse(response, requestHash, Clock.systemUTC())) {
+            is CoSignAcceptance.Accepted -> checked
+            is CoSignAcceptance.Refused -> {
+                Snackbar.make(
+                    rootLayout,
+                    getString(R.string.cosign_response_refused, refusalText(checked.reason)),
+                    Snackbar.LENGTH_LONG
+                ).show()
+                return
+            }
+        }
+        val entry = accepted.entry
         val pendingLoad = mediaLoad
 
         lifecycleScope.launch(Dispatchers.IO) {
             try {
                 // A reload that finished after the append would show the old signatures.
                 pendingLoad?.join()
-                val result = appendToMedia(uri, entry, requestHash)
+                val result = appendToMedia(uri, accepted, requestHash)
                 withContext(Dispatchers.Main) {
                     // The file was written; another file selected meanwhile keeps its own card.
                     if (!isCurrentMedia(selection)) return@withContext
@@ -931,14 +949,17 @@ class CoSignActivity : AppCompatActivity() {
     }
 
     /**
-     * Appends [entry] to the media at [uri]: copies it to a temp file under
+     * Appends the co-signature [accepted] (checked against its request by
+     * [CoSignPayload.acceptResponse]; nothing else is appended) to the media
+     * at [uri]: copies it to a temp file under
      * cacheDir, checks the file's own signature data for a duplicate signer,
      * appends, and writes the file back over [uri]. The temp file is always
      * deleted. A duplicate leaves the media untouched, and so does a file
      * whose content hash is not [requestHash], the hash the answered request
      * QR carried.
      */
-    private fun appendToMedia(uri: Uri, entry: SignatureEntry, requestHash: String): CoSignAppendResult {
+    private fun appendToMedia(uri: Uri, accepted: CoSignAcceptance.Accepted, requestHash: String): CoSignAppendResult {
+        val entry = accepted.entry
         val temp = File.createTempFile("cosign-", ".jpg", cacheDir)
         try {
             val input = contentResolver.openInputStream(uri)
@@ -970,6 +991,14 @@ class CoSignActivity : AppCompatActivity() {
         is CoSignPayloadError.UnsupportedHashAlgorithm -> getString(R.string.cosign_error_hash_algorithm, error.algorithm)
         CoSignPayloadError.InvalidHash -> getString(R.string.cosign_error_hash)
         CoSignPayloadError.InvalidSignature -> getString(R.string.cosign_error_signature)
+        is CoSignPayloadError.WitnessTooOld -> getString(R.string.cosign_error_witness_too_old, error.field)
+    }
+
+    private fun refusalText(reason: CoSignRefusal): String = when (reason) {
+        CoSignRefusal.OTHER_REQUEST -> getString(R.string.cosign_error_other_request)
+        CoSignRefusal.INVALID_PUBLIC_KEY -> getString(R.string.cosign_error_public_key)
+        CoSignRefusal.FINGERPRINT_MISMATCH -> getString(R.string.cosign_error_fingerprint)
+        CoSignRefusal.BAD_SIGNATURE -> getString(R.string.cosign_error_bad_signature)
     }
 
     private fun loadSigningKeys() {
