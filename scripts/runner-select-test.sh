@@ -115,11 +115,19 @@ pick "a same-repository pull_request_target" hosted no pull_request_target "${M}
 pick "a schedule run" hosted no schedule "${M}" "" "" ""
 pick "a workflow_dispatch run" hosted no workflow_dispatch "${M}" "" "" ""
 pick "a push to another branch" hosted no push refs/heads/topic "" "" ""
+# v1.66 under balanced: a merge_group run on its queue ref is balanced like a
+# same-repository pull request; off a queue ref it stays hosted with no call.
+Q=refs/heads/gh-readonly-queue/main/pr-1-0123456789abcdef0123456789abcdef01234567
+pick "balanced: a merge_group run, an idle repository: self-hosted" self yes merge_group "${Q}" "" "" ""
+pick "balanced: a merge_group run, hosted busier: self-hosted" self yes merge_group "${Q}" "" "" "h h h"
+pick "balanced: a merge_group run, the self-hosted pool busier: hosted by the balance" hosted yes merge_group "${Q}" "" "" "h s1"
+pick "balanced: a merge_group run off a queue ref stays hosted" hosted no merge_group "${M}" "" "" ""
 # v1.63 under balanced: valid main-only labels take a push to main with no
 # call; a label with a quote is refused and the push balances as before.
 extra=(POOL=balanced ML=main-a MLD=main-b)
 pick "balanced: a push to main with the main labels set takes main-a" main no push "${M}" "" "" ""
 pick "balanced: a pull request does not take the main labels" self yes pull_request refs/pull/1/merge o/r "" ""
+pick "balanced: a merge_group run does not take the main labels" self yes merge_group "${Q}" "" "" ""
 extra=(POOL=balanced 'ML=main"a' MLD=main-b)
 pick "balanced: a main label with a quote is refused, the push balances" self yes push "${M}" "" "" ""
 # v1.64: without CI_RUNNER_POOL=balanced every event is hosted with no call,
@@ -128,6 +136,7 @@ pick "balanced: a main label with a quote is refused, the push balances" self ye
 extra=()
 pick "CI_RUNNER_POOL unset: an idle repository's push to main stays hosted" hosted no push "${M}" "" "" ""
 pick "CI_RUNNER_POOL unset: a same-repository pull request stays hosted" hosted no pull_request refs/pull/1/merge o/r "" ""
+pick "CI_RUNNER_POOL unset: a merge_group run stays hosted" hosted no merge_group "${Q}" "" "" ""
 pick "CI_RUNNER_POOL unset: a push to main with hosted busier stays hosted" hosted no push "${M}" "" "" "h h h"
 extra=(ML=main-a MLD=main-b)
 pick "CI_RUNNER_POOL unset: a push to main with the main labels set stays hosted" hosted no push "${M}" "" "" ""
@@ -139,12 +148,12 @@ extra=(POOL=hosted)
 pick "CI_RUNNER_POOL hosted: a same-repository pull request stays hosted" hosted no pull_request refs/pull/1/merge o/r "" ""
 extra=()
 
-# preflight takes CI_PREFLIGHT_RUNS_ON only on a push to main or a
-# same-repository pull_request, and only under CI_RUNNER_POOL=balanced
-# (v1.65); otherwise ubuntu-latest. It never reads the main-only labels,
-# which its own step checks after runs-on is resolved.
+# preflight takes CI_PREFLIGHT_RUNS_ON only on a push to main, a
+# same-repository pull_request or (v1.66) a merge_group run, and only under
+# CI_RUNNER_POOL=balanced (v1.65); otherwise ubuntu-latest. It never reads
+# the main-only labels, which its own step checks after runs-on is resolved.
 pre=$(awk '/^  preflight:$/ { job = 1; next } job && /^    runs-on:/ { print; exit }' "${CI}")
-clause="((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON(vars.CI_PREFLIGHT_RUNS_ON || '\"ubuntu-latest\"')"
+clause="((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || github.event_name == 'merge_group') && fromJSON(vars.CI_PREFLIGHT_RUNS_ON || '\"ubuntu-latest\"')"
 if printf '%s\n' "${pre}" | grep -qF "    runs-on: \${{ vars.CI_RUNNER_POOL == 'balanced' && (" &&
 	printf '%s\n' "${pre}" | grep -qF "|| 'ubuntu-latest') || 'ubuntu-latest' }}"; then
 	pass "preflight's runs-on is ubuntu-latest unless CI_RUNNER_POOL is balanced"
@@ -157,7 +166,7 @@ else
 	pass "preflight's runs-on reads no main-only label"
 fi
 if printf '%s\n' "${pre}" | grep -qF "${clause}"; then
-	pass "preflight's runs-on takes the variable only on a push to main or a same-repository pull_request"
+	pass "preflight's runs-on takes the variable only on a push to main, a same-repository pull_request or a merge_group run"
 else
 	fail "preflight's runs-on does not carry ${clause}"
 fi
