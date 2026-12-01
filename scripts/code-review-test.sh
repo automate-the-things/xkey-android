@@ -553,6 +553,11 @@ live_pr() { # author head-repo: the live PR into main of o/r, labelled for revie
 }
 TRUSTED_AUTHORS=$(sed -n "s/^  TRUSTED_AUTHORS: '\(.*\)'$/\1/p" "${WORKFLOW}")
 TRUSTED_PR=$(sed -n "s/^  TRUSTED_PR: '\(.*\)'$/\1/p" "${WORKFLOW}")
+# v5.14.2: the workflow's reader of a run's review attempts, which the gate
+# and the handoff read through the environment.
+ATTEMPT_JQ=$(jq -Rrs 'capture("\n  CODEX_ATTEMPT_JQ: [|]\n(?<b>(?:    [^\n]*\n|\n)+?)(?=  \\S|\\S)").b
+	| split("\n") | map(.[4:]) | join("\n")' "${WORKFLOW}") || fatal "the workflow's attempt reader is unread"
+[ -n "${ATTEMPT_JQ}" ] || fatal "the workflow's attempt reader is empty"
 gate_setup() { # a code change, no twin, no verdict
 	rm -rf "${G}"
 	mkdir -p "${G}"
@@ -563,6 +568,9 @@ gate_setup() { # a code change, no twin, no verdict
 	gput /pulls/12 "$(live_pr xkey-android-agent[bot] o/r)"
 	gput "${REVIEWS}" '[]'
 	gput "/pulls/12/reviews?&per_page=100&page=2" '[]'
+	# v5.14.2: the head's runs, which the gate reads for a review attempt on an
+	# approval: none but this one.
+	gput "/actions/workflows/3/runs?head_sha=${SHA}&per_page=100" '{"total_count": 0, "workflow_runs": []}'
 }
 grun() { gruns "$1" "$2:$3"; } # list-path run-id title
 gruns() { # list-path id:title...
@@ -577,7 +585,7 @@ gate_run() {
 	OUT=$(cd "${G}" && PATH="${T}/gbin:${PATH}" G="${G}" GH_API_TOKEN=t FORGE=github REVIEWER="${REVIEWER}" \
 		REPO_API="${GAPI}" PR_NUM=12 EVENT_SHA="${SHA}" BASE_SHA="${OTHER_SHA}" BASE_REF=main \
 		NON_CODE_PATHS='^docs/.+$' ROW_BRANCH='^row/[0-9]+-' HEAD_REF=row/1-x TRUSTED_AUTHORS="${TRUSTED_AUTHORS}" TRUSTED_PR="${TRUSTED_PR}" SCOPE_RESULT=success \
-		REVIEW_RESULT=skipped GITHUB_RUN_ID=500 bash "${T}/gate.sh" 2>&1) || RC=$?
+		REVIEW_RESULT=skipped GITHUB_RUN_ID=500 CODEX_ATTEMPT_JQ="${ATTEMPT_JQ}" bash "${T}/gate.sh" 2>&1) || RC=$?
 }
 reads() { jq -Rrs --arg p "$1" 'split("\n") | map(select(. == $p)) | length' "${G}/urls"; }
 twin_msg() { echo "the Codex review of ${SHA} runs in run $1; that run's gate posts this head's check (verdict here: $2;"; }
@@ -813,7 +821,7 @@ rr_run() {
 	RC=0
 	OUT=$(cd "${G}" && PATH="${T}/gbin:${PATH}" G="${G}" GH_API_TOKEN=t REPO_API="${GAPI}" \
 		PR_NUM=12 EVENT_SHA="${SHA}" BASE_REF=main GITHUB_RUN_ID=500 HANDOFF_POLL_S=7 HANDOFF_WAIT_S="${RR_WAIT:-20}" \
-		bash "${T}/rerun.sh" 2>&1) || RC=$?
+		CODEX_ATTEMPT_JQ="${ATTEMPT_JQ}" bash "${T}/rerun.sh" 2>&1) || RC=$?
 }
 rr_next() { mkdir -p "${G}/next"; printf '%s\n' "$2" > "${G}/next/$(gkey "$1").json"; } # path body, after the first sleep
 rr_jobs() { # run-id review-status gate-status gate-conclusion
@@ -1045,15 +1053,21 @@ for broken in /pulls/12 /actions/runs/600 "$(sup_list pending)" "/actions/runs/5
 done
 
 # ---- I: which jobs take a runner, and the gate's name (v5.12.9 - v5.12.11) -
-# Each job's `if:` and the gate's `name:` are read from the workflow and
-# translated to jq: paths gain a leading dot, && and || become and/or,
-# contains(), !contains(), startsWith() and always() become jq, and the
-# name's `C && 'A' || 'B'` becomes `if C then "A" else "B" end`. Each is
-# then evaluated against an event context. The translator knows only these
-# forms: anything else left in the text fails jq, and the case with it.
+# Each job's `if:` and the gate's and the review job's `name:` are read from
+# the workflow and translated to jq: paths gain a leading dot, && and || become
+# and/or, contains(), !contains(), startsWith(), always() and !cancelled()
+# become jq, and a name's `C && 'A' || 'B'` becomes `if C then "A" else "B"
+# end`. Each is then evaluated against an event context. The translator knows
+# only these forms: anything else left in the text fails jq, and the case with
+# it. v5.13.0 folds supersede, scope and the gate into the review job on
+# GitHub for a head in this repository: that job then takes the required
+# context's name (CX below) and runs on every non-draft event, and supersede,
+# scope and the gate run only for a fork head or off GitHub. The required
+# context is whichever of the gate and the review job carries that name.
 gh2jq() { # expression text on stdin -> jq program
 	jq -Rrs '
 		gsub("\\$\\{\\{|\\}\\}"; "")
+		| gsub("!cancelled\\(\\)"; "true")
 		| gsub("(?<![\\w./])(?<p>(github|needs)\\.)"; ".\(.p)")
 		| gsub("!contains\\((?<p>[a-z_.]+)\\.\\*\\.name, (?<v>\\x27[^\\x27]*\\x27)\\)"; "(any(\(.p)[]?; .name == \(.v)) | not)")
 		| gsub("contains\\((?<p>[a-z_.]+)\\.\\*\\.name, (?<v>\\x27[^\\x27]*\\x27)\\)"; "any(\(.p)[]?; .name == \(.v))")
@@ -1067,64 +1081,94 @@ job_if() {
 		split("\n  \($j):\n") | if length != 2 then error("job \($j) not found once") else .[1] end
 		| capture("\n    if: (>-\n(?<f>(      [^\n]*\n)+)|(?<l>[^\n]*)\n)") | (.f // .l)' "${WORKFLOW}" | gh2jq
 }
-extract gname "${WORKFLOW}" $'\n    name: >-\n      ${{ ' $' }}\n    needs: [scope, review]\n' "the gate's name"
+# The gate's name, read in the gate job (v5.14.0's queue job has a folded
+# name of its own, as does the review job): the gate job's text from F, with
+# the line break before its first line put back.
+printf '\n%s' "${gjob}" > "${T}/gjob.txt"
+extract gname "${T}/gjob.txt" $'\n    name: >-\n      ${{ ' $' }}\n    needs: [scope, review]\n' "the gate's name"
 gname_jq=$(jq -nr --arg n "${gname}" '$n | gsub("\n *"; " ") | capture("^(?<c>.*) && \\x27(?<a>[^\\x27]*)\\x27 \\|\\| \\x27(?<b>[^\\x27]*)\\x27$")
 	| "if \(.c) then \"\(.a)\" else \"\(.b)\" end"') || fatal "the gate's name is not C && 'A' || 'B'"
 gname_jq=$(gh2jq <<<"${gname_jq}")
+# The review job's name (v5.13.0), read in the review job.
+extract rjob "${WORKFLOW}" $'\n  review:\n' $'\n  review-opencode:\n' "the review job"
+printf '\n%s' "${rjob}" > "${T}/rjob.txt"
+extract rname "${T}/rjob.txt" $'\n    name: >-\n      ${{ ' $' }}\n' "the review job's name"
+rname_jq=$(jq -nr --arg n "${rname}" '$n | gsub("\n *"; " ") | capture("^(?<c>.*) && \\x27(?<a>[^\\x27]*)\\x27 \\|\\| \\x27(?<b>[^\\x27]*)\\x27$")
+	| "if \(.c) then \"\(.a)\" else \"\(.b)\" end"') || fatal "the review job's name is not C && 'A' || 'B'"
+rname_jq=$(gh2jq <<<"${rname_jq}")
 IF_SUP=$(job_if supersede) IF_SCOPE=$(job_if scope) IF_REVIEW=$(job_if review)
 IF_OPEN=$(job_if review-opencode) IF_GATE=$(job_if gate)
-check "I the gate's if: is the draft clause alone" \
-	"$(jq -Rrs --arg s $'\n    if: >-\n      always() && github.event.pull_request.draft != true\n    # v5.12.2' 'split($s) | length - 1' "${WORKFLOW}")" 1
-# ctx SERVER ACTION LABEL DRAFT: an event on PR 12 (labels code-review and
-# task:ready, plus LABEL when it is added), its head in this repository.
+# v5.14.0 adds the merge_group clause and v5.13.0 the clause for a head the
+# review job does not fold (a fork, or off GitHub) to the draft clause.
+check "I the gate's if: is the draft clause, the merge_group clause and the unfolded heads alone" \
+	"$(jq -Rrs --arg s $'\n    if: >-\n      always() && github.event_name != \'merge_group\'\n      && github.event.pull_request.draft != true\n      && (github.server_url != \'https://github.com\'\n      || github.event.pull_request.head.repo.full_name != github.repository)\n    # v5.12.2' 'split($s) | length - 1' "${WORKFLOW}")" 1
+# ctx SERVER ACTION LABEL DRAFT [HEAD]: a pull_request_target event on PR 12
+# (labels code-review and task:ready, plus LABEL when it is added), its head in
+# HEAD (this repository by default), after a scope job that succeeded.
 ctx() {
-	jq -cn --arg srv "$1" --arg a "$2" --arg l "$3" --argjson d "$4" '{
-		github: {server_url: $srv, repository: "o/r", event: ({action: $a,
-			pull_request: {draft: $d, state: "open", head: {repo: {full_name: "o/r"}},
+	jq -cn --arg srv "$1" --arg a "$2" --arg l "$3" --argjson d "$4" --arg h "${5:-o/r}" '{
+		github: {server_url: $srv, repository: "o/r", event_name: "pull_request_target", event: ({action: $a,
+			pull_request: {draft: $d, state: "open", head: {repo: {full_name: $h}},
 				labels: ([{name: "code-review"}, {name: "task:ready"}] + (if $l == "" then [] else [{name: $l}] end) | unique)}}
 			+ (if $a == "labeled" then {label: {name: $l}} else {} end))},
-		needs: {scope: {outputs: {skip: "false", code: "true", row: "true"}}, review: {outputs: {agent: "opencode"}}}}'
+		needs: {scope: {result: "success", outputs: {skip: "false", code: "true", row: "true"}}, review: {outputs: {agent: "opencode"}}}}'
 }
 b01() { if [ "$1" = true ]; then echo 1; else echo 0; fi; }
-# jobs_for SERVER ACTION LABEL DRAFT: "scope review opencode supersede gate:name"
+# jobs_for SERVER ACTION LABEL DRAFT [HEAD]:
+# "scope review opencode supersede gate:gate-name:review-name"
 jobs_for() {
 	local c
 	c=$(ctx "$@")
-	printf '%s %s %s %s %s:%s' \
+	printf '%s %s %s %s %s:%s:%s' \
 		"$(b01 "$(jq -n --argjson x "$c" "\$x | (${IF_SCOPE})")")" \
 		"$(b01 "$(jq -n --argjson x "$c" "\$x | (${IF_REVIEW})")")" \
 		"$(b01 "$(jq -n --argjson x "$c" "\$x | (${IF_OPEN})")")" \
 		"$(b01 "$(jq -n --argjson x "$c" "\$x | (${IF_SUP})")")" \
 		"$(b01 "$(jq -n --argjson x "$c" "\$x | (${IF_GATE})")")" \
-		"$(jq -nr --argjson x "$c" "\$x | (${gname_jq})")"
+		"$(jq -nr --argjson x "$c" "\$x | (${gname_jq})")" \
+		"$(jq -nr --argjson x "$c" "\$x | (${rname_jq})")"
 }
 GH=https://github.com GT=https://gitea.example.org
-CX="Code Review (codex)" NR="Code Review (not requested)"
+CX="Code Review (codex)" NR="Code Review (not requested)" RV="Codex review"
 dsfx() { if [ "$1" = true ]; then echo " (draft)"; fi; }
-# event (action/label/draft) -> want on github.com
+# event (action/label/draft) -> want on github.com, a head in this repository:
+# the folded review job runs on every non-draft event as the required context
+# (v5.13.0); scope, supersede and the gate stay off.
 while IFS='|' read -r ev want; do
 	IFS=/ read -r a l d <<<"${ev}"
 	check "I github.com ${a}${l:+ ${l}}$(dsfx "${d}")" "$(jobs_for "${GH}" "${a}" "${l}" "${d}")" "${want}"
 done <<EOF
-opened//false|1 1 0 0 1:${CX}
-opened//true|0 0 0 0 0:${NR}
-ready_for_review//false|1 1 0 0 1:${CX}
-synchronize//false|1 1 0 1 1:${CX}
-synchronize//true|0 0 0 0 0:${NR}
-reopened//false|1 1 0 1 1:${CX}
-reopened//true|0 0 0 0 0:${NR}
-labeled/code-review/false|1 1 0 0 1:${CX}
-labeled/task:ready/false|1 1 0 0 1:${CX}
-labeled/agent:opencode/false|1 1 0 0 1:${CX}
-labeled/model:gpt-x/false|1 1 0 0 1:${CX}
-labeled/effort:high/false|1 1 0 0 1:${CX}
-labeled/dept:software/false|1 0 0 0 1:${CX}
-labeled/ci:full/false|1 0 0 0 1:${CX}
-labeled/task:in-progress/false|1 0 0 0 1:${CX}
-labeled/needs-owner/false|1 0 0 0 1:${CX}
-labeled/needs-coordinator/false|1 0 0 0 1:${CX}
-labeled/code-review/true|0 0 0 0 0:${NR}
-labeled/dept:software/true|0 0 0 0 0:${NR}
+opened//false|0 1 0 0 0:${NR}:${CX}
+opened//true|0 0 0 0 0:${NR}:${RV}
+ready_for_review//false|0 1 0 0 0:${NR}:${CX}
+synchronize//false|0 1 0 0 0:${NR}:${CX}
+synchronize//true|0 0 0 0 0:${NR}:${RV}
+reopened//false|0 1 0 0 0:${NR}:${CX}
+reopened//true|0 0 0 0 0:${NR}:${RV}
+labeled/code-review/false|0 1 0 0 0:${NR}:${CX}
+labeled/task:ready/false|0 1 0 0 0:${NR}:${CX}
+labeled/agent:opencode/false|0 1 0 0 0:${NR}:${CX}
+labeled/model:gpt-x/false|0 1 0 0 0:${NR}:${CX}
+labeled/effort:high/false|0 1 0 0 0:${NR}:${CX}
+labeled/dept:software/false|0 1 0 0 0:${NR}:${CX}
+labeled/ci:full/false|0 1 0 0 0:${NR}:${CX}
+labeled/task:in-progress/false|0 1 0 0 0:${NR}:${CX}
+labeled/needs-owner/false|0 1 0 0 0:${NR}:${CX}
+labeled/needs-coordinator/false|0 1 0 0 0:${NR}:${CX}
+labeled/code-review/true|0 0 0 0 0:${NR}:${RV}
+labeled/dept:software/true|0 0 0 0 0:${NR}:${RV}
+EOF
+# A fork's head on github.com is not folded (v5.13.0): scope, supersede (on a
+# synchronize or reopened) and the gate run, the gate as the required context.
+while IFS='|' read -r ev want; do
+	IFS=/ read -r a l d <<<"${ev}"
+	check "I github.com fork ${a}${l:+ ${l}}$(dsfx "${d}")" "$(jobs_for "${GH}" "${a}" "${l}" "${d}" fork/r)" "${want}"
+done <<EOF
+opened//false|1 0 0 0 1:${CX}:${RV}
+synchronize//false|1 0 0 1 1:${CX}:${RV}
+reopened//false|1 0 0 1 1:${CX}:${RV}
+labeled/dept:software/false|1 0 0 0 1:${CX}:${RV}
+synchronize//true|0 0 0 0 0:${NR}:${RV}
 EOF
 # The opencode job (Gitea only) keeps the shared condition; supersede never
 # runs off GitHub.
@@ -1132,35 +1176,55 @@ while IFS='|' read -r ev want; do
 	IFS=/ read -r a l d <<<"${ev}"
 	check "I gitea ${a}${l:+ ${l}}$(dsfx "${d}")" "$(jobs_for "${GT}" "${a}" "${l}" "${d}")" "${want}"
 done <<EOF
-opened//false|1 1 1 0 1:${CX}
-synchronize//false|1 1 1 0 1:${CX}
-labeled/agent:opencode/false|1 1 1 0 1:${CX}
-labeled/dept:software/false|1 0 0 0 1:${CX}
-opened//true|0 0 0 0 0:${NR}
+opened//false|1 1 1 0 1:${CX}:${RV}
+synchronize//false|1 1 1 0 1:${CX}:${RV}
+labeled/agent:opencode/false|1 1 1 0 1:${CX}:${RV}
+labeled/dept:software/false|1 0 0 0 1:${CX}:${RV}
+opened//true|0 0 0 0 0:${NR}:${RV}
 EOF
-# Invariants over every action, label and draft state: the gate posts the
-# required name exactly when it runs, and every non-draft suite has it.
+# Invariants over every action, label, draft state and head: the required
+# name is posted exactly by the job that runs (the gate, or the folded review
+# job), once; a skipped job never carries it; every non-draft suite has it and
+# its guard (the scope job, or the guard folded into the review job).
 bad=""
-for a in opened synchronize reopened ready_for_review edited labeled unlabeled; do
-	for l in "" code-review task:ready agent:opencode dept:software ci:full needs-owner; do
-		[ "${a}" = labeled ] || [ -z "${l}" ] || continue
-		for d in false true; do
-			got=$(jobs_for "${GH}" "${a}" "${l}" "${d}")
-			gate_bit=${got:8:1} name=${got:10}
-			if [ "${gate_bit}" = 1 ] && [ "${name}" != "${CX}" ]; then bad+=" ${a}/${l}/${d}:runs-as-${name}"; fi
-			if [ "${gate_bit}" = 0 ] && [ "${name}" = "${CX}" ]; then bad+=" ${a}/${l}/${d}:skipped-as-required"; fi
-			if [ "${d}" = false ] && [ "${gate_bit}${name}" != "1${CX}" ]; then bad+=" ${a}/${l}/${d}:no-required-context"; fi
-			if [ "${d}" = true ] && [ "${got:0:7}" != "0 0 0 0" ]; then bad+=" ${a}/${l}/${d}:draft-takes-a-runner"; fi
-			if [ "${d}" = false ] && [ "${got:0:1}" != 1 ]; then bad+=" ${a}/${l}/${d}:no-guard-for-the-gate"; fi
+for h in o/r fork/r; do
+	for a in opened synchronize reopened ready_for_review edited labeled unlabeled; do
+		for l in "" code-review task:ready agent:opencode dept:software ci:full needs-owner; do
+			[ "${a}" = labeled ] || [ -z "${l}" ] || continue
+			for d in false true; do
+				got=$(jobs_for "${GH}" "${a}" "${l}" "${d}" "${h}")
+				IFS=: read -r bits name rvname <<<"${got}"
+				read -r scope_bit review_bit _ _ gate_bit <<<"${bits}"
+				k="${h%%/*}:${a}/${l}/${d}"
+				carrier=0
+				{ [ "${gate_bit}" = 1 ] && [ "${name}" = "${CX}" ]; } && carrier=$((carrier + 1))
+				{ [ "${review_bit}" = 1 ] && [ "${rvname}" = "${CX}" ]; } && carrier=$((carrier + 1))
+				if [ "${gate_bit}" = 1 ] && [ "${name}" != "${CX}" ]; then bad+=" ${k}:runs-as-${name}"; fi
+				if [ "${gate_bit}" = 0 ] && [ "${name}" = "${CX}" ]; then bad+=" ${k}:skipped-as-required"; fi
+				if [ "${review_bit}" = 0 ] && [ "${rvname}" = "${CX}" ]; then bad+=" ${k}:review-skipped-as-required"; fi
+				if [ "${carrier}" -gt 1 ]; then bad+=" ${k}:two-required-contexts"; fi
+				if [ "${d}" = false ] && [ "${carrier}" != 1 ]; then bad+=" ${k}:no-required-context"; fi
+				if [ "${d}" = true ] && [ "${bits:0:7}" != "0 0 0 0" ]; then bad+=" ${k}:draft-takes-a-runner"; fi
+				if [ "${d}" = false ] && [ "${scope_bit}" != 1 ] && ! { [ "${review_bit}" = 1 ] && [ "${rvname}" = "${CX}" ]; }; then
+					bad+=" ${k}:no-guard-for-the-gate"
+				fi
+			done
 		done
 	done
 done
 check "I a skipped gate never posts the required check; every non-draft suite carries it and its guard; a draft takes no runner" "[${bad}]" "[]"
+# v5.13.0: the folded review job carries InfoSec's guard step and the gate's
+# verdict step, each once.
+check "I the review job carries the guard step and the gate step, each once" \
+	"$(jq -Rrs --arg g $'\n      - name: Is the change CI/SDLC-only and inside InfoSec\'s guard?\n' \
+		--arg v $'\n      - name: Require a Codex approval of the head, or a no-review change\n' \
+		'[split($g), split($v)] | map(length - 1) | join(" ")' "${T}/rjob.txt")" "1 1"
 # v5.12.11: scope's if: is the draft clause and the open state alone, so the
 # guard runs wherever the gate runs on an open PR; never on a closed one.
+# v5.13.0 adds the clause for a head the review job does not fold.
 check "I scope's if: is the draft clause and the open state" \
-	"$(jq -Rrs --arg s $'\n  scope:\n' 'split($s) | .[1] // ""' "${WORKFLOW}" | jq -Rrs --arg s $'\n    if: >-\n      github.event.pull_request.draft != true\n      && github.event.pull_request.state == \'open\'\n    # v5.12.3' 'split($s) | length - 1')" 1
-closed_ctx=$(ctx "${GH}" labeled dept:software false | jq -c '.github.event.pull_request.state = "closed"')
+	"$(jq -Rrs --arg s $'\n  scope:\n' 'split($s) | .[1] // ""' "${WORKFLOW}" | jq -Rrs --arg s $'\n    if: >-\n      github.event.pull_request.draft != true\n      && github.event.pull_request.state == \'open\'\n      && (github.server_url != \'https://github.com\'\n      || github.event.pull_request.head.repo.full_name != github.repository)\n    # v5.12.3' 'split($s) | length - 1')" 1
+closed_ctx=$(ctx "${GH}" labeled dept:software false fork/r | jq -c '.github.event.pull_request.state = "closed"')
 check "I scope skips a closed PR" "$(b01 "$(jq -n --argjson x "${closed_ctx}" "\$x | (${IF_SCOPE})")")" 0
 check "I review and review-opencode keep the shared condition (an unrelated label starts neither)" \
 	"$(jobs_for "${GT}" labeled ci:full false | cut -c3-5)" "0 0"
@@ -1188,36 +1252,53 @@ merge_guarding() {
 		fi
 	done
 }
-# guard_lists FILE: "P <stem>" for each PROTECTED entry, "W <word>" for each
-# PROTECTED_WORDS word and "C <stem>" for CI_FILE, read out of the guard.
+# guard_lists FILE: "<i> P <stem>" for each PROTECTED entry, "<i> W <word>" for
+# each PROTECTED_WORDS word and "<i> C <stem>" for CI_FILE, in each copy <i> of
+# the three lists. v5.13.0 keeps a copy in the scope job and one in the review
+# job it folds InfoSec's guard into; every copy must hold all three.
 guard_lists() {
 	jq -Rrs '
-		def one($re): [match($re; "g")] | if length != 1 then error("\($re): \(length) matches, want 1") else .[0].captures[0].string end;
+		def caps($re): [match($re; "g") | .captures[0].string];
 		def items: [scan("\"([^\"]*)\"")[0]];
-		(one("\n *PROTECTED = \\[([^\\]\n]*)\\]") | items[] | "P " + ascii_downcase),
-		(one("\n *PROTECTED_WORDS = \\(([^)\n]*)\\)") | items[] | "W " + ascii_downcase),
-		"C " + one("\n *CI_FILE = \"\\.github/workflows/([^\"/]+)\\.yml\"")' "$1" ||
-		fatal "PROTECTED, PROTECTED_WORDS or CI_FILE not found exactly once in ${1##*/}"
+		caps("\n *PROTECTED = \\[([^\\]\n]*)\\]") as $p
+		| caps("\n *PROTECTED_WORDS = \\(([^)\n]*)\\)") as $w
+		| caps("\n *CI_FILE = \"\\.github/workflows/([^\"/]+)\\.yml\"") as $c
+		| if ($p | length) == 0 or ($w | length) != ($p | length) or ($c | length) != ($p | length)
+			then error("PROTECTED \($p | length), PROTECTED_WORDS \($w | length), CI_FILE \($c | length) copies")
+			else range(0; $p | length) as $i
+				| (($p[$i] | items[] | "\($i) P " + ascii_downcase),
+					($w[$i] | items[] | "\($i) W " + ascii_downcase),
+					"\($i) C " + $c[$i])
+			end' "$1" ||
+		fatal "PROTECTED, PROTECTED_WORDS or CI_FILE not found in every guard copy in ${1##*/}"
 }
-# unprotected FILE DIR: the merge-guarding stems of DIR that FILE's guard does
-# not protect, space-separated, or "none".
+# unprotected FILE DIR: the merge-guarding stems of DIR that any guard copy in
+# FILE does not protect, space-separated and each once, or "none".
 unprotected() {
-	local lists stem k w ci="" out=""
-	lists=$(guard_lists "$1")
-	while read -r k w; do [ "$k" = C ] && ci=$w; done <<< "${lists}"
-	for stem in $(merge_guarding "$2" "${ci}"); do
-		while read -r k w; do
-			{ [ "$k" = P ] && [ "$w" = "${stem}" ]; } && continue 2
-			{ [ "$k" = W ] && [[ ${stem} == *"$w"* ]]; } && continue 2
-		done <<< "${lists}"
-		out="${out} ${stem}"
+	local lists i n k w stem ci out=" "
+	lists=$(guard_lists "$1") || { echo "unreadable guard lists"; return; }
+	for i in $(cut -d' ' -f1 <<< "${lists}" | sort -un); do
+		ci=""
+		while read -r n k w; do [ "$n" = "$i" ] && [ "$k" = C ] && ci=$w; done <<< "${lists}"
+		for stem in $(merge_guarding "$2" "${ci}"); do
+			while read -r n k w; do
+				[ "$n" = "$i" ] || continue
+				{ [ "$k" = P ] && [ "$w" = "${stem}" ]; } && continue 2
+				{ [ "$k" = W ] && [[ ${stem} == *"$w"* ]]; } && continue 2
+			done <<< "${lists}"
+			[[ ${out} == *" ${stem} "* ]] || out="${out}${stem} "
+		done
 	done
-	echo "${out# }" | sed 's/^$/none/'
+	out=${out# }
+	echo "${out% }" | sed 's/^$/none/'
 }
 WF_DIR="${ROOT}/.github/workflows"
 guarding=$(merge_guarding "${WF_DIR}" ci | sort | tr '\n' ' ')
 check "J merge-guarding workflows derived from the files include revert-red-main, ci and signatures, not scans" \
 	"$(for s in revert-red-main ci signatures scans; do yn contains " ${guarding}" " $s "; done | tr '\n' ' ')" "yes yes yes no "
+check "J the guard's PROTECTED, PROTECTED_WORDS and CI_FILE copies are two and equal" \
+	"$(guard_lists "${WORKFLOW}" | jq -Rrs 'split("\n") | map(select(. != "") | capture("^(?<i>[0-9]+) (?<e>.*)$"))
+		| group_by(.i) | map(map(.e) | sort) | "\(length) \(if (unique | length) == 1 then "equal" else "differ" end)"')" "2 equal"
 check "J every merge-guarding workflow (${guarding% }) is in PROTECTED or PROTECTED_WORDS" \
 	"$(unprotected "${WORKFLOW}" "${WF_DIR}")" none
 # Negative: the same check on a copy of the guard without revert-red-main.

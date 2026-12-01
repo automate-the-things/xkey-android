@@ -5,7 +5,9 @@
 # case picks (the less-used pool, a tie to the self-hosted pool), that a fork
 # and every event but a push to main or a pull request stay hosted with no
 # call, and that preflight's runs-on and the review scope job never send an
-# event the self-hosted runners refuse to them. Needs bash and jq only.
+# event the self-hosted runners refuse to them. The balancing cases run with
+# CI_RUNNER_POOL=balanced; with it unset, empty or any other value every event
+# is hosted with no call (ci-template v1.64). Needs bash and jq only.
 # `make runner-select-test`.
 set -euo pipefail
 
@@ -71,6 +73,12 @@ fixture() {
 }
 
 # pick <name> <want: hosted|self> <calls: yes|no> <event> <ref> <head repo> <queued> <in progress>
+# The step also gets every NAME=value in the array extra: POOL (the
+# CI_RUNNER_POOL variable), ML and MLD (the main-only labels). ML and MLD
+# are empty otherwise, as the runner passes an unset repository variable;
+# POOL is left out of the environment altogether. want main:
+# the main-only label main-a.
+extra=()
 pick() {
 	local name=$1 want=$2 calls=$3
 	fixture "$7" "$8"
@@ -78,8 +86,10 @@ pick() {
 	local log
 	log=$(env -i PATH="${T}/bin:${PATH}" FAKE="${T}/fake" RUNNER_TEMP="${T}" GITHUB_OUTPUT="${T}/out" \
 		SERVER=https://github.com EVENT="$4" REF="$5" HEAD_REPO="$6" REPO=o/r API="${API}" RUN_ID=1000 \
-		JOB_TOKEN=t HS=12 C1=4 C2=4 bash -eo pipefail "${T}/run.sh" 2>&1) || { fail "${name}: the step exited non-zero: ${log}"; return; }
-	local got=hosted
+		JOB_TOKEN=t HS=12 C1=4 C2=4 ML= MLD= ${extra[@]+"${extra[@]}"} bash -eo pipefail "${T}/run.sh" 2>&1) || { fail "${name}: the step exited non-zero: ${log}"; return; }
+	local got=other
+	grep -qx 'runner="ubuntu-latest"' "${T}/out" && got=hosted
+	grep -qx 'runner=\["self-hosted","linux","x64","main-a"\]' "${T}/out" && got=main
 	grep -q '^runner=\["self-hosted","linux","x64","bigdisk"\]$' "${T}/out" && got=self
 	local called=no
 	[ -s "${T}/fake/calls.log" ] && called=yes
@@ -91,6 +101,8 @@ pick() {
 }
 
 M=refs/heads/main
+# The selection itself: CI_RUNNER_POOL=balanced (v1.64).
+extra=(POOL=balanced)
 pick "an idle repository: a tie goes self-hosted" self yes push "${M}" "" "" ""
 pick "equal use goes self-hosted" self yes push "${M}" "" "" "h h h s1"
 pick "hosted busier goes self-hosted" self yes push "${M}" "" "" "h h h"
@@ -103,11 +115,48 @@ pick "a same-repository pull_request_target" hosted no pull_request_target "${M}
 pick "a schedule run" hosted no schedule "${M}" "" "" ""
 pick "a workflow_dispatch run" hosted no workflow_dispatch "${M}" "" "" ""
 pick "a push to another branch" hosted no push refs/heads/topic "" "" ""
+# v1.63 under balanced: valid main-only labels take a push to main with no
+# call; a label with a quote is refused and the push balances as before.
+extra=(POOL=balanced ML=main-a MLD=main-b)
+pick "balanced: a push to main with the main labels set takes main-a" main no push "${M}" "" "" ""
+pick "balanced: a pull request does not take the main labels" self yes pull_request refs/pull/1/merge o/r "" ""
+extra=(POOL=balanced 'ML=main"a' MLD=main-b)
+pick "balanced: a main label with a quote is refused, the push balances" self yes push "${M}" "" "" ""
+# v1.64: without CI_RUNNER_POOL=balanced every event is hosted with no call,
+# even where the balance would pick self-hosted, and the main-only labels
+# are not read.
+extra=()
+pick "CI_RUNNER_POOL unset: an idle repository's push to main stays hosted" hosted no push "${M}" "" "" ""
+pick "CI_RUNNER_POOL unset: a same-repository pull request stays hosted" hosted no pull_request refs/pull/1/merge o/r "" ""
+pick "CI_RUNNER_POOL unset: a push to main with hosted busier stays hosted" hosted no push "${M}" "" "" "h h h"
+extra=(ML=main-a MLD=main-b)
+pick "CI_RUNNER_POOL unset: a push to main with the main labels set stays hosted" hosted no push "${M}" "" "" ""
+extra=(POOL=)
+pick "CI_RUNNER_POOL empty: a push to main stays hosted" hosted no push "${M}" "" "" ""
+extra=(POOL=Balanced)
+pick "CI_RUNNER_POOL Balanced (not the exact word): a push to main stays hosted" hosted no push "${M}" "" "" ""
+extra=(POOL=hosted)
+pick "CI_RUNNER_POOL hosted: a same-repository pull request stays hosted" hosted no pull_request refs/pull/1/merge o/r "" ""
+extra=()
 
 # preflight takes CI_PREFLIGHT_RUNS_ON only on a push to main or a
-# same-repository pull_request.
-clause="((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON(vars.CI_PREFLIGHT_RUNS_ON)"
-if grep -A12 '^  preflight:$' "${CI}" | grep -F 'runs-on:' | grep -qF "${clause}"; then
+# same-repository pull_request, and only under CI_RUNNER_POOL=balanced
+# (v1.65); otherwise ubuntu-latest. It never reads the main-only labels,
+# which its own step checks after runs-on is resolved.
+pre=$(awk '/^  preflight:$/ { job = 1; next } job && /^    runs-on:/ { print; exit }' "${CI}")
+clause="((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON(vars.CI_PREFLIGHT_RUNS_ON || '\"ubuntu-latest\"')"
+if printf '%s\n' "${pre}" | grep -qF "    runs-on: \${{ vars.CI_RUNNER_POOL == 'balanced' && (" &&
+	printf '%s\n' "${pre}" | grep -qF "|| 'ubuntu-latest') || 'ubuntu-latest' }}"; then
+	pass "preflight's runs-on is ubuntu-latest unless CI_RUNNER_POOL is balanced"
+else
+	fail "preflight's runs-on is not gated on CI_RUNNER_POOL == 'balanced' with ubuntu-latest otherwise: ${pre}"
+fi
+if printf '%s\n' "${pre}" | grep -q 'CI_MAIN_RUNNER_LABEL'; then
+	fail "preflight's runs-on reads a main-only label before its step checks it: ${pre}"
+else
+	pass "preflight's runs-on reads no main-only label"
+fi
+if printf '%s\n' "${pre}" | grep -qF "${clause}"; then
 	pass "preflight's runs-on takes the variable only on a push to main or a same-repository pull_request"
 else
 	fail "preflight's runs-on does not carry ${clause}"

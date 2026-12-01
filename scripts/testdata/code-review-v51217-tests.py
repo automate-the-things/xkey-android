@@ -43,7 +43,8 @@ SHA12 = "0123456789ab"
 
 def main():
     src = WORKFLOW.read_text()
-    check(re.match(r"# code-review-template: v5\.12\.(1[7-9]|[2-9][0-9]) ", src) is not None,
+    # v5.13.0: v5.13 and later count too.
+    check(re.match(r"# code-review-template: (v5\.12\.(1[7-9]|[2-9][0-9])|v5\.(1[3-9]|[2-9]\d)\.\d+) ", src) is not None,
           "V the template is v5.12.17 or later")
     fix_branch = env_value(src, "FIX_BRANCH")
     base_env = {"NON_CODE_PATHS": env_value(src, "NON_CODE_PATHS"), "ROW_BRANCH": env_value(src, "ROW_BRANCH"),
@@ -87,8 +88,9 @@ def main():
 
     # J: the review job's condition, fed the scope outputs.
     ready = ("code-review", "task:ready")
-    cond = key(job(src, "review"), "if")
-    runs = lambda ctx: truthy(evaluate(cond, ctx)[0])
+    # v5.13.0: the job's `if:` and, on a folded file, the guard step's
+    # (code-review-v51214-tests.py review_runs).
+    runs = lambda ctx: h["review_runs"](src, ctx)
     check(runs(context("synchronize", ready, "true", "true")), "J1 a labelled code PR on a fix branch (row=true) runs the review")
     check(not runs(context("synchronize", (), "true", "true")), "J2 without code-review and task:ready it does not")
     fork_ctx = context("synchronize", ready, "true", "true")
