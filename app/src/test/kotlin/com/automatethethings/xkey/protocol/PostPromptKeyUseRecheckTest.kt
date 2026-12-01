@@ -27,6 +27,7 @@ import com.automatethethings.xkey.crypto.DecryptResult
 import com.automatethethings.xkey.crypto.HmacResult
 import com.automatethethings.xkey.crypto.KeystoreCapabilities
 import com.automatethethings.xkey.crypto.KeystoreManager
+import com.automatethethings.xkey.crypto.MlDsaParameterSet
 import com.automatethethings.xkey.crypto.SoftwareKey
 import com.automatethethings.xkey.crypto.SoftwareKeyOps
 import com.automatethethings.xkey.crypto.SoftwareKeyStore
@@ -101,6 +102,13 @@ class PostPromptKeyUseRecheckTest {
 
     /** Whether this peer holds a grant for a Selected Peers key. */
     @Volatile private var granted = true
+
+    /**
+     * Whether the paired-device store reads this peer back as paired. Only
+     * the co-sign gate reads it; the other paths keep the store's default
+     * of no known device, as they ran before the co-sign cases.
+     */
+    @Volatile private var peerKnown = false
 
     /** Every secret the key use made, to check it is wiped on a refusal. */
     private val made = mutableListOf<ByteArray>()
@@ -203,6 +211,8 @@ class PostPromptKeyUseRecheckTest {
                 every { requireAttestationForKeyUse } returns false
             }
         )
+        // The paired-device store as the co-sign gate reads it.
+        every { pairedDevices.isDeviceKnown(PEER) } answers { peerKnown }
 
         authenticated = false
         prompts = 0
@@ -245,6 +255,11 @@ class PostPromptKeyUseRecheckTest {
         // mode, or local.sign's with the approved key.
         coEvery { keystore.signApproved(any(), any(), any(), any(), any()) } answers {
             secret(0x33).also { afterOperation() }
+        }
+        // The general ML-DSA key local.sign may use, and its signature made after the prompt.
+        every { keystore.generalKeyExists(ML_DSA_ID) } returns true
+        coEvery { keystore.signApprovedMlDsa(any(), any(), any(), any(), any(), any(), any()) } answers {
+            secret(0x3c).also { afterOperation() }
         }
 
         launcher = mockk(relaxed = true)
@@ -491,6 +506,120 @@ class PostPromptKeyUseRecheckTest {
     }
 
     // -----------------------------------------------------------------
+    // local.sign with an ML-DSA key: its own branch, its own signer, and
+    // the same check after the prompt
+    // -----------------------------------------------------------------
+
+    @Test
+    fun `ML-DSA local sign answers when its key is unchanged after its prompt`() = runTest {
+        rows[ML_DSA_ID] = mlDsaRow(ML_DSA_ID)
+
+        val response = call(Path.LOCAL_SIGN_ML_DSA)
+
+        assertFalse(response.toString(), response.has("error"))
+        assertTrue(response.toString(), response.has("result"))
+        assertEquals("ML-DSA-65", response.getJSONObject("result").getString("algorithm"))
+        assertEquals("one prompt", 1, prompts)
+        assertMlDsaSignerRan()
+    }
+
+    /**
+     * As for the general key's local.sign: its check after the prompt refuses
+     * a passkey only, and an ML-DSA signing key has no sharing to narrow, so
+     * the edit after the signature is a passkey row written for the key.
+     */
+    @Test
+    fun `ML-DSA local sign wipes its signature when a passkey row is written for its key after it signed`() = runTest {
+        rows[ML_DSA_ID] = mlDsaRow(ML_DSA_ID)
+        afterOperation = { rows[ML_DSA_ID] = sharedKey(ML_DSA_ID, SharingPolicyType.ALL_PEERS) }
+
+        assertReleasedNothing(Path.LOCAL_SIGN_ML_DSA, call(Path.LOCAL_SIGN_ML_DSA))
+        assertMlDsaSignerRan()
+    }
+
+    // -----------------------------------------------------------------
+    // cosign.request: the owner approves, the signing key signs, then the
+    // check after the prompt rechecks the peer and the key
+    // -----------------------------------------------------------------
+
+    @Test
+    fun `cosign answers when its peer and key are unchanged after it signed`() = runTest {
+        rows[COSIGN_ID] = signingRow(COSIGN_ID)
+        peerKnown = true
+
+        val response = call(Path.COSIGN)
+
+        assertFalse(response.toString(), response.has("error"))
+        val signature = Base64.getDecoder().decode(response.getJSONObject("result").getString("signature"))
+        assertTrue("the answered signature is the one the key made", signature.contentEquals(ByteArray(32) { 0x33 }))
+        assertEquals("one prompt", 1, prompts)
+        assertCosignSignerRan()
+    }
+
+    /** The co-sign gate in the check after the prompt: the peer must still be paired. */
+    @Test
+    fun `cosign wipes its signature when its peer is unpaired after it signed`() = runTest {
+        rows[COSIGN_ID] = signingRow(COSIGN_ID)
+        peerKnown = true
+        afterOperation = { peerKnown = false }
+
+        assertCosignReleasedNothing(call(Path.COSIGN), ErrorCodes.OPERATION_DENIED)
+    }
+
+    @Test
+    fun `cosign wipes its signature when its key is deleted after it signed`() = runTest {
+        rows[COSIGN_ID] = signingRow(COSIGN_ID)
+        peerKnown = true
+        afterOperation = { rows.remove(COSIGN_ID) }
+
+        assertCosignReleasedNothing(call(Path.COSIGN), ErrorCodes.KEY_NOT_FOUND)
+    }
+
+    /** The key made again under the same id is a new row, not the key the owner approved. */
+    @Test
+    fun `cosign wipes its signature when its key is replaced after it signed`() = runTest {
+        rows[COSIGN_ID] = signingRow(COSIGN_ID)
+        peerKnown = true
+        afterOperation = { rows[COSIGN_ID] = signingRow(COSIGN_ID).copy(id = 2L) }
+
+        assertCosignReleasedNothing(call(Path.COSIGN), ErrorCodes.OPERATION_DENIED)
+    }
+
+    /** The refusal with [code], no result, and every byte of the signature the key made wiped. */
+    private fun assertCosignReleasedNothing(response: JSONObject, code: Int) {
+        assertEquals("one prompt", 1, prompts)
+        assertEquals(
+            "a co-signature was released after the prompt: $response",
+            code,
+            response.optJSONObject("error")?.getInt("code")
+        )
+        assertFalse(response.toString(), response.has("result"))
+        assertCosignSignerRan()
+        assertTrue("the co-sign key made its signature before the edit", made.isNotEmpty())
+        for (bytes in made) {
+            assertTrue("a refused co-signature is wiped", bytes.all { it == 0.toByte() })
+        }
+    }
+
+    /** The approved key signed exactly the peer's hash, once. */
+    private fun assertCosignSignerRan() {
+        coVerify(exactly = 1) {
+            keystore.signApproved(any(), SELECTED_DER, match { it.contentEquals(COSIGN_HASH) }, any(), any())
+        }
+    }
+
+    /** The ML-DSA branch's signer ran once, under the key's own parameter set; the JCA signer did not. */
+    private fun assertMlDsaSignerRan() {
+        coVerify(exactly = 1) {
+            keystore.signApprovedMlDsa(any(), SELECTED_DER, any(), MlDsaParameterSet.ML_DSA_65, any(), any(), any())
+        }
+        coVerify(exactly = 0) { keystore.signApproved(any(), any(), any(), any(), any()) }
+    }
+
+    /** A general ML-DSA-65 signing key that is not a passkey. */
+    private fun mlDsaRow(keyId: String) = signingRow(keyId).copy(algorithm = "ML-DSA-65")
+
+    // -----------------------------------------------------------------
     // A software key: the user check passes, then the edit commits while
     // the key is in use (from its usage record), before the response
     // -----------------------------------------------------------------
@@ -550,6 +679,12 @@ class PostPromptKeyUseRecheckTest {
 
         /** local.sign of a general key that is not a passkey, after its prompt. */
         LOCAL_SIGN(MethodNames.LOCAL_SIGN, LOCAL_SIGN_ID, """{"keyId":"$LOCAL_SIGN_ID","data":"$PAYLOAD","algorithm":"ES256"}"""),
+
+        /** local.sign of a general ML-DSA key that is not a passkey, after its prompt. */
+        LOCAL_SIGN_ML_DSA(MethodNames.LOCAL_SIGN, ML_DSA_ID, """{"keyId":"$ML_DSA_ID","data":"$PAYLOAD","algorithm":"ML-DSA-65"}"""),
+
+        /** A signing key's co-signature of a peer's hash, after the owner's approval prompt. */
+        COSIGN(MethodNames.COSIGN_REQUEST, COSIGN_ID, """{"keyId":"$COSIGN_ID","hash":"$COSIGN_HASH_HEX","hashAlgorithm":"SHA-256"}"""),
     }
 
     private suspend fun assertAnswered(path: Path) {
@@ -781,6 +916,10 @@ class PostPromptKeyUseRecheckTest {
         const val RSA_ID = "rsa-tw"
         const val SIGN_ID = "passkey-sign"
         const val LOCAL_SIGN_ID = "signing-key"
+        const val ML_DSA_ID = "ml-dsa-key"
+        const val COSIGN_ID = "cosign-key"
+        val COSIGN_HASH = ByteArray(32) { (it + 1).toByte() }
+        val COSIGN_HASH_HEX: String = COSIGN_HASH.joinToString("") { "%02x".format(it) }
         val DIGEST: String = Base64.getEncoder().encodeToString(ByteArray(32) { 0x5a })
         const val SW_AES_ID = "sw-aes"
         const val SW_HMAC_ID = "sw-hmac"
