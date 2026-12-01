@@ -18,6 +18,7 @@ package com.automatethethings.xkey.ui
 import androidx.biometric.BiometricPrompt
 import com.automatethethings.xkey.auth.NotificationKeys
 import com.automatethethings.xkey.auth.PromptOwnership
+import com.automatethethings.xkey.crypto.BiometricHelper
 import java.util.Base64
 import java.util.concurrent.Executor
 import java.util.concurrent.atomic.AtomicBoolean
@@ -174,7 +175,7 @@ class CryptoSigningController(
         if (!cancelled.compareAndSet(false, true)) return
         mainExecutor.execute {
             settled = true
-            prompt?.cancelAuthentication()
+            dismissPrompt()
             finish()
         }
     }
@@ -221,8 +222,17 @@ class CryptoSigningController(
         CryptoSigningCancellations.unregister(this, recreating)
         val unsettled = !settled && !cancelled.get()
         settled = true
-        prompt?.cancelAuthentication()
+        dismissPrompt()
         if (unsettled && !recreating) deliverError(ERROR_CODE_CLOSED, "The signing prompt was closed")
+    }
+
+    /**
+     * Dismisses the attached prompt without throwing, so the finish or the
+     * answer that follows always happens.
+     */
+    private fun dismissPrompt() {
+        val prompt = prompt ?: return
+        BiometricHelper.dismissSafely(prompt::cancelAuthentication)
     }
 
     private companion object {

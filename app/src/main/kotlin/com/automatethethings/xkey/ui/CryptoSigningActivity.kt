@@ -26,6 +26,7 @@ import androidx.biometric.BiometricPrompt
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
 import com.automatethethings.xkey.R
+import com.automatethethings.xkey.crypto.BiometricHelper
 import com.automatethethings.xkey.crypto.KeystoreManager
 import java.security.KeyStore
 import java.security.PrivateKey
@@ -262,7 +263,7 @@ class CryptoSigningActivity : FragmentActivity() {
 
         val prompt = BiometricPrompt(this, executor, callback)
         biometricPrompt = prompt
-        if (!controller.attach { prompt.cancelAuthentication() }) return
+        if (!controller.attach { BiometricHelper.dismissSafely(prompt) }) return
 
         val promptInfo = BiometricPrompt.PromptInfo.Builder()
             .setTitle(title)
@@ -284,7 +285,7 @@ class CryptoSigningActivity : FragmentActivity() {
      * Handles user cancellation (back press or negative button).
      */
     private fun handleCancellation() {
-        biometricPrompt?.cancelAuthentication()
+        BiometricHelper.dismissSafely(biometricPrompt)
         val controller = controller
         if (controller != null) {
             controller.fail(BiometricPrompt.ERROR_USER_CANCELED, "User cancelled authentication")

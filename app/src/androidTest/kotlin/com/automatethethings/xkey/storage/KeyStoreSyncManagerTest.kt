@@ -269,7 +269,9 @@ class KeyStoreSyncManagerTest {
 
         val key = database.keyDao().getByKeyId(alias)
         assertNotNull("a foreign alias should be tracked under its full alias", key)
-        assertEquals(alias, key!!.label)
+        // A non-xkey alias is protected: it is shown as a system key, by its full alias.
+        assertEquals("System: $alias", key!!.label)
+        assertTrue("a non-xkey alias is a system key", key.isSystemKey)
     }
 
     @Test

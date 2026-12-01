@@ -38,6 +38,8 @@ import androidx.test.uiautomator.By
 import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.Until
 import com.automatethethings.xkey.credential.ui.CredentialSelectorActivity
+import com.automatethethings.xkey.crypto.KeystoreManager
+import com.automatethethings.xkey.crypto.UserKeyKind
 import com.automatethethings.xkey.storage.XKeyDatabase
 import com.automatethethings.xkey.storage.entity.CredentialMetadataEntity
 import com.automatethethings.xkey.ui.assertActivityDestroyed
@@ -98,6 +100,7 @@ class CredentialSelectorErrorPathTest {
         runBlocking {
             XKeyDatabase.getInstance(context).credentialMetadataDao().deleteByCredentialId(SEEDED_CREDENTIAL_ID)
         }
+        KeystoreManager(context).deleteKey(SEEDED_CREDENTIAL_ID, UserKeyKind.CREDENTIAL)
     }
 
     // ---------------------------------------------------------------
@@ -368,7 +371,17 @@ class CredentialSelectorErrorPathTest {
         }
     }
 
+    /**
+     * Seeds a credential with its Keystore key in the CREDENTIAL namespace as
+     * well as its metadata row: a row with no key has no kind, and the handler
+     * answers no-credential for it before it reads the request.
+     */
     private fun seedCredential(credentialId: String) = runBlocking {
+        KeystoreManager(context).generateKeyWithAuthDuration(
+            credentialId = credentialId,
+            authDurationSeconds = -1,
+            requireStrongBox = false
+        )
         XKeyDatabase.getInstance(context).credentialMetadataDao().insert(
             CredentialMetadataEntity(
                 credentialId = credentialId,

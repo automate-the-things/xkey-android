@@ -189,7 +189,13 @@ class BackupStoreIdentityTest {
         File(backupsDir, id).writeBytes(byteArrayOf(8))
 
         val migrating = BackupStore(context)
-        assertEquals("the file name is the only id an old blob carries", id, migrating.latestId())
+        // Checked by its own id: a backup another test left in the directory
+        // can be newer, so latestId() need not name this one.
+        val loaded = migrating.load(id)
+        assertTrue(
+            "the file name is the only id an old blob carries",
+            loaded != null && loaded.contentEquals(byteArrayOf(8))
+        )
         assertFalse("the old file is replaced, not duplicated", File(backupsDir, id).exists())
         assertTrue(recordFor(id).exists())
     }
