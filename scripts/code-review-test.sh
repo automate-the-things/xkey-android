@@ -553,6 +553,11 @@ live_pr() { # author head-repo: the live PR into main of o/r, labelled for revie
 }
 TRUSTED_AUTHORS=$(sed -n "s/^  TRUSTED_AUTHORS: '\(.*\)'$/\1/p" "${WORKFLOW}")
 TRUSTED_PR=$(sed -n "s/^  TRUSTED_PR: '\(.*\)'$/\1/p" "${WORKFLOW}")
+# v5.14.2: the workflow's reader of a run's review attempts, which the gate
+# and the handoff read through the environment.
+ATTEMPT_JQ=$(jq -Rrs 'capture("\n  CODEX_ATTEMPT_JQ: [|]\n(?<b>(?:    [^\n]*\n|\n)+?)(?=  \\S|\\S)").b
+	| split("\n") | map(.[4:]) | join("\n")' "${WORKFLOW}") || fatal "the workflow's attempt reader is unread"
+[ -n "${ATTEMPT_JQ}" ] || fatal "the workflow's attempt reader is empty"
 gate_setup() { # a code change, no twin, no verdict
 	rm -rf "${G}"
 	mkdir -p "${G}"
@@ -563,6 +568,9 @@ gate_setup() { # a code change, no twin, no verdict
 	gput /pulls/12 "$(live_pr xkey-android-agent[bot] o/r)"
 	gput "${REVIEWS}" '[]'
 	gput "/pulls/12/reviews?&per_page=100&page=2" '[]'
+	# v5.14.2: the head's runs, which the gate reads for a review attempt on an
+	# approval: none but this one.
+	gput "/actions/workflows/3/runs?head_sha=${SHA}&per_page=100" '{"total_count": 0, "workflow_runs": []}'
 }
 grun() { gruns "$1" "$2:$3"; } # list-path run-id title
 gruns() { # list-path id:title...
@@ -577,7 +585,7 @@ gate_run() {
 	OUT=$(cd "${G}" && PATH="${T}/gbin:${PATH}" G="${G}" GH_API_TOKEN=t FORGE=github REVIEWER="${REVIEWER}" \
 		REPO_API="${GAPI}" PR_NUM=12 EVENT_SHA="${SHA}" BASE_SHA="${OTHER_SHA}" BASE_REF=main \
 		NON_CODE_PATHS='^docs/.+$' ROW_BRANCH='^row/[0-9]+-' HEAD_REF=row/1-x TRUSTED_AUTHORS="${TRUSTED_AUTHORS}" TRUSTED_PR="${TRUSTED_PR}" SCOPE_RESULT=success \
-		REVIEW_RESULT=skipped GITHUB_RUN_ID=500 bash "${T}/gate.sh" 2>&1) || RC=$?
+		REVIEW_RESULT=skipped GITHUB_RUN_ID=500 CODEX_ATTEMPT_JQ="${ATTEMPT_JQ}" bash "${T}/gate.sh" 2>&1) || RC=$?
 }
 reads() { jq -Rrs --arg p "$1" 'split("\n") | map(select(. == $p)) | length' "${G}/urls"; }
 twin_msg() { echo "the Codex review of ${SHA} runs in run $1; that run's gate posts this head's check (verdict here: $2;"; }
@@ -813,7 +821,7 @@ rr_run() {
 	RC=0
 	OUT=$(cd "${G}" && PATH="${T}/gbin:${PATH}" G="${G}" GH_API_TOKEN=t REPO_API="${GAPI}" \
 		PR_NUM=12 EVENT_SHA="${SHA}" BASE_REF=main GITHUB_RUN_ID=500 HANDOFF_POLL_S=7 HANDOFF_WAIT_S="${RR_WAIT:-20}" \
-		bash "${T}/rerun.sh" 2>&1) || RC=$?
+		CODEX_ATTEMPT_JQ="${ATTEMPT_JQ}" bash "${T}/rerun.sh" 2>&1) || RC=$?
 }
 rr_next() { mkdir -p "${G}/next"; printf '%s\n' "$2" > "${G}/next/$(gkey "$1").json"; } # path body, after the first sleep
 rr_jobs() { # run-id review-status gate-status gate-conclusion
