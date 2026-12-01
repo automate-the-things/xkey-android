@@ -20,6 +20,7 @@ import android.content.Context
 import android.os.Looper
 import android.util.Log
 import com.automatethethings.xkey.audit.AuditLogDao
+import com.automatethethings.xkey.audit.AuditLogEntity
 import com.automatethethings.xkey.audit.AuditLogger
 import com.automatethethings.xkey.auth.BiometricActivityLauncher
 import com.automatethethings.xkey.crypto.BiometricRequiredException
@@ -54,6 +55,7 @@ import io.mockk.mockkObject
 import io.mockk.mockkStatic
 import java.security.KeyStore
 import java.util.Base64
+import java.util.concurrent.Executor
 import java.util.concurrent.atomic.AtomicReference
 import javax.crypto.Cipher
 import javax.crypto.spec.GCMParameterSpec
@@ -61,6 +63,7 @@ import javax.crypto.spec.SecretKeySpec
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
@@ -135,6 +138,13 @@ class PostPromptKeyUseRecheckTest {
     private var whileKeyInUse: () -> Unit = {}
     private var editedWhileInUse = false
 
+    /** The edit that commits while a key use's audit entry is written. */
+    private var whileAuditWritten: () -> Unit = {}
+
+    /** How many usage records the key uses wrote, and the audit entries written. */
+    private var usageRecords = 0
+    private val auditRows = mutableListOf<AuditLogEntity>()
+
     @Suppress("UNCHECKED_CAST")
     private fun <T> holder(name: String): AtomicReference<T?> =
         AuditLogger::class.java.getDeclaredField(name)
@@ -158,6 +168,7 @@ class PostPromptKeyUseRecheckTest {
         val keyDao = mockk<KeyDao>(relaxed = true)
         coEvery { keyDao.getByKeyId(any()) } answers { rows[firstArg()] }
         coEvery { keyDao.recordUsage(any(), any()) } answers {
+            usageRecords++
             whileKeyInUse()
             editedWhileInUse = true
         }
@@ -178,8 +189,17 @@ class PostPromptKeyUseRecheckTest {
 
         Dispatchers.setMain(UnconfinedTestDispatcher())
 
-        holder<AuditLogDao>("daoRef").set(mockk(relaxed = true))
-        holder<CoroutineScope>("scopeRef").set(CoroutineScope(Dispatchers.Unconfined))
+        val auditDao = mockk<AuditLogDao>(relaxed = true)
+        coEvery { auditDao.insert(any()) } answers {
+            auditRows += firstArg<AuditLogEntity>()
+            whileAuditWritten()
+            auditRows.size.toLong()
+        }
+        holder<AuditLogDao>("daoRef").set(auditDao)
+        // Each entry is written in line, inside the logKeyUse that writes it:
+        // Dispatchers.Unconfined would queue a launch made while a resumed
+        // coroutine runs until that coroutine suspends, after its release.
+        holder<CoroutineScope>("scopeRef").set(CoroutineScope(Executor { it.run() }.asCoroutineDispatcher()))
 
         mockkStatic(KeyStore::class)
         every { KeyStore.getInstance("AndroidKeyStore") } returns mockk(relaxed = true)
@@ -221,6 +241,9 @@ class PostPromptKeyUseRecheckTest {
         afterOperation = {}
         whileKeyInUse = {}
         editedWhileInUse = false
+        whileAuditWritten = {}
+        usageRecords = 0
+        auditRows.clear()
         keystore = mockk(relaxed = true)
         every { keystore.exportKind(any()) } returns UserKeyKind.GENERAL
         every { keystore.rowKeyKind(any(), any(), any(), any()) } returns UserKeyKind.GENERAL
@@ -440,6 +463,112 @@ class PostPromptKeyUseRecheckTest {
         runTest { assertDeletedRefused(Path.ECDH, Moment.AFTER_OPERATION) }
 
     // -----------------------------------------------------------------
+    // The edit commits while the use's usage record or audit entry is
+    // written: that bookkeeping suspends after the result exists, so it
+    // must run before the check after the prompt, never after it
+    // -----------------------------------------------------------------
+
+    @Test
+    fun `decrypt wipes its plaintext when its key turns private during its usage record`() =
+        runTest { assertNarrowedRefused(Path.DECRYPT, Moment.DURING_USAGE_RECORD) }
+
+    @Test
+    fun `symmetricEncrypt wipes its ciphertext when its key turns private during its usage record`() =
+        runTest { assertNarrowedRefused(Path.SYMMETRIC_ENCRYPT, Moment.DURING_USAGE_RECORD) }
+
+    @Test
+    fun `symmetricDecrypt wipes its plaintext when its key turns private during its usage record`() =
+        runTest { assertNarrowedRefused(Path.SYMMETRIC_DECRYPT, Moment.DURING_USAGE_RECORD) }
+
+    @Test
+    fun `hmac wipes its mac when its key turns private during its usage record`() =
+        runTest { assertNarrowedRefused(Path.HMAC, Moment.DURING_USAGE_RECORD) }
+
+    @Test
+    fun `ecdh wipes its shared secret when its key turns private during its usage record`() =
+        runTest { assertNarrowedRefused(Path.ECDH, Moment.DURING_USAGE_RECORD) }
+
+    @Test
+    fun `decrypt wipes its plaintext when this peer's grant is withdrawn during its usage record`() =
+        runTest { assertGrantWithdrawnRefused(Path.DECRYPT, Moment.DURING_USAGE_RECORD) }
+
+    @Test
+    fun `symmetricEncrypt wipes its ciphertext when this peer's grant is withdrawn during its usage record`() =
+        runTest { assertGrantWithdrawnRefused(Path.SYMMETRIC_ENCRYPT, Moment.DURING_USAGE_RECORD) }
+
+    @Test
+    fun `symmetricDecrypt wipes its plaintext when this peer's grant is withdrawn during its usage record`() =
+        runTest { assertGrantWithdrawnRefused(Path.SYMMETRIC_DECRYPT, Moment.DURING_USAGE_RECORD) }
+
+    @Test
+    fun `hmac wipes its mac when this peer's grant is withdrawn during its usage record`() =
+        runTest { assertGrantWithdrawnRefused(Path.HMAC, Moment.DURING_USAGE_RECORD) }
+
+    @Test
+    fun `ecdh wipes its shared secret when this peer's grant is withdrawn during its usage record`() =
+        runTest { assertGrantWithdrawnRefused(Path.ECDH, Moment.DURING_USAGE_RECORD) }
+
+    @Test
+    fun `decrypt wipes its plaintext when its key is deleted during its usage record`() =
+        runTest { assertDeletedRefused(Path.DECRYPT, Moment.DURING_USAGE_RECORD) }
+
+    @Test
+    fun `symmetricEncrypt wipes its ciphertext when its key is deleted during its usage record`() =
+        runTest { assertDeletedRefused(Path.SYMMETRIC_ENCRYPT, Moment.DURING_USAGE_RECORD) }
+
+    @Test
+    fun `symmetricDecrypt wipes its plaintext when its key is deleted during its usage record`() =
+        runTest { assertDeletedRefused(Path.SYMMETRIC_DECRYPT, Moment.DURING_USAGE_RECORD) }
+
+    @Test
+    fun `hmac wipes its mac when its key is deleted during its usage record`() =
+        runTest { assertDeletedRefused(Path.HMAC, Moment.DURING_USAGE_RECORD) }
+
+    @Test
+    fun `ecdh wipes its shared secret when its key is deleted during its usage record`() =
+        runTest { assertDeletedRefused(Path.ECDH, Moment.DURING_USAGE_RECORD) }
+
+    @Test
+    fun `decrypt wipes its plaintext when its key turns private during its audit entry`() =
+        runTest { assertNarrowedRefused(Path.DECRYPT, Moment.DURING_AUDIT_WRITE) }
+
+    @Test
+    fun `symmetricEncrypt wipes its ciphertext when its key turns private during its audit entry`() =
+        runTest { assertNarrowedRefused(Path.SYMMETRIC_ENCRYPT, Moment.DURING_AUDIT_WRITE) }
+
+    @Test
+    fun `symmetricDecrypt wipes its plaintext when its key turns private during its audit entry`() =
+        runTest { assertNarrowedRefused(Path.SYMMETRIC_DECRYPT, Moment.DURING_AUDIT_WRITE) }
+
+    @Test
+    fun `hmac wipes its mac when its key turns private during its audit entry`() =
+        runTest { assertNarrowedRefused(Path.HMAC, Moment.DURING_AUDIT_WRITE) }
+
+    @Test
+    fun `ecdh wipes its shared secret when its key turns private during its audit entry`() =
+        runTest { assertNarrowedRefused(Path.ECDH, Moment.DURING_AUDIT_WRITE) }
+
+    @Test
+    fun `an answered decrypt is recorded and audited once`() =
+        runTest { assertAnswered(Path.DECRYPT); assertBookkeptOnce(Path.DECRYPT) }
+
+    @Test
+    fun `an answered symmetricEncrypt is recorded and audited once`() =
+        runTest { assertAnswered(Path.SYMMETRIC_ENCRYPT); assertBookkeptOnce(Path.SYMMETRIC_ENCRYPT) }
+
+    @Test
+    fun `an answered symmetricDecrypt is recorded and audited once`() =
+        runTest { assertAnswered(Path.SYMMETRIC_DECRYPT); assertBookkeptOnce(Path.SYMMETRIC_DECRYPT) }
+
+    @Test
+    fun `an answered hmac is recorded and audited once`() =
+        runTest { assertAnswered(Path.HMAC); assertBookkeptOnce(Path.HMAC) }
+
+    @Test
+    fun `an answered ecdh is recorded and audited once`() =
+        runTest { assertAnswered(Path.ECDH); assertBookkeptOnce(Path.ECDH) }
+
+    // -----------------------------------------------------------------
     // Signatures: the edit commits after the key signed under its prompt
     // -----------------------------------------------------------------
 
@@ -535,6 +664,63 @@ class PostPromptKeyUseRecheckTest {
 
         assertReleasedNothing(Path.LOCAL_SIGN_ML_DSA, call(Path.LOCAL_SIGN_ML_DSA))
         assertMlDsaSignerRan()
+    }
+
+    // local.sign: the passkey row is written while the signature's usage
+    // record or audit entry is written, after the key signed
+
+    @Test
+    fun `local sign wipes its signature when a passkey row is written during its usage record`() = runTest {
+        rows[LOCAL_SIGN_ID] = signingRow(LOCAL_SIGN_ID)
+        commitAt(Moment.DURING_USAGE_RECORD) { rows[LOCAL_SIGN_ID] = sharedKey(LOCAL_SIGN_ID, SharingPolicyType.ALL_PEERS) }
+
+        assertRefused(Path.LOCAL_SIGN, Moment.DURING_USAGE_RECORD, call(Path.LOCAL_SIGN))
+    }
+
+    @Test
+    fun `local sign wipes its signature when a passkey row is written during its audit entry`() = runTest {
+        rows[LOCAL_SIGN_ID] = signingRow(LOCAL_SIGN_ID)
+        commitAt(Moment.DURING_AUDIT_WRITE) { rows[LOCAL_SIGN_ID] = sharedKey(LOCAL_SIGN_ID, SharingPolicyType.ALL_PEERS) }
+
+        assertRefused(Path.LOCAL_SIGN, Moment.DURING_AUDIT_WRITE, call(Path.LOCAL_SIGN))
+    }
+
+    @Test
+    fun `ML-DSA local sign wipes its signature when a passkey row is written during its usage record`() = runTest {
+        rows[ML_DSA_ID] = mlDsaRow(ML_DSA_ID)
+        commitAt(Moment.DURING_USAGE_RECORD) { rows[ML_DSA_ID] = sharedKey(ML_DSA_ID, SharingPolicyType.ALL_PEERS) }
+
+        assertRefused(Path.LOCAL_SIGN_ML_DSA, Moment.DURING_USAGE_RECORD, call(Path.LOCAL_SIGN_ML_DSA))
+        assertMlDsaSignerRan()
+    }
+
+    @Test
+    fun `ML-DSA local sign wipes its signature when a passkey row is written during its audit entry`() = runTest {
+        rows[ML_DSA_ID] = mlDsaRow(ML_DSA_ID)
+        commitAt(Moment.DURING_AUDIT_WRITE) { rows[ML_DSA_ID] = sharedKey(ML_DSA_ID, SharingPolicyType.ALL_PEERS) }
+
+        assertRefused(Path.LOCAL_SIGN_ML_DSA, Moment.DURING_AUDIT_WRITE, call(Path.LOCAL_SIGN_ML_DSA))
+        assertMlDsaSignerRan()
+    }
+
+    @Test
+    fun `an answered local sign is recorded and audited once`() = runTest {
+        rows[LOCAL_SIGN_ID] = signingRow(LOCAL_SIGN_ID)
+
+        val response = call(Path.LOCAL_SIGN)
+
+        assertFalse(response.toString(), response.has("error"))
+        assertBookkeptOnce(Path.LOCAL_SIGN)
+    }
+
+    @Test
+    fun `an answered ML-DSA local sign is recorded and audited once`() = runTest {
+        rows[ML_DSA_ID] = mlDsaRow(ML_DSA_ID)
+
+        val response = call(Path.LOCAL_SIGN_ML_DSA)
+
+        assertFalse(response.toString(), response.has("error"))
+        assertBookkeptOnce(Path.LOCAL_SIGN_ML_DSA)
     }
 
     // -----------------------------------------------------------------
@@ -734,15 +920,20 @@ class PostPromptKeyUseRecheckTest {
 
     /**
      * When an edit commits: while the prompt is open, so the use after the
-     * prompt is refused before its operation runs; or after that operation
-     * made its result, so the check after the prompt must refuse and wipe it.
+     * prompt is refused before its operation runs; after that operation
+     * made its result, so the check after the prompt must refuse and wipe it;
+     * or while the use's usage record or its audit entry is written, which
+     * suspends after the result exists, so the check must come after that
+     * bookkeeping and refuse and wipe it too.
      */
-    private enum class Moment { PROMPT_OPEN, AFTER_OPERATION }
+    private enum class Moment { PROMPT_OPEN, AFTER_OPERATION, DURING_USAGE_RECORD, DURING_AUDIT_WRITE }
 
     private fun commitAt(moment: Moment, edit: () -> Unit) {
         when (moment) {
             Moment.PROMPT_OPEN -> whilePromptOpen = edit
             Moment.AFTER_OPERATION -> afterOperation = edit
+            Moment.DURING_USAGE_RECORD -> whileKeyInUse = edit
+            Moment.DURING_AUDIT_WRITE -> whileAuditWritten = edit
         }
     }
 
@@ -750,7 +941,21 @@ class PostPromptKeyUseRecheckTest {
         when (moment) {
             Moment.PROMPT_OPEN -> assertRefusedBeforeOperation(path, response)
             Moment.AFTER_OPERATION -> assertReleasedNothing(path, response)
+            Moment.DURING_USAGE_RECORD -> {
+                assertTrue("the edit committed while the ${path.name} use was recorded", editedWhileInUse)
+                assertReleasedNothing(path, response)
+            }
+            Moment.DURING_AUDIT_WRITE -> {
+                assertTrue("the edit committed while the ${path.name} use was audited", auditRows.any { it.keyId == path.keyId })
+                assertReleasedNothing(path, response)
+            }
         }
+    }
+
+    /** An answered use writes one usage record and one audit entry of its key. */
+    private fun assertBookkeptOnce(path: Path) {
+        assertEquals("one usage record of the ${path.name} use", 1, usageRecords)
+        assertEquals("one audit entry of the ${path.name} use", 1, auditRows.count { it.keyId == path.keyId })
     }
 
     /** The refusal and no result: the edit committed before the operation, so it never ran. */
