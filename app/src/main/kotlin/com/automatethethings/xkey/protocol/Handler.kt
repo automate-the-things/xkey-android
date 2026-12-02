@@ -278,12 +278,14 @@ class RequestHandler(
     private var currentSettings: BiometricSettingsData = BiometricSettingsData()
 
     /**
-     * When this handler last checked the user for a software key's use, on
-     * [PqcSoftwareKeyStore.userAuthenticationTime]'s clock, or null before
-     * any check. A key's own stored auth window runs from here.
+     * When this handler last checked the user for each software key's use, by
+     * key id: the row the user approved and the time of that check, on
+     * [PqcSoftwareKeyStore.userAuthenticationTime]'s clock. A key's own stored
+     * auth window runs from its own entry only: a check for one key opens no
+     * window for another, and an entry whose row is gone or was replaced
+     * since opens none.
      */
-    @Volatile
-    private var softwareKeyCheckedAt: Long? = null
+    private val softwareKeyCheckedAt = java.util.concurrent.ConcurrentHashMap<String, Pair<KeyEntity, Long>>()
 
     /**
      * Public key hex of the currently connected device.
@@ -3256,8 +3258,11 @@ class RequestHandler(
      * Whether the user check [row]'s policy asks for is already met. Both
      * must hold: the settings policy leaves a session or time window open,
      * and the key's own stored window since this handler's last user check
-     * ([softwareKeyCheckedAt]) has not run out. A cached approval never
-     * outlasts either. A key checked on every use (0), settings that ask for
+     * of that key ([softwareKeyCheckedAt] under [row]'s key id) has not run
+     * out. A cached approval never outlasts either. A check of another key
+     * counts for nothing here, and neither does a check of a row that is not
+     * [row] any more (deleted and recreated under the same id): that entry is
+     * dropped. A key checked on every use (0), settings that ask for
      * no user verification, or no recorded check leave no window open; a key
      * stored with -1 defers to the settings policy alone, and any other
      * negative value is treated as no window.
@@ -3269,7 +3274,12 @@ class RequestHandler(
         if (currentSettings.uvPolicy == UserVerificationPolicy.DISABLED) return false
         if (sessions.isBiometricRequired(currentSettings, requestSessionId())) return false
         if (row.authDurationSeconds == -1) return true
-        val checkedAt = softwareKeyCheckedAt ?: return false
+        val entry = softwareKeyCheckedAt[row.keyId] ?: return false
+        val (checkedRow, checkedAt) = entry
+        if (!checkedRow.isSameKeyAs(row)) {
+            softwareKeyCheckedAt.remove(row.keyId, entry)
+            return false
+        }
         val now = PqcSoftwareKeyStore.userAuthenticationTime()
         return now >= checkedAt && now - checkedAt < row.authDurationSeconds * 1000L
     }
@@ -3300,7 +3310,7 @@ class RequestHandler(
             )
             sessionAuthManager?.let { sessions ->
                 sessions.recordAuthentication(requestSessionId())
-                softwareKeyCheckedAt = PqcSoftwareKeyStore.userAuthenticationTime()
+                softwareKeyCheckedAt[keyId] = row to PqcSoftwareKeyStore.userAuthenticationTime()
             }
         } catch (e: kotlin.coroutines.cancellation.CancellationException) {
             throw e

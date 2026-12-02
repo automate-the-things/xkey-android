@@ -769,7 +769,7 @@ class CoSignActivity : AppCompatActivity() {
                         }
                     }
                 // The witness signature exists from here: it is audited now,
-                // once, whether or not its QR is shown. A media selection
+                // once, whether or not its QR is displayed. A media selection
                 // made while the prompt was up drops the QR, not the record
                 // that the key signed.
                 AuditLogger.logCoSignReceived(request.contentHash, fingerprint)
