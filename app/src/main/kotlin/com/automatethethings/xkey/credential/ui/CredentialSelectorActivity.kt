@@ -42,6 +42,7 @@ import com.automatethethings.xkey.credential.handler.CreateCredentialHandler
 import com.automatethethings.xkey.credential.handler.GetCredentialHandler
 import com.automatethethings.xkey.crypto.BiometricException
 import com.automatethethings.xkey.crypto.BiometricHelper
+import com.automatethethings.xkey.crypto.BiometricLockoutException
 import com.automatethethings.xkey.crypto.UserCancelledException
 import com.automatethethings.xkey.databinding.ActivityCredentialSelectorBinding
 import kotlinx.coroutines.CoroutineScope
@@ -462,19 +463,22 @@ class CredentialSelectorActivity : AppCompatActivity() {
 
         /**
          * How a signing failure ends the ceremony, or null when it is a
-         * failure rather than a stopped prompt: a user cancel is
-         * [Stopped.BY_USER]; a system dismissal or a prompt timeout is
-         * [Stopped.INTERRUPTED].
+         * failure rather than a stopped prompt. A user cancel is
+         * [Stopped.BY_USER]; any other end of the signing prompt (a system
+         * dismissal, a timeout, a temporary or permanent lockout, or another
+         * prompt error) is [Stopped.INTERRUPTED], as [stoppedByError] answers
+         * the create prompt. A Keystore or signing error, or a missing
+         * authenticator, stays a failure.
          */
         internal fun stoppedBy(failure: Throwable): Stopped? =
             generateSequence(failure) { it.cause }.firstNotNullOfOrNull {
-                when {
-                    it is UserCancelledException ->
+                when (it) {
+                    is UserCancelledException ->
                         if (it.byUser) Stopped.BY_USER else Stopped.INTERRUPTED
-                    it is BiometricException && (
-                        it.errorCode == BiometricPrompt.ERROR_CANCELED ||
-                            it.errorCode == BiometricPrompt.ERROR_TIMEOUT
-                        ) -> Stopped.INTERRUPTED
+                    is BiometricLockoutException -> Stopped.INTERRUPTED
+                    // Raised only from a prompt error code (or the prompt
+                    // queue's deadline): the prompt ended, nothing failed.
+                    is BiometricException -> Stopped.INTERRUPTED
                     else -> null
                 }
             }
