@@ -22,7 +22,10 @@ import com.automatethethings.xkey.credential.ui.CredentialSelectorActivity.Compa
 import com.automatethethings.xkey.credential.ui.CredentialSelectorActivity.Stopped
 import com.automatethethings.xkey.crypto.BiometricException
 import com.automatethethings.xkey.crypto.BiometricLockoutException
+import com.automatethethings.xkey.crypto.BiometricUnavailableException
 import com.automatethethings.xkey.crypto.UserCancelledException
+import java.security.KeyStoreException
+import java.security.SignatureException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -72,9 +75,36 @@ class CredentialSelectorStopTest {
     }
 
     @Test
+    fun `the signing prompt answers a lockout as an interruption`() {
+        assertEquals(Stopped.INTERRUPTED, stoppedBy(BiometricLockoutException(isPermanent = false)))
+        assertEquals(Stopped.INTERRUPTED, stoppedBy(BiometricLockoutException(isPermanent = true)))
+        assertEquals(
+            Stopped.INTERRUPTED,
+            stoppedBy(RuntimeException("signing", BiometricLockoutException(isPermanent = false)))
+        )
+        assertEquals(
+            Stopped.INTERRUPTED,
+            stoppedBy(RuntimeException("signing", BiometricLockoutException(isPermanent = true)))
+        )
+    }
+
+    @Test
+    fun `the signing prompt answers any other prompt error as an interruption, as the create prompt does`() {
+        for (code in intArrayOf(
+            BiometricPrompt.ERROR_VENDOR,
+            BiometricPrompt.ERROR_UNABLE_TO_PROCESS,
+            BiometricPrompt.ERROR_NO_SPACE,
+        )) {
+            assertEquals("code $code", Stopped.INTERRUPTED, stoppedByError(code))
+            assertEquals("code $code", Stopped.INTERRUPTED, stoppedBy(BiometricException(code, "prompt error")))
+        }
+    }
+
+    @Test
     fun `a signing failure is not a stopped prompt`() {
         assertNull(stoppedBy(IllegalStateException("boom")))
-        assertNull(stoppedBy(BiometricLockoutException(isPermanent = false)))
-        assertNull(stoppedBy(BiometricException(BiometricPrompt.ERROR_VENDOR, "vendor")))
+        assertNull(stoppedBy(SignatureException("signing failed")))
+        assertNull(stoppedBy(RuntimeException("signing", KeyStoreException("keystore failed"))))
+        assertNull(stoppedBy(BiometricUnavailableException("no Class 3 biometric is enrolled")))
     }
 }
