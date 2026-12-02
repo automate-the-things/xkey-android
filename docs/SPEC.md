@@ -60,7 +60,7 @@ Never does:
 | audit-log | shipped | Records security events in Room; audit screen and recent activity on the home screen | `docs/audit-log/` |
 | release-signing | shipped | `assembleRelease` and `bundleRelease` sign with credentials outside version control and fail with a message when they are missing | `docs/release-signing/` |
 | remote-backup-password | shipped | Send the required `password` on `remote.createBackup` and `remote.restoreBackup` (go-xkms#690) | `docs/remote-backup-password/` |
-| password-vault-rpcs | shipped | Answer the nine `Password*` and six `SealStore*` methods the desktop sends over USB (go-xkms#692), including the per-user vault's new unlock body | `docs/password-vault-rpcs/` |
+| password-vault-rpcs | shipped | Answer the nine `Password*` and six `SealStore*` methods the desktop sends over USB (go-xkms#692), including the per-user vault's new unlock body (#55) | `docs/password-vault-rpcs/` |
 | phone-initiated-pairing | shipped | Answer `local.attestDevice` on sessions the phone opens and display the pairing SAS (go-xkms#1306) | `docs/phone-initiated-pairing/` |
 | request-generation-echo | shipped | Echo a per-request `generation` in every pairing response, the phone half of the go-xkms#128 flag day | `docs/request-generation-echo/` |
 | fido2-built-in-uv | shipped | A biometric-gated, verifiable "verify user" RPC so the desktop authenticator can issue a pinUvAuthToken through UV `local.verifyUser` per go-xkms#1716 | `docs/fido2-built-in-uv/` |
