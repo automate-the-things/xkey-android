@@ -58,11 +58,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
-import org.junit.Rule
 import org.junit.Test
-import org.junit.rules.TestRule
-import org.junit.rules.Timeout
-import org.junit.runners.model.Statement
 import java.io.File
 import java.io.RandomAccessFile
 import java.util.concurrent.atomic.AtomicInteger
@@ -81,23 +77,11 @@ import kotlin.concurrent.thread
  */
 class UsbAccessoryServerSlotTest {
 
-    // A hang fails its own test instead of stalling the CI job. The timeout also
-    // skips tearDown, so the outer rule releases the mocks in that case too.
-    @get:Rule(order = 0)
-    val mocksReleased = TestRule { base, _ ->
-        object : Statement() {
-            override fun evaluate() {
-                try {
-                    base.evaluate()
-                } finally {
-                    releaseMocks()
-                }
-            }
-        }
-    }
-
-    @get:Rule(order = 1)
-    val timeout: Timeout = Timeout.seconds(60)
+    // A hang fails its own test instead of stalling the CI job: every wait in
+    // these tests has a deadline, so the test thread always returns and
+    // tearDown releases the mocks on the thread that made them. No timeout
+    // rule: it would run setUp, the test and tearDown on a worker thread, and a
+    // worker stuck past its deadline would keep its static mocks active.
 
     private lateinit var context: Context
     private lateinit var usbManager: UsbManager
@@ -146,16 +130,20 @@ class UsbAccessoryServerSlotTest {
 
     @After
     fun tearDown() {
-        slot.clear()
-        opened.forEach { it.disconnect() }
         // A session that outlives the join's deadline fails the test here, but the
-        // mocks are still released: a leaked NoiseSession constructor mock (its
-        // loadStaticKey never returns) would hang every later class in this JVM.
+        // mocks are still released, on this thread: a leaked NoiseSession
+        // constructor mock (its loadStaticKey never returns) would hang every
+        // later class in this JVM.
         try {
+            slot.clear()
+            opened.forEach { it.disconnect() }
             runBlocking { withTimeout(5_000) { opened.forEach { it.sessionJob?.join() } } }
         } finally {
-            openFiles.forEach { it.close() }
-            releaseMocks()
+            try {
+                openFiles.forEach { it.close() }
+            } finally {
+                releaseMocks()
+            }
         }
     }
 
@@ -168,12 +156,14 @@ class UsbAccessoryServerSlotTest {
     }
 
     private fun attach(): UsbAccessoryServer? = runBlocking {
-        slot.open(
-            context = context,
-            accessory = accessory,
-            requestHandler = handler,
-            router = mockk<BidirectionalMessageRouter>(relaxed = true),
-        )
+        withTimeout(10_000) {
+            slot.open(
+                context = context,
+                accessory = accessory,
+                requestHandler = handler,
+                router = mockk<BidirectionalMessageRouter>(relaxed = true),
+            )
+        }
     }?.also { synchronized(opened) { opened += it } }
 
     private fun waitFor(timeoutMs: Long, condition: () -> Boolean): Boolean {

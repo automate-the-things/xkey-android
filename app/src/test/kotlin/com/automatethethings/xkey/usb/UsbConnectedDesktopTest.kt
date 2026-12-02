@@ -35,12 +35,18 @@ import com.automatethethings.xkey.ui.DesktopOathLinks
 import com.automatethethings.xkey.ui.OathDesktopActions
 import io.mockk.every
 import io.mockk.mockk
+import com.automatethethings.xkey.testing.ThreadWait
 import com.automatethethings.xkey.testing.releaseMocks
 import java.io.IOException
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -50,9 +56,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Before
-import org.junit.Rule
 import org.junit.Test
-import org.junit.rules.Timeout
 
 /**
  * A USB accessory is a desktop for the `remote.*` clients only while its
@@ -61,10 +65,12 @@ import org.junit.rules.Timeout
  */
 class UsbConnectedDesktopTest {
 
-    // The desktop peer's reads have no deadline: a server that never answers
-    // fails its own test here instead of stalling the CI job.
-    @get:Rule
-    val timeout: Timeout = Timeout.seconds(60)
+    // The desktop peer's reads have no deadline of their own: withHarness
+    // closes the harness's sockets once its hang guard passes, so a server
+    // that never answers fails its own test on the test thread, and tearDown
+    // releases the mocks on the thread that made them. No timeout rule: it
+    // would run setUp and tearDown on a worker thread, and a worker stuck past
+    // its deadline would keep its static mocks active.
 
     private lateinit var server: UsbAccessoryServer
     private lateinit var router: BidirectionalMessageRouter
@@ -84,8 +90,30 @@ class UsbConnectedDesktopTest {
 
     @After
     fun tearDown() {
-        server.disconnect()
-        releaseMocks()
+        try {
+            server.disconnect()
+        } finally {
+            releaseMocks()
+        }
+    }
+
+    /**
+     * Runs [block] with a harness whose sockets close once
+     * [ThreadWait.HANG_GUARD_MILLIS] has passed: a desktop read whose frame
+     * never comes then ends with an IOException on this thread instead of
+     * blocking it for good.
+     */
+    private suspend fun <T> withHarness(block: suspend CoroutineScope.(StreamSessionHarness) -> T): T {
+        val harness = StreamSessionHarness()
+        val guard = Executors.newSingleThreadScheduledExecutor()
+        try {
+            guard.schedule({ harness.close() }, ThreadWait.HANG_GUARD_MILLIS, TimeUnit.MILLISECONDS)
+            return coroutineScope { block(harness) }
+        } finally {
+            guard.shutdownNow()
+            guard.awaitTermination(ThreadWait.HANG_GUARD_MILLIS, TimeUnit.MILLISECONDS)
+            harness.close()
+        }
     }
 
     private fun actions() = OathDesktopActions(
@@ -171,7 +199,7 @@ class UsbConnectedDesktopTest {
      */
     @Test
     fun `a send captured for desktop A fails once B replaces it and B receives nothing`() = runBlocking {
-        StreamSessionHarness().use { harness ->
+        withHarness { harness ->
             val a = harness.connectPaired()
             val captured = server.connectedDesktop(UsbAccessoryState.Connected("acc"), harness.pairing.boundSender(), router)
             assertEquals(a.publicKeyHex, captured!!.peerKeyHex)
@@ -202,7 +230,7 @@ class UsbConnectedDesktopTest {
      */
     @Test
     fun `repeated lookups on one live connection give one share session`() = runBlocking {
-        StreamSessionHarness().use { harness ->
+        withHarness { harness ->
             fun desktop() = server.connectedDesktop(UsbAccessoryState.Connected("acc"), harness.pairing.boundSender(), router)
             fun shareSession(): ShareSession? = desktop()?.let { d ->
                 ShareSession.of(listOf(ShareSession.Transport(d.sender, d.router))) { it.sameAs(shareSession()) }
@@ -227,7 +255,7 @@ class UsbConnectedDesktopTest {
      */
     @Test
     fun `a key shared over one live connection reaches the desktop across lookups`() = runBlocking {
-        StreamSessionHarness().use { harness ->
+        withHarness { harness ->
             fun shareSession(): ShareSession? =
                 server.connectedDesktop(UsbAccessoryState.Connected("acc"), harness.pairing.boundSender(), router)
                     ?.let { d -> ShareSession.of(listOf(ShareSession.Transport(d.sender, d.router))) { it.sameAs(shareSession()) } }
@@ -258,7 +286,8 @@ class UsbConnectedDesktopTest {
                     .toByteArray()
             )
 
-            assertTrue(outcome.await().toString(), outcome.await() is DesktopKeyShare.Outcome.Sent)
+            val sent = withTimeout(ThreadWait.HANG_GUARD_MILLIS) { outcome.await() }
+            assertTrue(sent.toString(), sent is DesktopKeyShare.Outcome.Sent)
         }
     }
 
