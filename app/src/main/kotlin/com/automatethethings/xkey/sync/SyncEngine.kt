@@ -80,15 +80,21 @@ class SyncEngine(
         return out
     }
 
-    /** Imports incoming certificates, skipping ones already present. */
+    /** Imports incoming certificates, skipping ones already present. Every skip is logged with its reason. */
+
     suspend fun mergeCertificates(incoming: JSONArray): CertCounts {
         val repo = TrustStoreRepository(context)
         var added = 0
         var skipped = 0
         for (i in 0 until incoming.length()) {
-            val obj = incoming.optJSONObject(i) ?: continue
+            val obj = incoming.optJSONObject(i)
+            if (obj == null) {
+                logSkip(STORE_CERT, null, i, SkipReason.NOT_AN_OBJECT)
+                continue
+            }
             val fingerprint = obj.optString("fingerprint", "")
             if (fingerprint.isNotEmpty() && repo.hasCertificate(fingerprint)) {
+                logSkip(STORE_CERT, fingerprint, i, SkipReason.ALREADY_PRESENT)
                 skipped++
                 continue
             }
@@ -96,7 +102,7 @@ class SyncEngine(
                 SyncCodec.pemToDer(obj.optString("pem", ""))
             } catch (e: MalformedSyncValueException) {
                 // Rejected, not imported; the rest of the batch still merges.
-                Log.w(TAG, "Rejected incoming certificate $i: ${e.message}")
+                logSkip(STORE_CERT, fingerprint, i, SkipReason.BAD_ENCODING, e.message)
                 skipped++
                 continue
             }
@@ -110,7 +116,12 @@ class SyncEngine(
             } catch (e: Exception) {
                 null
             }
-            if (stored != null) added++ else skipped++
+            if (stored != null) {
+                added++
+            } else {
+                logSkip(STORE_CERT, fingerprint, i, SkipReason.NOT_STORED)
+                skipped++
+            }
         }
         return CertCounts(added, skipped)
     }
@@ -147,10 +158,14 @@ class SyncEngine(
      * deleted on the phone is skipped and never added back. An item whose
      * secret, type, algorithm, digits or period differ from the stored ones
      * is skipped and counted as a conflict: only a matching item updates
-     * the label and counter. An item without an id,
-     * secret or account, or with an invalid field (a secret that is not
-     * Base32, say), is counted as skipped and the rest still merge.
+     * the label and counter. A blank `id` or `account_name` falls back to
+     * `name` (the desktop sends its label there and may omit
+     * `account_name`). An item still without an id, secret or account, or
+     * with an invalid field (a secret that is not Base32, say), is counted as
+     * skipped and the rest still merge. Every skip is logged with the item's
+     * id and its reason, never its secret.
      */
+
     suspend fun mergeOath(incoming: JSONArray): ItemCounts {
         val secretManager = OathSecretManager()
         val oathRepo = OathRepository(db.oathCredentialDao(), secretManager)
@@ -159,11 +174,24 @@ class SyncEngine(
         var skipped = 0
         var conflicts = 0
         for (i in 0 until incoming.length()) {
-            val obj = incoming.optJSONObject(i) ?: continue
-            val id = obj.optString("id", "").ifBlank { obj.optString("name", "") }
+            val obj = incoming.optJSONObject(i)
+            if (obj == null) {
+                logSkip(STORE_OATH, null, i, SkipReason.NOT_AN_OBJECT)
+                continue
+            }
+            val name = obj.optString("name", "")
+            val id = obj.optString("id", "").ifBlank { name }
             val secret = obj.optString("secret", "")
-            val accountName = obj.optString("account_name", "")
-            if (id.isEmpty() || secret.isEmpty() || accountName.isEmpty()) {
+            // The desktop sends its label as `name` and may omit `account_name`.
+            val accountName = obj.optString("account_name", "").ifBlank { name }
+            val missing = when {
+                id.isEmpty() -> SkipReason.MISSING_ID
+                secret.isEmpty() -> SkipReason.MISSING_SECRET
+                accountName.isEmpty() -> SkipReason.MISSING_ACCOUNT
+                else -> null
+            }
+            if (missing != null) {
+                logSkip(STORE_OATH, id, i, missing)
                 skipped++
                 continue
             }
@@ -181,6 +209,7 @@ class SyncEngine(
                 )
             } catch (e: IllegalArgumentException) {
                 // One invalid item never aborts the sync. The message can quote the secret, so it is not logged.
+                logSkip(STORE_OATH, id, i, SkipReason.INVALID_FIELD)
                 skipped++
                 continue
             }
@@ -188,9 +217,13 @@ class SyncEngine(
                 SyncMergeOutcome.ADDED -> added++
                 SyncMergeOutcome.UPDATED -> updated++
                 // Deleted on the phone: the peer's copy never brings it back.
-                SyncMergeOutcome.DELETED -> skipped++
+                SyncMergeOutcome.DELETED -> {
+                    logSkip(STORE_OATH, id, i, SkipReason.DELETED)
+                    skipped++
+                }
                 // The phone holds other key material: kept, and counted as a skipped conflict.
                 SyncMergeOutcome.CONFLICT -> {
+                    logSkip(STORE_OATH, id, i, SkipReason.CONFLICT)
                     skipped++
                     conflicts++
                 }
@@ -264,7 +297,34 @@ class SyncEngine(
         }
     }
 
+    /** Why an incoming sync item was not merged. [text] goes to the log. */
+    internal enum class SkipReason(val text: String) {
+        NOT_AN_OBJECT("not a JSON object"),
+        MISSING_ID("missing id (and name)"),
+        MISSING_SECRET("missing secret"),
+        MISSING_ACCOUNT("missing account_name (and name)"),
+        INVALID_FIELD("invalid field (bad encoding or parameter)"),
+        BAD_ENCODING("bad encoding"),
+        ALREADY_PRESENT("already present"),
+        NOT_STORED("storage failed"),
+        DELETED("deleted on this device"),
+        CONFLICT("conflict: other key material under the same id")
+    }
+
+    /**
+     * Logs one skipped incoming item: the store, the item's id (or its
+     * position when it has none) and the reason. Never pass secret material
+     * or a password value in [itemId] or [detail].
+     */
+    private fun logSkip(store: String, itemId: String?, index: Int, reason: SkipReason, detail: String? = null) {
+        val item = if (itemId.isNullOrEmpty()) "#$index" else "'$itemId'"
+        val suffix = if (detail.isNullOrEmpty()) "" else ": $detail"
+        Log.w(TAG, "Skipped incoming $store item $item: ${reason.text}$suffix")
+    }
+
     private companion object {
         const val TAG = "SyncEngine"
+        const val STORE_OATH = "OATH"
+        const val STORE_CERT = "trust store"
     }
 }

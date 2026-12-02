@@ -39,6 +39,7 @@ import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import java.net.URI
@@ -296,5 +297,97 @@ class SyncEngineMergeOathTest {
         assertEquals(1, inserted.size)
         assertEquals("Corp:EU", inserted[0].issuer)
         assertEquals("host:user", inserted[0].accountName)
+    }
+
+    /** The messages [SyncEngine] logs with `Log.w`, in order. */
+    private fun captureWarnings(): MutableList<String> {
+        val warnings = mutableListOf<String>()
+        every { Log.w(any(), any<String>()) } answers { warnings += secondArg<String>(); 0 }
+        return warnings
+    }
+
+    @Test
+    fun `mergeOath imports a desktop item without account_name under its name`() = runTest {
+        val payload = JSONArray(
+            """[{"id":"sync-x","name":"sync-x","issuer":"e2e-test","secret":"JBSWY3DPEHPK3PXP",""" +
+                """"type":"totp","algorithm":"SHA1","digits":6,"period":30}]"""
+        )
+
+        val counts = engine.mergeOath(payload)
+
+        assertEquals(SyncEngine.ItemCounts(added = 1, updated = 0, skipped = 0), counts)
+        assertEquals("sync-x", rows.getValue("sync-x").accountName)
+        assertEquals("e2e-test", rows.getValue("sync-x").issuer)
+    }
+
+    @Test
+    fun `mergeOath prefers account_name over name`() = runTest {
+        engine.mergeOath(JSONArray().put(credential("n1", "Acme", "alice").put("name", "label")))
+
+        assertEquals("alice", rows.getValue("n1").accountName)
+    }
+
+    @Test
+    fun `an item without account_name or name is skipped with its reason logged`() = runTest {
+        val warnings = captureWarnings()
+
+        val counts = engine.mergeOath(JSONArray().put(credential("a1", "Acme", "")))
+
+        assertEquals(SyncEngine.ItemCounts(added = 0, updated = 0, skipped = 1), counts)
+        assertTrue(warnings.any { "'a1'" in it && "missing account_name" in it })
+    }
+
+    @Test
+    fun `an item with an empty secret is skipped and its reason names the field`() = runTest {
+        val warnings = captureWarnings()
+        val payload = JSONArray()
+            .put(credential("empty-secret", "Acme", "alice", secret = ""))
+            .put(credential("ok", "Acme", "bob"))
+
+        val counts = engine.mergeOath(payload)
+
+        assertEquals(SyncEngine.ItemCounts(added = 1, updated = 0, skipped = 1), counts)
+        assertEquals(setOf("ok"), rows.keys)
+        assertTrue(warnings.any { "'empty-secret'" in it && "missing secret" in it })
+        assertTrue(warnings.none { "JBSWY3DPEHPK3PXP" in it })
+    }
+
+    @Test
+    fun `an item with an invalid secret logs its reason without the secret`() = runTest {
+        val warnings = captureWarnings()
+
+        val counts = engine.mergeOath(JSONArray().put(credential("bad", "Acme", "bob", secret = "ABC1!")))
+
+        assertEquals(SyncEngine.ItemCounts(added = 0, updated = 0, skipped = 1), counts)
+        assertTrue(warnings.any { "'bad'" in it && "invalid field" in it })
+        assertTrue(warnings.none { "ABC1!" in it })
+    }
+
+    @Test
+    fun `an item without id or name is skipped as missing id`() = runTest {
+        val warnings = captureWarnings()
+        val item = credential("", "Acme", "alice")
+
+        val counts = engine.mergeOath(JSONArray().put(item))
+
+        assertEquals(SyncEngine.ItemCounts(added = 0, updated = 0, skipped = 1), counts)
+        assertTrue(warnings.any { "#0" in it && "missing id" in it })
+    }
+
+    @Test
+    fun `a deleted id and a conflict are each logged with their reason`() = runTest {
+        engine.mergeOath(JSONArray().put(credential("kept", "Acme", "alice")))
+        deleted += "gone"
+        val warnings = captureWarnings()
+
+        engine.mergeOath(
+            JSONArray()
+                .put(credential("gone", "Acme", "alice"))
+                .put(credential("kept", "Acme", "alice", secret = "GEZDGNBVGY3TQOJQ"))
+        )
+
+        assertTrue(warnings.any { "'gone'" in it && "deleted" in it })
+        assertTrue(warnings.any { "'kept'" in it && "conflict" in it })
+        assertTrue(warnings.none { "GEZDGNBVGY3TQOJQ" in it })
     }
 }
