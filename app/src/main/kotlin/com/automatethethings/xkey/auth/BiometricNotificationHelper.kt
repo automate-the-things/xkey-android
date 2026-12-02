@@ -70,6 +70,22 @@ class BiometricNotificationHelper(private val context: Context) {
         private const val INTENT_SCHEME = "xkey-notification"
 
         /**
+         * How long after the helper's own timeout the system's timeout falls.
+         * The helper's main-looper timer is what expires a request: it takes
+         * the notification down by its key and runs the request's callback.
+         * The system timeout is only a backstop for a process that died with
+         * its notification up. Due at the same instant, the system's expiry
+         * of one request's notification would race the helper's cancel of
+         * it, and the platform's timeout bookkeeping for that race can take
+         * down another request's notification; placed later, it never fires
+         * for a notification the helper has already cancelled.
+         */
+        internal const val SYSTEM_TIMEOUT_GRACE_MS = 5_000L
+
+        /** The system timeout for a notification the helper expires after [timeoutMs]. */
+        internal fun systemTimeoutAfter(timeoutMs: Long): Long = timeoutMs + SYSTEM_TIMEOUT_GRACE_MS
+
+        /**
          * The data a notification's full-screen intent for [key] carries, so
          * each key has a pending intent of its own; [BiometricActivityLauncher]
          * sets it on its direct start as well. The prompt activities are
@@ -162,7 +178,7 @@ class BiometricNotificationHelper(private val context: Context) {
             .setContentIntent(fullScreenPendingIntent)
             .setAutoCancel(true)
             .setOngoing(true)
-            .setTimeoutAfter(timeoutMs)
+            .setTimeoutAfter(systemTimeoutAfter(timeoutMs))
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setPublicVersion(publicVersion)
             .build()
