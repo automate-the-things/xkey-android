@@ -132,4 +132,14 @@ trap cleanup EXIT
 docker create "${args[@]}" "$image" sh -c "$*" >/dev/null
 tar -C "$PWD" --owner="$uid" --group="$uid" --numeric-owner -cf - . |
   docker cp -a - "$name:/src"
-docker start -a "$name"
+# IN_IMAGE_COPY_OUT: space-separated paths under /src copied back to the same
+# paths under $PWD after the command, whether or not it passed. A path the
+# command did not write fails the step only when the command passed.
+rc=0
+docker start -a "$name" || rc=$?
+for p in ${IN_IMAGE_COPY_OUT:-}; do
+  case $p in /* | *..*) echo "IN_IMAGE_COPY_OUT paths are relative to /src without ..: $p" >&2; exit 2 ;; esac
+  mkdir -p "$PWD/$(dirname "$p")"
+  docker cp "$name:/src/$p" - | tar -C "$PWD/$(dirname "$p")" -xf - || { [ "$rc" != 0 ] || rc=1; }
+done
+exit "$rc"
