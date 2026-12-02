@@ -340,6 +340,7 @@ class CoSignFlowTest {
         val scenario = launch()
         pickMedia(scenario, signedJpeg)
         assertShownTextInTree(scenario, "Hash: ${contentHash.take(HASH_PREVIEW_LENGTH)}...")
+        showRequestQr(scenario)
         stubScanner(response(witnessKeys))
 
         clickClickableWithExactText(scenario, context.getString(R.string.cosign_scan_response))
@@ -356,6 +357,7 @@ class CoSignFlowTest {
         val scenario = launch()
         pickMedia(scenario, signedJpeg)
         assertShownTextInTree(scenario, "Hash: ${contentHash.take(HASH_PREVIEW_LENGTH)}...")
+        showRequestQr(scenario)
         val before = signedJpeg.readBytes()
         stubScanner(response(creatorKeys))
 
@@ -407,6 +409,7 @@ class CoSignFlowTest {
         val scenario = launch()
         pickMedia(scenario, signedJpeg)
         assertShownTextInTree(scenario, "Hash: ${contentHash.take(HASH_PREVIEW_LENGTH)}...")
+        showRequestQr(scenario)
 
         clickClickableWithExactText(scenario, context.getString(R.string.cosign_scan_response))
         val scanner = awaitResumedScanner()
@@ -580,6 +583,19 @@ class CoSignFlowTest {
 
         clickClickableWithExactText(scenario, context.getString(R.string.cosign_select_media))
         waitForIdle()
+    }
+
+    /**
+     * Shows the owner's request QR for the picked media with the seeded key.
+     *
+     * The owner appends a response only when it answers the request shown for
+     * the selected media, so every response scan is preceded by this, as a
+     * person would show the request to the witness first.
+     */
+    private fun showRequestQr(scenario: ActivityScenario<CoSignActivity>) {
+        selectSeededKey(scenario)
+        clickClickableWithExactText(scenario, GENERATE_QR)
+        assertQrRendered(scenario)
     }
 
     private fun openWitnessSection(scenario: ActivityScenario<CoSignActivity>) {
