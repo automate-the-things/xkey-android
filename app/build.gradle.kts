@@ -263,6 +263,29 @@ tasks.withType<Test>().configureEach {
     dependsOn(syncRobolectricAndroidAll)
     systemProperty("robolectric.offline", "true")
     systemProperty("robolectric.dependency.dir", robolectricDependencyDir.get().asFile.absolutePath)
+    maxParallelForks = 4
+}
+
+// Test sharding: -PtestShards=<n> -PtestShard=<i> (0 <= i < n) runs only the
+// test classes whose top-level class name hashes to shard i, so n CI jobs
+// split testDebugUnitTest with every class in exactly one of them. Nested
+// classes go with their top-level class. Without the properties every class runs.
+val testShards = providers.gradleProperty("testShards").orNull?.toInt() ?: 1
+val testShard = providers.gradleProperty("testShard").orNull?.toInt() ?: 0
+require(testShards >= 1 && testShard in 0 until testShards) {
+    "testShard must be in 0 until testShards: testShard=$testShard testShards=$testShards"
+}
+
+tasks.withType<Test>().matching { it.name == "testDebugUnitTest" }.configureEach {
+    if (testShards > 1) {
+        val shards = testShards
+        val shard = testShard
+        exclude { element ->
+            val path = element.relativePath.pathString
+            !element.isDirectory && path.endsWith(".class") &&
+                Math.floorMod(path.substringBefore('$').removeSuffix(".class").hashCode(), shards) != shard
+        }
+    }
 }
 
 // Coverage: coverageReport (unit) and coverageReportWithDevice (unit plus instrumented).
@@ -289,6 +312,9 @@ val coverageExclusions = listOf(
 val unitTestExecutionData = layout.buildDirectory.file(
     "outputs/unit_test_code_coverage/debugUnitTest/testDebugUnitTest.exec"
 )
+
+/** Where CI puts the test shards' execution data, one .exec per shard, for coverageReportFromExisting. */
+val shardExecutionData = layout.buildDirectory.dir("outputs/unit_test_code_coverage/shards")
 
 /** Where AGP writes the connected-test execution data (CODE_COVERAGE), one .ec per device. */
 val instrumentedExecutionData = layout.buildDirectory.dir("outputs/code_coverage/debugAndroidTest")
@@ -332,6 +358,7 @@ tasks.register<JacocoReport>("coverageReportFromExisting") {
     configureCoverageSources()
     executionData.setFrom(
         unitTestExecutionData,
+        fileTree(shardExecutionData) { include("**/*.exec") },
         fileTree(instrumentedExecutionData) { include("**/*.ec") }
     )
     reports {

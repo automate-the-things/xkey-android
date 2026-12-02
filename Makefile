@@ -1,6 +1,6 @@
 # xKey Android Makefile
 
-.PHONY: help build clean test integration-test install \
+.PHONY: help build clean test test-shard coverage-merge integration-test install \
 	lint lint-gates android-lint actionlint closing-links-test security trivy-fs ci ci-fast install-tools \
 	tools-check tools-check-trivy tools-check-actionlint tools-check-gradle \
 	deps-check deps-check-test docker-build docker-build-toolchain docker-build-it \
@@ -112,6 +112,27 @@ coverage: ## Unit tests plus the JaCoCo report (no threshold is enforced)
 	$(GRADLE) coverageReport
 	@echo ""
 	@echo "Report: app/build/reports/jacoco/coverageReport/html/index.html"
+
+# One CI shard of the unit suite: the classes whose name hashes to
+# TEST_SHARD (0-based) of TEST_SHARDS, with their JaCoCo data copied to
+# app/build/outputs/unit_test_code_coverage/shards/shard-<TEST_SHARD>.exec.
+TEST_SHARDS ?= 6
+test-shard: ## Run one shard of the unit tests, TEST_SHARD=<i> of TEST_SHARDS (default 6), and keep its coverage data
+	@[ -n "$(TEST_SHARD)" ] || { echo "usage: make test-shard TEST_SHARD=<0..$$(($(TEST_SHARDS) - 1))> [TEST_SHARDS=$(TEST_SHARDS)]"; exit 2; }
+	$(GRADLE) testDebugUnitTest -PtestShard=$(TEST_SHARD) -PtestShards=$(TEST_SHARDS)
+	mkdir -p app/build/outputs/unit_test_code_coverage/shards
+	cp app/build/outputs/unit_test_code_coverage/debugUnitTest/testDebugUnitTest.exec \
+		app/build/outputs/unit_test_code_coverage/shards/shard-$(TEST_SHARD).exec
+
+# The JaCoCo report over every shard's .exec in
+# app/build/outputs/unit_test_code_coverage/shards, against the class trees
+# already in app/build; it runs no tests. No threshold, as in coverage.
+coverage-merge: ## JaCoCo report from the unit-test shards' coverage data (runs no tests)
+	@[ -z "$(COVERAGE_THRESHOLD)" ] || { echo "COVERAGE_THRESHOLD=$(COVERAGE_THRESHOLD): no coverage threshold is ratified for this app, so none is enforced; leave it empty"; exit 1; }
+	@ls app/build/outputs/unit_test_code_coverage/shards/*.exec > /dev/null 2>&1 || { echo "no shard .exec in app/build/outputs/unit_test_code_coverage/shards"; exit 1; }
+	$(GRADLE) coverageReportFromExisting
+	@echo ""
+	@echo "Report: app/build/reports/jacoco/coverageReportFromExisting/html/index.html"
 
 lint: android-lint ## Android lint on the debug variant (the repository's own gates run as lint-gates)
 
