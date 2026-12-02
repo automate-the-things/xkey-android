@@ -244,9 +244,10 @@ unit tests with coverage in the devcontainer image and `make lint-gates`, and
 ends in the `CI Gate` job that branch protection requires. The unit suite runs
 again inside the hardened integration image on the full tier: the merge queue
 run, a push to main, a manual dispatch, and a pull request labelled `ci:full`.
-A pull request that is a draft, conflicts with main or carries
-`needs-coordinator`, `do-not-finish` or `needs-owner` is held: no job runs and
-`CI Gate` reports it held. The trivy scan runs from
+A pull request that is a draft, conflicts with main or carries `needs-owner`
+is held: no job runs and `CI Gate` reports it held, a pass only where the
+repository requires the merge queue (`CI_MERGE_QUEUE` is `true`) and a
+failure otherwise. The trivy scan runs from
 `scans.yml`. Run the instrumented and end-to-end suites yourself before merging
 a change to the Keystore code, Room or the wire protocol.
 

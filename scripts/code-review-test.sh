@@ -2,7 +2,7 @@
 # shellcheck disable=SC2016,SC2154 # workflow text is matched literally; extract assigns by name
 # code-review-test.sh -- regression fixtures for .github/workflows/code-review.yml
 # (template v5.10.10, v5.10.11, v5.12.5, v5.12.6, v5.12.7, v5.12.8, v5.12.9,
-# v5.12.10, v5.12.11 and v5.12.12, as of v5.14.4).
+# v5.12.10, v5.12.11 and v5.12.12, as of v5.14.5).
 #
 # pull_request_target runs the base branch's copy of the workflow, so a change
 # to it is never exercised by its own pull request's review run. These
@@ -299,7 +299,7 @@ extract block "${T}/guard.txt" $'\n          resume_id=""\n' '          # v5.10.
 	"the owner-resume reconcile block"
 check "C the reconcile block ends its if" "$(yn ends_with "${block}" $'\n          fi')" yes
 rb=$(pos "${T}/guard.txt" $'\n          resume_id=""\n')
-lb=$(pos "${T}/guard.txt" 'if [ "$done_rounds" -ge "$last_round" ]')
+lb=$(pos "${T}/guard.txt" 'if [ "$done_rounds" -ge "$limit" ]')   # v5.14.5: one round limit
 check "C the reconcile block is outside the round-limit branch (every run)" "$(yn before "${rb}" "${lb}")" yes
 check "C the guard takes owner-resume off in one place only" "$(count_re "${T}/guard.txt" 'relabel "[^"]*" owner-resume')" 1
 printf '%s\n' "${block}" > "${T}/block.txt"
@@ -523,7 +523,7 @@ done
 extract gjob "${WORKFLOW}" $'\n  gate:\n' $'\n    steps:\n' "the gate job"
 check "F the gate's timeout is 10 minutes" "$(yn contains "${gjob}" $'\n    timeout-minutes: 10\n')" yes
 GATE_START=$'\n      - name: Require a Codex approval of the head, or a no-review change\n        run: |\n'
-GATE_END=$'(ruling 589)" ;;\n          esac\n'
+GATE_END=$'fail "no $REVIEWER approval of $EVENT_SHA: $why" ;;\n          esac\n'   # v5.14.5: the true cause
 extract gate "${WORKFLOW}" "${GATE_START}" "${GATE_END}" "the gate step"
 G="${T}/g"
 GAPI=https://api.example.invalid/repos/o/r
@@ -636,13 +636,13 @@ grun "${RUNS_P}" 502 "${mine}"
 gjobs 502 completed
 gate_run
 check "F a twin whose review has ended is no twin: no approval fails as before" \
-	"${RC} $(yn contains "${OUT}" "no ${REVIEWER} approval of ${SHA}.") $(yn contains "${OUT}" "runs in run")" "3 yes no"
+	"${RC} $(yn contains "${OUT}" "no ${REVIEWER} approval of ${SHA}:") $(yn contains "${OUT}" "runs in run")" "3 yes no"
 
 # (c) No twin and no approval fails as before.
 gate_setup
 gate_run
 check "F no twin, no approval: the gate fails as before" \
-	"${RC} $(yn contains "${OUT}" "no ${REVIEWER} approval of ${SHA}.") $(yn contains "${OUT}" "runs in run") $(yn contains "${OUT}" SLEPT)" \
+	"${RC} $(yn contains "${OUT}" "no ${REVIEWER} approval of ${SHA}:") $(yn contains "${OUT}" "runs in run") $(yn contains "${OUT}" SLEPT)" \
 	"3 yes no no"
 gate_setup
 gverdict REQUEST_CHANGES

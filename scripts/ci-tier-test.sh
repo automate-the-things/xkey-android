@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
-# Tests ci.yml's tiers (ci-template v1.67): integration is the full tier, so a
-# pull request runs it only when labelled ci:full, and never a docs-only,
-# draft or held one; CI Gate, its run script read from the workflow itself,
-# passes a skipped integration only when the full tier is not selected, and
-# passes a held pull request run as HELD only when preflight succeeded.
+# Tests ci.yml's tiers (ci-template v1.67, v1.70): integration is the full
+# tier, so a pull request runs it only when labelled ci:full, and never a
+# docs-only, draft or held one; CI Gate, its run scripts read from the
+# workflow itself, passes a skipped integration only when the full tier is
+# not selected, and (v1.70) reports a held pull request run in its own step,
+# `Report a held run (v1.70)`, which runs only when preflight succeeded and
+# passes only under CI_MERGE_QUEUE `true`; the fail-closed step runs only
+# when that step skipped and has no held branch.
 # Needs bash only. `make ci-tier-test`.
 set -euo pipefail
 
@@ -42,14 +45,14 @@ awk '
 [ -s "${T}/gate.tmpl" ] || { echo "ci-tier-test: no CI Gate run script in ${CI}"; exit 1; }
 
 # gate <name> <want: pass|fail> <docs only> <integration result> [full tier]
-#      [hold reason] [pull: true|false] [preflight result] [other jobs' result]
+#      [preflight result] [other jobs' result]
 gate() {
 	sed -e "s/\${{ needs\.integration\.result }}/$4/" \
-		-e "s/\${{ needs\.preflight\.result }}/${8:-success}/" \
+		-e "s/\${{ needs\.preflight\.result }}/${6:-success}/" \
 		-e 's/\${{ needs\.soak\.result }}/skipped/' \
-		-e "s/\${{ needs\.[a-z-]*\.result }}/${9:-success}/g" "${T}/gate.tmpl" > "${T}/gate.sh"
+		-e "s/\${{ needs\.[a-z-]*\.result }}/${7:-success}/g" "${T}/gate.tmpl" > "${T}/gate.sh"
 	local rc=0 out
-	out=$(env -i PATH="${PATH}" DOCS_ONLY="$3" FULL_TIER="${5:-true}" HOLD_REASON="${6:-}" PULL="${7:-true}" \
+	out=$(env -i PATH="${PATH}" DOCS_ONLY="$3" FULL_TIER="${5:-true}" \
 		DISPATCH=false DRAFT=false bash -e "${T}/gate.sh" 2>&1) || rc=$?
 	local got=pass
 	[ "${rc}" = 0 ] || got=fail
@@ -62,14 +65,58 @@ gate "a full-tier run with integration failed fails" fail false failure
 gate "a fast-tier PR with integration skipped passes" pass false skipped false
 gate "a fast-tier PR with integration failed fails" fail false failure false
 gate "a docs-only PR with integration skipped passes" pass true skipped false
-# v1.67: a held pull request run passes as HELD; nothing else does.
-gate "a held PR run passes as HELD" pass false skipped false "label do-not-finish" true success skipped
+# v1.70: the fail-closed step has no held branch: a run whose every job but
+# preflight skipped fails it, with or without a hold reason.
+gate "every job but preflight skipped fails the fail-closed step" fail false skipped false success skipped
 case ${OUT} in
-*"HELD label do-not-finish"*) pass "a held PR run's gate names the hold" ;;
-*) fail "a held PR run's gate does not say HELD: ${OUT}" ;;
+*HELD*) fail "the fail-closed step says HELD: ${OUT}" ;;
+*) pass "the fail-closed step never says HELD" ;;
 esac
-gate "a held reason off pull_request fails" fail false skipped true "label do-not-finish" false success skipped
-gate "a held reason with a failed preflight fails" fail false skipped false "draft" true failure skipped
+gate "a failed preflight fails the fail-closed step" fail false skipped false failure skipped
+if awk '/^      - name: Fail closed on any non-success$/ { step = 1; next } step && /^        run: \|$/ { exit } step' "${CI}" |
+	grep -q 'HOLD_REASON'; then
+	fail "the fail-closed step still reads HOLD_REASON"
+else
+	pass "the fail-closed step reads no hold reason"
+fi
+
+# v1.70: CI Gate's held step, its if: and its run script.
+want="if: \${{ github.event_name == 'pull_request' && needs.preflight.result == 'success' && needs.preflight.outputs.hold != '' }}"
+got=$(awk '/^      - name: Report a held run \(v1\.70\)$/ { step = 1; next } step && /^        if:/ { sub(/^        /, ""); print; exit }' "${CI}")
+if [ "${got}" = "${want}" ]; then
+	pass "the held step runs only on a pull_request whose preflight succeeded with a hold reason"
+else
+	fail "the held step's if: is ${got}, want ${want}"
+fi
+got=$(awk '/^      - name: Fail closed on any non-success$/ { step = 1; next } step && /^        if:/ { sub(/^        /, ""); print; exit } step && /^        run:/ { exit }' "${CI}")
+if [ "${got}" = "if: \${{ steps.held.outcome == 'skipped' }}   # v1.70" ]; then
+	pass "the fail-closed step runs only when the held step skipped"
+else
+	fail "the fail-closed step's if: is ${got}"
+fi
+awk '
+	/^      - name: Report a held run \(v1\.70\)$/ { step = 1; next }
+	step && /^        run: \|$/ { run = 1; next }
+	run && /^          / { print substr($0, 11); next }
+	run && /^$/ { print ""; next }
+	run { exit }
+' "${CI}" > "${T}/held.sh"
+[ -s "${T}/held.sh" ] || { echo "ci-tier-test: no held step run script in ${CI}"; exit 1; }
+# held <name> <want: pass|fail> <CI_MERGE_QUEUE>
+held() {
+	local rc=0 out
+	out=$(env -i PATH="${PATH}" HOLD_REASON="label needs-owner" MERGE_QUEUE="$3" bash -e "${T}/held.sh" 2>&1) || rc=$?
+	local got=pass
+	[ "${rc}" = 0 ] || got=fail
+	case ${out} in
+	*"HELD label needs-owner"*) ;;
+	*) got="${got} (no HELD line)" ;;
+	esac
+	if [ "${got}" = "$2" ]; then pass "$1"; else fail "$1: held step ${got}, want $2: ${out}"; fi
+}
+held "under the merge queue a held PR run passes as HELD" pass true
+held "with no merge queue a held PR run fails and names the hold" fail ""
+held "CI_MERGE_QUEUE other than true fails a held PR run" fail false
 
 # v1.67: CI Gate's if: under CI_MERGE_QUEUE.
 want="if: \${{ (github.event_name == 'merge_group' || (startsWith(github.event_name, 'pull_request') && vars.CI_MERGE_QUEUE != 'true')) && always() || !cancelled() }}"

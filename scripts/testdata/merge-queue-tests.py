@@ -9,7 +9,10 @@ v1.67 (the Tenant Agent's order 2026-12-01 18:17Z): a pull_request run is the
 fast tier and the merge_group run the full tier (M15-M17), a pull_request run
 is held by preflight (M18-M20), and automerge v13.4 merges nothing into a PR
 under CI_MERGE_QUEUE and re-runs a held run when a hold label comes off
-(M21-M22).
+(M21-M22). automerge v13.6 also restarts a held run on its CI run's
+completion, each such run in its own concurrency group (M22c). v1.70: CI
+Gate reports a held run in its own step, which hold-tests.py runs; the
+fail-closed step has no held branch (M20b).
 
   python3 -I software/templates/github-actions/testdata/merge-queue-tests.py
 """
@@ -148,9 +151,12 @@ def main():
                   for j in ("image", "lint-gates", "integration")),
           "M20a preflight outputs the hold reason and every job that builds skips on a held run")
     gs = re.search(r"\n      - name: Fail closed on any non-success\n(.*?)\n          exit \$BAD\n", text, re.S)
-    check(gs is not None and '[ -n "${HOLD_REASON}" ] && [ "${PULL}" = true ] && [ "${{ needs.preflight.result }}" = success ]' in gs.group(1)
-          and "PULL: ${{ github.event_name == 'pull_request' }}" in gs.group(1),
-          "M20b CI Gate passes a held run only on a pull_request whose preflight succeeded")
+    hs = re.search(r"\n      - name: Report a held run \(v1\.70\)\n(?:        [^\n]*\n)*?        if: \$\{\{ (.*) \}\}\n", text)
+    check(gs is not None and hs is not None
+          and hs.group(1) == "github.event_name == 'pull_request' && needs.preflight.result == 'success' && needs.preflight.outputs.hold != ''"
+          and gs.group(1).startswith("        if: ${{ steps.held.outcome == 'skipped' }}")
+          and "HOLD_REASON" not in gs.group(1),
+          "M20b v1.70: CI Gate's held step runs only on a pull_request whose preflight succeeded with a hold reason; the fail-closed step runs when it skipped")
     am = open(AUTOMERGE).read()
     ub = re.search(r"update_branch\(\) \{.*?\n          \}\n", am, re.S)
     check(ub is not None and ub.group(0).index('"${CI_MERGE_QUEUE:-}" = true') < ub.group(0).index("/update?style=merge")
@@ -159,9 +165,17 @@ def main():
     rj = re.search(r"\n  restart-held:\n(.*)", am, re.S)
     check(rj is not None and "github.server_url == 'https://github.com'" in rj.group(1)
           and "github.event.action == 'unlabeled'" in rj.group(1)
-          and "contains(fromJSON('[\"needs-coordinator\",\"do-not-finish\",\"needs-owner\"]'), github.event.label.name)" in rj.group(1)
+          and "github.event.label.name == 'needs-owner'\n" in rj.group(1)
           and "actions/runs/$id/rerun" in rj.group(1),
-          "M22 automerge re-runs a held run when a hold label is removed, on github.com only")
+          "M22 automerge re-runs a held run when needs-owner is removed, on github.com only")
+    check(rj is not None and "needs-coordinator" not in rj.group(1) and "do-not-finish" not in rj.group(1),
+          "M22a v13.5: no abolished label restarts a held run")
+    check(rj is not None and "github.event_name == 'workflow_run' && github.event.workflow_run.name == 'CI'" in rj.group(1)
+          and "github.event.workflow_run.event == 'pull_request'" in rj.group(1)
+          and "format('ci-run-{0}', github.event.workflow_run.id)" in am,
+          "M22c v13.6: a completed pull_request CI run reaches the restart, in a concurrency group of its own")
+    hl = re.findall(r"\n          HOLD_LABELS: '([^']*)'", text)
+    check(hl == ["needs-owner"], f"M22b v1.69: the hold step's HOLD_LABELS is needs-owner only: {hl}")
 
     print(f"{'ALL PASS' if not failures else f'{len(failures)} FAILED'}")
     sys.exit(1 if failures else 0)
