@@ -98,8 +98,12 @@ user cancels (Cancel, Back or the negative button) ends with
 that ends any other way (the system dismissed it, it timed out, a lockout, or
 its turn in the prompt queue expired) ends with
 `CreateCredentialInterruptedException` or
-`GetCredentialInterruptedException`, which the caller may retry. A lockout
-at the signing prompt is reported as a failure.
+`GetCredentialInterruptedException`, which the caller may retry. The create
+and signing prompts agree: a temporary or permanent lockout, or any other
+prompt error, at either prompt is an interruption. Only a real failure (a
+Keystore or signing error after the user authenticated, or no usable
+authenticator for a key that needs one) is reported as an unknown-type
+failure.
 
 ## User verification
 
