@@ -857,19 +857,17 @@ jobs:
       - name: Code review five-round tests
         if: ${{ steps.hold.outputs.reason == '' }}   # v1.67
         run: python3 -I scripts/testdata/code-review-v5145-tests.py .github/workflows/code-review.yml
-      # The approver list is a non-empty JSON array before any PR is evaluated (automerge v13.2).
-      # The copy reads automerge.yml beside its testdata directory, so it runs from that layout.
-      - name: Automerge approver tests
+      # The Codex default gpt-6.2-sol and the review tier by label or rule (code-review v5.14.6, adopted as v5.14.8).
+      - name: Code review tier tests
         if: ${{ steps.hold.outputs.reason == '' }}   # v1.67
-        run: |
-          d=$(mktemp -d)
-          mkdir "$d/testdata"
-          cp scripts/testdata/automerge-approvers-tests.py "$d/testdata/"
-          cp .github/workflows/automerge.yml "$d/automerge.yml"
-          python3 -I "$d/testdata/automerge-approvers-tests.py"
+        run: python3 -I scripts/testdata/code-review-v5146-tests.py .github/workflows/code-review.yml
+      # A config-only change needs no Codex round, a workflow file is never no-code, and removing needs-owner restarts the review (code-review v5.14.7).
+      - name: Code review config-only tests
+        if: ${{ steps.hold.outputs.reason == '' }}   # v1.67
+        run: python3 -I scripts/testdata/code-review-v5147-tests.py .github/workflows/code-review.yml
       # Merge queue trigger, queue concurrency, CI Gate and hosted runners (ci-template v1.64);
       # the tier split, held runs and automerge under the queue (ci-template v1.67, automerge v13.4;
-      # ci-template v1.69 and v1.70, automerge v13.6).
+      # ci-template v1.69 and v1.70, automerge v13.7).
       # The copy reads ci.yml and automerge.yml beside its testdata directory, so it runs from that layout.
       - name: CI merge-queue tests
         if: ${{ steps.hold.outputs.reason == '' }}   # v1.67
@@ -881,7 +879,7 @@ jobs:
           cp .github/workflows/automerge.yml "$d/automerge.yml"
           python3 -I "$d/testdata/merge-queue-tests.py"
       # The hold step (needs-owner only, v1.69), CI Gate's held step (passes only
-      # under the merge queue, v1.70) and automerge's held-run restart (v13.6),
+      # under the merge queue, v1.70) and automerge's held-run restart (v13.7),
       # each run under bash. The copy reads ci.yml and automerge.yml beside its
       # testdata directory, so it runs from that layout.
       - name: CI held-run tests
