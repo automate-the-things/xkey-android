@@ -319,7 +319,13 @@ class SyncEngine(
     private fun logSkip(store: String, itemId: String?, index: Int, reason: SkipReason, detail: String? = null) {
         val item = if (itemId.isNullOrEmpty()) "#$index" else "'$itemId'"
         val suffix = if (detail.isNullOrEmpty()) "" else ": $detail"
-        Log.w(TAG, "Skipped incoming $store item $item: ${reason.text}$suffix")
+        try {
+            Log.w(TAG, "Skipped incoming $store item $item: ${reason.text}$suffix")
+        } catch (_: RuntimeException) {
+            // Plain JVM unit tests run against the android.jar stubs, whose
+            // Log methods throw "not mocked". A skip log must never abort the
+            // merge, so the skip is still counted and the merge carries on.
+        }
     }
 
     private companion object {
