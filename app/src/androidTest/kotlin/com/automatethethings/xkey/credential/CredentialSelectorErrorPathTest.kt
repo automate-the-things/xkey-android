@@ -23,7 +23,7 @@ import android.os.Bundle
 import androidx.biometric.BiometricManager
 import androidx.credentials.CreatePublicKeyCredentialRequest
 import androidx.credentials.GetPublicKeyCredentialOption
-import androidx.credentials.exceptions.CreateCredentialInterruptedException
+import androidx.credentials.exceptions.CreateCredentialCancellationException
 import androidx.credentials.exceptions.CreateCredentialUnknownException
 import androidx.credentials.exceptions.GetCredentialUnknownException
 import androidx.credentials.provider.PendingIntentHandler
@@ -249,7 +249,7 @@ class CredentialSelectorErrorPathTest {
 
         assertEquals(Activity.RESULT_CANCELED, result.resultCode)
         assertExceptionFamily(result, CREATE_MARKER)
-        assertError(result, CREATE_MARKER, CreateCredentialInterruptedException(CANCELLED_ERROR).type, CANCELLED_ERROR)
+        assertError(result, CREATE_MARKER, CreateCredentialCancellationException(CANCELLED_ERROR).type, CANCELLED_ERROR)
         assertFalse(
             "a cancellation is not an unknown create error",
             errorStrings(result, CREATE_MARKER).contains(CreateCredentialUnknownException().type),

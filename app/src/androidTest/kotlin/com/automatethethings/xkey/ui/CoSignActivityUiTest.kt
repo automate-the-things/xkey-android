@@ -171,7 +171,8 @@ class CoSignActivityUiTest {
         assertShownTextInTree(scenario, WITNESS_DESCRIPTION)
 
         assertShownTextInTree(scenario, withString(scenario, R.string.cosign_scan_request))
-        assertHidden(scenario, withString(scenario, R.string.cosign_approve))
+        // Exact text: the approve label "Sign" is also part of the "Co-Sign" title and tab.
+        assertNoShownExactText(scenario, withString(scenario, R.string.cosign_approve))
         assertTrue(
             "The witness section must not offer a hash text field",
             withActivity(scenario) { activity ->
@@ -211,6 +212,16 @@ class CoSignActivityUiTest {
             "'$text' should not be visible in the current mode",
             awaitActivity(scenario) {
                 findShownTextViewContaining(it.window.decorView, text) == null
+            }
+        )
+    }
+
+    /** Asserts no visible view shows exactly [text], for a label that other labels contain. */
+    private fun assertNoShownExactText(scenario: ActivityScenario<CoSignActivity>, text: String) {
+        assertTrue(
+            "'$text' should not be visible in the current mode",
+            awaitActivity(scenario) {
+                findShownTextViewWithExactText(it.window.decorView, text) == null
             }
         )
     }

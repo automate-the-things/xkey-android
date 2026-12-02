@@ -25,7 +25,6 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
-import org.junit.Ignore
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.ByteArrayInputStream
@@ -48,8 +47,8 @@ import java.security.SecureRandom
  * version byte and a truncated header.
  *
  * All keys use a per-run id and are deleted in `@After`, including any ephemeral
- * `xkey_key_ephemeral_*` aliases the production code leaves behind (see
- * [encryptForRecipientDeletesItsEphemeralKey]).
+ * `xkey_key_ephemeral_*` alias a failed run leaves behind (the production code
+ * must leave none: [encryptForRecipientDeletesItsEphemeralKey]).
  */
 @RunWith(AndroidJUnit4::class)
 class FileEncryptorInstrumentedTest {
@@ -255,19 +254,8 @@ class FileEncryptorInstrumentedTest {
         }
     }
 
-    /**
-     * Documents a production defect rather than asserting current behaviour.
-     *
-     * `encryptForRecipient` creates its ephemeral key under the *general* alias
-     * `xkey_key_<id>` (see `FileEncryptor.generateEphemeralKey`) but cleans up
-     * with `KeystoreManager.deleteKey`, which resolves the *credential* alias
-     * `xkey_credential_<id>`. The delete is therefore a no-op and every file
-     * encryption leaks one EC key into the Android Keystore forever;
-     * `deleteGeneralKey` is the matching call. Un-ignore this test once the
-     * production code is fixed.
-     */
+    /** Encryption deletes the ephemeral agreement key it generated: no `xkey_key_ephemeral_*` alias is left behind. */
     @Test
-    @Ignore("Known defect: ephemeral key is deleted under the wrong alias prefix")
     fun encryptForRecipientDeletesItsEphemeralKey() {
         val before = ephemeralAliases()
 

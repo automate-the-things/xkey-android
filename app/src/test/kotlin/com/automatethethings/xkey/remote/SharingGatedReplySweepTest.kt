@@ -46,6 +46,14 @@ class SharingGatedReplySweepTest {
         "passkeyUsableBy" to "a gate, not a reply; its callers are classed",
         // Refuses a legacy use the passkey decision does not admit; its callers are classed here.
         "requirePasskeyUse" to "a gate, not a reply; its callers are classed",
+        // The credential ids the passkey decision admits; getInfo counts them and listKeys names them.
+        "credentialsUsableBy" to "a gate, not a reply; its callers are classed",
+        // getInfo counts the credentials this peer may use, as listKeys names them.
+        "handleGetInfo" to "returns a credential count, no key material",
+        // The key rows the passkey decision admits; local.getCapabilities counts them and local.listKeys names them.
+        "keyRowsUsableBy" to "a gate, not a reply; its callers are classed",
+        // local.getCapabilities counts the keys this peer may use, as local.listKeys names them.
+        "handleLocalGetCapabilities" to "returns a key count, no key material",
         // Legacy listKeys names the credential ids this peer may use.
         "handleListKeys" to "returns credential ids, no key material",
         // local.listKeys names the keys this peer may use, with their metadata.

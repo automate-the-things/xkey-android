@@ -260,8 +260,10 @@ class MainActivity : AppCompatActivity() {
         // Sync Now card (phone-initiated bidirectional sync with the connected desktop)
         binding.cardSyncNow.setOnClickListener {
             animateCardPress(it)
-            val service = gattService
-            if (!serviceBound || service == null) {
+            // A bound service outlives the desktop session, so being bound is
+            // not enough: with no desktop connected there is nothing to sync with.
+            val service = gattService?.takeIf { serviceBound && it.connectedDesktop() != null }
+            if (service == null) {
                 Snackbar.make(binding.root, R.string.sync_not_connected, Snackbar.LENGTH_LONG).show()
                 return@setOnClickListener
             }

@@ -39,6 +39,7 @@ import androidx.test.espresso.matcher.ViewMatchers.withId
 import androidx.test.espresso.matcher.ViewMatchers.withText
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.automatethethings.xkey.R
+import com.automatethethings.xkey.crypto.MlDsaParameterSet
 import com.automatethethings.xkey.storage.XKeyDatabase
 import com.automatethethings.xkey.storage.dao.KeyDao
 import com.automatethethings.xkey.storage.entity.KeyEntity
@@ -162,7 +163,7 @@ class KeyManagementFlowTest {
         openCreateDialog()
 
         assertEquals(
-            listOf("ECDSA P-256", "ECDSA P-384", "ECDSA P-521", "RSA 2048", "RSA 3072"),
+            listOf("ECDSA P-256", "ECDSA P-384", "ECDSA P-521", "RSA 2048", "RSA 3072") + mlDsaAlgorithms(),
             selectPurposeAndReadAlgorithms(PURPOSE_SIGNING)
         )
         assertEquals(asymmetricAlgorithms(), selectPurposeAndReadAlgorithms(PURPOSE_TLS))
@@ -718,7 +719,15 @@ class KeyManagementFlowTest {
         add("RSA 3072")
         add("RSA 4096")
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) add("Ed25519")
+        addAll(mlDsaAlgorithms())
     }
+
+    /**
+     * The ML-DSA sets the signing, TLS and SSH purposes offer on every release:
+     * a software key needs no Keystore support, so the list does not depend on
+     * the device.
+     */
+    private fun mlDsaAlgorithms(): List<String> = MlDsaParameterSet.entries.map { it.wireName }
 
     private fun spinnerEntries(spinnerIndex: Int): List<String> {
         val entries = mutableListOf<String>()
