@@ -2,7 +2,7 @@
 # shellcheck disable=SC2016,SC2154 # workflow text is matched literally; extract assigns by name
 # code-review-test.sh -- regression fixtures for .github/workflows/code-review.yml
 # (template v5.10.10, v5.10.11, v5.12.5, v5.12.6, v5.12.7, v5.12.8, v5.12.9,
-# v5.12.10, v5.12.11 and v5.12.12, as of v5.12.18).
+# v5.12.10, v5.12.11 and v5.12.12, as of v5.14.4).
 #
 # pull_request_target runs the base branch's copy of the workflow, so a change
 # to it is never exercised by its own pull request's review run. These
@@ -264,11 +264,11 @@ check "B GitHub: a Gitea-shaped label entry is not a GitHub addition" \
 
 # ---- C: the marker, the hist parser and the reconcile block -----------------
 extract body_prog "${T}/post.txt" \
-	$'--arg p "$PATCH_ID" --arg x "$HUNK_CTX" --arg r "$ROUND" --arg t "$stop" --arg o "$resume" --arg n "$unread" \'\n' \
+	$'--arg p "$PATCH_ID" --arg x "$HUNK_CTX" --arg r "$ROUND" --arg o "$resume" --arg n "$unread" \'\n' \
 	$'\' \\\n' "the posting step's body program"
 body() {
 	jq -r --arg e REQUEST_CHANGES --arg s "${SHA}" --arg m m --arg f high --arg u https://example.invalid/run \
-		--arg p "" --arg x "" --arg r 1 --arg t "" --arg o "$1" --arg n "" "${body_prog}" <<< '{"summary": "ok", "findings": []}'
+		--arg p "" --arg x "" --arg r 1 --arg o "$1" --arg n "" "${body_prog}" <<< '{"summary": "ok", "findings": []}'
 }
 b=$(body 4242)
 check "C the marker carries resume= when the round started on the label" \
@@ -743,13 +743,20 @@ for who in "outsider o/r" "xkey-android-agent[bot] x/r"; do
 	check "F a docs-only change from ${who} (an outside author or a fork) needs an approval" \
 		"${RC} $(yn contains "${OUT}" "fork or an untrusted author") $(yn contains "${OUT}" "no code changed")" "3 yes no"
 done
-for hold in needs-owner needs-coordinator; do
+gate_setup
+gput "/compare/${OTHER_SHA}...${SHA}" '{"files": [{"filename": "docs/a.md"}]}'
+gput /pulls/12 '{"base": {"ref": "main"}, "labels": [{"name": "code-review"}, {"name": "needs-owner"}]}'
+gate_run
+check "F a hold (needs-owner) refuses an exempt change" \
+	"${RC} $(yn contains "${OUT}" "PR 12 is on hold (needs-owner)") $(yn contains "${OUT}" "no code changed")" "3 yes no"
+# v5.14.4: needs-owner is the only hold; needs-coordinator and do-not-finish hold nothing.
+for label in needs-coordinator do-not-finish; do
 	gate_setup
 	gput "/compare/${OTHER_SHA}...${SHA}" '{"files": [{"filename": "docs/a.md"}]}'
-	gput /pulls/12 "$(jq -cn --arg h "${hold}" '{base: {ref: "main"}, labels: [{name: "code-review"}, {name: $h}]}')"
+	gput /pulls/12 "$(live_pr xkey-android-agent[bot] o/r | jq -c --arg h "${label}" '.labels += [{name: $h}]')"
 	gate_run
-	check "F a hold (${hold}) refuses an exempt change" \
-		"${RC} $(yn contains "${OUT}" "PR 12 is on hold (${hold})") $(yn contains "${OUT}" "no code changed")" "3 yes no"
+	check "F ${label} is no hold (v5.14.4): an exempt change passes" \
+		"${RC} $(yn contains "${OUT}" "is on hold") $(yn contains "${OUT}" "no code changed")" "0 no yes"
 done
 gate_setup
 gverdict APPROVED
