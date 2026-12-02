@@ -191,12 +191,26 @@ def live_pr(author=APP, fork=False, labels=("ci", "code-review", "task:ready"), 
             "user": {"login": author, "id": 4242}, "labels": [{"name": l} for l in labels], "commits": 1}
 
 
-def f(name, status="modified", prev=None, patch=None):
+def counts(patch):
+    """The added and removed line counts GitHub reports for a whole patch."""
+    plus = minus = 0
+    for l in patch.split("\n")[1:] if patch.startswith("@@") else []:
+        if l.startswith("+"):
+            plus += 1
+        elif l.startswith("-"):
+            minus += 1
+    return plus, minus
+
+
+def f(name, status="modified", prev=None, patch=None, adds=None, dels=None):
+    """A changed file; additions and deletions default to the patch's own counts (a complete patch)."""
     d = {"filename": name, "status": status}
     if prev is not None:
         d["previous_filename"] = prev
     if patch is not None:
         d["patch"] = patch
+        plus, minus = counts(patch)
+        d["additions"], d["deletions"] = plus if adds is None else adds, minus if dels is None else dels
     return d
 
 
@@ -350,6 +364,13 @@ def section_p(env):
         ("an edited needs: list item (not a filter)", {"files": [f(".github/workflows/ci.yml", patch='@@ -12,4 +12,4 @@\n   test:\n     needs:\n-      - lint\n+      - build\n')]}, True),
         ("a removed comment line naming permissions", {"files": [f(".github/workflows/ci.yml", patch='@@ -12,3 +12,2 @@\n   test:\n-    # permissions are inherited\n     runs-on: x\n')]}, True),
         ("a removed step", {"files": [f(".github/workflows/ci.yml", patch='@@ -12,5 +12,3 @@\n     steps:\n       - uses: actions/checkout@0123456789abcdef0123456789abcdef01234567\n-      - name: Vet\n-        run: go vet ./...\n')]}, True),
+        # a cut patch: a safe prefix whose omitted lines may change triggers or permissions
+        ("cut patch: a safe prefix, more additions than the patch shows", {"files": [f(".github/workflows/ci.yml", patch=SAFE, adds=4)]}, False),
+        ("cut patch: a safe prefix, more deletions than the patch shows", {"files": [f(".github/workflows/ci.yml", patch=SAFE, dels=4)]}, False),
+        ("cut patch: a safe prefix beside a complete rollout", {"files": ROLLOUT + [f(".github/workflows/lint.yml", patch=hunk("      - run: make vet"), adds=9, dels=3)]}, False),
+        ("cut patch: no additions or deletions counts", {"files": [{"filename": ".github/workflows/ci.yml", "status": "modified", "patch": SAFE}]}, False),
+        ("cut patch: no hunk header", {"files": [f(".github/workflows/ci.yml", patch="+      - run: make vet\n", adds=1, dels=0)]}, False),
+        ("a complete patch with two hunks", {"files": [f(".github/workflows/ci.yml", patch=SAFE + "@@ -40,2 +41,3 @@\n     steps:\n+      - run: make lint\n")]}, True),
         ("an empty CONFIG_ONLY_EXCLUDE", {"extra": {"CONFIG_ONLY_EXCLUDE": ""}}, False),
         # (a) the paths
         ("(a) qwen-review.yml", {"files": [f(".github/workflows/qwen-review.yml", patch=SAFE)]}, False),
