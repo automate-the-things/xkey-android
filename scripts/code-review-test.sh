@@ -1113,9 +1113,10 @@ IF_SUP=$(job_if supersede) IF_SCOPE=$(job_if scope) IF_REVIEW=$(job_if review)
 IF_OPEN=$(job_if review-opencode) IF_GATE=$(job_if gate)
 # v5.14.0 adds the merge_group clause and v5.13.0 the clause for a head the
 # review job does not fold (a fork, or off GitHub) to the draft clause;
-# v5.14.7 the unlabeled clause (only the removal of needs-owner runs it).
-check "I the gate's if: is the draft clause, the merge_group clause, the unlabeled clause and the unfolded heads alone" \
-	"$(jq -Rrs --arg s $'\n    if: >-\n      always() && github.event_name != \'merge_group\'\n      && github.event.pull_request.draft != true\n      && (github.event.action != \'unlabeled\' || github.event.label.name == \'needs-owner\')\n      && (github.server_url != \'https://github.com\'\n      || github.event.pull_request.head.repo.full_name != github.repository)\n    # v5.12.2' 'split($s) | length - 1' "${WORKFLOW}")" 1
+# v5.14.7 (3) keeps it on every unlabeled event (no unlabeled clause): an
+# unrelated removal still posts the required context.
+check "I the gate's if: is the draft clause, the merge_group clause and the unfolded heads alone" \
+	"$(jq -Rrs --arg s $'\n    if: >-\n      always() && github.event_name != \'merge_group\'\n      && github.event.pull_request.draft != true\n      && (github.server_url != \'https://github.com\'\n      || github.event.pull_request.head.repo.full_name != github.repository)\n    # v5.12.2' 'split($s) | length - 1' "${WORKFLOW}")" 1
 # ctx SERVER ACTION LABEL DRAFT [HEAD]: a pull_request_target event on PR 12
 # (labels code-review and task:ready, plus LABEL when it is added, less LABEL
 # when it is removed, v5.14.7), its head in HEAD (this repository by default),
@@ -1174,8 +1175,8 @@ labeled/needs-coordinator/false|0 1 0 0 0:${NR}:${CX}
 labeled/code-review/true|0 0 0 0 0:${NR}:${RV}
 labeled/dept:software/true|0 0 0 0 0:${NR}:${RV}
 unlabeled/needs-owner/false|0 1 0 0 0:${NR}:${CX}
-unlabeled/task:in-progress/false|0 0 0 0 0:${NR}:${RV}
-unlabeled/code-review/false|0 0 0 0 0:${NR}:${RV}
+unlabeled/task:in-progress/false|0 1 0 0 0:${NR}:${CX}
+unlabeled/code-review/false|0 1 0 0 0:${NR}:${CX}
 unlabeled/needs-owner/true|0 0 0 0 0:${NR}:${RV}
 EOF
 # A fork's head on github.com is not folded (v5.13.0): scope, supersede (on a
@@ -1190,7 +1191,7 @@ reopened//false|1 0 0 1 1:${CX}:${RV}
 labeled/dept:software/false|1 0 0 0 1:${CX}:${RV}
 synchronize//true|0 0 0 0 0:${NR}:${RV}
 unlabeled/needs-owner/false|1 0 0 0 1:${CX}:${RV}
-unlabeled/dept:software/false|0 0 0 0 0:${NR}:${RV}
+unlabeled/dept:software/false|1 0 0 0 1:${CX}:${RV}
 EOF
 # The opencode job (Gitea only) keeps the shared condition; supersede never
 # runs off GitHub.
@@ -1208,8 +1209,9 @@ EOF
 # name is posted exactly by the job that runs (the gate, or the folded review
 # job), once; a skipped job never carries it; every non-draft suite has it and
 # its guard (the scope job, or the guard folded into the review job). v5.14.7:
-# an unlabeled event starts a suite only for needs-owner; for any other label
-# (or none) it takes no runner and posts nothing.
+# an unlabeled event other than the removal of needs-owner (v5.14.7 (3)) keeps
+# the required context like any other event, and starts no reviewer job
+# (opencode, supersede; on a fork no review job).
 bad=""
 for h in o/r fork/r; do
 	for a in opened synchronize reopened ready_for_review edited labeled unlabeled; do
@@ -1224,9 +1226,9 @@ for h in o/r fork/r; do
 				{ [ "${gate_bit}" = 1 ] && [ "${name}" = "${CX}" ]; } && carrier=$((carrier + 1))
 				{ [ "${review_bit}" = 1 ] && [ "${rvname}" = "${CX}" ]; } && carrier=$((carrier + 1))
 				if [ "${a}" = unlabeled ] && [ "${l}" != needs-owner ]; then
-					[ "${bits}" = "0 0 0 0 0" ] || bad+=" ${k}:unlabeled-takes-a-runner"
-					[ "${carrier}" = 0 ] || bad+=" ${k}:unlabeled-posts-the-required-context"
-					continue
+					read -r _ _ open_bit sup_bit _ <<<"${bits}"
+					[ "${open_bit}${sup_bit}" = 00 ] || bad+=" ${k}:unlabeled-starts-a-reviewer"
+					if [ "${h}" != o/r ] && [ "${review_bit}" != 0 ]; then bad+=" ${k}:unlabeled-starts-a-review"; fi
 				fi
 				if [ "${gate_bit}" = 1 ] && [ "${name}" != "${CX}" ]; then bad+=" ${k}:runs-as-${name}"; fi
 				if [ "${gate_bit}" = 0 ] && [ "${name}" = "${CX}" ]; then bad+=" ${k}:skipped-as-required"; fi
@@ -1250,10 +1252,10 @@ check "I the review job carries the guard step and the gate step, each once" \
 		'[split($g), split($v)] | map(length - 1) | join(" ")' "${T}/rjob.txt")" "1 1"
 # v5.12.11: scope's if: is the draft clause and the open state alone, so the
 # guard runs wherever the gate runs on an open PR; never on a closed one.
-# v5.13.0 adds the clause for a head the review job does not fold, v5.14.7
-# the unlabeled clause.
-check "I scope's if: is the draft clause, the open state and the unlabeled clause" \
-	"$(jq -Rrs --arg s $'\n  scope:\n' 'split($s) | .[1] // ""' "${WORKFLOW}" | jq -Rrs --arg s $'\n    if: >-\n      github.event.pull_request.draft != true\n      && github.event.pull_request.state == \'open\'\n      && (github.event.action != \'unlabeled\' || github.event.label.name == \'needs-owner\')\n      && (github.server_url != \'https://github.com\'\n      || github.event.pull_request.head.repo.full_name != github.repository)\n    # v5.12.3' 'split($s) | length - 1')" 1
+# v5.13.0 adds the clause for a head the review job does not fold; v5.14.7 (3)
+# runs it on every unlabeled event (no unlabeled clause), as the gate reads it.
+check "I scope's if: is the draft clause, the open state and the unfolded heads alone" \
+	"$(jq -Rrs --arg s $'\n  scope:\n' 'split($s) | .[1] // ""' "${WORKFLOW}" | jq -Rrs --arg s $'\n    if: >-\n      github.event.pull_request.draft != true\n      && github.event.pull_request.state == \'open\'\n      && (github.server_url != \'https://github.com\'\n      || github.event.pull_request.head.repo.full_name != github.repository)\n    # v5.12.3' 'split($s) | length - 1')" 1
 closed_ctx=$(ctx "${GH}" labeled dept:software false fork/r | jq -c '.github.event.pull_request.state = "closed"')
 check "I scope skips a closed PR" "$(b01 "$(jq -n --argjson x "${closed_ctx}" "\$x | (${IF_SCOPE})")")" 0
 check "I review and review-opencode keep the shared condition (an unrelated label starts neither)" \
