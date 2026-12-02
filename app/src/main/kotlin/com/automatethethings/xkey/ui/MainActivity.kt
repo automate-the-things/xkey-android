@@ -33,7 +33,6 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.biometric.BiometricManager
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
-import androidx.core.view.doOnLayout
 import androidx.core.view.updateLayoutParams
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
@@ -1247,10 +1246,16 @@ class MainActivity : AppCompatActivity() {
         // comes to rest underneath the bar: visible enough for Espresso to consider
         // it displayed, but with its centre covered, so taps land on the bar instead.
         // End the viewport at the top of the bar. The height is measured rather than
-        // hard-coded because it grows with the gesture-navigation inset.
-        binding.bottomNavigation.doOnLayout { nav ->
-            binding.nestedScrollView.updateLayoutParams<ViewGroup.MarginLayoutParams> {
-                bottomMargin = nav.height
+        // hard-coded because it grows with the gesture-navigation inset. It is kept
+        // in step on every layout of the bar, not only the first: the bar takes its
+        // bottom inset padding when window insets arrive, which can come after the
+        // first layout, and a one-time read leaves the viewport overlapping it.
+        syncScrollViewportToBottomNavigation()
+        binding.bottomNavigation.addOnLayoutChangeListener { _, _, top, _, bottom, _, oldTop, _, oldBottom ->
+            if (bottom - top != oldBottom - oldTop) {
+                // Posted: changing layout params inside a layout pass would ask
+                // for another layout while this one is still running.
+                binding.bottomNavigation.post { syncScrollViewportToBottomNavigation() }
             }
         }
 
@@ -1261,6 +1266,22 @@ class MainActivity : AppCompatActivity() {
         }
         // Default to Dashboard tab
         setTabVisibility(R.id.nav_dashboard)
+    }
+
+    /**
+     * Ends the scroll viewport at the top of the bottom navigation bar, using
+     * the bar's current measured height. Does nothing until the bar has been
+     * measured, and leaves the params alone when the margin already matches so
+     * that a layout pass never triggers another one for no change.
+     */
+    private fun syncScrollViewportToBottomNavigation() {
+        val height = binding.bottomNavigation.height
+        if (height <= 0) return
+        val params = binding.nestedScrollView.layoutParams as? ViewGroup.MarginLayoutParams ?: return
+        if (params.bottomMargin == height) return
+        binding.nestedScrollView.updateLayoutParams<ViewGroup.MarginLayoutParams> {
+            bottomMargin = height
+        }
     }
 
     /**
