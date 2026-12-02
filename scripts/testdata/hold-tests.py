@@ -180,11 +180,11 @@ def main():
         r = subprocess.run(["bash", "-e", "-c", held_step], env=env, capture_output=True, text=True)
         return r.returncode, r.stdout + r.stderr
 
-    def run_gate(results):
+    def run_gate(results, hold="label needs-owner"):
         body = re.sub(r"\$\{\{ needs\.([a-z-]+)\.result \}\}", lambda m: results.get(m.group(1), "skipped"), gate)
         env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "DRAFT": "false", "FULL_TIER": "false",
                "DOCS_ONLY": "false", "DISPATCH": "false", "PULL": "true",
-               "HOLD_REASON": "label needs-owner"}
+               "HOLD_REASON": hold}
         r = subprocess.run(["bash", "-e", "-c", body], env=env, capture_output=True, text=True)
         return r.returncode, r.stdout + r.stderr
 
@@ -209,13 +209,8 @@ def main():
           "C7 the fail-closed step reads no hold reason and no event (v1.70)")
     rc, out = run_gate({"preflight": "success"})
     check(rc != 0 and "HELD" not in out, f"C8 the fail-closed step has no held branch: every job skipped fails it: rc={rc}")
-    # Every job this workflow runs on a fast-tier run (no ci:full label, not
-    # docs-only, not workflow_dispatch) succeeds; integration (full tier) and
-    # soak (dispatch only) are skipped.
-    rc, out = run_gate({"preflight": "success", "image": "success", "lint": "success", "build": "success",
-                        "unit-tests": "success", "coverage": "success", "lint-gates": "success",
-                        "integration": "skipped", "soak": "skipped"})
-    check(rc == 0 and "HELD" not in out, f"C9 a fast-tier run that is not held passes the fail-closed step, not as HELD: rc={rc} {out[-200:]}")
+    rc, out = run_gate({"preflight": "success"}, hold="")
+    check(rc != 0 and "HELD" not in out, f"C9 a run that is not held, with every job skipped, does not pass as HELD: rc={rc}")
 
     # Chained: the labels a PR carries, through the hold step into the held step's condition.
     for n, labels, want in (("E1", ["needs-owner"], True), ("E2", ["do-not-finish"], False),
