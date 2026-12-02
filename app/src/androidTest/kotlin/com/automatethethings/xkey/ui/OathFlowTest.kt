@@ -17,6 +17,8 @@ package com.automatethethings.xkey.ui
 import android.Manifest
 import android.app.Activity
 import android.app.Instrumentation
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.view.View
@@ -191,6 +193,18 @@ class OathFlowTest {
         val scenario = ActivityScenario.launch(OathActivity::class.java)
         assertShownTextInList(scenario, account)
 
+        // The app copies the code as it is at copy time, on a coroutine: tap
+        // well inside one TOTP window so the shown and copied codes share it,
+        // and start from a marker clip so the wait below sees the copy land.
+        awaitCondition("The TOTP window never reached a safe point to tap", TOTP_WAIT_MS) {
+            (System.currentTimeMillis() / 1000) % TOTP_PERIOD_S in TOTP_SAFE_SECONDS
+        }
+        withActivity(scenario) { activity ->
+            val clipboard = activity.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            clipboard.setPrimaryClip(ClipData.newPlainText("test marker", CLIPBOARD_MARKER))
+        }
+        assertEquals(CLIPBOARD_MARKER, DialogFlowSupport.clipboardText(scenario))
+
         val displayedCode = withActivity(scenario) { activity ->
             val accountView = collectViews(activity.window.decorView) { view ->
                 view is TextView && view.tag == "account" && view.text?.toString() == account
@@ -203,7 +217,9 @@ class OathFlowTest {
             row.performClick()
             code
         }
-        waitForIdle()
+        awaitCondition("The tap never replaced the clipboard marker") {
+            DialogFlowSupport.clipboardText(scenario).let { it != null && it != CLIPBOARD_MARKER }
+        }
 
         assertEquals(
             "The clipboard must hold exactly the code the row displayed",
@@ -376,6 +392,12 @@ class OathFlowTest {
 
         /** RFC 4226 test secret; any bytes work for HMAC. */
         const val RAW_SECRET = "12345678901234567890"
+        const val CLIPBOARD_MARKER = "oath-flow-clipboard-marker"
+        const val TOTP_PERIOD_S = 30L
+
+        /** Seconds into the window where the list shows this window's code and the copy lands in it too. */
+        val TOTP_SAFE_SECONDS = 2L..24L
+        const val TOTP_WAIT_MS = 35_000L
 
         /** The same secret Base32-encoded, for the URI-based entry paths. */
         const val BASE32_SECRET = "JBSWY3DPEHPK3PXP"

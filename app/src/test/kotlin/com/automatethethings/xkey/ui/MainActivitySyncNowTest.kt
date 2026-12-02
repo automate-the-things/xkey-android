@@ -86,6 +86,8 @@ class MainActivitySyncNowTest {
         service = mockk(relaxed = true)
         every { service.serviceState } returns MutableStateFlow<ServiceState>(ServiceState.Ready)
         every { service.isAdvertising() } returns false
+        // A desktop is connected unless a test says otherwise.
+        every { service.connectedDesktop() } returns mockk(relaxed = true)
         binder = mockk()
         every { binder.getService() } returns service
         shadowOf(app).setComponentNameAndServiceForBindService(
@@ -296,6 +298,20 @@ class MainActivitySyncNowTest {
 
             assertShows(scenario, app.getString(R.string.sync_not_connected))
             verify(exactly = 0) { binder.getService() }
+            coVerify(exactly = 0) { service.syncNow() }
+            coVerify(exactly = 0) { service.desktopSyncStatus() }
+        }
+    }
+
+    @Test
+    fun `a bound service with no desktop connected says not connected and calls nothing`() {
+        grantBluetooth()
+        every { service.connectedDesktop() } returns null
+        launch().use { scenario ->
+            idleMainLooper()
+            tapSyncNow(scenario)
+
+            assertShows(scenario, app.getString(R.string.sync_not_connected))
             coVerify(exactly = 0) { service.syncNow() }
             coVerify(exactly = 0) { service.desktopSyncStatus() }
         }
