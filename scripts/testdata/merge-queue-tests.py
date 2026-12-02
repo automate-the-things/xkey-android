@@ -87,15 +87,14 @@ def main():
     # same, with ubuntu-latest for a push to main with the main-only labels set,
     # and (owner item 393 a) merge_group named once, beside the same-repository
     # pull request, so a balanced queue run is placed as that pull request is.
-    ro = pre and re.search(r"\n    runs-on: \$\{\{ vars\.CI_RUNNER_POOL == 'balanced' && \((.*)\) \|\| 'ubuntu-latest' \}\}   # v1\.66\n",
-                           pre.group(1))
-    check(ro is not None and ro.group(1).count("merge_group") == 1
-          and "github.event.pull_request.head.repo.full_name == github.repository) || github.event_name == 'merge_group')" in ro.group(1)
-          and ro.group(1).endswith("|| 'ubuntu-latest'"),
-          "M7 preflight runs on ubuntu-latest on every event without CI_RUNNER_POOL=balanced; balanced, merge_group is placed as a same-repository pull request")
+    # v1.76: preflight runs on ubuntu-latest on every event; the balanced
+    # placement and CI_PREFLIGHT_RUNS_ON are withdrawn from it.
+    ro = pre and re.search(r"\n    runs-on: (.*)\n", pre.group(1))
+    check(ro is not None and ro.group(1) == "ubuntu-latest   # v1.76",
+          f"M7 preflight runs on ubuntu-latest on every event (v1.76): {ro and ro.group(1)}")
     code = "\n".join(l for l in text.splitlines() if not l.lstrip().startswith("#"))
-    check(code.count("vars.CI_PREFLIGHT_RUNS_ON") == 1 and ro is not None and "vars.CI_PREFLIGHT_RUNS_ON" in ro.group(1),
-          "M8 CI_PREFLIGHT_RUNS_ON is read again, only in preflight's balanced branch")
+    check(code.count("vars.CI_PREFLIGHT_RUNS_ON") == 0,
+          "M8 CI_PREFLIGHT_RUNS_ON is read nowhere (v1.76)")
 
     gate = re.search(r"\n  ci-gate:\n(?:.*\n)*?    if: \$\{\{ (.*) \}\}\n", text)
     check(gate is not None, "M9 the ci-gate if: is found")
