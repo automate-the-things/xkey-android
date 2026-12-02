@@ -74,6 +74,29 @@ Release-readiness checklist for [Dev complete](../../milestone/23), done; none o
 
 None.
 
+## Planned
+
+Designed, not started: work begins only after the testing of the current work above is complete. In order; no issue yet.
+
+- **tcp-adb-gate** — T1: TCP pairing server stopped while USB debugging is off; default stays off — [docs/enterprise-policy/](docs/enterprise-policy/) — planned
+- **desktop-tcp-opt-in** — T2: desktop relay and TCP transport explicitly opt-in, with a policy lock — [docs/enterprise-policy/](docs/enterprise-policy/) — planned: desktop side
+- **usb-host-probe** — U1: USB mode of the desktop conformance probe and a udev rule for the AOA IDs — [docs/enterprise-policy/](docs/enterprise-policy/) — planned: desktop side
+- **usb-live-run** — U2: live AOA run on a dedicated test phone — [docs/enterprise-policy/](docs/enterprise-policy/) — planned: needs U1
+- **usb-desktop-scheme** — U3: `usb://` scheme in the desktop CLI for the store methods — [docs/enterprise-policy/](docs/enterprise-policy/) — planned: desktop side
+- **signed-policy-envelope** — E1: signed security-officer policy file (ES256, serial, `phone_*` fields) — [docs/enterprise-policy/](docs/enterprise-policy/) — planned: depends on the desktop project's signed policy file
+- **policy-golden-fixture** — E2: shared golden policy fixture parsed on both sides — [docs/enterprise-policy/](docs/enterprise-policy/) — planned: needs E1
+- **enterprise-policy-store** — E3: verify, pin, anti-rollback and apply the locks — [docs/enterprise-policy/](docs/enterprise-policy/) — planned: needs E1
+- **policy-carriers** — E4: managed configuration and user import — [docs/enterprise-policy/](docs/enterprise-policy/) — planned: needs E3
+- **policy-desktop-push** — E5: signed policy pushed from a paired desktop — [docs/enterprise-policy/](docs/enterprise-policy/) — planned: needs E3
+- **oidc-phone-passkey** — O1: identity-provider sign-in with the phone's passkey, documentation — [docs/oidc/](docs/oidc/) — planned
+- **oidc-dpop-signer** — O2: DPoP proofs through a generic signer, TPM DPoP key on the desktop — [docs/oidc/](docs/oidc/) — planned: depends on the desktop project's DPoP signer change
+- **oidc-phone-dpop-key** — O3: StrongBox DPoP key on the phone for refresh-time proofs — [docs/oidc/](docs/oidc/) — planned: depends on the desktop project's DPoP signer change (O2)
+- **oidc-phone-gated-refresh** — O4: optional refresh token wrapped to a phone key — [docs/oidc/](docs/oidc/) — planned: on demand only
+- **app-lock** — L1: app lock with idle timeout, screen-off lock, Lock action and tile — [docs/app-lock/](docs/app-lock/) — planned
+- **app-lock-memory-wipe** — L2: wipe in-memory secrets on lock, `FLAG_SECURE` — [docs/app-lock/](docs/app-lock/) — planned: needs L1
+- **app-seal** — L3: seal state and unseal with the device credential — [docs/app-lock/](docs/app-lock/) — planned: needs L1
+- **app-lock-policy** — L4: lock and seal policy fields — [docs/app-lock/](docs/app-lock/) — planned: needs E1 and L1
+
 ## Later
 
 - **password-vault-rpcs** — password store and seal store RPCs handled — [#55](../../issues/55) — blocked: the USB PasswordVault verbs are not yet served by go-xkms; the desktop-sent `Password*`/`SealStore*` handlers shipped in PR #42 (#12)
