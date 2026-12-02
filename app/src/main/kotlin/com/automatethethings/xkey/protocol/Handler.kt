@@ -1540,7 +1540,9 @@ class RequestHandler(
         val deviceName = Build.MODEL
         val hasStrongBox = hasStrongBox()
         val hasBiometrics = hasBiometrics()
-        val credentialCount = keystoreManager.listCredentials().size
+        // The count of the credentials listKeys names: a passkey this peer may
+        // not use is neither named nor counted.
+        val credentialCount = credentialsUsableBy(currentPeerPublicKeyHex()).size
 
         val result = GetInfoResult(
             version = PROTOCOL_VERSION,
@@ -1565,10 +1567,7 @@ class RequestHandler(
      */
     private suspend fun handleListKeys(request: Request): Response {
         // Only the passkeys this peer may use are named to it.
-        val peer = currentPeerPublicKeyHex()
-        val credentials = keystoreManager.listCredentials().filter { credentialId ->
-            passkeyUsableBy(credentialId, keyDao.getByKeyId(credentialId), peer)
-        }
+        val credentials = credentialsUsableBy(currentPeerPublicKeyHex())
 
         val result = JSONObject()
         val credentialsArray = org.json.JSONArray()
@@ -3465,8 +3464,7 @@ class RequestHandler(
             else -> keyDao.getAll()
         }
         // Only the passkeys this peer may use are named to it.
-        val peer = currentPeerPublicKeyHex()
-        val listed = entities.filter { passkeyUsableBy(it.keyId, it, peer) }
+        val listed = keyRowsUsableBy(entities, currentPeerPublicKeyHex())
 
         val keys = listed.map { entity ->
             KeyInfo(
@@ -3890,7 +3888,9 @@ class RequestHandler(
             maxKeys = 256, // Android Keystore practical limit
             version = PROTOCOL_VERSION,
             deviceName = Build.MODEL.orEmpty(),
-            currentKeyCount = keyDao.getAll().size,
+            // The count of the keys local.listKeys names: a passkey this peer
+            // may not use is neither named nor counted.
+            currentKeyCount = keyRowsUsableBy(keyDao.getAll(), currentPeerPublicKeyHex()).size,
             hardwareAlgorithms = KeystoreCapabilities.hardwareAlgorithms()
         )
         return Response.success(request.id, result.toJson())
@@ -4432,188 +4432,28 @@ class RequestHandler(
     }
 
     /**
-     * RootOfTrust fields from Android Key Attestation extension.
+     * Reads the security level and RootOfTrust out of the leaf's attestation
+     * extension with [KeyDescriptionParser].
+     *
+     * A RootOfTrust that is absent or cannot be read is reported as
+     * [KeyDescriptionParser.UNKNOWN_ROOT_OF_TRUST] (UNVERIFIED, not locked, no
+     * boot measurements), never as a verified, locked device.
      */
-    private data class RootOfTrust(
-        val bootState: Int,
-        val deviceLocked: Boolean,
-        val verifiedBootKey: ByteArray,
-        val verifiedBootHash: ByteArray
-    )
+    private fun parseAttestationExtension(
+        cert: java.security.cert.X509Certificate
+    ): Pair<String, KeyDescriptionParser.RootOfTrust> {
+        val description = cert.getExtensionValue(ATTESTATION_EXTENSION_OID)
+            ?.let { KeyDescriptionParser.parseExtensionValue(it) }
 
-    /**
-     * Parses the attestation extension and extracts security level and RootOfTrust.
-     */
-    private fun parseAttestationExtension(cert: java.security.cert.X509Certificate): Pair<String, RootOfTrust> {
-        val extensionBytes = cert.getExtensionValue(ATTESTATION_EXTENSION_OID)
-            ?: return Pair(
-                if (keystoreManager.isStrongBoxAvailable()) "strongbox" else "tee",
-                RootOfTrust(0, true, ByteArray(0), ByteArray(0))
-            )
+        val securityLevel = description?.securityLevel
+            ?.let { securityLevelNames[it] ?: "tee" }
+            ?: if (keystoreManager.isStrongBoxAvailable()) "strongbox" else "tee"
 
-        try {
-            // Unwrap outer OCTET STRING
-            val outerStream = java.io.DataInputStream(extensionBytes.inputStream())
-            val outerTag = outerStream.readUnsignedByte()
-            if (outerTag != 0x04) {
-                return defaultAttestationResult()
-            }
-            val outerLength = readDerLength(outerStream)
-            val innerBytes = ByteArray(outerLength)
-            outerStream.readFully(innerBytes)
-
-            // Parse main SEQUENCE
-            val innerStream = java.io.DataInputStream(innerBytes.inputStream())
-            val seqTag = innerStream.readUnsignedByte()
-            if (seqTag != 0x30) {
-                return defaultAttestationResult()
-            }
-            readDerLength(innerStream)
-
-            // [0] attestationVersion - skip
-            skipDerElement(innerStream)
-
-            // [1] attestationSecurityLevel
-            val secLevelTag = innerStream.readUnsignedByte()
-            val secLevelLength = readDerLength(innerStream)
-            val secLevelValue = if ((secLevelTag == 0x0A || secLevelTag == 0x02) && secLevelLength >= 1) {
-                readDerIntegerValue(innerStream, secLevelLength)
-            } else {
-                1 // Default to TEE
-            }
-            val securityLevel = securityLevelNames[secLevelValue] ?: "tee"
-
-            // [2] keyMasterVersion - skip
-            skipDerElement(innerStream)
-
-            // [3] keyMasterSecurityLevel - skip
-            skipDerElement(innerStream)
-
-            // [4] attestationChallenge - skip
-            skipDerElement(innerStream)
-
-            // [5] uniqueId - skip
-            skipDerElement(innerStream)
-
-            // [6] softwareEnforced - skip
-            skipDerElement(innerStream)
-
-            // [7] teeEnforced (SEQUENCE) - contains RootOfTrust at tag 704
-            val teeTag = innerStream.readUnsignedByte()
-            if (teeTag != 0x30) {
-                return Pair(securityLevel, RootOfTrust(0, true, ByteArray(0), ByteArray(0)))
-            }
-            val teeLength = readDerLength(innerStream)
-            val teeBytes = ByteArray(teeLength)
-            innerStream.readFully(teeBytes)
-
-            // Parse teeEnforced looking for RootOfTrust (tag 704 = context-specific [704])
-            val rootOfTrust = parseRootOfTrust(teeBytes)
-
-            return Pair(securityLevel, rootOfTrust)
-        } catch (e: Exception) {
-            Log.w(TAG, "Failed to parse attestation extension", e)
-            return defaultAttestationResult()
+        val rootOfTrust = description?.rootOfTrust ?: run {
+            Log.w(TAG, "Attestation RootOfTrust absent or unreadable; reporting an unverified, unlocked boot state")
+            KeyDescriptionParser.UNKNOWN_ROOT_OF_TRUST
         }
-    }
-
-    private fun defaultAttestationResult(): Pair<String, RootOfTrust> {
-        return Pair(
-            if (keystoreManager.isStrongBoxAvailable()) "strongbox" else "tee",
-            RootOfTrust(0, true, ByteArray(0), ByteArray(0))
-        )
-    }
-
-    /**
-     * Parse RootOfTrust from teeEnforced SEQUENCE.
-     * RootOfTrust is at context-specific tag [704] (0xA0 + 704 in high-tag form).
-     */
-    private fun parseRootOfTrust(teeBytes: ByteArray): RootOfTrust {
-        val stream = java.io.DataInputStream(teeBytes.inputStream())
-        try {
-            while (stream.available() > 0) {
-                val tag = stream.readUnsignedByte()
-                val length = readDerLength(stream)
-
-                // Look for a context-specific CONSTRUCTED tag (0xA0-0xBF).
-                // The class bits are 0xC0 and the constructed bit is 0x20, so the
-                // mask must be 0xE0. Masking with 0xC0 clears the constructed bit
-                // and can only ever yield 0x00/0x40/0x80/0xC0 — never 0xA0 — so
-                // this branch never ran and every device reported the hardcoded
-                // defaults, including deviceLocked = true for an unlocked one.
-                if ((tag and 0xE0) == 0xA0) {
-                    // Context-specific tag - check if this is RootOfTrust
-                    val content = ByteArray(length)
-                    stream.readFully(content)
-
-                    // Check for tag 704 (in high-tag-number form)
-                    if (tag == 0xA0 || tag == 0xA2) {
-                        // Try to parse as RootOfTrust SEQUENCE
-                        val result = tryParseRootOfTrust(content)
-                        if (result != null) {
-                            return result
-                        }
-                    }
-                } else {
-                    // Skip this element
-                    if (length > 0) {
-                        stream.skipBytes(length)
-                    }
-                }
-            }
-        } catch (e: Exception) {
-            Log.w(TAG, "Error parsing RootOfTrust", e)
-        }
-        return RootOfTrust(0, true, ByteArray(0), ByteArray(0))
-    }
-
-    private fun tryParseRootOfTrust(content: ByteArray): RootOfTrust? {
-        try {
-            val stream = java.io.DataInputStream(content.inputStream())
-            val seqTag = stream.readUnsignedByte()
-            if (seqTag != 0x30) return null
-
-            val seqLength = readDerLength(stream)
-            if (seqLength < 4) return null
-
-            // [0] verifiedBootKey (OCTET STRING)
-            val bootKeyTag = stream.readUnsignedByte()
-            if (bootKeyTag != 0x04) return null
-            val bootKeyLength = readDerLength(stream)
-            val verifiedBootKey = ByteArray(bootKeyLength)
-            stream.readFully(verifiedBootKey)
-
-            // [1] deviceLocked (BOOLEAN)
-            val lockedTag = stream.readUnsignedByte()
-            if (lockedTag != 0x01) return null
-            val lockedLength = readDerLength(stream)
-            val deviceLocked = if (lockedLength > 0) stream.readUnsignedByte() != 0 else true
-
-            // [2] verifiedBootState (ENUMERATED)
-            val bootStateTag = stream.readUnsignedByte()
-            if (bootStateTag != 0x0A) return null
-            val bootStateLength = readDerLength(stream)
-            val bootState = if (bootStateLength > 0) readDerIntegerValue(stream, bootStateLength) else 0
-
-            // [3] verifiedBootHash (OCTET STRING) - optional in older versions
-            val verifiedBootHash = if (stream.available() > 2) {
-                val hashTag = stream.readUnsignedByte()
-                if (hashTag == 0x04) {
-                    val hashLength = readDerLength(stream)
-                    val hash = ByteArray(hashLength)
-                    stream.readFully(hash)
-                    hash
-                } else {
-                    ByteArray(0)
-                }
-            } else {
-                ByteArray(0)
-            }
-
-            return RootOfTrust(bootState, deviceLocked, verifiedBootKey, verifiedBootHash)
-        } catch (e: Exception) {
-            return null
-        }
+        return Pair(securityLevel, rootOfTrust)
     }
 
     /**
@@ -4690,6 +4530,28 @@ class RequestHandler(
             !row.rpId.isNullOrEmpty() ||
                 !credentialMetadataDao.getByCredentialId(row.keyId)?.rpId.isNullOrEmpty()
             )
+
+    /**
+     * The one source of the stored credentials a reply may name or count to
+     * the peer [peerPublicKeyHex]: every Keystore credential that
+     * [passkeyUsableBy] admits. getInfo counts this list and listKeys names
+     * it, so the two always agree and neither reveals a passkey this peer may
+     * not use. No other member of the handler reads the Keystore's credential
+     * list.
+     */
+    private suspend fun credentialsUsableBy(peerPublicKeyHex: String?): List<String> =
+        keystoreManager.listCredentials().filter { credentialId ->
+            passkeyUsableBy(credentialId, keyDao.getByKeyId(credentialId), peerPublicKeyHex)
+        }
+
+    /**
+     * The key rows of [rows] a reply may name or count to the peer
+     * [peerPublicKeyHex]: those [passkeyUsableBy] admits. local.listKeys names
+     * this list and local.getCapabilities counts it, so neither reveals a
+     * passkey this peer may not use.
+     */
+    private suspend fun keyRowsUsableBy(rows: List<KeyEntity>, peerPublicKeyHex: String?): List<KeyEntity> =
+        rows.filter { passkeyUsableBy(it.keyId, it, peerPublicKeyHex) }
 
     /**
      * The one decision on whether the legacy methods and local.listKeys may

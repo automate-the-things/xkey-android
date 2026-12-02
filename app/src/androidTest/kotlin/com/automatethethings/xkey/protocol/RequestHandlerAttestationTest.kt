@@ -56,8 +56,8 @@ import java.util.concurrent.atomic.AtomicLong
  * chain and the RootOfTrust it carries. Nothing exercised them before: the
  * `local.*` suites stop at the device-attestation gate and never reach the
  * attestation itself, so the whole extension parser
- * (`parseAttestationExtension`, `parseRootOfTrust`, `tryParseRootOfTrust` and
- * the DER readers under them) ran untested.
+ * (`parseAttestationExtension` and the `KeyDescriptionParser` DER reader under
+ * it) ran untested.
  *
  * What is asserted is what a verifier actually depends on: the chain parses as
  * X.509, the challenge the desktop sent is bound into the leaf, the nonce is
