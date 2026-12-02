@@ -580,6 +580,13 @@ def section_g(src, env):
                   f"G2 {name} gate: {what}: the normal path, which fails without a Codex approval (rc={rc})")
         rc, out, reqs, _ = run_fake(script, gate_routes(pr=live_pr(labels=("ci", "needs-owner"))), genv)
         check(rc == 3 and "on hold (needs-owner)" in out, f"G3 {name} gate: a config-only PR under needs-owner is held (rc={rc})")
+        # The gate's two live reads see no hold; the reader's final live read sees needs-owner added meanwhile.
+        routes = [r for r in gate_routes() if r[0] != "/pulls/7"] + [
+            ["/pulls/7", "seq", [[200, json.dumps(live_pr())], [200, json.dumps(live_pr())],
+                                 [200, json.dumps(live_pr(labels=("ci", "needs-owner")))]]]]
+        rc, out, reqs, _ = run_fake(script, routes, genv)
+        check(rc != 0 and "config-only change" not in out,
+              f"G5 {name} gate: needs-owner added during the reader's reads: no config-only pass (rc={rc}, {tail(out, -200)})")
         rc, out, reqs, _ = run_fake(script, gate_routes(reviews=[review(REVIEWER)], events=[labeled(APP, "ci")]),
                                     dict(genv, HEAD_REF="row/12-x"))
         check(rc == 0 and "config-only change" not in out and f"{REVIEWER} approved {HEAD}" in out,
@@ -600,6 +607,26 @@ def section_q(src, env):
               f"Q2 the queue job, {what}: needs the Codex approval, fails (rc={rc})")
     rc, out, reqs, _ = run_fake(q, gate_routes(pr=live_pr(labels=("ci", "needs-owner"))), qenv)
     check(rc == 3 and "needs-owner" in out, f"Q3 the queue job holds a config-only PR under needs-owner (rc={rc})")
+    clean, held = json.dumps(live_pr()), json.dumps(live_pr(labels=("ci", "needs-owner")))
+
+    def seq_routes(answers, **kw):
+        return [r for r in gate_routes(**kw) if r[0] != "/pulls/7"] + [["/pulls/7", "seq", [[200, a] for a in answers]]]
+    # needs-owner added during the reader's reads: its final live read refuses the config-only pass.
+    rc, out, reqs, _ = run_fake(q, seq_routes([clean, held]), qenv)
+    check(rc == 3 and "config-only change" not in out,
+          f"Q4 the queue job, needs-owner added during the reader's reads: no config-only pass (rc={rc}, {tail(out, -200)})")
+    # needs-owner added after the reader's last read: the queue job's own re-read before the pass holds it.
+    rc, out, reqs, _ = run_fake(q, seq_routes([clean, clean, held]), qenv)
+    check(rc == 3 and "config-only change" not in out and "on hold (needs-owner)" in out,
+          f"Q5 the queue job, needs-owner added after the reader's reads: held (rc={rc}, {tail(out, -200)})")
+    # Not config-only, a reviewer approval of the head: passes, and a hold added before the pass holds it.
+    kw = {"reviews": [review(REVIEWER)], "events": [labeled(APP, "ci")]}
+    rc, out, reqs, _ = run_fake(q, seq_routes([clean], **kw), qenv)
+    check(rc == 0 and f"{REVIEWER} approved {HEAD}" in out,
+          f"Q6 the queue job, a reviewer approval of the head: passes (rc={rc}, {tail(out, -200)})")
+    rc, out, reqs, _ = run_fake(q, seq_routes([clean, held], **kw), qenv)
+    check(rc == 3 and f"{REVIEWER} approved {HEAD}, the head" not in out and "on hold (needs-owner)" in out,
+          f"Q7 the queue job, a reviewer approval and needs-owner added before the pass: held (rc={rc}, {tail(out, -200)})")
 
 
 def section_u(src, v, ev):

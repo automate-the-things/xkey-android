@@ -5082,6 +5082,10 @@ jobs:
                   jq -sr --arg h "$2" "{pr: .[0], reviews: .[1], head: \$h} | $CONFIG_ONLY_APPROVER" 2>/dev/null) || return 1
             [ -n "$who" ] && [ "$who" != null ] || return 1
             live=$(co_get "/pulls/$1") || return 1
+            # A `needs-owner` hold, read from this final live PR (added
+            # while the reads above ran, too), or labels unread: no pass.
+            jq -e '(.labels | type == "array") and ([.labels[].name] | index("needs-owner")) == null' \
+              <<<"$live" >/dev/null 2>&1 || return 1
             printf '%s\n%s\n%s\n' "$live" "$files" "$tl" |
               jq -se --arg h "$2" "{pr: .[0], files: .[1], events: .[2]} | .pr.head.sha == \$h and ($CONFIG_ONLY_PR) == true" >/dev/null 2>&1 ||
               return 1
@@ -6231,6 +6235,10 @@ jobs:
                   jq -sr --arg h "$2" "{pr: .[0], reviews: .[1], head: \$h} | $CONFIG_ONLY_APPROVER" 2>/dev/null) || return 1
             [ -n "$who" ] && [ "$who" != null ] || return 1
             live=$(co_get "/pulls/$1") || return 1
+            # A `needs-owner` hold, read from this final live PR (added
+            # while the reads above ran, too), or labels unread: no pass.
+            jq -e '(.labels | type == "array") and ([.labels[].name] | index("needs-owner")) == null' \
+              <<<"$live" >/dev/null 2>&1 || return 1
             printf '%s\n%s\n%s\n' "$live" "$files" "$tl" |
               jq -se --arg h "$2" "{pr: .[0], files: .[1], events: .[2]} | .pr.head.sha == \$h and ($CONFIG_ONLY_PR) == true" >/dev/null 2>&1 ||
               return 1
@@ -6720,6 +6728,16 @@ jobs:
             fail "cannot read the labels of PR $pr_num"
           # v5.14.4 (owner decision 12-01): `needs-owner` is the only hold.
           ! grep -qx needs-owner <<<"$labels" || fail "PR $pr_num is on hold (needs-owner)"
+          # The hold read again from the live PR immediately before a pass:
+          # a `needs-owner` added while this job read reviews and runs
+          # passes nothing.
+          hold_now() {
+            local live held
+            live=$(get "/pulls/$pr_num") || exit 3
+            held=$(jq -r '.labels | if type == "array" then [.[].name | select(. == "needs-owner")] | length else error("no labels") end' <<<"$live") ||
+              fail "cannot read the labels of PR $pr_num"
+            [ "$held" = 0 ] || fail "PR $pr_num is on hold (needs-owner)"
+          }
           # v5.14.7 (ruling 443): THE CONFIG-ONLY READER, verbatim in both
           # gates and the queue job. config_only PR HEAD LIVE_PR prints the
           # login of the allow-listed approver whose approval of HEAD stands
@@ -6763,6 +6781,10 @@ jobs:
                   jq -sr --arg h "$2" "{pr: .[0], reviews: .[1], head: \$h} | $CONFIG_ONLY_APPROVER" 2>/dev/null) || return 1
             [ -n "$who" ] && [ "$who" != null ] || return 1
             live=$(co_get "/pulls/$1") || return 1
+            # A `needs-owner` hold, read from this final live PR (added
+            # while the reads above ran, too), or labels unread: no pass.
+            jq -e '(.labels | type == "array") and ([.labels[].name] | index("needs-owner")) == null' \
+              <<<"$live" >/dev/null 2>&1 || return 1
             printf '%s\n%s\n%s\n' "$live" "$files" "$tl" |
               jq -se --arg h "$2" "{pr: .[0], files: .[1], events: .[2]} | .pr.head.sha == \$h and ($CONFIG_ONLY_PR) == true" >/dev/null 2>&1 ||
               return 1
@@ -6771,6 +6793,7 @@ jobs:
           # End of the config-only reader.
           config=$(config_only "$pr_num" "$head" "$pr") || config=''
           if [ -n "$config" ]; then
+            hold_now
             echo "PR $pr_num is a config-only change, approved by $config at $head; queue commit $QUEUE_SHA passes Code Review (codex) (ruling 443, v5.14.7)."
             exit 0
           fi
@@ -6877,4 +6900,5 @@ jobs:
             *) fail "cannot read the review attempts on $head" ;;
           esac
           lineage "$pr_num" "$base" "$all" "$head" "$latest"
+          hold_now
           echo "$REVIEWER approved $head, the head of PR $pr_num; queue commit $QUEUE_SHA passes Code Review (codex)."
