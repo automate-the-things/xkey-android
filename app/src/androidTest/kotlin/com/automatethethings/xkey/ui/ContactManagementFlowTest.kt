@@ -394,7 +394,10 @@ class ContactManagementFlowTest {
         val scenario = launch()
         val before = contactCount()
         openImportBottomSheet(scenario)
-        DialogFlowSupport.chooseFromSheet(R.string.contact_import_file)
+        // Tap the option and look for the error at once. The error is a short
+        // snackbar; waiting first for the sheet's window to be gone lets the
+        // root lookup back off for longer than the snackbar stays on screen.
+        DialogFlowSupport.clickInDialog(R.string.contact_import_file)
 
         assertShownTextInTree(scenario, errorPrefix(scenario))
         assertEquals(before, contactCount())
