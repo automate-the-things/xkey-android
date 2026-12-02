@@ -5,6 +5,12 @@ ref under always(), each queue entry has its own concurrency group (no
 ejection by a later entry), and every job runs hosted unless the repository
 sets CI_RUNNER_POOL=balanced:
 
+v1.67 (the Tenant Agent's order 2026-12-01 18:17Z): a pull_request run is the
+fast tier and the merge_group run the full tier (M15-M17), a pull_request run
+is held by preflight (M18-M20), and automerge v13.4 merges nothing into a PR
+under CI_MERGE_QUEUE and re-runs a held run when a hold label comes off
+(M21-M22).
+
   python3 -I software/templates/github-actions/testdata/merge-queue-tests.py
 """
 import os
@@ -13,6 +19,7 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 CI = os.path.join(os.path.dirname(HERE), "ci.yml")
+AUTOMERGE = os.path.join(os.path.dirname(HERE), "automerge.yml")
 failures = []
 QREF = "refs/heads/gh-readonly-queue/main/pr-{n}-{sha}"
 
@@ -25,6 +32,8 @@ def check(cond, msg):
 
 def evaluate(expr, ctx):
     """&& / || select a value as Python's and / or do; == compares."""
+    py = re.sub(r"contains\(github\.event\.pull_request\.labels\.\*\.name, '([^']*)'\)",
+                lambda m: repr(m.group(1) in ctx.get("labels", ())), expr)
     # This repository's main group is format('main-{0}-{1}', github.event_name,
     # github.sha), so format() takes one or more github.* arguments here.
     def fmt(m):
@@ -32,7 +41,7 @@ def evaluate(expr, ctx):
         for i, k in enumerate(re.findall(r"github\.([a-z_]+)", m.group(2))):
             s = s.replace("{%d}" % i, ctx[k])
         return repr(s)
-    py = re.sub(r"format\('([^']*)'((?:, github\.[a-z_]+)+)\)", fmt, expr)
+    py = re.sub(r"format\('([^']*)'((?:, github\.[a-z_]+)+)\)", fmt, py)
     py = re.sub(r"startsWith\(github\.([a-z_]+), '([^']*)'\)",
                 lambda m: repr(ctx[m.group(1)].startswith(m.group(2))), py)
     py = re.sub(r"(github|vars)\.([A-Za-z_]+) (==|!=) '([^']*)'",
@@ -64,10 +73,9 @@ def main():
         check(a == QREF.format(n=1, sha="a" * 40), f"M4 a queue run groups by its queue ref, got {a!r}")
         check(len({a, b, pr, main}) == 4, "M5 two queue entries, the PR and main share no group: no ejection")
 
-    # M6 does not apply here: this ci.yml has no CI_FULL_TIER. Every gate job runs
-    # on a pull request, so a merge_group run is already the full gate set.
-    check(not any("CI_FULL_TIER" in l for l in text.splitlines() if not l.lstrip().startswith("#")),
-          "M6 not applicable: this ci.yml reads no CI_FULL_TIER")
+    tier = re.search(r"\n  CI_FULL_TIER: \$\{\{ (.*) \}\}\n", text)
+    check(tier is not None and evaluate(tier.group(1), {"event_name": "merge_group", "ref": QREF.format(n=1, sha="a" * 40)}) is True,
+          "M6 CI_FULL_TIER is true on merge_group: the full gate set")
 
     pre = re.search(r"\n  preflight:\n(.*?)\n  [a-z]", text, re.S)
     # v1.65: ubuntu-latest unless CI_RUNNER_POOL is balanced; balanced, the v1.63
@@ -104,6 +112,56 @@ def main():
     check("POOL: ${{ vars.CI_RUNNER_POOL }}" in text, "M13 the selection reads vars.CI_RUNNER_POOL")
     i_pool, i_fork = text.find('"${POOL:-}" != balanced'), text.find("v1.52", text.find('"${POOL:-}" != balanced'))
     check(0 < i_pool < i_fork, "M14 the hosted default comes before the v1.52 fork case")
+
+    # v1.67: the tier split.
+    if tier:
+        t = lambda **kw: evaluate(tier.group(1), kw)
+        check(t(event_name="pull_request", ref="refs/pull/1/merge") is False,
+              "M15 CI_FULL_TIER is false on a pull_request: the fast tier")
+        check(t(event_name="pull_request", ref="refs/pull/1/merge", labels=("ci:full",)) is True,
+              "M16 CI_FULL_TIER is true on a pull_request labelled ci:full")
+        full = [t(event_name="merge_group", ref=QREF.format(n=1, sha="a" * 40)),
+                t(event_name="push", ref="refs/heads/main"), t(event_name="schedule", ref="refs/heads/main"),
+                t(event_name="workflow_dispatch", ref="refs/heads/main")]
+        # This repository keeps its dispatch rule: a dispatch on any branch is the
+        # full tier, so a docs-only PR can be validated in full by a dispatch.
+        check(all(x is True for x in full) and t(event_name="workflow_dispatch", ref="refs/heads/x") is True,
+              "M17 CI_FULL_TIER is true on merge_group, a push to main, a schedule run and a dispatch on any branch")
+    integ = re.search(r"\n  integration:\n(?:.*\n)*?    if: \$\{\{ (.*) \}\}\n", text)
+    check(tier is not None and integ is not None and integ.group(1).startswith(tier.group(1) + " && "),
+          "M15a the integration job's if: begins with CI_FULL_TIER's expression")
+    check('check integration "${{ needs.integration.result }}" full' in text, "M15b CI Gate reads integration as full")
+    # v1.67: held runs.
+    check(pre is not None and not re.search(r"\n    if: ", pre.group(1).split("    steps:\n")[0]),
+          "M18 preflight has no job-level if:, so a draft reaches the hold step")
+    steps = re.findall(r"\n      - (?:name: ([^\n]*)|uses: [^\n]*)\n((?:        [^\n]*\n)*)", pre.group(1) + "\n") if pre else []
+    check(bool(steps) and steps[0][0] == "Hold a pull request run (v1.67)"
+          and "        if: ${{ github.event_name == 'pull_request' }}\n" in steps[0][1],
+          "M19 preflight's first step is the hold step, on pull_request only")
+    # This ci.yml has no schedule guard, so no `verdict`: the hold step's reason
+    # is what every later preflight step and every other job reads.
+    later = steps[1:]
+    check(len(later) >= 4 and all("if: ${{ steps.hold.outputs.reason == '' }}" in s[1] for s in later),
+          "M20 every preflight step after the hold step skips on a held run")
+    check(pre is not None and "      hold: ${{ steps.hold.outputs.reason }}\n" in pre.group(1)
+          and all(re.search(r"\n  " + j + r":\n(?:    .*\n)*?    if: \$\{\{ .*needs\.preflight\.outputs\.hold == ''", text)
+                  for j in ("image", "lint-gates", "integration")),
+          "M20a preflight outputs the hold reason and every job that builds skips on a held run")
+    gs = re.search(r"\n      - name: Fail closed on any non-success\n(.*?)\n          exit \$BAD\n", text, re.S)
+    check(gs is not None and '[ -n "${HOLD_REASON}" ] && [ "${PULL}" = true ] && [ "${{ needs.preflight.result }}" = success ]' in gs.group(1)
+          and "PULL: ${{ github.event_name == 'pull_request' }}" in gs.group(1),
+          "M20b CI Gate passes a held run only on a pull_request whose preflight succeeded")
+    am = open(AUTOMERGE).read()
+    ub = re.search(r"update_branch\(\) \{.*?\n          \}\n", am, re.S)
+    check(ub is not None and ub.group(0).index('"${CI_MERGE_QUEUE:-}" = true') < ub.group(0).index("/update?style=merge")
+          and "CI_MERGE_QUEUE: ${{ vars.CI_MERGE_QUEUE }}" in am,
+          "M21 automerge's update_branch returns before any merge when CI_MERGE_QUEUE is true")
+    rj = re.search(r"\n  restart-held:\n(.*)", am, re.S)
+    check(rj is not None and "github.server_url == 'https://github.com'" in rj.group(1)
+          and "github.event.action == 'unlabeled'" in rj.group(1)
+          and "contains(fromJSON('[\"needs-coordinator\",\"do-not-finish\",\"needs-owner\"]'), github.event.label.name)" in rj.group(1)
+          and "actions/runs/$id/rerun" in rj.group(1),
+          "M22 automerge re-runs a held run when a hold label is removed, on github.com only")
 
     print(f"{'ALL PASS' if not failures else f'{len(failures)} FAILED'}")
     sys.exit(1 if failures else 0)
