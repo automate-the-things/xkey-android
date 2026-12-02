@@ -50,7 +50,9 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.Timeout
 
 /**
  * A USB accessory is a desktop for the `remote.*` clients only while its
@@ -58,6 +60,11 @@ import org.junit.Test
  * handshake, a refused open and the end of a session.
  */
 class UsbConnectedDesktopTest {
+
+    // The desktop peer's reads have no deadline: a server that never answers
+    // fails its own test here instead of stalling the CI job.
+    @get:Rule
+    val timeout: Timeout = Timeout.seconds(60)
 
     private lateinit var server: UsbAccessoryServer
     private lateinit var router: BidirectionalMessageRouter
