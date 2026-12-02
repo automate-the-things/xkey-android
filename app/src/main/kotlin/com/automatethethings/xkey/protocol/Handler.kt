@@ -3464,8 +3464,7 @@ class RequestHandler(
             else -> keyDao.getAll()
         }
         // Only the passkeys this peer may use are named to it.
-        val peer = currentPeerPublicKeyHex()
-        val listed = entities.filter { passkeyUsableBy(it.keyId, it, peer) }
+        val listed = keyRowsUsableBy(entities, currentPeerPublicKeyHex())
 
         val keys = listed.map { entity ->
             KeyInfo(
@@ -3889,7 +3888,9 @@ class RequestHandler(
             maxKeys = 256, // Android Keystore practical limit
             version = PROTOCOL_VERSION,
             deviceName = Build.MODEL.orEmpty(),
-            currentKeyCount = keyDao.getAll().size,
+            // The count of the keys local.listKeys names: a passkey this peer
+            // may not use is neither named nor counted.
+            currentKeyCount = keyRowsUsableBy(keyDao.getAll(), currentPeerPublicKeyHex()).size,
             hardwareAlgorithms = KeystoreCapabilities.hardwareAlgorithms()
         )
         return Response.success(request.id, result.toJson())
@@ -4702,6 +4703,15 @@ class RequestHandler(
         keystoreManager.listCredentials().filter { credentialId ->
             passkeyUsableBy(credentialId, keyDao.getByKeyId(credentialId), peerPublicKeyHex)
         }
+
+    /**
+     * The key rows of [rows] a reply may name or count to the peer
+     * [peerPublicKeyHex]: those [passkeyUsableBy] admits. local.listKeys names
+     * this list and local.getCapabilities counts it, so neither reveals a
+     * passkey this peer may not use.
+     */
+    private suspend fun keyRowsUsableBy(rows: List<KeyEntity>, peerPublicKeyHex: String?): List<KeyEntity> =
+        rows.filter { passkeyUsableBy(it.keyId, it, peerPublicKeyHex) }
 
     /**
      * The one decision on whether the legacy methods and local.listKeys may
