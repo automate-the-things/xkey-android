@@ -39,6 +39,7 @@ import com.automatethethings.xkey.auth.PromptOwnership
 import com.automatethethings.xkey.credential.handler.CreateCredentialHandler
 import com.automatethethings.xkey.credential.handler.GetCredentialHandler
 import com.automatethethings.xkey.crypto.BiometricHelper
+import com.automatethethings.xkey.crypto.UserCancelledException
 import com.automatethethings.xkey.databinding.ActivityCredentialSelectorBinding
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -225,6 +226,12 @@ class CredentialSelectorActivity : AppCompatActivity() {
                 Log.e(TAG, "Error getting credential: ${e.javaClass.name}: ${e.message}", e)
                 if (e.cause != null) {
                     Log.e(TAG, "  Caused by: ${e.cause!!.javaClass.name}: ${e.cause!!.message}")
+                }
+                // Cancel at the signing prompt is the user's choice, not a
+                // failure: answer it as the selector's own prompt does.
+                if (generateSequence<Throwable>(e) { it.cause }.any { it is UserCancelledException }) {
+                    finishWithUserCancelled()
+                    return@launch
                 }
                 finishWithError(e.message ?: "Unknown error")
                 return@launch
