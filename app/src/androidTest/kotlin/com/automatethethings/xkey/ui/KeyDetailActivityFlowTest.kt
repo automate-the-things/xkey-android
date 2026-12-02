@@ -26,6 +26,7 @@ import androidx.test.espresso.matcher.ViewMatchers.isDisplayed
 import androidx.test.espresso.matcher.ViewMatchers.withText
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.automatethethings.xkey.R
+import com.automatethethings.xkey.crypto.KeystoreManager
 import com.automatethethings.xkey.storage.entity.KeyEntity
 import com.automatethethings.xkey.storage.entity.KeySharingPolicy
 import com.automatethethings.xkey.storage.entity.SharingPolicyType
@@ -116,7 +117,7 @@ class KeyDetailActivityFlowTest {
         awaitCondition("The key row should be deleted") {
             runBlocking { keyTestDao().getByKeyId(keyId) } == null
         }
-        awaitCondition("The Keystore entry should be deleted") { !keystoreContains(keyId) }
+        awaitCondition("The Keystore entry should be deleted") { !keystoreContains(KeystoreManager.generalKeyAlias(keyId)) }
         assertActivityDestroyed(scenario)
     }
 
@@ -331,13 +332,17 @@ class KeyDetailActivityFlowTest {
     }
 
     /**
-     * Seeds a metadata row together with a real Android Keystore entry under the
-     * same alias, which is what `resolveKeystoreAlias` falls back to.
+     * Seeds a metadata row together with a real Android Keystore entry under
+     * the key's general-key alias, where the app keeps a key it generated.
+     * Under the bare key id the entry would be a raw alias with no user key,
+     * which the app treats as one of its internal keys: never exported or
+     * deleted from this screen.
      */
     private fun seedKeyWithMaterial(prefix: String): String {
         val keyId = seed(key(prefix))
-        TestCertificates.selfSigned(alias = keyId, commonName = "xKey Key Detail Flow Test")
-        seededAliases.add(keyId)
+        val alias = KeystoreManager.generalKeyAlias(keyId)
+        TestCertificates.selfSigned(alias = alias, commonName = "xKey Key Detail Flow Test")
+        seededAliases.add(alias)
         return keyId
     }
 
