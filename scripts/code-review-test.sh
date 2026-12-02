@@ -2,7 +2,8 @@
 # shellcheck disable=SC2016,SC2154 # workflow text is matched literally; extract assigns by name
 # code-review-test.sh -- regression fixtures for .github/workflows/code-review.yml
 # (template v5.10.10, v5.10.11, v5.12.5, v5.12.6, v5.12.7, v5.12.8, v5.12.9,
-# v5.12.10, v5.12.11 and v5.12.12, as of v5.12.18).
+# v5.12.10, v5.12.11 and v5.12.12, as of v5.14.8; section I reads v5.14.7's
+# unlabeled trigger).
 #
 # pull_request_target runs the base branch's copy of the workflow, so a change
 # to it is never exercised by its own pull request's review run. These
@@ -264,11 +265,11 @@ check "B GitHub: a Gitea-shaped label entry is not a GitHub addition" \
 
 # ---- C: the marker, the hist parser and the reconcile block -----------------
 extract body_prog "${T}/post.txt" \
-	$'--arg p "$PATCH_ID" --arg x "$HUNK_CTX" --arg r "$ROUND" --arg t "$stop" --arg o "$resume" --arg n "$unread" \'\n' \
+	$'--arg p "$PATCH_ID" --arg x "$HUNK_CTX" --arg r "$ROUND" --arg o "$resume" --arg n "$unread" \'\n' \
 	$'\' \\\n' "the posting step's body program"
 body() {
 	jq -r --arg e REQUEST_CHANGES --arg s "${SHA}" --arg m m --arg f high --arg u https://example.invalid/run \
-		--arg p "" --arg x "" --arg r 1 --arg t "" --arg o "$1" --arg n "" "${body_prog}" <<< '{"summary": "ok", "findings": []}'
+		--arg p "" --arg x "" --arg r 1 --arg o "$1" --arg n "" "${body_prog}" <<< '{"summary": "ok", "findings": []}'
 }
 b=$(body 4242)
 check "C the marker carries resume= when the round started on the label" \
@@ -299,7 +300,7 @@ extract block "${T}/guard.txt" $'\n          resume_id=""\n' '          # v5.10.
 	"the owner-resume reconcile block"
 check "C the reconcile block ends its if" "$(yn ends_with "${block}" $'\n          fi')" yes
 rb=$(pos "${T}/guard.txt" $'\n          resume_id=""\n')
-lb=$(pos "${T}/guard.txt" 'if [ "$done_rounds" -ge "$last_round" ]')
+lb=$(pos "${T}/guard.txt" 'if [ "$done_rounds" -ge "$limit" ]')   # v5.14.5: one round limit
 check "C the reconcile block is outside the round-limit branch (every run)" "$(yn before "${rb}" "${lb}")" yes
 check "C the guard takes owner-resume off in one place only" "$(count_re "${T}/guard.txt" 'relabel "[^"]*" owner-resume')" 1
 printf '%s\n' "${block}" > "${T}/block.txt"
@@ -523,7 +524,7 @@ done
 extract gjob "${WORKFLOW}" $'\n  gate:\n' $'\n    steps:\n' "the gate job"
 check "F the gate's timeout is 10 minutes" "$(yn contains "${gjob}" $'\n    timeout-minutes: 10\n')" yes
 GATE_START=$'\n      - name: Require a Codex approval of the head, or a no-review change\n        run: |\n'
-GATE_END=$'(ruling 589)" ;;\n          esac\n'
+GATE_END=$'fail "no $REVIEWER approval of $EVENT_SHA: $why" ;;\n          esac\n'   # v5.14.5: the true cause
 extract gate "${WORKFLOW}" "${GATE_START}" "${GATE_END}" "the gate step"
 G="${T}/g"
 GAPI=https://api.example.invalid/repos/o/r
@@ -553,6 +554,10 @@ live_pr() { # author head-repo: the live PR into main of o/r, labelled for revie
 }
 TRUSTED_AUTHORS=$(sed -n "s/^  TRUSTED_AUTHORS: '\(.*\)'$/\1/p" "${WORKFLOW}")
 TRUSTED_PR=$(sed -n "s/^  TRUSTED_PR: '\(.*\)'$/\1/p" "${WORKFLOW}")
+# v5.14.7: the paths that are never no-code; the gate fails closed without them.
+REVIEWED_PATHS=$(sed -n "s/^  REVIEWED_PATHS: '\(.*\)'$/\1/p" "${WORKFLOW}")
+CONFIG_ONLY_EXCLUDE=$(sed -n "s/^  CONFIG_ONLY_EXCLUDE: '\(.*\)'$/\1/p" "${WORKFLOW}")
+[ -n "${REVIEWED_PATHS}" ] && [ -n "${CONFIG_ONLY_EXCLUDE}" ] || fatal "the workflow's REVIEWED_PATHS or CONFIG_ONLY_EXCLUDE is unread"
 # v5.14.2: the workflow's reader of a run's review attempts, which the gate
 # and the handoff read through the environment.
 ATTEMPT_JQ=$(jq -Rrs 'capture("\n  CODEX_ATTEMPT_JQ: [|]\n(?<b>(?:    [^\n]*\n|\n)+?)(?=  \\S|\\S)").b
@@ -585,6 +590,7 @@ gate_run() {
 	OUT=$(cd "${G}" && PATH="${T}/gbin:${PATH}" G="${G}" GH_API_TOKEN=t FORGE=github REVIEWER="${REVIEWER}" \
 		REPO_API="${GAPI}" PR_NUM=12 EVENT_SHA="${SHA}" BASE_SHA="${OTHER_SHA}" BASE_REF=main \
 		NON_CODE_PATHS='^docs/.+$' ROW_BRANCH='^row/[0-9]+-' HEAD_REF=row/1-x TRUSTED_AUTHORS="${TRUSTED_AUTHORS}" TRUSTED_PR="${TRUSTED_PR}" SCOPE_RESULT=success \
+		REVIEWED_PATHS="${REVIEWED_PATHS}" CONFIG_ONLY_EXCLUDE="${CONFIG_ONLY_EXCLUDE}" \
 		REVIEW_RESULT=skipped GITHUB_RUN_ID=500 CODEX_ATTEMPT_JQ="${ATTEMPT_JQ}" bash "${T}/gate.sh" 2>&1) || RC=$?
 }
 reads() { jq -Rrs --arg p "$1" 'split("\n") | map(select(. == $p)) | length' "${G}/urls"; }
@@ -636,13 +642,13 @@ grun "${RUNS_P}" 502 "${mine}"
 gjobs 502 completed
 gate_run
 check "F a twin whose review has ended is no twin: no approval fails as before" \
-	"${RC} $(yn contains "${OUT}" "no ${REVIEWER} approval of ${SHA}.") $(yn contains "${OUT}" "runs in run")" "3 yes no"
+	"${RC} $(yn contains "${OUT}" "no ${REVIEWER} approval of ${SHA}:") $(yn contains "${OUT}" "runs in run")" "3 yes no"
 
 # (c) No twin and no approval fails as before.
 gate_setup
 gate_run
 check "F no twin, no approval: the gate fails as before" \
-	"${RC} $(yn contains "${OUT}" "no ${REVIEWER} approval of ${SHA}.") $(yn contains "${OUT}" "runs in run") $(yn contains "${OUT}" SLEPT)" \
+	"${RC} $(yn contains "${OUT}" "no ${REVIEWER} approval of ${SHA}:") $(yn contains "${OUT}" "runs in run") $(yn contains "${OUT}" SLEPT)" \
 	"3 yes no no"
 gate_setup
 gverdict REQUEST_CHANGES
@@ -743,13 +749,20 @@ for who in "outsider o/r" "xkey-android-agent[bot] x/r"; do
 	check "F a docs-only change from ${who} (an outside author or a fork) needs an approval" \
 		"${RC} $(yn contains "${OUT}" "fork or an untrusted author") $(yn contains "${OUT}" "no code changed")" "3 yes no"
 done
-for hold in needs-owner needs-coordinator; do
+gate_setup
+gput "/compare/${OTHER_SHA}...${SHA}" '{"files": [{"filename": "docs/a.md"}]}'
+gput /pulls/12 '{"base": {"ref": "main"}, "labels": [{"name": "code-review"}, {"name": "needs-owner"}]}'
+gate_run
+check "F a hold (needs-owner) refuses an exempt change" \
+	"${RC} $(yn contains "${OUT}" "PR 12 is on hold (needs-owner)") $(yn contains "${OUT}" "no code changed")" "3 yes no"
+# v5.14.4: needs-owner is the only hold; needs-coordinator and do-not-finish hold nothing.
+for label in needs-coordinator do-not-finish; do
 	gate_setup
 	gput "/compare/${OTHER_SHA}...${SHA}" '{"files": [{"filename": "docs/a.md"}]}'
-	gput /pulls/12 "$(jq -cn --arg h "${hold}" '{base: {ref: "main"}, labels: [{name: "code-review"}, {name: $h}]}')"
+	gput /pulls/12 "$(live_pr xkey-android-agent[bot] o/r | jq -c --arg h "${label}" '.labels += [{name: $h}]')"
 	gate_run
-	check "F a hold (${hold}) refuses an exempt change" \
-		"${RC} $(yn contains "${OUT}" "PR 12 is on hold (${hold})") $(yn contains "${OUT}" "no code changed")" "3 yes no"
+	check "F ${label} is no hold (v5.14.4): an exempt change passes" \
+		"${RC} $(yn contains "${OUT}" "is on hold") $(yn contains "${OUT}" "no code changed")" "0 no yes"
 done
 gate_setup
 gverdict APPROVED
@@ -1099,18 +1112,22 @@ rname_jq=$(gh2jq <<<"${rname_jq}")
 IF_SUP=$(job_if supersede) IF_SCOPE=$(job_if scope) IF_REVIEW=$(job_if review)
 IF_OPEN=$(job_if review-opencode) IF_GATE=$(job_if gate)
 # v5.14.0 adds the merge_group clause and v5.13.0 the clause for a head the
-# review job does not fold (a fork, or off GitHub) to the draft clause.
+# review job does not fold (a fork, or off GitHub) to the draft clause;
+# v5.14.7 (3) keeps it on every unlabeled event (no unlabeled clause): an
+# unrelated removal still posts the required context.
 check "I the gate's if: is the draft clause, the merge_group clause and the unfolded heads alone" \
 	"$(jq -Rrs --arg s $'\n    if: >-\n      always() && github.event_name != \'merge_group\'\n      && github.event.pull_request.draft != true\n      && (github.server_url != \'https://github.com\'\n      || github.event.pull_request.head.repo.full_name != github.repository)\n    # v5.12.2' 'split($s) | length - 1' "${WORKFLOW}")" 1
 # ctx SERVER ACTION LABEL DRAFT [HEAD]: a pull_request_target event on PR 12
-# (labels code-review and task:ready, plus LABEL when it is added), its head in
-# HEAD (this repository by default), after a scope job that succeeded.
+# (labels code-review and task:ready, plus LABEL when it is added, less LABEL
+# when it is removed, v5.14.7), its head in HEAD (this repository by default),
+# after a scope job that succeeded.
 ctx() {
 	jq -cn --arg srv "$1" --arg a "$2" --arg l "$3" --argjson d "$4" --arg h "${5:-o/r}" '{
 		github: {server_url: $srv, repository: "o/r", event_name: "pull_request_target", event: ({action: $a,
 			pull_request: {draft: $d, state: "open", head: {repo: {full_name: $h}},
-				labels: ([{name: "code-review"}, {name: "task:ready"}] + (if $l == "" then [] else [{name: $l}] end) | unique)}}
-			+ (if $a == "labeled" then {label: {name: $l}} else {} end))},
+				labels: ([{name: "code-review"}, {name: "task:ready"}] + (if $l == "" or $a == "unlabeled" then [] else [{name: $l}] end)
+					| unique | map(select($a != "unlabeled" or .name != $l)))}}
+			+ (if $a == "labeled" or $a == "unlabeled" then {label: {name: $l}} else {} end))},
 		needs: {scope: {result: "success", outputs: {skip: "false", code: "true", row: "true"}}, review: {outputs: {agent: "opencode"}}}}'
 }
 b01() { if [ "$1" = true ]; then echo 1; else echo 0; fi; }
@@ -1157,6 +1174,10 @@ labeled/needs-owner/false|0 1 0 0 0:${NR}:${CX}
 labeled/needs-coordinator/false|0 1 0 0 0:${NR}:${CX}
 labeled/code-review/true|0 0 0 0 0:${NR}:${RV}
 labeled/dept:software/true|0 0 0 0 0:${NR}:${RV}
+unlabeled/needs-owner/false|0 1 0 0 0:${NR}:${CX}
+unlabeled/task:in-progress/false|0 1 0 0 0:${NR}:${CX}
+unlabeled/code-review/false|0 1 0 0 0:${NR}:${CX}
+unlabeled/needs-owner/true|0 0 0 0 0:${NR}:${RV}
 EOF
 # A fork's head on github.com is not folded (v5.13.0): scope, supersede (on a
 # synchronize or reopened) and the gate run, the gate as the required context.
@@ -1169,6 +1190,8 @@ synchronize//false|1 0 0 1 1:${CX}:${RV}
 reopened//false|1 0 0 1 1:${CX}:${RV}
 labeled/dept:software/false|1 0 0 0 1:${CX}:${RV}
 synchronize//true|0 0 0 0 0:${NR}:${RV}
+unlabeled/needs-owner/false|1 0 0 0 1:${CX}:${RV}
+unlabeled/dept:software/false|1 0 0 0 1:${CX}:${RV}
 EOF
 # The opencode job (Gitea only) keeps the shared condition; supersede never
 # runs off GitHub.
@@ -1185,12 +1208,15 @@ EOF
 # Invariants over every action, label, draft state and head: the required
 # name is posted exactly by the job that runs (the gate, or the folded review
 # job), once; a skipped job never carries it; every non-draft suite has it and
-# its guard (the scope job, or the guard folded into the review job).
+# its guard (the scope job, or the guard folded into the review job). v5.14.7:
+# an unlabeled event other than the removal of needs-owner (v5.14.7 (3)) keeps
+# the required context like any other event, and starts no reviewer job
+# (opencode, supersede; on a fork no review job).
 bad=""
 for h in o/r fork/r; do
 	for a in opened synchronize reopened ready_for_review edited labeled unlabeled; do
 		for l in "" code-review task:ready agent:opencode dept:software ci:full needs-owner; do
-			[ "${a}" = labeled ] || [ -z "${l}" ] || continue
+			case "${a}" in labeled | unlabeled) ;; *) [ -z "${l}" ] || continue ;; esac
 			for d in false true; do
 				got=$(jobs_for "${GH}" "${a}" "${l}" "${d}" "${h}")
 				IFS=: read -r bits name rvname <<<"${got}"
@@ -1199,6 +1225,11 @@ for h in o/r fork/r; do
 				carrier=0
 				{ [ "${gate_bit}" = 1 ] && [ "${name}" = "${CX}" ]; } && carrier=$((carrier + 1))
 				{ [ "${review_bit}" = 1 ] && [ "${rvname}" = "${CX}" ]; } && carrier=$((carrier + 1))
+				if [ "${a}" = unlabeled ] && [ "${l}" != needs-owner ]; then
+					read -r _ _ open_bit sup_bit _ <<<"${bits}"
+					[ "${open_bit}${sup_bit}" = 00 ] || bad+=" ${k}:unlabeled-starts-a-reviewer"
+					if [ "${h}" != o/r ] && [ "${review_bit}" != 0 ]; then bad+=" ${k}:unlabeled-starts-a-review"; fi
+				fi
 				if [ "${gate_bit}" = 1 ] && [ "${name}" != "${CX}" ]; then bad+=" ${k}:runs-as-${name}"; fi
 				if [ "${gate_bit}" = 0 ] && [ "${name}" = "${CX}" ]; then bad+=" ${k}:skipped-as-required"; fi
 				if [ "${review_bit}" = 0 ] && [ "${rvname}" = "${CX}" ]; then bad+=" ${k}:review-skipped-as-required"; fi
@@ -1221,8 +1252,9 @@ check "I the review job carries the guard step and the gate step, each once" \
 		'[split($g), split($v)] | map(length - 1) | join(" ")' "${T}/rjob.txt")" "1 1"
 # v5.12.11: scope's if: is the draft clause and the open state alone, so the
 # guard runs wherever the gate runs on an open PR; never on a closed one.
-# v5.13.0 adds the clause for a head the review job does not fold.
-check "I scope's if: is the draft clause and the open state" \
+# v5.13.0 adds the clause for a head the review job does not fold; v5.14.7 (3)
+# runs it on every unlabeled event (no unlabeled clause), as the gate reads it.
+check "I scope's if: is the draft clause, the open state and the unfolded heads alone" \
 	"$(jq -Rrs --arg s $'\n  scope:\n' 'split($s) | .[1] // ""' "${WORKFLOW}" | jq -Rrs --arg s $'\n    if: >-\n      github.event.pull_request.draft != true\n      && github.event.pull_request.state == \'open\'\n      && (github.server_url != \'https://github.com\'\n      || github.event.pull_request.head.repo.full_name != github.repository)\n    # v5.12.3' 'split($s) | length - 1')" 1
 closed_ctx=$(ctx "${GH}" labeled dept:software false fork/r | jq -c '.github.event.pull_request.state = "closed"')
 check "I scope skips a closed PR" "$(b01 "$(jq -n --argjson x "${closed_ctx}" "\$x | (${IF_SCOPE})")")" 0

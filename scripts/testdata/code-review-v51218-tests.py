@@ -99,17 +99,24 @@ def main():
     on = re.search(r"\non:\n(.*?)\n\n", text, re.S)
     on = on.group(1) if on else ""
     check("push:" not in on, "T1 code-review.yml has no push trigger")
-    check(re.search(r"types: \[opened, reopened, synchronize, labeled, ready_for_review\]", on) is not None,
-          "T2 the pull_request_target types are unchanged")
+    # v5.14.7: `unlabeled` too (an unlabeled run is alone: code-review-v5147-tests.py).
+    check(re.search(r"types: \[opened, reopened, synchronize, labeled, (unlabeled, )?ready_for_review\]", on) is not None,
+          "T2 the pull_request_target types are unchanged (v5.14.7: unlabeled added)")
 
     # J: the job-level groups and the supersede job are unchanged.
     check("\n  supersede:\n" in text, "J1 the supersede job (v5.12.8) stays")
     rv = job(text, "review")
     # v5.13.0: the review group gains a GitHub-only `gate-codex-` infix for a
     # labeled event that requests no review (code-review-v5130-tests.py);
-    # every other event's group is v5.12.2's, still not cancelling.
+    # v5.14.8 adds an unlabeled event whose label is not needs-owner (it runs
+    # the required gate only); every other event's group is v5.12.2's, still
+    # not cancelling.
     check("${{ format('code-review-{0}{1}-{2}',\n" in rv
-          and "&& !startsWith(github.event.label.name, 'effort:') && 'gate-codex-' || '',\n        github.event.pull_request.number, github.event.pull_request.head.sha) }}\n      cancel-in-progress: false" in rv,
+          and "&& !startsWith(github.event.label.name, 'effort:'))\n"
+              "        || (github.event.action == 'unlabeled' && github.event.label.name != 'needs-owner'))\n"
+              "        && 'gate-codex-' || '',\n"
+              "        github.event.pull_request.number, github.event.pull_request.head.sha) }}\n"
+              "      cancel-in-progress: false" in rv,
           "J2 the review job's per-PR-and-head group, not cancelling, is unchanged")
     gt = job(text, "gate")
     check("format('code-review-gate-{0}-{1}', github.event.pull_request.number, github.event.pull_request.head.sha) }}\n      cancel-in-progress: true" in gt,
