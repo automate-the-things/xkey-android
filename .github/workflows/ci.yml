@@ -695,7 +695,7 @@ jobs:
   # self-hosted bigdisk-docker pool, both with Docker. The cold image
   # builds (no layer cache survives a run) and the stages fit 150 minutes.
   image:
-    name: Devcontainer image [lint, build, test]
+    name: Devcontainer image [toolchain image]
     runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner_docker) || 'bigdisk' }}   # v1.48
     needs: preflight
     timeout-minutes: 120
@@ -737,50 +737,26 @@ jobs:
           docker image prune --all --force
           df -h /
 
-      # The integration image is named by its content, <repo>-ci-it:<hash>
-      # (`make -s it-image`), so every job names the same image for the same
-      # tree. An Alpine package index checksum joins the tag hash
-      # (scripts/apk-index-sum.sh); a base image the script cannot read fails
-      # the step. The Dockerfile's FROM names ${BASE_IMAGE},
-      # which has no global ARG default, so APK_BASE_IMAGES is the base
-      # scripts/tool-pins.sh pins. It is Debian, so the sum is `none`.
-      - name: Read the Alpine package index
-        run: |
-          APK_BASE_IMAGES=$(. scripts/tool-pins.sh && printf '%s' "$BASE_IMAGE")
-          export APK_BASE_IMAGES
-          sum=$(scripts/apk-index-sum.sh)
-          echo "APK_INDEX_SUM=$sum" >> "$GITHUB_ENV"
-
-      # The Debian mirror of the step above, whose sum is `none` on this base.
-      # scripts/apt-index-sum.sh hashes the pinned BASE_IMAGE's apt index
-      # into APT_INDEX_SUM, which the integration tag hashes and whose build
-      # runs `apt-get upgrade` again. An unreadable index fails the job.
-      - name: Read the Debian package index
-        run: |
-          sum=$(scripts/apt-index-sum.sh)
-          echo "APT_INDEX_SUM=$sum" >> "$GITHUB_ENV"
-
-      - name: Name the integration image
-        run: echo "IT_IMAGE=$(make -s it-image)" >> "$GITHUB_ENV"
-
+      # 2026-12-02: the toolchain image alone. The integration image is the
+      # integration job's (named and built there), so this job reads no
+      # package index and names no integration image.
       # Host tuning a test needs goes here; the container shares the runner's
       # kernel.
 
       # No build secret. The image's Gradle
       # dependencies come from public Maven repositories, so no forge
       # credential is written to a file or reaches the build.
-      # Every later step runs the images by ID: on a trusted run the IDs the fresh builds wrote,
-      # else the IDs the tags name now. TOOLCHAIN_IMAGE and IT_IMAGE hold the
-      # IDs from here on.
-      - name: Build the devcontainer images
+      # Every later step runs the image by ID: on a trusted run the ID the fresh build wrote,
+      # else the ID the tag names now. TOOLCHAIN_IMAGE holds the
+      # ID from here on.
+      - name: Build the toolchain image
         env:
           IMAGE_ID_DIR: ${{ runner.temp }}/image-ids
         run: |
-          make docker-build IT_IMAGE="$IT_IMAGE"
+          make docker-build-toolchain
           tc=$(make -s toolchain-image-id)
-          it=$(make -s it-image-id IT_IMAGE="$IT_IMAGE")
-          echo "toolchain image $(make -s toolchain-image) = $tc; integration image $IT_IMAGE = $it"
-          { echo "TOOLCHAIN_IMAGE=$tc"; echo "IT_IMAGE=$it"; } >> "$GITHUB_ENV"
+          echo "toolchain image $(make -s toolchain-image) = $tc"
+          echo "TOOLCHAIN_IMAGE=$tc" >> "$GITHUB_ENV"
 
       # Bound this repo's cache volumes on the host before the stages add to
       # them. It never fails the job.
@@ -788,14 +764,8 @@ jobs:
         if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' }}
         run: scripts/trim-ci-caches.sh "$CI_STACK_PREFIX" "$TOOLCHAIN_IMAGE"
 
-      # make lint is Android lint (lintDebug, abortOnError) and actionlint with
-      # shellcheck.
-      - name: make lint
-        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' }}
-        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make lint"
-      # The repository's own gates (make lint-gates) run in the
-      # lint-gates job beside this one, never here and never as a prerequisite
-      # of lint.
+      # 2026-12-02: make lint, make build and the unit suite run in their
+      # own jobs beside this one (lint, build, unit-tests, coverage below).
 
       # A docs-only PR skips make coverage, so it runs the releasability test
       # alone; any other run gets it from make coverage. RELEASABILITY_TEST
@@ -803,20 +773,6 @@ jobs:
       - name: Releasability test (docs-only PR)
         if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && env.RELEASABILITY_TEST != '' && needs.preflight.outputs.docs_only == 'true' }}
         run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make $RELEASABILITY_TEST"
-
-      # make build is the debug APK (assembleDebug).
-      # A release build needs signing credentials, which CI is not given.
-      - name: make build
-        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && needs.preflight.outputs.docs_only != 'true' }}
-        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make build"
-
-      # The test stage: make coverage is the JVM unit suite (testDebugUnitTest,
-      # the wire-compatibility vectors included) and its JaCoCo report, so the
-      # suite runs once. There is no threshold (COVERAGE_THRESHOLD above). The
-      # integration stage is its own job below.
-      - name: make coverage (unit tests and the threshold)
-        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && needs.preflight.outputs.docs_only != 'true' }}
-        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make coverage COVERAGE_THRESHOLD=$COVERAGE_THRESHOLD"
 
       # Ruling 742 (1): `make security`, `make deps-check` and `trivy image
       # (integration image)` left this job. Each reads an advisory database or
@@ -828,6 +784,287 @@ jobs:
         if: always()
         run: |
           rm -f "$RUNNER_TEMP/gomodauth.env" it-image.tar
+          rm -rf "$RUNNER_TEMP/image-ids"
+
+  # 2026-12-02: make lint (Android lint, lintDebug with abortOnError) in its
+  # own job, in parallel with the image job and the others. A lint-class
+  # check: it runs on a docs-only PR, as it did in the image job. Each of
+  # the jobs below builds or reuses the toolchain image as lint-gates does
+  # and runs it by ID.
+  lint:
+    name: Lint [toolchain image]
+    runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner_docker) || 'bigdisk' }}   # v1.48
+    needs: preflight   # v1.48: reads runner_docker
+    if: ${{ !github.event.pull_request.draft }}
+    timeout-minutes: 75       # a cold toolchain image build, then Android lint
+    env:
+      CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
+      CI_CACHE_CLASS: ${{ github.event_name == 'push' && 'main' || 'pr' }}
+      CI_CACHE: 'off'         # as in the image job
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+
+      # Mask the forge credentials before any other step (as above).
+      - name: Mask the forge credentials
+        run: |
+          for v in GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; do
+            val=${!v:-}
+            [ -n "$val" ] || continue
+            echo "::add-mask::$val"
+            case $val in *://*:*@*) t=${val#*://}; t=${t%%@*}; echo "::add-mask::${t#*:}" ;; esac
+          done
+
+      # As in the image job.
+      - name: Free runner disk
+        if: ${{ runner.environment == 'github-hosted' }}
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup
+          docker image prune --all --force
+          df -h /
+
+      # The toolchain image alone, run by ID (as in the image job).
+      - name: Build the toolchain image
+        env:
+          IMAGE_ID_DIR: ${{ runner.temp }}/image-ids
+        run: |
+          make docker-build-toolchain
+          tc=$(make -s toolchain-image-id)
+          echo "toolchain image $(make -s toolchain-image) = $tc"
+          echo "TOOLCHAIN_IMAGE=$tc" >> "$GITHUB_ENV"
+
+      - name: make lint
+        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' }}
+        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make lint"
+
+      - name: Tear down
+        if: always()
+        run: |
+          rm -rf "$RUNNER_TEMP/image-ids"
+
+  # 2026-12-02: make build (the debug APK, assembleDebug) in its own job.
+  # A release build needs signing credentials, which CI is not given. A
+  # docs-only PR skips it, as it did in the image job.
+  build:
+    name: Build [toolchain image]
+    runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner_docker) || 'bigdisk' }}   # v1.48
+    needs: preflight   # v1.48: reads runner_docker
+    if: ${{ !github.event.pull_request.draft && needs.preflight.outputs.docs_only != 'true' }}
+    timeout-minutes: 75       # a cold toolchain image build, then assembleDebug
+    env:
+      CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
+      CI_CACHE_CLASS: ${{ github.event_name == 'push' && 'main' || 'pr' }}
+      CI_CACHE: 'off'         # as in the image job
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+
+      # Mask the forge credentials before any other step (as above).
+      - name: Mask the forge credentials
+        run: |
+          for v in GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; do
+            val=${!v:-}
+            [ -n "$val" ] || continue
+            echo "::add-mask::$val"
+            case $val in *://*:*@*) t=${val#*://}; t=${t%%@*}; echo "::add-mask::${t#*:}" ;; esac
+          done
+
+      # As in the image job.
+      - name: Free runner disk
+        if: ${{ runner.environment == 'github-hosted' }}
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup
+          docker image prune --all --force
+          df -h /
+
+      # The toolchain image alone, run by ID (as in the image job).
+      - name: Build the toolchain image
+        env:
+          IMAGE_ID_DIR: ${{ runner.temp }}/image-ids
+        run: |
+          make docker-build-toolchain
+          tc=$(make -s toolchain-image-id)
+          echo "toolchain image $(make -s toolchain-image) = $tc"
+          echo "TOOLCHAIN_IMAGE=$tc" >> "$GITHUB_ENV"
+
+      - name: make build
+        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' }}
+        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make build"
+
+      - name: Tear down
+        if: always()
+        run: |
+          rm -rf "$RUNNER_TEMP/image-ids"
+
+  # 2026-12-02: the JVM unit suite (testDebugUnitTest, the wire-compatibility
+  # vectors included) in 6 shards. `make test-shard` runs the test classes
+  # whose top-level name hashes to the shard (app/build.gradle.kts), so every
+  # class runs in exactly one shard, in 4 test JVMs. Each shard uploads its
+  # JaCoCo data, and shard 0 the class trees too, for the coverage job. A
+  # docs-only PR skips it, as it skipped make coverage in the image job.
+  unit-tests:
+    name: Unit tests [shard ${{ matrix.shard }}]
+    runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner_docker) || 'bigdisk' }}   # v1.48
+    needs: preflight   # v1.48: reads runner_docker
+    if: ${{ !github.event.pull_request.draft && needs.preflight.outputs.docs_only != 'true' }}
+    timeout-minutes: 75       # a cold toolchain image build, then a sixth of the suite
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5]
+    env:
+      CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
+      CI_CACHE_CLASS: ${{ github.event_name == 'push' && 'main' || 'pr' }}
+      CI_CACHE: 'off'         # as in the image job
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+
+      # Mask the forge credentials before any other step (as above).
+      - name: Mask the forge credentials
+        run: |
+          for v in GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; do
+            val=${!v:-}
+            [ -n "$val" ] || continue
+            echo "::add-mask::$val"
+            case $val in *://*:*@*) t=${val#*://}; t=${t%%@*}; echo "::add-mask::${t#*:}" ;; esac
+          done
+
+      # As in the image job.
+      - name: Free runner disk
+        if: ${{ runner.environment == 'github-hosted' }}
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup
+          docker image prune --all --force
+          df -h /
+
+      # The toolchain image alone, run by ID (as in the image job).
+      - name: Build the toolchain image
+        env:
+          IMAGE_ID_DIR: ${{ runner.temp }}/image-ids
+        run: |
+          make docker-build-toolchain
+          tc=$(make -s toolchain-image-id)
+          echo "toolchain image $(make -s toolchain-image) = $tc"
+          echo "TOOLCHAIN_IMAGE=$tc" >> "$GITHUB_ENV"
+
+      # IN_IMAGE_COPY_OUT brings the shard's .exec (and on shard 0 the class
+      # trees the report reads) back from the container.
+      - name: make test-shard
+        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' }}
+        env:
+          TEST_SHARD: ${{ matrix.shard }}
+          IN_IMAGE_COPY_OUT: >-
+            app/build/outputs/unit_test_code_coverage/shards
+            ${{ matrix.shard == 0 && 'app/build/tmp/kotlin-classes/debug app/build/intermediates/javac/debug' || '' }}
+        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make test-shard TEST_SHARD=$TEST_SHARD TEST_SHARDS=6"
+
+      - name: Upload the shard's coverage data
+        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unit-exec-${{ matrix.shard }}
+          path: app/build/outputs/unit_test_code_coverage/shards/
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Upload the class trees
+        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && matrix.shard == 0 }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unit-classes
+          path: |
+            app/build/tmp/kotlin-classes/debug/
+            app/build/intermediates/javac/debug/
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Tear down
+        if: always()
+        run: |
+          rm -rf "$RUNNER_TEMP/image-ids"
+
+  # 2026-12-02: one JaCoCo report over every shard's data (make
+  # coverage-merge, coverageReportFromExisting), so it covers the whole
+  # suite. It runs no tests and has no threshold.
+  coverage:
+    name: Coverage [toolchain image]
+    runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner_docker) || 'bigdisk' }}   # v1.48
+    needs: [preflight, unit-tests]   # v1.48: reads runner_docker
+    if: ${{ !github.event.pull_request.draft && needs.preflight.outputs.docs_only != 'true' }}
+    timeout-minutes: 75       # a cold toolchain image build, then the report
+    env:
+      CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
+      CI_CACHE_CLASS: ${{ github.event_name == 'push' && 'main' || 'pr' }}
+      CI_CACHE: 'off'         # as in the image job
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+
+      # Mask the forge credentials before any other step (as above).
+      - name: Mask the forge credentials
+        run: |
+          for v in GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; do
+            val=${!v:-}
+            [ -n "$val" ] || continue
+            echo "::add-mask::$val"
+            case $val in *://*:*@*) t=${val#*://}; t=${t%%@*}; echo "::add-mask::${t#*:}" ;; esac
+          done
+
+      # As in the image job.
+      - name: Free runner disk
+        if: ${{ runner.environment == 'github-hosted' }}
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup
+          docker image prune --all --force
+          df -h /
+
+      # The toolchain image alone, run by ID (as in the image job).
+      - name: Build the toolchain image
+        env:
+          IMAGE_ID_DIR: ${{ runner.temp }}/image-ids
+        run: |
+          make docker-build-toolchain
+          tc=$(make -s toolchain-image-id)
+          echo "toolchain image $(make -s toolchain-image) = $tc"
+          echo "TOOLCHAIN_IMAGE=$tc" >> "$GITHUB_ENV"
+
+      - name: Download the shards' coverage data
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: unit-exec-*
+          path: app/build/outputs/unit_test_code_coverage/shards/
+          merge-multiple: true
+
+      - name: Download the class trees
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: unit-classes
+          path: app/build/
+
+      # Six shards, six .exec files; fewer is a lost shard's data.
+      - name: make coverage-merge
+        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' }}
+        env:
+          IN_IMAGE_COPY_OUT: app/build/reports/jacoco/coverageReportFromExisting
+        run: |
+          n=$(find app/build/outputs/unit_test_code_coverage/shards -name 'shard-*.exec' | wc -l)
+          echo "shard coverage files: $n"
+          [ "$n" -eq 6 ] || { echo "::error::expected 6 shard .exec files, found $n"; exit 1; }
+          scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make coverage-merge COVERAGE_THRESHOLD=$COVERAGE_THRESHOLD"
+
+      - name: Upload the coverage report
+        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-report
+          path: app/build/reports/jacoco/coverageReportFromExisting/
+          if-no-files-found: warn
+          retention-days: 7
+
+      - name: Tear down
+        if: always()
+        run: |
           rm -rf "$RUNNER_TEMP/image-ids"
 
   # The repository's own gates run
@@ -1241,7 +1478,7 @@ jobs:
     # queue must read a failing gate, never a skip, from a cancelled run.
     if: ${{ (startsWith(github.event_name, 'pull_request') || github.event_name == 'merge_group') && always() || !cancelled() }}
     # The job list. Add every new job here AND as a check line below.
-    needs: [preflight, image, lint-gates, integration, soak]
+    needs: [preflight, image, lint, build, unit-tests, coverage, lint-gates, integration, soak]
     steps:
       - name: Fail closed on any non-success
         env:
@@ -1277,6 +1514,10 @@ jobs:
           # job is pr.
           check preflight   "${{ needs.preflight.result }}" pr
           check image       "${{ needs.image.result }}" pr
+          check lint        "${{ needs.lint.result }}" pr
+          check build       "${{ needs.build.result }}" code
+          check unit-tests  "${{ needs.unit-tests.result }}" code
+          check coverage    "${{ needs.coverage.result }}" code
           check lint-gates  "${{ needs.lint-gates.result }}" pr
           check integration "${{ needs.integration.result }}" code
           check soak        "${{ needs.soak.result }}" dispatch

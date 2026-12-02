@@ -77,6 +77,12 @@ import kotlin.concurrent.thread
  */
 class UsbAccessoryServerSlotTest {
 
+    // A hang fails its own test instead of stalling the CI job: every wait in
+    // these tests has a deadline, so the test thread always returns and
+    // tearDown releases the mocks on the thread that made them. No timeout
+    // rule: it would run setUp, the test and tearDown on a worker thread, and a
+    // worker stuck past its deadline would keep its static mocks active.
+
     private lateinit var context: Context
     private lateinit var usbManager: UsbManager
     private lateinit var accessory: UsbAccessory
@@ -124,11 +130,21 @@ class UsbAccessoryServerSlotTest {
 
     @After
     fun tearDown() {
-        slot.clear()
-        opened.forEach { it.disconnect() }
-        runBlocking { withTimeout(5_000) { opened.forEach { it.sessionJob?.join() } } }
-        openFiles.forEach { it.close() }
-        releaseMocks()
+        // A session that outlives the join's deadline fails the test here, but the
+        // mocks are still released, on this thread: a leaked NoiseSession
+        // constructor mock (its loadStaticKey never returns) would hang every
+        // later class in this JVM.
+        try {
+            slot.clear()
+            opened.forEach { it.disconnect() }
+            runBlocking { withTimeout(5_000) { opened.forEach { it.sessionJob?.join() } } }
+        } finally {
+            try {
+                openFiles.forEach { it.close() }
+            } finally {
+                releaseMocks()
+            }
+        }
     }
 
     private fun openableDescriptor(): ParcelFileDescriptor {
@@ -140,12 +156,14 @@ class UsbAccessoryServerSlotTest {
     }
 
     private fun attach(): UsbAccessoryServer? = runBlocking {
-        slot.open(
-            context = context,
-            accessory = accessory,
-            requestHandler = handler,
-            router = mockk<BidirectionalMessageRouter>(relaxed = true),
-        )
+        withTimeout(10_000) {
+            slot.open(
+                context = context,
+                accessory = accessory,
+                requestHandler = handler,
+                router = mockk<BidirectionalMessageRouter>(relaxed = true),
+            )
+        }
     }?.also { synchronized(opened) { opened += it } }
 
     private fun waitFor(timeoutMs: Long, condition: () -> Boolean): Boolean {
@@ -265,23 +283,24 @@ class UsbAccessoryServerSlotTest {
 
         val first = attach()
         assertNotNull(first)
-        runBlocking { oldPeerSet.await() }
+        runBlocking { withTimeout(5_000) { oldPeerSet.await() } }
 
         broadcastDetach(accessory)
         val second = AtomicReference<UsbAccessoryServer?>()
         val reattach = thread { second.set(attach()) }
 
         // The reattach waits on the old session's teardown, which has not ended.
-        assertSame(first!!.sessionJob, runBlocking { waiting.await() })
+        assertSame(first!!.sessionJob, runBlocking { withTimeout(5_000) { waiting.await() } })
         assertNull("the reattach opened before the old teardown ended", slot.current())
         assertEquals("old-peer", peerKeyHex)
 
         oldTeardown.complete(Unit)
-        reattach.join()
+        reattach.join(5_000)
+        assertFalse("the reattach did not return", reattach.isAlive)
 
         assertNotNull("the reattach was ignored", second.get())
         assertSame(second.get(), slot.current()?.first)
-        runBlocking { newPeerSet.await() }
+        runBlocking { withTimeout(5_000) { newPeerSet.await() } }
         assertEquals("the old session's teardown cleared the new peer", "new-peer", peerKeyHex)
         assertEquals(2, sessions.get())
     }
@@ -375,7 +394,7 @@ class UsbAccessoryServerSlotTest {
         }
 
         assertNotNull(attach())
-        runBlocking { oldStarted.await() }
+        runBlocking { withTimeout(5_000) { oldStarted.await() } }
         broadcastDetach(accessory)
         assertFalse(slot.isActive)
 
@@ -383,10 +402,11 @@ class UsbAccessoryServerSlotTest {
         // down (clear) before that teardown ends.
         val second = AtomicReference<UsbAccessoryServer?>()
         val reattach = thread { second.set(attach()) }
-        runBlocking { waiting.await() }
+        runBlocking { withTimeout(5_000) { waiting.await() } }
         slot.clear()
         oldTeardown.complete(Unit)
-        reattach.join()
+        reattach.join(5_000)
+        assertFalse("the reattach did not return", reattach.isAlive)
 
         assertNull("an open pending across the clear published its server", second.get())
         assertNull(slot.current())
