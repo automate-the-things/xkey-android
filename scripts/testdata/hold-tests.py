@@ -209,7 +209,12 @@ def main():
           "C7 the fail-closed step reads no hold reason and no event (v1.70)")
     rc, out = run_gate({"preflight": "success"})
     check(rc != 0 and "HELD" not in out, f"C8 the fail-closed step has no held branch: every job skipped fails it: rc={rc}")
-    rc, out = run_gate({"preflight": "success", "image": "success", "lint-gates": "success", "soak": "skipped"})
+    # Every job this workflow runs on a fast-tier run (no ci:full label, not
+    # docs-only, not workflow_dispatch) succeeds; integration (full tier) and
+    # soak (dispatch only) are skipped.
+    rc, out = run_gate({"preflight": "success", "image": "success", "lint": "success", "build": "success",
+                        "unit-tests": "success", "coverage": "success", "lint-gates": "success",
+                        "integration": "skipped", "soak": "skipped"})
     check(rc == 0 and "HELD" not in out, f"C9 a fast-tier run that is not held passes the fail-closed step, not as HELD: rc={rc} {out[-200:]}")
 
     # Chained: the labels a PR carries, through the hold step into the held step's condition.
