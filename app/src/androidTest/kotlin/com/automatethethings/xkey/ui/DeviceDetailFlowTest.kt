@@ -111,9 +111,9 @@ class DeviceDetailFlowTest {
         assertTextNotInTree(scenario, string(R.string.device_idevid_expired))
     }
 
-    /** The fingerprint row shows a truncated SHA-256 of the certificate DER. */
+    /** The fingerprint row shows the whole SHA-256 of the certificate DER, all 32 bytes. */
     @Test
-    fun identityCard_showsTheTruncatedCertificateFingerprint() {
+    fun identityCard_showsTheFullCertificateFingerprint() {
         storeIdevid(notAfter = System.currentTimeMillis() + 365L * ONE_DAY_MS)
         val scenario = launch()
 
@@ -477,8 +477,7 @@ class DeviceDetailFlowTest {
 
     private fun expectedFingerprint(der: ByteArray): String =
         MessageDigest.getInstance("SHA-256").digest(der)
-            .take(8)
-            .joinToString(":") { "%02X".format(it) } + "..."
+            .joinToString(":") { "%02X".format(it) }
 
     companion object {
         private const val ONE_DAY_MS = 86_400_000L
