@@ -211,6 +211,21 @@ class LegacySignPasskeySharingTest {
     }
 
     @Test
+    fun `local getCapabilities counts the keys local listKeys names and no other`() = runTest {
+        mockkStatic(BiometricManager::class)
+        every { BiometricManager.from(any()) } returns mockk(relaxed = true)
+        val response = call(MethodNames.LOCAL_GET_CAPABILITIES, JSONObject())
+        assertNull(response.error)
+
+        assertEquals(
+            "getCapabilities counts keys local listKeys does not name",
+            localListKeys().size,
+            response.result!!.getInt("currentKeyCount")
+        )
+        assertEquals("getCapabilities counts a passkey this peer may not use", 2, response.result!!.getInt("currentKeyCount"))
+    }
+
+    @Test
     fun `local listKeys lists no passkey this peer may not use`() = runTest {
         val listed = localListKeys()
 

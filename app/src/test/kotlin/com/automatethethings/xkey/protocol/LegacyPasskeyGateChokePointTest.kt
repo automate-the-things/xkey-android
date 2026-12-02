@@ -131,12 +131,14 @@ class LegacyPasskeyGateChokePointTest {
 
     @Test
     fun everyListingTakesThePasskeyDecision() {
-        // Counts only: getInfo and getCapabilities name no key.
-        val countOnly = setOf("handleGetInfo", "handleLocalGetCapabilities")
-        val deciders = listOf("passkeyUsableBy(", "requirePasskeyUse(", "canShareKeyWithPeer(")
+        // A count takes the decision too: a count of keys the peer may not
+        // use reveals that they exist, and disagrees with the list.
+        val deciders = listOf(
+            "passkeyUsableBy(", "requirePasskeyUse(", "canShareKeyWithPeer(",
+            "credentialsUsableBy(", "keyRowsUsableBy("
+        )
         val undecided = scanner.calls(listing)
             .map { functionOf(it.offset) }
-            .filterNot { it in countOnly }
             .distinct()
             .filterNot { name -> deciders.any { it in bodyOf(name) } }
         assertEquals("a listing that does not take the passkey decision", emptyList<String>(), undecided)
