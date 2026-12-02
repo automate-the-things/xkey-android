@@ -1540,7 +1540,9 @@ class RequestHandler(
         val deviceName = Build.MODEL
         val hasStrongBox = hasStrongBox()
         val hasBiometrics = hasBiometrics()
-        val credentialCount = keystoreManager.listCredentials().size
+        // The count of the credentials listKeys names: a passkey this peer may
+        // not use is neither named nor counted.
+        val credentialCount = credentialsUsableBy(currentPeerPublicKeyHex()).size
 
         val result = GetInfoResult(
             version = PROTOCOL_VERSION,
@@ -1565,10 +1567,7 @@ class RequestHandler(
      */
     private suspend fun handleListKeys(request: Request): Response {
         // Only the passkeys this peer may use are named to it.
-        val peer = currentPeerPublicKeyHex()
-        val credentials = keystoreManager.listCredentials().filter { credentialId ->
-            passkeyUsableBy(credentialId, keyDao.getByKeyId(credentialId), peer)
-        }
+        val credentials = credentialsUsableBy(currentPeerPublicKeyHex())
 
         val result = JSONObject()
         val credentialsArray = org.json.JSONArray()
@@ -3465,8 +3464,7 @@ class RequestHandler(
             else -> keyDao.getAll()
         }
         // Only the passkeys this peer may use are named to it.
-        val peer = currentPeerPublicKeyHex()
-        val listed = entities.filter { passkeyUsableBy(it.keyId, it, peer) }
+        val listed = keyRowsUsableBy(entities, currentPeerPublicKeyHex())
 
         val keys = listed.map { entity ->
             KeyInfo(
@@ -3890,7 +3888,9 @@ class RequestHandler(
             maxKeys = 256, // Android Keystore practical limit
             version = PROTOCOL_VERSION,
             deviceName = Build.MODEL.orEmpty(),
-            currentKeyCount = keyDao.getAll().size,
+            // The count of the keys local.listKeys names: a passkey this peer
+            // may not use is neither named nor counted.
+            currentKeyCount = keyRowsUsableBy(keyDao.getAll(), currentPeerPublicKeyHex()).size,
             hardwareAlgorithms = KeystoreCapabilities.hardwareAlgorithms()
         )
         return Response.success(request.id, result.toJson())
@@ -4690,6 +4690,28 @@ class RequestHandler(
             !row.rpId.isNullOrEmpty() ||
                 !credentialMetadataDao.getByCredentialId(row.keyId)?.rpId.isNullOrEmpty()
             )
+
+    /**
+     * The one source of the stored credentials a reply may name or count to
+     * the peer [peerPublicKeyHex]: every Keystore credential that
+     * [passkeyUsableBy] admits. getInfo counts this list and listKeys names
+     * it, so the two always agree and neither reveals a passkey this peer may
+     * not use. No other member of the handler reads the Keystore's credential
+     * list.
+     */
+    private suspend fun credentialsUsableBy(peerPublicKeyHex: String?): List<String> =
+        keystoreManager.listCredentials().filter { credentialId ->
+            passkeyUsableBy(credentialId, keyDao.getByKeyId(credentialId), peerPublicKeyHex)
+        }
+
+    /**
+     * The key rows of [rows] a reply may name or count to the peer
+     * [peerPublicKeyHex]: those [passkeyUsableBy] admits. local.listKeys names
+     * this list and local.getCapabilities counts it, so neither reveals a
+     * passkey this peer may not use.
+     */
+    private suspend fun keyRowsUsableBy(rows: List<KeyEntity>, peerPublicKeyHex: String?): List<KeyEntity> =
+        rows.filter { passkeyUsableBy(it.keyId, it, peerPublicKeyHex) }
 
     /**
      * The one decision on whether the legacy methods and local.listKeys may
