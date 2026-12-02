@@ -683,14 +683,37 @@ def section_u(src, v, ev):
           f"U3 needs-owner removed on a fork head: the hosted scope job and gate run ({ran})")
     ran, folded, did, names = outcome("needs-owner", ready, server=v.GITEA)
     check(ran["scope"] and ran["review"] and ran["gate"], f"U3 needs-owner removed on Gitea: scope, review and gate run ({ran})")
+    # U4 (regression, v5.14.7 (3)): removing any other label from an approved PR
+    # keeps the required context in the newest suite, as an API-only gate that
+    # starts no Codex round (GitHub reads the required context from the newest
+    # suite; a skipped job under another name blocks the merge).
     for label in ("ci", "dept:software", "task:in-progress", "code-review", "needs-coordinator", "agent:opencode"):
         for fork in (False, True):
             for server in (v.GH, v.GITEA):
                 ran, folded, did, names = outcome(label, ready, fork=fork, server=server)
-                idle = not any(ran[j] for j in ("supersede", "scope", "review", "review-opencode", "gate", "queue"))
-                check(idle and REQUIRED not in names.values(),
-                      f"U4 {label} removed ({'fork' if fork else 'same repository'}, {'GitHub' if server == v.GH else 'Gitea'}): "
-                      f"no job runs and no skipped job is named {REQUIRED} ({ran}, {names})")
+                where = f"{'fork' if fork else 'same repository'}, {'GitHub' if server == v.GH else 'Gitea'}"
+                if server == v.GH and not fork:
+                    check(ran["review"] and names["review"] == REQUIRED and did and folded["gate"] and not folded["review"]
+                          and not ran["gate"] and not ran["review-opencode"],
+                          f"U4 {label} removed ({where}): the codex job runs as {REQUIRED}, gate steps only, "
+                          f"no Codex round ({ran}, {folded}, {names})")
+                else:
+                    check(ran["scope"] and ran["gate"] and names["gate"] == REQUIRED
+                          and not ran["review"] and not ran["review-opencode"],
+                          f"U4 {label} removed ({where}): the scope job and the hosted gate run as {REQUIRED}, "
+                          f"no review ({ran}, {names})")
+                check(not ran["queue"], f"U4 {label} removed ({where}): no queue job ({ran})")
+    # U4: the removal's codex job waits in the PR and head's gate-codex group, as an
+    # unrelated `labeled` event does, so it never replaces a pending requested review.
+    rgroup = once(r"\n    concurrency:\n      group: >-\n(.*?)\n      cancel-in-progress:", job(src, "review"), "the codex job's group")
+    rgroup = " ".join(rgroup.split())
+    for label, want in (("dept:software", "code-review-gate-codex-7-" + HEAD), ("needs-owner", "code-review-7-" + HEAD)):
+        ctx = v.context("unlabeled", False, ready, label=label)
+        ctx["github"]["event_name"] = "pull_request_target"
+        ctx["github"]["event"]["pull_request"]["number"] = 7
+        ctx["github"]["event"]["pull_request"]["head"]["sha"] = HEAD
+        got = ev["evaluate"](rgroup, ctx)[0]
+        check(got == want, f"U4 {label} removed: the codex job's group is {want} (got {got!r})")
 
     # U5: the guard reads the removal as a fresh request on the live head.
     guard = run_script(step(job(src, "review"), GUARD))
@@ -718,6 +741,18 @@ def section_u(src, v, ev):
     rc, out, reqs, _ = run_fake(run_script(step(job(src, "review"), GATE)), routes, genv)
     check(rc == 0 and f"{REVIEWER} approved {HEAD}" in out,
           f"U6 needs-owner removed on a head Codex approved: the gate passes on that approval (rc={rc}, {tail(out, -300)})")
+    # U4: the guard's label case ends any other removal with skip=label (no round),
+    # and the gate passes on the head's standing approval with the guard skipped.
+    rc, out, _, o = run_fake(stubs + "mine='[]'\n" + lab + "echo REVIEWS\n", [],
+                             {"EVENT_ACTION": "unlabeled", "EVENT_LABEL": "dept:software", "EVENT_SHA": HEAD, "REVIEWER": REVIEWER})
+    check(rc == 0 and o.get("skip") == "label" and "REVIEWS" not in out,
+          f"U4 dept:software removed: the guard's label case ends skip=label, no Codex round ({rc}, {o})")
+    for name, script, rr in (("folded", run_script(step(job(src, "review"), GATE)), "success"),
+                             ("hosted", run_script(step(job(src, "gate"), GATE)), "skipped")):
+        rc, out, reqs, _ = run_fake(script, routes, dict(genv, GUARD_SKIP="", REVIEW_RESULT=rr))
+        check(rc == 0 and f"{REVIEWER} approved {HEAD}" in out,
+              f"U4 dept:software removed from a PR Codex approved: the {name} gate passes on that approval "
+              f"(rc={rc}, {tail(out, -300)})")
 
 
 def main():

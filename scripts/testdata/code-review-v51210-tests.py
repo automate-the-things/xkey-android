@@ -425,8 +425,9 @@ def main():
               "\n|| github.event.pull_request.head.repo.full_name != github.repository)") if v5130 else ""
     # v5.14.0: never on merge_group, ahead of the draft clause.
     mg = "github.event_name != 'merge_group'\n&& " if re.search(r"^# code-review-template: v5\.(1[4-9]|[2-9]\d)\.\d+\b", src, re.M) is not None else ""
-    # v5.14.7: an `unlabeled` event runs the gate only when needs-owner comes off.
-    unl = "\n&& (github.event.action != 'unlabeled' || github.event.label.name == 'needs-owner')" if re.search(r"^# code-review-template: v5\.(14\.([7-9]|\d\d)|(1[5-9]|[2-9]\d)\.\d+)\b", src, re.M) is not None else ""
+    # v5.14.7 (3): the gate runs on every `unlabeled` event too, so every
+    # non-draft suite carries the required context (no unlabeled clause).
+    unl = ""
     check(block(texts["gate"], "if") == "always() && " + mg + DRAFT + unl + hosted, "S3 the gate's if is always() && the draft clause"
           + (" && (Gitea or a fork head)" if v5130 else ""))
     check(block(texts["gate"], "name") == "${{ " + mg + DRAFT + unl + hosted + "\n&& 'Code Review (codex)' || 'Code Review (not requested)' }}",
