@@ -40,6 +40,7 @@ import android.os.Looper
 import com.automatethethings.xkey.auth.PromptOwnership
 import com.automatethethings.xkey.credential.handler.CreateCredentialHandler
 import com.automatethethings.xkey.credential.handler.GetCredentialHandler
+import com.automatethethings.xkey.crypto.BiometricException
 import com.automatethethings.xkey.crypto.BiometricHelper
 import com.automatethethings.xkey.crypto.UserCancelledException
 import com.automatethethings.xkey.databinding.ActivityCredentialSelectorBinding
@@ -230,10 +231,18 @@ class CredentialSelectorActivity : AppCompatActivity() {
                     Log.e(TAG, "  Caused by: ${e.cause!!.javaClass.name}: ${e.cause!!.message}")
                 }
                 // Cancel at the signing prompt is the user's choice, not a
-                // failure: answer it as the selector's own prompt does.
-                if (generateSequence<Throwable>(e) { it.cause }.any { it is UserCancelledException }) {
-                    finishWithUserCancelled()
-                    return@launch
+                // failure, and a system dismissal is an interruption: answer
+                // each as the selector's own prompt does.
+                when (stoppedBy(e)) {
+                    Stopped.BY_USER -> {
+                        finishWithUserCancelled()
+                        return@launch
+                    }
+                    Stopped.INTERRUPTED -> {
+                        finishWithInterrupted()
+                        return@launch
+                    }
+                    null -> Unit
                 }
                 finishWithError(e.message ?: "Unknown error")
                 return@launch
@@ -298,9 +307,7 @@ class CredentialSelectorActivity : AppCompatActivity() {
             override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
                 super.onAuthenticationError(errorCode, errString)
                 Log.e(TAG, "Biometric error: $errorCode - $errString")
-                val byUser = errorCode == BiometricPrompt.ERROR_USER_CANCELED ||
-                    errorCode == BiometricPrompt.ERROR_NEGATIVE_BUTTON
-                answered(if (byUser) Stopped.BY_USER else Stopped.INTERRUPTED, false)
+                answered(stoppedByError(errorCode), false)
             }
 
             override fun onAuthenticationFailed() {
@@ -430,7 +437,7 @@ class CredentialSelectorActivity : AppCompatActivity() {
     }
 
     /** Why a verification prompt ended without verifying. */
-    private enum class Stopped { BY_USER, INTERRUPTED }
+    internal enum class Stopped { BY_USER, INTERRUPTED }
 
     companion object {
         private const val TAG = "CredentialSelectorAct"
@@ -442,6 +449,35 @@ class CredentialSelectorActivity : AppCompatActivity() {
         const val EXTRA_CREDENTIAL_ID = "credential_id"
 
         private const val STATE_PROMPT_KEY = "prompt_key"
+
+        /**
+         * How a prompt error code ends the ceremony: Cancel, Back or the
+         * negative button is the user's choice; any other end (the system
+         * cancelled it, a timeout, a lockout) is an interruption.
+         */
+        internal fun stoppedByError(errorCode: Int): Stopped =
+            if (errorCode == BiometricPrompt.ERROR_USER_CANCELED ||
+                errorCode == BiometricPrompt.ERROR_NEGATIVE_BUTTON
+            ) Stopped.BY_USER else Stopped.INTERRUPTED
+
+        /**
+         * How a signing failure ends the ceremony, or null when it is a
+         * failure rather than a stopped prompt: a user cancel is
+         * [Stopped.BY_USER]; a system dismissal or a prompt timeout is
+         * [Stopped.INTERRUPTED].
+         */
+        internal fun stoppedBy(failure: Throwable): Stopped? =
+            generateSequence(failure) { it.cause }.firstNotNullOfOrNull {
+                when {
+                    it is UserCancelledException ->
+                        if (it.byUser) Stopped.BY_USER else Stopped.INTERRUPTED
+                    it is BiometricException && (
+                        it.errorCode == BiometricPrompt.ERROR_CANCELED ||
+                            it.errorCode == BiometricPrompt.ERROR_TIMEOUT
+                        ) -> Stopped.INTERRUPTED
+                    else -> null
+                }
+            }
 
         // Prompt ownership across recreation, by queue key; main thread only.
 

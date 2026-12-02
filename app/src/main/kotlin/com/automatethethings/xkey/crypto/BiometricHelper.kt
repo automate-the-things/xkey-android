@@ -313,7 +313,8 @@ class BiometricHelper(
                 BiometricException(errorCode, "Authentication timed out")
             }
             BiometricPrompt.ERROR_CANCELED -> {
-                UserCancelledException()
+                // The system dismissed the prompt; the user did not choose to.
+                UserCancelledException(byUser = false)
             }
             BiometricPrompt.ERROR_NO_SPACE -> {
                 BiometricException(errorCode, "Not enough storage space")

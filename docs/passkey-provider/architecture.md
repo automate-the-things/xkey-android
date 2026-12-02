@@ -91,9 +91,15 @@ All paths are under `app/src/main/kotlin/com/automatethethings/xkey/credential/`
    `signature`, `userHandle` and, when it built one, `clientDataJSON`.
 
 The activity reports any failure as `CreateCredentialUnknownException` or
-`GetCredentialUnknownException` with the exception's message, and a
-dismissed prompt as `CreateCredentialInterruptedException` or
-`GetCredentialInterruptedException`.
+`GetCredentialUnknownException` with the exception's message. A prompt the
+user cancels (Cancel, Back or the negative button) ends with
+`CreateCredentialCancellationException` or
+`GetCredentialCancellationException`, so the caller does not retry. A prompt
+that ends any other way (the system dismissed it, it timed out, a lockout, or
+its turn in the prompt queue expired) ends with
+`CreateCredentialInterruptedException` or
+`GetCredentialInterruptedException`, which the caller may retry. A lockout
+at the signing prompt is reported as a failure.
 
 ## User verification
 

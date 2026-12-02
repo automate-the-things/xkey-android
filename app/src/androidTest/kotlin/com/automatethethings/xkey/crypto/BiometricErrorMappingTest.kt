@@ -83,6 +83,16 @@ class BiometricErrorMappingTest {
         }
     }
 
+    @Test
+    fun onlyTheUsersOwnCancelIsMarkedByUser() {
+        for (code in intArrayOf(BiometricPrompt.ERROR_USER_CANCELED, BiometricPrompt.ERROR_NEGATIVE_BUTTON)) {
+            val mapped = map(code, "cancelled") as UserCancelledException
+            assertTrue("code $code is the user's choice", mapped.byUser)
+        }
+        val system = map(BiometricPrompt.ERROR_CANCELED, "cancelled") as UserCancelledException
+        assertFalse("a system dismissal is not the user's choice", system.byUser)
+    }
+
     // ------------------------------------------------------------------
     // Lockout: temporary and permanent are different outcomes
     // ------------------------------------------------------------------

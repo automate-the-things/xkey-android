@@ -71,9 +71,13 @@ class ApprovedKeyChangedException(
 ) : XKeyCryptoException("The key under $alias is not the approved key")
 
 /**
- * Exception thrown when the user cancels biometric authentication.
+ * Exception thrown when biometric authentication is cancelled.
+ *
+ * @param byUser True when the user cancelled (Cancel, Back or the negative
+ *   button); false when the system dismissed the prompt without the user's
+ *   choice, which a caller may answer as a retryable interruption.
  */
-class UserCancelledException : XKeyCryptoException(
+class UserCancelledException(val byUser: Boolean = true) : XKeyCryptoException(
     "User cancelled biometric authentication"
 )
 
