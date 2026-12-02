@@ -39,17 +39,19 @@ import javax.security.auth.x500.X500Principal
  *
  * `local.attestKey` and `local.attestDevice` report a security level and a
  * verified-boot state to the desktop, which the desktop then stores as the
- * device's attested posture. Those values come from a hand-rolled DER walk over
- * the attestation extension (OID 1.3.6.1.4.1.11129.2.1.17) rather than from a
+ * device's attested posture. Those values come from a DER walk over the
+ * attestation extension (OID 1.3.6.1.4.1.11129.2.1.17) rather than from a
  * parser library, and the emulator only ever produces one shape of extension —
  * so `ProtocolIntegrationTest` exercised a single path through it and the
  * RootOfTrust reader never ran at all.
  *
  * These tests hand the parser certificates carrying synthesised extensions,
  * covering the encodings a real device emits (ENUMERATED and INTEGER security
- * levels, RootOfTrust with and without the optional `verifiedBootHash`,
- * unrelated elements before it in `teeEnforced`) and the malformed input it
- * must survive rather than propagate.
+ * levels, RootOfTrust under its `[704]` tag with and without the optional
+ * `verifiedBootHash`, unrelated elements before it in `teeEnforced`) and the
+ * malformed input it must survive rather than propagate. A RootOfTrust that is
+ * absent, malformed or under any other tag fails closed: UNVERIFIED, not
+ * locked, no boot measurements.
  *
  * The parsing entry points are private, so they are reached reflectively: they
  * are pure DER logic with no other caller that a test can steer, and the
@@ -63,6 +65,12 @@ class RequestHandlerAttestationParsingTest {
 
     /** Attestation OID the parser looks the extension up under. */
     private val attestationOid = "1.3.6.1.4.1.11129.2.1.17"
+
+    private companion object {
+        /** verifiedBootState values of the attestation RootOfTrust. */
+        const val BOOT_STATE_VERIFIED = 0
+        const val BOOT_STATE_UNVERIFIED = 2
+    }
 
     @Before
     fun setUp() {
@@ -154,12 +162,15 @@ class RequestHandlerAttestationParsingTest {
         assertIsFallback(parseExtension(certWith(mistyped)).first)
     }
 
-    // RootOfTrust: parseRootOfTrust masks context tags with 0xE0, so bootState, deviceLocked and the boot measurements are read, not defaulted.
+    // ------------------------------------------------------------------
+    // RootOfTrust: read only under context tag [704] (BF 85 40); absent or
+    // unreadable reports UNVERIFIED (2) and not locked.
+    // ------------------------------------------------------------------
 
     /**
-     * A well-formed RootOfTrust — locked device, green boot state, both boot key
-     * and boot hash present — is read out of the extension rather than replaced
-     * by the defaults.
+     * A well-formed RootOfTrust under `[704]` — locked device, green boot
+     * state, both boot key and boot hash present — is read out of the
+     * extension rather than replaced by the fail-closed values.
      */
     @Test
     fun aWellFormedRootOfTrustIsRead() {
@@ -167,13 +178,13 @@ class RequestHandlerAttestationParsingTest {
         val bootHash = ByteArray(32) { (0xF0 - it).toByte() }
         val extension = extensionWith(
             securityLevel = 2,
-            teeEnforced = tlv(0xA2, rootOfTrust(bootKey, true, 0, bootHash))
+            teeEnforced = rootOfTrustTagged(rootOfTrust(bootKey, true, 0, bootHash))
         )
 
         val (securityLevel, rootOfTrust) = parseExtension(certWith(extension))
 
         assertEquals("strongbox", securityLevel)
-        assertEquals(0, intField(rootOfTrust, "bootState"))
+        assertEquals(BOOT_STATE_VERIFIED, intField(rootOfTrust, "bootState"))
         assertTrue(booleanField(rootOfTrust, "deviceLocked"))
         assertArrayEquals(bootKey, bytesField(rootOfTrust, "verifiedBootKey"))
         assertArrayEquals(bootHash, bytesField(rootOfTrust, "verifiedBootHash"))
@@ -181,14 +192,15 @@ class RequestHandlerAttestationParsingTest {
 
     /**
      * The security-relevant case: a device whose bootloader is unlocked and
-     * whose boot state is not green must attest as such. Reporting the default
-     * `deviceLocked = true` here is what the mask bug used to do.
+     * whose boot state is not green must attest as such. The boot key is
+     * asserted too, so the values are shown to be read, not defaulted.
      */
     @Test
     fun anUnlockedDeviceAttestsAsUnlocked() {
+        val bootKey = ByteArray(4) { 0x5A }
         val extension = extensionWith(
             securityLevel = 1,
-            teeEnforced = tlv(0xA0, rootOfTrust(ByteArray(4), false, 2, null))
+            teeEnforced = rootOfTrustTagged(rootOfTrust(bootKey, false, 1, null))
         )
 
         val rootOfTrust = parseExtension(certWith(extension)).second
@@ -197,7 +209,9 @@ class RequestHandlerAttestationParsingTest {
             "an unlocked bootloader must not attest as locked",
             booleanField(rootOfTrust, "deviceLocked")
         )
-        assertEquals(2, intField(rootOfTrust, "bootState"))
+        assertEquals(1, intField(rootOfTrust, "bootState"))
+        assertArrayEquals(bootKey, bytesField(rootOfTrust, "verifiedBootKey"))
+        assertEquals(0, bytesField(rootOfTrust, "verifiedBootHash").size)
     }
 
     /**
@@ -212,20 +226,39 @@ class RequestHandlerAttestationParsingTest {
                 tlv(0x05, ByteArray(0)) +                  // a zero-length element
                 tlv(0xA5, ByteArray(8)) +                  // a context tag with content
                 tlv(0xA0, byteArrayOf(0x02, 0x01, 0x01)) + // a context tag that is not a RootOfTrust
-                tlv(0xA2, rootOfTrust(ByteArray(32) { 0x11 }, true, 0, null))
+                rootOfTrustTagged(rootOfTrust(ByteArray(32) { 0x11 }, true, 0, null))
 
         val (securityLevel, rootOfTrust) = parseExtension(certWith(extensionWith(1, teeEnforced)))
 
         assertEquals("tee", securityLevel)
-        // The walk reaches the trailing RootOfTrust and reads its 32-byte key,
-        // which is the point: every preceding element shape was stepped over
-        // without the reader losing its place.
+        // The walk reaches the trailing RootOfTrust and reads it, which is the
+        // point: every preceding element shape was stepped over without the
+        // reader losing its place.
         assertEquals(32, bytesField(rootOfTrust, "verifiedBootKey").size)
+        assertEquals(BOOT_STATE_VERIFIED, intField(rootOfTrust, "bootState"))
+        assertTrue(booleanField(rootOfTrust, "deviceLocked"))
+    }
+
+    /**
+     * The old fixture shape — a RootOfTrust SEQUENCE under context tag [2]
+     * (0xA2) — is not a RootOfTrust: the parser ignores it and fails closed.
+     */
+    @Test
+    fun aRootOfTrustUnderTheWrongTagIsIgnored() {
+        val extension = extensionWith(
+            securityLevel = 2,
+            teeEnforced = tlv(0xA2, rootOfTrust(ByteArray(32) { 0x22 }, true, 0, ByteArray(32)))
+        )
+
+        val (securityLevel, rootOfTrust) = parseExtension(certWith(extension))
+
+        assertEquals("strongbox", securityLevel)
+        assertFailsClosed(rootOfTrust)
     }
 
     /**
      * A `teeEnforced` that is not a SEQUENCE stops the walk, but the security
-     * level already read must still be reported.
+     * level already read must still be reported; the RootOfTrust fails closed.
      */
     @Test
     fun aMalformedTeeEnforcedStillYieldsTheSecurityLevel() {
@@ -234,18 +267,15 @@ class RequestHandlerAttestationParsingTest {
         val (securityLevel, rootOfTrust) = parseExtension(certWith(extension))
 
         assertEquals("strongbox", securityLevel)
-        assertEquals(0, intField(rootOfTrust, "bootState"))
-        assertTrue(booleanField(rootOfTrust, "deviceLocked"))
-        assertEquals(0, bytesField(rootOfTrust, "verifiedBootKey").size)
+        assertFailsClosed(rootOfTrust)
     }
 
-    /** An empty `teeEnforced` leaves the defaults in place. */
+    /** An empty `teeEnforced` carries no RootOfTrust, so the result fails closed. */
     @Test
     fun anEmptyTeeEnforcedYieldsTheDefault() {
         val rootOfTrust = parseExtension(certWith(extensionWith(1, ByteArray(0)))).second
 
-        assertEquals(0, intField(rootOfTrust, "bootState"))
-        assertEquals(0, bytesField(rootOfTrust, "verifiedBootKey").size)
+        assertFailsClosed(rootOfTrust)
     }
 
     /**
@@ -261,7 +291,7 @@ class RequestHandlerAttestationParsingTest {
         val (securityLevel, rootOfTrust) = parseExtension(certWith(extension))
 
         assertEquals("tee", securityLevel)
-        assertEquals(0, bytesField(rootOfTrust, "verifiedBootKey").size)
+        assertFailsClosed(rootOfTrust)
     }
 
     /** An element whose declared length overruns the buffer is also absorbed. */
@@ -269,10 +299,28 @@ class RequestHandlerAttestationParsingTest {
     fun anOverrunningElementLengthIsAbsorbed() {
         val extension = extensionWith(1, byteArrayOf(0xA2.toByte(), 0x7F))
 
-        assertEquals(
-            0,
-            bytesField(parseExtension(certWith(extension)).second, "verifiedBootKey").size
-        )
+        assertFailsClosed(parseExtension(certWith(extension)).second)
+    }
+
+    /** A `[704]` whose RootOfTrust is truncated fails closed too. */
+    @Test
+    fun aMalformedRootOfTrustFailsClosed() {
+        // verifiedBootKey only: deviceLocked and verifiedBootState are missing.
+        val truncated = tlv(0x30, tlv(0x04, ByteArray(32)))
+        val extension = extensionWith(2, rootOfTrustTagged(truncated))
+
+        val (securityLevel, rootOfTrust) = parseExtension(certWith(extension))
+
+        assertEquals("strongbox", securityLevel)
+        assertFailsClosed(rootOfTrust)
+    }
+
+    /** UNVERIFIED, not locked, no boot measurements. */
+    private fun assertFailsClosed(rootOfTrust: Any) {
+        assertEquals(BOOT_STATE_UNVERIFIED, intField(rootOfTrust, "bootState"))
+        assertFalse(booleanField(rootOfTrust, "deviceLocked"))
+        assertEquals(0, bytesField(rootOfTrust, "verifiedBootKey").size)
+        assertEquals(0, bytesField(rootOfTrust, "verifiedBootHash").size)
     }
 
     // ------------------------------------------------------------------
@@ -388,6 +436,16 @@ class RequestHandlerAttestationParsingTest {
             body += tlv(0x04, bootHash)
         }
         return tlv(0x30, body)
+    }
+
+    /**
+     * Wraps [rootOfTrust] in its EXPLICIT `[704]` tag: context-specific,
+     * constructed, high-tag-number form `BF 85 40`, then the DER length.
+     */
+    private fun rootOfTrustTagged(rootOfTrust: ByteArray): ByteArray {
+        val withOneByteTag = tlv(0x00, rootOfTrust)
+        return byteArrayOf(0xBF.toByte(), 0x85.toByte(), 0x40) +
+            withOneByteTag.copyOfRange(1, withOneByteTag.size)
     }
 
     private fun certWith(extensionValue: ByteArray?): X509Certificate =
