@@ -18,8 +18,10 @@ package com.automatethethings.xkey.protocol
 import android.app.KeyguardManager
 import android.app.NotificationManager
 import android.content.Context
+import android.os.Build
 import android.os.Looper
 import android.util.Log
+import androidx.biometric.BiometricManager
 import com.automatethethings.xkey.auth.BiometricActivityLauncher
 import com.automatethethings.xkey.auth.SessionAuthManager
 import com.automatethethings.xkey.crypto.KeystoreManager
@@ -185,6 +187,27 @@ class LegacySignPasskeySharingTest {
 
         assertFalse("a private passkey is listed", PRIVATE_ID in listed)
         assertFalse("an ungranted selected-peers passkey is listed", SELECTED_ID in listed)
+    }
+
+    // getInfo must not count, and so reveal, a passkey this peer may not use:
+    // its count is the length of the list legacy listKeys names.
+    @Test
+    fun `getInfo counts the credentials legacy listKeys names and no other`() = runTest {
+        val response = call(MethodNames.LIST_KEYS, JSONObject())
+        assertNull(response.error)
+        val listed = response.result!!.getJSONArray("credentials").length()
+
+        assertEquals("listKeys count is not the length of its list", listed, response.result!!.getInt("count"))
+        assertEquals("getInfo counts credentials listKeys does not name", listed, currentCredentials())
+        assertEquals("getInfo counts a passkey this peer may not use", 3, currentCredentials())
+    }
+
+    @Test
+    fun `getInfo counts a selected-peers passkey once it is granted to this peer`() = runTest {
+        coEvery { grants.isPeerGranted(SELECTED_ID, PEER) } returns true
+
+        assertEquals(listKeys().size, currentCredentials())
+        assertEquals(4, currentCredentials())
     }
 
     @Test
@@ -411,6 +434,32 @@ class LegacySignPasskeySharingTest {
         assertNull(response.error)
         val array = response.result!!.getJSONArray("credentials")
         return (0 until array.length()).map { array.getString(it) }
+    }
+
+    private suspend fun currentCredentials(): Int {
+        mockkStatic(BiometricManager::class)
+        every { BiometricManager.from(any()) } returns mockk(relaxed = true)
+        // getInfo names the device model, which the JVM stub leaves null.
+        val model = Build.MODEL
+        setBuildModel("Test phone")
+        val response = try {
+            call(MethodNames.GET_INFO, null)
+        } finally {
+            setBuildModel(model)
+        }
+        assertNull(response.error)
+        return response.result!!.getInt("currentCredentials")
+    }
+
+    /** Build.MODEL is a static final field: plain reflection cannot set it on this JVM. */
+    private fun setBuildModel(value: String?) {
+        val field = Build::class.java.getField("MODEL")
+        val unsafeClass = Class.forName("sun.misc.Unsafe")
+        val unsafe = unsafeClass.getDeclaredField("theUnsafe").apply { isAccessible = true }.get(null)
+        val base = unsafeClass.getMethod("staticFieldBase", java.lang.reflect.Field::class.java).invoke(unsafe, field)
+        val offset = unsafeClass.getMethod("staticFieldOffset", java.lang.reflect.Field::class.java).invoke(unsafe, field)
+        unsafeClass.getMethod("putObject", Any::class.java, Long::class.javaPrimitiveType, Any::class.java)
+            .invoke(unsafe, base, offset, value)
     }
 
     private suspend fun localListKeys(): List<String> {
