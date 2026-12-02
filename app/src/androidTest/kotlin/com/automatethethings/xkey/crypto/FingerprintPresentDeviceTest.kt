@@ -28,7 +28,7 @@ import android.security.keystore.UserNotAuthenticatedException
 import androidx.core.content.ContextCompat
 import androidx.credentials.CreatePublicKeyCredentialRequest
 import androidx.credentials.exceptions.CreateCredentialUnknownException
-import androidx.credentials.exceptions.GetCredentialInterruptedException
+import androidx.credentials.exceptions.GetCredentialCancellationException
 import androidx.credentials.provider.PendingIntentHandler
 import androidx.credentials.provider.ProviderCreateCredentialRequest
 import androidx.lifecycle.Lifecycle
@@ -473,8 +473,8 @@ class FingerprintPresentDeviceTest {
             assertEquals(Activity.RESULT_CANCELED, result.resultCode)
             val errors = errorStrings(result, GET_MARKER)
             assertTrue(
-                "expected ${GetCredentialInterruptedException(CANCELLED_ERROR).type}, found $errors",
-                errors.contains(GetCredentialInterruptedException(CANCELLED_ERROR).type)
+                "expected ${GetCredentialCancellationException(CANCELLED_ERROR).type}, found $errors",
+                errors.contains(GetCredentialCancellationException(CANCELLED_ERROR).type)
             )
             assertTrue("expected '$CANCELLED_ERROR', found $errors", errors.any { it.contains(CANCELLED_ERROR) })
             assertNoCredentialInResult(result)
