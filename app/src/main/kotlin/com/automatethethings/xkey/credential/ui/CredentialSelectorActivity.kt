@@ -27,8 +27,10 @@ import androidx.core.content.ContextCompat
 import androidx.credentials.CreatePublicKeyCredentialResponse
 import androidx.credentials.GetCredentialResponse
 import androidx.credentials.PublicKeyCredential
+import androidx.credentials.exceptions.CreateCredentialCancellationException
 import androidx.credentials.exceptions.CreateCredentialInterruptedException
 import androidx.credentials.exceptions.CreateCredentialUnknownException
+import androidx.credentials.exceptions.GetCredentialCancellationException
 import androidx.credentials.exceptions.GetCredentialInterruptedException
 import androidx.credentials.exceptions.GetCredentialUnknownException
 import androidx.credentials.provider.PendingIntentHandler
@@ -134,11 +136,11 @@ class CredentialSelectorActivity : AppCompatActivity() {
         attemptUserVerification(
             title = "Create xKey Credential",
             subtitle = "Register with $rpName"
-        ) { cancelled, userVerified ->
-            if (cancelled) {
-                finishWithUserCancelled()
-            } else {
-                performCreateCredential(requestJson, userVerified)
+        ) { stopped, userVerified ->
+            when (stopped) {
+                Stopped.BY_USER -> finishWithUserCancelled()
+                Stopped.INTERRUPTED -> finishWithInterrupted()
+                null -> performCreateCredential(requestJson, userVerified)
             }
         }
     }
@@ -246,8 +248,11 @@ class CredentialSelectorActivity : AppCompatActivity() {
     /**
      * Attempts user verification and reports what actually happened.
      *
-     * [onResult] receives `cancelled = true` when the user dismissed or failed
-     * the prompt, and otherwise `userVerified` reflecting whether verification
+     * [onResult] receives a non-null [Stopped] when the prompt ended without
+     * verifying: [Stopped.BY_USER] when the user cancelled it (Cancel or Back),
+     * [Stopped.INTERRUPTED] when it was dismissed for any other reason (the
+     * system cancelled it, a timeout, a lockout, or its queue turn expired),
+     * and otherwise null with `userVerified` reflecting whether verification
      * genuinely took place. When the device has no usable authenticator the
      * ceremony continues with `userVerified = false` — the handlers decide
      * whether that satisfies the relying party, since only they know what was
@@ -256,7 +261,7 @@ class CredentialSelectorActivity : AppCompatActivity() {
     private fun attemptUserVerification(
         title: String,
         subtitle: String,
-        onResult: (cancelled: Boolean, userVerified: Boolean) -> Unit
+        onResult: (stopped: Stopped?, userVerified: Boolean) -> Unit
     ) {
         val biometricManager = BiometricManager.from(this)
         // Device credential counts as user verification under WebAuthn, so a
@@ -268,7 +273,7 @@ class CredentialSelectorActivity : AppCompatActivity() {
         Log.i(TAG, "attemptUserVerification: canAuthenticate=$canAuthenticate (SUCCESS=${BiometricManager.BIOMETRIC_SUCCESS})")
         if (canAuthenticate != BiometricManager.BIOMETRIC_SUCCESS) {
             Log.i(TAG, "attemptUserVerification: no authenticator enrolled; continuing unverified")
-            onResult(false, false)
+            onResult(null, false)
             return
         }
 
@@ -278,22 +283,24 @@ class CredentialSelectorActivity : AppCompatActivity() {
         val restored = restoredKey
         val key = restored ?: PromptOwnership.promptKey(intent, "credentialSelector")
         promptKey = key
-        val answered: (Boolean, Boolean) -> Unit = { cancelled, verified ->
+        val answered: (Stopped?, Boolean) -> Unit = { stopped, verified ->
             forget(key)
             PromptOwnership.process.end(key)
-            onResult(cancelled, verified)
+            onResult(stopped, verified)
         }
 
         val biometricCallback = object : BiometricPrompt.AuthenticationCallback() {
             override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
                 super.onAuthenticationSucceeded(result)
-                answered(false, true)
+                answered(null, true)
             }
 
             override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
                 super.onAuthenticationError(errorCode, errString)
                 Log.e(TAG, "Biometric error: $errorCode - $errString")
-                answered(true, false)
+                val byUser = errorCode == BiometricPrompt.ERROR_USER_CANCELED ||
+                    errorCode == BiometricPrompt.ERROR_NEGATIVE_BUTTON
+                answered(if (byUser) Stopped.BY_USER else Stopped.INTERRUPTED, false)
             }
 
             override fun onAuthenticationFailed() {
@@ -311,14 +318,14 @@ class CredentialSelectorActivity : AppCompatActivity() {
         launchPrompt = { BiometricPrompt(this, executor, biometricCallback).authenticate(promptInfo) }
         // Its turn never came within the queue deadline: the entry settled
         // expired, so cancel without ending it.
-        queueExpired = { onResult(true, false) }
+        queueExpired = { onResult(Stopped.INTERRUPTED, false) }
         val saved = savedKey
         if (restored == null && saved != null &&
             PromptOwnership.process.outcome(saved) == PromptOwnership.Outcome.EXPIRED
         ) {
             // The deadline passed while no instance was up to hear it.
             promptKey = null
-            onResult(true, false)
+            onResult(Stopped.INTERRUPTED, false)
             return
         }
         owners[key] = this
@@ -384,9 +391,30 @@ class CredentialSelectorActivity : AppCompatActivity() {
     }
 
     /**
-     * Finish with a user cancelled result, using the correct exception type for the operation.
+     * Finish after the user cancelled (Cancel or Back at a prompt): the
+     * cancellation type tells the caller not to retry.
      */
     private fun finishWithUserCancelled() {
+        val resultData = Intent()
+        if (currentAction == ACTION_GET_CREDENTIAL) {
+            PendingIntentHandler.setGetCredentialException(
+                resultData, GetCredentialCancellationException("User cancelled")
+            )
+        } else {
+            PendingIntentHandler.setCreateCredentialException(
+                resultData, CreateCredentialCancellationException("User cancelled")
+            )
+        }
+        setResult(Activity.RESULT_CANCELED, resultData)
+        finish()
+    }
+
+    /**
+     * Finish after the prompt was dismissed without the user's choice (the
+     * system cancelled it, a timeout, a lockout, or its queue turn expired):
+     * the interruption type tells the caller it may retry.
+     */
+    private fun finishWithInterrupted() {
         val resultData = Intent()
         if (currentAction == ACTION_GET_CREDENTIAL) {
             PendingIntentHandler.setGetCredentialException(
@@ -400,6 +428,9 @@ class CredentialSelectorActivity : AppCompatActivity() {
         setResult(Activity.RESULT_CANCELED, resultData)
         finish()
     }
+
+    /** Why a verification prompt ended without verifying. */
+    private enum class Stopped { BY_USER, INTERRUPTED }
 
     companion object {
         private const val TAG = "CredentialSelectorAct"
