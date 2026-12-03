@@ -75,12 +75,12 @@ class PostPromptChokePointTest {
         val retry = handler.substringAfter("fun <T> useGeneralKeyWithAuthentication(").substringBefore("\n    }\n")
         assertTrue(
             "the prompted run's result passes releasedAfterPrompt",
-            Regex("""if \(prompted\)[\s\S]*val made = use\(permit\)\s*releasedAfterPrompt\(made\)""").containsMatchIn(retry)
+            Regex("""if \(prompted\)[\s\S]*val made = use\(permit\)\s*releasedAfterPrompt\(keyId, made\)""").containsMatchIn(retry)
         )
         // Its bookkeeping runs inside that check, before the check decides.
         assertTrue(
             "the prompted run's usage record and audit entry run inside the check, before it decides",
-            Regex("""releasedAfterPrompt\(made\) \{\s*(//[^\n]*\s*)*record\(made\)""").containsMatchIn(retry)
+            Regex("""releasedAfterPrompt\(keyId, made\) \{\s*(//[^\n]*\s*)*record\(made\)""").containsMatchIn(retry)
         )
     }
 
@@ -143,7 +143,7 @@ class PostPromptChokePointTest {
         val unlisted = Pair(1L, ByteArray(4) { 9 })
         for (refused in listOf(false, true)) {
             val failure = runCatching {
-                runBlocking { releasedAfterPrompt(unlisted) { if (refused) throw Refusal() } }
+                runBlocking { releasedAfterPrompt("key", unlisted) { if (refused) throw Refusal() } }
             }.exceptionOrNull()
             assertTrue(
                 "a result with no wipe passed the check (refused=$refused): $failure",
@@ -157,7 +157,7 @@ class PostPromptChokePointTest {
         val sample = SAMPLES[type] ?: return "no sample of this type in SAMPLES"
         val (result, bytes) = sample()
         val failure = runCatching {
-            runBlocking { releasedAfterPrompt(result) { throw Refusal() } }
+            runBlocking { releasedAfterPrompt("key", result) { throw Refusal() } }
         }.exceptionOrNull()
         return when {
             failure !is Refusal -> "the refusal was not thrown: $failure"
