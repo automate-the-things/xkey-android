@@ -41,10 +41,15 @@ TRIVY_SHA256_ARM64=fd74c0251b136a68532f1cdbe38c3a52c2da1b4f11b0b81f643babfbc36ca
 DEPS_CHECK_PLUGIN_VERSION=0.54.0
 DEPS_CHECK_PLUGIN_SHA256=1b02b5e7fab2dc052ae2f94753ee6db1ecda42813f7571b2729a9445b44ea5d5
 
-# actionlint (https://github.com/rhysd/actionlint/releases, checksums.txt).
+# actionlint (https://github.com/rhysd/actionlint/releases): built from source
+# with GO_VERSION, so the binary carries a current Go standard library (the
+# release binaries are built with an older Go); module sums are verified by
+# the Go checksum database.
 ACTIONLINT_VERSION=1.7.12
-ACTIONLINT_SHA256_X64=8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
-ACTIONLINT_SHA256_ARM64=325e971b6ba9bfa504672e29be93c24981eeb1c07576d730e9f7c8805afff0c6
+# Go, only to build actionlint (https://go.dev/dl/, sha256 per archive).
+GO_VERSION=1.27.4
+GO_SHA256_AMD64=7226736c2339719cda28fbf3a54d71aa63bcefe376e98cef00034268dab24840
+GO_SHA256_ARM64=3392582988a273a87ab5043ee1b2c9c17a2c3c00580bf9326c47a2e0aaaeac92
 
 # lz4-java, the fixed release of the copy lint's intellij-core 32.5.1 shades
 # (1.11.0, CVE-2026-106451); the Dockerfile's warm stage swaps its classes in.

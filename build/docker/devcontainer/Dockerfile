@@ -20,8 +20,8 @@ COPY scripts/tool-pins.sh /tmp/tool-pins.sh
 COPY --chmod=0755 build/docker/devcontainer/fetch.sh /usr/local/bin/fetch
 RUN . /tmp/tool-pins.sh; \
     case "${TARGETARCH}" in \
-      amd64) jarch=x64 jsum=${JBR_SHA256_X64} tsum=${TRIVY_SHA256_X64} tarch=64bit asum=${ACTIONLINT_SHA256_X64} ;; \
-      arm64) jarch=aarch64 jsum=${JBR_SHA256_AARCH64} tsum=${TRIVY_SHA256_ARM64} tarch=ARM64 asum=${ACTIONLINT_SHA256_ARM64} ;; \
+      amd64) jarch=x64 jsum=${JBR_SHA256_X64} tsum=${TRIVY_SHA256_X64} tarch=64bit gsum=${GO_SHA256_AMD64} ;; \
+      arm64) jarch=aarch64 jsum=${JBR_SHA256_AARCH64} tsum=${TRIVY_SHA256_ARM64} tarch=ARM64 gsum=${GO_SHA256_ARM64} ;; \
       *) echo "unsupported TARGETARCH ${TARGETARCH}" >&2; exit 1 ;; \
     esac; \
     cd /tmp; \
@@ -32,8 +32,16 @@ RUN . /tmp/tool-pins.sh; \
     mkdir -p /opt/tools; \
     fetch "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_Linux-${tarch}.tar.gz" trivy.tgz "${tsum}"; \
     tar -xzf trivy.tgz -C /opt/tools trivy; \
-    fetch "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_${TARGETARCH}.tar.gz" actionlint.tgz "${asum}"; \
-    tar -xzf actionlint.tgz -C /opt/tools actionlint; \
+    # actionlint is built from source with the pinned Go (see tool-pins.sh);
+    # -X sets the bare version the tools check expects (go install alone
+    # prints v<version>). The Go tree and its caches are removed here, only
+    # the binary is kept.
+    fetch "https://go.dev/dl/go${GO_VERSION}.linux-${TARGETARCH}.tar.gz" go.tgz "${gsum}"; \
+    mkdir -p /tmp/go && tar -xzf go.tgz -C /tmp/go --strip-components=1; \
+    CGO_ENABLED=0 GOTOOLCHAIN=local GOFLAGS=-trimpath GOBIN=/opt/tools GOPATH=/tmp/gopath GOCACHE=/tmp/gocache \
+      /tmp/go/bin/go install -ldflags "-X github.com/rhysd/actionlint.version=${ACTIONLINT_VERSION}" \
+      "github.com/rhysd/actionlint/cmd/actionlint@v${ACTIONLINT_VERSION}"; \
+    rm -rf /tmp/go /tmp/gopath /tmp/gocache; \
     rm -f ./*.tgz ./*.zip
 # The SDK: sdkmanager installs it (package.xml and the layout AGP reads), then
 # each installed package is compared file by file with its SHA-256-pinned
