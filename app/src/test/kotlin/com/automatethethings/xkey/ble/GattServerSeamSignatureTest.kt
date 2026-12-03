@@ -17,7 +17,6 @@ package com.automatethethings.xkey.ble
 
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothGattCharacteristic
-import com.automatethethings.xkey.ca.EnrollmentRefusal
 import kotlin.coroutines.Continuation
 import org.json.JSONObject
 import org.junit.Assert.fail
@@ -56,7 +55,6 @@ class GattServerSeamSignatureTest {
         Seam("sendNotification", device, BluetoothGattCharacteristic::class.java, bytes),
         Seam("sendRequestAndWaitForResponse", NoiseSession::class.java, string, JSONObject::class.java, continuation),
         Seam("performPostPairingEnrollment", string, string, NoiseSession::class.java, continuation),
-        Seam("refuseEnrollment", string, string, EnrollmentRefusal::class.java),
         Seam("handleDeviceConnected", device, link, continuation),
         Seam("handleDeviceDisconnected", device, continuation),
         Seam("processIncomingData", device, bytes, continuation),
@@ -68,7 +66,8 @@ class GattServerSeamSignatureTest {
     private val outboundProbeFields = listOf(
         "gattServer", "isStarting", "noiseSession", "connectedDevice", "identityExchangeComplete",
         "pairingConfirmed", "authenticatedPeerKeyHex", "deviceMtu", "notificationEnabled",
-        "notificationReady", "responseCharacteristic", "enrollmentRequestId"
+        "notificationReady", "responseCharacteristic", "enrollmentRequestId",
+        "enrolledDeviceRepository"
     )
 
     // Twin: androidTest ble/GattServerProbe.kt (companion and field accessors).
