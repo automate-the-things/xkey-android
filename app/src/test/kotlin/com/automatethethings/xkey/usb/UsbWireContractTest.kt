@@ -330,6 +330,40 @@ class UsbWireContractTest {
         coVerify(exactly = 0) { handler.handleRawRequest(any()) }
     }
 
+    @Test
+    fun `every store method name go-xkms sends is a store family constant`() {
+        val passwordMethods = setOf(
+            PasswordStoreMethods.PASSWORD_ADD,
+            PasswordStoreMethods.PASSWORD_GET,
+            PasswordStoreMethods.PASSWORD_LIST,
+            PasswordStoreMethods.PASSWORD_UPDATE,
+            PasswordStoreMethods.PASSWORD_DELETE,
+            PasswordStoreMethods.PASSWORD_STORE_UNLOCK,
+            PasswordStoreMethods.PASSWORD_STORE_LOCK,
+            PasswordStoreMethods.PASSWORD_STORE_STATUS,
+            PasswordStoreMethods.PASSWORD_GENERATE
+        )
+        val sealMethods = setOf(
+            SealStoreMethods.SEAL_STORE_PUT,
+            SealStoreMethods.SEAL_STORE_GET,
+            SealStoreMethods.SEAL_STORE_DELETE,
+            SealStoreMethods.SEAL_STORE_LIST,
+            SealStoreMethods.SEAL_STORE_RESEAL,
+            SealStoreMethods.SEAL_STORE_STATUS
+        )
+        assertEquals(9, passwordMethods.size)
+        assertEquals(6, sealMethods.size)
+
+        assertEquals(GO_XKMS_METHODS.toSet(), passwordMethods + sealMethods)
+
+        val passwordFamily = PasswordStoreMethods(PasswordRepository(dao, cipher), vault)
+        val sealFamily = SealStoreMethods(SealStore(tmp.newFolder("seal_names"), cipher))
+        for (method in passwordMethods + sealMethods) {
+            assertEquals("PasswordStoreMethods handles $method", method in passwordMethods, passwordFamily.handles(method))
+            assertEquals("SealStoreMethods handles $method", method in sealMethods, sealFamily.handles(method))
+        }
+    }
+
     // -------------------------------------------------------------------------
     // PasswordAdd
     // -------------------------------------------------------------------------
