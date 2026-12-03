@@ -215,6 +215,7 @@ sequenceDiagram
   (`app/src/androidTest/kotlin/com/automatethethings/xkey/transport/`),
   `SealStoreFrameBudgetTest`
   (`app/src/androidTest/kotlin/com/automatethethings/xkey/usb/`).
+- Live: the manual AOA run on a dedicated test phone, [live-run.md](live-run.md) (no emulator speaks AOA).
 
 ## Related features
 
