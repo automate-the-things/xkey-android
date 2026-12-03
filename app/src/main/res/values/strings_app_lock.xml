@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- App lock: the lock screen and its unlock prompt. -->
+<!-- App lock: the lock screen, its unlock prompt and its settings. -->
 <resources>
     <string name="app_lock_title">xKey is locked</string>
     <string name="app_lock_unlock">Unlock</string>
@@ -7,4 +7,15 @@
     <string name="app_lock_failed">xKey could not be unlocked. Tap Unlock to try again.</string>
     <string name="app_lock_prompt_title">Unlock xKey</string>
     <string name="app_lock_prompt_subtitle">Use your biometric or screen lock</string>
+    <string name="app_lock_settings_title">App lock</string>
+    <string name="app_lock_settings_desc">When xKey locks and asks for your screen lock again</string>
+    <string name="app_lock_settings_explain">xKey opens locked. Prompts for a paired computer or a passkey still work while it is locked.</string>
+    <string name="app_lock_idle_timeout_title">Lock after inactivity</string>
+    <string name="app_lock_idle_timeout_dialog_title">Minutes without use before xKey locks</string>
+    <plurals name="app_lock_idle_timeout_minutes">
+        <item quantity="one">%d minute</item>
+        <item quantity="other">%d minutes</item>
+    </plurals>
+    <string name="app_lock_screen_off_title">Lock when the screen turns off</string>
+    <string name="app_lock_screen_off_desc">Turning the screen off locks xKey at once</string>
 </resources>
