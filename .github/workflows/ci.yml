@@ -998,7 +998,8 @@ jobs:
         # are proof keys; image and template-harness are not jobs here, and
         # integration stays out so the v1.72 main push proof still finds a
         # green Integration job in the merge_group run.)
-        if: ${{ steps.hold.outputs.reason == '' && (github.event_name == 'pull_request' || github.event_name == 'merge_group') }}
+        # The event limit sits in the script, so the plain held-run check holds.
+        if: ${{ steps.hold.outputs.reason == '' }}
         env:
           EVENT: ${{ github.event_name }}
           SERVER: ${{ github.server_url }}
@@ -1020,6 +1021,7 @@ jobs:
             coverage=Coverage [
         run: |
           set -uo pipefail
+          case "$EVENT" in pull_request|merge_group) ;; *) exit 0 ;; esac
           tree=$(git rev-parse 'HEAD^{tree}' 2>/dev/null) || tree=
           echo "tree=$tree" >> "$GITHUB_OUTPUT"
           if [ "$EVENT" = pull_request ]; then
@@ -2063,30 +2065,49 @@ jobs:
   # gitleaks release is downloaded and its SHA-256 checked before it runs;
   # a mismatch fails the job. Any finding fails it, with the secret redacted
   # in the log. A repository's .gitleaks.toml and .gitleaksignore at the
-  # root are read; a change to either is reviewed like code. Hosted on
-  # github.com, `bigdisk` off it (adapted: no `batch` label here), with a read-only token and no credentials
-  # persisted. CI Gate checks it as `diff`: required on pull_request and
-  # merge_group, skipped on every other event.
+  # root are read; a change to either is reviewed like code. Hosted, with a
+  # read-only token and no credentials persisted. The job runs on every
+  # event; DIFF_EVENT gates its scanning steps, so on any other event it
+  # scans nothing and passes. CI Gate checks it as `diff`: required on
+  # pull_request and merge_group.
   gitleaks:
+    if: ${{ !github.event.pull_request.draft && needs.preflight.outputs.hold == '' && !contains(needs.preflight.outputs.mq_skip, ',gitleaks,') }}   # ruling 214: a draft PR runs no CI
     name: Gitleaks [pull request diff]
+    runs-on: ubuntu-latest   # ruling 999: the literal hosted label, no host split
     needs: [preflight]
-    runs-on: ${{ github.server_url == 'https://github.com' && 'ubuntu-latest' || 'bigdisk' }}   # v1.80: hosted (adapted: bigdisk off github.com)
-    if: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && !github.event.pull_request.draft && needs.preflight.outputs.hold == '' && !contains(needs.preflight.outputs.mq_skip, ',gitleaks,') }}
     timeout-minutes: 10
     permissions:
       contents: read
     env:
+      DIFF_EVENT: ${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' }}
       GITLEAKS_VERSION: '8.30.1'
       # sha256 of gitleaks_8.30.1_linux_x64.tar.gz, from the release's
       # checksums file and the release asset digest, which agree.
       GITLEAKS_SHA256: '551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb'
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        if: ${{ env.DIFF_EVENT == 'true' }}
         with:
           fetch-depth: 0
           persist-credentials: false
 
+      # As in every job that runs curl: the forge credentials are masked
+      # before the first download. On a hosted runner it finds nothing.
+      - name: Mask the forge credentials
+        run: |
+          for v in GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; do
+            val=${!v:-}
+            [ -n "$val" ] || continue
+            echo "::add-mask::$val"
+            case $val in *://*:*@*) t=${val#*://}; t=${t%%@*}; echo "::add-mask::${t#*:}" ;; esac
+          done
+
+      - name: Not a pull request or merge group
+        if: ${{ env.DIFF_EVENT != 'true' }}
+        run: echo "gitleaks scans a pull request's or a merge group's diff; this ${GITHUB_EVENT_NAME} run has none, so nothing is scanned"
+
       - name: Install gitleaks (pinned, checksum checked)
+        if: ${{ env.DIFF_EVENT == 'true' }}
         run: |
           set -euo pipefail
           url="https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
@@ -2097,6 +2118,7 @@ jobs:
           "$RUNNER_TEMP/gitleaks/gitleaks" version
 
       - name: gitleaks (the diff only)
+        if: ${{ env.DIFF_EVENT == 'true' }}
         env:
           EVENT: ${{ github.event_name }}
           PR_BASE: ${{ github.event.pull_request.base.sha }}
@@ -2154,7 +2176,8 @@ jobs:
     # (adapted: no `verdict` here; a `hold` that starts `draft` is a held draft.)
     if: ${{ ((github.event_name == 'merge_group' || (startsWith(github.event_name, 'pull_request') && vars.CI_MERGE_QUEUE != 'true')) && always() || !cancelled()) && !(github.event_name == 'pull_request' && vars.CI_MERGE_QUEUE == 'true' && needs.preflight.result == 'success' && startsWith(needs.preflight.outputs.hold, 'draft')) }}
     # The job list. Add every new job here AND as a check line below.
-    needs: [preflight, lint, build, unit-tests, coverage, lint-gates, integration, soak, gitleaks]   # v1.80 gitleaks
+    # v1.80 gitleaks
+    needs: [preflight, lint, build, unit-tests, coverage, lint-gates, integration, soak, gitleaks]
     steps:
       # v1.70: a held pull request run (a draft, a conflict with the base, or
       # a hold label; only a pull_request run is ever held, and preflight must
