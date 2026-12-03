@@ -24,10 +24,13 @@ import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.View
 import androidx.lifecycle.Lifecycle
+import androidx.room.Room
 import com.automatethethings.xkey.credential.ui.CredentialSelectorActivity
 import com.automatethethings.xkey.crypto.UserCancelledException
+import com.automatethethings.xkey.storage.XKeyDatabase
 import com.automatethethings.xkey.ui.AppLockActivity
 import com.automatethethings.xkey.ui.CryptoSigningActivity
+import com.automatethethings.xkey.ui.FakeAndroidKeyStore
 import com.automatethethings.xkey.ui.MainActivity
 import com.automatethethings.xkey.ui.TransparentBiometricActivity
 import org.junit.After
@@ -44,6 +47,7 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.android.controller.ActivityController
 import org.robolectric.annotation.Config
 import java.time.Duration
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * The app opens locked and every screen but the prompt hosts routes to the
@@ -62,6 +66,16 @@ class AppLockGateTest {
     @Before
     fun setUp() {
         app = RuntimeEnvironment.getApplication()
+        // MainActivity opens encrypted preferences and the database.
+        FakeAndroidKeyStore.install()
+        val database = Room.inMemoryDatabaseBuilder(app, XKeyDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        @Suppress("UNCHECKED_CAST")
+        val instance = XKeyDatabase::class.java.getDeclaredField("instanceRef")
+            .apply { isAccessible = true }
+            .get(null) as AtomicReference<XKeyDatabase?>
+        instance.set(database)
         AppLock.resetForTest()
         app.registerActivityLifecycleCallbacks(AppLockGate)
     }
@@ -71,6 +85,7 @@ class AppLockGateTest {
         controllers.forEach { runCatching { it.pause().stop().destroy() } }
         app.unregisterActivityLifecycleCallbacks(AppLockGate)
         AppLock.resetForTest()
+        XKeyDatabase.closeAndClear()
     }
 
     private fun <A : Activity> launch(type: Class<A>): ActivityController<A> =

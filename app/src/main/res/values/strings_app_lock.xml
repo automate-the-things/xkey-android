@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- App lock: the lock screen and its unlock prompt. -->
+<resources>
+    <string name="app_lock_title">xKey is locked</string>
+    <string name="app_lock_unlock">Unlock</string>
+    <string name="app_lock_no_screen_lock">Set a screen lock (PIN, pattern or password) in the phone\'s settings to unlock xKey.</string>
+    <string name="app_lock_failed">xKey could not be unlocked. Tap Unlock to try again.</string>
+    <string name="app_lock_prompt_title">Unlock xKey</string>
+    <string name="app_lock_prompt_subtitle">Use your biometric or screen lock</string>
+</resources>

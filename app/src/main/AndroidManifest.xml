@@ -419,6 +419,13 @@
                 android:resource="@xml/file_paths" />
         </provider>
 
+        <!-- Lock screen, shown over every screen but the prompt hosts while the app is locked -->
+        <activity
+            android:name=".ui.AppLockActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:launchMode="singleTop" />
+
     </application>
 
 </manifest>

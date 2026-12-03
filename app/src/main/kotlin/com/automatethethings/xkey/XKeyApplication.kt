@@ -11,6 +11,7 @@ import com.automatethethings.xkey.audit.AuditLogger
 import com.automatethethings.xkey.crypto.KeystorePqcBackend
 import com.automatethethings.xkey.crypto.PqcHardware
 import com.automatethethings.xkey.crypto.PqcSoftwareKeyStore
+import com.automatethethings.xkey.lock.AppLockGate
 import com.automatethethings.xkey.settings.PairedDeviceGrantCleanup
 import com.automatethethings.xkey.settings.PairedDeviceRepository
 import com.automatethethings.xkey.storage.KeyPolicyStore
@@ -34,6 +35,8 @@ class XKeyApplication : Application() {
         super.onCreate()
         // Pairing and biometric prompts are hosted by whichever screen is in front.
         registerActivityLifecycleCallbacks(PromptActivityTracker)
+        // The app opens locked; every screen but the prompt hosts routes to the lock screen.
+        registerActivityLifecycleCallbacks(AppLockGate)
         createNotificationChannels()
         initializeAuditLogger()
         registerPqcSoftwareStore(this)
