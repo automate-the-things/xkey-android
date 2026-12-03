@@ -262,7 +262,12 @@ class TcgEnrollmentCeremonyTest {
 
     @Test
     fun `a quote omitting a requested PCR is refused`() =
-        assertRefused(SoftwareTpm(quoteDropIndex = 3), EnrollmentRefusal.QuoteInvalid::class.java)
+        assertRefused(
+            SoftwareTpm(quoteDropIndex = 3),
+            EnrollmentRefusal.QuoteInvalid::class.java,
+            // The quote's own digest would also fail; the omission is caught first.
+            detail = "omits PCRs [3]"
+        )
 
     @Test
     fun `a quote with no PCR values is refused`() =
@@ -294,7 +299,11 @@ class TcgEnrollmentCeremonyTest {
         verify(exactly = 0) { pairedRepo.updateDeviceIDevID(any(), any(), any(), any(), any(), any()) }
     }
 
-    private fun assertRefused(tpm: SoftwareTpm, expected: Class<out EnrollmentRefusal>) {
+    private fun assertRefused(
+        tpm: SoftwareTpm,
+        expected: Class<out EnrollmentRefusal>,
+        detail: String? = null
+    ) {
         try {
             runBlocking { ceremony(tpm).run(DEVICE_KEY, DEVICE_NAME) }
             fail("expected a ${expected.simpleName} refusal")
@@ -303,6 +312,7 @@ class TcgEnrollmentCeremonyTest {
                 "expected ${expected.simpleName}, got ${e.refusal::class.java.simpleName}: ${e.refusal.detail}",
                 expected.isInstance(e.refusal)
             )
+            detail?.let { assertTrue("detail: ${e.refusal.detail}", e.refusal.detail.contains(it)) }
         }
         assertEquals(0, issued.size)
         assertNull(storeParams)
