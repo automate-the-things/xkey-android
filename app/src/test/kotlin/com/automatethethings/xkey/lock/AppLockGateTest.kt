@@ -1,0 +1,343 @@
+/*
+ * Copyright (c) 2026 Jeremy Hahn
+ * Copyright (c) 2026 Automate The Things, LLC
+ *
+ * This file is part of xkey-android.
+ *
+ * xkey-android is dual-licensed:
+ *
+ * 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+ *    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+ *
+ * 2. Commercial License
+ *    Contact licensing@automatethethings.com for commercial licensing options.
+ */
+
+package com.automatethethings.xkey.lock
+
+import android.app.Activity
+import android.app.Application
+import android.app.KeyguardManager
+import android.content.Intent
+import android.os.Looper
+import android.os.SystemClock
+import android.view.MotionEvent
+import android.view.View
+import androidx.lifecycle.Lifecycle
+import com.automatethethings.xkey.credential.ui.CredentialSelectorActivity
+import com.automatethethings.xkey.crypto.UserCancelledException
+import com.automatethethings.xkey.ui.AppLockActivity
+import com.automatethethings.xkey.ui.CryptoSigningActivity
+import com.automatethethings.xkey.ui.MainActivity
+import com.automatethethings.xkey.ui.TransparentBiometricActivity
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.android.controller.ActivityController
+import org.robolectric.annotation.Config
+import java.time.Duration
+
+/**
+ * The app opens locked and every screen but the prompt hosts routes to the
+ * lock screen. The gate never finishes or blocks the screen it covers, and
+ * never touches a prompt host, so a desktop's key prompt and a passkey prompt
+ * keep working while the app is locked.
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], application = Application::class)
+class AppLockGateTest {
+
+    private lateinit var app: Application
+    private val controllers = mutableListOf<ActivityController<out Activity>>()
+    private var now = 0L
+
+    @Before
+    fun setUp() {
+        app = RuntimeEnvironment.getApplication()
+        AppLock.resetForTest()
+        app.registerActivityLifecycleCallbacks(AppLockGate)
+    }
+
+    @After
+    fun tearDown() {
+        controllers.forEach { runCatching { it.pause().stop().destroy() } }
+        app.unregisterActivityLifecycleCallbacks(AppLockGate)
+        AppLock.resetForTest()
+    }
+
+    private fun <A : Activity> launch(type: Class<A>): ActivityController<A> =
+        Robolectric.buildActivity(type).setup().also { controllers += it }
+
+    /** Every lock-screen start recorded since the last call, draining the rest. */
+    private fun lockScreenStarts(): Int {
+        var count = 0
+        val shadow = shadowOf(app)
+        while (true) {
+            val intent: Intent = shadow.nextStartedActivity ?: return count
+            if (intent.component?.className == AppLockActivity::class.java.name) count++
+        }
+    }
+
+    /** Runs the gate's callbacks for [type] without the activity's own onCreate. */
+    private fun resumeThroughGate(type: Class<out Activity>) {
+        val activity = Robolectric.buildActivity(type).get()
+        AppLockGate.onActivityCreated(activity, null)
+        AppLockGate.onActivityStarted(activity)
+        AppLockGate.onActivityResumed(activity)
+        shadowOf(Looper.getMainLooper()).idle()
+        AppLockGate.onActivityPaused(activity)
+    }
+
+    private fun minutes(m: Int): Long = m * 60_000L
+
+    // -----------------------------------------------------------------
+    // Gated screens
+    // -----------------------------------------------------------------
+
+    @Test
+    fun resumingMainActivityWhileLockedStartsLockScreen() {
+        assertEquals(AppLockState.LOCKED, AppLock.machine.state.value)
+
+        launch(MainActivity::class.java)
+
+        assertEquals(1, lockScreenStarts())
+    }
+
+    @Test
+    fun resumingWhileUnlockedStartsNothing() {
+        AppLock.machine.unlocked()
+
+        launch(MainActivity::class.java)
+        shadowOf(Looper.getMainLooper()).idle()
+
+        assertEquals(0, lockScreenStarts())
+    }
+
+    @Test
+    fun startAfterIdleTimeoutLocksAndGates() {
+        AppLock.resetForTest { now }
+        AppLock.machine.unlocked()
+        val controller = launch(MainActivity::class.java)
+        assertEquals(0, lockScreenStarts())
+
+        controller.pause().stop()
+        now = minutes(5)
+        controller.restart().resume()
+
+        assertEquals(AppLockState.LOCKED, AppLock.machine.state.value)
+        assertEquals(LockReason.IDLE, AppLock.machine.lockReason)
+        assertEquals(1, lockScreenStarts())
+    }
+
+    @Test
+    fun lockWhileGatedActivityResumedStartsLockScreen() {
+        AppLock.machine.unlocked()
+        launch(MainActivity::class.java)
+        assertEquals(0, lockScreenStarts())
+
+        AppLock.machine.lock(LockReason.ACTION)
+        shadowOf(Looper.getMainLooper()).idle()
+
+        assertEquals(1, lockScreenStarts())
+    }
+
+    @Test
+    fun foregroundTimerLocksAtIdleDeadline() {
+        // The default clock is SystemClock, which the paused looper advances.
+        AppLock.machine.unlocked()
+        launch(MainActivity::class.java)
+        assertEquals(0, lockScreenStarts())
+
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMinutes(4))
+        assertEquals(AppLockState.UNLOCKED, AppLock.machine.state.value)
+        assertEquals(0, lockScreenStarts())
+
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMinutes(1))
+        assertEquals(AppLockState.LOCKED, AppLock.machine.state.value)
+        assertEquals(LockReason.IDLE, AppLock.machine.lockReason)
+        assertEquals(1, lockScreenStarts())
+    }
+
+    @Test
+    fun timerStopsWhenGatedActivityPauses() {
+        AppLock.machine.unlocked()
+        val controller = launch(MainActivity::class.java)
+        controller.pause()
+        lockScreenStarts()
+
+        AppLock.machine.lock(LockReason.ACTION)
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMinutes(10))
+
+        assertEquals(0, lockScreenStarts())
+    }
+
+    @Test
+    fun userInteractionTouchesMachine() {
+        AppLock.resetForTest { now }
+        AppLock.machine.unlocked()
+        val activity = launch(MainActivity::class.java).get()
+
+        now = minutes(4)
+        val down = MotionEvent.obtain(SystemClock.uptimeMillis(), SystemClock.uptimeMillis(), MotionEvent.ACTION_DOWN, 1f, 1f, 0)
+        activity.window.callback.dispatchTouchEvent(down)
+        down.recycle()
+
+        now = minutes(5)
+        AppLock.machine.checkIdle()
+        assertEquals(AppLockState.UNLOCKED, AppLock.machine.state.value)
+
+        now = minutes(9)
+        AppLock.machine.checkIdle()
+        assertEquals(AppLockState.LOCKED, AppLock.machine.state.value)
+    }
+
+    @Test
+    fun gateDoesNotFinishOrBlockGatedActivity() {
+        val controller = launch(MainActivity::class.java)
+        val activity = controller.get()
+
+        assertEquals(1, lockScreenStarts())
+        assertFalse(activity.isFinishing)
+        assertEquals(Lifecycle.State.RESUMED, activity.lifecycle.currentState)
+
+        // A USB accessory intent still reaches the screen under the lock screen.
+        controller.newIntent(Intent("android.hardware.usb.action.USB_ACCESSORY_ATTACHED"))
+        assertFalse(activity.isFinishing)
+    }
+
+    // -----------------------------------------------------------------
+    // Exempt prompt hosts
+    // -----------------------------------------------------------------
+
+    @Test
+    fun exemptSetIsExactlyTheFour() {
+        assertEquals(
+            setOf(
+                TransparentBiometricActivity::class.java,
+                CryptoSigningActivity::class.java,
+                CredentialSelectorActivity::class.java,
+                AppLockActivity::class.java,
+            ),
+            AppLockGate.EXEMPT
+        )
+    }
+
+    @Test
+    fun transparentBiometricActivityWhileLockedStartsNothing() {
+        resumeThroughGate(TransparentBiometricActivity::class.java)
+        assertEquals(0, lockScreenStarts())
+    }
+
+    @Test
+    fun cryptoSigningActivityWhileLockedStartsNothing() {
+        resumeThroughGate(CryptoSigningActivity::class.java)
+        assertEquals(0, lockScreenStarts())
+    }
+
+    @Test
+    fun credentialSelectorActivityWhileLockedStartsNothing() {
+        resumeThroughGate(CredentialSelectorActivity::class.java)
+        assertEquals(0, lockScreenStarts())
+    }
+
+    @Test
+    fun appLockActivityWhileLockedStartsNothing() {
+        resumeThroughGate(AppLockActivity::class.java)
+        assertEquals(0, lockScreenStarts())
+    }
+
+    @Test
+    fun mainActivityThroughGateWhileLockedStartsLockScreen() {
+        resumeThroughGate(MainActivity::class.java)
+        assertEquals(1, lockScreenStarts())
+    }
+
+    // -----------------------------------------------------------------
+    // Lock screen
+    // -----------------------------------------------------------------
+
+    private fun deviceSecure(secure: Boolean) {
+        shadowOf(app.getSystemService(KeyguardManager::class.java)).setIsDeviceSecure(secure)
+    }
+
+    @Test
+    fun lockScreenUnlockSuccessUnlocksAndFinishes() {
+        deviceSecure(true)
+        var asked = 0
+        val controller = Robolectric.buildActivity(AppLockActivity::class.java).create()
+        controllers += controller
+        controller.get().authenticator = { asked++ }
+
+        controller.start().resume()
+        shadowOf(Looper.getMainLooper()).idle()
+
+        assertEquals(1, asked)
+        assertEquals(AppLockState.UNLOCKED, AppLock.machine.state.value)
+        assertTrue(controller.get().isFinishing)
+    }
+
+    @Test
+    fun lockScreenCancelStaysLocked() {
+        deviceSecure(true)
+        var asked = 0
+        val controller = Robolectric.buildActivity(AppLockActivity::class.java).create()
+        controllers += controller
+        val activity = controller.get()
+        activity.authenticator = { asked++; throw UserCancelledException() }
+
+        controller.start().resume()
+        shadowOf(Looper.getMainLooper()).idle()
+
+        assertEquals(1, asked)
+        assertEquals(AppLockState.LOCKED, AppLock.machine.state.value)
+        assertFalse(activity.isFinishing)
+
+        // The Unlock button asks again.
+        activity.unlockButton.performClick()
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(2, asked)
+        assertEquals(AppLockState.LOCKED, AppLock.machine.state.value)
+    }
+
+    @Test
+    fun lockScreenWithoutScreenLockShowsMessageAndStaysLocked() {
+        deviceSecure(false)
+        var asked = 0
+        val controller = Robolectric.buildActivity(AppLockActivity::class.java).create()
+        controllers += controller
+        val activity = controller.get()
+        activity.authenticator = { asked++ }
+
+        controller.start().resume()
+        shadowOf(Looper.getMainLooper()).idle()
+
+        assertEquals(0, asked)
+        assertEquals(View.VISIBLE, activity.messageView.visibility)
+        assertEquals(AppLockState.LOCKED, AppLock.machine.state.value)
+        assertFalse(activity.isFinishing)
+    }
+
+    @Test
+    fun lockScreenBackMovesTaskToBackAndStaysLocked() {
+        deviceSecure(true)
+        val controller = Robolectric.buildActivity(AppLockActivity::class.java).create()
+        controllers += controller
+        val activity = controller.get()
+        activity.authenticator = { throw UserCancelledException() }
+        controller.start().resume()
+        shadowOf(Looper.getMainLooper()).idle()
+
+        activity.onBackPressedDispatcher.onBackPressed()
+
+        assertFalse(activity.isFinishing)
+        assertEquals(AppLockState.LOCKED, AppLock.machine.state.value)
+    }
+}
