@@ -375,6 +375,7 @@ class RequestHandler(
         MethodNames.LOCAL_ACTIVATE_CREDENTIAL to ::refuseTpmOnlyMethod,
         MethodNames.LOCAL_GET_ATTESTATION_QUOTE to ::refuseTpmOnlyMethod,
         MethodNames.LOCAL_GET_IAK_PUBLIC_KEY to ::refuseTpmOnlyMethod,
+        MethodNames.LOCAL_STORE_ENROLLMENT_CERTS to ::refuseTpmOnlyMethod,
         MethodNames.LOCAL_GET_CAPABILITIES to ::handleLocalGetCapabilities,
         MethodNames.LOCAL_LIST_FIDO2_CREDENTIALS to ::handleLocalListFido2Credentials,
         MethodNames.LOCAL_SIGN_FIDO2_ASSERTION to ::handleLocalSignFido2Assertion,
