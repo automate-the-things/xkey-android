@@ -85,6 +85,10 @@ class AppLockMachine(private val clock: () -> Long) {
             field = coerceIdleTimeout(value)
         }
 
+    /** Whether the screen turning off locks the app (stored setting, see AppLockSettings). */
+    @Volatile
+    var lockOnScreenOff: Boolean = true
+
     private val listeners = CopyOnWriteArrayList<(LockTransition) -> Unit>()
 
     /** True while [state] is [AppLockState.LOCKED]. */
