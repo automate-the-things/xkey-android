@@ -768,6 +768,11 @@ class CoSignActivity : AppCompatActivity() {
                             )
                         }
                     }
+                // The witness signature exists from here: it is audited now,
+                // once, whether or not its QR is displayed. A media selection
+                // made while the prompt was up drops the QR, not the record
+                // that the key signed.
+                AuditLogger.logCoSignReceived(request.contentHash, fingerprint)
                 val signatureBase64 = android.util.Base64.encodeToString(signature, android.util.Base64.NO_WRAP)
 
                 val responsePayload = CoSignResponse(
@@ -783,17 +788,13 @@ class CoSignActivity : AppCompatActivity() {
 
                 val bitmap = QrCodeGenerator.generate(responsePayload, dpToPx(256))
 
-                val shown = withContext(Dispatchers.Main) {
-                    if (!isCurrentMedia(selection)) return@withContext false
+                withContext(Dispatchers.Main) {
+                    if (!isCurrentMedia(selection)) return@withContext
                     witnessQrImage.setImageBitmap(bitmap)
                     witnessQrImage.visibility = View.VISIBLE
                     witnessQrLabel.visibility = View.VISIBLE
                     Snackbar.make(rootLayout, getString(R.string.cosign_success), Snackbar.LENGTH_SHORT).show()
-                    true
                 }
-
-                if (shown) AuditLogger.logCoSignReceived(request.contentHash, fingerprint)
-
             } catch (e: Exception) {
                 withContext(Dispatchers.Main) {
                     Snackbar.make(rootLayout, getString(R.string.cosign_error, e.message ?: "Unknown"), Snackbar.LENGTH_SHORT).show()

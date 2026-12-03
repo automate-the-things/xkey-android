@@ -23,6 +23,10 @@ import android.util.Log
 import com.automatethethings.xkey.audit.AuditLogger
 import com.automatethethings.xkey.auth.BiometricActivityLauncher
 import com.automatethethings.xkey.auth.SessionAuthManager
+import androidx.biometric.BiometricManager
+import androidx.core.content.ContextCompat
+import androidx.fragment.app.FragmentActivity
+import com.automatethethings.xkey.crypto.BiometricHelper
 import com.automatethethings.xkey.crypto.BiometricRequiredException
 import com.automatethethings.xkey.crypto.CryptoObjectSigner
 import com.automatethethings.xkey.crypto.KeystoreManager
@@ -46,6 +50,7 @@ import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
+import io.mockk.mockkConstructor
 import io.mockk.mockkObject
 import io.mockk.mockkStatic
 import java.util.Base64
@@ -59,6 +64,7 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Before
 import org.junit.Test
@@ -78,6 +84,8 @@ class PostPromptSharingRecheckTest {
     private lateinit var keystore: KeystoreManager
     private lateinit var launcher: BiometricActivityLauncher
     private lateinit var handler: RequestHandler
+    private lateinit var context: Context
+    private lateinit var pairedDevices: PairedDeviceRepository
     private val rows = mutableMapOf<String, KeyEntity>()
 
     @Volatile private var granted = true
@@ -136,7 +144,7 @@ class PostPromptSharingRecheckTest {
             every { credentialMetadataDao() } returns credentials
         }
 
-        val context = mockk<Context>(relaxed = true)
+        context = mockk(relaxed = true)
         every { context.getSystemService(Context.KEYGUARD_SERVICE) } returns
             mockk<KeyguardManager>(relaxed = true)
         every { context.getSystemService(NotificationManager::class.java) } returns
@@ -165,21 +173,26 @@ class PostPromptSharingRecheckTest {
             SIGNATURE
         }
 
-        handler = RequestHandler(
-            context = context,
-            keystoreManager = keystore,
-            biometricLauncher = launcher,
-            sessionAuthManager = SessionAuthManager(clock = { 0L }),
-            pairedDeviceRepository = mockk<PairedDeviceRepository>(relaxed = true) {
-                every { lookupDevice(any()) } returns DeviceLookup.Paired(
-                    mockk<PairedDeviceData>(relaxed = true) {
-                        every { deviceName } returns "Desktop"
-                        every { requireAttestationForKeyUse } returns false
-                    }
-                )
-            },
-        )
-        handler.updateSettings(
+        pairedDevices = mockk<PairedDeviceRepository>(relaxed = true) {
+            every { lookupDevice(any()) } returns DeviceLookup.Paired(
+                mockk<PairedDeviceData>(relaxed = true) {
+                    every { deviceName } returns "Desktop"
+                    every { requireAttestationForKeyUse } returns false
+                }
+            )
+        }
+        handler = handler(launcher)
+    }
+
+    /** A per-operation handler that prompts through [launcher], or, with none, on the activity in front. */
+    private fun handler(launcher: BiometricActivityLauncher?) = RequestHandler(
+        context = context,
+        keystoreManager = keystore,
+        biometricLauncher = launcher,
+        sessionAuthManager = SessionAuthManager(clock = { 0L }),
+        pairedDeviceRepository = pairedDevices,
+    ).apply {
+        updateSettings(
             BiometricSettingsData(
                 uvPolicy = UserVerificationPolicy.REQUIRED,
                 authMode = BiometricAuthMode.PER_OPERATION,
@@ -270,6 +283,148 @@ class PostPromptSharingRecheckTest {
     }
 
     // -----------------------------------------------------------------
+    // Legacy sign with no launcher: the prompt on the activity in front.
+    // The key's own prompt signs; when it signed with no prompt and
+    // nothing to stand on, an explicit prompt shows and the key signs
+    // again. Each signature is held to the sharing decided after it.
+    // -----------------------------------------------------------------
+
+    @Test
+    fun aFallbackSignatureIsReturnedWhenSharingIsUnchangedWhileItsOwnPromptIsOpen() = runTest {
+        rows[ID] = passkey(SharingPolicyType.SELECTED_PEERS)
+        val fallback = fallbackHandler(ownPrompt = true)
+
+        val response = legacySign(fallback)
+
+        assertNull("no error expected: ${response.error?.message}", response.error)
+        assertFallbackSigns(1, explicitPrompts = 0)
+        assertEquals(Base64.getEncoder().encodeToString(SIGNATURE), response.result!!.getString("signature"))
+    }
+
+    @Test
+    fun aFallbackSignatureIsRefusedWhenItsPasskeyTurnsPrivateWhileItsOwnPromptIsOpen() = runTest {
+        rows[ID] = passkey(SharingPolicyType.ALL_PEERS)
+        whilePromptOpen = { rows[ID] = passkey(SharingPolicyType.PRIVATE) }
+
+        val response = legacySign(fallbackHandler(ownPrompt = true))
+
+        assertFallbackSigns(1, explicitPrompts = 0)
+        assertRefused(response)
+    }
+
+    @Test
+    fun aFallbackSignatureIsRefusedWhenThisPeersGrantIsWithdrawnWhileItsOwnPromptIsOpen() = runTest {
+        rows[ID] = passkey(SharingPolicyType.SELECTED_PEERS)
+        whilePromptOpen = { granted = false }
+
+        val response = legacySign(fallbackHandler(ownPrompt = true))
+
+        assertFallbackSigns(1, explicitPrompts = 0)
+        assertRefused(response)
+    }
+
+    @Test
+    fun aFallbackSignatureIsRefusedWhenItsPasskeyIsDeletedWhileItsOwnPromptIsOpen() = runTest {
+        rows[ID] = passkey(SharingPolicyType.ALL_PEERS)
+        whilePromptOpen = { rows.remove(ID) }
+
+        val response = legacySign(fallbackHandler(ownPrompt = true))
+
+        assertFallbackSigns(1, explicitPrompts = 0)
+        assertNoSignature(response)
+    }
+
+    @Test
+    fun aSecondSignatureIsReturnedWhenSharingIsUnchangedWhileTheExplicitPromptIsOpen() = runTest {
+        rows[ID] = passkey(SharingPolicyType.SELECTED_PEERS)
+
+        val response = legacySign(fallbackHandler(ownPrompt = false))
+
+        assertNull("no error expected: ${response.error?.message}", response.error)
+        assertFallbackSigns(2, explicitPrompts = 1)
+        assertEquals(Base64.getEncoder().encodeToString(SIGNATURE), response.result!!.getString("signature"))
+    }
+
+    @Test
+    fun aSecondSignatureIsRefusedWhenItsPasskeyTurnsPrivateAfterTheExplicitPrompt() = runTest {
+        rows[ID] = passkey(SharingPolicyType.ALL_PEERS)
+        whilePromptOpen = { rows[ID] = passkey(SharingPolicyType.PRIVATE) }
+
+        val response = legacySign(fallbackHandler(ownPrompt = false))
+
+        assertFallbackSigns(2, explicitPrompts = 1)
+        assertRefused(response)
+    }
+
+    @Test
+    fun aSecondSignatureIsRefusedWhenThisPeersGrantIsWithdrawnAfterTheExplicitPrompt() = runTest {
+        rows[ID] = passkey(SharingPolicyType.SELECTED_PEERS)
+        whilePromptOpen = { granted = false }
+
+        val response = legacySign(fallbackHandler(ownPrompt = false))
+
+        assertFallbackSigns(2, explicitPrompts = 1)
+        assertRefused(response)
+    }
+
+    @Test
+    fun aSecondSignatureIsRefusedWhenItsPasskeyIsDeletedAfterTheExplicitPrompt() = runTest {
+        rows[ID] = passkey(SharingPolicyType.ALL_PEERS)
+        whilePromptOpen = { rows.remove(ID) }
+
+        val response = legacySign(fallbackHandler(ownPrompt = false))
+
+        assertFallbackSigns(2, explicitPrompts = 1)
+        assertNoSignature(response)
+    }
+
+    /**
+     * A handler with no launcher and an activity in front. With [ownPrompt]
+     * the key's sign shows its own prompt, during which the sharing edit
+     * commits. Without it the key's first sign shows none (that signature
+     * is dropped), the explicit prompt shows, and the edit commits during
+     * the second sign.
+     */
+    private fun fallbackHandler(ownPrompt: Boolean): RequestHandler {
+        mockkStatic(ContextCompat::class)
+        every { ContextCompat.getMainExecutor(any()) } returns mockk(relaxed = true)
+        mockkStatic(BiometricManager::class)
+        every { BiometricManager.from(any<Context>()) } returns mockk(relaxed = true)
+        mockkConstructor(BiometricHelper::class)
+        coEvery {
+            anyConstructed<BiometricHelper>().authenticateWithoutCrypto(any(), any(), any(), any())
+        } coAnswers { arg<(String) -> Unit>(3)("explicit") }
+        var signs = 0
+        coEvery { keystore.sign(ID, any(), any(), any(), any(), any(), any()) } coAnswers {
+            signs++
+            if (ownPrompt) {
+                arg<(String) -> Unit>(6)("own")
+                whilePromptOpen()
+                SIGNATURE
+            } else if (signs == 1) {
+                DROPPED
+            } else {
+                whilePromptOpen()
+                SIGNATURE
+            }
+        }
+        return handler(null).apply { setActivity(mockk<FragmentActivity>(relaxed = true)) }
+    }
+
+    private fun assertFallbackSigns(signs: Int, explicitPrompts: Int) {
+        coVerify(exactly = signs) { keystore.sign(ID, any(), any(), any(), any(), any(), any()) }
+        coVerify(exactly = explicitPrompts) {
+            anyConstructed<BiometricHelper>().authenticateWithoutCrypto(any(), any(), any(), any())
+        }
+    }
+
+    /** A refusal of any kind, and no signature. */
+    private fun assertNoSignature(response: Response) {
+        assertNotNull("a signature was released after its passkey was deleted: ${response.result}", response.error)
+        assertNull(response.result)
+    }
+
+    // -----------------------------------------------------------------
     // Helpers
     // -----------------------------------------------------------------
 
@@ -314,7 +469,8 @@ class PostPromptSharingRecheckTest {
             .put("userVerificationRequired", true)
     )
 
-    private suspend fun legacySign(): Response = call(
+    private suspend fun legacySign(on: RequestHandler = handler): Response = call(
+        on,
         MethodNames.SIGN,
         JSONObject()
             .put("credentialId", ID)
@@ -322,11 +478,13 @@ class PostPromptSharingRecheckTest {
             .put("userVerificationRequired", true)
     )
 
-    private suspend fun call(method: String, params: JSONObject): Response {
+    private suspend fun call(method: String, params: JSONObject): Response = call(handler, method, params)
+
+    private suspend fun call(on: RequestHandler, method: String, params: JSONObject): Response {
         val raw = withContext(
             RequestHandler.servedConnection(SessionBindingProvider { null }, PEER, "usb:one")
         ) {
-            handler.handleRawRequest(Request(id = 1, method = method, params = params).toJson())
+            on.handleRawRequest(Request(id = 1, method = method, params = params).toJson())
         }
         return Response.fromJson(raw)
     }
@@ -338,5 +496,6 @@ class PostPromptSharingRecheckTest {
         const val ALIAS = "xkey_credential_passkey-shared"
         val APPROVED_DER = ByteArray(91) { 3 }
         val SIGNATURE = byteArrayOf(0x30, 0x00)
+        val DROPPED = byteArrayOf(0x30, 0x01)
     }
 }

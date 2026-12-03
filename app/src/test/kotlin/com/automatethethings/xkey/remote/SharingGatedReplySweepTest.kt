@@ -18,10 +18,16 @@ import java.io.File
  */
 class SharingGatedReplySweepTest {
 
-    /** Replies that carry key material: each takes the reply scope baseline. */
+    /**
+     * Replies that carry key material, and the check every result released
+     * after a prompt passes through: each takes the reply scope baseline.
+     */
     private val scoped = mapOf(
         // Returns wrapped_key, the key material itself, to the peer.
-        "handleImportSharedKey" to "returns the wrapped key material"
+        "handleImportSharedKey" to "returns the wrapped key material",
+        // The one check after a prompt: holds the result it releases to the
+        // sharing that check read, through the reply scope's baseline.
+        "releasedAfterPrompt" to "releases what a key made after a prompt, held to the reply scope"
     )
 
     /** Readers whose reply is not the same class, each with its reason. */
@@ -79,7 +85,11 @@ class SharingGatedReplySweepTest {
         // local.hmac: one MAC over the data the peer sent.
         "handleLocalHMAC" to "returns one MAC, never the stored key",
         // local.ecdh: the secret agreed with the public key the peer sent.
-        "handleLocalECDH" to "returns one agreed secret, never the stored key"
+        "handleLocalECDH" to "returns one agreed secret, never the stored key",
+        // local.sign: one signature over the digest the peer sent, released after its prompt.
+        "handleLocalSign" to "returns one signature, never the stored key",
+        // cosign.request: one co-signature over the request the peer sent, released after its prompt.
+        "handleCosignRequest" to "returns one co-signature, never the stored key"
     )
 
     @Test
@@ -133,23 +143,29 @@ class SharingGatedReplySweepTest {
         )
 
         val DECLARATION = Regex(
-            """^    (?:(?:private|internal|public|protected|override|suspend|inline|operator|infix|tailrec|open|abstract|final|data|enum|sealed|inner|companion|const|lateinit|value)\s+)*""" +
+            """^(    )?(?:(?:private|internal|public|protected|override|suspend|inline|operator|infix|tailrec|open|abstract|final|data|enum|sealed|inner|companion|const|lateinit|value)\s+)*""" +
                 """(fun|val|var|class|object|interface)\b\s*(?:<[^>]*>\s*)?(?:\w+\.)?(\w+)?"""
         )
 
         /**
-         * The members declared at class-body depth in [source], by name, with
-         * comments dropped; overloads share one body.
+         * The members declared at class-body depth in [source], and the
+         * file's top-level declarations, by name, with comments dropped;
+         * overloads share one body. A top-level function is its own member,
+         * so a read in it is never put down to the class member above it.
          */
         fun members(source: String): Map<String, String> {
             val bodies = linkedMapOf<String, StringBuilder>()
             var current: StringBuilder? = null
+            // Inside a top-level function, a declaration at class-body depth is one of its locals.
+            var inTopLevelFunction = false
             for (line in source.lines()) {
                 val trimmed = line.trimStart()
                 if (trimmed.startsWith("//") || trimmed.startsWith("*") || trimmed.startsWith("/*")) continue
                 val declared = DECLARATION.find(line)
-                if (declared != null) {
-                    val name = declared.groupValues[2].ifEmpty { "Companion" }
+                val topLevel = declared != null && declared.groupValues[1].isEmpty()
+                if (topLevel) inTopLevelFunction = declared!!.groupValues[2] == "fun"
+                if (declared != null && (topLevel || !inTopLevelFunction)) {
+                    val name = declared.groupValues[3].ifEmpty { "Companion" }
                     current = bodies.getOrPut(name) { StringBuilder() }
                 }
                 current?.appendLine(line.substringBefore(" // "))
