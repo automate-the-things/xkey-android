@@ -24,13 +24,6 @@ import org.junit.Test
 import java.security.MessageDigest
 import java.security.interfaces.RSAPrivateKey
 import java.security.interfaces.RSAPublicKey
-import javax.crypto.Cipher
-import javax.crypto.Mac
-import javax.crypto.spec.IvParameterSpec
-import javax.crypto.spec.SecretKeySpec
-import java.security.spec.MGF1ParameterSpec
-import javax.crypto.spec.OAEPParameterSpec
-import javax.crypto.spec.PSource
 
 /**
  * Proves the software TPM2_MakeCredential against reference vectors and against
@@ -183,7 +176,7 @@ class TpmMakeCredentialTest {
         val name = MessageDigest.getInstance("SHA-256").digest("iak".toByteArray())
         val credential = TpmMakeCredential.make(ek.public as RSAPublicKey, name)
 
-        val recovered = softwareActivateCredential(
+        val recovered = SoftwareTpm.activateCredential(
             ek.private as RSAPrivateKey,
             name,
             credential.credentialBlob,
@@ -200,7 +193,7 @@ class TpmMakeCredentialTest {
         val credential = TpmMakeCredential.make(ek.public as RSAPublicKey, name)
 
         try {
-            softwareActivateCredential(
+            SoftwareTpm.activateCredential(
                 ek.private as RSAPrivateKey,
                 impostor,
                 credential.credentialBlob,
@@ -231,7 +224,7 @@ class TpmMakeCredentialTest {
         // Either the OAEP unwrap fails or the integrity HMAC does; the helper
         // reports both as IllegalStateException.
         assertThrows(IllegalStateException::class.java) {
-            softwareActivateCredential(
+            SoftwareTpm.activateCredential(
                 other.private as RSAPrivateKey,
                 name,
                 credential.credentialBlob,
@@ -257,7 +250,7 @@ class TpmMakeCredentialTest {
         val seed = ByteArray(32) { (it * 7).toByte() }
         val encrypted = TpmMakeCredential.encryptSeed(ek.public as RSAPublicKey, seed)
 
-        assertArrayEquals(seed, unwrapSeed(ek.private as RSAPrivateKey, encrypted, "IDENTITY\u0000"))
+        assertArrayEquals(seed, SoftwareTpm.unwrapSeed(ek.private as RSAPrivateKey, encrypted, "IDENTITY\u0000"))
     }
 
     @Test
@@ -269,74 +262,5 @@ class TpmMakeCredentialTest {
         } catch (e: IllegalArgumentException) {
             assertTrue(e.message!!.contains("name"))
         }
-    }
-
-    // ---------------------------------------------------------------
-    // A software TPM2_ActivateCredential, the inverse of what is under test
-    // ---------------------------------------------------------------
-
-    private fun unwrapSeed(ek: RSAPrivateKey, ciphertext: ByteArray, label: String): ByteArray {
-        val spec = OAEPParameterSpec(
-            "SHA-256", "MGF1", MGF1ParameterSpec.SHA256,
-            PSource.PSpecified(label.toByteArray(Charsets.US_ASCII))
-        )
-        val cipher = Cipher.getInstance("RSA/ECB/OAEPPadding")
-        cipher.init(Cipher.DECRYPT_MODE, ek, spec)
-        return cipher.doFinal(ciphertext)
-    }
-
-    /**
-     * What the desktop's TPM does with the challenge: unwrap the seed, re-derive
-     * the integrity and storage keys from it and the object's own Name, check the
-     * outer HMAC, then decrypt the credential. Every failure (OAEP unwrap,
-     * integrity check, credential decode) surfaces as IllegalStateException.
-     */
-    private fun softwareActivateCredential(
-        ek: RSAPrivateKey,
-        name: ByteArray,
-        credentialBlob: ByteArray,
-        encryptedSecret: ByteArray
-    ): ByteArray = try {
-        activateOrThrow(ek, name, credentialBlob, encryptedSecret)
-    } catch (e: IllegalStateException) {
-        throw e
-    } catch (e: java.security.GeneralSecurityException) {
-        // The OAEP unwrap under a wrong key fails with a provider-specific type.
-        throw IllegalStateException("credential activation failed", e)
-    } catch (e: RuntimeException) {
-        // A garbled seed or blob can fail with an argument or index error.
-        throw IllegalStateException("credential activation failed", e)
-    }
-
-    private fun activateOrThrow(
-        ek: RSAPrivateKey,
-        name: ByteArray,
-        credentialBlob: ByteArray,
-        encryptedSecret: ByteArray
-    ): ByteArray {
-        val seed = unwrapSeed(ek, encryptedSecret, "IDENTITY\u0000")
-
-        val hmacSize = ((credentialBlob[0].toInt() and 0xFF) shl 8) or (credentialBlob[1].toInt() and 0xFF)
-        val outerHmac = credentialBlob.copyOfRange(2, 2 + hmacSize)
-        val encIdentity = credentialBlob.copyOfRange(2 + hmacSize, credentialBlob.size)
-
-        val hmacKey = TpmMakeCredential.kdfa(TpmAlg.SHA256, seed, "INTEGRITY", null, null, 256)
-        val mac = Mac.getInstance("HmacSHA256").apply {
-            init(SecretKeySpec(hmacKey, "HmacSHA256"))
-        }
-        mac.update(encIdentity)
-        mac.update(name)
-        check(MessageDigest.isEqual(mac.doFinal(), outerHmac)) { "credential integrity check failed" }
-
-        val symKey = TpmMakeCredential.kdfa(TpmAlg.SHA256, seed, "STORAGE", name, null, 128)
-        val cipher = Cipher.getInstance("AES/CFB/NoPadding")
-        cipher.init(
-            Cipher.DECRYPT_MODE,
-            SecretKeySpec(symKey, "AES"),
-            IvParameterSpec(ByteArray(16))
-        )
-        val credential2B = cipher.doFinal(encIdentity)
-        val size = ((credential2B[0].toInt() and 0xFF) shl 8) or (credential2B[1].toInt() and 0xFF)
-        return credential2B.copyOfRange(2, 2 + size)
     }
 }
