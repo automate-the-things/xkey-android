@@ -14,6 +14,8 @@
  */
 package com.automatethethings.xkey.usb
 
+import android.app.Application
+import android.provider.Settings
 import com.automatethethings.xkey.testing.ReleaseMocks
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
@@ -41,6 +43,10 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
 import java.util.concurrent.atomic.AtomicReference
 
 /**
@@ -52,7 +58,11 @@ import java.util.concurrent.atomic.AtomicReference
  * The repository runs on a real file-backed Preferences DataStore; the
  * [AuditLogger] singleton gets a mock DAO and an unconfined scope, as in
  * `AuditLoggerDispatchTest`, so entries are captured synchronously.
+ * Robolectric supplies `Settings.Global`, so a case can set USB debugging:
+ * the TCP pairing server follows it, the setting's audit never does.
  */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], application = Application::class)
 class UsbHsmSettingsAuditTest {
     @get:Rule
     val releaseMocks = ReleaseMocks()
@@ -110,6 +120,36 @@ class UsbHsmSettingsAuditTest {
         assertEquals(2, inserted.size)
         assertChange(inserted[0], "tcpPairing", "false", "true")
         assertChange(inserted[1], "tcpPairing", "true", "false")
+    }
+
+    @Test
+    fun `every enable of TCP pairing is audited`() = runBlocking {
+        repository.setTcpHsmEnabled(true)
+        repository.setTcpHsmEnabled(false)
+        repository.setTcpHsmEnabled(true)
+
+        assertEquals(3, inserted.size)
+        assertChange(inserted[0], "tcpPairing", "false", "true")
+        assertChange(inserted[1], "tcpPairing", "true", "false")
+        assertChange(inserted[2], "tcpPairing", "false", "true")
+    }
+
+    @Test
+    fun `enabling TCP pairing is audited whatever USB debugging says`() = runBlocking {
+        val resolver = RuntimeEnvironment.getApplication().contentResolver
+        Settings.Global.putInt(resolver, Settings.Global.ADB_ENABLED, 0)
+        assertEquals(0, Settings.Global.getInt(resolver, Settings.Global.ADB_ENABLED, -1))
+        repository.setTcpHsmEnabled(true)
+
+        Settings.Global.putInt(resolver, Settings.Global.ADB_ENABLED, 1)
+        repository.setTcpHsmEnabled(false)
+        repository.setTcpHsmEnabled(true)
+
+        assertEquals(true, repository.getSettings().tcpHsmEnabled)
+        assertEquals(3, inserted.size)
+        assertChange(inserted[0], "tcpPairing", "false", "true")
+        assertChange(inserted[1], "tcpPairing", "true", "false")
+        assertChange(inserted[2], "tcpPairing", "false", "true")
     }
 
     @Test
