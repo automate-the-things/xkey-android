@@ -85,7 +85,7 @@ class AppLockMachine(private val clock: () -> Long) {
             field = coerceIdleTimeout(value)
         }
 
-    /** Whether the screen turning off locks the app (stored setting, see AppLockSettings). */
+    /** Whether the screen turning off locks the app ([screenOff]; the stored setting, see AppLockSettings). */
     @Volatile
     var lockOnScreenOff: Boolean = true
 
@@ -119,6 +119,12 @@ class AppLockMachine(private val clock: () -> Long) {
         notify(LockTransition(AppLockState.UNLOCKED, null))
         true
     }
+
+    /**
+     * The screen turned off: locks with [LockReason.SCREEN_OFF] when
+     * [lockOnScreenOff] is set. Returns true when it locked.
+     */
+    fun screenOff(): Boolean = lockOnScreenOff && lock(LockReason.SCREEN_OFF)
 
     /** Records user activity: the idle period starts again from now. */
     fun touch() {

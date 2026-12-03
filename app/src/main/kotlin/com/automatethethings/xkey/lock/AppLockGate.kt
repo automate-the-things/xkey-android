@@ -17,7 +17,10 @@ package com.automatethethings.xkey.lock
 
 import android.app.Activity
 import android.app.Application
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -26,6 +29,7 @@ import android.view.KeyboardShortcutGroup
 import android.view.Menu
 import android.view.MotionEvent
 import android.view.Window
+import androidx.core.content.ContextCompat
 import com.automatethethings.xkey.credential.ui.CredentialSelectorActivity
 import com.automatethethings.xkey.ui.AppLockActivity
 import com.automatethethings.xkey.ui.CryptoSigningActivity
@@ -51,6 +55,8 @@ import java.lang.ref.WeakReference
  *   and the credential provider, which keep working while the app is locked,
  *   and the lock screen itself. The gate never touches them, so a lock never
  *   cancels a running prompt.
+ * - The screen turning off locks the app when the stored setting asks for it
+ *   ([registerScreenOffReceiver], [AppLockMachine.screenOff]).
  */
 object AppLockGate : Application.ActivityLifecycleCallbacks {
 
@@ -81,6 +87,40 @@ object AppLockGate : Application.ActivityLifecycleCallbacks {
     private var watched: AppLockMachine? = null
 
     private val idleCheck = Runnable { checkIdleInFront() }
+
+    /** Locks on [Intent.ACTION_SCREEN_OFF] when the machine's switch is on. */
+    private val screenOffReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (intent.action == Intent.ACTION_SCREEN_OFF) AppLock.machine.screenOff()
+        }
+    }
+
+    private var screenOffRegistered = false
+
+    /**
+     * Listens for the screen turning off. The action cannot be declared in the
+     * manifest, so the application registers this at start; a second call is
+     * a no-op.
+     */
+    @Synchronized
+    fun registerScreenOffReceiver(context: Context) {
+        if (screenOffRegistered) return
+        ContextCompat.registerReceiver(
+            context.applicationContext,
+            screenOffReceiver,
+            IntentFilter(Intent.ACTION_SCREEN_OFF),
+            ContextCompat.RECEIVER_NOT_EXPORTED
+        )
+        screenOffRegistered = true
+    }
+
+    /** Stops listening for the screen turning off; tests only need this. */
+    @Synchronized
+    fun unregisterScreenOffReceiver(context: Context) {
+        if (!screenOffRegistered) return
+        runCatching { context.applicationContext.unregisterReceiver(screenOffReceiver) }
+        screenOffRegistered = false
+    }
 
     private val onLockTransition: (LockTransition) -> Unit = { transition ->
         if (transition.state == AppLockState.LOCKED) handler.post { gateFront() }
