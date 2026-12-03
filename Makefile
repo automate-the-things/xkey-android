@@ -4,7 +4,7 @@
 	lint lint-gates android-lint actionlint closing-links-test security trivy-fs ci ci-fast install-tools \
 	tools-check tools-check-trivy tools-check-actionlint tools-check-gradle \
 	deps-check deps-check-test docker-build docker-build-toolchain docker-build-it \
-	docker-run toolchain-image it-image toolchain-image-id it-image-id device-check coverage it-jvm-test \
+	docker-run toolchain-image it-image toolchain-image-id it-image-id device-check coverage it-jvm-test it-jvm-test-shard \
 	reaper-test revert-red-main-test code-review-test runner-select-test ci-tier-test build-image-test image-tag-test fetch-test apt-retry-test in-toolchain-image-test gradle-retry-test ci-verify-signatures-test release-check
 
 .DEFAULT_GOAL := help
@@ -64,7 +64,7 @@ COMPOSE := TOOLCHAIN_IMAGE=$$($(IMAGE_TAG) toolchain $(IMAGE_NAMESPACE)) IT_IMAG
 	docker compose -f $(DEVCONTAINER)/compose.yaml
 # APT_PROXY comes from the caller's environment.
 DOCKER_BUILD := DOCKER_BUILDKIT=1 docker build -f $(DEVCONTAINER)/Dockerfile \
-	--build-arg BASE_IMAGE=$(BASE_IMAGE) --build-arg APT_PROXY=$(DEVCACHE_APT_PROXY)
+	--build-arg BASE_IMAGE=$(BASE_IMAGE) --build-arg GOLANG_IMAGE=$(GOLANG_IMAGE) --build-arg APT_PROXY=$(DEVCACHE_APT_PROXY)
 
 help: ## Show this help
 	@echo "xKey Android Build Targets"
@@ -260,6 +260,7 @@ DOCKER_BUILD_IMAGE = env $(DOCKER_BUILD) --label "ci.image.repository=$${tag%%:*
 	$(if $(filter integration,$(2)),--build-arg "APK_INDEX_SUM=$${APK_INDEX_SUM:-}" --build-arg "APT_INDEX_SUM=$${APT_INDEX_SUM:-}")
 reuse_or_build = if [ "$(IMAGE_FRESH)" = true ]; then \
 		case "$(BASE_IMAGE)" in *@sha256:*) ;; *) echo "BASE_IMAGE=$(BASE_IMAGE) is not pinned by digest (scripts/tool-pins.sh)"; exit 1 ;; esac; \
+		case "$(GOLANG_IMAGE)" in *@sha256:*) ;; *) echo "GOLANG_IMAGE=$(GOLANG_IMAGE) is not pinned by digest (scripts/tool-pins.sh)"; exit 1 ;; esac; \
 		iid="$(IMAGE_ID_DIR)/$(1).iid"; mkdir -p "$(IMAGE_ID_DIR)" && rm -f "$$iid" \
 			&& ./scripts/build-image.sh --keep-name "$$tag" "$$iid" $(DOCKER_BUILD_IMAGE) --pull --no-cache; \
 	else \
@@ -319,6 +320,16 @@ IT_PROJECT ?= xkey-android-it
 it-jvm-test: $(if $(filter sha256:%,$(IT_IMAGE)),,docker-build-it) ## Run the JVM unit suite in the hardened integration image (no device)
 	$(COMPOSE) -p $(IT_PROJECT) run --rm integration \
 		sh -c 'cp -R /src /tmp/src && cd /tmp/src && exec make test'
+
+# One CI shard of it-jvm-test: the JVM unit suite's shard IT_SHARD (0-based) of
+# IT_SHARDS, through `make test-shard`, in the same hardened integration
+# service. CI runs the IT_SHARDS shards as parallel jobs, each under its own
+# IT_PROJECT, so their compose stacks never collide on one host.
+IT_SHARDS ?= 3
+it-jvm-test-shard: $(if $(filter sha256:%,$(IT_IMAGE)),,docker-build-it) ## Run shard IT_SHARD=<i> of IT_SHARDS (default 3) of the JVM unit suite in the hardened integration image (no device)
+	@case "$(IT_SHARD)" in ''|*[!0-9]*) echo "usage: make it-jvm-test-shard IT_SHARD=<0..$$(($(IT_SHARDS) - 1))> [IT_SHARDS=$(IT_SHARDS)]"; exit 2;; esac
+	$(COMPOSE) -p $(IT_PROJECT) run --rm integration \
+		sh -c 'cp -R /src /tmp/src && cd /tmp/src && exec make test-shard TEST_SHARD=$(IT_SHARD) TEST_SHARDS=$(IT_SHARDS)'
 
 ci-fast: lint lint-gates build test ## Everything CI runs except the security scan
 

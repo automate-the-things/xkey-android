@@ -5,7 +5,7 @@
 # main and a dispatch on main only: it builds the toolchain image once per
 # content hash and pushes it to ghcr.io/<owner>/<repo>/toolchain:<hash>-main
 # with the workflow GITHUB_TOKEN (packages: write on that job alone). Here
-# (adapted: every job that builds the toolchain image, so image, lint, build,
+# (adapted: every job that builds the toolchain image, so lint, build,
 # unit-tests, coverage and lint-gates) takes `packages: read`, and its pull
 # step (scripts/ci-image-cache.sh v5) resolves that tag to its digest and
 # pulls the image BY DIGEST; on a hit the toolchain build step does not run.
@@ -39,7 +39,19 @@
 # run. With no merge queue a draft still fails CI Gate as in v1.70. A held
 # run that is not a draft is unchanged. (adapted: no `verdict` here; a
 # `hold` output that starts `draft` is a held draft.)
-# v1.72: not applicable; the template's ci.yml has no v1.72 change.
+# v1.72 (2026-12-02): a push to main on github.com skips its test jobs when a
+# successful merge_group run of this workflow on the same commit has a green
+# CI Gate and Integration job; the guard records it as `proof` and CI Gate
+# passes on the skips. A failed read or no such run leaves the full tier
+# running. (adapted: this file has no schedule guard and no `verdict`, so
+# preflight's step `Main push proof (v1.72)` outputs `proof` alone; it runs
+# on every event that is not held and makes a call only on a push to main
+# on github.com. Off github.com no proof is read, and the template's tree
+# proof is not taken. Lint, Build, Unit tests, Coverage, Lint Gates and
+# Integration skip on a proof; CI Gate reads a skip as passed only on a push
+# to main with a proof, never for Soak. The Integration jobs are the
+# Integration matrix's shards, every one green.
+# scripts/testdata/main-proof-tests.py holds the cases.)
 # v1.71: not applicable; the template's ci.yml has no v1.71 change.
 # v1.70 (2026-12-01, a P1 review finding on v1.67's CI Gate): a held run
 # passed CI Gate whatever CI_MERGE_QUEUE said, so where main requires no
@@ -289,7 +301,7 @@
 # job shares, so no job leases, locks or reaps images.
 #
 # Tiers. A pull request runs the fast tier: lint, build and the unit suite
-# with coverage (the image job), the repository's own gates (lint-gates) and
+# with coverage (their own jobs), the repository's own gates (lint-gates) and
 # the changed-files detection with the architecture gate (preflight).
 # Integration is the full tier (CI_FULL_TIER, v1.67): the merge_group run, a
 # push to main, a workflow_dispatch run and a PR labelled ci:full, never a
@@ -437,7 +449,7 @@ jobs:
   # A PR whose every changed file matches DOCS_ONLY_PATTERN runs lint only; build and make coverage are skipped. Off pull_request, or
   # on a ci:full PR, docs_only is always false. Any doubt (a failed diff, an
   # empty list) reads as false, so the tier fails toward running the tests.
-  # Preflight: the changed-files detection the image job reads (docs_only),
+  # Preflight: the changed-files detection the stage jobs read (docs_only),
   # then the architecture gate, the repository's layering rules as source
   # checks with grep on the runner's shell, not a stage. Lint-class checks,
   # so the job stays on the PR tier.
@@ -459,7 +471,7 @@ jobs:
     # it runs inside this job, after runs-on is resolved: a label with a quote
     # would break fromJSON when the job is scheduled, and any other bad label
     # would leave preflight waiting for a runner that does not exist. The
-    # checked labels reach the image jobs and CI Gate through this job's
+    # checked labels reach the stage jobs and CI Gate through this job's
     # runner and runner_docker outputs.
     # v1.66: under `balanced`, a merge_group run is placed like a trusted
     # same-repository pull request: CI_PREFLIGHT_RUNS_ON, otherwise
@@ -482,6 +494,9 @@ jobs:
       integration_paths: ${{ steps.diff.outputs.integration_paths }}   # v1.76
       # v1.67: why a pull_request run is held; empty when it is not.
       hold: ${{ steps.hold.outputs.reason }}
+      # v1.72: on a push to main, the id of the merge_group run that proves
+      # this commit; empty on every other run and when nothing proves it.
+      proof: ${{ steps.guard.outputs.proof }}
       # v1.48: runs-on JSON, read as fromJSON(needs.preflight.outputs.runner_docker)
       # by every job that builds or runs images and as
       # fromJSON(needs.preflight.outputs.runner) by CI Gate.
@@ -540,6 +555,80 @@ jobs:
           echo "draft: $draft; mergeable_state: ${state:-not read}; labels: $(tr '\n' ' ' <<<"$labels")"
           if [ -n "$reason" ]; then echo "::notice::held: $reason; every job skips and CI Gate reports HELD"; fi
           echo "reason=$reason" >> "$GITHUB_OUTPUT"
+
+      # v1.72: the merge queue's proof for a push to main. The merge queue
+      # moves main to the commit its merge_group run tested, so a push run's
+      # SHA is that run's head_sha. When the newest successful merge_group
+      # run of this workflow on this very commit has a green CI Gate and
+      # every Integration job (each shard) green, the step records its id as
+      # `proof`: every test job skips and CI Gate passes on the skips. A read
+      # that is not 200, no job credential or no such run leaves `proof` empty, and
+      # the full tier runs. Any other event, and a forge that is not
+      # github.com, is never proven and makes no call. The step checks
+      # nothing out, so no repository code runs beside the job credential.
+      # (adapted: the template's schedule guard; this file has none and no
+      # `verdict`, so the step outputs `proof` alone.)
+      - name: Main push proof (v1.72)
+        id: guard
+        if: ${{ steps.hold.outputs.reason == '' }}   # v1.67
+        env:
+          SERVER: ${{ github.server_url }}
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          SHA: ${{ github.sha }}
+          # github.com's REST API: this workflow's own runs, and a run's jobs.
+          GH_RUNS_API: ${{ github.api_url }}/repos/${{ github.repository }}/actions/workflows/ci.yml/runs
+          GH_REPO_API: ${{ github.api_url }}/repos/${{ github.repository }}
+          JOB_TOKEN: ${{ github.token }}
+        run: |
+          set -uo pipefail
+          # get <credential> <url> <file>: 0 on a 200 reply, saved in <file>.
+          # The credential reaches curl as a header from a file descriptor, never on
+          # its command line.
+          get() {
+            [ "$(curl -sS --max-time 30 -o "$3" -w '%{http_code}' \
+              -H @<(printf 'Authorization: Bearer %s\n' "$1") \
+              -H 'Accept: application/vnd.github+json' "$2")" = 200 ]
+          }
+          # mgproof <credential>: sets PROOF to the id of the newest successful
+          # merge_group run of this workflow on this very commit whose CI Gate
+          # and Integration jobs all succeeded (at least one of each). It
+          # returns 1 when a reply is not 200 or has no run list, and 0 with
+          # PROOF empty when no run proves the commit.
+          mgproof() {
+            local id
+            PROOF=
+            get "$1" "$GH_RUNS_API?event=merge_group&head_sha=$SHA&status=success&per_page=20" "$RUNNER_TEMP/mg.json" || return 1
+            jq -e '.workflow_runs | type == "array"' "$RUNNER_TEMP/mg.json" >/dev/null || return 1
+            while read -r id; do
+              get "$1" "$GH_REPO_API/actions/runs/$id/jobs?per_page=100" "$RUNNER_TEMP/j.json" || return 1
+              if jq -e '(.jobs | map(select(.name == "CI Gate")) | length > 0 and all(.conclusion == "success"))
+                        and (.jobs | map(select(.name | startswith("Integration"))) | length > 0 and all(.conclusion == "success"))' \
+                   "$RUNNER_TEMP/j.json" >/dev/null; then
+                PROOF=$id
+                echo "commit $SHA: merge_group run $id has a green CI Gate and full tier"
+                return 0
+              fi
+            done < <(jq -r '[.workflow_runs[] | select(.event == "merge_group" and .head_sha == env.SHA and .conclusion == "success") | .id] | sort | reverse | .[]' "$RUNNER_TEMP/mg.json")
+            echo "commit $SHA: no successful merge_group run with a green CI Gate and full tier"
+          }
+          PROOF=
+          if [ "$EVENT" != push ] || [ "$REF" != refs/heads/main ]; then
+            echo "$EVENT on $REF: not a push to main, so no proof is read"
+          elif [ "$SERVER" != https://github.com ]; then
+            echo "not github.com: no merge queue, so no proof is read and the full tier runs"
+          elif [ -z "$JOB_TOKEN" ]; then
+            echo "::warning::no job credential: the proof could not be read: the full tier runs"
+          elif mgproof "$JOB_TOKEN"; then
+            if [ -n "$PROOF" ]; then
+              echo "::notice::this commit already has a green full tier in merge_group run $PROOF: the test jobs skip, and CI Gate passes on it"
+            fi
+          else
+            PROOF=
+            echo "::warning::the merge_group proof could not be read: the full tier runs"
+          fi
+          echo "proof: ${PROOF:-none}"
+          echo "proof=$PROOF" >> "$GITHUB_OUTPUT"
 
       # v1.54 runner outputs (v1.59 short listings): the pool this
       # repository uses less, GitHub-hosted ubuntu-latest or the self-hosted
@@ -955,55 +1044,55 @@ jobs:
           cp .github/workflows/ci.yml "$d/ci.yml"
           cp .github/workflows/automerge.yml "$d/automerge.yml"
           python3 -I "$d/testdata/hold-tests.py"
+      # v1.72: the main push proof step against a fake Actions API, CI Gate's
+      # proven skips, and the test jobs' `if:` on a proof, each run under bash;
+      # the Integration matrix and its Makefile shard target.
+      - name: CI main push proof tests
+        if: ${{ steps.hold.outputs.reason == '' }}   # v1.67
+        run: python3 -I scripts/testdata/main-proof-tests.py .github/workflows/ci.yml Makefile
 
-  # Every stage runs in the project's own devcontainer image and no other. One
-  # image job builds the images once from build/docker/devcontainer/Dockerfile
-  # at this commit (`make docker-build`) and runs each stage's `make` target in
-  # the toolchain image as its own step, through scripts/in-toolchain-image.sh,
-  # which copies the checkout into the container: a runner reaches its daemon
-  # through a socket, so a bind mount would resolve on the daemon's host. A
-  # failed step names its stage; `if: !cancelled()` runs every stage after a
-  # failed one, so one run reports them all.
+  # Every stage runs in the project's own devcontainer image and no other.
+  # Each job below pulls the toolchain image from the registry cache by
+  # digest or builds it from build/docker/devcontainer/Dockerfile at this
+  # commit (`make docker-build-toolchain`), and runs its stage's `make` target
+  # in that image, by ID, through scripts/in-toolchain-image.sh, which copies
+  # the checkout into the container: a runner reaches its daemon through a
+  # socket, so a bind mount would resolve on the daemon's host. Integration
+  # and Soak build the integration image instead.
   #
   # No job installs a toolchain or a tool on the runner: the image's pin file
   # (scripts/tool-pins.sh) decides every version, and the Makefile carries
   # every flag set, so CI runs the developers' targets. build, test and lint
-  # run with no network, on the image's dependency cache; security and
-  # deps-check get one (IN_IMAGE_NETWORK=bridge) for the vulnerability
-  # databases and the dependency repositories.
-  #
-  # lint, deps-check, build and coverage are the PR tier and run on every
-  # event.
-  #
-  # The job reads the base image's package index into APT_INDEX_SUM, which
-  # the integration image's tag hashes and its build takes as a build
-  # argument. A new package release, a CVE fix among them, changes the tag,
-  # so the next run rebuilds the image rather than reuse a cached one with
-  # the old package.
+  # run with no network, on the image's dependency cache.
   #
   # No step and no make target prints a credential, the job environment
   # (`env`, `printenv`, `set -x`) or a matched line: lint steps and `make
   # check-public-literals` report path and line only.
   #
   # Runner: preflight's runner_docker, GitHub-hosted ubuntu-latest or the
-  # self-hosted bigdisk-docker pool, both with Docker. The cold image
-  # builds (no layer cache survives a run) and the stages fit 150 minutes.
-  image:
-    name: Devcontainer image [toolchain image]
+  # self-hosted bigdisk-docker pool, both with Docker. No layer cache
+  # survives a run, so each job's timeout holds a cold image build.
+  #
+  # 2026-12-03: no Devcontainer image job. It built the toolchain image that
+  # each job below pulls or builds again and ran no stage of its own (its one
+  # remaining stage step, a docs-only releasability test, named no target and
+  # never ran), so it only held a runner. `make security`, `make deps-check`
+  # and the integration image's trivy scan run in scans.yml, unchanged.
+  #
+  # make lint (Android lint, lintDebug with abortOnError) in its own job, in
+  # parallel with the others. A lint-class check: it runs on a docs-only PR.
+  lint:
+    name: Lint [toolchain image]
     runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner_docker) || 'bigdisk' }}   # v1.48
-    needs: preflight
-    # v1.67: never on a held run (preflight's hold reason set).
-    if: ${{ needs.preflight.outputs.hold == '' }}
-    timeout-minutes: 120
+    needs: preflight   # v1.48: reads runner_docker
+    if: ${{ !github.event.pull_request.draft && needs.preflight.outputs.proof == '' }}
+    timeout-minutes: 75       # a cold toolchain image build, then Android lint
     env:
       CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
-      # The cache volumes' trust class. Only a push to main writes the caches
-      # main's build reads; every other event, pull requests included, gets
-      # the `pr` set.
       CI_CACHE_CLASS: ${{ github.event_name == 'push' && 'main' || 'pr' }}
-      # No cache volumes. Gradle reads every dependency from the image's read-only cache
-      # (GRADLE_RO_DEP_CACHE) and each stage gets a fresh, writable Gradle home
-      # that goes with its container (scripts/in-toolchain-image.sh), so no cache outlives a stage and trim-ci-caches.sh finds none.
+      # No cache volumes: Gradle reads every dependency from the image's
+      # read-only cache and each stage gets a fresh Gradle home that goes
+      # with its container (scripts/in-toolchain-image.sh).
       CI_CACHE: 'off'
     permissions:            # v1.77: packages: read pulls the toolchain image from ghcr.io
       contents: read
@@ -1011,10 +1100,10 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
-      # Mask the forge credentials before any other step. A runner that injects
-      # them does so as plain environment, which the log does not mask by itself,
-      # and the token sits inside GIT_CONFIG_KEY_0's URL, so it is masked alone
-      # as well.
+      # Mask the forge credentials before any other step. A runner that
+      # injects them does so as plain environment, which the log does not
+      # mask by itself, and the secret sits inside GIT_CONFIG_KEY_0's URL, so
+      # it is masked alone as well.
       - name: Mask the forge credentials
         run: |
           for v in GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; do
@@ -1023,7 +1112,6 @@ jobs:
             echo "::add-mask::$val"
             case $val in *://*:*@*) t=${val#*://}; t=${t%%@*}; echo "::add-mask::${t#*:}" ;; esac
           done
-
 
       # A hosted runner is a fresh VM per job, so nothing removed here is
       # shared. The host's .NET, Android SDK and GHC go (the stages use the
@@ -1036,117 +1124,8 @@ jobs:
           docker image prune --all --force
           df -h /
 
-      # 2026-12-02: the toolchain image alone. The integration image is the
-      # integration job's (named and built there), so this job reads no
-      # package index and names no integration image.
-      # Host tuning a test needs goes here; the container shares the runner's
-      # kernel.
-
-      # No build secret. The image's Gradle
-      # dependencies come from public Maven repositories, so no forge
-      # credential is written to a file or reaches the build.
-      # Every later step runs the image by ID: on a trusted run the ID the fresh build wrote,
-      # else the ID the tag names now. TOOLCHAIN_IMAGE holds the
-      # ID from here on.
-      # v1.77: the toolchain image from ghcr.io first, by digest
-      # (toolchain-image.yml publishes it from main; scripts/ci-image-cache.sh
-      # v5). A hit names TOOLCHAIN_IMAGE, by ID as below, and the build step
-      # does not run; a miss, and every trusted run (IMAGE_FRESH), builds as
-      # before.
-      - name: Pull the toolchain image from the registry cache
-        id: tcache
-        env:
-          GHCR_TOKEN: ${{ github.server_url == 'https://github.com' && secrets.GITHUB_TOKEN || '' }}   # v1.77: packages: read
-          IMAGE_ID_DIR: ${{ runner.temp }}/image-ids
-        run: |
-          if scripts/ci-image-cache.sh pull; then
-            tc=$(make -s toolchain-image-id)
-            echo "toolchain image $(make -s toolchain-image) = $tc (pulled)"
-            echo "TOOLCHAIN_IMAGE=$tc" >> "$GITHUB_ENV"
-            echo "hit=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "::notice title=toolchain-image::no cached toolchain image for this hash; this job builds it"
-          fi
-
-      - name: Build the toolchain image
-        if: ${{ steps.tcache.outputs.hit != 'true' }}   # v1.77
-        env:
-          IMAGE_ID_DIR: ${{ runner.temp }}/image-ids
-        run: |
-          make docker-build-toolchain
-          tc=$(make -s toolchain-image-id)
-          echo "toolchain image $(make -s toolchain-image) = $tc"
-          echo "TOOLCHAIN_IMAGE=$tc" >> "$GITHUB_ENV"
-
-      # Bound this repo's cache volumes on the host before the stages add to
-      # them. It never fails the job.
-      - name: Trim the CI caches
-        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' }}
-        run: scripts/trim-ci-caches.sh "$CI_STACK_PREFIX" "$TOOLCHAIN_IMAGE"
-
-      # 2026-12-02: make lint, make build and the unit suite run in their
-      # own jobs beside this one (lint, build, unit-tests, coverage below).
-
-      # A docs-only PR skips make coverage, so it runs the releasability test
-      # alone; any other run gets it from make coverage. RELEASABILITY_TEST
-      # names a make target; it is empty here (no such test), so this step is skipped.
-      - name: Releasability test (docs-only PR)
-        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && env.RELEASABILITY_TEST != '' && needs.preflight.outputs.docs_only == 'true' }}
-        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make $RELEASABILITY_TEST"
-
-      # Ruling 742 (1): `make security`, `make deps-check` and `trivy image
-      # (integration image)` left this job. Each reads an advisory database or
-      # the dependency repositories, whose answer changes with no change to
-      # the tree. scans.yml runs them on main with the same commands and opens
-      # or updates ONE issue on a finding.
-
-      - name: Tear down
-        if: always()
-        run: |
-          rm -f "$RUNNER_TEMP/gomodauth.env" it-image.tar
-          rm -rf "$RUNNER_TEMP/image-ids"
-
-  # 2026-12-02: make lint (Android lint, lintDebug with abortOnError) in its
-  # own job, in parallel with the image job and the others. A lint-class
-  # check: it runs on a docs-only PR, as it did in the image job. Each of
-  # the jobs below builds or reuses the toolchain image as lint-gates does
-  # and runs it by ID.
-  lint:
-    name: Lint [toolchain image]
-    runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner_docker) || 'bigdisk' }}   # v1.48
-    needs: preflight   # v1.48: reads runner_docker
-    if: ${{ !github.event.pull_request.draft }}
-    timeout-minutes: 75       # a cold toolchain image build, then Android lint
-    env:
-      CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
-      CI_CACHE_CLASS: ${{ github.event_name == 'push' && 'main' || 'pr' }}
-      CI_CACHE: 'off'         # as in the image job
-    permissions:            # v1.77: packages: read pulls the toolchain image from ghcr.io
-      contents: read
-      packages: read
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-
-      # Mask the forge credentials before any other step (as above).
-      - name: Mask the forge credentials
-        run: |
-          for v in GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; do
-            val=${!v:-}
-            [ -n "$val" ] || continue
-            echo "::add-mask::$val"
-            case $val in *://*:*@*) t=${val#*://}; t=${t%%@*}; echo "::add-mask::${t#*:}" ;; esac
-          done
-
-      # As in the image job.
-      - name: Free runner disk
-        if: ${{ runner.environment == 'github-hosted' }}
-        run: |
-          df -h /
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup
-          docker image prune --all --force
-          df -h /
-
-      # The toolchain image alone, run by ID (as in the image job).
+      # The toolchain image alone, run by ID: TOOLCHAIN_IMAGE holds the ID
+      # from here on.
       # v1.77: the toolchain image from ghcr.io first, by digest
       # (toolchain-image.yml publishes it from main; scripts/ci-image-cache.sh
       # v5). A hit names TOOLCHAIN_IMAGE, by ID as below, and the build step
@@ -1188,24 +1167,24 @@ jobs:
 
   # 2026-12-02: make build (the debug APK, assembleDebug) in its own job.
   # A release build needs signing credentials, which CI is not given. A
-  # docs-only PR skips it, as it did in the image job.
+  # docs-only PR skips it.
   build:
     name: Build [toolchain image]
     runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner_docker) || 'bigdisk' }}   # v1.48
     needs: preflight   # v1.48: reads runner_docker
-    if: ${{ !github.event.pull_request.draft && needs.preflight.outputs.docs_only != 'true' }}
+    if: ${{ !github.event.pull_request.draft && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.proof == '' }}
     timeout-minutes: 75       # a cold toolchain image build, then assembleDebug
     env:
       CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
       CI_CACHE_CLASS: ${{ github.event_name == 'push' && 'main' || 'pr' }}
-      CI_CACHE: 'off'         # as in the image job
+      CI_CACHE: 'off'         # as in the lint job
     permissions:            # v1.77: packages: read pulls the toolchain image from ghcr.io
       contents: read
       packages: read
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
-      # Mask the forge credentials before any other step (as above).
+      # Mask the forge credentials before any other step (as in the lint job).
       - name: Mask the forge credentials
         run: |
           for v in GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; do
@@ -1215,7 +1194,7 @@ jobs:
             case $val in *://*:*@*) t=${val#*://}; t=${t%%@*}; echo "::add-mask::${t#*:}" ;; esac
           done
 
-      # As in the image job.
+      # As in the lint job.
       - name: Free runner disk
         if: ${{ runner.environment == 'github-hosted' }}
         run: |
@@ -1224,7 +1203,7 @@ jobs:
           docker image prune --all --force
           df -h /
 
-      # The toolchain image alone, run by ID (as in the image job).
+      # The toolchain image alone, run by ID (as in the lint job).
       # v1.77: the toolchain image from ghcr.io first, by digest
       # (toolchain-image.yml publishes it from main; scripts/ci-image-cache.sh
       # v5). A hit names TOOLCHAIN_IMAGE, by ID as below, and the build step
@@ -1269,12 +1248,12 @@ jobs:
   # whose top-level name hashes to the shard (app/build.gradle.kts), so every
   # class runs in exactly one shard, in 4 test JVMs. Each shard uploads its
   # JaCoCo data, and shard 0 the class trees too, for the coverage job. A
-  # docs-only PR skips it, as it skipped make coverage in the image job.
+  # docs-only PR skips it.
   unit-tests:
     name: Unit tests [shard ${{ matrix.shard }}]
     runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner_docker) || 'bigdisk' }}   # v1.48
     needs: preflight   # v1.48: reads runner_docker
-    if: ${{ !github.event.pull_request.draft && needs.preflight.outputs.docs_only != 'true' }}
+    if: ${{ !github.event.pull_request.draft && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.proof == '' }}
     timeout-minutes: 75       # a cold toolchain image build, then a sixth of the suite
     strategy:
       fail-fast: false
@@ -1283,14 +1262,14 @@ jobs:
     env:
       CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
       CI_CACHE_CLASS: ${{ github.event_name == 'push' && 'main' || 'pr' }}
-      CI_CACHE: 'off'         # as in the image job
+      CI_CACHE: 'off'         # as in the lint job
     permissions:            # v1.77: packages: read pulls the toolchain image from ghcr.io
       contents: read
       packages: read
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
-      # Mask the forge credentials before any other step (as above).
+      # Mask the forge credentials before any other step (as in the lint job).
       - name: Mask the forge credentials
         run: |
           for v in GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; do
@@ -1300,7 +1279,7 @@ jobs:
             case $val in *://*:*@*) t=${val#*://}; t=${t%%@*}; echo "::add-mask::${t#*:}" ;; esac
           done
 
-      # As in the image job.
+      # As in the lint job.
       - name: Free runner disk
         if: ${{ runner.environment == 'github-hosted' }}
         run: |
@@ -1309,7 +1288,7 @@ jobs:
           docker image prune --all --force
           df -h /
 
-      # The toolchain image alone, run by ID (as in the image job).
+      # The toolchain image alone, run by ID (as in the lint job).
       # v1.77: the toolchain image from ghcr.io first, by digest
       # (toolchain-image.yml publishes it from main; scripts/ci-image-cache.sh
       # v5). A hit names TOOLCHAIN_IMAGE, by ID as below, and the build step
@@ -1383,19 +1362,19 @@ jobs:
     name: Coverage [toolchain image]
     runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner_docker) || 'bigdisk' }}   # v1.48
     needs: [preflight, unit-tests]   # v1.48: reads runner_docker
-    if: ${{ !github.event.pull_request.draft && needs.preflight.outputs.docs_only != 'true' }}
+    if: ${{ !github.event.pull_request.draft && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.proof == '' }}
     timeout-minutes: 75       # a cold toolchain image build, then the report
     env:
       CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
       CI_CACHE_CLASS: ${{ github.event_name == 'push' && 'main' || 'pr' }}
-      CI_CACHE: 'off'         # as in the image job
+      CI_CACHE: 'off'         # as in the lint job
     permissions:            # v1.77: packages: read pulls the toolchain image from ghcr.io
       contents: read
       packages: read
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
-      # Mask the forge credentials before any other step (as above).
+      # Mask the forge credentials before any other step (as in the lint job).
       - name: Mask the forge credentials
         run: |
           for v in GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; do
@@ -1405,7 +1384,7 @@ jobs:
             case $val in *://*:*@*) t=${val#*://}; t=${t%%@*}; echo "::add-mask::${t#*:}" ;; esac
           done
 
-      # As in the image job.
+      # As in the lint job.
       - name: Free runner disk
         if: ${{ runner.environment == 'github-hosted' }}
         run: |
@@ -1414,7 +1393,7 @@ jobs:
           docker image prune --all --force
           df -h /
 
-      # The toolchain image alone, run by ID (as in the image job).
+      # The toolchain image alone, run by ID (as in the lint job).
       # v1.77: the toolchain image from ghcr.io first, by digest
       # (toolchain-image.yml publishes it from main; scripts/ci-image-cache.sh
       # v5). A hit names TOOLCHAIN_IMAGE, by ID as below, and the build step
@@ -1484,7 +1463,7 @@ jobs:
           rm -rf "$RUNNER_TEMP/image-ids"
 
   # The repository's own gates run
-  # in this job, in parallel with the image job's `make lint`, not in series
+  # in this job, in parallel with the lint job's `make lint`, not in series
   # after it, so Lint's wall time is the longer of the two and not their sum.
   # `make lint-gates` is actionlint over .github/workflows and the gate
   # tests for the workflow scripts (closing links, revert-red-main, the
@@ -1492,7 +1471,7 @@ jobs:
   # twice. A lint-class check: it is on the PR tier and runs on a docs-only PR.
   # The job needs only the toolchain image,
   # which `make docker-build-toolchain` builds or reuses (the integration image
-  # is the image job's), and it runs that image by ID as the image job does.
+  # is the integration job's), and it runs that image by ID as lint does.
   # The gates are offline (stubbed docker, a stubbed forge API and a local
   # remote; fixtures),
   # so IN_IMAGE_NETWORK stays none. Needs in the toolchain image: actionlint
@@ -1505,20 +1484,20 @@ jobs:
     name: Lint Gates [toolchain image]
     runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner_docker) || 'bigdisk' }}   # v1.48
     needs: preflight   # v1.48: reads runner_docker
-    if: ${{ !github.event.pull_request.draft && needs.preflight.outputs.hold == '' }}   # v1.67: never on a held run
+    if: ${{ !github.event.pull_request.draft && needs.preflight.outputs.hold == '' && needs.preflight.outputs.proof == '' }}   # v1.67: never on a held run
     timeout-minutes: 75       # a cold toolchain image build, then gates of minutes
     env:
       CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
-      # The cache volumes' trust class (as in the image job).
+      # The cache volumes' trust class (as in the lint job).
       CI_CACHE_CLASS: ${{ github.event_name == 'push' && 'main' || 'pr' }}
-      CI_CACHE: 'off'         # as in the image job
+      CI_CACHE: 'off'         # as in the lint job
     permissions:            # v1.77: packages: read pulls the toolchain image from ghcr.io
       contents: read
       packages: read
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
-      # Mask the forge credentials before any other step (as above).
+      # Mask the forge credentials before any other step (as in the lint job).
       - name: Mask the forge credentials
         run: |
           for v in GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; do
@@ -1540,7 +1519,7 @@ jobs:
           docker image prune --all --force
           df -h /
 
-      # The toolchain image alone, run by ID (as in the image job).
+      # The toolchain image alone, run by ID (as in the lint job).
       # v1.77: the toolchain image from ghcr.io first, by digest
       # (toolchain-image.yml publishes it from main; scripts/ci-image-cache.sh
       # v5). A hit names TOOLCHAIN_IMAGE, by ID as below, and the build step
@@ -1571,7 +1550,7 @@ jobs:
           echo "toolchain image $(make -s toolchain-image) = $tc"
           echo "TOOLCHAIN_IMAGE=$tc" >> "$GITHUB_ENV"
 
-      # Bound this repo's cache volumes (as in the image job). It never
+      # Bound this repo's cache volumes (as in the lint job). It never
       # fails the job and keeps every volume a container mounts.
       - name: Trim the CI caches
         if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' }}
@@ -1674,17 +1653,29 @@ jobs:
   # The full tier (v1.67): CI_FULL_TIER's expression again, so a pull_request
   # runs it only when labelled ci:full and the merge_group run always does;
   # never a docs-only PR, a draft or a held run. CI Gate reads it as `full`.
+  # 2026-12-03: three shards in parallel (a matrix), each building the
+  # integration image and running its third of the JVM suite through
+  # `make it-jvm-test-shard`. Each shard's compose project carries its shard
+  # number, so parallel stacks on one host never collide, and each tears its
+  # own down. CI Gate reads the matrix's one result: failure when any shard
+  # fails.
   integration:
-    name: Integration [integration image]
+    name: Integration [shard ${{ matrix.shard }}]
     # v1.76: a ci:full PR also needs a changed file matching
     # INTEGRATION_PATTERN (preflight's integration_paths, never false off a PR).
-    if: ${{ (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && !github.event.pull_request.draft && needs.preflight.outputs.hold == '' && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.integration_paths != 'false' }}
+    # v1.72: never on a push to main that a merge_group run proves.
+    if: ${{ (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && !github.event.pull_request.draft && needs.preflight.outputs.hold == '' && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.integration_paths != 'false' && needs.preflight.outputs.proof == '' }}
     runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner_docker) || 'bigdisk' }}   # v1.48
     needs: preflight   # v1.48: reads runner_docker
-    timeout-minutes: 120      # a cold integration image build and the JVM suite
+    timeout-minutes: 120      # a cold integration image build and a third of the JVM suite
+    strategy:
+      fail-fast: false        # every shard reports, as the unit shards do
+      matrix:
+        shard: [0, 1, 2]      # IT_SHARDS (Makefile) is 3
     env:
       CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
-      IT_PROJECT: ${{ github.event.repository.name }}-ci-${{ github.run_id }}-${{ github.run_attempt }}
+      IT_SHARD: ${{ matrix.shard }}
+      IT_PROJECT: ${{ github.event.repository.name }}-ci-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.shard }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
@@ -1714,7 +1705,7 @@ jobs:
           df -h /
 
       # The Alpine package index checksum, APK_BASE_IMAGES from
-      # scripts/tool-pins.sh (as in the image job).
+      # scripts/tool-pins.sh.
       - name: Read the Alpine package index
         run: |
           APK_BASE_IMAGES=$(. scripts/tool-pins.sh && printf '%s' "$BASE_IMAGE")
@@ -1731,12 +1722,12 @@ jobs:
           sum=$(scripts/apt-index-sum.sh)
           echo "APT_INDEX_SUM=$sum" >> "$GITHUB_ENV"
 
-      # The content-addressed integration image (as in the image job).
+      # The content-addressed integration image.
       - name: Name the integration image
         run: echo "IT_IMAGE=$(make -s it-image)" >> "$GITHUB_ENV"
 
       # The job builds the image first (fresh on a trusted run), and every
-      # later step runs it by ID, as in the image job; `make it-jvm-test`
+      # later step runs it by ID, as lint runs its toolchain image; `make it-jvm-test`
       # builds nothing for an ID.
       - name: Build the integration image
         env:
@@ -1748,7 +1739,7 @@ jobs:
           echo "IT_IMAGE=$it" >> "$GITHUB_ENV"
           rm -rf "$IMAGE_ID_DIR"
 
-      # Host tuning the suite needs goes here, as in the image job.
+      # Host tuning the suite needs goes here; the container shares the runner's kernel.
 
       # No credential file; Gradle resolves
       # nothing at run time (the image's read-only cache, --offline), and the
@@ -1760,9 +1751,10 @@ jobs:
       # make it-jvm-test instead: the JVM unit suite (testDebugUnitTest, the
       # wire-compatibility vectors included) offline in the hardened
       # integration service. It proves the integration image and its
-      # posture, not the on-device suites.
-      - name: make it-jvm-test (integration image, JVM suite)
-        run: make it-jvm-test IT_PROJECT="$IT_PROJECT" IT_IMAGE="$IT_IMAGE"
+      # posture, not the on-device suites. 2026-12-03: this job's shard of it,
+      # make it-jvm-test-shard (make test-shard TEST_SHARDS=3 in the service).
+      - name: make it-jvm-test-shard (integration image, JVM suite shard)
+        run: make it-jvm-test-shard IT_SHARD="$IT_SHARD" IT_PROJECT="$IT_PROJECT" IT_IMAGE="$IT_IMAGE"
 
       - name: Tear down
         if: always()
@@ -1791,7 +1783,7 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
-      # Mask the forge credentials before any other step (as above).
+      # Mask the forge credentials before any other step (as in the lint job).
       - name: Mask the forge credentials
         run: |
           for v in GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; do
@@ -1814,7 +1806,7 @@ jobs:
           df -h /
 
       # The Alpine package index checksum, APK_BASE_IMAGES from
-      # scripts/tool-pins.sh (as in the image job).
+      # scripts/tool-pins.sh.
       - name: Read the Alpine package index
         run: |
           APK_BASE_IMAGES=$(. scripts/tool-pins.sh && printf '%s' "$BASE_IMAGE")
@@ -1831,12 +1823,12 @@ jobs:
           sum=$(scripts/apt-index-sum.sh)
           echo "APT_INDEX_SUM=$sum" >> "$GITHUB_ENV"
 
-      # The content-addressed integration image (as in the image job).
+      # The content-addressed integration image.
       - name: Name the integration image
         run: echo "IT_IMAGE=$(make -s it-image)" >> "$GITHUB_ENV"
 
       # The job builds the image first (fresh on a trusted run), and every
-      # later step runs it by ID, as in the image job; `make it-jvm-test`
+      # later step runs it by ID, as lint runs its toolchain image; `make it-jvm-test`
       # builds nothing for an ID.
       - name: Build the integration image
         env:
@@ -1848,7 +1840,7 @@ jobs:
           echo "IT_IMAGE=$it" >> "$GITHUB_ENV"
           rm -rf "$IMAGE_ID_DIR"
 
-      # Host tuning the suite needs goes here, as in the image job.
+      # Host tuning the suite needs goes here; the container shares the runner's kernel.
 
       # No credential file (as in the integration job).
 
@@ -1880,21 +1872,22 @@ jobs:
           fi
           rm -f "$RUNNER_TEMP/soak-project"
 
-  # Further stages run in the image job as steps of the same shape (one
-  # `make` target in the toolchain image, `if: !cancelled()`). A suite that
-  # needs its own runner or stack is a job of the integration job's shape and
-  # joins CI Gate's needs list and check lines. Such a suite is `full` (the
+  # Further stages run as jobs of the lint job's shape (one `make` target in
+  # the toolchain image, run by ID) and join CI Gate's needs list and check
+  # lines. A suite that needs its own runner or stack is a job of the
+  # integration job's shape. Such a suite is `full` (the
   # integration job's `if:` and check class, v1.67) unless it is lint, build
   # or unit, which are `pr`.
   # A job that runs only when certain paths change (the preflight job gains an
-  # output for them, `optee` here) needs the image job as well, and its `if:`
-  # tests an image job output that its build step sets (here `built`, which
-  # the image job declares in `outputs:` when such a job is added), never
+  # output for them, `optee` here) needs a stage job that runs on every event
+  # as well (lint here), and its `if:` tests an output that job's build step
+  # sets (here `built`, which that job declares in `outputs:` when such a job
+  # is added), never
   # `needs.<job>.result` and never the preflight job's outputs alone: an `if:`
   # that read only those left the job skipped unstarted on a pull_request.
   # Reading `needs.preflight.outputs.*` in the same `if:` is fine:
-  #   needs: [preflight, image]
-  #   if: ${{ !cancelled() && needs.image.outputs.built == 'true' && !github.event.pull_request.draft && (github.event_name == 'workflow_dispatch' || github.event_name == 'push' || (github.event_name == 'pull_request' && needs.preflight.outputs.optee == 'true')) }}
+  #   needs: [preflight, lint]
+  #   if: ${{ !cancelled() && needs.lint.outputs.built == 'true' && !github.event.pull_request.draft && (github.event_name == 'workflow_dispatch' || github.event_name == 'push' || (github.event_name == 'pull_request' && needs.preflight.outputs.optee == 'true')) }}
 
 
   # No signatures job: the commit signature gate is .github/workflows/signatures.yml
@@ -1904,8 +1897,7 @@ jobs:
   # BOTH the needs list and the results check — a gate that can pass vacuously
   # is worse than no gate. Do not use join(needs.*.result); it can evaluate
   # empty and report success while jobs fail.
-  # No fips job (there is no Go code); trivy runs in the image job on the
-  # full tier.
+  # No fips job (there is no Go code); trivy runs in scans.yml.
   ci-gate:
     name: CI Gate
     # v1.48: `|| '"ubuntu-latest"'`, since the gate also runs when preflight
@@ -1934,7 +1926,7 @@ jobs:
     # (adapted: no `verdict` here; a `hold` that starts `draft` is a held draft.)
     if: ${{ ((github.event_name == 'merge_group' || (startsWith(github.event_name, 'pull_request') && vars.CI_MERGE_QUEUE != 'true')) && always() || !cancelled()) && !(github.event_name == 'pull_request' && vars.CI_MERGE_QUEUE == 'true' && needs.preflight.result == 'success' && startsWith(needs.preflight.outputs.hold, 'draft')) }}
     # The job list. Add every new job here AND as a check line below.
-    needs: [preflight, image, lint, build, unit-tests, coverage, lint-gates, integration, soak]
+    needs: [preflight, lint, build, unit-tests, coverage, lint-gates, integration, soak]
     steps:
       # v1.70: a held pull request run (a draft, a conflict with the base, or
       # a hold label; only a pull_request run is ever held, and preflight must
@@ -1976,6 +1968,10 @@ jobs:
           # v1.67: a draft is held by preflight first; this stays as the
           # fail-closed case for a draft that preflight did not hold.
           DRAFT: ${{ github.event.pull_request.draft == true }}
+          # v1.72: the merge_group run that proves a push to main (preflight's
+          # `proof`). A skip is read as passed on it only on a push to main.
+          PROOF: ${{ needs.preflight.outputs.proof }}
+          PUSH_MAIN: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
         run: |
           # v1.70: a held pull request run is `Report a held run (v1.70)`'s,
           # and this step skips on it. A hold reason reaching this step
@@ -1985,12 +1981,14 @@ jobs:
             exit 1
           fi
           BAD=0
-          echo "docs only: ${DOCS_ONLY}; full tier selected: ${FULL_TIER}; dispatch selected: ${DISPATCH}"
+          echo "docs only: ${DOCS_ONLY}; full tier selected: ${FULL_TIER}; dispatch selected: ${DISPATCH}; proof: ${PROOF:-none}"
           check() { # <job> <result> <pr|code|full|dispatch>
             case "$2" in
               success) echo "OK   $1";;
               skipped)
-                if [ "$3" = code ] && [ "${DOCS_ONLY}" = true ]; then
+                if [ -n "${PROOF}" ] && [ "${PUSH_MAIN}" = true ] && [ "$3" != dispatch ] && [ "$1" != preflight ]; then
+                  echo "SKIP $1 (commit proven by merge_group run ${PROOF})"
+                elif [ "$3" = code ] && [ "${DOCS_ONLY}" = true ]; then
                   echo "SKIP $1 (docs-only PR)"
                 elif [ "$3" = full ] && [ "${FULL_TIER}" != true ]; then
                   echo "SKIP $1 (full tier not selected)"
@@ -2008,7 +2006,6 @@ jobs:
           # is code, one gated to the full tier is full, one gated to
           # workflow_dispatch is dispatch; every other job is pr.
           check preflight   "${{ needs.preflight.result }}" pr
-          check image       "${{ needs.image.result }}" pr
           check lint        "${{ needs.lint.result }}" pr
           check build       "${{ needs.build.result }}" code
           check unit-tests  "${{ needs.unit-tests.result }}" code
