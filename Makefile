@@ -64,7 +64,7 @@ COMPOSE := TOOLCHAIN_IMAGE=$$($(IMAGE_TAG) toolchain $(IMAGE_NAMESPACE)) IT_IMAG
 	docker compose -f $(DEVCONTAINER)/compose.yaml
 # APT_PROXY comes from the caller's environment.
 DOCKER_BUILD := DOCKER_BUILDKIT=1 docker build -f $(DEVCONTAINER)/Dockerfile \
-	--build-arg BASE_IMAGE=$(BASE_IMAGE) --build-arg APT_PROXY=$(DEVCACHE_APT_PROXY)
+	--build-arg BASE_IMAGE=$(BASE_IMAGE) --build-arg GOLANG_IMAGE=$(GOLANG_IMAGE) --build-arg APT_PROXY=$(DEVCACHE_APT_PROXY)
 
 help: ## Show this help
 	@echo "xKey Android Build Targets"
@@ -260,6 +260,7 @@ DOCKER_BUILD_IMAGE = env $(DOCKER_BUILD) --label "ci.image.repository=$${tag%%:*
 	$(if $(filter integration,$(2)),--build-arg "APK_INDEX_SUM=$${APK_INDEX_SUM:-}" --build-arg "APT_INDEX_SUM=$${APT_INDEX_SUM:-}")
 reuse_or_build = if [ "$(IMAGE_FRESH)" = true ]; then \
 		case "$(BASE_IMAGE)" in *@sha256:*) ;; *) echo "BASE_IMAGE=$(BASE_IMAGE) is not pinned by digest (scripts/tool-pins.sh)"; exit 1 ;; esac; \
+		case "$(GOLANG_IMAGE)" in *@sha256:*) ;; *) echo "GOLANG_IMAGE=$(GOLANG_IMAGE) is not pinned by digest (scripts/tool-pins.sh)"; exit 1 ;; esac; \
 		iid="$(IMAGE_ID_DIR)/$(1).iid"; mkdir -p "$(IMAGE_ID_DIR)" && rm -f "$$iid" \
 			&& ./scripts/build-image.sh --keep-name "$$tag" "$$iid" $(DOCKER_BUILD_IMAGE) --pull --no-cache; \
 	else \
