@@ -1,5 +1,39 @@
-# ci-template: v1.77 — CI for a Kotlin/Gradle Android app, kept in step with a
+# ci-template: v1.80 — CI for a Kotlin/Gradle Android app, kept in step with a
 # shared template; change both together.
+# v1.80 (2026-12-03, Tenant Agent order 15:33Z; adapted, Kotlin/Gradle):
+# (1) Security scans: none ran on the pull request pipeline here since
+# v1.42 (`make security`, `make deps-check` and the integration image's
+# `trivy image` are scans.yml's). scans.yml v1.1.0 no longer has a cron of
+# its own: nightly.yml's new `scans` job calls it on nightly's schedule, on
+# main, and its ONE findings issue now carries the `security` label. A
+# finding still fails the run. trivy severity and .trivyignore unchanged.
+# (2) The new job `gitleaks` scans the pull request's diff only (the commits
+# it adds; on a merge_group run the queue's base to head) with gitleaks
+# 8.30.1, its SHA-256 checked, hosted on github.com and on `bigdisk` off it
+# (adapted: this repository's runner labels have no `batch`). CI Gate
+# requires it on pull_request and merge_group (check class `diff`).
+# (3) Merge queue proof: on a pull_request run preflight records the tree
+# it tests (`::notice title=tested-tree::`). On a merge_group run whose
+# head ref names one pull request, preflight reads that PR's successful
+# pull_request runs and, when one recorded this very tree and has a green
+# CI Gate, lists in `mq_skip` each of lint, build, unit-tests, coverage,
+# lint-gates and gitleaks that succeeded there (`mq_proof` names the run).
+# Those jobs skip and CI Gate passes them on that run. A different tree or
+# any failed read leaves `mq_skip` empty: every job runs. (adapted: no
+# `verdict` here, so the step runs when the hold step held nothing; the
+# template's image and template-harness keys are dropped, there are no such
+# jobs; build, unit-tests and coverage are CUSTOMIZE keys. Unit tests skip
+# only when Coverage, which needs them, is proven too. Integration is NOT a
+# proof key here: the v1.72 main push proof needs a merge_group run with a
+# green Integration job, so the queue keeps running it and main keeps
+# skipping on that proof.)
+# (4) Duplicate runs: none to remove. Unit tests run once (sharded) and
+# Coverage merges their shard reports; Integration runs `make it-jvm-test`,
+# the JVM suite inside the hardened integration image, on the full tier
+# only (a ci:full PR and the merge queue): kept as it is, that image is
+# what it tests. There is no race detector and no gosec (no Go code).
+# v1.79, v1.78: not taken in this port (runner overflow and the template
+# harness job are separate rollouts).
 # v1.77 (2026-12-02): the toolchain image cache on github.com, with no new
 # credential. toolchain-image.yml (v1, beside this file) runs on a push to
 # main and a dispatch on main only: it builds the toolchain image once per
@@ -489,6 +523,7 @@ jobs:
       actions: read     # Balanced runner pool: list this repository's runs and jobs
       contents: read
       pull-requests: read     # v1.67: the hold step reads the live PR
+      checks: read            # v1.80: the merge queue proof reads a PR run's tested-tree annotation
     outputs:
       docs_only: ${{ steps.diff.outputs.docs_only }}
       integration_paths: ${{ steps.diff.outputs.integration_paths }}   # v1.76
@@ -497,6 +532,12 @@ jobs:
       # v1.72: on a push to main, the id of the merge_group run that proves
       # this commit; empty on every other run and when nothing proves it.
       proof: ${{ steps.guard.outputs.proof }}
+      # v1.80: the tree this run tests; on a merge_group run, the jobs a green
+      # pull_request run of the same tree proved (`,lint,image,`, empty when
+      # none) and that run's id.
+      tree: ${{ steps.tree.outputs.tree }}
+      mq_skip: ${{ steps.tree.outputs.mq_skip }}
+      mq_proof: ${{ steps.tree.outputs.mq_proof }}
       # v1.48: runs-on JSON, read as fromJSON(needs.preflight.outputs.runner_docker)
       # by every job that builds or runs images and as
       # fromJSON(needs.preflight.outputs.runner) by CI Gate.
@@ -933,6 +974,119 @@ jobs:
             echo "integration_paths=$integration_paths"
           } >> "$GITHUB_OUTPUT"
 
+      # v1.80 (Tenant Agent order 2026-12-03 15:33Z): the merge queue runs
+      # the heavy jobs only for what the pull request run did not test. A
+      # pull_request run records the tree it tests (the merge of the PR into
+      # its base) as an annotation on this job. A merge_group run on
+      # github.com takes the PR number from its head ref
+      # (gh-readonly-queue/<base>/pr-<n>-<sha>), reads that PR's head SHA, its
+      # last 20 successful pull_request runs of this workflow on that head,
+      # and in each, newest first, this job's `tested-tree` annotation. The
+      # first run whose annotation is this commit's tree and whose CI Gate
+      # succeeded is the proof: each of MQ_PROOF_JOBS whose jobs (by name
+      # prefix, at least one) all succeeded there goes into `mq_skip`, and
+      # that job skips here. Equal trees mean equal files, the workflow
+      # included. A group of two or more PRs, or a base that moved since the
+      # PR run, gives another tree and no proof. A reply that is not 200, a
+      # field missing or a head ref that names no PR leaves `mq_skip` empty:
+      # every job runs (any doubt runs). The token reaches curl as a header
+      # from a file descriptor. It runs no repository code.
+      - name: Tested tree and merge queue proof (v1.80)
+        id: tree
+        # (adapted: no `verdict` here; the step runs when the hold step held
+        # nothing. CUSTOMIZE (xkey-android): build, unit-tests and coverage
+        # are proof keys; image and template-harness are not jobs here, and
+        # integration stays out so the v1.72 main push proof still finds a
+        # green Integration job in the merge_group run.)
+        if: ${{ steps.hold.outputs.reason == '' && (github.event_name == 'pull_request' || github.event_name == 'merge_group') }}
+        env:
+          EVENT: ${{ github.event_name }}
+          SERVER: ${{ github.server_url }}
+          MQ_REF: ${{ github.event.merge_group.head_ref }}
+          GH_RUNS_API: ${{ github.api_url }}/repos/${{ github.repository }}/actions/workflows/ci.yml/runs
+          GH_REPO_API: ${{ github.api_url }}/repos/${{ github.repository }}
+          JOB_TOKEN: ${{ github.token }}
+          # <gate check key>=<job name prefix>, one per line. CUSTOMIZE: a
+          # repository job that a green PR run of the same tree proves (an
+          # extra lint or unit job) may be added here, with the same
+          # `!contains(needs.preflight.outputs.mq_skip, ',<key>,')` in its
+          # `if:` and its check line in CI Gate.
+          MQ_PROOF_JOBS: |
+            lint=Lint [
+            lint-gates=Lint Gates [
+            gitleaks=Gitleaks [
+            build=Build [
+            unit-tests=Unit tests [
+            coverage=Coverage [
+        run: |
+          set -uo pipefail
+          tree=$(git rev-parse 'HEAD^{tree}' 2>/dev/null) || tree=
+          echo "tree=$tree" >> "$GITHUB_OUTPUT"
+          if [ "$EVENT" = pull_request ]; then
+            if [ -n "$tree" ]; then
+              echo "::notice title=tested-tree::$tree"
+            else
+              echo "::warning::the tested tree could not be read: a merge_group run of this PR runs every job"
+            fi
+            exit 0
+          fi
+          get() {
+            [ "$(curl -sS --max-time 30 -o "$2" -w '%{http_code}' \
+              -H @<(printf 'Authorization: Bearer %s\n' "$JOB_TOKEN") \
+              -H 'Accept: application/vnd.github+json' "$1")" = 200 ]
+          }
+          # mq: sets SKIP and PROOF; returns 1 when a read fails.
+          mq() {
+            local pr head id pre t key prefix
+            pr=$(sed -nE 's#^(refs/heads/)?gh-readonly-queue/.+/pr-([0-9]+)-[0-9a-f]+$#\2#p' <<<"$MQ_REF")
+            if [ -z "$pr" ]; then
+              echo "head ref '$MQ_REF' names no pull request"
+              return 0
+            fi
+            get "$GH_REPO_API/pulls/$pr" "$RUNNER_TEMP/mq-pr.json" || return 1
+            head=$(jq -er '.head.sha | strings' "$RUNNER_TEMP/mq-pr.json") || return 1
+            get "$GH_RUNS_API?event=pull_request&head_sha=$head&status=success&per_page=20" "$RUNNER_TEMP/mq-runs.json" || return 1
+            jq -e '.workflow_runs | type == "array"' "$RUNNER_TEMP/mq-runs.json" >/dev/null || return 1
+            while read -r id; do
+              get "$GH_REPO_API/actions/runs/$id/jobs?per_page=100" "$RUNNER_TEMP/mq-jobs.json" || return 1
+              jq -e '.jobs | map(select(.name == "CI Gate")) | length > 0 and all(.conclusion == "success")' \
+                "$RUNNER_TEMP/mq-jobs.json" >/dev/null || continue
+              pre=$(jq -r '[.jobs[] | select(.name | startswith("Preflight [")) | .id] | if length == 1 then .[0] else "" end' "$RUNNER_TEMP/mq-jobs.json")
+              [ -n "$pre" ] || continue
+              get "$GH_REPO_API/check-runs/$pre/annotations?per_page=100" "$RUNNER_TEMP/mq-ann.json" || return 1
+              t=$(jq -r '[.[]? | select(.title == "tested-tree") | .message] | if length == 1 then .[0] else "" end' "$RUNNER_TEMP/mq-ann.json")
+              [ "$t" = "$tree" ] || continue
+              PROOF=$id
+              while IFS='=' read -r key prefix; do
+                [ -n "$key" ] || continue
+                if jq -e --arg p "$prefix" '.jobs | map(select(.name | startswith($p))) | length > 0 and all(.conclusion == "success")' \
+                     "$RUNNER_TEMP/mq-jobs.json" >/dev/null; then
+                  SKIP="$SKIP$key,"
+                fi
+              done <<<"$MQ_PROOF_JOBS"
+              echo "tree $tree: pull_request run $id of PR #$pr (head $head) tested it with a green CI Gate"
+              return 0
+            done < <(jq -r --arg h "$head" '[.workflow_runs[] | select(.event == "pull_request" and .head_sha == $h and .conclusion == "success") | .id] | sort | reverse | .[]' "$RUNNER_TEMP/mq-runs.json")
+            echo "tree $tree: no green pull_request run of PR #$pr recorded it"
+          }
+          SKIP=, PROOF=
+          if [ "$SERVER" != https://github.com ]; then
+            echo "no merge queue off github.com: every job runs"
+          elif [ -z "$tree" ]; then
+            echo "::warning::this commit's tree could not be read: every job runs"
+          elif ! mq; then
+            SKIP=, PROOF=
+            echo "::warning::the merge queue proof could not be read: every job runs"
+          fi
+          [ -n "$PROOF" ] || SKIP=,
+          [ "$SKIP" != , ] || SKIP=
+          echo "merge queue proof: ${PROOF:-none}; jobs proven: ${SKIP:-none}"
+          {
+            echo "mq_skip=$SKIP"
+            echo "mq_proof=$PROOF"
+          } >> "$GITHUB_OUTPUT"
+
+
       # Coroutines for async work, never blocking (CLAUDE.md), so runBlocking is
       # banned from production sources (tests may use it).
       - name: No runBlocking in production sources
@@ -1085,7 +1239,8 @@ jobs:
     name: Lint [toolchain image]
     runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner_docker) || 'bigdisk' }}   # v1.48
     needs: preflight   # v1.48: reads runner_docker
-    if: ${{ !github.event.pull_request.draft && needs.preflight.outputs.proof == '' }}
+    # v1.80: a merge_group run skips it when a green PR run of the same tree proved it.
+    if: ${{ !github.event.pull_request.draft && !contains(needs.preflight.outputs.mq_skip, ',lint,') && needs.preflight.outputs.proof == '' }}
     timeout-minutes: 75       # a cold toolchain image build, then Android lint
     env:
       CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
@@ -1172,7 +1327,8 @@ jobs:
     name: Build [toolchain image]
     runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner_docker) || 'bigdisk' }}   # v1.48
     needs: preflight   # v1.48: reads runner_docker
-    if: ${{ !github.event.pull_request.draft && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.proof == '' }}
+    # v1.80: a merge_group run skips it when a green PR run of the same tree proved it.
+    if: ${{ !github.event.pull_request.draft && needs.preflight.outputs.docs_only != 'true' && !contains(needs.preflight.outputs.mq_skip, ',build,') && needs.preflight.outputs.proof == '' }}
     timeout-minutes: 75       # a cold toolchain image build, then assembleDebug
     env:
       CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
@@ -1253,7 +1409,9 @@ jobs:
     name: Unit tests [shard ${{ matrix.shard }}]
     runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner_docker) || 'bigdisk' }}   # v1.48
     needs: preflight   # v1.48: reads runner_docker
-    if: ${{ !github.event.pull_request.draft && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.proof == '' }}
+    # v1.80: a merge_group run skips it when a green PR run of the same tree proved it.
+    # (adapted: only with Coverage, which needs this job, proven too.)
+    if: ${{ !github.event.pull_request.draft && needs.preflight.outputs.docs_only != 'true' && !(contains(needs.preflight.outputs.mq_skip, ',unit-tests,') && contains(needs.preflight.outputs.mq_skip, ',coverage,')) && needs.preflight.outputs.proof == '' }}
     timeout-minutes: 75       # a cold toolchain image build, then a sixth of the suite
     strategy:
       fail-fast: false
@@ -1362,7 +1520,8 @@ jobs:
     name: Coverage [toolchain image]
     runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner_docker) || 'bigdisk' }}   # v1.48
     needs: [preflight, unit-tests]   # v1.48: reads runner_docker
-    if: ${{ !github.event.pull_request.draft && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.proof == '' }}
+    # v1.80: a merge_group run skips it when a green PR run of the same tree proved it.
+    if: ${{ !github.event.pull_request.draft && needs.preflight.outputs.docs_only != 'true' && !contains(needs.preflight.outputs.mq_skip, ',coverage,') && needs.preflight.outputs.proof == '' }}
     timeout-minutes: 75       # a cold toolchain image build, then the report
     env:
       CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
@@ -1484,7 +1643,8 @@ jobs:
     name: Lint Gates [toolchain image]
     runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner_docker) || 'bigdisk' }}   # v1.48
     needs: preflight   # v1.48: reads runner_docker
-    if: ${{ !github.event.pull_request.draft && needs.preflight.outputs.hold == '' && needs.preflight.outputs.proof == '' }}   # v1.67: never on a held run
+    # v1.80: a merge_group run skips it when a green PR run of the same tree proved it.
+    if: ${{ !github.event.pull_request.draft && needs.preflight.outputs.hold == '' && !contains(needs.preflight.outputs.mq_skip, ',lint-gates,') && needs.preflight.outputs.proof == '' }}   # v1.67: never on a held run
     timeout-minutes: 75       # a cold toolchain image build, then gates of minutes
     env:
       CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
@@ -1893,6 +2053,74 @@ jobs:
   # No signatures job: the commit signature gate is .github/workflows/signatures.yml
   # (signatures-template v1), which runs from the base branch.
 
+  # v1.80 (Tenant Agent order 2026-12-03 15:33Z): secret scanning stays on
+  # the pull request, on its diff only. A leaked secret cannot be taken back
+  # once it is public, and the scan takes seconds. On a pull_request run it
+  # reads the commits the PR adds (the merge commit's second parent back to
+  # its first; the event's base and head when the checkout is not a merge),
+  # on a merge_group run the commits from the queue's base to its head,
+  # merges excluded (their content is in the commits scanned). A pinned
+  # gitleaks release is downloaded and its SHA-256 checked before it runs;
+  # a mismatch fails the job. Any finding fails it, with the secret redacted
+  # in the log. A repository's .gitleaks.toml and .gitleaksignore at the
+  # root are read; a change to either is reviewed like code. Hosted on
+  # github.com, `bigdisk` off it (adapted: no `batch` label here), with a read-only token and no credentials
+  # persisted. CI Gate checks it as `diff`: required on pull_request and
+  # merge_group, skipped on every other event.
+  gitleaks:
+    name: Gitleaks [pull request diff]
+    needs: [preflight]
+    runs-on: ${{ github.server_url == 'https://github.com' && 'ubuntu-latest' || 'bigdisk' }}   # v1.80: hosted (adapted: bigdisk off github.com)
+    if: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && !github.event.pull_request.draft && needs.preflight.outputs.hold == '' && !contains(needs.preflight.outputs.mq_skip, ',gitleaks,') }}
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    env:
+      GITLEAKS_VERSION: '8.30.1'
+      # sha256 of gitleaks_8.30.1_linux_x64.tar.gz, from the release's
+      # checksums file and the release asset digest, which agree.
+      GITLEAKS_SHA256: '551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install gitleaks (pinned, checksum checked)
+        run: |
+          set -euo pipefail
+          url="https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          curl -fsSL --retry 3 --max-time 120 -o "$RUNNER_TEMP/gitleaks.tar.gz" "$url"
+          echo "${GITLEAKS_SHA256}  $RUNNER_TEMP/gitleaks.tar.gz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/gitleaks"
+          tar -xzf "$RUNNER_TEMP/gitleaks.tar.gz" -C "$RUNNER_TEMP/gitleaks" gitleaks
+          "$RUNNER_TEMP/gitleaks/gitleaks" version
+
+      - name: gitleaks (the diff only)
+        env:
+          EVENT: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          MQ_BASE: ${{ github.event.merge_group.base_sha }}
+          MQ_HEAD: ${{ github.event.merge_group.head_sha }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT" = merge_group ]; then
+            base=$MQ_BASE head=$MQ_HEAD
+          elif git rev-parse -q --verify 'HEAD^2' >/dev/null; then
+            base=$(git rev-parse 'HEAD^1') head=$(git rev-parse 'HEAD^2')
+          else
+            base=$PR_BASE head=$PR_HEAD
+          fi
+          if ! git cat-file -e "${base}^{commit}" 2>/dev/null || ! git cat-file -e "${head}^{commit}" 2>/dev/null; then
+            echo "::error::the diff's commits ($base..$head) are not in the checkout, so gitleaks cannot scan it"
+            exit 1
+          fi
+          echo "gitleaks: $(git rev-list --count --no-merges "$base..$head") commit(s) in $base..$head"
+          "$RUNNER_TEMP/gitleaks/gitleaks" git --no-banner --redact --exit-code 1 \
+            --log-opts="--no-merges $base..$head" .
+
+
   # The single required check. Every job above must appear in
   # BOTH the needs list and the results check — a gate that can pass vacuously
   # is worse than no gate. Do not use join(needs.*.result); it can evaluate
@@ -1926,7 +2154,7 @@ jobs:
     # (adapted: no `verdict` here; a `hold` that starts `draft` is a held draft.)
     if: ${{ ((github.event_name == 'merge_group' || (startsWith(github.event_name, 'pull_request') && vars.CI_MERGE_QUEUE != 'true')) && always() || !cancelled()) && !(github.event_name == 'pull_request' && vars.CI_MERGE_QUEUE == 'true' && needs.preflight.result == 'success' && startsWith(needs.preflight.outputs.hold, 'draft')) }}
     # The job list. Add every new job here AND as a check line below.
-    needs: [preflight, lint, build, unit-tests, coverage, lint-gates, integration, soak]
+    needs: [preflight, lint, build, unit-tests, coverage, lint-gates, integration, soak, gitleaks]   # v1.80 gitleaks
     steps:
       # v1.70: a held pull request run (a draft, a conflict with the base, or
       # a hold label; only a pull_request run is ever held, and preflight must
@@ -1972,6 +2200,13 @@ jobs:
           # `proof`). A skip is read as passed on it only on a push to main.
           PROOF: ${{ needs.preflight.outputs.proof }}
           PUSH_MAIN: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+          # v1.80: gitleaks runs on pull_request and merge_group (a `diff` job).
+          DIFF_EVENT: ${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' }}
+          # v1.80: on a merge_group run, the jobs a green pull_request run of
+          # the same tree proved, and that run.
+          QUEUE: ${{ github.event_name == 'merge_group' }}
+          MQ_SKIP: ${{ needs.preflight.outputs.mq_skip }}
+          MQ_PROOF: ${{ needs.preflight.outputs.mq_proof }}
         run: |
           # v1.70: a held pull request run is `Report a held run (v1.70)`'s,
           # and this step skips on it. A hold reason reaching this step
@@ -1982,12 +2217,23 @@ jobs:
           fi
           BAD=0
           echo "docs only: ${DOCS_ONLY}; full tier selected: ${FULL_TIER}; dispatch selected: ${DISPATCH}; proof: ${PROOF:-none}"
-          check() { # <job> <result> <pr|code|full|dispatch>
+          # v1.80: mqproven <job>: a merge_group run skipped it on a green
+          # pull_request run of the same tree.
+          mqproven() {
+            [ "${QUEUE}" = true ] && [ -n "${MQ_PROOF}" ] || return 1
+            case "${MQ_SKIP}" in *",$1,"*) return 0;; esac
+            return 1
+          }
+          check() { # <job> <result> <pr|code|full|dispatch|diff>
             case "$2" in
               success) echo "OK   $1";;
               skipped)
                 if [ -n "${PROOF}" ] && [ "${PUSH_MAIN}" = true ] && [ "$3" != dispatch ] && [ "$1" != preflight ]; then
                   echo "SKIP $1 (commit proven by merge_group run ${PROOF})"
+                elif mqproven "$1"; then
+                  echo "SKIP $1 (tree tested by pull_request run ${MQ_PROOF})"
+                elif [ "$3" = diff ] && [ "${DIFF_EVENT}" != true ]; then
+                  echo "SKIP $1 (pull_request and merge_group only)"
                 elif [ "$3" = code ] && [ "${DOCS_ONLY}" = true ]; then
                   echo "SKIP $1 (docs-only PR)"
                 elif [ "$3" = full ] && [ "${FULL_TIER}" != true ]; then
@@ -2004,7 +2250,8 @@ jobs:
           }
           # One line per job in needs above. A job the docs-only scope skips
           # is code, one gated to the full tier is full, one gated to
-          # workflow_dispatch is dispatch; every other job is pr.
+          # workflow_dispatch is dispatch; every other job is pr. v1.80:
+          # gitleaks runs on pull_request and merge_group only, so it is diff.
           check preflight   "${{ needs.preflight.result }}" pr
           check lint        "${{ needs.lint.result }}" pr
           check build       "${{ needs.build.result }}" code
@@ -2013,4 +2260,5 @@ jobs:
           check lint-gates  "${{ needs.lint-gates.result }}" pr
           check integration "${{ needs.integration.result }}" full   # v1.67: the full tier
           check soak        "${{ needs.soak.result }}" dispatch
+          check gitleaks    "${{ needs.gitleaks.result }}" diff   # v1.80
           exit $BAD
