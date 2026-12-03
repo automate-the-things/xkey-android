@@ -23,6 +23,7 @@ import com.automatethethings.xkey.audit.AuditLogEntity
 import com.automatethethings.xkey.audit.AuditLogger
 import com.automatethethings.xkey.audit.AuditOperationType
 import com.automatethethings.xkey.lock.AppLockMachine
+import com.automatethethings.xkey.testing.ReleaseMocks
 import io.mockk.coEvery
 import io.mockk.mockk
 import kotlinx.coroutines.CoroutineScope
@@ -57,6 +58,9 @@ class AppLockSettingsRepositoryTest {
 
     @get:Rule
     val tmp = TemporaryFolder()
+
+    @get:Rule
+    val releaseMocks = ReleaseMocks()
 
     private val inserted = mutableListOf<AuditLogEntity>()
     private val jobs = mutableListOf<Job>()

@@ -35,6 +35,7 @@ import com.automatethethings.xkey.ui.AppLockActivity
 import com.automatethethings.xkey.ui.CryptoSigningActivity
 import com.automatethethings.xkey.ui.TransparentBiometricActivity
 import java.lang.ref.WeakReference
+import kotlin.reflect.KClass
 
 /**
  * The one gate that decides what a locked app shows.
@@ -62,21 +63,22 @@ object AppLockGate : Application.ActivityLifecycleCallbacks {
 
     /**
      * The only exemption list: the activities shown while locked. Change it
-     * here, or extend [isGated], never with a second list.
+     * here, or extend [isGated], never with a second list. The gate only
+     * compares classes against it; it never starts these activities.
      */
-    val EXEMPT: Set<Class<out Activity>> = setOf(
+    val EXEMPT: Set<KClass<out Activity>> = setOf(
         // Key prompts of paired desktops.
-        TransparentBiometricActivity::class.java,
+        TransparentBiometricActivity::class,
         // PER_OPERATION signing for paired desktops.
-        CryptoSigningActivity::class.java,
+        CryptoSigningActivity::class,
         // Passkeys through the credential provider.
-        CredentialSelectorActivity::class.java,
+        CredentialSelectorActivity::class,
         // The lock screen.
-        AppLockActivity::class.java,
+        AppLockActivity::class,
     )
 
     /** Whether [activity] routes to the lock screen while the app is locked. */
-    fun isGated(activity: Activity): Boolean = activity.javaClass !in EXEMPT
+    fun isGated(activity: Activity): Boolean = activity::class !in EXEMPT
 
     private val handler by lazy { Handler(Looper.getMainLooper()) }
 
