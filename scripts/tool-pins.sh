@@ -32,9 +32,9 @@ GRADLE_VERSION=9.8.1
 GRADLE_SHA256=dce76f55f8e251a3a1f130eb120f30b3d271de2b76c9b0729d316b5a1b6dc01f
 
 # trivy (https://github.com/aquasecurity/trivy/releases, trivy_<v>_checksums.txt).
-TRIVY_VERSION=0.74.0
-TRIVY_SHA256_X64=2ae6fe3ee734b7fdf11335663e18c75ea12dccc76062f09f164a3b0f8be4371a
-TRIVY_SHA256_ARM64=b94ce1976bbf3c15b514b605ee88be7c6d94a29be2302847ff01cb794d47aad5
+TRIVY_VERSION=0.77.0
+TRIVY_SHA256_X64=c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6
+TRIVY_SHA256_ARM64=fd74c0251b136a68532f1cdbe38c3a52c2da1b4f11b0b81f643babfbc36ca595
 
 # gradle-versions-plugin, `make deps-check` only, applied by an init script
 # (https://plugins.gradle.org/m2/com/github/ben-manes/gradle-versions-plugin/).
