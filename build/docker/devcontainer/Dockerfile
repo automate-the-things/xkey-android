@@ -38,7 +38,7 @@ RUN . /tmp/tool-pins.sh; \
     # the binary is kept.
     fetch "https://go.dev/dl/go${GO_VERSION}.linux-${TARGETARCH}.tar.gz" go.tgz "${gsum}"; \
     mkdir -p /tmp/go && tar -xzf go.tgz -C /tmp/go --strip-components=1; \
-    CGO_ENABLED=0 GOTOOLCHAIN=local GOFLAGS=-trimpath GOBIN=/opt/tools GOPATH=/tmp/gopath GOCACHE=/tmp/gocache \
+    CGO_ENABLED=0 GOTOOLCHAIN=local GOFLAGS="-trimpath -modcacherw" GOBIN=/opt/tools GOPATH=/tmp/gopath GOCACHE=/tmp/gocache \
       /tmp/go/bin/go install -ldflags "-X github.com/rhysd/actionlint.version=${ACTIONLINT_VERSION}" \
       "github.com/rhysd/actionlint/cmd/actionlint@v${ACTIONLINT_VERSION}"; \
     rm -rf /tmp/go /tmp/gopath /tmp/gocache; \
