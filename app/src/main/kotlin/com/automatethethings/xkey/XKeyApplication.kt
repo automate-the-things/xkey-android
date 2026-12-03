@@ -40,6 +40,7 @@ class XKeyApplication : Application() {
         // The app opens locked; every screen but the prompt hosts routes to the lock screen.
         registerActivityLifecycleCallbacks(AppLockGate)
         followAppLockSettings()
+        AppLockGate.registerScreenOffReceiver(this)
         createNotificationChannels()
         initializeAuditLogger()
         registerPqcSoftwareStore(this)

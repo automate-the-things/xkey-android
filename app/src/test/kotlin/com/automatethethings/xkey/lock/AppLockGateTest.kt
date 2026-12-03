@@ -84,6 +84,7 @@ class AppLockGateTest {
     fun tearDown() {
         controllers.forEach { runCatching { it.pause().stop().destroy() } }
         app.unregisterActivityLifecycleCallbacks(AppLockGate)
+        AppLockGate.unregisterScreenOffReceiver(app)
         AppLock.resetForTest()
         XKeyDatabase.closeAndClear()
     }
@@ -354,5 +355,49 @@ class AppLockGateTest {
 
         assertFalse(activity.isFinishing)
         assertEquals(AppLockState.LOCKED, AppLock.machine.state.value)
+    }
+
+    // -----------------------------------------------------------------
+    // Screen off
+    // -----------------------------------------------------------------
+
+    private fun screenOff() {
+        app.sendBroadcast(Intent(Intent.ACTION_SCREEN_OFF))
+        shadowOf(Looper.getMainLooper()).idle()
+    }
+
+    @Test
+    fun screenOffBroadcastLocksWhenEnabled() {
+        AppLockGate.registerScreenOffReceiver(app)
+        AppLock.machine.unlocked()
+        AppLock.machine.lockOnScreenOff = true
+
+        screenOff()
+
+        assertEquals(AppLockState.LOCKED, AppLock.machine.state.value)
+        assertEquals(LockReason.SCREEN_OFF, AppLock.machine.lockReason)
+    }
+
+    @Test
+    fun screenOffBroadcastIgnoredWhenDisabled() {
+        AppLockGate.registerScreenOffReceiver(app)
+        AppLock.machine.unlocked()
+        AppLock.machine.lockOnScreenOff = false
+
+        screenOff()
+
+        assertEquals(AppLockState.UNLOCKED, AppLock.machine.state.value)
+    }
+
+    @Test
+    fun screenOffWhileGatedActivityResumedStartsLockScreen() {
+        AppLockGate.registerScreenOffReceiver(app)
+        AppLock.machine.unlocked()
+        launch(MainActivity::class.java)
+        lockScreenStarts()
+
+        screenOff()
+
+        assertEquals(1, lockScreenStarts())
     }
 }
