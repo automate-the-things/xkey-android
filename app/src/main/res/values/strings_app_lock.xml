@@ -20,4 +20,6 @@
     <string name="app_lock_screen_off_desc">Turning the screen off locks xKey at once</string>
     <string name="app_lock_action">Lock xKey</string>
     <string name="app_lock_tile_label">Lock xKey</string>
+    <string name="audit_log_op_app_locked">App Locked</string>
+    <string name="audit_log_op_app_unlocked">App Unlocked</string>
 </resources>

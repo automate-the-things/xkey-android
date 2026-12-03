@@ -17,6 +17,7 @@ package com.automatethethings.xkey.lock
 
 import android.os.SystemClock
 import androidx.annotation.VisibleForTesting
+import com.automatethethings.xkey.audit.AuditLogger
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -193,16 +194,32 @@ class AppLockMachine(private val clock: () -> Long) {
  * The process-wide holder of the app's one [AppLockMachine]. Its clock is
  * [SystemClock.elapsedRealtime], which keeps counting in deep sleep, so an
  * idle timeout that passed while the phone slept still locks.
+ *
+ * Each real transition of the machine goes to the audit log: APP_LOCKED with
+ * the reason, or APP_UNLOCKED. The machine tells listeners nothing for a
+ * lock while locked or an unlock while unlocked, so those write nothing.
  */
 object AppLock {
 
     @Volatile
-    var machine: AppLockMachine = AppLockMachine(SystemClock::elapsedRealtime)
+    var machine: AppLockMachine = audited(AppLockMachine(SystemClock::elapsedRealtime))
         private set
 
     /** A new, locked machine on [clock]; tests only. */
     @VisibleForTesting
     internal fun resetForTest(clock: () -> Long = SystemClock::elapsedRealtime) {
-        machine = AppLockMachine(clock)
+        machine = audited(AppLockMachine(clock))
+    }
+
+    private fun audited(machine: AppLockMachine): AppLockMachine = machine.apply {
+        addTransitionListener(::audit)
+    }
+
+    /** Writes [transition] to the audit log; the write itself runs off this thread. */
+    private fun audit(transition: LockTransition) {
+        when (transition.state) {
+            AppLockState.LOCKED -> AuditLogger.logAppLocked(transition.reason?.name ?: "UNKNOWN")
+            AppLockState.UNLOCKED -> AuditLogger.logAppUnlocked()
+        }
     }
 }
