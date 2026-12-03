@@ -20,7 +20,7 @@ pass() { echo "PASS: $*"; }
 
 # The integration job's if:.
 tier="(github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full'))"
-want="if: \${{ ${tier} && !github.event.pull_request.draft && needs.preflight.outputs.hold == '' && needs.preflight.outputs.docs_only != 'true' }}"
+want="if: \${{ ${tier} && !github.event.pull_request.draft && needs.preflight.outputs.hold == '' && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.integration_paths != 'false' }}"
 got=$(awk '/^  integration:$/ { job = 1; next } job && /^    if:/ { sub(/^    /, ""); print; exit }' "${CI}")
 if [ "${got}" = "${want}" ]; then
 	pass "integration runs on the full tier only, never on a docs-only, draft or held PR"
@@ -119,7 +119,8 @@ held "with no merge queue a held PR run fails and names the hold" fail ""
 held "CI_MERGE_QUEUE other than true fails a held PR run" fail false
 
 # v1.67: CI Gate's if: under CI_MERGE_QUEUE.
-want="if: \${{ (github.event_name == 'merge_group' || (startsWith(github.event_name, 'pull_request') && vars.CI_MERGE_QUEUE != 'true')) && always() || !cancelled() }}"
+# v1.73: a held draft under the merge queue skips CI Gate.
+want="if: \${{ ((github.event_name == 'merge_group' || (startsWith(github.event_name, 'pull_request') && vars.CI_MERGE_QUEUE != 'true')) && always() || !cancelled()) && !(github.event_name == 'pull_request' && vars.CI_MERGE_QUEUE == 'true' && needs.preflight.result == 'success' && startsWith(needs.preflight.outputs.hold, 'draft')) }}"
 got=$(awk '/^  ci-gate:$/ { job = 1; next } job && /^    if:/ { sub(/^    /, ""); print; exit }' "${CI}")
 if [ "${got}" = "${want}" ]; then
 	pass "CI Gate keeps always() on merge_group, and on a pull request only without CI_MERGE_QUEUE"

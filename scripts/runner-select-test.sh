@@ -176,27 +176,23 @@ extra=(QL=mq)
 pick "queue label without CI_RUNNER_POOL=balanced: a merge_group run stays hosted" hosted no merge_group "${Q}" "" "" ""
 extra=()
 
-# preflight takes CI_PREFLIGHT_RUNS_ON only on a push to main, a
-# same-repository pull_request or (v1.66) a merge_group run, and only under
-# CI_RUNNER_POOL=balanced (v1.65); otherwise ubuntu-latest. It never reads
+# v1.76: preflight runs on ubuntu-latest on every event; it never reads
 # the main-only labels, which its own step checks after runs-on is resolved.
 pre=$(awk '/^  preflight:$/ { job = 1; next } job && /^    runs-on:/ { print; exit }' "${CI}")
-clause="((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || github.event_name == 'merge_group') && fromJSON(vars.CI_PREFLIGHT_RUNS_ON || '\"ubuntu-latest\"')"
-if printf '%s\n' "${pre}" | grep -qF "    runs-on: \${{ vars.CI_RUNNER_POOL == 'balanced' && (" &&
-	printf '%s\n' "${pre}" | grep -qF "|| 'ubuntu-latest') || 'ubuntu-latest' }}"; then
-	pass "preflight's runs-on is ubuntu-latest unless CI_RUNNER_POOL is balanced"
+if [ "${pre}" = "    runs-on: ubuntu-latest   # v1.76" ]; then
+	pass "preflight's runs-on is ubuntu-latest on every event (v1.76)"
 else
-	fail "preflight's runs-on is not gated on CI_RUNNER_POOL == 'balanced' with ubuntu-latest otherwise: ${pre}"
+	fail "preflight's runs-on is not ubuntu-latest on every event: ${pre}"
 fi
 if printf '%s\n' "${pre}" | grep -q 'CI_MAIN_RUNNER_LABEL'; then
 	fail "preflight's runs-on reads a main-only label before its step checks it: ${pre}"
 else
 	pass "preflight's runs-on reads no main-only label"
 fi
-if printf '%s\n' "${pre}" | grep -qF "${clause}"; then
-	pass "preflight's runs-on takes the variable only on a push to main, a same-repository pull_request or a merge_group run"
+if printf '%s\n' "${pre}" | grep -q 'CI_PREFLIGHT_RUNS_ON\|CI_RUNNER_POOL'; then
+	fail "preflight's runs-on still reads CI_PREFLIGHT_RUNS_ON or CI_RUNNER_POOL: ${pre}"
 else
-	fail "preflight's runs-on does not carry ${clause}"
+	pass "preflight's runs-on reads neither CI_PREFLIGHT_RUNS_ON nor CI_RUNNER_POOL (v1.76)"
 fi
 # The review scope job runs on pull_request_target, which the self-hosted
 # runners refuse: it stays hosted on github.com.
