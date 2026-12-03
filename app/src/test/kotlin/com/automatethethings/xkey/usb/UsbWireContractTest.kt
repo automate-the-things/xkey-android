@@ -29,6 +29,7 @@ import com.automatethethings.xkey.password.PasswordVaultFactorStore
 import com.automatethethings.xkey.password.VaultUnlockAttemptStore
 import com.automatethethings.xkey.password.VaultUnlockLimits
 import com.automatethethings.xkey.protocol.ErrorCodes
+import com.automatethethings.xkey.protocol.Request
 import com.automatethethings.xkey.protocol.RequestHandler
 import com.automatethethings.xkey.protocol.TransportMethods
 import com.automatethethings.xkey.settings.PinSettingsData
@@ -276,6 +277,18 @@ class UsbWireContractTest {
         assertTrue("error must be an object", error is JSONObject)
         assertDecodes("RPCError", RPC_ERROR, error as JSONObject)
         return error.getInt("code")
+    }
+
+    /**
+     * Asserts that [envelope] is an error with [code] and, when given, exactly
+     * [message], and returns its message. go-xkms shows the desktop user both,
+     * as `[code] message`.
+     */
+    private fun assertErrorCode(envelope: JSONObject, code: Int, message: String? = null): String {
+        assertEquals(code, envelope.errorCode())
+        val actual = envelope.getJSONObject("error").getString("message")
+        if (message != null) assertEquals(message, actual)
+        return actual
     }
 
     private suspend fun add(params: String): String =
@@ -984,6 +997,165 @@ class UsbWireContractTest {
 
         assertEquals(ErrorCodes.INTERNAL_ERROR, response.errorCode())
     }
+
+    // -------------------------------------------------------------------------
+    // Error contract the desktop maps
+    //
+    // go-xkms answers any RPC error with ErrRequestFailed and the detail
+    // "[code] message", so the desktop user sees both: each code below is
+    // written out as the number go-xkms receives, and each message is the
+    // fixed text, never an echoed cause.
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun `PasswordStoreUnlock past the attempt limit answers PIN_LOCKED even for the right passphrase`() = runTest {
+        vault.enrollPassphrase("correct horse")
+        repeat(PinSettingsData().maxPinAttempts) {
+            call("PasswordStoreUnlock", """{"factor":"passphrase","passphrase":"wrong"}""")
+        }
+
+        assertErrorCode(call("PasswordStoreUnlock", UNLOCK), WIRE_PIN_LOCKED, "password vault is locked out")
+        assertTrue(status().getBoolean("is_locked"))
+    }
+
+    @Test
+    fun `PasswordStoreUnlock with a malformed credential answers INVALID_PARAMS, not a rejection`() = runTest {
+        vault.enrollPassphrase("correct horse")
+
+        assertErrorCode(call("PasswordStoreUnlock"), WIRE_INVALID_PARAMS, "missing credential")
+        assertErrorCode(call("PasswordStoreUnlock", "{}"), WIRE_INVALID_PARAMS, "factor is required")
+        assertErrorCode(
+            call("PasswordStoreUnlock", """{"factor":"passphrase","passphrase":""}"""),
+            WIRE_INVALID_PARAMS,
+            "passphrase is required"
+        )
+        // None of them was a wrong passphrase, so the right one still unlocks.
+        call("PasswordStoreUnlock", UNLOCK).assertIgnoredResult("PasswordStoreUnlock")
+    }
+
+    @Test
+    fun `PasswordStoreStatus failing in storage answers a fixed message that echoes no cause`() = runTest {
+        dao.failing = true
+
+        val message = assertErrorCode(
+            call("PasswordStoreStatus"), WIRE_INTERNAL_ERROR, "password store operation failed"
+        )
+
+        assertFalse(message, message.contains("secret-entry-content"))
+    }
+
+    @Test
+    fun `SealStoreStatus failing in storage answers a fixed message that echoes no cause`() = runTest {
+        val broken = mockk<SealStore>()
+        coEvery { broken.list() } throws IOException("disk full: secret-bytes")
+
+        val message = assertErrorCode(
+            call("SealStoreStatus", on = usbServer(SealStoreMethods(broken))),
+            WIRE_INTERNAL_ERROR,
+            "seal store operation failed"
+        )
+
+        assertFalse(message, message.contains("secret-bytes"))
+    }
+
+    @Test
+    fun `every entry method on a locked store answers PASSWORD_STORE_LOCKED and changes nothing`() = runTest {
+        vault.enrollPassphrase("correct horse")
+        call("PasswordStoreUnlock", UNLOCK).assertIgnoredResult("PasswordStoreUnlock")
+        val id = add(FULL_ADD)
+        call("PasswordStoreLock").assertIgnoredResult("PasswordStoreLock")
+        val stored = dao.rows.getValue(id)
+
+        val requests = listOf(
+            "PasswordAdd" to """{"name":"Other","password":"pw"}""",
+            "PasswordGet" to """{"id":"$id"}""",
+            "PasswordUpdate" to """{"id":"$id","notes":"changed"}""",
+            "PasswordDelete" to """{"id":"$id"}"""
+        )
+        for ((method, params) in requests) {
+            assertErrorCode(call(method, params), WIRE_PASSWORD_STORE_LOCKED, "password store is locked")
+        }
+
+        assertEquals(listOf(id), dao.rows.keys.toList())
+        assertTrue(stored === dao.rows.getValue(id))
+    }
+
+    @Test
+    fun `PasswordAdd of an entry over the size limit answers INVALID_PARAMS and stores nothing`() = runTest {
+        val notes = "n".repeat(PasswordStoreMethods.MAX_ENTRY_SIZE)
+
+        val message = assertErrorCode(
+            call("PasswordAdd", """{"name":"GitHub","password":"hunter2","notes":"$notes"}"""),
+            WIRE_INVALID_PARAMS
+        )
+
+        // Only sizes, never the entry's content.
+        val expected = Regex(
+            "entry is \\d+ bytes as JSON; a PasswordGet response can carry at most ${PasswordStoreMethods.MAX_ENTRY_SIZE}"
+        )
+        assertTrue(message, expected.matches(message))
+        assertTrue(dao.rows.isEmpty())
+    }
+
+    @Test
+    fun `PasswordList of an explicit page too large for the frame answers INVALID_PARAMS with a page_size that fits`() =
+        runTest {
+            val notes = "n".repeat(PasswordStoreMethods.MAX_ENTRY_SIZE / 2)
+            add("""{"name":"a","password":"pw","notes":"$notes"}""")
+            add("""{"name":"b","password":"pw","notes":"$notes"}""")
+
+            assertErrorCode(
+                call("PasswordList", """{"page":1,"page_size":2}"""),
+                WIRE_INVALID_PARAMS,
+                "page 1 does not fit the frame; request a page_size of at most 1"
+            )
+        }
+
+    @Test
+    fun `SealStoreList of an explicit page too large for the frame answers INVALID_PARAMS with a page_size that fits`() =
+        runTest {
+            // Names at SealStorePut's longest: about 64 fill a frame.
+            val names = (0 until 80).map { "k%02d".format(it) + "x".repeat(SealStoreMethods.MAX_NAME_BYTES - 3) }
+            val store = mockk<SealStore>()
+            coEvery { store.list() } returns names
+            val sealServer = usbServer(SealStoreMethods(store))
+
+            val message = assertErrorCode(
+                call("SealStoreList", """{"page":1,"page_size":80}""", on = sealServer),
+                WIRE_INVALID_PARAMS
+            )
+
+            val match = Regex("page 1 does not fit the frame; request a page_size of at most (\\d+)").matchEntire(message)
+            assertNotNull(message, match)
+            val fit = match!!.groupValues[1].toInt()
+            val page = call("SealStoreList", """{"page":1,"page_size":$fit}""", on = sealServer)
+                .decodedResult("SealStoreListResponse", SEAL_STORE_LIST_RESPONSE)
+            assertEquals(names.take(fit), page.getJSONArray("names").strings())
+        }
+
+    /**
+     * Called on each family's `handle` directly, not through [call]: the USB
+     * dispatch hands a family only the methods its `handles` accepts and
+     * sends any other to the shared handler, so METHOD_NOT_FOUND from a
+     * store family cannot be reached over USB. This pins what the desktop
+     * would see if that routing ever passed an unknown method through.
+     */
+    @Test
+    fun `each store family answers an unknown method METHOD_NOT_FOUND naming the method`() = runTest {
+        val families = listOf(
+            PasswordStoreMethods(PasswordRepository(dao, cipher), vault, clock = { createdAt }),
+            SealStoreMethods(SealStore(tmp.newFolder("seal_unknown"), cipher))
+        )
+
+        for (family in families) {
+            val response = family.handle(Request(nextId++, "NoSuchStoreMethod", JSONObject()))
+
+            val error = response.error
+            assertNotNull(family.javaClass.simpleName, error)
+            assertEquals(WIRE_METHOD_NOT_FOUND, error!!.code)
+            assertEquals("Unknown method: NoSuchStoreMethod", error.message)
+        }
+    }
 }
 
 // -----------------------------------------------------------------------------
@@ -1018,6 +1190,16 @@ private val POLICY_METHODS = mapOf(
 
 /** `PasswordStoreUnlockRequest` for the passphrase factor. */
 private const val UNLOCK = """{"factor":"passphrase","passphrase":"correct horse"}"""
+
+/**
+ * The error codes the desktop receives, written out as numbers so that
+ * renumbering an [ErrorCodes] constant fails here.
+ */
+private const val WIRE_METHOD_NOT_FOUND = -32601
+private const val WIRE_INVALID_PARAMS = -32602
+private const val WIRE_INTERNAL_ERROR = -32603
+private const val WIRE_PIN_LOCKED = -32054
+private const val WIRE_PASSWORD_STORE_LOCKED = -32057
 
 /** A Go field type, as `encoding/json` decodes into it. */
 private enum class GoKind {
