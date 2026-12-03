@@ -3,7 +3,7 @@ github.com a push to main skips its test jobs when a successful merge_group
 run of this workflow on the same commit has a green CI Gate and Integration
 job (every shard).
 
-Usage: main-proof-tests.py [ci.yml]
+Usage: main-proof-tests.py [ci.yml [Makefile]]
 
 Preflight's step `Main push proof (v1.72)` runs under bash with a fake curl
 on PATH that answers by URL:
@@ -35,6 +35,12 @@ results filled in:
 
 J1-J3 read the workflow: every test job skips on a proof, Soak keeps its
 dispatch rule, and preflight outputs the step's proof.
+
+M1-M4 read the Integration matrix: three shards named `Integration [shard
+<n>]` (so the proof's `Integration` prefix reads every one), a compose project
+per shard torn down by that shard, and `make it-jvm-test-shard`. With the
+Makefile's path as the second argument, M5 runs `make -n it-jvm-test-shard
+IT_SHARD=1` and wants TEST_SHARD=1 of TEST_SHARDS=3, the matrix's size.
 """
 import json
 import os
@@ -243,6 +249,27 @@ def main():
     check("PROOF: ${{ needs.preflight.outputs.proof }}" in text
           and "PUSH_MAIN: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}" in text,
           "J3a CI Gate reads the proof and whether the run is a push to main")
+
+    # The Integration matrix.
+    integ = job_block(text, "integration")
+    check("\n    name: Integration [shard ${{ matrix.shard }}]\n" in "\n" + integ,
+          "M1 every Integration shard's name starts `Integration`, so the proof reads each one")
+    sh = re.search(r"^      matrix:\n        shard: \[([0-9, ]*)\]", integ, re.M)
+    shards = [int(x) for x in sh.group(1).split(",")] if sh else []
+    check(shards == [0, 1, 2], f"M2 the integration matrix is shards 0, 1, 2: {shards}")
+    check("IT_SHARD: ${{ matrix.shard }}" in integ
+          and re.search(r"^      IT_PROJECT: [^\n]*-\$\{\{ matrix\.shard \}\}$", integ, re.M) is not None,
+          "M3 each shard's compose project carries its shard number")
+    check('run: make it-jvm-test-shard IT_SHARD="$IT_SHARD" IT_PROJECT="$IT_PROJECT" IT_IMAGE="$IT_IMAGE"' in integ
+          and '-p "$IT_PROJECT" down --volumes' in integ,
+          "M4 each shard runs make it-jvm-test-shard and tears its own stack down")
+    if len(sys.argv) > 2:
+        mk = os.path.abspath(sys.argv[2])
+        r = subprocess.run(["make", "-n", "-f", mk, "it-jvm-test-shard", "IT_SHARD=1", "IT_IMAGE=sha256:0"],
+                           cwd=os.path.dirname(mk), capture_output=True, text=True)
+        check(r.returncode == 0 and f"make test-shard TEST_SHARD=1 TEST_SHARDS={len(shards)}" in r.stdout
+              and len(shards) == 3,
+              f"M5 make -n it-jvm-test-shard IT_SHARD=1 runs shard 1 of TEST_SHARDS=3: {r.stdout[-200:]} {r.stderr[-200:]}")
 
     print(f"\n{len(failures)} failure(s)")
     sys.exit(1 if failures else 0)

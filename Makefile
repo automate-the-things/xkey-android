@@ -4,7 +4,7 @@
 	lint lint-gates android-lint actionlint closing-links-test security trivy-fs ci ci-fast install-tools \
 	tools-check tools-check-trivy tools-check-actionlint tools-check-gradle \
 	deps-check deps-check-test docker-build docker-build-toolchain docker-build-it \
-	docker-run toolchain-image it-image toolchain-image-id it-image-id device-check coverage it-jvm-test \
+	docker-run toolchain-image it-image toolchain-image-id it-image-id device-check coverage it-jvm-test it-jvm-test-shard \
 	reaper-test revert-red-main-test code-review-test runner-select-test ci-tier-test build-image-test image-tag-test fetch-test apt-retry-test in-toolchain-image-test gradle-retry-test ci-verify-signatures-test release-check
 
 .DEFAULT_GOAL := help
@@ -320,6 +320,16 @@ IT_PROJECT ?= xkey-android-it
 it-jvm-test: $(if $(filter sha256:%,$(IT_IMAGE)),,docker-build-it) ## Run the JVM unit suite in the hardened integration image (no device)
 	$(COMPOSE) -p $(IT_PROJECT) run --rm integration \
 		sh -c 'cp -R /src /tmp/src && cd /tmp/src && exec make test'
+
+# One CI shard of it-jvm-test: the JVM unit suite's shard IT_SHARD (0-based) of
+# IT_SHARDS, through `make test-shard`, in the same hardened integration
+# service. CI runs the IT_SHARDS shards as parallel jobs, each under its own
+# IT_PROJECT, so their compose stacks never collide on one host.
+IT_SHARDS ?= 3
+it-jvm-test-shard: $(if $(filter sha256:%,$(IT_IMAGE)),,docker-build-it) ## Run shard IT_SHARD=<i> of IT_SHARDS (default 3) of the JVM unit suite in the hardened integration image (no device)
+	@case "$(IT_SHARD)" in ''|*[!0-9]*) echo "usage: make it-jvm-test-shard IT_SHARD=<0..$$(($(IT_SHARDS) - 1))> [IT_SHARDS=$(IT_SHARDS)]"; exit 2;; esac
+	$(COMPOSE) -p $(IT_PROJECT) run --rm integration \
+		sh -c 'cp -R /src /tmp/src && cd /tmp/src && exec make test-shard TEST_SHARD=$(IT_SHARD) TEST_SHARDS=$(IT_SHARDS)'
 
 ci-fast: lint lint-gates build test ## Everything CI runs except the security scan
 
