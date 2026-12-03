@@ -278,12 +278,14 @@ class RequestHandler(
     private var currentSettings: BiometricSettingsData = BiometricSettingsData()
 
     /**
-     * When this handler last checked the user for a software key's use, on
-     * [PqcSoftwareKeyStore.userAuthenticationTime]'s clock, or null before
-     * any check. A key's own stored auth window runs from here.
+     * When this handler last checked the user for each software key's use, by
+     * key id: the row the user approved and the time of that check, on
+     * [PqcSoftwareKeyStore.userAuthenticationTime]'s clock. A key's own stored
+     * auth window runs from its own entry only: a check for one key opens no
+     * window for another, and an entry whose row is gone or was replaced
+     * since opens none.
      */
-    @Volatile
-    private var softwareKeyCheckedAt: Long? = null
+    private val softwareKeyCheckedAt = java.util.concurrent.ConcurrentHashMap<String, Pair<KeyEntity, Long>>()
 
     /**
      * Public key hex of the currently connected device.
@@ -1077,6 +1079,7 @@ class RequestHandler(
                     // runs before the owner answers; the signature is released
                     // only once sharing is decided again after the prompt.
                     val signature = releasedAfterPrompt(
+                        signParams.credentialId,
                         keyPolicyStore.withKeyUseOnTurn(signParams.credentialId, signKind) { reserve ->
                             biometricLauncher.requestCryptoSignatureOnTurn(
                                 credentialId = signParams.credentialId,
@@ -1169,6 +1172,7 @@ class RequestHandler(
                         keyPolicyStore.withUsableKey(signParams.credentialId, signKind) {
                             requirePasskeyUse(signParams.credentialId, peer)
                             releasedAfterPrompt(
+                                signParams.credentialId,
                                 keystoreManager.signApproved(
                                     approvedAlias,
                                     approvedDer,
@@ -1225,7 +1229,7 @@ class RequestHandler(
                         title = "xKey Authentication",
                         subtitle = "Verify your identity to sign",
                         onTurn = onTurn
-                    ).let { made -> releasedAfterPrompt(made) { requirePasskeyUse(signParams.credentialId, peer) } }
+                    ).let { made -> releasedAfterPrompt(signParams.credentialId, made) { requirePasskeyUse(signParams.credentialId, peer) } }
                 }
                 if (prompted || userVerifiedBy(promptCompleted = false)) {
                     first
@@ -1248,7 +1252,7 @@ class RequestHandler(
                             title = "xKey Authentication",
                             subtitle = "Verify your identity to sign",
                             onTurn = onTurn
-                        ).let { made -> releasedAfterPrompt(made) { requirePasskeyUse(signParams.credentialId, peer) } }
+                        ).let { made -> releasedAfterPrompt(signParams.credentialId, made) { requirePasskeyUse(signParams.credentialId, peer) } }
                     }
                 }
             }
@@ -2413,7 +2417,7 @@ class RequestHandler(
                 }
                 // The per-operation prompt checked the key before it showed.
                 val durationMs = System.currentTimeMillis() - startTime
-                val released = releasedAfterPrompt(signature) {
+                val released = releasedAfterPrompt(signParams.keyId, signature) {
                     recordSignature(set.wireName, durationMs)
                     refusePasskeySigning(signParams.keyId)
                 }
@@ -2443,7 +2447,7 @@ class RequestHandler(
             }
             // The per-operation prompt checked the key before it showed.
             val durationMs = System.currentTimeMillis() - startTime
-            val released = releasedAfterPrompt(signature) {
+            val released = releasedAfterPrompt(signParams.keyId, signature) {
                 recordSignature(signAlgorithm, durationMs)
                 refusePasskeySigning(signParams.keyId)
             }
@@ -2591,7 +2595,7 @@ class RequestHandler(
                     if (prompted) {
                         refuseKeyChangedDuringPrompt(keyId, alias, selectedRow, selectedDer, permit)
                         val made = use(permit)
-                        releasedAfterPrompt(made) {
+                        releasedAfterPrompt(keyId, made) {
                             // The bookkeeping suspends, so it runs before the
                             // decision below, never between it and the release;
                             // a failure there wipes the result too.
@@ -3199,7 +3203,7 @@ class RequestHandler(
         // check after the prompt: the key still there, usable, the row the
         // user approved, and still this peer's to use.
         if (approved == null) return result
-        return releasedAfterPrompt(result) {
+        return releasedAfterPrompt(keyId, result) {
             keyPolicyStore.requireUsable(keyId, com.automatethethings.xkey.crypto.UserKeyKind.GENERAL)
             requireSoftwareKeyUserChecked(keyId, approved, operation)
             requireGeneralKeyUse(keyId, peer)
@@ -3254,8 +3258,11 @@ class RequestHandler(
      * Whether the user check [row]'s policy asks for is already met. Both
      * must hold: the settings policy leaves a session or time window open,
      * and the key's own stored window since this handler's last user check
-     * ([softwareKeyCheckedAt]) has not run out. A cached approval never
-     * outlasts either. A key checked on every use (0), settings that ask for
+     * of that key ([softwareKeyCheckedAt] under [row]'s key id) has not run
+     * out. A cached approval never outlasts either. A check of another key
+     * counts for nothing here, and neither does a check of a row that is not
+     * [row] any more (deleted and recreated under the same id): that entry is
+     * dropped. A key checked on every use (0), settings that ask for
      * no user verification, or no recorded check leave no window open; a key
      * stored with -1 defers to the settings policy alone, and any other
      * negative value is treated as no window.
@@ -3267,7 +3274,12 @@ class RequestHandler(
         if (currentSettings.uvPolicy == UserVerificationPolicy.DISABLED) return false
         if (sessions.isBiometricRequired(currentSettings, requestSessionId())) return false
         if (row.authDurationSeconds == -1) return true
-        val checkedAt = softwareKeyCheckedAt ?: return false
+        val entry = softwareKeyCheckedAt[row.keyId] ?: return false
+        val (checkedRow, checkedAt) = entry
+        if (!checkedRow.isSameKeyAs(row)) {
+            softwareKeyCheckedAt.remove(row.keyId, entry)
+            return false
+        }
         val now = PqcSoftwareKeyStore.userAuthenticationTime()
         return now >= checkedAt && now - checkedAt < row.authDurationSeconds * 1000L
     }
@@ -3298,7 +3310,7 @@ class RequestHandler(
             )
             sessionAuthManager?.let { sessions ->
                 sessions.recordAuthentication(requestSessionId())
-                softwareKeyCheckedAt = PqcSoftwareKeyStore.userAuthenticationTime()
+                softwareKeyCheckedAt[keyId] = row to PqcSoftwareKeyStore.userAuthenticationTime()
             }
         } catch (e: kotlin.coroutines.cancellation.CancellationException) {
             throw e
@@ -4943,7 +4955,7 @@ class RequestHandler(
             // credential and its sharing as stored now, before release. The
             // key's lock, held here, keeps its material in place; its row's
             // sharing and the peer's grant take no lock, so read them again.
-            releasedAfterPrompt(SignedAssertion(signCount, authData, signature)) {
+            releasedAfterPrompt(keyId, SignedAssertion(signCount, authData, signature)) {
                 val stored = keyDao.getByKeyId(keyId)?.takeIf { it.isSameKeyAs(current.row) }
                     ?: throw ProtocolException(
                         "Key $keyId changed while its approval waited",
@@ -6179,7 +6191,7 @@ class RequestHandler(
             // signature leaves only through the check after the prompt: the
             // peer is still paired and the key is still there, usable and the
             // one approved, as the store holds them once the prompt is over.
-            val signatureBytes = releasedAfterPrompt(withUsableGeneralKey(approvedKey.row.keyId) { if (promptSignature != null) {
+            val signatureBytes = releasedAfterPrompt(approvedKey.row.keyId, withUsableGeneralKey(approvedKey.row.keyId) { if (promptSignature != null) {
                 // The prompt signed with whatever key its alias held by then:
                 // only the approved key's signature over this hash is answered.
                 if (!signedBy(publicKeyDer, jcaAlgorithm!!, hashBytes, promptSignature)) {
@@ -6697,10 +6709,23 @@ class RequestHandler(
  * A result of a type with no wipe is refused before the check runs, on
  * every pass, so a key use that adds one fails in the first test that
  * reaches it, never by leaving its bytes in memory on a refusal.
+ *
+ * Such an edit can also commit after [stillAllowed] returns and before the
+ * reply is sent. Every such edit runs through [SharePermissionLedger.revoking],
+ * so before [stillAllowed] runs, [keyId]'s baseline is taken from the reply
+ * scope of the served request, when there is one: a revoke in flight then,
+ * or committed after it, makes the transport refuse the reply at admission
+ * ([SharePermissionLedger.ReplyScope.requireUnchanged]) before a nonce is
+ * consumed, and a revoke committed before it is seen by [stillAllowed]. With
+ * no reply scope (a path no served transport answers, such as the BLE FIDO
+ * backend, which checks again under its own lock) the result is released on
+ * [stillAllowed] alone.
  */
-internal suspend fun <T> releasedAfterPrompt(result: T, stillAllowed: suspend () -> Unit): T {
+internal suspend fun <T> releasedAfterPrompt(keyId: String, result: T, stillAllowed: suspend () -> Unit): T {
     val wipe = wipeOfRefusedResult(result)
     try {
+        val reply = currentCoroutineContext()[SharePermissionLedger.ReplyScope]
+        if (reply != null) reply.baseline(keyId)
         stillAllowed()
     } catch (e: Throwable) {
         wipe()
