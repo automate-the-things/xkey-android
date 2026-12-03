@@ -583,7 +583,7 @@ class AndroidFidoCredentialBackend(
             signedData()
         }
         // The prompt has returned: released only through the one after-prompt check.
-        com.automatethethings.xkey.protocol.releasedAfterPrompt(signature) { stillSelected(selected) }
+        com.automatethethings.xkey.protocol.releasedAfterPrompt(selected.row.keyId, signature) { stillSelected(selected) }
     }
 
     /**
