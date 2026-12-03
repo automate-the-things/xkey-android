@@ -17,7 +17,7 @@ on PATH that answers by URL:
   P6   no merge_group run on the commit: no proof
   P7   the runs read fails (HTTP 500): warning, empty proof (full tier)
   P8   the jobs read fails: warning, empty proof (full tier)
-  P9   no job token: empty proof, no API call
+  P9   no job credential: empty proof, no API call
   P10  a schedule, pull_request, merge_group or dispatch run, and a push to
        another branch, are never proven and make no call
   P10a a push to main off github.com is never proven and makes no call
@@ -102,7 +102,7 @@ head -1 "$f" | tr -d '\n'; tail -n +2 "$f" > "${out:-/dev/null}"
 
 
 def run(script, runs=None, jobs=None, event="push", ref="refs/heads/main",
-        server="https://github.com", token="placeholder"):
+        server="https://github.com", cred="placeholder"):
     """runs: (code, list of run dicts); jobs: {id: (code, list of (name, conclusion))}."""
     with tempfile.TemporaryDirectory() as d:
         bindir = os.path.join(d, "bin")
@@ -124,7 +124,7 @@ def run(script, runs=None, jobs=None, event="push", ref="refs/heads/main",
                "EVENT": event, "SERVER": server, "REF": ref, "SHA": SHA,
                "GH_RUNS_API": "https://api.github.com/repos/o/r/actions/workflows/ci.yml/runs",
                "GH_REPO_API": "https://api.github.com/repos/o/r",
-               "JOB_TOKEN": token}
+               "JOB_TOKEN": cred}
         r = subprocess.run(["bash", "-e", "-c", script], env=env, capture_output=True, text=True)
         o = open(out).read()
         urls = open(os.path.join(d, "urls")).read().split() if os.path.exists(os.path.join(d, "urls")) else []
@@ -196,8 +196,8 @@ def main():
     p, rc, out, _ = run(guard, runs=(200, [mg(7)]), jobs={7: (502, [])})
     check(p == "" and rc == 0 and "could not be read" in out, f"P8 a failed jobs read runs the full tier: {p!r} rc={rc}")
 
-    p, rc, out, urls = run(guard, runs=(200, [mg(7)]), jobs={7: (200, GREEN)}, token="")
-    check(p == "" and urls == [], f"P9 no job token: full tier, no call: {p!r} {urls}")
+    p, rc, out, urls = run(guard, runs=(200, [mg(7)]), jobs={7: (200, GREEN)}, cred="")
+    check(p == "" and urls == [], f"P9 no job credential: full tier, no call: {p!r} {urls}")
 
     for ev, ref in (("schedule", "refs/heads/main"), ("pull_request", "refs/pull/1/merge"),
                     ("merge_group", "refs/heads/gh-readonly-queue/main/pr-1-x"),
@@ -249,6 +249,12 @@ def main():
     check("PROOF: ${{ needs.preflight.outputs.proof }}" in text
           and "PUSH_MAIN: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}" in text,
           "J3a CI Gate reads the proof and whether the run is a push to main")
+    check(re.search(r"^  image:\n", text, re.M) is None and "needs.image" not in text
+          and "Devcontainer image" not in text.replace("no Devcontainer image job", ""),
+          "J4 no Devcontainer image job, and nothing reads one")
+    gn = re.search(r"^    needs: \[([^\]]*)\]\n", job_block(text, "ci-gate") or "", re.M)
+    check(gn is not None and sorted(gn.group(1).split(", ")) == sorted(j for j, _ in checks),
+          f"J5 CI Gate's needs list and its check lines name the same jobs: {gn and gn.group(1)} {checks}")
 
     # The Integration matrix.
     integ = job_block(text, "integration")

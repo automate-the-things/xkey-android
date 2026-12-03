@@ -147,7 +147,7 @@ def main():
           "M20 every preflight step after the hold step skips on a held run")
     check(pre is not None and "      hold: ${{ steps.hold.outputs.reason }}\n" in pre.group(1)
           and all(re.search(r"\n  " + j + r":\n(?:    .*\n)*?    if: \$\{\{ .*needs\.preflight\.outputs\.hold == ''", text)
-                  for j in ("image", "lint-gates", "integration")),
+                  for j in ("lint-gates", "integration")),
           "M20a preflight outputs the hold reason and every job that builds skips on a held run")
     gs = re.search(r"\n      - name: Fail closed on any non-success\n(.*?)\n          exit \$BAD\n", text, re.S)
     hs = re.search(r"\n      - name: Report a held run \(v1\.70\)\n(?:        [^\n]*\n)*?        if: \$\{\{ (.*) \}\}\n", text)
