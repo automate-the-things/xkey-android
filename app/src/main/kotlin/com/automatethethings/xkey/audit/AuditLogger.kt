@@ -1052,6 +1052,35 @@ object AuditLogger {
     }
 
     /**
+     * Log that the app locked. Called on a real lock only, never on a lock
+     * while already locked.
+     *
+     * @param reason What locked the app, by name (IDLE, SCREEN_OFF, ACTION, TILE).
+     */
+    fun logAppLocked(reason: String) {
+        val details = JSONObject().apply {
+            put("reason", reason)
+        }
+        log(
+            AuditLogEntity(
+                operationType = AuditOperationType.APP_LOCKED,
+                success = true,
+                details = details.toString()
+            )
+        )
+    }
+
+    /** Log that the user unlocked the app. Called on a real unlock only. */
+    fun logAppUnlocked() {
+        log(
+            AuditLogEntity(
+                operationType = AuditOperationType.APP_UNLOCKED,
+                success = true
+            )
+        )
+    }
+
+    /**
      * Log a failed biometric authentication.
      *
      * @param purpose The purpose of the authentication.
