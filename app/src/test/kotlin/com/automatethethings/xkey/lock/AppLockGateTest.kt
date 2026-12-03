@@ -400,4 +400,26 @@ class AppLockGateTest {
 
         assertEquals(1, lockScreenStarts())
     }
+
+    // -----------------------------------------------------------------
+    // Lock action
+    // -----------------------------------------------------------------
+
+    @Test
+    fun lockActionLocks() {
+        AppLock.machine.unlocked()
+        val controller = launch(MainActivity::class.java)
+        val activity = controller.get()
+        lockScreenStarts()
+        val menu = org.robolectric.fakes.RoboMenu(activity)
+        assertTrue(activity.onCreateOptionsMenu(menu))
+        val item = menu.findItem(com.automatethethings.xkey.R.id.action_lock)
+
+        assertTrue(activity.onOptionsItemSelected(item))
+        shadowOf(Looper.getMainLooper()).idle()
+
+        assertEquals(AppLockState.LOCKED, AppLock.machine.state.value)
+        assertEquals(LockReason.ACTION, AppLock.machine.lockReason)
+        assertEquals(1, lockScreenStarts())
+    }
 }
