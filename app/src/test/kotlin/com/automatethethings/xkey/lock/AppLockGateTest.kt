@@ -237,10 +237,10 @@ class AppLockGateTest {
     fun exemptSetIsExactlyTheFour() {
         assertEquals(
             setOf(
-                TransparentBiometricActivity::class.java,
-                CryptoSigningActivity::class.java,
-                CredentialSelectorActivity::class.java,
-                AppLockActivity::class.java,
+                TransparentBiometricActivity::class,
+                CryptoSigningActivity::class,
+                CredentialSelectorActivity::class,
+                AppLockActivity::class,
             ),
             AppLockGate.EXEMPT
         )
