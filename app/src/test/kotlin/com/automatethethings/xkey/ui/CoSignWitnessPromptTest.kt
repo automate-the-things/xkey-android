@@ -31,6 +31,7 @@ import io.mockk.verify
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
@@ -156,6 +157,22 @@ class CoSignWitnessPromptTest {
         val signer = signWitnessHashSource()
         assertTrue("signWitnessHash signs with signApprovedWithPrompt", signer.contains("signApprovedWithPrompt("))
         assertFalse("signWitnessHash calls no unprompted signApproved", Regex("""\bsignApproved\(""").containsMatchIn(signer))
+    }
+
+    @Test
+    fun `the witness signature is audited once when it is made, shown or not`() {
+        val witness = signAsWitnessSource()
+        val audit = "AuditLogger.logCoSignReceived("
+        val made = witness.indexOf("signWitnessHash(")
+        val logged = witness.indexOf(audit)
+        val qr = witness.indexOf("QrCodeGenerator.generate(")
+        assertTrue("signAsWitness audits the witness signature", logged >= 0)
+        assertEquals("signAsWitness audits the witness signature once", logged, witness.lastIndexOf(audit))
+        assertTrue("the audit follows the signature", made in 0 until logged)
+        assertTrue("the audit comes before the QR is made", qr > logged)
+        val line = witness.substring(witness.lastIndexOf('\n', logged) + 1, witness.indexOf('\n', logged))
+        assertEquals("the audit is its own statement, under no condition", audit, line.trim().substringBefore("request"))
+        assertFalse("the audit is not guarded by the QR being shown", Regex("""\bshown\b""").containsMatchIn(witness))
     }
 
     private companion object {

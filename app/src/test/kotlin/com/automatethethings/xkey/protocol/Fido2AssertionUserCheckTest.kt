@@ -442,8 +442,8 @@ class Fido2AssertionUserCheckTest {
         // What the assertion passes to the check after its prompt.
         val released = mutableListOf<Any?>()
         mockkStatic(HANDLER_FILE)
-        coEvery { releasedAfterPrompt<Any?>(any(), any()) } coAnswers {
-            released += firstArg<Any?>()
+        coEvery { releasedAfterPrompt<Any?>(any(), any(), any()) } coAnswers {
+            released += secondArg<Any?>()
             callOriginal()
         }
 
