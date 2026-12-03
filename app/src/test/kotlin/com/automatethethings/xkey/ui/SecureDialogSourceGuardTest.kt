@@ -25,8 +25,10 @@ import java.io.File
  * A dialog does not inherit its activity's FLAG_SECURE, so a screen that
  * takes a PIN, password, passphrase or OATH secret must protect each dialog
  * on its own. The guarded set is every UI source file with a password-type
- * input, plus the OATH secret entry dialog; in each, the number of dialog
- * builders equals the number of [SecureScreens.show] calls.
+ * input, plus the OATH secret entry dialog, plus every screen that shows
+ * keys, codes, contacts, passkeys or PIV slots or prompts to sign; in each,
+ * the number of dialog builders and bottom sheets equals the number of
+ * [SecureScreens.show] calls.
  */
 class SecureDialogSourceGuardTest {
 
@@ -35,6 +37,21 @@ class SecureDialogSourceGuardTest {
         "TYPE_TEXT_VARIATION_PASSWORD",
         "TYPE_NUMBER_VARIATION_PASSWORD",
         "PasswordTransformationMethod",
+    )
+
+    /** Screens that show keys, codes, contacts, passkeys or PIV slots, or prompt to sign. */
+    private val secretScreens = listOf(
+        "OathActivity.kt",
+        "OathCredentialDetailActivity.kt",
+        "KeyManagementActivity.kt",
+        "KeyDetailActivity.kt",
+        "DesktopKeysActivity.kt",
+        "ContactManagementActivity.kt",
+        "PasskeysActivity.kt",
+        "PasskeyDetailActivity.kt",
+        "PivActivity.kt",
+        "PivSlotDetailActivity.kt",
+        "CryptoSigningActivity.kt",
     )
 
     @Test
@@ -46,16 +63,18 @@ class SecureDialogSourceGuardTest {
             "PasswordManagementActivity.kt",
             "DesktopBackupDialogs.kt",
             "AddOathDialog.kt",
-        )) {
+        ) + secretScreens) {
             assertTrue("$required not in the guarded set: $names", required in names)
         }
 
         for (file in guarded) {
             val source = file.readText()
-            val builders = count(source, "MaterialAlertDialogBuilder(") + count(source, "AlertDialog.Builder(")
+            val builders = count(source, "MaterialAlertDialogBuilder(") +
+                count(source, "AlertDialog.Builder(") +
+                count(source, "BottomSheetDialog(")
             val secured = count(source, "SecureScreens.show(")
             assertEquals(
-                "${file.name}: $builders dialog builders, $secured SecureScreens.show calls",
+                "${file.name}: $builders dialog builders and bottom sheets, $secured SecureScreens.show calls",
                 builders,
                 secured
             )
@@ -67,7 +86,9 @@ class SecureDialogSourceGuardTest {
         val dir = listOf(File(rel), File("app/$rel")).first { it.isDirectory }
         val sources = dir.listFiles { f -> f.isFile && f.name.endsWith(".kt") }!!.toList()
         return sources.filter { file ->
-            file.name == "AddOathDialog.kt" || passwordMarkers.any { file.readText().contains(it) }
+            file.name == "AddOathDialog.kt" ||
+                file.name in secretScreens ||
+                passwordMarkers.any { file.readText().contains(it) }
         }.sortedBy { it.name }
     }
 
