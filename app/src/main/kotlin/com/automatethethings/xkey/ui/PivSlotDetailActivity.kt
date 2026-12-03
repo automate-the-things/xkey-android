@@ -141,6 +141,7 @@ class PivSlotDetailActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        SecureScreens.protect(window)
 
         val db = XKeyDatabase.getInstance(this)
         pivKeyManager = PivKeyManager(db.pivSlotDao())
@@ -895,7 +896,8 @@ class PivSlotDetailActivity : AppCompatActivity() {
                 deleteKey(slot)
             }
             .setNegativeButton(android.R.string.cancel, null)
-            .show()
+            .create()
+            .let { SecureScreens.show(it) }
     }
 
     private fun deleteKey(slot: PivSlot) {

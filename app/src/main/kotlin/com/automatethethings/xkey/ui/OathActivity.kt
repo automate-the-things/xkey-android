@@ -136,7 +136,7 @@ class OathActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // Codes stay out of screenshots, recordings and the recents thumbnail.
-        window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+        SecureScreens.protect(window)
 
         val db = XKeyDatabase.getInstance(this)
         repository = OathRepository(db.oathCredentialDao(), OathSecretManager())
@@ -726,7 +726,8 @@ class OathActivity : AppCompatActivity() {
                     null -> Unit
                 }
             }
-            .show()
+            .create()
+            .let { SecureScreens.show(it) }
     }
 
     private fun copyToDesktop(menu: OathDesktopActions.Menu) {
@@ -777,7 +778,8 @@ class OathActivity : AppCompatActivity() {
             .setTitle(R.string.oath_desktop_code_title)
             .setMessage(render())
             .setPositiveButton(android.R.string.ok, null)
-            .show()
+            .create()
+            .let { SecureScreens.show(it) }
         val ticker = lifecycleScope.launch {
             while (true) {
                 val wait = deadline.millisUntilChange() ?: break
@@ -828,7 +830,8 @@ class OathActivity : AppCompatActivity() {
                 }
             }
             .setNegativeButton(android.R.string.cancel, null)
-            .show()
+            .create()
+            .let { SecureScreens.show(it) }
     }
 
     /**
@@ -862,7 +865,8 @@ class OathActivity : AppCompatActivity() {
                     1 -> showManualEntryDialog()
                 }
             }
-            .show()
+            .create()
+            .let { SecureScreens.show(it) }
     }
 
     private fun launchQrScanner() {

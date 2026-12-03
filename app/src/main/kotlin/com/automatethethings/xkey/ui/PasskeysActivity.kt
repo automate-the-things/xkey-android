@@ -77,6 +77,7 @@ class PasskeysActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        SecureScreens.protect(window)
 
         keyDao = XKeyDatabase.getInstance(this).keyDao()
 
@@ -538,7 +539,8 @@ class PasskeysActivity : AppCompatActivity() {
                     1 -> showDeleteConfirmation(key)
                 }
             }
-            .show()
+            .create()
+            .let { SecureScreens.show(it) }
     }
 
     private fun showDeleteConfirmation(key: KeyEntity) {
@@ -567,6 +569,7 @@ class PasskeysActivity : AppCompatActivity() {
                 }
             }
             .setNegativeButton(R.string.button_cancel, null)
-            .show()
+            .create()
+            .let { SecureScreens.show(it) }
     }
 }
