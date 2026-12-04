@@ -105,15 +105,15 @@ class AppLockedRequestTest {
             context = context,
             keystoreManager = mockk<KeystoreManager>(relaxed = true),
             biometricLauncher = null,
-            sessionAuthManager = null
+            sessionAuthManager = null,
+            stubHandlers = (REFUSED + SERVED).associateWith<String, suspend (Request) -> Response> { _ ->
+                { request ->
+                    called += request.method
+                    Response.success(request.id, JSONObject().put("ok", true))
+                }
+            }
         )
         handler.setConnectedDevicePublicKeyHex(PEER)
-        for (method in REFUSED + SERVED) {
-            handler.handlerOverrides[method] = { request ->
-                called += request.method
-                Response.success(request.id, JSONObject().put("ok", true))
-            }
-        }
         LockWipeRegistry.clear()
         unlockAppLockForTest()
     }

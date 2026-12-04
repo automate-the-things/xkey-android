@@ -153,6 +153,8 @@ interface MessageSender {
  *   the Keystore one. Tests supply a software key.
  * @param userVerificationPrompt The biometric prompt that unlocks that key for
  *   one signature; null for the activity or [BiometricHelper] prompt.
+ * @param stubHandlers Tests only: handlers answering their methods in place
+ *   of the real ones, fixed at construction. The app passes none.
  */
 class RequestHandler(
     private val context: Context,
@@ -163,7 +165,8 @@ class RequestHandler(
     private val pinManager: PinManager? = null,
     private val pivKeyManager: PivKeyManager? = null,
     userVerificationKey: UserVerificationKey? = null,
-    private val userVerificationPrompt: UserVerificationPrompt? = null
+    private val userVerificationPrompt: UserVerificationPrompt? = null,
+    stubHandlers: Map<String, suspend (Request) -> Response> = emptyMap()
 ) {
     companion object {
         private const val TAG = "RequestHandler"
@@ -279,10 +282,6 @@ class RequestHandler(
      */
     @VisibleForTesting
     internal var promptHost: PromptHost = PromptActivityTracker
-
-    /** Test hook: a handler answering a method in place of its own. The app never sets one. */
-    @VisibleForTesting
-    internal val handlerOverrides = java.util.concurrent.ConcurrentHashMap<String, suspend (Request) -> Response>()
 
     // BiometricNotificationHelper for lock screen notifications
     private val biometricNotificationHelper = BiometricNotificationHelper(context)
@@ -439,7 +438,7 @@ class RequestHandler(
         MethodNames.LOCAL_SHARE_PUBLIC_KEY to ::handleSharePublicKey,
         MethodNames.LOCAL_SHARE_SYMMETRIC to ::handleShareSymmetric,
         MethodNames.LOCAL_IMPORT_SHARED_KEY to ::handleImportSharedKey
-    )
+    ) + stubHandlers
 
     /**
      * Updates the biometric settings used for authentication decisions.
@@ -707,7 +706,7 @@ class RequestHandler(
     private suspend fun dispatch(request: Request): Response {
         Log.d(TAG, "Handling request: id=${request.id}, method=${request.method}")
 
-        val handler = handlerOverrides[request.method] ?: handlers[request.method]
+        val handler = handlers[request.method]
         if (handler == null) {
             Log.w(TAG, "Unknown method: ${request.method}")
             return Response.error(
