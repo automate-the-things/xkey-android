@@ -19,11 +19,17 @@ import android.app.KeyguardManager
 import android.app.NotificationManager
 import android.content.Context
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
+import com.automatethethings.xkey.audit.AuditLogger
 import com.automatethethings.xkey.crypto.AppDataKey
 import com.automatethethings.xkey.crypto.AppSealKeyring
 import com.automatethethings.xkey.crypto.AppSealedException
 import com.automatethethings.xkey.crypto.KeystoreManager
+import com.automatethethings.xkey.lock.AppLock
+import com.automatethethings.xkey.lock.AppSeal
+import com.automatethethings.xkey.lock.AppSealState
+import com.automatethethings.xkey.lock.SealReason
 import com.automatethethings.xkey.storage.XKeyDatabase
 import com.automatethethings.xkey.storage.dao.KeyDao
 import com.automatethethings.xkey.testing.releaseMocks
@@ -45,6 +51,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import java.util.Collections
+import java.util.concurrent.TimeUnit
 
 /**
  * A sealed app serves no paired-desktop request: every method in the
@@ -79,6 +86,8 @@ class RequestHandlerSealTest {
         every { Log.e(any(), any<String>(), any()) } returns 0
         mockkStatic(Looper::class)
         every { Looper.getMainLooper() } returns mockk(relaxed = true)
+        mockkStatic(SystemClock::class)
+        every { SystemClock.elapsedRealtime() } returns 0L
 
         val keyDao = mockk<KeyDao>(relaxed = true)
         val database = mockk<XKeyDatabase>(relaxed = true)
@@ -108,6 +117,8 @@ class RequestHandlerSealTest {
     @After
     fun tearDown() {
         AppSealKeyring.uninstallForTest()
+        AppSeal.resetForTest()
+        AppLock.resetForTest()
         Dispatchers.resetMain()
         releaseMocks()
     }
@@ -174,6 +185,29 @@ class RequestHandlerSealTest {
         AppSealKeyring.uninstallForTest()
         for (method in methods.sorted()) assertNull("$method", call(method).error)
         assertEquals(methods.size, reached.size)
+    }
+
+    @Test
+    fun `a request after the seal timeout is refused with no screen start or service tick between`() = runTest {
+        var now = 1_000L
+        var held: AppDataKey? = mockk()
+        every { keyring.dataKey } answers { held }
+        every { keyring.seal() } answers { held = null }
+        mockkObject(AuditLogger)
+        every { AuditLogger.logAppSealed(any()) } returns Unit
+        every { AuditLogger.logAppLocked(any()) } returns Unit
+        AppLock.resetForTest(clock = { now })
+        AppSeal.start(AppSealState(clock = { now }, bootCount = { 1 }))
+        AppSeal.state.markUnsealed()
+        AppSeal.sealTimeoutMs = TimeUnit.HOURS.toMillis(1)
+
+        now += TimeUnit.MINUTES.toMillis(59)
+        assertNull("served before the timeout", call("ping").error)
+        now += TimeUnit.MINUTES.toMillis(2)
+        assertRefused("ping", call("ping"))
+        assertEquals("only the request before the timeout ran", listOf("ping"), reached.toList())
+        assertNull("the seal dropped the data key", held)
+        assertEquals(SealReason.TIMEOUT, AppSeal.state.reason)
     }
 
     @Test
