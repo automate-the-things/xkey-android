@@ -15,6 +15,8 @@
 package com.automatethethings.xkey.applock
 
 import android.app.Application
+import com.automatethethings.xkey.lock.AppLock
+import com.automatethethings.xkey.lock.LockReason
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
@@ -43,13 +45,13 @@ class LockWipeRegistryTest {
     @Before
     fun setUp() {
         LockWipeRegistry.clear()
-        AppLockState.setLocked(false)
+        AppLock.resetForTest()
     }
 
     @After
     fun tearDown() {
         LockWipeRegistry.clear()
-        AppLockState.setLocked(false)
+        AppLock.resetForTest()
     }
 
     @Test
@@ -134,16 +136,24 @@ class LockWipeRegistryTest {
     }
 
     @Test
-    fun `the app lock state starts unlocked and follows setLocked`() = runTest {
+    fun `the app lock state follows the app lock and each of its locks wipes`() = runTest {
         var wipes = 0
         LockWipeRegistry.register("count") { wipes++ }
-        assertFalse(AppLockState.locked.value)
+        assertTrue("the app lock starts locked", AppLockState.isLocked)
         val job = launch(UnconfinedTestDispatcher(testScheduler)) { LockWipeRegistry.wipeOnEachLock(AppLockState.locked) }
+        assertEquals("starting locked wipes nothing", 0, wipes)
 
-        AppLockState.setLocked(true)
+        AppLock.machine.unlocked()
+        assertFalse(AppLockState.isLocked)
+        assertEquals(0, wipes)
 
-        assertTrue(AppLockState.locked.value)
+        AppLock.machine.lock(LockReason.IDLE)
+        assertTrue(AppLockState.isLocked)
         assertEquals(1, wipes)
+
+        AppLock.machine.unlocked()
+        AppLock.machine.lock(LockReason.ACTION)
+        assertEquals(2, wipes)
         job.cancel()
     }
 }

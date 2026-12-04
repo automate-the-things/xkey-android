@@ -26,6 +26,8 @@ import androidx.recyclerview.widget.RecyclerView
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.automatethethings.xkey.crypto.KeystoreAeadCipher
+import com.automatethethings.xkey.lock.AppLock
+import com.automatethethings.xkey.lock.LockReason
 import com.automatethethings.xkey.oath.OathCredentialEntity
 import com.automatethethings.xkey.oath.OathSecretManager
 import com.automatethethings.xkey.password.PasswordDao
@@ -34,6 +36,7 @@ import com.automatethethings.xkey.password.PasswordRepository
 import com.automatethethings.xkey.password.fixtureSecret
 import com.automatethethings.xkey.storage.XKeyDatabase
 import com.automatethethings.xkey.testing.releaseMocks
+import com.automatethethings.xkey.testing.unlockAppLockForTest
 import com.automatethethings.xkey.ui.DesktopBackupDialogsTestHost
 import com.automatethethings.xkey.ui.FakeAndroidKeyStore
 import com.automatethethings.xkey.ui.OathActivity
@@ -79,7 +82,7 @@ class LockWipeUiTest {
     @Before
     fun setUp() {
         LockWipeRegistry.clear()
-        AppLockState.setLocked(false)
+        unlockAppLockForTest()
     }
 
     @After
@@ -87,7 +90,7 @@ class LockWipeUiTest {
         PasswordManagementActivity.repositoryForTest = null
         XKeyDatabase.closeAndClear()
         LockWipeRegistry.clear()
-        AppLockState.setLocked(false)
+        AppLock.resetForTest()
         releaseMocks()
     }
 
@@ -158,6 +161,23 @@ class LockWipeUiTest {
             Thread.sleep(50)
         }
         assertEquals(0, adapter.itemCount)
+        controller.pause().stop().destroy()
+    }
+
+    @Test
+    fun `the OATH list empties while the app lock is locked and fills again on unlock`() {
+        oathDatabase()
+        val controller = Robolectric.buildActivity(OathActivity::class.java).setup()
+        val adapter = oathAdapter(controller.get().window.decorView)
+        awaitItems(adapter)
+
+        assertTrue(AppLock.machine.lock(LockReason.ACTION))
+        idle()
+        assertEquals("no code while locked", 0, adapter.itemCount)
+
+        assertTrue(AppLock.machine.unlocked())
+        awaitItems(adapter)
+        assertTrue("the code is back", adapter.currentList.first().code != null)
         controller.pause().stop().destroy()
     }
 

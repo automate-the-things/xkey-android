@@ -15,8 +15,8 @@
 package com.automatethethings.xkey.ble
 
 import android.app.Application
-import com.automatethethings.xkey.applock.AppLockState
 import com.automatethethings.xkey.applock.LockWipeRegistry
+import com.automatethethings.xkey.lock.AppLock
 import com.automatethethings.xkey.password.PassphraseHasher
 import com.automatethethings.xkey.password.PasswordRepository
 import com.automatethethings.xkey.password.PasswordVault
@@ -30,6 +30,7 @@ import com.automatethethings.xkey.protocol.ErrorCodes
 import com.automatethethings.xkey.settings.PinSettingsData
 import com.automatethethings.xkey.settings.VaultUnlockAttempts
 import com.automatethethings.xkey.testing.releaseMocks
+import com.automatethethings.xkey.testing.unlockAppLockForTest
 import com.automatethethings.xkey.usb.PasswordStoreMethods
 import com.automatethethings.xkey.usb.UsbAccessoryServer
 import com.automatethethings.xkey.usb.UsbAccessoryState
@@ -91,7 +92,7 @@ class UsbVaultLockWipeTest {
     @Before
     fun setUp() {
         LockWipeRegistry.clear()
-        AppLockState.setLocked(false)
+        unlockAppLockForTest()
         vault = PasswordVault(InMemoryFactorStore(), InMemoryAttemptStore(), PassphraseHasher { passphrase, salt ->
             MessageDigest.getInstance("SHA-256").run {
                 update(salt)
@@ -105,7 +106,7 @@ class UsbVaultLockWipeTest {
     @After
     fun tearDown() {
         LockWipeRegistry.clear()
-        AppLockState.setLocked(false)
+        AppLock.resetForTest()
         releaseMocks()
     }
 

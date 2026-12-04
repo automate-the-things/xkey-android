@@ -14,30 +14,34 @@
  */
 package com.automatethethings.xkey.applock
 
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
+import com.automatethethings.xkey.lock.AppLock
+import com.automatethethings.xkey.lock.AppLockState as MachineState
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.map
 
 /**
- * Whether the app is locked, process-wide. Everything that reacts to the
- * app lock (the wipe of in-memory secrets, the refusal of stored-secret
- * reads from a paired desktop) reads [locked] and nothing else, so the app
- * lock itself sets this one place.
+ * A read-only view of the app lock ([AppLock.machine]) as a boolean.
+ * Everything that reacts to the app lock (the wipe of in-memory secrets,
+ * the refusal of stored-secret reads from a paired desktop, the OATH list)
+ * reads it here. Nothing here can set it: only the app lock locks and
+ * unlocks.
  *
- * Starts unlocked. Until the app lock is built nothing but tests sets it.
+ * The app lock starts locked, so the refusals hold until the first unlock.
  */
 object AppLockState {
 
-    private val state = MutableStateFlow(false)
-
-    /** True while the app is locked. */
-    val locked: StateFlow<Boolean> = state.asStateFlow()
+    /**
+     * True while the app is locked. Reads the machine when collected, so a
+     * collector follows the machine current at that time.
+     */
+    val locked: Flow<Boolean>
+        get() = flow { emitAll(AppLock.machine.state) }
+            .map { it == MachineState.LOCKED }
+            .distinctUntilChanged()
 
     /** Whether the app is locked now. */
-    val isLocked: Boolean get() = state.value
-
-    /** Locks ([value] true) or unlocks the app. */
-    internal fun setLocked(value: Boolean) {
-        state.value = value
-    }
+    val isLocked: Boolean get() = AppLock.machine.isLocked
 }
