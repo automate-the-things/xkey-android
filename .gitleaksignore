@@ -1,0 +1,3 @@
+# Test fixture, not a secret: a fake 64-hex-digit trusted boot key in
+# PolicyPayloadTest. The literal was replaced in the next commit.
+8d74590c381cff7e5a8f053a2c458ca4ecb2d466:app/src/test/kotlin/com/automatethethings/xkey/policy/PolicyPayloadTest.kt:generic-api-key:18
