@@ -206,8 +206,16 @@ class AppSealTriggersTest {
     @Test
     fun sameBootResumesUnsealed() {
         earlierProcess()
-        assertTrue(AppSeal.resumeAtLaunch(AppSealKeyring(dir, bootCount = { 1 }), 1, sealOnReboot = true))
+        assertTrue(AppSeal.resumeAtLaunch(AppSealKeyring(dir, bootCount = { 1 }), 1, sealOnReboot = false))
         assertFalse(AppSeal.isSealed)
+    }
+
+    @Test
+    fun sameBootWithSealOnRebootStartsSealed() {
+        earlierProcess()
+        assertTrue(AppSeal.resumeAtLaunch(AppSealKeyring(dir, bootCount = { 1 }), 1, sealOnReboot = true))
+        assertTrue(AppSeal.isSealed)
+        assertTrue(AppSeal.state.isSealed)
     }
 
     @Test
