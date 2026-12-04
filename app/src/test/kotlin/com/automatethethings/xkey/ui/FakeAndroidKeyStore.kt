@@ -49,7 +49,12 @@ object FakeAndroidKeyStore {
     internal val specs: MutableMap<String, KeyGenParameterSpec> = ConcurrentHashMap()
 
     fun install() {
-        if (Security.getProvider(NAME) == null) Security.addProvider(FakeProvider())
+        // Security is shared by every Robolectric sandbox in the JVM; a provider
+        // another sandbox loaded casts its specs to that sandbox's classes.
+        val current = Security.getProvider(NAME)
+        if (current != null && current.javaClass == FakeProvider::class.java) return
+        if (current != null) Security.removeProvider(NAME)
+        Security.addProvider(FakeProvider())
     }
 
     /** Forgets every key and spec. */
