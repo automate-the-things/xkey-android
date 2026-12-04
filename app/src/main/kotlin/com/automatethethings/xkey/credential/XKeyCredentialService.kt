@@ -32,6 +32,7 @@ import androidx.credentials.provider.CredentialProviderService
 import androidx.credentials.provider.ProviderClearCredentialStateRequest
 import com.automatethethings.xkey.credential.handler.CreateCredentialHandler
 import com.automatethethings.xkey.credential.handler.GetCredentialHandler
+import com.automatethethings.xkey.crypto.AppSealKeyring
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -63,7 +64,8 @@ import kotlinx.coroutines.launch
  *
  * To enable this service:
  * 1. Turn on the passkey provider switch in xKey's Settings (off by default;
- *    while it is off both begin calls answer with no entries)
+ *    while it is off, or while the app is sealed, both begin calls answer
+ *    with no entries)
  * 2. Go to Settings > Passwords & accounts
  * 3. Select "xKey" as a credential provider
  * 4. The app will now handle passkey requests from browsers and apps
@@ -78,6 +80,9 @@ class XKeyCredentialService(
 
     private val createHandler by lazy { CreateCredentialHandler(this) }
     private val getHandler by lazy { GetCredentialHandler(this) }
+
+    /** Whether the app is sealed: a keyring is installed and holds no data key. */
+    private fun appSealed(): Boolean = AppSealKeyring.installed()?.let { it.dataKey == null } ?: false
 
     /** The user's enable switch, read before every begin request. */
     private val enableGate by lazy {
@@ -99,8 +104,13 @@ class XKeyCredentialService(
         Log.d(TAG, "Request type: ${request::class.simpleName}")
         serviceScope.launch {
             val response = try {
-                enableGate.beginCreate(request) {
-                    createHandler.handleBeginCreateCredential(it)
+                // A sealed app offers nothing, whatever the switch says.
+                if (appSealed()) {
+                    BeginCreateCredentialResponse()
+                } else {
+                    enableGate.beginCreate(request) {
+                        createHandler.handleBeginCreateCredential(it)
+                    }
                 }
             } catch (e: Exception) {
                 Log.e(TAG, "Error in onBeginCreateCredentialRequest", e)
@@ -127,8 +137,13 @@ class XKeyCredentialService(
         Log.i(TAG, "=== onBeginGetCredentialRequest INVOKED ===")
         serviceScope.launch {
             val response = try {
-                enableGate.beginGet(request) {
-                    getHandler.handleBeginGetCredential(it)
+                // A sealed app offers nothing, whatever the switch says.
+                if (appSealed()) {
+                    BeginGetCredentialResponse()
+                } else {
+                    enableGate.beginGet(request) {
+                        getHandler.handleBeginGetCredential(it)
+                    }
                 }
             } catch (e: Exception) {
                 Log.e(TAG, "Error in onBeginGetCredentialRequest", e)

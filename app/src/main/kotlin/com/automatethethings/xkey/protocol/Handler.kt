@@ -22,6 +22,8 @@ import com.automatethethings.xkey.credential.PasskeySignCounter
 import com.automatethethings.xkey.credential.UserVerificationCompliance
 import com.automatethethings.xkey.credential.UserVerificationRequiredException
 import com.automatethethings.xkey.credential.UvRequirement
+import com.automatethethings.xkey.crypto.AppSealKeyring
+import com.automatethethings.xkey.crypto.AppSealedException
 import com.automatethethings.xkey.crypto.BiometricException
 import com.automatethethings.xkey.crypto.BiometricUnavailableException
 import com.automatethethings.xkey.crypto.BiometricHelper
@@ -166,6 +168,9 @@ class RequestHandler(
 ) {
     companion object {
         private const val TAG = "RequestHandler"
+
+        /** The refusal message of every request a sealed app is sent. */
+        const val APP_SEALED_MESSAGE = "App is sealed"
 
         /** keyType of a key-use audit entry whose key has no stored metadata. */
         const val AUDIT_KEY_TYPE_UNKNOWN = "unknown"
@@ -662,6 +667,9 @@ class RequestHandler(
     private fun usedKind(keyId: String, named: com.automatethethings.xkey.crypto.UserKeyKind): com.automatethethings.xkey.crypto.UserKeyKind =
         keystoreManager.soleKind(keyId) ?: named
 
+    /** Whether the app is sealed: a keyring is installed and holds no data key. */
+    private fun appSealed(): Boolean = AppSealKeyring.installed()?.let { it.dataKey == null } ?: false
+
     private suspend fun dispatch(request: Request): Response {
         Log.d(TAG, "Handling request: id=${request.id}, method=${request.method}")
 
@@ -676,8 +684,15 @@ class RequestHandler(
         }
 
         val response = try {
+            // A sealed app serves nothing: refused here, before the key checks
+            // and any handler, so no method in the table is served past it.
+            if (appSealed()) throw AppSealedException()
             requireKeysUsable(request)
             handler(request)
+        } catch (e: AppSealedException) {
+            // Sealed before the request, or while its handler ran: one refusal.
+            Log.w(TAG, "Refused while the app is sealed: ${request.method}")
+            Response.error(request.id, ErrorCodes.OPERATION_DENIED, APP_SEALED_MESSAGE)
         } catch (e: KeyPolicyStore.KeyDeletedException) {
             Log.w(TAG, "Deleted key refused: ${e.message}")
             Response.error(request.id, ErrorCodes.KEY_NOT_FOUND, e.message ?: "Key was deleted")
