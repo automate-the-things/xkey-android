@@ -76,6 +76,9 @@ object LockWipeRegistry {
         }
     }
 
+    /** The names of the wipes registered now (tests). */
+    internal fun registeredNames(): Set<String> = synchronized(wipes) { wipes.keys.toSet() }
+
     /** Drops every registered wipe (tests). */
     internal fun clear() {
         synchronized(wipes) { wipes.clear() }

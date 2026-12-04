@@ -36,6 +36,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import com.automatethethings.xkey.R
+import com.automatethethings.xkey.applock.LockWipeRegistry
 import com.automatethethings.xkey.oath.OathRepository
 import com.automatethethings.xkey.oath.OathSecretManager
 import com.automatethethings.xkey.storage.XKeyDatabase
@@ -93,6 +94,8 @@ class OathCredentialDetailActivity : AppCompatActivity() {
         }
         repository = OathRepository(XKeyDatabase.getInstance(this).oathCredentialDao(), OathSecretManager())
         clipboard = OathCodeClipboard.create(this, repository)
+        // A lock closes the screen and its code with it.
+        LockWipeRegistry.register(lockWipeName) { finish() }
 
         setContentView(buildUI())
 
@@ -102,6 +105,14 @@ class OathCredentialDetailActivity : AppCompatActivity() {
                 viewModel.state.collect { render(it) }
             }
         }
+    }
+
+    /** This screen's wipe in [LockWipeRegistry]: one name per instance. */
+    private val lockWipeName = "OathCredentialDetailActivity@${System.identityHashCode(this)}"
+
+    override fun onDestroy() {
+        super.onDestroy()
+        LockWipeRegistry.unregister(lockWipeName)
     }
 
     override fun onOptionsItemSelected(item: MenuItem): Boolean = when (item.itemId) {
