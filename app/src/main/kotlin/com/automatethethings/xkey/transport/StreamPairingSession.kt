@@ -15,6 +15,7 @@
 package com.automatethethings.xkey.transport
 
 import android.util.Log
+import com.automatethethings.xkey.applock.AppLockState
 import com.automatethethings.xkey.ble.NoiseSession
 import com.automatethethings.xkey.ble.PairingConfirmationCallback
 import com.automatethethings.xkey.ble.copyOf
@@ -43,6 +44,8 @@ import com.automatethethings.xkey.remote.SharePermissionRevokedException
 import com.automatethethings.xkey.settings.PairedDeviceRemovalListener
 import com.automatethethings.xkey.settings.PairedDeviceRepository
 import com.automatethethings.xkey.settings.PeerNotPairedException
+import com.automatethethings.xkey.usb.PasswordStoreMethods
+import com.automatethethings.xkey.usb.SealStoreMethods
 import com.automatethethings.xkey.util.getStringOrNull
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -105,6 +108,13 @@ class StreamPairingSession(
 
     companion object {
         private const val TAG = "StreamPairingSession"
+
+        /** The store methods served while the app is locked: status and lock, which read no secret. */
+        private val SERVED_WHILE_LOCKED = setOf(
+            PasswordStoreMethods.PASSWORD_STORE_STATUS,
+            PasswordStoreMethods.PASSWORD_STORE_LOCK,
+            SealStoreMethods.SEAL_STORE_STATUS
+        )
 
         // Pre-handshake identity exchange constants — must match go-xkms
         // pkg/pairing/handshake_common.go and the BLE GattServer.
@@ -887,9 +897,24 @@ class StreamPairingSession(
             return null
         }
         val family = transportMethods.firstOrNull { it.handles(request.method) } ?: return null
-        return withContext(Dispatchers.IO) { family.handle(request) }
-            .copy(generation = request.generation)
-            .toJson()
+        val response = if (refusedWhileLocked(family, request.method)) {
+            Log.w(TAG, "[$transportLabel] refused while the app is locked: ${request.method}")
+            ProtocolResponse.error(request.id, ErrorCodes.OPERATION_DENIED, RequestHandler.APP_LOCKED_MESSAGE)
+        } else {
+            withContext(Dispatchers.IO) { family.handle(request) }
+        }
+        return response.copy(generation = request.generation).toJson()
+    }
+
+    /**
+     * Whether [method] of [family] is refused because the app is locked:
+     * every password- and seal-store method reads or changes stored secrets,
+     * except the status and lock methods, which stay served.
+     */
+    private fun refusedWhileLocked(family: TransportMethods, method: String): Boolean {
+        if (family !is PasswordStoreMethods && family !is SealStoreMethods) return false
+        if (method in SERVED_WHILE_LOCKED) return false
+        return AppLockState.isLocked
     }
 
     /**

@@ -43,6 +43,7 @@ import io.mockk.mockkConstructor
 import io.mockk.mockkObject
 import io.mockk.mockkStatic
 import com.automatethethings.xkey.testing.releaseMocks
+import com.automatethethings.xkey.testing.unlockAppLockForTest
 import java.net.URI
 import java.net.URLDecoder
 import java.security.KeyStore
@@ -105,6 +106,9 @@ class OathHandlerWireTest {
         every { Log.e(any(), any<String>()) } returns 0
         every { Log.w(any(), any<String>(), any()) } returns 0
         every { Log.e(any(), any<String>(), any()) } returns 0
+        // The app lock starts locked, and locked it refuses these requests.
+        // Unlocked before the audit log is captured, so its unlock is not in it.
+        unlockAppLockForTest()
 
         mockkStatic(Looper::class)
         every { Looper.getMainLooper() } returns mockk(relaxed = true)

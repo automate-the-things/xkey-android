@@ -42,6 +42,7 @@ import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkStatic
 import com.automatethethings.xkey.testing.releaseMocks
+import com.automatethethings.xkey.testing.unlockAppLockForTest
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.runTest
@@ -226,6 +227,8 @@ class UsbWireContractTest {
             PasswordStoreMethods(PasswordRepository(dao, cipher), vault, clock = { createdAt }),
             SealStoreMethods(SealStore(tmp.newFolder("seal_store"), cipher))
         )
+        // The app lock starts locked, and locked it refuses these requests.
+        unlockAppLockForTest()
     }
 
     @After

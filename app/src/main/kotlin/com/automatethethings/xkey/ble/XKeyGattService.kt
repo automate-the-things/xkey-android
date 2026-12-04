@@ -16,6 +16,7 @@ import androidx.core.app.NotificationCompat
 import androidx.fragment.app.FragmentActivity
 import com.automatethethings.xkey.XKeyApplication
 import com.automatethethings.xkey.R
+import com.automatethethings.xkey.applock.LockWipeRegistry
 import com.automatethethings.xkey.audit.AuditLogger
 import com.automatethethings.xkey.auth.BiometricActivityLauncher
 import com.automatethethings.xkey.auth.SessionAuthManager
@@ -52,9 +53,11 @@ import com.automatethethings.xkey.usb.SealStoreMethods
 import com.automatethethings.xkey.storage.SealStore
 import com.automatethethings.xkey.usb.UsbAccessoryServer
 import com.automatethethings.xkey.usb.UsbAccessoryServerSlot
+import com.automatethethings.xkey.usb.UsbAccessoryState
 import com.automatethethings.xkey.password.FilePasswordVaultFactorStore
 import com.automatethethings.xkey.password.PasswordRepository
 import com.automatethethings.xkey.password.PasswordVault
+import com.automatethethings.xkey.password.PasswordVaultException
 import com.automatethethings.xkey.password.PinSettingsVaultUnlockAttemptStore
 import com.automatethethings.xkey.usb.UsbHsmSettingsData
 import com.automatethethings.xkey.usb.UsbHsmSettingsRepository
@@ -79,6 +82,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.combine
@@ -87,6 +91,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Foreground service that manages the BLE GATT server for xKey operations.
@@ -836,22 +841,32 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
                 ),
                 SealStoreMethods(SealStore(java.io.File(filesDir, SEAL_STORE_DIR)))
             )
+            // Each app lock locks this session's vault, so the desktop must
+            // unlock it again; the wipe goes when the server closes.
+            val vaultWipe = UsbVaultLockWipe.register(passwordVault, serviceScope)
             // The slot drops a server that closes, so the next attach builds
             // a fresh one without a service restart (#134).
-            usbAttachPath.attach {
-                open(
-                    context = this@XKeyGattService,
-                    accessory = accessory,
-                    requestHandler = handler,
-                    router = usbRouter,
-                    pairingCallback = this@XKeyGattService,
-                    pairedDeviceRepository = pairedDeviceRepository,
-                    storeMethods = storeMethods,
-                )
+            val server = try {
+                usbAttachPath.attach {
+                    open(
+                        context = this@XKeyGattService,
+                        accessory = accessory,
+                        requestHandler = handler,
+                        router = usbRouter,
+                        pairingCallback = this@XKeyGattService,
+                        pairedDeviceRepository = pairedDeviceRepository,
+                        storeMethods = storeMethods,
+                    )
+                }
+            } catch (e: Throwable) {
+                LockWipeRegistry.unregister(vaultWipe)
+                throw e
             } ?: run {
+                LockWipeRegistry.unregister(vaultWipe)
                 Log.w(TAG, "USB accessory server already active, ignoring attach")
                 return@launch
             }
+            serviceScope.launch { UsbVaultLockWipe.unregisterOnClose(vaultWipe, server) }
             Log.i(TAG, "USB accessory server started")
             AuditLogger.logConnectionEstablished(
                 deviceId = accessory.toString(),
@@ -1265,6 +1280,49 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
                 .setPositiveButton(getString(R.string.pairing_dialog_allow)) { _, _ -> answer(true) }
                 .setNegativeButton(getString(R.string.pairing_dialog_deny)) { _, _ -> answer(false) }
                 .setCancelable(false)
+        }
+    }
+}
+
+/**
+ * Locks a USB session's [PasswordVault] on each app lock, through
+ * [LockWipeRegistry]. Every session registers under its own name, from its
+ * attach until its server closes.
+ *
+ * The lock runs on the given scope because [PasswordVault.lock] waits for
+ * the vault's own lock; until it lands, the session's store methods are
+ * already refused for the app lock.
+ */
+internal object UsbVaultLockWipe {
+
+    private const val TAG = "UsbVaultLockWipe"
+    private val sessions = AtomicLong()
+
+    /** Registers the wipe of [vault] and returns its name. */
+    fun register(vault: PasswordVault, scope: CoroutineScope): String {
+        val name = "usb-session-vault-${sessions.incrementAndGet()}"
+        LockWipeRegistry.register(name) {
+            scope.launch {
+                try {
+                    vault.lock()
+                } catch (e: PasswordVaultException) {
+                    // Locked regardless: no factor enrolled, or factors unreadable.
+                    Log.d(TAG, "Session vault locked: ${e.javaClass.simpleName}")
+                }
+            }
+        }
+        return name
+    }
+
+    /**
+     * Waits until [server] closes (disconnected, or failed to open), then
+     * unregisters the wipe [name]. A cancelled wait unregisters it too.
+     */
+    suspend fun unregisterOnClose(name: String, server: UsbAccessoryServer) {
+        try {
+            server.state.first { it is UsbAccessoryState.Disconnected || it is UsbAccessoryState.Error }
+        } finally {
+            LockWipeRegistry.unregister(name)
         }
     }
 }

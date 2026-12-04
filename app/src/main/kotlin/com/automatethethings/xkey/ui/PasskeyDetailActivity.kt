@@ -67,6 +67,7 @@ class PasskeyDetailActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        SecureScreens.protect(window)
 
         keyDao = XKeyDatabase.getInstance(this).keyDao()
 
@@ -459,7 +460,8 @@ class PasskeyDetailActivity : AppCompatActivity() {
                 }
             }
             .setNegativeButton(R.string.button_cancel, null)
-            .show()
+            .create()
+            .let { SecureScreens.show(it) }
     }
 
     private fun getSourceDisplayName(source: String): String = when (source) {

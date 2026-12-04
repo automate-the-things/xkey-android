@@ -36,6 +36,7 @@ import io.mockk.mockkConstructor
 import io.mockk.mockkObject
 import io.mockk.mockkStatic
 import com.automatethethings.xkey.testing.releaseMocks
+import com.automatethethings.xkey.testing.unlockAppLockForTest
 import io.mockk.verify
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -122,6 +123,8 @@ class SyncAuditTest {
             pairedDeviceRepository = pairedDevices
         )
         handler.setConnectedDevicePublicKeyHex(DESK_PEER)
+        // The app lock starts locked, and locked it refuses these requests.
+        unlockAppLockForTest()
     }
 
     @After

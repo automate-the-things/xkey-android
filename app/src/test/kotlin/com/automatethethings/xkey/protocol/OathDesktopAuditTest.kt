@@ -37,6 +37,7 @@ import io.mockk.mockkConstructor
 import io.mockk.mockkObject
 import io.mockk.mockkStatic
 import com.automatethethings.xkey.testing.releaseMocks
+import com.automatethethings.xkey.testing.unlockAppLockForTest
 import io.mockk.verify
 import java.net.URI
 import java.net.URLDecoder
@@ -125,6 +126,8 @@ class OathDesktopAuditTest {
             pairedDeviceRepository = pairedDevices(),
             pinManager = mockk<PinManager>(relaxed = true)
         )
+        // The app lock starts locked, and locked it refuses these requests.
+        unlockAppLockForTest()
     }
 
     /** Key use is served only to a paired peer; [PEER] is paired with no attestation required. */
