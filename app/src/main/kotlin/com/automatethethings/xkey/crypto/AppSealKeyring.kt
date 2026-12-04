@@ -297,16 +297,18 @@ class AppSealKeyring(
     }
 
     /**
-     * At process start: opens the resume copy when it exists and was written at
-     * [bootCount], or at any boot count when [sealOnReboot] is off (and then
-     * records [bootCount]). A copy from another boot with [sealOnReboot] on, or
-     * one that does not open, is deleted.
+     * At process start: with [sealOnReboot] off, opens the resume copy when it
+     * exists, at any boot count, and records [bootCount]. With [sealOnReboot]
+     * on the resume copy is not used at all, in the same boot or after a
+     * reboot: it is deleted and the app starts sealed, so a process death
+     * needs an unseal. A copy that does not open is deleted.
      *
      * While the credential copy cannot be opened (the screen lock was removed)
      * the resume copy is the only way to the data key: it is opened at any
-     * boot count and never deleted, and once a screen lock is set the key is
-     * rewrapped under a new credential key ([rewrapCredential]). A seal on
-     * reboot put off that way happens right after the rewrap.
+     * boot count and either setting, and never deleted; once a screen lock is
+     * set the key is rewrapped under a new credential key ([rewrapCredential]),
+     * and with [sealOnReboot] on the seal put off that way happens right after
+     * the rewrap.
      *
      * @return the held key, or null: the app starts sealed.
      */
@@ -316,8 +318,7 @@ class AppSealKeyring(
         val stored = readResume() ?: return null
         val recorded = ByteBuffer.wrap(stored, 1, 4).int
         val credentialOk = credentialUsable()
-        val rebootSeal = sealOnReboot && recorded != bootCount
-        if (credentialOk && rebootSeal) {
+        if (credentialOk && sealOnReboot) {
             discardResume()
             return null
         }
@@ -342,9 +343,9 @@ class AppSealKeyring(
         if (!credentialOk) {
             held = key
             val rewrapped = rewrapCredential()
-            if (rebootSeal) {
+            if (sealOnReboot) {
                 if (rewrapped && seal()) return null
-                // The old boot count stays, so the seal on reboot stays owed.
+                // The old boot count stays, so the seal stays owed.
                 return key
             }
         }

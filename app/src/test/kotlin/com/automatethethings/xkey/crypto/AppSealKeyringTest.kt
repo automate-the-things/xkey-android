@@ -155,7 +155,7 @@ class AppSealKeyringTest {
         assertEquals(32, created.copyBytes().size)
         assertFalse(created.isWiped())
 
-        val resumed = keyring().resumeAtStart(boots, sealOnReboot = true)
+        val resumed = keyring().resumeAtStart(boots, sealOnReboot = false)
         assertNotNull(resumed)
         assertArrayEquals(created.copyBytes(), resumed!!.copyBytes())
         assertEquals(boots, keyring().recordedBootCount())
@@ -193,6 +193,36 @@ class AppSealKeyringTest {
 
         assertArrayEquals(before, unsealed.copyBytes())
         assertArrayEquals(before, keyring.dataKey!!.copyBytes())
+        assertArrayEquals(before, keyring().resumeAtStart(boots, sealOnReboot = false)!!.copyBytes())
+    }
+
+    @Test
+    fun `with seal on reboot off, a process death in the same boot resumes unsealed`() {
+        val before = keyring().create().copyBytes()
+
+        assertArrayEquals(before, keyring().resumeAtStart(boots, sealOnReboot = false)!!.copyBytes())
+        assertArrayEquals(before, keyring().resumeAtStart(boots, sealOnReboot = false)!!.copyBytes())
+        assertEquals(boots, keyring().recordedBootCount())
+    }
+
+    @Test
+    fun `with seal on reboot on, a process death in the same boot needs an unseal`() {
+        val before = keyring().create().copyBytes()
+
+        assertNull(keyring().resumeAtStart(boots, sealOnReboot = true))
+        assertNull("no resume copy is kept", keyring().recordedBootCount())
+        assertNull(keyring().resumeAtStart(boots, sealOnReboot = false))
+        val fresh = keyring()
+        assertArrayEquals(before, fresh.unsealWith(fresh.unsealCipher()).copyBytes())
+        assertNull("an unseal keeps none either", keyring().resumeAtStart(boots, sealOnReboot = true))
+    }
+
+    @Test
+    fun `with seal on reboot on and the screen lock removed, a start in the same boot keeps the data key`() {
+        val before = keyring().create().copyBytes()
+        removeScreenLock()
+
+        assertArrayEquals(before, keyring().resumeAtStart(boots, sealOnReboot = true)!!.copyBytes())
         assertArrayEquals(before, keyring().resumeAtStart(boots, sealOnReboot = true)!!.copyBytes())
     }
 
