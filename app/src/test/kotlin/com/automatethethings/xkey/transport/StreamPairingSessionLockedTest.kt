@@ -15,7 +15,8 @@
 package com.automatethethings.xkey.transport
 
 import android.app.Application
-import com.automatethethings.xkey.applock.AppLockState
+import com.automatethethings.xkey.lock.AppLock
+import com.automatethethings.xkey.lock.LockReason
 import com.automatethethings.xkey.password.PasswordRepository
 import com.automatethethings.xkey.password.PasswordVault
 import com.automatethethings.xkey.password.PasswordVaultFactorStore
@@ -23,6 +24,7 @@ import com.automatethethings.xkey.password.VaultUnlockAttemptStore
 import com.automatethethings.xkey.protocol.ErrorCodes
 import com.automatethethings.xkey.storage.SealStore
 import com.automatethethings.xkey.testing.releaseMocks
+import com.automatethethings.xkey.testing.unlockAppLockForTest
 import com.automatethethings.xkey.usb.PasswordStoreMethods
 import com.automatethethings.xkey.usb.SealStoreMethods
 import com.automatethethings.xkey.usb.UsbAccessoryServer
@@ -74,18 +76,18 @@ class StreamPairingSessionLockedTest {
             requestHandler = mockk(relaxed = true),
             storeMethods = listOf(PasswordStoreMethods(repository, vault), SealStoreMethods(sealStore))
         )
-        AppLockState.setLocked(false)
+        unlockAppLockForTest()
     }
 
     @After
     fun tearDown() {
-        AppLockState.setLocked(false)
+        AppLock.resetForTest()
         releaseMocks()
     }
 
     @Test
     fun `locked, PasswordGet, PasswordList, PasswordStoreUnlock and SealStoreGet are refused unread`() = runTest {
-        AppLockState.setLocked(true)
+        AppLock.machine.lock(LockReason.ACTION)
 
         for (method in listOf("PasswordGet", "PasswordList", "PasswordStoreUnlock", "SealStoreGet")) {
             assertRefused(method, call(method, """{"id":"entry-1","name":"seal-1","passphrase":"pass"}"""))
@@ -96,7 +98,7 @@ class StreamPairingSessionLockedTest {
 
     @Test
     fun `locked, every store method but status and lock is refused`() = runTest {
-        AppLockState.setLocked(true)
+        AppLock.machine.lock(LockReason.ACTION)
 
         for (method in REFUSED) {
             assertRefused(method, call(method, "{}"))
@@ -107,7 +109,7 @@ class StreamPairingSessionLockedTest {
 
     @Test
     fun `locked, PasswordStoreStatus and SealStoreStatus are answered`() = runTest {
-        AppLockState.setLocked(true)
+        AppLock.machine.lock(LockReason.ACTION)
 
         for (method in listOf("PasswordStoreStatus", "SealStoreStatus")) {
             val envelope = call(method)
@@ -118,7 +120,7 @@ class StreamPairingSessionLockedTest {
 
     @Test
     fun `locked, PasswordStoreLock is not refused for the app lock`() = runTest {
-        AppLockState.setLocked(true)
+        AppLock.machine.lock(LockReason.ACTION)
 
         val envelope = call("PasswordStoreLock")
 

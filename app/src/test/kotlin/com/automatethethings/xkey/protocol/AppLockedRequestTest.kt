@@ -21,10 +21,14 @@ import android.content.Context
 import android.os.Looper
 import android.util.Log
 import com.automatethethings.xkey.applock.AppLockState
+import com.automatethethings.xkey.applock.LockWipeRegistry
 import com.automatethethings.xkey.audit.AuditLogger
 import com.automatethethings.xkey.crypto.KeystoreManager
+import com.automatethethings.xkey.lock.AppLock
+import com.automatethethings.xkey.lock.LockReason
 import com.automatethethings.xkey.storage.XKeyDatabase
 import com.automatethethings.xkey.testing.releaseMocks
+import com.automatethethings.xkey.testing.unlockAppLockForTest
 import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
@@ -32,6 +36,7 @@ import io.mockk.mockkObject
 import io.mockk.mockkStatic
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
@@ -109,19 +114,21 @@ class AppLockedRequestTest {
                 Response.success(request.id, JSONObject().put("ok", true))
             }
         }
-        AppLockState.setLocked(false)
+        LockWipeRegistry.clear()
+        unlockAppLockForTest()
     }
 
     @After
     fun tearDown() {
-        AppLockState.setLocked(false)
+        AppLock.resetForTest { 0L }
+        LockWipeRegistry.clear()
         Dispatchers.resetMain()
         releaseMocks()
     }
 
     @Test
     fun `locked, each stored-secret read is refused and its handler never runs`() = runTest {
-        AppLockState.setLocked(true)
+        AppLock.machine.lock(LockReason.ACTION)
 
         for (method in REFUSED) {
             val response = call(method)
@@ -148,7 +155,7 @@ class AppLockedRequestTest {
 
     @Test
     fun `locked, sign, decrypt and FIDO2 requests still reach their handlers`() = runTest {
-        AppLockState.setLocked(true)
+        AppLock.machine.lock(LockReason.ACTION)
 
         for (method in SERVED) {
             val response = call(method)
@@ -156,6 +163,32 @@ class AppLockedRequestTest {
         }
 
         assertEquals(SERVED, called)
+    }
+
+    @Test
+    fun `the app lock's lock refuses desktop reads and wipes, and its unlock lifts the refusal`() = runTest {
+        var wipes = 0
+        LockWipeRegistry.register("test") { wipes++ }
+        // As the app collects it at start-up.
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            LockWipeRegistry.wipeOnEachLock(AppLockState.locked)
+        }
+
+        assertTrue(AppLock.machine.lock(LockReason.ACTION))
+        testScheduler.runCurrent()
+
+        val refused = call(MethodNames.LOCAL_OATH_LIST)
+        assertEquals(ErrorCodes.OPERATION_DENIED, refused.error?.code)
+        assertEquals("phone app is locked", refused.error?.message)
+        assertEquals("the lock ran the registered wipe", 1, wipes)
+        assertEquals(emptyList<String>(), called)
+
+        assertTrue(AppLock.machine.unlocked())
+        testScheduler.runCurrent()
+
+        assertNull(call(MethodNames.LOCAL_OATH_LIST).error)
+        assertEquals(listOf(MethodNames.LOCAL_OATH_LIST), called)
+        assertEquals("an unlock wipes nothing", 1, wipes)
     }
 
     @Test

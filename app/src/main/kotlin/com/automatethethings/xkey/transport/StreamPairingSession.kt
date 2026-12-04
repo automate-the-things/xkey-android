@@ -912,9 +912,9 @@ class StreamPairingSession(
      * except the status and lock methods, which stay served.
      */
     private fun refusedWhileLocked(family: TransportMethods, method: String): Boolean {
-        if (!AppLockState.isLocked) return false
         if (family !is PasswordStoreMethods && family !is SealStoreMethods) return false
-        return method !in SERVED_WHILE_LOCKED
+        if (method in SERVED_WHILE_LOCKED) return false
+        return AppLockState.isLocked
     }
 
     /**
