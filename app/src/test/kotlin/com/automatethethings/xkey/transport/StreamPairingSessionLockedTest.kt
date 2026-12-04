@@ -137,6 +137,48 @@ class StreamPairingSessionLockedTest {
         coVerify(exactly = 1) { repository.get("entry-1", any()) }
     }
 
+    @Test
+    fun `from process start, with no lock call, PasswordGet, PasswordList and SealStoreGet are refused unread`() = runTest {
+        startProcess()
+
+        for (method in listOf("PasswordGet", "PasswordList", "SealStoreGet")) {
+            assertRefused(method, call(method, """{"id":"entry-1","name":"seal-1"}"""))
+        }
+
+        confirmVerified(repository, factors, sealStore)
+    }
+
+    @Test
+    fun `from process start, PasswordStoreStatus is answered`() = runTest {
+        startProcess()
+
+        val envelope = call("PasswordStoreStatus")
+
+        assertFalse("unexpected error ${envelope.opt("error")}", envelope.has("error"))
+        assertTrue(envelope.get("result") is JSONObject)
+    }
+
+    @Test
+    fun `from process start, after the first unlock PasswordGet reads the store as before`() = runTest {
+        startProcess()
+        assertRefused("PasswordGet", call("PasswordGet", """{"id":"entry-1"}"""))
+
+        assertTrue(AppLock.machine.unlocked())
+        val envelope = call("PasswordGet", """{"id":"entry-1"}""")
+
+        val error = envelope.getJSONObject("error")
+        assertNotEquals(ErrorCodes.OPERATION_DENIED, error.getInt("code"))
+        assertNotEquals(LOCKED, error.getString("message"))
+        coVerify(exactly = 1) { repository.get("entry-1", any()) }
+    }
+
+    /** The app lock as a new process finds it: a fresh machine, never locked or unlocked by a call. */
+    private fun startProcess() {
+        AppLock.resetForTest { 0L }
+        assertTrue(AppLock.machine.isLocked)
+        assertEquals(LockReason.START, AppLock.machine.lockReason)
+    }
+
     private fun assertRefused(method: String, envelope: JSONObject) {
         assertFalse("$method: unexpected result", envelope.has("result"))
         val error = envelope.getJSONObject("error")
