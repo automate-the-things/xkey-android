@@ -37,6 +37,8 @@ import com.automatethethings.xkey.ui.PromptHost
 import com.automatethethings.xkey.ui.awaitHostedAnswer
 import androidx.annotation.VisibleForTesting
 import com.automatethethings.xkey.remote.BidirectionalMessageRouter
+import com.automatethethings.xkey.tcp.AdbDebuggingState
+import com.automatethethings.xkey.tcp.SystemAdbDebuggingState
 import com.automatethethings.xkey.tcp.TcpHsmServer
 import com.automatethethings.xkey.remote.RemoteKeyClient
 import com.automatethethings.xkey.remote.DesktopPeerSession
@@ -54,6 +56,7 @@ import com.automatethethings.xkey.password.FilePasswordVaultFactorStore
 import com.automatethethings.xkey.password.PasswordRepository
 import com.automatethethings.xkey.password.PasswordVault
 import com.automatethethings.xkey.password.PinSettingsVaultUnlockAttemptStore
+import com.automatethethings.xkey.usb.UsbHsmSettingsData
 import com.automatethethings.xkey.usb.UsbHsmSettingsRepository
 import com.automatethethings.xkey.settings.PairedDeviceRepository
 import com.automatethethings.xkey.pin.PinManager
@@ -77,6 +80,13 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 /**
  * Foreground service that manages the BLE GATT server for xKey operations.
@@ -142,6 +152,24 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
     private val usbServerSlot = UsbAccessoryServerSlot()
     private var usbHsmSettingsRepository: UsbHsmSettingsRepository? = null
     private var tcpHsmServer: TcpHsmServer? = null
+
+    /**
+     * USB debugging, which gates the TCP pairing server. Set in
+     * [initializeComponents] unless a test set a fake first; while null,
+     * [startTcpHsmServer] reads the system setting.
+     */
+    @VisibleForTesting
+    internal var adbDebuggingState: AdbDebuggingState? = null
+
+    /**
+     * Serializes every start and stop of the TCP pairing server: the watcher
+     * runs on [serviceScope]'s pool threads, and a stop must not land while a
+     * start is between opening the server and publishing it in [tcpHsmServer].
+     */
+    private val tcpTransportMutex = Mutex()
+
+    /** The watcher from [observeTcpTransport]; cancelling it stops the TCP pairing server. */
+    private var tcpTransportJob: Job? = null
     private var pairedDeviceRepository: PairedDeviceRepository? = null
 
     // WakeLock for keeping BLE radio active during background operation
@@ -414,13 +442,13 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
         // Initialize USB HSM settings
         usbHsmSettingsRepository = UsbHsmSettingsRepository(this)
 
-        // Start/stop the TCP pairing server in response to the setting (loopback :8444,
-        // for ADB-forwarded / emulator connections). Collectors receive the current
-        // value immediately, so this also applies the persisted setting at startup.
-        serviceScope.launch {
-            usbHsmSettingsRepository?.settingsFlow?.collect { settings ->
-                if (settings.tcpHsmEnabled) startTcpHsmServer() else stopTcpHsmServer()
-            }
+        // Start/stop the TCP pairing server (loopback :8444, for ADB-forwarded /
+        // emulator connections) as its setting and USB debugging change. Both
+        // flows emit their current value at once, so this also applies the
+        // persisted setting at startup.
+        val adbState = adbDebuggingState ?: SystemAdbDebuggingState(this).also { adbDebuggingState = it }
+        usbHsmSettingsRepository?.let { repository ->
+            tcpTransportJob = observeTcpTransport(repository.settingsFlow, adbState.enabled)
         }
 
         _serviceState.value = ServiceState.Ready
@@ -432,7 +460,10 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
      */
     private fun cleanupComponents() {
         onUsbAccessoryDetached()
-        stopTcpHsmServer()
+        // The watcher stops the TCP pairing server as it ends, under
+        // tcpTransportMutex, so a start in progress finishes first.
+        tcpTransportJob?.cancel()
+        tcpTransportJob = null
         usbHsmSettingsRepository = null
 
         advertisingGeneration.end()
@@ -846,6 +877,10 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
      */
     private fun startTcpHsmServer() {
         if (tcpHsmServer != null) return
+        if (!usbDebuggingOn()) {
+            Log.i(TAG, "USB debugging is off, TCP HSM server not started")
+            return
+        }
         val handler = requestHandler ?: run {
             Log.e(TAG, "RequestHandler not initialized, cannot start TCP server")
             return
@@ -872,6 +907,52 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
         tcpHsmServer = null
         tcpMessageRouter = null
         refreshDesktopSession()
+    }
+
+    /**
+     * USB debugging now, from [adbDebuggingState], or from the system setting
+     * when the service was built without [initializeComponents].
+     */
+    private fun usbDebuggingOn(): Boolean =
+        (adbDebuggingState ?: SystemAdbDebuggingState(this)).isEnabled()
+
+    /**
+     * Starts or stops the TCP pairing server under [tcpTransportMutex], the
+     * one production entry to [startTcpHsmServer] and [stopTcpHsmServer].
+     */
+    @VisibleForTesting
+    internal suspend fun applyTcpTransport(wanted: Boolean) = tcpTransportMutex.withLock {
+        if (wanted) startTcpHsmServer() else stopTcpHsmServer()
+    }
+
+    /**
+     * Runs the TCP pairing server only while the "TCP Pairing (ADB)" setting
+     * and USB debugging are both on: USB debugging off stops a running server
+     * whatever the setting says, and turning it back on restarts the server
+     * when the setting is on. The setting stays the user's choice; the gate
+     * writes no audit entry. When the returned job ends (cancelled with the
+     * service), the server is stopped.
+     */
+    @VisibleForTesting
+    internal fun observeTcpTransport(
+        settings: Flow<UsbHsmSettingsData>,
+        adbEnabled: Flow<Boolean>,
+        scope: CoroutineScope = serviceScope
+    ): Job = scope.launch {
+        try {
+            combine(settings, adbEnabled) { current, adb -> current.tcpHsmEnabled to adb }
+                .distinctUntilChanged()
+                .onEach { (setting, adb) ->
+                    if (setting && !adb) {
+                        Log.i(TAG, "TCP pairing is on but USB debugging is off: TCP HSM server stopped")
+                    }
+                }
+                .map { (setting, adb) -> setting && adb }
+                .distinctUntilChanged()
+                .collect { wanted -> applyTcpTransport(wanted) }
+        } finally {
+            withContext(NonCancellable) { applyTcpTransport(false) }
+        }
     }
 
     /**
