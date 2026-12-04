@@ -22,6 +22,7 @@ import androidx.datastore.preferences.core.Preferences
 import com.automatethethings.xkey.audit.AuditLogDao
 import com.automatethethings.xkey.audit.AuditLogger
 import com.automatethethings.xkey.crypto.AppSealKeyring
+import com.automatethethings.xkey.crypto.KeystoreAeadCipher
 import com.automatethethings.xkey.settings.AppLockSettingsRepository
 import com.automatethethings.xkey.ui.FakeAndroidKeyStore
 import io.mockk.mockk
@@ -134,6 +135,40 @@ class AppSealTriggersTest {
         assertTrue(AppSeal.checkTimeout())
         assertTrue(AppSeal.isSealed)
         assertEquals(SealReason.TIMEOUT, AppSeal.state.reason)
+    }
+
+    @Test
+    fun timeoutWithTheScreenLockRemovedKeepsTheDataKeyUntilTheLockIsBack() {
+        var lockSet = true
+        AppSeal.start(AppSealState(clock = { now }, bootCount = { 1 }))
+        assertTrue(AppSeal.createAtLaunch(AppSealKeyring(dir, bootCount = { 1 }, screenLockSet = { lockSet })))
+        AppSeal.sealTimeoutMs = TimeUnit.HOURS.toMillis(1)
+        lockSet = false
+        FakeAndroidKeyStore.keys.remove(KeystoreAeadCipher.APP_SEAL_CREDENTIAL_ALIAS)
+
+        now += TimeUnit.HOURS.toMillis(2)
+        assertFalse(AppSeal.checkTimeout())
+        assertFalse(AppSeal.isSealed)
+        assertFalse(AppSeal.state.isSealed)
+
+        lockSet = true
+        now += TimeUnit.HOURS.toMillis(2)
+        assertTrue(AppSeal.checkTimeout())
+        assertTrue(AppSeal.isSealed)
+        AppSeal.unsealWith(AppSealKeyring.installed()!!.unsealCipher())
+        assertFalse(AppSeal.isSealed)
+    }
+
+    @Test
+    fun startAfterTheScreenLockWasRemovedAndSetAgainRewrapsAndResumes() {
+        earlierProcess()
+        FakeAndroidKeyStore.keys.remove(KeystoreAeadCipher.APP_SEAL_CREDENTIAL_ALIAS)
+
+        assertTrue(AppSeal.resumeAtLaunch(AppSealKeyring(dir, bootCount = { 1 }), 1, sealOnReboot = false))
+        assertFalse(AppSeal.isSealed)
+        assertTrue(AppSeal.seal(SealReason.ACTION))
+        AppSeal.unsealWith(AppSealKeyring.installed()!!.unsealCipher())
+        assertFalse(AppSeal.isSealed)
     }
 
     @Test

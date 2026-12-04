@@ -16,7 +16,9 @@ package com.automatethethings.xkey.crypto
 
 import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
+import android.security.keystore.UserNotAuthenticatedException
 import androidx.annotation.RequiresApi
 import androidx.annotation.VisibleForTesting
 import java.io.File
@@ -28,6 +30,7 @@ import java.security.KeyFactory
 import java.security.KeyPairGenerator
 import java.security.KeyStore
 import java.security.PrivateKey
+import java.security.ProviderException
 import java.security.PublicKey
 import java.security.SecureRandom
 import java.security.spec.MGF1ParameterSpec
@@ -67,6 +70,7 @@ class AppSealKeyring(
     private val bootCount: () -> Int,
     private val sdkInt: Int = Build.VERSION.SDK_INT,
     private val random: SecureRandom = SecureRandom(),
+    private val screenLockSet: () -> Boolean = { true },
 ) {
 
     companion object {
@@ -75,6 +79,9 @@ class AppSealKeyring(
 
         /** The resume copy's file name in the keyring directory. */
         const val RESUME_FILE = "resume.bin"
+
+        /** Present while a new credential copy is being written. */
+        const val REWRAP_MARKER_FILE = "credential.rewrap"
 
         /** API 28-29: how long after a credential confirmation the credential key opens. */
         const val LEGACY_UNLOCK_WINDOW_SECONDS = 5
@@ -172,12 +179,88 @@ class AppSealKeyring(
         return key
     }
 
-    /** Wipes the held key and deletes the resume copy and its key. */
+    /**
+     * Wipes the held key and deletes the resume copy and its key, once the
+     * credential copy is known to open.
+     *
+     * Removing the screen lock destroys the credential key, so while it is
+     * gone the resume copy is the only way back to the data key. Sealing
+     * then would lose every store it encrypts: the credential copy is first
+     * rewrapped under a new credential key ([rewrapCredential]), and when
+     * that cannot happen (no screen lock yet) nothing is wiped or deleted.
+     *
+     * @return true when sealed; false when refused, the key and resume copy kept.
+     */
     @Synchronized
-    fun seal() {
+    fun seal(): Boolean {
+        if (!credentialUsable() && !rewrapCredential()) return false
         held?.wipe()
         held = null
         discardResume()
+        return true
+    }
+
+    /**
+     * Whether the credential copy can still be opened: it exists, no rewrap
+     * was cut short, and its Keystore key is there and not invalidated. A
+     * key that only waits for a fresh unlock (API 28-29) counts as usable.
+     * Any other failure counts as unusable, which keeps the resume copy.
+     */
+    fun credentialUsable(): Boolean {
+        if (!exists() || File(dir, REWRAP_MARKER_FILE).exists()) return false
+        return try {
+            val privateKey = keyStore.getKey(KeystoreAeadCipher.APP_SEAL_CREDENTIAL_ALIAS, null) as? PrivateKey
+                ?: return false
+            Cipher.getInstance(RSA_TRANSFORMATION).init(Cipher.DECRYPT_MODE, privateKey, OAEP)
+            true
+        } catch (e: UserNotAuthenticatedException) {
+            true
+        } catch (e: KeyPermanentlyInvalidatedException) {
+            false
+        } catch (e: GeneralSecurityException) {
+            false
+        } catch (e: ProviderException) {
+            false
+        }
+    }
+
+    /**
+     * Writes a new credential copy of the held key under a new credential key.
+     * Needs the held key and a screen lock; the marker file makes a rewrap cut
+     * short read as unusable, so the resume copy stays until one completes.
+     *
+     * @return true when the new credential copy is written.
+     */
+    @Synchronized
+    private fun rewrapCredential(): Boolean {
+        val key = held ?: return false
+        if (!screenLockSet()) return false
+        val marker = File(dir, REWRAP_MARKER_FILE)
+        val bytes = try {
+            key.copyBytes()
+        } catch (e: IllegalStateException) {
+            return false
+        }
+        return try {
+            writeAtomically(marker, byteArrayOf(FORMAT_VERSION))
+            val publicKey = generateCredentialKey()
+            val wrapped = Cipher.getInstance(RSA_TRANSFORMATION).run {
+                init(Cipher.ENCRYPT_MODE, publicKey, OAEP)
+                doFinal(bytes)
+            }
+            writeAtomically(credentialFile, byteArrayOf(FORMAT_VERSION) + wrapped)
+            marker.delete()
+        } catch (e: GeneralSecurityException) {
+            false
+        } catch (e: IOException) {
+            false
+        } catch (e: ProviderException) {
+            false
+        } catch (e: IllegalStateException) {
+            false
+        } finally {
+            bytes.fill(0)
+        }
     }
 
     /**
@@ -219,6 +302,12 @@ class AppSealKeyring(
      * records [bootCount]). A copy from another boot with [sealOnReboot] on, or
      * one that does not open, is deleted.
      *
+     * While the credential copy cannot be opened (the screen lock was removed)
+     * the resume copy is the only way to the data key: it is opened at any
+     * boot count and never deleted, and once a screen lock is set the key is
+     * rewrapped under a new credential key ([rewrapCredential]). A seal on
+     * reboot put off that way happens right after the rewrap.
+     *
      * @return the held key, or null: the app starts sealed.
      */
     @Synchronized
@@ -226,7 +315,9 @@ class AppSealKeyring(
         held?.let { return it }
         val stored = readResume() ?: return null
         val recorded = ByteBuffer.wrap(stored, 1, 4).int
-        if (sealOnReboot && recorded != bootCount) {
+        val credentialOk = credentialUsable()
+        val rebootSeal = sealOnReboot && recorded != bootCount
+        if (credentialOk && rebootSeal) {
             discardResume()
             return null
         }
@@ -242,11 +333,20 @@ class AppSealKeyring(
             val bodyStart = RESUME_HEADER_SIZE + GCM_IV_SIZE
             AppDataKey.adopt(cipher.doFinal(stored, bodyStart, stored.size - bodyStart))
         } catch (e: GeneralSecurityException) {
-            discardResume()
+            if (credentialOk) discardResume()
             return null
         } catch (e: IllegalArgumentException) {
-            discardResume()
+            if (credentialOk) discardResume()
             return null
+        }
+        if (!credentialOk) {
+            held = key
+            val rewrapped = rewrapCredential()
+            if (rebootSeal) {
+                if (rewrapped && seal()) return null
+                // The old boot count stays, so the seal on reboot stays owed.
+                return key
+            }
         }
         if (recorded != bootCount) {
             val bytes = key.copyBytes()
