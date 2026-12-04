@@ -169,7 +169,9 @@ object AppSeal {
     }
 
     /**
-     * Drop the data key for [reason]. Also locks the app.
+     * Drop the data key for [reason]. Also locks the app, for the matching
+     * [LockReason] (a timeout for [LockReason.IDLE], a reboot for
+     * [LockReason.START]).
      *
      * The keyring refuses while the credential copy cannot be opened and no
      * screen lock is set to rewrap it (the lock was removed while unsealed):
@@ -186,11 +188,18 @@ object AppSeal {
             return false
         }
         state.seal(reason)
-        AppLock.machine.lock(LockReason.ACTION)
+        AppLock.machine.lock(lockReasonFor(reason))
         if (!wasHeld) return false
         AuditLogger.logAppSealed(reason.name)
         listeners.forEach { it.onSealChanged(true, reason) }
         return true
+    }
+
+    /** The app lock's reason for a seal for [reason]. */
+    private fun lockReasonFor(reason: SealReason): LockReason = when (reason) {
+        SealReason.ACTION -> LockReason.ACTION
+        SealReason.TIMEOUT -> LockReason.IDLE
+        SealReason.REBOOT, SealReason.FIRST_START -> LockReason.START
     }
 
     /**
