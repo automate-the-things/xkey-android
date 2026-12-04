@@ -27,13 +27,17 @@ import android.bluetooth.BluetoothStatusCodes
 import android.content.Context
 import com.automatethethings.xkey.crypto.AppDataKey
 import com.automatethethings.xkey.crypto.AppSealKeyring
+import com.automatethethings.xkey.lock.AppSeal
+import com.automatethethings.xkey.lock.SealReason
 import com.automatethethings.xkey.testing.ReleaseMocks
+import com.automatethethings.xkey.ui.FakeAndroidKeyStore
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.slot
 import kotlinx.coroutines.test.StandardTestDispatcher
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -141,6 +145,32 @@ class FidoGattServerSealTest {
     }
 
     private fun keepalives() = synchronized(notified) { notified.count { it[0] == FidoBle.CMD_KEEPALIVE } }
+
+    @Test
+    fun `an elapsed seal timeout denies the request with no screen start or service tick`() {
+        FakeAndroidKeyStore.install()
+        FakeAndroidKeyStore.clear()
+        AppSealKeyring.uninstallForTest()
+        AppSeal.resetForTest()
+        val dir = java.nio.file.Files.createTempDirectory("app_seal").toFile()
+        try {
+            assertTrue(AppSeal.createAtLaunch(AppSealKeyring(dir, bootCount = { 1 })))
+            assertFalse(AppSeal.isSealed)
+            AppSeal.sealTimeoutMs = 0L
+
+            send(byteArrayOf(Ctap2.CMD_GET_INFO.toByte()))
+            val reply = awaitReply()
+
+            assertEquals(Ctap2.ERR_OPERATION_DENIED.toByte(), reply.data.single())
+            assertTrue("the request never reaches the authenticator", handler.requests.isEmpty())
+            assertTrue(AppSeal.isSealed)
+            assertEquals(SealReason.TIMEOUT, AppSeal.state.reason)
+        } finally {
+            AppSeal.resetForTest()
+            FakeAndroidKeyStore.clear()
+            dir.deleteRecursively()
+        }
+    }
 
     @Test
     fun `sealed, each CTAP request is denied and no prompt is shown`() {

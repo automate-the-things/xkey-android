@@ -29,7 +29,10 @@ import com.automatethethings.xkey.credential.handler.CreateCredentialHandler
 import com.automatethethings.xkey.credential.handler.GetCredentialHandler
 import com.automatethethings.xkey.crypto.AppDataKey
 import com.automatethethings.xkey.crypto.AppSealKeyring
+import com.automatethethings.xkey.lock.AppSeal
+import com.automatethethings.xkey.lock.SealReason
 import com.automatethethings.xkey.storage.XKeyDatabase
+import com.automatethethings.xkey.ui.FakeAndroidKeyStore
 import com.automatethethings.xkey.testing.ThreadWait
 import com.automatethethings.xkey.testing.WatchedDispatcher
 import com.automatethethings.xkey.testing.releaseMocks
@@ -40,11 +43,13 @@ import io.mockk.mockk
 import io.mockk.mockkConstructor
 import io.mockk.mockkObject
 import io.mockk.mockkStatic
+import io.mockk.unmockkStatic
 import java.security.KeyStore
 import java.util.concurrent.CountDownLatch
 import kotlinx.coroutines.Dispatchers
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -128,6 +133,39 @@ class XKeyCredentialServiceSealTest {
         assertTrue(response.actions.isEmpty())
         assertTrue(response.authenticationActions.isEmpty())
         coVerify(exactly = 0) { anyConstructed<GetCredentialHandler>().handleBeginGetCredential(any()) }
+    }
+
+    @Test
+    fun `an elapsed seal timeout answers no entries with no screen start or service tick`() {
+        unmockkStatic(KeyStore::class)
+        FakeAndroidKeyStore.install()
+        FakeAndroidKeyStore.clear()
+        AppSealKeyring.uninstallForTest()
+        AppSeal.resetForTest()
+        val dir = java.nio.file.Files.createTempDirectory("app_seal").toFile()
+        try {
+            assertTrue(AppSeal.createAtLaunch(AppSealKeyring(dir, bootCount = { 1 })))
+            assertFalse(AppSeal.isSealed)
+            AppSeal.sealTimeoutMs = 0L
+            val create = Recorder<BeginCreateCredentialResponse, CreateCredentialException>()
+            val get = Recorder<BeginGetCredentialResponse, GetCredentialException>()
+
+            service.onBeginCreateCredentialRequest(mockk<BeginCreateCredentialRequest>(), CancellationSignal(), create)
+            create.await()
+            service.onBeginGetCredentialRequest(mockk<BeginGetCredentialRequest>(), CancellationSignal(), get)
+            get.await()
+
+            assertTrue(create.results.single().createEntries.isEmpty())
+            assertTrue(get.results.single().credentialEntries.isEmpty())
+            coVerify(exactly = 0) { anyConstructed<CreateCredentialHandler>().handleBeginCreateCredential(any()) }
+            coVerify(exactly = 0) { anyConstructed<GetCredentialHandler>().handleBeginGetCredential(any()) }
+            assertTrue(AppSeal.isSealed)
+            assertEquals(SealReason.TIMEOUT, AppSeal.state.reason)
+        } finally {
+            AppSeal.resetForTest()
+            FakeAndroidKeyStore.clear()
+            dir.deleteRecursively()
+        }
     }
 
     @Test

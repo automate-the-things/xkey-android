@@ -33,6 +33,7 @@ import androidx.credentials.provider.ProviderClearCredentialStateRequest
 import com.automatethethings.xkey.credential.handler.CreateCredentialHandler
 import com.automatethethings.xkey.credential.handler.GetCredentialHandler
 import com.automatethethings.xkey.crypto.AppSealKeyring
+import com.automatethethings.xkey.lock.AppSeal
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -81,8 +82,11 @@ class XKeyCredentialService(
     private val createHandler by lazy { CreateCredentialHandler(this) }
     private val getHandler by lazy { GetCredentialHandler(this) }
 
-    /** Whether the app is sealed: a keyring is installed and holds no data key. */
-    private fun appSealed(): Boolean = AppSealKeyring.installed()?.let { it.dataKey == null } ?: false
+    /**
+     * Whether the app is sealed: a keyring is installed and holds no data key.
+     * An elapsed seal timeout seals first ([AppSeal.sealedForRequest]).
+     */
+    private fun appSealed(): Boolean = AppSealKeyring.installed() != null && AppSeal.sealedForRequest()
 
     /** The user's enable switch, read before every begin request. */
     private val enableGate by lazy {
