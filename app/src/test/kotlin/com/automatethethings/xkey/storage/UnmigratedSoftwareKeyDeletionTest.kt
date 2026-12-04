@@ -168,7 +168,10 @@ class UnmigratedSoftwareKeyDeletionTest {
     fun everyDeleteOfSoftwareMaterialGoesThroughTheRecordWalk() {
         val main = listOf(File("src/main/kotlin"), File("app/src/main/kotlin")).first { it.isDirectory }
         val store = File(main, "com/automatethethings/xkey/crypto/SoftwareKeyStore.kt").readText()
-        assertEquals("a file of the store is unlinked outside deleteRecord", 2, Regex("""\bunlink\(""").findAll(store).count())
+        assertEquals("a file of the store is unlinked outside deleteRecord", 3, Regex("""\bunlink\(""").findAll(store).count())
+        // The other unlinks only the temporary file replaceFile itself wrote, never a record.
+        val replace = store.substringAfter("private fun replaceFile(").substringBefore("\n    }\n")
+        assertEquals("replaceFile unlinks only its own temporary file", listOf("unlink(temp)"), Regex("""\bunlink\([^)]*\)""").findAll(replace).map { it.value }.toList())
         assertTrue("generation reads past the record walk", "return records(keyId).values" in store)
         assertTrue("deleteGeneration reads past the record walk", "for ((stem, tag) in records(keyId)) if (doomed(tag)) deleteRecord(stem)" in store)
         assertTrue("delete skips the legacy records", "for (stem in listOf(own) + legacy.sorted()) deleteRecord(stem)" in store)

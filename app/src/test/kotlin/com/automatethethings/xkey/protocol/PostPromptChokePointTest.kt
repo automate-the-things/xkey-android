@@ -588,6 +588,8 @@ class PostPromptChokePointTest {
                 "takes the prompt queue's turn for a use; shows no prompt, and its callers release the result",
             "ui/CryptoSigningActivity.kt:showBiometricPrompt" to PRIMITIVE,
             "ui/TransparentBiometricActivity.kt:showBiometricPrompt" to PRIMITIVE,
+            "ui/UnsealActivity.kt:showCredentialPrompt" to
+                "unwraps the app's own data key with the screen lock; no user key is used and nothing goes to a peer",
             "credential/ui/CredentialSelectorActivity.kt:attemptUserVerification" to PRIMITIVE,
             "ble/fido/FidoGattServer.kt:verify" to PRIMITIVE,
             "ble/fido/FidoGattServer.kt:signWithKey" to PRIMITIVE,

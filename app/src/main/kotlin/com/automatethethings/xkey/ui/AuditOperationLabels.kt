@@ -95,6 +95,9 @@ object AuditOperationLabels {
         AuditOperationType.AUDIT_LOG_PRUNED -> R.string.audit_log_op_audit_log_pruned
         AuditOperationType.APP_LOCKED -> R.string.audit_log_op_app_locked
         AuditOperationType.APP_UNLOCKED -> R.string.audit_log_op_app_unlocked
+        AuditOperationType.APP_SEALED -> R.string.audit_log_op_app_sealed
+        AuditOperationType.APP_UNSEALED -> R.string.audit_log_op_app_unsealed
+        AuditOperationType.APP_SEAL_MOVE_INCOMPLETE -> R.string.audit_log_op_app_seal_move_incomplete
     }
 
     /** The refusals the audit screen colors as a warning. */
@@ -177,7 +180,10 @@ object AuditOperationLabels {
         AuditOperationType.AUDIT_LOG_CLEARED,
         AuditOperationType.AUDIT_LOG_PRUNED,
         AuditOperationType.APP_LOCKED,
-        AuditOperationType.APP_UNLOCKED
+        AuditOperationType.APP_UNLOCKED,
+        AuditOperationType.APP_SEALED,
+        AuditOperationType.APP_UNSEALED,
+        AuditOperationType.APP_SEAL_MOVE_INCOMPLETE
     )
 
     /** The entries of one operation type, or every entry when [type] is null. */

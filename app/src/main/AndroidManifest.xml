@@ -426,6 +426,13 @@
             android:excludeFromRecents="true"
             android:launchMode="singleTop" />
 
+        <!-- Unseal screen: the screen lock reopens the sealed app data key -->
+        <activity
+            android:name=".ui.UnsealActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:launchMode="singleTop" />
+
         <!-- Quick-settings tile that locks the app; it never unlocks -->
         <service
             android:name=".lock.AppLockTileService"
