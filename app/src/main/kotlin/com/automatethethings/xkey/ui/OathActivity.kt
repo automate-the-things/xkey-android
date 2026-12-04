@@ -60,13 +60,16 @@ import com.google.android.material.card.MaterialCardView
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.floatingactionbutton.ExtendedFloatingActionButton
 import com.google.android.material.snackbar.Snackbar
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 
 /**
@@ -166,13 +169,13 @@ class OathActivity : AppCompatActivity() {
     /** This screen's wipe in [LockWipeRegistry]: one name per instance. */
     private val lockWipeName = "OathActivity@${System.identityHashCode(this)}"
 
-    /** The collection of the list and its codes; null while it is stopped. */
-    private var credentialsJob: Job? = null
+    /** Set by a lock: the list stays empty and no code is computed. */
+    private val codesDropped = MutableStateFlow(false)
 
     override fun onStart() {
         super.onStart()
-        // A lock stopped the list; once unlocked it starts again.
-        if (credentialsJob == null) observeCredentials()
+        // A lock dropped the codes; once unlocked the list shows again.
+        if (!AppLockState.isLocked) codesDropped.value = false
     }
 
     /**
@@ -180,8 +183,7 @@ class OathActivity : AppCompatActivity() {
      * code stays referenced by the list.
      */
     private fun dropCodes() {
-        credentialsJob?.cancel()
-        credentialsJob = null
+        codesDropped.value = true
         updateUI(emptyList())
         updateSummaryCard(emptyList())
     }
@@ -602,9 +604,13 @@ class OathActivity : AppCompatActivity() {
     // Data Observation
     // -------------------------------------------------------------------------
 
+    /**
+     * Collects the list and its codes while the screen is started. While the
+     * app is locked, or a lock dropped the codes, the list is empty and the
+     * ticker does not run, so no code is computed.
+     */
     private fun observeCredentials() {
-        if (AppLockState.isLocked) return
-        credentialsJob = lifecycleScope.launch {
+        lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 val ticker: Flow<Unit> = flow {
                     while (true) {
@@ -612,18 +618,22 @@ class OathActivity : AppCompatActivity() {
                         delay(1000L)
                     }
                 }
-
-                ticker.flatMapLatest {
+                val codes: Flow<List<OathCredentialWithCode>> = ticker.flatMapLatest {
                     // A failure reading the table keeps the last list on
                     // screen until the next tick, not a crash on every open.
                     repository.observeAll().catch { e ->
                         if (e is kotlinx.coroutines.CancellationException) throw e
                         android.util.Log.w("OathActivity", "OATH list not refreshed: ${e.javaClass.simpleName}")
                     }
-                }.collectLatest { credentials ->
-                    updateUI(credentials)
-                    updateSummaryCard(credentials)
                 }
+
+                combine(AppLockState.locked, codesDropped) { locked, dropped -> locked || dropped }
+                    .distinctUntilChanged()
+                    .flatMapLatest { hidden -> if (hidden) flowOf(emptyList()) else codes }
+                    .collectLatest { credentials ->
+                        updateUI(credentials)
+                        updateSummaryCard(credentials)
+                    }
             }
         }
     }
