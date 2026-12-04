@@ -41,7 +41,9 @@ import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import com.automatethethings.xkey.R
 import com.automatethethings.xkey.lock.AppLock
+import com.automatethethings.xkey.lock.AppSeal
 import com.automatethethings.xkey.lock.LockReason
+import com.automatethethings.xkey.lock.SealReason
 import com.automatethethings.xkey.audit.AuditLogger
 import com.automatethethings.xkey.ble.ServiceState
 import com.automatethethings.xkey.ble.XKeyGattService
@@ -192,7 +194,32 @@ class MainActivity : AppCompatActivity() {
             AppLock.machine.lock(LockReason.ACTION)
             return true
         }
+        if (item.itemId == R.id.action_seal) {
+            confirmSeal()
+            return true
+        }
         return super.onOptionsItemSelected(item)
+    }
+
+    /**
+     * Asks before sealing: a screen lock reset while sealed leaves the keys
+     * unopenable. The gate then starts the unseal screen over this screen.
+     */
+    private fun confirmSeal() {
+        if (!AppSeal.canSeal) {
+            MaterialAlertDialogBuilder(this)
+                .setTitle(R.string.app_seal_action)
+                .setMessage(R.string.app_seal_unavailable)
+                .setPositiveButton(android.R.string.ok, null)
+                .show()
+            return
+        }
+        MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.app_seal_confirm_title)
+            .setMessage(R.string.app_seal_confirm_message)
+            .setPositiveButton(R.string.app_seal_confirm_button) { _, _ -> AppSeal.seal(SealReason.ACTION) }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
     }
 
     /**

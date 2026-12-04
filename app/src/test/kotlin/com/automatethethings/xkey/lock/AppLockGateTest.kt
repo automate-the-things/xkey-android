@@ -33,6 +33,7 @@ import com.automatethethings.xkey.ui.CryptoSigningActivity
 import com.automatethethings.xkey.ui.FakeAndroidKeyStore
 import com.automatethethings.xkey.ui.MainActivity
 import com.automatethethings.xkey.ui.TransparentBiometricActivity
+import com.automatethethings.xkey.ui.UnsealActivity
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -234,13 +235,14 @@ class AppLockGateTest {
     // -----------------------------------------------------------------
 
     @Test
-    fun exemptSetIsExactlyTheFour() {
+    fun exemptSetIsExactlyTheFive() {
         assertEquals(
             setOf(
                 TransparentBiometricActivity::class,
                 CryptoSigningActivity::class,
                 CredentialSelectorActivity::class,
                 AppLockActivity::class,
+                UnsealActivity::class,
             ),
             AppLockGate.EXEMPT
         )
