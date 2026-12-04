@@ -48,6 +48,7 @@ Wire-coupled to go-xkms through the pairing contract (Noise-XX + JSON-RPC), not 
 - **remote-backup-password** — password sent on remote backup create and restore ([go-xkms#690](../../../go-xkms/issues/690)) — [#11](../../issues/11), PR #61 — done
 - **fido2-built-in-uv** — biometric-gated verify-user RPC for FIDO2 built-in UV ([go-xkms#1716](../../../go-xkms/pulls/1716)) — [#13](../../issues/13) — done
 - **protected-memory** — Noise static, ephemeral and session keys zeroed with `fill(0)`, documented as best-effort hygiene on the managed heap — [#6](../../issues/6), PR #46 — done
+- **app-lock** — L1: app lock with idle timeout, screen-off lock, Lock action and tile — [docs/app-lock/](docs/app-lock/), [#455](../../issues/455), PR #489 — done
 
 Release-readiness checklist for [Dev complete](../../milestone/23), done; none of these is a SPEC.md feature:
 
@@ -92,10 +93,9 @@ Designed, not started: work begins only after the testing of the current work ab
 - **oidc-dpop-signer** — O2: DPoP proofs through a generic signer, TPM DPoP key on the desktop — [docs/oidc/](docs/oidc/) — planned: depends on the desktop project's DPoP signer change
 - **oidc-phone-dpop-key** — O3: StrongBox DPoP key on the phone for refresh-time proofs — [docs/oidc/](docs/oidc/) — planned: depends on the desktop project's DPoP signer change (O2)
 - **oidc-phone-gated-refresh** — O4: optional refresh token wrapped to a phone key — [docs/oidc/](docs/oidc/) — planned: on demand only
-- **app-lock** — L1: app lock with idle timeout, screen-off lock, Lock action and tile — [docs/app-lock/](docs/app-lock/) — planned
-- **app-lock-memory-wipe** — L2: wipe in-memory secrets on lock, `FLAG_SECURE` — [docs/app-lock/](docs/app-lock/) — planned: needs L1
-- **app-seal** — L3: seal state and unseal with the device credential — [docs/app-lock/](docs/app-lock/) — planned: needs L1
-- **app-lock-policy** — L4: lock and seal policy fields — [docs/app-lock/](docs/app-lock/) — planned: needs E1 and L1
+- **app-lock-memory-wipe** — L2: wipe in-memory secrets on lock, `FLAG_SECURE` — [docs/app-lock/](docs/app-lock/) — planned
+- **app-seal** — L3: seal state and unseal with the device credential — [docs/app-lock/](docs/app-lock/) — planned
+- **app-lock-policy** — L4: lock and seal policy fields — [docs/app-lock/](docs/app-lock/) — planned: needs E1
 
 ## Later
 
