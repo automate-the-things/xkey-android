@@ -14,11 +14,96 @@
  */
 package com.automatethethings.xkey.lock
 
+import android.app.Application
+import com.automatethethings.xkey.audit.AuditLogDao
+import com.automatethethings.xkey.audit.AuditLogger
+import com.automatethethings.xkey.crypto.AppSealKeyring
+import com.automatethethings.xkey.testing.releaseMocks
+import com.automatethethings.xkey.ui.FakeAndroidKeyStore
+import io.mockk.mockk
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import java.util.concurrent.atomic.AtomicReference
+
+/**
+ * A seal also locks the app, and the lock records the reason that matches
+ * the seal's: a timeout seal locks for [LockReason.IDLE], a reboot seal for
+ * [LockReason.START], the Seal action for [LockReason.ACTION].
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], application = Application::class)
+class AppSealLockReasonTest {
+
+    @get:Rule
+    val tmp = TemporaryFolder()
+
+    @Suppress("UNCHECKED_CAST")
+    private fun <T> holder(name: String): AtomicReference<T?> =
+        AuditLogger::class.java.getDeclaredField(name)
+            .apply { isAccessible = true }
+            .get(AuditLogger) as AtomicReference<T?>
+
+    @Before
+    fun setUp() {
+        FakeAndroidKeyStore.install()
+        FakeAndroidKeyStore.clear()
+        holder<AuditLogDao>("daoRef").set(mockk(relaxed = true))
+        holder<CoroutineScope>("scopeRef").set(CoroutineScope(Dispatchers.Unconfined))
+        AppSealKeyring.uninstallForTest()
+        AppSeal.resetForTest()
+        AppLock.resetForTest()
+        assertTrue(AppSeal.createAtLaunch(AppSealKeyring(tmp.newFolder("app_seal"), bootCount = { 1 })))
+        AppLock.machine.unlocked()
+    }
+
+    @After
+    fun tearDown() {
+        holder<AuditLogDao>("daoRef").set(null)
+        holder<CoroutineScope>("scopeRef").set(null)
+        AppSealKeyring.uninstallForTest()
+        AppSeal.resetForTest()
+        AppLock.resetForTest()
+        FakeAndroidKeyStore.clear()
+        releaseMocks()
+    }
+
+    @Test
+    fun `a timeout seal locks the app for idle`() {
+        AppSeal.sealTimeoutMs = 0L
+
+        assertTrue(AppSeal.checkTimeout())
+
+        assertEquals(SealReason.TIMEOUT, AppSeal.state.reason)
+        assertEquals(LockReason.IDLE, AppLock.machine.lockReason)
+    }
+
+    @Test
+    fun `a reboot seal locks the app for a start`() {
+        assertTrue(AppSeal.seal(SealReason.REBOOT))
+
+        assertEquals(SealReason.REBOOT, AppSeal.state.reason)
+        assertEquals(LockReason.START, AppLock.machine.lockReason)
+    }
+
+    @Test
+    fun `the seal action locks the app for the action`() {
+        assertTrue(AppSeal.seal(SealReason.ACTION))
+
+        assertEquals(LockReason.ACTION, AppLock.machine.lockReason)
+    }
+}
 
 /** The app seal's state machine: sealed until unsealed, and the three ways back to sealed. */
 class AppSealStateTest {
