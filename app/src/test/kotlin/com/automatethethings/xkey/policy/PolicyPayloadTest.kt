@@ -15,7 +15,7 @@ class PolicyPayloadTest {
 
     private val notBefore = "2026-01-01T00:00:00Z"
     private val expires = "2027-01-01T00:00:00Z"
-    private val bootKey = "0123456789abcdef".repeat(4)
+    private val bootKey = "ab".repeat(32)
 
     /** The members every payload needs, as raw JSON values. */
     private val base: Map<String, String> = linkedMapOf(
