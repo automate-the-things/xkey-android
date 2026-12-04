@@ -10,6 +10,8 @@ import android.os.Build
 import android.provider.Settings
 import android.util.Log
 import androidx.annotation.RequiresApi
+import com.automatethethings.xkey.applock.AppLockState
+import com.automatethethings.xkey.applock.LockWipeRegistry
 import com.automatethethings.xkey.audit.AuditLogger
 import com.automatethethings.xkey.ble.XKeyGattService
 import com.automatethethings.xkey.crypto.AppSealKeyring
@@ -68,6 +70,18 @@ class XKeyApplication : Application() {
         // Media signatures the app may not write into the file (API 30+).
         com.automatethethings.xkey.media.XmpMetadataHelper.usePrivateStore(this)
         replayOwedKeyDeletions()
+        wipeSecretsOnLock()
+    }
+
+    /**
+     * Each time the app locks, every in-memory secret registered with
+     * [LockWipeRegistry] is wiped. Collected on the main thread, so the wipes
+     * that close a screen's dialog or list run where that UI lives.
+     */
+    private fun wipeSecretsOnLock() {
+        CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate).launch {
+            LockWipeRegistry.wipeOnEachLock(AppLockState.locked)
+        }
     }
 
     /**

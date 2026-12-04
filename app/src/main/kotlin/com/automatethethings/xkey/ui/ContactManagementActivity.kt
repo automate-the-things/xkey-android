@@ -201,6 +201,7 @@ class ContactManagementActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        SecureScreens.protect(window)
         buildUI()
         setContentView(rootLayout)
         observeContacts()
@@ -722,7 +723,7 @@ class ContactManagementActivity : AppCompatActivity() {
         })
 
         bottomSheet.setContentView(sheetLayout)
-        bottomSheet.show()
+        SecureScreens.show(bottomSheet)
     }
 
     /**
@@ -900,7 +901,7 @@ class ContactManagementActivity : AppCompatActivity() {
             }
         }
 
-        dialog.show()
+        SecureScreens.show(dialog)
         scanLifecycle.start()
         scannerHelper.start()
     }
@@ -978,7 +979,8 @@ class ContactManagementActivity : AppCompatActivity() {
                 }
             }
             .setNegativeButton(getString(R.string.button_cancel), null)
-            .show()
+            .create()
+            .let { SecureScreens.show(it) }
     }
 
     /**
@@ -996,7 +998,8 @@ class ContactManagementActivity : AppCompatActivity() {
                         getString(if (own.refused) R.string.key_public_key_unavailable else R.string.contact_export_no_keys)
                     )
                     .setPositiveButton(android.R.string.ok, null)
-                    .show()
+                    .create()
+                    .let { SecureScreens.show(it) }
 
                 keys.size == 1 -> showPublicKeyQrDialog(keys.first())
 
@@ -1008,7 +1011,8 @@ class ContactManagementActivity : AppCompatActivity() {
                         .setTitle(getString(R.string.contact_export_select_key))
                         .setItems(entries) { _, which -> showPublicKeyQrDialog(keys[which]) }
                         .setNegativeButton(getString(R.string.button_cancel), null)
-                        .show()
+                        .create()
+                        .let { SecureScreens.show(it) }
                 }
             }
         }
@@ -1161,7 +1165,8 @@ class ContactManagementActivity : AppCompatActivity() {
             .setTitle(key.label)
             .setView(dialogLayout)
             .setPositiveButton(android.R.string.ok, null)
-            .show()
+            .create()
+            .let { SecureScreens.show(it) }
     }
 
     /**
@@ -1323,7 +1328,8 @@ class ContactManagementActivity : AppCompatActivity() {
                 insertContact(candidate.toEntity(name, source, System.currentTimeMillis()))
             }
             .setNegativeButton(getString(R.string.button_cancel), null)
-            .show()
+            .create()
+            .let { SecureScreens.show(it) }
     }
 
     /**
@@ -1466,7 +1472,8 @@ class ContactManagementActivity : AppCompatActivity() {
             .setNegativeButton(getString(R.string.contact_delete_confirm)) { _, _ ->
                 showDeleteConfirmation(contact)
             }
-            .show()
+            .create()
+            .let { SecureScreens.show(it) }
     }
 
     // -------------------------------------------------------------------------
@@ -1484,7 +1491,8 @@ class ContactManagementActivity : AppCompatActivity() {
                 deleteContact(contact)
             }
             .setNegativeButton(getString(R.string.button_cancel), null)
-            .show()
+            .create()
+            .let { SecureScreens.show(it) }
     }
 
     /**

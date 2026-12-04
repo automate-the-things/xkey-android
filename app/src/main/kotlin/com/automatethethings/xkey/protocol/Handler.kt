@@ -8,6 +8,7 @@ import android.util.Log
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
 import androidx.fragment.app.FragmentActivity
+import com.automatethethings.xkey.applock.AppLockState
 import com.automatethethings.xkey.R
 import com.automatethethings.xkey.audit.AuditLogger
 import com.automatethethings.xkey.ca.DeviceIdentity
@@ -195,6 +196,29 @@ class RequestHandler(
             MethodNames.LOCAL_SHARE_SYMMETRIC, MethodNames.LOCAL_SHARE_PUBLIC_KEY
         )
 
+        /**
+         * The methods that read stored secrets out of the phone (OATH
+         * credentials and codes, OATH and password sync, a backup): refused
+         * while the app is locked. Key operations (sign, decrypt, FIDO2) are
+         * not here; they keep their per-use prompt.
+         */
+        internal val LOCKED_REFUSED_METHODS: Set<String> = setOf(
+            MethodNames.LOCAL_OATH_LIST,
+            MethodNames.LOCAL_OATH_GENERATE,
+            MethodNames.LOCAL_SYNC_OATH,
+            MethodNames.LOCAL_SYNC_PASSWORDS,
+            MethodNames.LOCAL_CREATE_BACKUP
+        )
+
+        /** The refusal a stored-secret read gets while the app is locked. */
+        const val APP_LOCKED_MESSAGE = "phone app is locked"
+
+        /**
+         * Whether a paired desktop may read stored secrets while the app is
+         * locked. Always false: the app-lock policy will set it.
+         */
+        private const val ALLOW_REQUESTS_WHILE_LOCKED = false
+
         private const val METHOD_SIGN = "sign"
         private const val METHOD_DELETE_KEY = "deleteKey"
         private const val METHOD_LOAD_KEY = "loadKey"
@@ -261,6 +285,10 @@ class RequestHandler(
      */
     @VisibleForTesting
     internal var promptHost: PromptHost = PromptActivityTracker
+
+    /** Test hook: a handler answering a method in place of its own. The app never sets one. */
+    @VisibleForTesting
+    internal val handlerOverrides = java.util.concurrent.ConcurrentHashMap<String, suspend (Request) -> Response>()
 
     // BiometricNotificationHelper for lock screen notifications
     private val biometricNotificationHelper = BiometricNotificationHelper(context)
@@ -650,6 +678,20 @@ class RequestHandler(
         }
     }
 
+    /** A stored-secret read that arrived while the app is locked. */
+    private class AppLockedException : Exception(APP_LOCKED_MESSAGE)
+
+    /**
+     * The app-lock gate, before any handler runs: while the app is locked, a
+     * request in [LOCKED_REFUSED_METHODS] is refused, and its handler never
+     * reads a stored secret. A request already past this gate when the app
+     * locks finishes.
+     */
+    private fun requireAppUnlocked(request: Request) {
+        if (ALLOW_REQUESTS_WHILE_LOCKED) return
+        if (request.method in LOCKED_REFUSED_METHODS && AppLockState.isLocked) throw AppLockedException()
+    }
+
     /** The namespace a key id parameter names when no one namespace holds the id: `credentialId` a credential. */
     private fun namedKind(param: String): com.automatethethings.xkey.crypto.UserKeyKind =
         if (param == "credentialId") com.automatethethings.xkey.crypto.UserKeyKind.CREDENTIAL
@@ -683,7 +725,7 @@ class RequestHandler(
     private suspend fun dispatch(request: Request): Response {
         Log.d(TAG, "Handling request: id=${request.id}, method=${request.method}")
 
-        val handler = handlers[request.method]
+        val handler = handlerOverrides[request.method] ?: handlers[request.method]
         if (handler == null) {
             Log.w(TAG, "Unknown method: ${request.method}")
             return Response.error(
@@ -694,15 +736,21 @@ class RequestHandler(
         }
 
         val response = try {
-            // A sealed app serves nothing: refused here, before the key checks
-            // and any handler, so no method in the table is served past it.
+            // A sealed app serves nothing: refused here, before the lock gate,
+            // the key checks and any handler, so no method in the table is
+            // served past it and a sealed app always refuses as sealed.
             if (appSealed()) throw AppSealedException()
+            // A locked but unsealed app refuses the lock-gated methods as locked.
+            requireAppUnlocked(request)
             requireKeysUsable(request)
             handler(request)
         } catch (e: AppSealedException) {
             // Sealed before the request, or while its handler ran: one refusal.
             Log.w(TAG, "Refused while the app is sealed: ${request.method}")
             Response.error(request.id, ErrorCodes.OPERATION_DENIED, APP_SEALED_MESSAGE)
+        } catch (e: AppLockedException) {
+            Log.w(TAG, "Refused while the app is locked: ${request.method}")
+            Response.error(request.id, ErrorCodes.OPERATION_DENIED, APP_LOCKED_MESSAGE)
         } catch (e: KeyPolicyStore.KeyDeletedException) {
             Log.w(TAG, "Deleted key refused: ${e.message}")
             Response.error(request.id, ErrorCodes.KEY_NOT_FOUND, e.message ?: "Key was deleted")

@@ -144,6 +144,7 @@ class PivActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        SecureScreens.protect(window)
 
         val db = XKeyDatabase.getInstance(this)
         pivKeyManager = PivKeyManager(
@@ -997,7 +998,7 @@ class PivActivity : AppCompatActivity() {
                 setPadding(padding, UIHelpers.dpToPxInt(this@PivActivity, 8), padding, 0)
             })
         }
-        builder.show()
+        SecureScreens.show(builder.create())
     }
 
     /**
@@ -1022,7 +1023,8 @@ class PivActivity : AppCompatActivity() {
                 generateKey(slot, algorithm, options[selectedIndex])
             }
             .setNegativeButton(android.R.string.cancel, null)
-            .show()
+            .create()
+            .let { SecureScreens.show(it) }
     }
 
     /**
