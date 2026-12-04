@@ -40,7 +40,10 @@ import io.mockk.verify
 import java.security.SecureRandom
 import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -52,6 +55,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 
@@ -361,11 +365,25 @@ class GattServerEventOrderTest {
 
     /** Runs [block] on a thread of its own, as the binder delivers a callback, and waits for it to return. */
     private fun onThread(block: () -> Unit) {
-        var failure: Throwable? = null
-        val thread = Thread { runCatching(block).onFailure { failure = it } }
+        val returned = CountDownLatch(1)
+        val failure = AtomicReference<Throwable?>()
+        val thread = Thread {
+            try {
+                block()
+            } catch (t: Throwable) {
+                failure.set(t)
+            } finally {
+                returned.countDown()
+            }
+        }
         thread.start()
-        thread.join(TIMEOUT_MS)
-        failure?.let { throw it }
+        // What the test checks next depends on this callback having run to
+        // its end, so wait for it to return, never for a fixed time.
+        assertTrue(
+            "the callback did not return within $TIMEOUT_MS ms",
+            returned.await(TIMEOUT_MS, TimeUnit.MILLISECONDS),
+        )
+        failure.get()?.let { throw it }
     }
 
     private val callback: BluetoothGattServerCallback
