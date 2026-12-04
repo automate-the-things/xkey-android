@@ -22,8 +22,8 @@ import com.automatethethings.xkey.credential.PasskeySignCounter
 import com.automatethethings.xkey.credential.UserVerificationCompliance
 import com.automatethethings.xkey.credential.UserVerificationRequiredException
 import com.automatethethings.xkey.credential.UvRequirement
-import com.automatethethings.xkey.crypto.AppSealKeyring
 import com.automatethethings.xkey.crypto.AppSealedException
+import com.automatethethings.xkey.lock.AppSeal
 import com.automatethethings.xkey.crypto.BiometricException
 import com.automatethethings.xkey.crypto.BiometricUnavailableException
 import com.automatethethings.xkey.crypto.BiometricHelper
@@ -667,8 +667,13 @@ class RequestHandler(
     private fun usedKind(keyId: String, named: com.automatethethings.xkey.crypto.UserKeyKind): com.automatethethings.xkey.crypto.UserKeyKind =
         keystoreManager.soleKind(keyId) ?: named
 
-    /** Whether the app is sealed: a keyring is installed and holds no data key. */
-    private fun appSealed(): Boolean = AppSealKeyring.installed()?.let { it.dataKey == null } ?: false
+    /**
+     * Whether the app is sealed: a keyring is installed and holds no data key.
+     * An elapsed seal timeout seals first, so every request, on every
+     * transport, meets the timeout here and not only at the next screen start
+     * or service tick.
+     */
+    private fun appSealed(): Boolean = AppSeal.sealedForRequest()
 
     private suspend fun dispatch(request: Request): Response {
         Log.d(TAG, "Handling request: id=${request.id}, method=${request.method}")

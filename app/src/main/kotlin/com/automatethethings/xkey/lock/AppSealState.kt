@@ -258,6 +258,19 @@ object AppSeal {
         return seal(SealReason.TIMEOUT)
     }
 
+    /**
+     * The request gate's check: applies an elapsed seal timeout first, so a
+     * request that arrives after it is refused even when no screen start or
+     * service tick has sealed the app yet. A request is not user activity: it
+     * never restarts the timeout.
+     *
+     * @return true when the app is sealed.
+     */
+    fun sealedForRequest(): Boolean {
+        checkTimeout()
+        return isSealed
+    }
+
     @androidx.annotation.VisibleForTesting
     internal fun resetForTest() {
         state = AppSealState(bootCount = { 0 })
