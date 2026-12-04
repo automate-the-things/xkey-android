@@ -92,8 +92,8 @@ class LockedActivityGuardTest {
 
     @After
     fun tearDown() {
-        controllers.forEach { runCatching { it.pause().stop().destroy() } }
-        controllers.clear()
+        controllers.toList().forEach(::close)
+        idleMain()
         app.unregisterActivityLifecycleCallbacks(AppLockGate)
         AppLock.resetForTest()
         XKeyDatabase.closeAndClear()
@@ -109,10 +109,11 @@ class LockedActivityGuardTest {
         val failures = mutableListOf<String>()
         for (type in SECRET_SCREENS) {
             lockScreenStarts()
-            val activity = launch(type).get()
+            val controller = launch(type)
             idleMain()
-            if (contentVisible(activity)) failures += "${type.simpleName}: content visible while locked"
+            if (contentVisible(controller.get())) failures += "${type.simpleName}: content visible while locked"
             if (lockScreenStarts() != 1) failures += "${type.simpleName}: lock screen not started"
+            close(controller)
         }
         assertTrue(failures.joinToString("\n"), failures.isEmpty())
     }
@@ -123,11 +124,14 @@ class LockedActivityGuardTest {
         val failures = mutableListOf<String>()
         for (type in SECRET_SCREENS) {
             lockScreenStarts()
-            val activity = launch(type).get()
+            val controller = launch(type)
             idleMain()
-            if (activity.isFinishing) continue
-            if (!contentVisible(activity)) failures += "${type.simpleName}: content hidden while unlocked"
-            if (lockScreenStarts() != 0) failures += "${type.simpleName}: lock screen started while unlocked"
+            val activity = controller.get()
+            if (!activity.isFinishing) {
+                if (!contentVisible(activity)) failures += "${type.simpleName}: content hidden while unlocked"
+                if (lockScreenStarts() != 0) failures += "${type.simpleName}: lock screen started while unlocked"
+            }
+            close(controller)
         }
         assertTrue(failures.joinToString("\n"), failures.isEmpty())
     }
@@ -264,6 +268,19 @@ class LockedActivityGuardTest {
 
     private fun <A : Activity> launch(type: Class<A>): ActivityController<A> =
         Robolectric.buildActivity(type).setup().also { controllers += it }
+
+    /**
+     * Takes the screen down to destroyed, one step at a time, so a step that
+     * throws on a screen that finished early does not leave it alive.
+     */
+    private fun close(controller: ActivityController<out Activity>) {
+        controllers -= controller
+        if (controller.get().isDestroyed) return
+        runCatching { controller.pause() }
+        runCatching { controller.stop() }
+        runCatching { controller.destroy() }
+        idleMain()
+    }
 
     private fun idleMain() = shadowOf(Looper.getMainLooper()).idle()
 
