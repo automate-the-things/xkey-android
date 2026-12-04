@@ -33,6 +33,7 @@ import com.automatethethings.xkey.lock.SealReason
 import com.automatethethings.xkey.storage.XKeyDatabase
 import com.automatethethings.xkey.storage.dao.KeyDao
 import com.automatethethings.xkey.testing.releaseMocks
+import com.automatethethings.xkey.testing.unlockAppLockForTest
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkObject
@@ -112,6 +113,9 @@ class RequestHandlerSealTest {
 
         AppSealKeyring.uninstallForTest()
         AppSealKeyring.install(keyring)
+        // The app lock starts locked, and locked it refuses the lock-gated
+        // methods; these cases are about the seal, so they run unlocked.
+        unlockAppLockForTest()
     }
 
     @After
