@@ -14,7 +14,10 @@
  */
 package com.automatethethings.xkey.oath
 
+import androidx.room.withTransaction
+import com.automatethethings.xkey.crypto.AppSealRecordTransform
 import com.automatethethings.xkey.crypto.KeystoreAeadCipher
+import com.automatethethings.xkey.storage.XKeyDatabase
 
 /**
  * Manages encryption and decryption of OATH shared secrets at rest
@@ -82,4 +85,27 @@ class OathSecretManager {
      * @throws java.security.GeneralSecurityException if decryption fails.
      */
     fun decryptSecret(encrypted: ByteArray): ByteArray = cipher.decrypt(encrypted)
+
+    /**
+     * Passes every stored credential's secret in [database] through
+     * [transform] with this manager's cipher; returns how many were
+     * rewritten. Used by [com.automatethethings.xkey.crypto.AppSealMigration]
+     * to move the store to v2. Each credential is read again and written back
+     * in one transaction, so a counter or usage written in between is kept,
+     * never rolled back; a credential deleted in between is skipped.
+     */
+    suspend fun reencryptAll(database: XKeyDatabase, transform: AppSealRecordTransform): Int {
+        val dao = database.oathCredentialDao()
+        var rewritten = 0
+        for (oathId in dao.getAll().map { it.oathId }) {
+            val moved = database.withTransaction {
+                val current = dao.getByOathId(oathId) ?: return@withTransaction false
+                val secret = transform.apply(current.secretEncrypted, cipher::decrypt, cipher::encrypt)
+                dao.insert(current.copy(secretEncrypted = secret))
+                true
+            }
+            if (moved) rewritten++
+        }
+        return rewritten
+    }
 }

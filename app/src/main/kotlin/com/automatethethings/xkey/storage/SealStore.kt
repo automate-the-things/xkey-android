@@ -14,6 +14,8 @@
  */
 package com.automatethethings.xkey.storage
 
+import com.automatethethings.xkey.crypto.AppSealMigration
+import com.automatethethings.xkey.crypto.AppSealRecordTransform
 import com.automatethethings.xkey.crypto.KeystoreAeadCipher
 import com.automatethethings.xkey.crypto.SyncCodec
 import kotlinx.coroutines.Dispatchers
@@ -112,6 +114,41 @@ class SealStore(
                 plaintext.fill(0)
             }
             true
+        }
+    }
+
+    /**
+     * Passes every sealed secret through [transform] with this store's
+     * cipher, each written back to a temporary file and renamed over it, as
+     * [put] writes; returns how many were rewritten. A secret deleted during
+     * the pass is skipped. Used by [AppSealMigration] to move the store to v2.
+     *
+     * @throws IOException if the store cannot be enumerated or a secret
+     *   cannot be read or written: the secrets not reached are left as they were.
+     */
+    suspend fun reencryptAll(transform: AppSealRecordTransform): Int = mutex.withLock {
+        withContext(Dispatchers.IO) {
+            val sealed = try {
+                Files.newDirectoryStream(dir.toPath()).use { stream ->
+                    stream.map { it.fileName.toString() }.filter { it.endsWith(SEALED_SUFFIX) }.sorted()
+                }
+            } catch (e: java.nio.file.NoSuchFileException) {
+                return@withContext 0
+            } catch (e: DirectoryIteratorException) {
+                throw SealStoreUnreadableException(e.cause ?: IOException(e))
+            }
+            var rewritten = 0
+            for (fileName in sealed) {
+                val file = File(dir, fileName)
+                val record = try {
+                    Files.readAllBytes(file.toPath())
+                } catch (e: java.nio.file.NoSuchFileException) {
+                    continue
+                }
+                replace(file, transform.apply(record, cipher::decrypt, cipher::encrypt))
+                rewritten++
+            }
+            rewritten
         }
     }
 

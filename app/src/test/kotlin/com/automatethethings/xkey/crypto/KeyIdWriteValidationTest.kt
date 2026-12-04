@@ -113,10 +113,18 @@ class KeyIdWriteValidationTest {
         // The one file write is the writeFile parameter's default; every
         // record write goes through writeFile.
         assertEquals("record writes in the store", 1, Regex("""\.write(Bytes|Text)\(""").findAll(source).count())
-        assertEquals("writeFile calls in the store", 2, Regex("""\bwriteFile\(""").findAll(source).count())
+        assertEquals("writeFile calls in the store", 3, Regex("""\bwriteFile\(""").findAll(source).count())
         val put = source.substringAfter("fun put(key: SoftwareKey) {").substringBefore("\n    }\n")
         assertTrue("put writes before checking its id", put.trimStart().startsWith("requireValidKeyId(key.keyId)"))
-        assertEquals("both writes are put's", 2, Regex("""\bwriteFile\(""").findAll(put).count())
+        assertEquals("both of put's writes", 2, Regex("""\bwriteFile\(""").findAll(put).count())
+        // The other rewrites a record already in the store, named by the
+        // store's own listing, never by a caller: replaceFile, only for
+        // reencryptAll.
+        val replace = source.substringAfter("private fun replaceFile(").substringBefore("\n    }\n")
+        assertEquals("replaceFile's one write", 1, Regex("""\bwriteFile\(""").findAll(replace).count())
+        assertEquals("replaceFile's callers", 3, Regex("""\breplaceFile\(""").findAll(source).count())
+        val reencrypt = source.substringAfter("fun reencryptAll(").substringBefore("\n    }\n")
+        assertEquals("both replaceFile calls are reencryptAll's", 2, Regex("""\breplaceFile\(""").findAll(reencrypt).count())
         assertTrue("the reader does not use the writer's validator", "?.takeIf(::isValidKeyId)" in source)
         val handler = File(root, "com/automatethethings/xkey/protocol/Handler.kt").readText()
         val generate = handler.substringAfter("private suspend fun handleLocalGenerateKey(").substringBefore("private ")

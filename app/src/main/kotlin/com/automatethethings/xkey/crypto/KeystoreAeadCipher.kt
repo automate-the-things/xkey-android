@@ -16,6 +16,8 @@ package com.automatethethings.xkey.crypto
 
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
+import androidx.annotation.VisibleForTesting
+import java.security.GeneralSecurityException
 import java.security.KeyStore
 import java.security.SecureRandom
 import java.util.concurrent.ConcurrentHashMap
@@ -55,8 +57,10 @@ import javax.crypto.spec.GCMParameterSpec
  * before touching the Keystore.
  *
  * A record without the magic inside the Keystore layer is a v1 record, written
- * before the layer existed; it still reads while unsealed. With no keyring
- * installed the cipher reads and writes exactly as before the layer existed.
+ * before the layer existed; it still reads while unsealed, until its store is
+ * moved to v2 ([AppSealMigration], [isMigrated]), after which it is refused.
+ * With no keyring installed the cipher reads and writes exactly as before the
+ * layer existed.
  */
 class KeystoreAeadCipher(private val alias: String) {
 
@@ -81,6 +85,32 @@ class KeystoreAeadCipher(private val alias: String) {
          * first uses never make two keys and strand what the first sealed.
          */
         private val creationLocks = ConcurrentHashMap<String, Any>()
+
+        /**
+         * The keys whose stores [AppSealMigration] has moved to v2, by
+         * [migrationScope]: under these a v1 record is refused.
+         */
+        private val migratedScopes: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
+        /**
+         * The migrated flag an alias is under: its own, or for a per-key
+         * ML-DSA wrap key, the one flag of the whole ML-DSA store.
+         */
+        fun migrationScope(alias: String): String =
+            if (alias.startsWith(PQC_WRAP_ALIAS_PREFIX)) PQC_WRAP_ALIAS_PREFIX else alias
+
+        /** Marks the store under [scope] moved to v2: its v1 records no longer read. */
+        internal fun markMigrated(scope: String) {
+            migratedScopes += scope
+        }
+
+        /** Whether the store of [alias] was moved to v2 ([markMigrated]). */
+        fun isMigrated(alias: String): Boolean = migrationScope(alias) in migratedScopes
+
+        @VisibleForTesting
+        internal fun clearMigratedForTest() {
+            migratedScopes.clear()
+        }
 
         const val PQC_WRAP_ALIAS = "xkey_pqc_wrap"
         const val SOFTWARE_KEY_STORE_ALIAS = "xkey_software_key_store"
@@ -174,8 +204,11 @@ class KeystoreAeadCipher(private val alias: String) {
         cipher.init(Cipher.DECRYPT_MODE, getOrCreateKey(), GCMParameterSpec(GCM_TAG_LENGTH_BITS, iv))
         val opened = cipher.doFinal(ciphertext)
         // With no keyring installed nothing is read differently from before the layer.
-        if (dataKey == null || !isInnerRecord(opened)) return opened
-        return openInner(dataKey, opened)
+        if (dataKey == null) return opened
+        if (isInnerRecord(opened)) return openInner(dataKey, opened)
+        // A v1 record reads only until its store is moved to v2.
+        if (isMigrated(alias)) throw GeneralSecurityException("A v1 record under a key already moved to v2")
+        return opened
     }
 
     private fun isInnerRecord(opened: ByteArray): Boolean =
