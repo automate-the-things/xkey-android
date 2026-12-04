@@ -210,12 +210,6 @@ class RequestHandler(
         /** The refusal a stored-secret read gets while the app is locked. */
         const val APP_LOCKED_MESSAGE = "phone app is locked"
 
-        /**
-         * Whether a paired desktop may read stored secrets while the app is
-         * locked. Always false: the app-lock policy will set it.
-         */
-        private const val ALLOW_REQUESTS_WHILE_LOCKED = false
-
         private const val METHOD_SIGN = "sign"
         private const val METHOD_DELETE_KEY = "deleteKey"
         private const val METHOD_LOAD_KEY = "loadKey"
@@ -681,7 +675,6 @@ class RequestHandler(
      * locks finishes.
      */
     private fun requireAppUnlocked(request: Request) {
-        if (ALLOW_REQUESTS_WHILE_LOCKED) return
         if (request.method in LOCKED_REFUSED_METHODS && AppLockState.isLocked) throw AppLockedException()
     }
 
