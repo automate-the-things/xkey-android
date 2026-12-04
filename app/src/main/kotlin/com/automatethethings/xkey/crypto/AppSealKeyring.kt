@@ -18,6 +18,7 @@ import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import androidx.annotation.RequiresApi
+import androidx.annotation.VisibleForTesting
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -32,7 +33,6 @@ import java.security.SecureRandom
 import java.security.spec.MGF1ParameterSpec
 import java.security.spec.X509EncodedKeySpec
 import javax.crypto.Cipher
-import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.OAEPParameterSpec
@@ -84,13 +84,35 @@ class AppSealKeyring(
         private const val RSA_TRANSFORMATION = "RSA/ECB/OAEPWithSHA-256AndMGF1Padding"
         private const val RSA_KEY_SIZE_BITS = 3072
         private const val AES_GCM_TRANSFORMATION = "AES/GCM/NoPadding"
-        private const val AES_KEY_SIZE_BITS = 256
         private const val GCM_IV_SIZE = 12
         private const val GCM_TAG_LENGTH_BITS = 128
         private const val RESUME_HEADER_SIZE = 5
 
         /** SHA-256 OAEP with MGF1 over SHA-1, the MGF1 digest every Keystore version accepts. */
         private val OAEP = OAEPParameterSpec("SHA-256", "MGF1", MGF1ParameterSpec.SHA1, PSource.PSpecified.DEFAULT)
+
+        @Volatile
+        private var installedKeyring: AppSealKeyring? = null
+
+        /**
+         * Makes [keyring] the process's keyring, the one every
+         * [KeystoreAeadCipher] takes the data key from. The first install
+         * stays for the life of the process; a later one changes nothing.
+         * Returns the installed keyring.
+         */
+        @Synchronized
+        fun install(keyring: AppSealKeyring): AppSealKeyring =
+            installedKeyring ?: keyring.also { installedKeyring = it }
+
+        /** The process's keyring, or null before [install]. */
+        fun installed(): AppSealKeyring? = installedKeyring
+
+        /** Forgets the installed keyring, so each test starts from none. */
+        @VisibleForTesting
+        @Synchronized
+        internal fun uninstallForTest() {
+            installedKeyring = null
+        }
     }
 
     private val keyStore: KeyStore by lazy { KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) } }
@@ -103,6 +125,21 @@ class AppSealKeyring(
 
     private val credentialFile get() = File(dir, CREDENTIAL_FILE)
     private val resumeFile get() = File(dir, RESUME_FILE)
+
+    /**
+     * The held data key as an AES key for one operation.
+     *
+     * @throws AppSealedException while sealed, including when the seal wipes
+     *   the key during this call.
+     */
+    internal fun requireDataKey(): SecretKey {
+        val key = held ?: throw AppSealedException()
+        return try {
+            key.secretKey()
+        } catch (e: IllegalStateException) {
+            throw AppSealedException()
+        }
+    }
 
     /** True when a data key was created here: its credential copy exists. */
     fun exists(): Boolean = credentialFile.isFile
@@ -252,20 +289,9 @@ class AppSealKeyring(
         }
     }
 
-    private fun resumeKey(): SecretKey {
-        (keyStore.getKey(KeystoreAeadCipher.APP_SEAL_RESUME_ALIAS, null) as? SecretKey)?.let { return it }
-        val spec = KeyGenParameterSpec.Builder(
-            KeystoreAeadCipher.APP_SEAL_RESUME_ALIAS,
-            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
-        )
-            .setKeySize(AES_KEY_SIZE_BITS)
-            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-            .build()
-        return KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE_PROVIDER)
-            .apply { init(spec) }
-            .generateKey()
-    }
+    /** The resume key, needing no user: made like every app AES key, under its alias lock. */
+    private fun resumeKey(): SecretKey =
+        KeystoreAeadCipher.keystoreKey(keyStore, KeystoreAeadCipher.APP_SEAL_RESUME_ALIAS)
 
     /** A new credential key pair; returns a software copy of its public half for wrapping. */
     private fun generateCredentialKey(): PublicKey {
