@@ -80,6 +80,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import com.automatethethings.xkey.lock.AppSeal
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -108,7 +111,10 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
         private const val TAG = "XKeyGattService"
         private const val NOTIFICATION_ID = 1001
         private const val PASSWORD_VAULT_DIR = "password_vault"
-        private const val SEAL_STORE_DIR = "seal_store"
+        internal const val SEAL_STORE_DIR = "seal_store"
+
+        /** How often the service checks the seal timeout. */
+        private const val SEAL_TIMEOUT_CHECK_MS = 60_000L
 
         // Intent actions
         const val ACTION_START_ADVERTISING = "com.automatethethings.xkey.action.START_ADVERTISING"
@@ -219,6 +225,26 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
 
         initializeBluetooth()
         initializeComponents()
+        startSealTimeoutCheck()
+    }
+
+    /** Drops the session's verified user when the app seals. */
+    private val onSeal = AppSeal.Listener { sealed, _ ->
+        if (sealed) sessionAuthManager?.invalidateAuth()
+    }
+
+    /**
+     * Checks the seal timeout once a minute while the service runs, so the app
+     * seals on time with no screen open. A seal also drops the session's user.
+     */
+    private fun startSealTimeoutCheck() {
+        AppSeal.addListener(onSeal)
+        serviceScope.launch {
+            while (isActive) {
+                AppSeal.checkTimeout()
+                delay(SEAL_TIMEOUT_CHECK_MS)
+            }
+        }
     }
 
     override fun onBind(intent: Intent?): IBinder {
@@ -249,6 +275,7 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
 
     override fun onDestroy() {
         Log.d(TAG, "Service destroyed")
+        AppSeal.removeListener(onSeal)
 
         AuditLogger.logServiceStopped("service_destroyed")
 

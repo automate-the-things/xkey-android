@@ -35,4 +35,13 @@
     <string name="app_seal_confirm_title">Seal xKey?</string>
     <string name="app_seal_confirm_message">xKey drops its keys from memory and serves nothing until you unseal it with your screen lock. If the screen lock is removed or reset while xKey is sealed, its keys and secrets cannot be opened again.</string>
     <string name="app_seal_confirm_button">Seal</string>
+    <string name="app_seal_timeout_title">Seal after inactivity</string>
+    <string name="app_seal_timeout_dialog_title">Hours without use before xKey seals</string>
+    <string name="app_seal_timeout_off">Off</string>
+    <plurals name="app_seal_timeout_hours">
+        <item quantity="one">%d hour</item>
+        <item quantity="other">%d hours</item>
+    </plurals>
+    <string name="app_seal_on_reboot_title">Seal on reboot</string>
+    <string name="app_seal_on_reboot_desc">After the phone restarts, xKey serves nothing until you unseal it with your screen lock</string>
 </resources>

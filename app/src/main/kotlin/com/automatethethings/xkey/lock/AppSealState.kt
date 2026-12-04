@@ -195,6 +195,48 @@ object AppSeal {
         listeners.forEach { it.onSealChanged(false, null) }
     }
 
+    /**
+     * Process start with [keyring] on disk: installs it before any store is
+     * read (its v2 records need it), then resumes unsealed from the copy kept
+     * when last unsealed, unless there is none or the device rebooted with
+     * [sealOnReboot] on ([SealReason.REBOOT]). Runs on the main thread in
+     * `Application.onCreate`.
+     *
+     * @return false when there is no keyring on disk: nothing is installed and
+     *   the stores read their v1 records as before.
+     */
+    fun resumeAtLaunch(keyring: AppSealKeyring, bootCount: Int, sealOnReboot: Boolean): Boolean {
+        start(AppSealState(bootCount = { bootCount }))
+        this.sealOnReboot = sealOnReboot
+        if (!keyring.exists()) return false
+        val ring = AppSealKeyring.install(keyring)
+        state.onProcessStart(sealOnReboot, ring.recordedBootCount())
+        val key = runCatching { ring.resumeAtStart(bootCount, sealOnReboot) }.getOrNull()
+        if (key != null) {
+            state.markUnsealed()
+            listeners.forEach { it.onSealChanged(false, null) }
+        } else if (state.reason == SealReason.REBOOT) {
+            listeners.forEach { it.onSealChanged(true, SealReason.REBOOT) }
+        }
+        return true
+    }
+
+    /**
+     * Process start with no keyring on disk and a screen lock set: creates the
+     * data key, installs the keyring and marks the app unsealed. Slow (it makes
+     * Keystore keys), so the application runs it off the main thread.
+     *
+     * @return true when this call created and installed it.
+     */
+    fun createAtLaunch(keyring: AppSealKeyring): Boolean {
+        if (keyring.exists()) return false
+        keyring.create()
+        if (AppSealKeyring.install(keyring) !== keyring) return false
+        state.markUnsealed()
+        listeners.forEach { it.onSealChanged(false, null) }
+        return true
+    }
+
     /** The user did something: the seal timeout restarts. */
     fun touch() {
         state.onUserActivity()
