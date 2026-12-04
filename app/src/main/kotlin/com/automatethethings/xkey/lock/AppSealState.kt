@@ -15,6 +15,7 @@
 package com.automatethethings.xkey.lock
 
 import android.os.SystemClock
+import com.automatethethings.xkey.crypto.AppSealKeyring
 
 /**
  * The app seal's state: [State.SEALED] or [State.UNSEALED].
@@ -112,5 +113,109 @@ class AppSealState(
             return false
         }
         return true
+    }
+}
+
+/**
+ * The process-wide app seal: the installed [AppSealKeyring], its [AppSealState]
+ * and the two seal settings.
+ *
+ * The app counts as sealed while a keyring is installed and holds no data key.
+ * With no keyring (no screen lock when the app first started) there is nothing
+ * to seal and [isSealed] stays false.
+ */
+object AppSeal {
+
+    /** A seal or unseal happened. */
+    fun interface Listener {
+        fun onSealChanged(sealed: Boolean, reason: SealReason?)
+    }
+
+    @Volatile
+    var state: AppSealState = AppSealState(bootCount = { 0 })
+        private set
+
+    /** Seal after this long without user activity; null never seals on idle. */
+    @Volatile
+    var sealTimeoutMs: Long? = null
+
+    /** Start sealed after a reboot. */
+    @Volatile
+    var sealOnReboot: Boolean = false
+
+    private val listeners = java.util.concurrent.CopyOnWriteArrayList<Listener>()
+
+    /** The installed keyring, or null when the app has none. */
+    val keyring: AppSealKeyring? get() = AppSealKeyring.installed()
+
+    /** True while a keyring is installed without its data key. */
+    val isSealed: Boolean get() = keyring?.let { it.dataKey == null } ?: false
+
+    /** True when there is a held data key to drop. */
+    val canSeal: Boolean get() = keyring?.dataKey != null
+
+    /** Use [newState] for this process (startup sets the real boot count). */
+    fun start(newState: AppSealState) {
+        state = newState
+    }
+
+    fun addListener(listener: Listener) {
+        listeners.addIfAbsent(listener)
+    }
+
+    fun removeListener(listener: Listener) {
+        listeners.remove(listener)
+    }
+
+    /**
+     * Drop the data key for [reason]. Also locks the app.
+     *
+     * @return true when this call sealed an unsealed app.
+     */
+    fun seal(reason: SealReason): Boolean {
+        val ring = keyring ?: return false
+        val wasHeld = ring.dataKey != null
+        ring.seal()
+        state.seal(reason)
+        AppLock.machine.lock(LockReason.ACTION)
+        if (!wasHeld) return false
+        listeners.forEach { it.onSealChanged(true, reason) }
+        return true
+    }
+
+    /**
+     * Unseal with the [cipher] the device credential opened, then mark the app
+     * lock unlocked: the credential just proved the user.
+     */
+    fun unsealWith(cipher: javax.crypto.Cipher) {
+        val ring = checkNotNull(keyring) { "No app seal keyring" }
+        ring.unsealWith(cipher)
+        state.markUnsealed()
+        AppLock.machine.unlocked()
+        listeners.forEach { it.onSealChanged(false, null) }
+    }
+
+    /** The user did something: the seal timeout restarts. */
+    fun touch() {
+        state.onUserActivity()
+    }
+
+    /**
+     * Seal when the seal timeout has passed with no user activity.
+     *
+     * @return true when this call sealed the app.
+     */
+    fun checkTimeout(): Boolean {
+        if (!canSeal) return false
+        if (!state.checkTimeout(sealTimeoutMs)) return false
+        return seal(SealReason.TIMEOUT)
+    }
+
+    @androidx.annotation.VisibleForTesting
+    internal fun resetForTest() {
+        state = AppSealState(bootCount = { 0 })
+        sealTimeoutMs = null
+        sealOnReboot = false
+        listeners.clear()
     }
 }
