@@ -192,7 +192,10 @@ class RequestHandlerSealTest {
         var now = 1_000L
         var held: AppDataKey? = mockk()
         every { keyring.dataKey } answers { held }
-        every { keyring.seal() } answers { held = null }
+        every { keyring.seal() } answers {
+            held = null
+            true
+        }
         mockkObject(AuditLogger)
         every { AuditLogger.logAppSealed(any()) } returns Unit
         every { AuditLogger.logAppLocked(any()) } returns Unit

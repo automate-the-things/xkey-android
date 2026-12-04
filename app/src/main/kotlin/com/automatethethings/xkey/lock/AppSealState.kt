@@ -171,12 +171,20 @@ object AppSeal {
     /**
      * Drop the data key for [reason]. Also locks the app.
      *
+     * The keyring refuses while the credential copy cannot be opened and no
+     * screen lock is set to rewrap it (the lock was removed while unsealed):
+     * then the app stays unsealed and the seal timeout starts again, so it is
+     * tried again later.
+     *
      * @return true when this call sealed an unsealed app.
      */
     fun seal(reason: SealReason): Boolean {
         val ring = keyring ?: return false
         val wasHeld = ring.dataKey != null
-        ring.seal()
+        if (!ring.seal() && wasHeld) {
+            state.markUnsealed()
+            return false
+        }
         state.seal(reason)
         AppLock.machine.lock(LockReason.ACTION)
         if (!wasHeld) return false
@@ -215,7 +223,7 @@ object AppSeal {
         if (!keyring.exists()) return false
         val ring = AppSealKeyring.install(keyring)
         state.onProcessStart(sealOnReboot, ring.recordedBootCount())
-        val key = runCatching { ring.resumeAtStart(bootCount, sealOnReboot) }.getOrNull()
+        val key = runCatching { ring.resumeAtStart(bootCount, sealOnReboot) }.getOrNull() ?: ring.dataKey
         if (key != null) {
             state.markUnsealed()
             listeners.forEach { it.onSealChanged(false, null) }

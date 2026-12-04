@@ -122,7 +122,12 @@ class XKeyApplication : Application() {
         settings?.applyToSeal()
         val sealOnReboot = settings?.sealOnReboot ?: AppLockSettingsData().sealOnReboot
         val bootCount = Settings.Global.getInt(contentResolver, Settings.Global.BOOT_COUNT, 0)
-        val keyring = AppSealKeyring(File(noBackupFilesDir, APP_SEAL_DIR), bootCount = { bootCount })
+        val keyguard = getSystemService(KeyguardManager::class.java)
+        val keyring = AppSealKeyring(
+            File(noBackupFilesDir, APP_SEAL_DIR),
+            bootCount = { bootCount },
+            screenLockSet = { keyguard?.isDeviceSecure == true }
+        )
         val migration = AppSealMigration(
             getSharedPreferences(APP_SEAL_PREFS, MODE_PRIVATE),
             appSealStores()
@@ -142,7 +147,7 @@ class XKeyApplication : Application() {
             .onFailure { Log.w(TAG, "app seal start: ${it.javaClass.simpleName}") }
             .getOrDefault(false)
         if (installed) return
-        val secure = getSystemService(KeyguardManager::class.java)?.isDeviceSecure == true
+        val secure = keyguard?.isDeviceSecure == true
         if (!secure) return
         scope.launch {
             runCatching { AppSeal.createAtLaunch(keyring) }

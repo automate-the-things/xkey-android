@@ -46,8 +46,94 @@ class AppSealKeyringTest {
     private val context = ApplicationProvider.getApplicationContext<Context>()
     private lateinit var dir: File
     private var boots = 3
+    private var lockSet = true
 
-    private fun keyring(sdkInt: Int = 34) = AppSealKeyring(dir, bootCount = { boots }, sdkInt = sdkInt)
+    private fun keyring(sdkInt: Int = 34) =
+        AppSealKeyring(dir, bootCount = { boots }, sdkInt = sdkInt, screenLockSet = { lockSet })
+
+    /** What Android does when the user removes the screen lock: the credential key is gone. */
+    private fun removeScreenLock() {
+        lockSet = false
+        FakeAndroidKeyStore.keys.remove(KeystoreAeadCipher.APP_SEAL_CREDENTIAL_ALIAS)
+    }
+
+    @Test
+    fun `with the screen lock removed while unsealed, seal keeps the data key and its resume copy`() {
+        val keyring = keyring()
+        val before = keyring.create().copyBytes()
+        removeScreenLock()
+
+        assertFalse(keyring.credentialUsable())
+        assertFalse(keyring.seal())
+
+        assertArrayEquals(before, keyring.dataKey!!.copyBytes())
+        assertArrayEquals(before, keyring().resumeAtStart(boots, sealOnReboot = false)!!.copyBytes())
+    }
+
+    @Test
+    fun `a seal once the screen lock is set again rewraps the key first, so the credential opens it`() {
+        val keyring = keyring()
+        val before = keyring.create().copyBytes()
+        removeScreenLock()
+        lockSet = true
+
+        assertTrue(keyring.seal())
+
+        assertNull(keyring.dataKey)
+        val fresh = keyring()
+        assertArrayEquals(before, fresh.unsealWith(fresh.unsealCipher()).copyBytes())
+    }
+
+    @Test
+    fun `a start once the screen lock is set again rewraps under a new credential key`() {
+        val before = keyring().create().copyBytes()
+        removeScreenLock()
+        lockSet = true
+
+        val started = keyring()
+        assertArrayEquals(before, started.resumeAtStart(boots, sealOnReboot = false)!!.copyBytes())
+        assertTrue(started.credentialUsable())
+        assertTrue(FakeAndroidKeyStore.keys.containsKey(KeystoreAeadCipher.APP_SEAL_CREDENTIAL_ALIAS))
+
+        assertTrue(started.seal())
+        val fresh = keyring()
+        assertArrayEquals(before, fresh.unsealWith(fresh.unsealCipher()).copyBytes())
+    }
+
+    @Test
+    fun `with no screen lock, a start after a reboot with seal on reboot keeps the data key`() {
+        val before = keyring().create().copyBytes()
+        removeScreenLock()
+        boots += 1
+
+        assertArrayEquals(before, keyring().resumeAtStart(boots, sealOnReboot = true)!!.copyBytes())
+        assertArrayEquals(before, keyring().resumeAtStart(boots, sealOnReboot = true)!!.copyBytes())
+    }
+
+    @Test
+    fun `a start after a reboot with seal on reboot rewraps first, then seals`() {
+        val before = keyring().create().copyBytes()
+        removeScreenLock()
+        lockSet = true
+        boots += 1
+
+        assertNull(keyring().resumeAtStart(boots, sealOnReboot = true))
+        assertNull(keyring().recordedBootCount())
+        val fresh = keyring()
+        assertArrayEquals(before, fresh.unsealWith(fresh.unsealCipher()).copyBytes())
+    }
+
+    @Test
+    fun `a rewrap cut short reads as unusable and keeps the resume copy`() {
+        val keyring = keyring()
+        val before = keyring.create().copyBytes()
+        File(dir, AppSealKeyring.REWRAP_MARKER_FILE).writeBytes(byteArrayOf(1))
+        lockSet = false
+
+        assertFalse(keyring.credentialUsable())
+        assertFalse(keyring.seal())
+        assertArrayEquals(before, keyring().resumeAtStart(boots, sealOnReboot = false)!!.copyBytes())
+    }
 
     @Before
     fun setUp() {
