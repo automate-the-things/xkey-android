@@ -30,4 +30,9 @@
     <string name="app_seal_key_lost">The screen lock changed while xKey was sealed, so its keys can no longer be opened.</string>
     <string name="app_seal_prompt_title">Unseal xKey</string>
     <string name="app_seal_prompt_subtitle">Enter your PIN, pattern or password</string>
+    <string name="app_seal_action">Seal xKey</string>
+    <string name="app_seal_unavailable">xKey can seal once the phone has a screen lock and xKey has been restarted.</string>
+    <string name="app_seal_confirm_title">Seal xKey?</string>
+    <string name="app_seal_confirm_message">xKey drops its keys from memory and serves nothing until you unseal it with your screen lock. If the screen lock is removed or reset while xKey is sealed, its keys and secrets cannot be opened again.</string>
+    <string name="app_seal_confirm_button">Seal</string>
 </resources>
