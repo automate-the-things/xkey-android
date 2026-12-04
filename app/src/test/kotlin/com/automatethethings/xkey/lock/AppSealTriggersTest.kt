@@ -25,6 +25,7 @@ import com.automatethethings.xkey.crypto.AppSealKeyring
 import com.automatethethings.xkey.settings.AppLockSettingsRepository
 import com.automatethethings.xkey.ui.FakeAndroidKeyStore
 import io.mockk.mockk
+import com.automatethethings.xkey.testing.releaseMocks
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -87,6 +88,7 @@ class AppSealTriggersTest {
         AppSealKeyring.uninstallForTest()
         AppSeal.resetForTest()
         FakeAndroidKeyStore.clear()
+        releaseMocks()
     }
 
     private fun store(): DataStore<Preferences> {

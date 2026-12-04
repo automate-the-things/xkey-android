@@ -27,6 +27,7 @@ import com.automatethethings.xkey.ui.FakeAndroidKeyStore
 import io.mockk.coEvery
 import io.mockk.mockk
 import io.mockk.slot
+import com.automatethethings.xkey.testing.releaseMocks
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
@@ -76,6 +77,7 @@ class KeystoreAeadCipherSealTest {
         AppSealKeyring.uninstallForTest()
         dir.deleteRecursively()
         FakeAndroidKeyStore.clear()
+        releaseMocks()
     }
 
     private fun unsealed(): AppSealKeyring {
