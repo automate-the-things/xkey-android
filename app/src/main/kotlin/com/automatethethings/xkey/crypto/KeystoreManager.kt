@@ -1121,21 +1121,37 @@ class KeystoreManager(
      * @param preferStrongBox Whether to prefer StrongBox hardware.
      * @param keySizeBits RSA modulus (2048, 3072 or 4096); null takes the
      *   size the hash implies. Ignored for EC and Ed25519.
+     * @param agreeOnly When true, an EC key that may only do key agreement
+     *   (`PURPOSE_AGREE_KEY`, never `PURPOSE_SIGN`), such as the key a desktop
+     *   wraps its refresh credential to. Needs API 31 and an EC algorithm.
      * @return DER-encoded public key bytes.
      * @throws KeyGenerationException if key generation fails or [keySizeBits]
      *   is not a size the Keystore makes.
-     * @throws UnsupportedAlgorithmException if the algorithm is not supported.
+     * @throws UnsupportedAlgorithmException if the algorithm is not supported,
+     *   or [agreeOnly] is asked for a non-EC algorithm or below API 31.
      */
     suspend fun generateKeyForAlgorithm(
         keyId: String,
         algorithm: String,
         authDurationSeconds: Int = 5,
         preferStrongBox: Boolean = true,
-        keySizeBits: Int? = null
+        keySizeBits: Int? = null,
+        agreeOnly: Boolean = false
     ): ByteArray {
         val alias = buildGeneralAlias(keyId)
         if (algorithm.startsWith("RS") && keySizeBits != null && keySizeBits !in setOf(2048, 3072, 4096)) {
             throw KeyGenerationException("Unsupported RSA modulus size: $keySizeBits")
+        }
+        // Refused before any existing key under the alias is touched.
+        if (agreeOnly) {
+            if (!algorithm.startsWith("ES")) {
+                throw UnsupportedAlgorithmException("$algorithm cannot make an agree-only key")
+            }
+            if (!KeystoreCapabilities.supportsEcdh(sdkInt)) {
+                throw UnsupportedAlgorithmException(
+                    "An agree-only key requires API ${KeystoreCapabilities.ECDH_MIN_SDK}+"
+                )
+            }
         }
 
         // Delete existing key if present
@@ -1162,7 +1178,7 @@ class KeystoreManager(
                     }
                     generateKeystoreEd25519KeyPair(alias, authDurationSeconds)
                 }
-                isEC -> generateECKeyPair(alias, algorithm, authDurationSeconds, preferStrongBox)
+                isEC -> generateECKeyPair(alias, algorithm, authDurationSeconds, preferStrongBox, agreeOnly)
                 else -> generateRSAKeyPair(alias, algorithm, authDurationSeconds, preferStrongBox, keySizeBits)
             }
 
@@ -1177,13 +1193,16 @@ class KeystoreManager(
     }
 
     /**
-     * Generate an EC key pair for the specified algorithm.
+     * Generate an EC key pair for the specified algorithm. An [agreeOnly] key
+     * gets `PURPOSE_AGREE_KEY` alone (the caller has checked API 31), so the
+     * Keystore refuses to sign with it.
      */
     private fun generateECKeyPair(
         alias: String,
         algorithm: String,
         authDurationSeconds: Int,
-        preferStrongBoxForCurve: Boolean
+        preferStrongBoxForCurve: Boolean,
+        agreeOnly: Boolean = false
     ): java.security.KeyPair {
         val curve = getECCurve(algorithm)
         // StrongBox guarantees P-256 only: P-384 and P-521 go to the TEE.
@@ -1192,8 +1211,12 @@ class KeystoreManager(
 
         // PURPOSE_AGREE_KEY (API 31+) is required for local.ecdh; Keystore
         // rejects KeyAgreement on keys generated without it.
-        val ecPurposes = KeyProperties.PURPOSE_SIGN or
-            (if (android.os.Build.VERSION.SDK_INT >= 31) KeyProperties.PURPOSE_AGREE_KEY else 0)
+        val ecPurposes = if (agreeOnly) {
+            KeyProperties.PURPOSE_AGREE_KEY
+        } else {
+            KeyProperties.PURPOSE_SIGN or
+                (if (android.os.Build.VERSION.SDK_INT >= 31) KeyProperties.PURPOSE_AGREE_KEY else 0)
+        }
 
         val specBuilder = KeyGenParameterSpec.Builder(
             alias,
