@@ -223,6 +223,14 @@ class RequestHandler(
         // Default session duration for PER_SESSION mode (5 minutes)
         private const val DEFAULT_SESSION_DURATION_SECONDS = 300
 
+        /**
+         * The Keystore authentication window of a [KeyTypes.REFRESH_WRAP]
+         * key, whatever the biometric settings: the key always needs the
+         * user, and is never bound to each use, which key agreement cannot
+         * prompt for.
+         */
+        const val REFRESH_WRAP_AUTH_WINDOW_SECONDS = 5
+
         /** Android Key Attestation extension OID. */
         private const val ATTESTATION_EXTENSION_OID = "1.3.6.1.4.1.11129.2.1.17"
 
@@ -1693,7 +1701,13 @@ class RequestHandler(
             if (keystoreManager.userKeyIdInUse(keyId)) {
                 throw ProtocolException("Key already exists: $keyId", errorCode = ErrorCodes.KEY_EXISTS)
             }
-            val authDurationSeconds = calculateAuthDuration(currentSettings)
+            // A refresh-wrap key always needs the user, and never per use:
+            // key agreement cannot prompt for a key bound to each use.
+            val authDurationSeconds = if (genParams.keyType == KeyTypes.REFRESH_WRAP) {
+                REFRESH_WRAP_AUTH_WINDOW_SECONDS
+            } else {
+                calculateAuthDuration(currentSettings)
+            }
             refusePerOperationCipherKey(genParams, algorithmName, authDurationSeconds)
             approveLocalKeyGeneration(genParams)
             // The approval waited: recheck under the id's lock, since every
@@ -1858,7 +1872,8 @@ class RequestHandler(
                     algorithm = algorithmName,
                     authDurationSeconds = authDurationSeconds,
                     preferStrongBox = genParams.preferStrongBox,
-                    keySizeBits = if (CoseAlgorithms.isRsa(genParams.algorithm)) genParams.keySizeBits else null
+                    keySizeBits = if (CoseAlgorithms.isRsa(genParams.algorithm)) genParams.keySizeBits else null,
+                    agreeOnly = genParams.keyType == KeyTypes.REFRESH_WRAP
                 )
             },
             discard = { keystoreManager.discardGeneratedKey(com.automatethethings.xkey.crypto.KeystoreManager.userKeyAlias(genParams.keyId, com.automatethethings.xkey.crypto.UserKeyKind.GENERAL)) },

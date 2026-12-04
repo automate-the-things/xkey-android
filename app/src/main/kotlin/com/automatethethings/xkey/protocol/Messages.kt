@@ -1209,6 +1209,13 @@ object KeyTypes {
     const val ATTESTATION = "attestation"
 
     /**
+     * A P-256 key a desktop wraps its refresh credential to. It may only do
+     * key agreement, is never exportable or shareable, and always needs the
+     * user's authentication.
+     */
+    const val REFRESH_WRAP = "refresh-wrap"
+
+    /**
      * The key type implied by a COSE algorithm, used when the peer omits
      * `keyType`. go-xkms has no such field, so its requests carry only an
      * algorithm and the type has to be inferred.
@@ -1332,6 +1339,7 @@ data class LocalGenerateKeyParams(
             // it made every xkmsd phone-backend key creation fail.
             val keyType = params.getStringOrNull("keyType")
                 ?: KeyTypes.forAlgorithm(algorithm)
+            if (keyType == KeyTypes.REFRESH_WRAP) refuseRefreshWrapParams(params, algorithm)
 
             return LocalGenerateKeyParams(
                 keyId = keyId,
@@ -1351,6 +1359,31 @@ data class LocalGenerateKeyParams(
                 keySizeBits = keySizeBitsOf(params, algorithm),
                 keyBacking = keyBackingOf(params, algorithm)
             )
+        }
+
+        /**
+         * A [KeyTypes.REFRESH_WRAP] key is a P-256 Keystore key that stays on
+         * this phone: ES256 only, never exportable, never shareable.
+         */
+        private fun refuseRefreshWrapParams(params: JSONObject, algorithm: Int) {
+            if (algorithm != CoseAlgorithms.ES256) {
+                throw ProtocolException(
+                    "A ${KeyTypes.REFRESH_WRAP} key must be ES256",
+                    errorCode = ErrorCodes.INVALID_PARAMS
+                )
+            }
+            if (params.optBoolean("exportable", false)) {
+                throw ProtocolException(
+                    "A ${KeyTypes.REFRESH_WRAP} key cannot be exportable",
+                    errorCode = ErrorCodes.INVALID_PARAMS
+                )
+            }
+            if (params.optBoolean("shareable", false)) {
+                throw ProtocolException(
+                    "A ${KeyTypes.REFRESH_WRAP} key cannot be shareable",
+                    errorCode = ErrorCodes.INVALID_PARAMS
+                )
+            }
         }
 
         /** Reads `keyBacking`: absent, "hardware" or "software", and only for ML-DSA. */
