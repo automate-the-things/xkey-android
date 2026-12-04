@@ -93,6 +93,8 @@ object AuditOperationLabels {
         AuditOperationType.BACKUP_RESTORED -> R.string.audit_log_op_backup_restored
         AuditOperationType.AUDIT_LOG_CLEARED -> R.string.audit_log_op_audit_log_cleared
         AuditOperationType.AUDIT_LOG_PRUNED -> R.string.audit_log_op_audit_log_pruned
+        AuditOperationType.APP_LOCKED -> R.string.audit_log_op_app_locked
+        AuditOperationType.APP_UNLOCKED -> R.string.audit_log_op_app_unlocked
     }
 
     /** The refusals the audit screen colors as a warning. */
@@ -173,7 +175,9 @@ object AuditOperationLabels {
         AuditOperationType.BACKUP_CREATED,
         AuditOperationType.BACKUP_RESTORED,
         AuditOperationType.AUDIT_LOG_CLEARED,
-        AuditOperationType.AUDIT_LOG_PRUNED
+        AuditOperationType.AUDIT_LOG_PRUNED,
+        AuditOperationType.APP_LOCKED,
+        AuditOperationType.APP_UNLOCKED
     )
 
     /** The entries of one operation type, or every entry when [type] is null. */

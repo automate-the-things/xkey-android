@@ -11,6 +11,9 @@ import com.automatethethings.xkey.audit.AuditLogger
 import com.automatethethings.xkey.crypto.KeystorePqcBackend
 import com.automatethethings.xkey.crypto.PqcHardware
 import com.automatethethings.xkey.crypto.PqcSoftwareKeyStore
+import com.automatethethings.xkey.lock.AppLock
+import com.automatethethings.xkey.lock.AppLockGate
+import com.automatethethings.xkey.settings.AppLockSettingsRepository
 import com.automatethethings.xkey.settings.PairedDeviceGrantCleanup
 import com.automatethethings.xkey.settings.PairedDeviceRepository
 import com.automatethethings.xkey.storage.KeyPolicyStore
@@ -34,6 +37,10 @@ class XKeyApplication : Application() {
         super.onCreate()
         // Pairing and biometric prompts are hosted by whichever screen is in front.
         registerActivityLifecycleCallbacks(PromptActivityTracker)
+        // The app opens locked; every screen but the prompt hosts routes to the lock screen.
+        registerActivityLifecycleCallbacks(AppLockGate)
+        followAppLockSettings()
+        AppLockGate.registerScreenOffReceiver(this)
         createNotificationChannels()
         initializeAuditLogger()
         registerPqcSoftwareStore(this)
@@ -58,6 +65,19 @@ class XKeyApplication : Application() {
                 openStore = { KeyPolicyStore.of(XKeyDatabase.getInstance(app), com.automatethethings.xkey.crypto.KeystoreManager(app)) },
                 replay = { store -> com.automatethethings.xkey.storage.replayKeyDeletions(app, store) }
             )
+        }
+    }
+
+    /**
+     * Keeps the lock machine's idle timeout and screen-off switch on the
+     * stored [com.automatethethings.xkey.settings.AppLockSettingsData]. Until
+     * the first read the machine keeps its defaults (5 minutes, lock on screen
+     * off), which are the stored defaults too.
+     */
+    private fun followAppLockSettings() {
+        val repository = AppLockSettingsRepository(this)
+        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+            repository.settingsFlow.collect { it.applyTo(AppLock.machine) }
         }
     }
 
