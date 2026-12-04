@@ -1081,6 +1081,35 @@ object AuditLogger {
     }
 
     /**
+     * Log that the app sealed. Called on a real seal only, never on a seal
+     * while already sealed.
+     *
+     * @param reason What sealed the app, by name (ACTION, TIMEOUT, REBOOT).
+     */
+    fun logAppSealed(reason: String) {
+        val details = JSONObject().apply {
+            put("reason", reason)
+        }
+        log(
+            AuditLogEntity(
+                operationType = AuditOperationType.APP_SEALED,
+                success = true,
+                details = details.toString()
+            )
+        )
+    }
+
+    /** Log that the user unsealed the app. Called on a real unseal only. */
+    fun logAppUnsealed() {
+        log(
+            AuditLogEntity(
+                operationType = AuditOperationType.APP_UNSEALED,
+                success = true
+            )
+        )
+    }
+
+    /**
      * Log a failed biometric authentication.
      *
      * @param purpose The purpose of the authentication.
