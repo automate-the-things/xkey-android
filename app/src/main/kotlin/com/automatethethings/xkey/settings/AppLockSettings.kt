@@ -15,6 +15,7 @@
 package com.automatethethings.xkey.settings
 
 import android.content.Context
+import android.content.SharedPreferences
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.Preferences
@@ -71,19 +72,73 @@ private val Context.appLockSettingsDataStore: DataStore<Preferences> by preferen
 )
 
 /**
+ * A copy of the seal timeout and seal on reboot in plain SharedPreferences,
+ * which start-up reads synchronously, so the seal is set before any store
+ * reads a record without waiting on the DataStore. [AppLockSettingsRepository]
+ * writes it on each save of either value; start-up also refreshes it from the
+ * DataStore in the background, which fills it for values saved before it existed.
+ *
+ * @param prefs The SharedPreferences the copy is kept in.
+ */
+class AppSealStartupSettings(private val prefs: SharedPreferences) {
+    /**
+     * @param context The Android context whose private SharedPreferences hold the copy.
+     */
+    constructor(context: Context) : this(
+        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    )
+
+    /**
+     * The copied seal timeout and seal on reboot (the other fields keep their
+     * defaults), or null when no copy is written yet; then the defaults, both
+     * off, apply.
+     */
+    fun read(): AppLockSettingsData? {
+        if (!prefs.contains(KEY_SEAL_ON_REBOOT)) return null
+        return AppLockSettingsData(
+            sealTimeoutHours = AppLockSettingsData.coerceSealTimeout(prefs.getInt(KEY_SEAL_TIMEOUT_HOURS, 0)),
+            sealOnReboot = prefs.getBoolean(KEY_SEAL_ON_REBOOT, false)
+        )
+    }
+
+    /** Copies the seal timeout and seal on reboot of [settings]. */
+    fun write(settings: AppLockSettingsData) {
+        prefs.edit()
+            .putInt(KEY_SEAL_TIMEOUT_HOURS, settings.sealTimeoutHours ?: 0)
+            .putBoolean(KEY_SEAL_ON_REBOOT, settings.sealOnReboot)
+            .apply()
+    }
+
+    companion object {
+        /** The SharedPreferences file of the copy. */
+        const val PREFS_NAME = "app_seal_startup"
+
+        // 0 is off.
+        private const val KEY_SEAL_TIMEOUT_HOURS = "seal_timeout_hours"
+        private const val KEY_SEAL_ON_REBOOT = "seal_on_reboot"
+    }
+}
+
+/**
  * Stores the [AppLockSettingsData] in a Preferences DataStore. The idle
  * timeout is clamped to 1..60 on write and on read. Every change goes through
- * [AuditLogger.editAuditedSetting].
+ * [AuditLogger.editAuditedSetting]. Each save of the seal timeout or seal on
+ * reboot also writes both to [startupCopy].
  *
  * @param dataStore The DataStore the settings are persisted in.
+ * @param startupCopy The synchronous copy of the seal settings, or null for none.
  */
 class AppLockSettingsRepository internal constructor(
-    private val dataStore: DataStore<Preferences>
+    private val dataStore: DataStore<Preferences>,
+    private val startupCopy: AppSealStartupSettings? = null
 ) {
     /**
      * @param context The Android context used to access DataStore.
      */
-    constructor(context: Context) : this(context.applicationContext.appLockSettingsDataStore)
+    constructor(context: Context) : this(
+        context.applicationContext.appLockSettingsDataStore,
+        AppSealStartupSettings(context)
+    )
 
     /** The settings, emitted now and on every change. */
     val settingsFlow: Flow<AppLockSettingsData> = dataStore.data.map { preferences ->
@@ -126,6 +181,7 @@ class AppLockSettingsRepository internal constructor(
         setAudited(SETTING_SEAL_TIMEOUT, { it.sealTimeoutHours.toString() }, clamped.toString()) {
             it[KEY_SEAL_TIMEOUT_HOURS] = clamped ?: 0
         }
+        startupCopy?.write(getSettings())
     }
 
     /**
@@ -137,6 +193,7 @@ class AppLockSettingsRepository internal constructor(
         setAudited(SETTING_SEAL_ON_REBOOT, { it.sealOnReboot.toString() }, enabled.toString()) {
             it[KEY_SEAL_ON_REBOOT] = enabled
         }
+        startupCopy?.write(getSettings())
     }
 
     private suspend fun setAudited(
