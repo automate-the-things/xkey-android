@@ -64,10 +64,15 @@ class KeystoreAeadCipher(private val alias: String) {
         const val PQC_PROBE_ALIAS_PREFIX = "xkey_pqc_probe_"
         /** Each software ML-DSA key's own wrap key: this prefix and the record's wrap key id. */
         const val PQC_WRAP_ALIAS_PREFIX = "xkey_pqc_wrap_"
+        /** The app data key's credential copy: opens only after the device credential. */
+        const val APP_SEAL_CREDENTIAL_ALIAS = "xkey_app_seal_credential"
+        /** The app data key's resume copy: kept while unsealed, deleted by the seal. */
+        const val APP_SEAL_RESUME_ALIAS = "xkey_app_seal_resume"
 
         /** The app's own wrap keys: never listed, resolved or deleted as a user key. */
         val INTERNAL_ALIASES: Set<String> = setOf(
-            PQC_WRAP_ALIAS, SOFTWARE_KEY_STORE_ALIAS, PASSWORD_ALIAS, SEAL_STORE_ALIAS, OATH_SECRET_ALIAS
+            PQC_WRAP_ALIAS, SOFTWARE_KEY_STORE_ALIAS, PASSWORD_ALIAS, SEAL_STORE_ALIAS, OATH_SECRET_ALIAS,
+            APP_SEAL_CREDENTIAL_ALIAS, APP_SEAL_RESUME_ALIAS
         )
 
         /** True for an internal wrap key alias, a per-key ML-DSA wrap key or a PQC probe alias. */
