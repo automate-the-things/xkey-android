@@ -14,6 +14,21 @@ on:
   workflow_dispatch:
 
 jobs:
+  # v1.80 (2026-12-03, Tenant Agent order 15:33Z; ci-template v1.80): the
+  # reusable scans.yml (deps-check, `make security` and the integration
+  # image's `trivy image`, and its ONE `security` issue) runs from this
+  # schedule, on main, on github.com; scans.yml has no cron of its own any
+  # more. The job grants what scans.yml's job requests; a called workflow
+  # cannot raise it. A called workflow sees this run's event and ref, so its
+  # own main-only guard holds.
+  scans:
+    name: Scans
+    if: ${{ github.server_url == 'https://github.com' && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
+    permissions:
+      contents: read
+      issues: write         # the `security` issue
+    uses: ./.github/workflows/scans.yml
+
   # The repository's lint sweeps (whole-tree, slow lint passes beside
   # `make lint`), off every push and PR path.
   lint-sweeps:

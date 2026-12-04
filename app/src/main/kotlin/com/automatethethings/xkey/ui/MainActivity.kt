@@ -20,6 +20,8 @@ import android.os.IBinder
 import android.util.Log
 import android.os.PowerManager
 import android.provider.Settings
+import android.view.Menu
+import android.view.MenuItem
 import android.view.View
 import android.view.ViewGroup
 import android.view.animation.AccelerateDecelerateInterpolator
@@ -38,6 +40,8 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import com.automatethethings.xkey.R
+import com.automatethethings.xkey.lock.AppLock
+import com.automatethethings.xkey.lock.LockReason
 import com.automatethethings.xkey.audit.AuditLogger
 import com.automatethethings.xkey.ble.ServiceState
 import com.automatethethings.xkey.ble.XKeyGattService
@@ -175,6 +179,20 @@ class MainActivity : AppCompatActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         handleUsbAccessoryIntent(intent)
+    }
+
+    override fun onCreateOptionsMenu(menu: Menu): Boolean {
+        menuInflater.inflate(R.menu.app_lock_menu, menu)
+        return true
+    }
+
+    override fun onOptionsItemSelected(item: MenuItem): Boolean {
+        if (item.itemId == R.id.action_lock) {
+            // The gate sees the lock and starts the lock screen over this screen.
+            AppLock.machine.lock(LockReason.ACTION)
+            return true
+        }
+        return super.onOptionsItemSelected(item)
     }
 
     /**

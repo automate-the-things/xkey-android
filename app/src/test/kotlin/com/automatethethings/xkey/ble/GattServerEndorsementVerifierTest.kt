@@ -15,13 +15,12 @@
 
 package com.automatethethings.xkey.ble
 
-import android.content.Context
 import android.util.Log
 import com.automatethethings.xkey.audit.AuditLogger
 import com.automatethethings.xkey.crypto.TcgCsrIDevID
 import com.automatethethings.xkey.crypto.TpmTestStructures
 import com.automatethethings.xkey.protocol.RemoteGetTCGCSRIDevIDResult
-import com.automatethethings.xkey.protocol.RequestHandler
+import com.automatethethings.xkey.truststore.IDevIDVerifier
 import com.automatethethings.xkey.truststore.TestCertificates
 import com.automatethethings.xkey.truststore.TrustStoreRepository
 import com.automatethethings.xkey.truststore.VerificationResult
@@ -35,12 +34,9 @@ import io.mockk.runs
 import io.mockk.slot
 import com.automatethethings.xkey.testing.releaseMocks
 import io.mockk.verify
-import java.lang.reflect.InvocationTargetException
 import java.security.cert.X509Certificate
 import java.security.interfaces.ECPublicKey
 import java.util.Base64
-import kotlin.coroutines.Continuation
-import kotlin.coroutines.intrinsics.suspendCoroutineUninterceptedOrReturn
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
@@ -55,7 +51,7 @@ import org.junit.Test
  * TPM enrollment trusts an EK certificate only when `IDevIDVerifier` reports
  * it `Trusted`.
  *
- * The private `GattServer.verifyEndorsementKey` is driven by reflection with a
+ * `TcgEnrollmentCeremony.verifyEndorsementKey` is driven directly with a
  * parsed TCG-CSR-IDEVID that carries a CA-issued EK certificate, as the
  * enrollment ceremony hands it over after `remote.getTCGCSRIDevID`. The trust
  * store is mocked so each verification outcome can be produced.
@@ -154,7 +150,7 @@ class GattServerEndorsementVerifierTest {
     // Harness
     // -----------------------------------------------------------------
 
-    private suspend fun assertRefused(server: GattServer) {
+    private suspend fun assertRefused(server: TcgEnrollmentCeremony) {
         try {
             verifyEndorsementKey(server)
             fail("enrollment continued with an EK certificate IDevIDVerifier does not trust")
@@ -175,10 +171,13 @@ class GattServerEndorsementVerifierTest {
         )
     }
 
-    private fun server(store: TrustStoreRepository?): GattServer = GattServer(
-        context = mockk<Context>(relaxed = true),
-        requestHandler = mockk<RequestHandler>(relaxed = true),
-        trustStoreRepository = store
+    private fun server(store: TrustStoreRepository?): TcgEnrollmentCeremony = TcgEnrollmentCeremony(
+        requester = { method, _ -> error("no request expected, got $method") },
+        ca = mockk(relaxed = true),
+        enrolledRepo = mockk(relaxed = true),
+        pairedRepo = null,
+        idevidVerifier = store?.let { IDevIDVerifier(it) },
+        isCurrent = { true }
     )
 
     private fun enrollmentPackage(): Pair<TcgCsrIDevID, RemoteGetTCGCSRIDevIDResult> {
@@ -205,19 +204,9 @@ class GattServerEndorsementVerifierTest {
         )
     }
 
-    /** Calls the private suspend `verifyEndorsementKey` and unwraps reflection. */
-    private suspend fun verifyEndorsementKey(server: GattServer): X509Certificate {
+    /** Runs the ceremony's `verifyEndorsementKey` over a fresh package. */
+    private suspend fun verifyEndorsementKey(ceremony: TcgEnrollmentCeremony): X509Certificate {
         val (csr, result) = enrollmentPackage()
-        val method = GattServer::class.java.declaredMethods.single {
-            it.name == "verifyEndorsementKey"
-        }
-        method.isAccessible = true
-        return suspendCoroutineUninterceptedOrReturn { cont: Continuation<X509Certificate> ->
-            try {
-                method.invoke(server, csr, result, DEVICE_KEY, DEVICE_NAME, cont)
-            } catch (e: InvocationTargetException) {
-                throw e.targetException
-            }
-        }
+        return ceremony.verifyEndorsementKey(csr, result, DEVICE_KEY, DEVICE_NAME)
     }
 }

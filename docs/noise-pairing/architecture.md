@@ -198,8 +198,9 @@ a `securityLevel` of `software`, `strongbox` or `tee`.
 
 The table also routes the OATH, PIN, PIV, FIDO2, sync, backup, key-sharing,
 co-signing and device-enrollment families. Their own docs cover them. The
-four TCG TPM methods (`local.getTCGCSRIDevID`, `local.activateCredential`,
-`local.getAttestationQuote`, `local.getIAKPublicKey`) are answered with a
+five TCG TPM methods (`local.getTCGCSRIDevID`, `local.activateCredential`,
+`local.getAttestationQuote`, `local.getIAKPublicKey`,
+`local.storeEnrollmentCerts`) are answered with a
 plain refusal, because a phone has no TPM. An unknown method gets `-32601`.
 
 ### Error codes

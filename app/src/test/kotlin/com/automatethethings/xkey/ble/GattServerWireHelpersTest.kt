@@ -47,7 +47,6 @@ class GattServerWireHelpersTest {
         val prologueMethod =
             declaredMethod("computePrologueFromIdentity", ByteArray::class.java, ByteArray::class.java)
         val hexStringMethod = declaredMethod("hexStringToByteArray", String::class.java)
-        val serializePcrMethod = declaredMethod("serializePCRValues", Map::class.java)
 
         fun declaredMethod(name: String, vararg types: Class<*>): Method = try {
             GattServer::class.java.getDeclaredMethod(name, *types).apply { isAccessible = true }
@@ -166,7 +165,14 @@ class GattServerWireHelpersTest {
         invoke(hexStringMethod, hex) as ByteArray
 
     private fun serializePCRValues(pcrValues: Map<Int, ByteArray>): ByteArray =
-        invoke(serializePcrMethod, pcrValues) as ByteArray
+        TcgEnrollmentCeremony(
+            requester = { method, _ -> error("no request expected, got $method") },
+            ca = mockk(relaxed = true),
+            enrolledRepo = mockk(relaxed = true),
+            pairedRepo = null,
+            idevidVerifier = null,
+            isCurrent = { true }
+        ).serializePCRValues(pcrValues)
 
     private fun invoke(method: Method, vararg args: Any?): Any? = try {
         method.invoke(server, *args)
