@@ -46,6 +46,8 @@ import androidx.recyclerview.widget.ItemTouchHelper
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.automatethethings.xkey.R
+import com.automatethethings.xkey.applock.AppLockState
+import com.automatethethings.xkey.applock.LockWipeRegistry
 import com.automatethethings.xkey.ble.XKeyGattService
 import com.automatethethings.xkey.oath.OathCredentialEntity
 import com.automatethethings.xkey.oath.OathCredentialWithCode
@@ -58,6 +60,7 @@ import com.google.android.material.card.MaterialCardView
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.floatingactionbutton.ExtendedFloatingActionButton
 import com.google.android.material.snackbar.Snackbar
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
@@ -156,7 +159,31 @@ class OathActivity : AppCompatActivity() {
 
         buildUI()
         setContentView(rootLayout)
+        LockWipeRegistry.register(lockWipeName) { dropCodes() }
         observeCredentials()
+    }
+
+    /** This screen's wipe in [LockWipeRegistry]: one name per instance. */
+    private val lockWipeName = "OathActivity@${System.identityHashCode(this)}"
+
+    /** The collection of the list and its codes; null while it is stopped. */
+    private var credentialsJob: Job? = null
+
+    override fun onStart() {
+        super.onStart()
+        // A lock stopped the list; once unlocked it starts again.
+        if (credentialsJob == null) observeCredentials()
+    }
+
+    /**
+     * On a lock: stops computing codes and drops the ones on screen, so no
+     * code stays referenced by the list.
+     */
+    private fun dropCodes() {
+        credentialsJob?.cancel()
+        credentialsJob = null
+        updateUI(emptyList())
+        updateSummaryCard(emptyList())
     }
 
     override fun onOptionsItemSelected(item: MenuItem): Boolean {
@@ -576,7 +603,8 @@ class OathActivity : AppCompatActivity() {
     // -------------------------------------------------------------------------
 
     private fun observeCredentials() {
-        lifecycleScope.launch {
+        if (AppLockState.isLocked) return
+        credentialsJob = lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 val ticker: Flow<Unit> = flow {
                     while (true) {
@@ -692,6 +720,7 @@ class OathActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
+        LockWipeRegistry.unregister(lockWipeName)
         if (serviceBindRequested) {
             unbindService(serviceConnection)
             serviceBindRequested = false
