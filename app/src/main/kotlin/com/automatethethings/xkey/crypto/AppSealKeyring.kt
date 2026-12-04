@@ -21,6 +21,7 @@ import android.security.keystore.KeyProperties
 import android.security.keystore.UserNotAuthenticatedException
 import androidx.annotation.RequiresApi
 import androidx.annotation.VisibleForTesting
+import com.automatethethings.xkey.lock.AppSeal
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -55,7 +56,11 @@ import javax.crypto.spec.PSource
  * - the resume copy, under the Keystore AES key
  *   [KeystoreAeadCipher.APP_SEAL_RESUME_ALIAS], which needs no user, bound to
  *   the boot count it was written at. It keeps the app unsealed across a
- *   process restart ([resumeAtStart]); [seal] deletes it and its key.
+ *   process restart ([resumeAtStart]); [seal] deletes it and its key. With
+ *   [sealOnReboot] on the app seals on every process restart, so the copy is
+ *   not written at all while the credential copy can be opened: only a boot
+ *   record (the boot count alone) is kept, so a start after a reboot still
+ *   seals for the reboot.
  *
  * File formats: credential `[version 1][RSA-OAEP ciphertext]`; resume
  * `[version 1][boot count, 4 bytes big-endian][IV 12][AES-GCM ciphertext + tag]`,
@@ -64,6 +69,8 @@ import javax.crypto.spec.PSource
  * @param dir where the wrapped copies live; outside backups.
  * @param bootCount the device's boot count, recorded with the resume copy.
  * @param sdkInt the device's API level, which picks the credential binding.
+ * @param sealOnReboot whether the app seals on every process restart; read
+ *   each time a resume copy would be written.
  */
 class AppSealKeyring(
     private val dir: File,
@@ -71,6 +78,7 @@ class AppSealKeyring(
     private val sdkInt: Int = Build.VERSION.SDK_INT,
     private val random: SecureRandom = SecureRandom(),
     private val screenLockSet: () -> Boolean = { true },
+    private val sealOnReboot: () -> Boolean = { AppSeal.sealOnReboot },
 ) {
 
     companion object {
@@ -79,6 +87,9 @@ class AppSealKeyring(
 
         /** The resume copy's file name in the keyring directory. */
         const val RESUME_FILE = "resume.bin"
+
+        /** The boot count alone, kept instead of the resume copy while seal on reboot is on. */
+        const val BOOT_FILE = "boot.bin"
 
         /** Present while a new credential copy is being written. */
         const val REWRAP_MARKER_FILE = "credential.rewrap"
@@ -132,6 +143,7 @@ class AppSealKeyring(
 
     private val credentialFile get() = File(dir, CREDENTIAL_FILE)
     private val resumeFile get() = File(dir, RESUME_FILE)
+    private val bootFile get() = File(dir, BOOT_FILE)
 
     /**
      * The held data key as an AES key for one operation.
@@ -152,8 +164,8 @@ class AppSealKeyring(
     fun exists(): Boolean = credentialFile.isFile
 
     /**
-     * Makes a new data key, writes its credential copy and then its resume copy,
-     * and holds it.
+     * Makes a new data key, writes its credential copy and then its resume copy
+     * (see [storeResume]), and holds it.
      *
      * @throws IllegalStateException when a data key already exists: replacing it
      *   would strand what it encrypts.
@@ -171,7 +183,7 @@ class AppSealKeyring(
                 doFinal(bytes)
             }
             writeAtomically(credentialFile, byteArrayOf(FORMAT_VERSION) + wrapped)
-            writeResume(bytes, bootCount())
+            storeResume(bytes, bootCount())
         } finally {
             bytes.fill(0)
         }
@@ -278,7 +290,8 @@ class AppSealKeyring(
 
     /**
      * Opens the credential copy with [cipher] from [unsealCipher], after the
-     * device credential authorised it; holds the key and rewrites the resume copy.
+     * device credential authorised it; holds the key and rewrites the resume
+     * copy (see [storeResume]).
      */
     @Synchronized
     fun unsealWith(cipher: Cipher): AppDataKey {
@@ -287,7 +300,7 @@ class AppSealKeyring(
         val key = AppDataKey.adopt(cipher.doFinal(stored, 1, stored.size - 1))
         val bytes = key.copyBytes()
         try {
-            writeResume(bytes, bootCount())
+            storeResume(bytes, bootCount())
         } finally {
             bytes.fill(0)
         }
@@ -315,7 +328,11 @@ class AppSealKeyring(
     @Synchronized
     fun resumeAtStart(bootCount: Int, sealOnReboot: Boolean): AppDataKey? {
         held?.let { return it }
-        val stored = readResume() ?: return null
+        val stored = readResume() ?: run {
+            // A boot record counts once: the next start in this boot is no reboot.
+            bootFile.delete()
+            return null
+        }
         val recorded = ByteBuffer.wrap(stored, 1, 4).int
         val credentialOk = credentialUsable()
         if (credentialOk && sealOnReboot) {
@@ -361,8 +378,35 @@ class AppSealKeyring(
         return key
     }
 
-    /** The boot count the resume copy was written at, or null when there is none. */
-    fun recordedBootCount(): Int? = readResume()?.let { ByteBuffer.wrap(it, 1, 4).int }
+    /**
+     * The boot count the resume copy, or else the boot record, was written at;
+     * null when there is neither.
+     */
+    fun recordedBootCount(): Int? =
+        readResume()?.let { ByteBuffer.wrap(it, 1, 4).int } ?: readBootRecord()
+
+    /**
+     * Writes the resume copy of [keyBytes] at [bootCount], unless [sealOnReboot]
+     * is on: then any older copy and its key are deleted and only a boot record
+     * is written. The copy is still written while the credential copy cannot be
+     * opened, where it is the only way back to the data key.
+     */
+    private fun storeResume(keyBytes: ByteArray, bootCount: Int) {
+        if (!sealOnReboot() || !credentialUsable()) {
+            writeResume(keyBytes, bootCount)
+            return
+        }
+        discardResume()
+        writeAtomically(bootFile, ByteBuffer.allocate(RESUME_HEADER_SIZE).put(FORMAT_VERSION).putInt(bootCount).array())
+    }
+
+    private fun readBootRecord(): Int? {
+        val file = bootFile
+        if (!file.isFile) return null
+        val stored = file.readBytes()
+        if (stored.size != RESUME_HEADER_SIZE || stored[0] != FORMAT_VERSION) return null
+        return ByteBuffer.wrap(stored, 1, 4).int
+    }
 
     private fun readResume(): ByteArray? {
         val file = resumeFile
@@ -381,10 +425,13 @@ class AppSealKeyring(
         val iv = cipher.iv
         check(iv.size == GCM_IV_SIZE) { "Unexpected IV size ${iv.size}" }
         writeAtomically(resumeFile, header + iv + body)
+        bootFile.delete()
     }
 
+    /** Deletes the resume copy, its key and any boot record. */
     private fun discardResume() {
         resumeFile.delete()
+        bootFile.delete()
         if (keyStore.containsAlias(KeystoreAeadCipher.APP_SEAL_RESUME_ALIAS)) {
             keyStore.deleteEntry(KeystoreAeadCipher.APP_SEAL_RESUME_ALIAS)
         }
