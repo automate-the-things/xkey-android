@@ -22,4 +22,12 @@
     <string name="app_lock_tile_label">Lock xKey</string>
     <string name="audit_log_op_app_locked">App Locked</string>
     <string name="audit_log_op_app_unlocked">App Unlocked</string>
+    <string name="app_seal_title">xKey is sealed</string>
+    <string name="app_seal_explain">Its keys and secrets stay closed until you enter your screen lock.</string>
+    <string name="app_seal_unseal">Unseal</string>
+    <string name="app_seal_no_screen_lock">Set a screen lock (PIN, pattern or password) in the phone\'s settings to unseal xKey.</string>
+    <string name="app_seal_failed">xKey could not be unsealed. Tap Unseal to try again.</string>
+    <string name="app_seal_key_lost">The screen lock changed while xKey was sealed, so its keys can no longer be opened.</string>
+    <string name="app_seal_prompt_title">Unseal xKey</string>
+    <string name="app_seal_prompt_subtitle">Enter your PIN, pattern or password</string>
 </resources>
