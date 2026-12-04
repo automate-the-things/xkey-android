@@ -1,0 +1,228 @@
+/*
+ * Copyright (c) 2026 Jeremy Hahn
+ * Copyright (c) 2026 Automate The Things, LLC
+ *
+ * This file is part of xkey-android.
+ *
+ * xkey-android is dual-licensed:
+ *
+ * 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+ *    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+ *
+ * 2. Commercial License
+ *    Contact licensing@automatethethings.com for commercial licensing options.
+ */
+
+package com.automatethethings.xkey.lock
+
+import android.app.Activity
+import android.app.Application
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.view.KeyEvent
+import android.view.KeyboardShortcutGroup
+import android.view.Menu
+import android.view.MotionEvent
+import android.view.Window
+import androidx.core.content.ContextCompat
+import com.automatethethings.xkey.credential.ui.CredentialSelectorActivity
+import com.automatethethings.xkey.ui.AppLockActivity
+import com.automatethethings.xkey.ui.CryptoSigningActivity
+import com.automatethethings.xkey.ui.TransparentBiometricActivity
+import java.lang.ref.WeakReference
+import kotlin.reflect.KClass
+
+/**
+ * The one gate that decides what a locked app shows.
+ * [com.automatethethings.xkey.XKeyApplication] registers it for every
+ * activity.
+ *
+ * - A gated activity ([isGated]) resumed while [AppLock.machine] is locked
+ *   starts [AppLockActivity] over itself. The gated activity is not finished
+ *   or blocked: it stays created under the lock screen, so intents it handles
+ *   (a USB accessory attach on MainActivity) still run.
+ * - A touch or key on a gated activity's window counts as user activity
+ *   ([AppLockMachine.touch]).
+ * - Every activity start runs [AppLockMachine.checkIdle], so a timeout that
+ *   passed in the background locks on return; while a gated activity is in
+ *   front, a main-looper timer checks again at the idle deadline, and a lock
+ *   from anywhere starts the lock screen over it.
+ * - The [EXEMPT] activities host the per-use key prompts of paired desktops
+ *   and the credential provider, which keep working while the app is locked,
+ *   and the lock screen itself. The gate never touches them, so a lock never
+ *   cancels a running prompt.
+ * - The screen turning off locks the app when the stored setting asks for it
+ *   ([registerScreenOffReceiver], [AppLockMachine.screenOff]).
+ */
+object AppLockGate : Application.ActivityLifecycleCallbacks {
+
+    /**
+     * The only exemption list: the activities shown while locked. Change it
+     * here, or extend [isGated], never with a second list. The gate only
+     * compares classes against it; it never starts these activities.
+     */
+    val EXEMPT: Set<KClass<out Activity>> = setOf(
+        // Key prompts of paired desktops.
+        TransparentBiometricActivity::class,
+        // PER_OPERATION signing for paired desktops.
+        CryptoSigningActivity::class,
+        // Passkeys through the credential provider.
+        CredentialSelectorActivity::class,
+        // The lock screen.
+        AppLockActivity::class,
+    )
+
+    /** Whether [activity] routes to the lock screen while the app is locked. */
+    fun isGated(activity: Activity): Boolean = activity::class !in EXEMPT
+
+    private val handler by lazy { Handler(Looper.getMainLooper()) }
+
+    /** The gated activity in front, while it is resumed. */
+    private var front: WeakReference<Activity>? = null
+
+    /** The machine [onLockTransition] is registered on. */
+    private var watched: AppLockMachine? = null
+
+    private val idleCheck = Runnable { checkIdleInFront() }
+
+    /** Locks on [Intent.ACTION_SCREEN_OFF] when the machine's switch is on. */
+    private val screenOffReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (intent.action == Intent.ACTION_SCREEN_OFF) AppLock.machine.screenOff()
+        }
+    }
+
+    private var screenOffRegistered = false
+
+    /**
+     * Listens for the screen turning off. The action cannot be declared in the
+     * manifest, so the application registers this at start; a second call is
+     * a no-op.
+     */
+    @Synchronized
+    fun registerScreenOffReceiver(context: Context) {
+        if (screenOffRegistered) return
+        ContextCompat.registerReceiver(
+            context.applicationContext,
+            screenOffReceiver,
+            IntentFilter(Intent.ACTION_SCREEN_OFF),
+            ContextCompat.RECEIVER_NOT_EXPORTED
+        )
+        screenOffRegistered = true
+    }
+
+    /** Stops listening for the screen turning off; tests only need this. */
+    @Synchronized
+    fun unregisterScreenOffReceiver(context: Context) {
+        if (!screenOffRegistered) return
+        runCatching { context.applicationContext.unregisterReceiver(screenOffReceiver) }
+        screenOffRegistered = false
+    }
+
+    private val onLockTransition: (LockTransition) -> Unit = { transition ->
+        if (transition.state == AppLockState.LOCKED) handler.post { gateFront() }
+    }
+
+    override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {
+        if (!isGated(activity)) return
+        val window = activity.window ?: return
+        val callback = window.callback ?: return
+        if (callback !is TouchForwardingCallback) {
+            window.callback = TouchForwardingCallback(callback)
+        }
+    }
+
+    override fun onActivityStarted(activity: Activity) {
+        AppLock.machine.checkIdle()
+    }
+
+    override fun onActivityResumed(activity: Activity) {
+        if (!isGated(activity)) return
+        front = WeakReference(activity)
+        watch(AppLock.machine)
+        if (AppLock.machine.isLocked) {
+            showLockScreen(activity)
+        } else {
+            scheduleIdleCheck()
+        }
+    }
+
+    override fun onActivityPaused(activity: Activity) {
+        if (front?.get() !== activity) return
+        front = null
+        handler.removeCallbacks(idleCheck)
+        watch(null)
+    }
+
+    override fun onActivityStopped(activity: Activity) = Unit
+
+    override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit
+
+    override fun onActivityDestroyed(activity: Activity) = Unit
+
+    private fun watch(machine: AppLockMachine?) {
+        if (watched === machine) return
+        watched?.removeTransitionListener(onLockTransition)
+        machine?.addTransitionListener(onLockTransition)
+        watched = machine
+    }
+
+    private fun checkIdleInFront() {
+        if (front?.get() == null) return
+        // A lock here reaches gateFront through the listener.
+        if (!AppLock.machine.checkIdle()) scheduleIdleCheck()
+    }
+
+    private fun scheduleIdleCheck() {
+        handler.removeCallbacks(idleCheck)
+        val delay = AppLock.machine.millisUntilIdle() ?: return
+        handler.postDelayed(idleCheck, delay.coerceAtLeast(0L))
+    }
+
+    private fun gateFront() {
+        val activity = front?.get() ?: return
+        if (activity.isFinishing || activity.isDestroyed) return
+        if (AppLock.machine.isLocked) showLockScreen(activity)
+    }
+
+    private fun showLockScreen(activity: Activity) {
+        handler.removeCallbacks(idleCheck)
+        activity.startActivity(
+            Intent(activity, AppLockActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        )
+    }
+
+    /**
+     * Forwards every window event to the activity's own callback, after
+     * counting a touch or key as user activity.
+     */
+    private class TouchForwardingCallback(
+        private val delegate: Window.Callback
+    ) : Window.Callback by delegate {
+        override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+            AppLock.machine.touch()
+            return delegate.dispatchTouchEvent(event)
+        }
+
+        override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+            AppLock.machine.touch()
+            return delegate.dispatchKeyEvent(event)
+        }
+
+        // Default methods of Window.Callback, which delegation does not forward.
+        override fun onProvideKeyboardShortcuts(
+            data: MutableList<KeyboardShortcutGroup>?,
+            menu: Menu?,
+            deviceId: Int
+        ) = delegate.onProvideKeyboardShortcuts(data, menu, deviceId)
+
+        override fun onPointerCaptureChanged(hasCapture: Boolean) =
+            delegate.onPointerCaptureChanged(hasCapture)
+    }
+}

@@ -21,6 +21,7 @@ import android.os.ParcelFileDescriptor
 import android.util.Log
 import android.view.WindowManager
 import androidx.test.runner.AndroidJUnitRunner
+import com.automatethethings.xkey.lock.AppLock
 
 /**
  * The instrumentation runner for the whole androidTest suite.
@@ -39,6 +40,9 @@ import androidx.test.runner.AndroidJUnitRunner
  * - every activity of the app process shows over the keyguard, turns the screen
  *   on and keeps it on ([ShowOverKeyguard]). The keyguard itself is never
  *   dismissed or weakened.
+ * - the app's own lock is kept open while [keepAppUnlocked] is set
+ *   ([KeepAppUnlocked]), so the screens under test are not covered by the lock
+ *   screen. A test of the lock itself clears it.
  *
  * Every value it changes is read first and written back in [finish], through
  * [SettingsGuard] and [DeviceSettings], which read back every write. The
@@ -55,8 +59,9 @@ class XKeyTestRunner : AndroidJUnitRunner() {
     override fun onStart() {
         runCatching { prepareDevice() }
             .onFailure { Log.w(TAG, "could not prepare the device; tests run as it is", it) }
-        (targetContext.applicationContext as? Application)
-            ?.registerActivityLifecycleCallbacks(ShowOverKeyguard)
+        val app = targetContext.applicationContext as? Application
+        app?.registerActivityLifecycleCallbacks(ShowOverKeyguard)
+        app?.registerActivityLifecycleCallbacks(KeepAppUnlocked)
         super.onStart()
     }
 
@@ -123,8 +128,37 @@ class XKeyTestRunner : AndroidJUnitRunner() {
         override fun onActivityDestroyed(activity: Activity) = Unit
     }
 
+    /**
+     * Opens the app's lock before each activity of the app process is created
+     * and again when it starts (the only hook below API 29, and after an idle
+     * check that may have locked), while [keepAppUnlocked] is set. Test side
+     * only: the app has no switch that skips its lock.
+     */
+    private object KeepAppUnlocked : Application.ActivityLifecycleCallbacks {
+        private fun unlock() {
+            if (keepAppUnlocked) AppLock.machine.unlocked()
+        }
+
+        override fun onActivityPreCreated(activity: Activity, savedInstanceState: Bundle?) = unlock()
+        override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = Unit
+        override fun onActivityStarted(activity: Activity) = unlock()
+        override fun onActivityResumed(activity: Activity) = Unit
+        override fun onActivityPaused(activity: Activity) = Unit
+        override fun onActivityStopped(activity: Activity) = Unit
+        override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit
+        override fun onActivityDestroyed(activity: Activity) = Unit
+    }
+
     companion object {
         private const val TAG = "XKeyTestRunner"
+
+        /**
+         * Whether the runner keeps the app unlocked (the default). A test of
+         * the app lock sets it to false, and back to true when it ends.
+         */
+        @Volatile
+        @JvmStatic
+        var keepAppUnlocked = true
 
         /** Prefix of the `Settings.Global` keys holding the owner's values mid-run. */
         const val SAVED_PREFIX = SettingsGuard.SAVED_PREFIX

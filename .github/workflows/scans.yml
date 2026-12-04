@@ -1,10 +1,16 @@
 # Scheduled scans on main (deps-check, trivy fs and image); a finding opens or updates one issue and fails the run, a clean run closes it.
+# v1.1.0 (2026-12-03, Tenant Agent order 15:33Z; ci-template v1.80): a
+# reusable workflow. nightly.yml's `scans` job calls it on nightly's
+# schedule, so the repository keeps one nightly schedule and this file has
+# no cron of its own (it was '37 6 * * *'); its own workflow_dispatch on main
+# still runs it alone. The one findings issue carries the `security` label,
+# created when the repository lacks it.
 
 name: Scheduled Scans
 
 on:
-  schedule:
-    - cron: '37 6 * * *'   # CUSTOMIZE: the minute, per repository
+  # v1.1.0: nightly.yml's `scans` job calls this file on its schedule.
+  workflow_call:
   workflow_dispatch:
 
 permissions:
@@ -140,15 +146,20 @@ jobs:
             fi
             exit 0
           fi
+          if ! gh api "repos/$REPO/labels/security" >/dev/null 2>&1; then
+            gh api "repos/$REPO/labels" -f name=security -f color=b60205 \
+              -f description='Nightly security scan findings' >/dev/null || true
+          fi
           body=$(printf '%s\n\n%s\n\n%s\n' \
             'The scheduled scans on main (scans.yml, ruling 742 (1)) fired: a dependency behind its latest release with no reason comment, a vulnerable version, or an image package. Each needs a fix PR or a documented reason (devops.md §9). The failed steps of the run name each finding.' \
             "Firing: $FIRED." \
             "Run: $RUN_URL")
           if [ -z "$issue" ]; then
-            issue=$(jq -n --arg t "$SCAN_ISSUE_TITLE" --arg b "$body" '{title: $t, body: $b}' | gh api "repos/$REPO/issues" --input - --jq .number)
+            issue=$(jq -n --arg t "$SCAN_ISSUE_TITLE" --arg b "$body" '{title: $t, body: $b, labels: ["security"]}' | gh api "repos/$REPO/issues" --input - --jq .number)
             echo "opened #$issue"
           else
             jq -n --arg b "$body" '{body: $b}' | gh api -X PATCH "repos/$REPO/issues/$issue" --input - >/dev/null
+            gh api "repos/$REPO/issues/$issue/labels" -f 'labels[]=security' >/dev/null || true
             echo "updated #$issue"
           fi
 

@@ -162,7 +162,8 @@ class GattServerOutboundProbe(val server: GattServer) {
     /**
      * Refuses an enrollment exactly as a verification step in the ceremony does.
      *
-     * Every refusal site funnels through this one method, and none of them is
+     * Every refusal site funnels through `TcgEnrollmentCeremony.refuseEnrollment`,
+     * here handed the server's own enrollment repository, and none of them is
      * reachable above the radio: the ceremony's first request needs a Noise
      * session to encrypt with, so it fails in transport long before anything is
      * verified. Driving the funnel directly is the only way to see what a
@@ -177,8 +178,12 @@ class GattServerOutboundProbe(val server: GattServer) {
         deviceName: String,
         refusal: EnrollmentRefusal
     ): Throwable = try {
-        invoke(refuseMethod, deviceId, deviceName, refusal)
-        throw AssertionError("GattServer.refuseEnrollment must never return")
+        TcgEnrollmentCeremony.refuseEnrollment(
+            read("enrolledDeviceRepository") as com.automatethethings.xkey.ca.EnrolledDeviceRepository?,
+            deviceId,
+            deviceName,
+            refusal
+        )
     } catch (e: Throwable) {
         if (e is AssertionError) throw e
         e
@@ -282,12 +287,6 @@ class GattServerOutboundProbe(val server: GattServer) {
             String::class.java,
             NoiseSession::class.java,
             Continuation::class.java
-        )
-        private val refuseMethod = declaredMethod(
-            "refuseEnrollment",
-            String::class.java,
-            String::class.java,
-            EnrollmentRefusal::class.java
         )
         private val linkClass: Class<*> = try {
             Class.forName("${GattServer::class.java.name}\$Link")

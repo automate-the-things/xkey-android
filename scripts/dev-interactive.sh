@@ -91,16 +91,17 @@ say "Forwarded localhost:$PORT -> phone:$PORT"
 # 7) Backend E2E ----------------------------------------------------------
 say "Building go-xkms e2eprobe"
 ( cd "$GOXKMS" && go build -o /tmp/xkey-e2eprobe ./cmd/e2eprobe )
+read -r -a PROBE_ARGS < <("$APP_DIR/scripts/e2eprobe-args.sh" "$GOXKMS" "localhost:$PORT")
 if $RUN_E2E; then
   say "Running backend E2E (pair -> getInfo -> generateKey -> encrypt/decrypt -> sync)"
-  /tmp/xkey-e2eprobe "localhost:$PORT" || echo "   (E2E reported failures — see above)"
+  /tmp/xkey-e2eprobe "${PROBE_ARGS[@]}" || echo "   (E2E reported failures — see above)"
 fi
 
 cat <<EOF
 
 ────────────────────────────────────────────────────────────────────────
 Interactive session ready. The phone's pairing server is at localhost:$PORT.
-  • Scripted full-flow probe : cd $GOXKMS && go run ./cmd/e2eprobe
+  • Scripted full-flow probe : cd $GOXKMS && go run ./cmd/e2eprobe ${PROBE_ARGS[*]}
   • Real desktop pairing     : $GOXKMS/xkey device pair
   • App logs                 : $ADB logcat | grep -i xkey
   • Stop the emulator        : $ADB emu kill
