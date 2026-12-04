@@ -130,7 +130,8 @@ class XKeyApplication : Application() {
         )
         val migration = AppSealMigration(
             getSharedPreferences(APP_SEAL_PREFS, MODE_PRIVATE),
-            appSealStores()
+            appSealStores(),
+            onIncomplete = { AuditLogger.logAppSealMoveIncomplete(it.skipped, it.failed) }
         )
         runCatching { migration.loadFlags() }
             .onFailure { Log.w(TAG, "app seal flags: ${it.javaClass.simpleName}") }
