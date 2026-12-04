@@ -911,6 +911,25 @@ class SetKeyPolicyHandlerTest {
         assertNothingWrittenOrAudited()
     }
 
+    /**
+     * A refresh-wrap key unwraps the desktop's refresh credential: it stays on
+     * this phone and is never opened to other peers, even with the owner's
+     * approval.
+     */
+    @Test
+    fun `sharing a refresh-wrap key is refused`() = runTest {
+        stored = SharingPolicyType.PRIVATE
+        coEvery { keyDao.getByKeyId(keyId) } answers {
+            key(SharingPolicyType.PRIVATE).copy(keyType = KeyTypes.REFRESH_WRAP, algorithm = "ES256", keySizeBits = 256)
+        }
+
+        val response = handler().handleRequest(request(shareable = true))
+
+        assertEquals(ErrorCodes.INVALID_PARAMS, response.error?.code)
+        assertNoPrompt()
+        assertNothingWrittenOrAudited()
+    }
+
     @Test
     fun `the caller's confirmed peer is enough when the handler-wide peer was cleared`() = runTest {
         stored = SharingPolicyType.PRIVATE

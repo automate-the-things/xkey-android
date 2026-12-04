@@ -3759,6 +3759,15 @@ class RequestHandler(
         val entity = keyDao.getByKeyId(policyParams.keyId)
             ?: throw ProtocolException("Key not found: ${policyParams.keyId}", errorCode = ErrorCodes.KEY_NOT_FOUND)
 
+        // A refresh-wrap key unwraps a desktop's refresh credential: it is
+        // never opened to other peers, with or without the owner's approval.
+        if (policyParams.shareable == true && entity.keyType == KeyTypes.REFRESH_WRAP) {
+            throw ProtocolException(
+                "A ${KeyTypes.REFRESH_WRAP} key cannot be shared",
+                errorCode = ErrorCodes.INVALID_PARAMS
+            )
+        }
+
         if (policyParams.shareable != null) {
             val policy = if (policyParams.shareable) SharingPolicyType.ALL_PEERS else SharingPolicyType.PRIVATE
             // What the key enforces now: a denial left by a failed narrowing
