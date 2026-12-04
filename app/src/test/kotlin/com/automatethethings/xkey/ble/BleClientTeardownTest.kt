@@ -90,13 +90,22 @@ class BleClientTeardownTest {
 
         h.client.disconnect()
 
-        // The teardown clears the link before it closes the GATT object, and
-        // the harness signals each close.
-        h.awaitUntil("the link to be torn down") { h.probe.gattConnection == null }
+        // The teardown clears the session, then the link, and only then closes
+        // the GATT object, so the link alone can read as gone before close()
+        // has run. Await the whole end state; the harness signals each close.
+        h.awaitUntil("the link to be torn down and the GATT object closed") {
+            h.probe.gattConnection == null &&
+                h.probe.noiseSession == null &&
+                !h.client.isConnected() &&
+                wasClosed(h)
+        }
         assertNull("the session must not outlive the link", h.probe.noiseSession)
         assertFalse(h.client.isConnected())
         verify { h.gatt.close() }
     }
+
+    private fun wasClosed(h: BleClientHarness): Boolean =
+        runCatching { verify { h.gatt.close() } }.isSuccess
 
     /** A stack that throws on close must not leave half-cleared state behind. */
     @Test
