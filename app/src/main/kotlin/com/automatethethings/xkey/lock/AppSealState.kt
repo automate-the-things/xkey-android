@@ -15,6 +15,7 @@
 package com.automatethethings.xkey.lock
 
 import android.os.SystemClock
+import com.automatethethings.xkey.audit.AuditLogger
 import com.automatethethings.xkey.crypto.AppSealKeyring
 
 /**
@@ -179,6 +180,7 @@ object AppSeal {
         state.seal(reason)
         AppLock.machine.lock(LockReason.ACTION)
         if (!wasHeld) return false
+        AuditLogger.logAppSealed(reason.name)
         listeners.forEach { it.onSealChanged(true, reason) }
         return true
     }
@@ -189,8 +191,10 @@ object AppSeal {
      */
     fun unsealWith(cipher: javax.crypto.Cipher) {
         val ring = checkNotNull(keyring) { "No app seal keyring" }
+        val wasSealed = ring.dataKey == null
         ring.unsealWith(cipher)
         state.markUnsealed()
+        if (wasSealed) AuditLogger.logAppUnsealed()
         AppLock.machine.unlocked()
         listeners.forEach { it.onSealChanged(false, null) }
     }
@@ -216,6 +220,7 @@ object AppSeal {
             state.markUnsealed()
             listeners.forEach { it.onSealChanged(false, null) }
         } else if (state.reason == SealReason.REBOOT) {
+            AuditLogger.logAppSealed(SealReason.REBOOT.name)
             listeners.forEach { it.onSealChanged(true, SealReason.REBOOT) }
         }
         return true

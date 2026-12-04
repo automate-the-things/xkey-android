@@ -22,6 +22,8 @@
     <string name="app_lock_tile_label">Lock xKey</string>
     <string name="audit_log_op_app_locked">App Locked</string>
     <string name="audit_log_op_app_unlocked">App Unlocked</string>
+    <string name="audit_log_op_app_sealed">App Sealed</string>
+    <string name="audit_log_op_app_unsealed">App Unsealed</string>
     <string name="app_seal_title">xKey is sealed</string>
     <string name="app_seal_explain">Its keys and secrets stay closed until you enter your screen lock.</string>
     <string name="app_seal_unseal">Unseal</string>
