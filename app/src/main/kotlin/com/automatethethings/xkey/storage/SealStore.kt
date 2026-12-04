@@ -60,9 +60,24 @@ class SealStore(
 
         private const val SEALED_SUFFIX = ".sealed"
         private const val NAME_SUFFIX = ".name"
+
+        /**
+         * One lock per store directory for the whole process, keyed by the
+         * canonical path: the v2 move and the USB service each make their own
+         * store on the same directory, and a put or delete from one must never
+         * land between the other's read and write of a record.
+         */
+        private val LOCKS = java.util.concurrent.ConcurrentHashMap<String, Mutex>()
+
+        private fun lockKey(dir: File): String =
+            try {
+                dir.canonicalPath
+            } catch (e: IOException) {
+                dir.absoluteFile.normalize().path
+            }
     }
 
-    private val mutex = Mutex()
+    private val mutex: Mutex = LOCKS.computeIfAbsent(lockKey(dir)) { Mutex() }
 
     /** Seals [secret] under [name], replacing any secret of that name. */
     suspend fun put(name: String, secret: ByteArray) = mutex.withLock {
