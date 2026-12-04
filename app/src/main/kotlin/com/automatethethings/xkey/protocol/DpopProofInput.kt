@@ -204,6 +204,14 @@ data class DpopProofInput(
             } catch (e: CharacterCodingException) {
                 refuse("$name is not UTF-8")
             }
+            // Strict JSON with one value per key first: Android's org.json reads lenient
+            // forms and keeps the last of a repeated key, so a check here could see a
+            // different value from the verifier of the signed proof.
+            when (StrictJsonScan.scan(json)) {
+                StrictJsonScan.Result.OK -> Unit
+                StrictJsonScan.Result.MALFORMED -> refuse("$name is not JSON")
+                StrictJsonScan.Result.REPEATED_KEY -> refuse("$name has a repeated JSON key")
+            }
             // No cause is kept: a JSON parser's message can quote the input.
             try {
                 val tokener = JSONTokener(json)
@@ -238,5 +246,169 @@ data class DpopProofInput(
 
         private fun refuse(check: String): Nothing =
             throw ProtocolException("DPoP proof: $check", errorCode = ErrorCodes.INVALID_PARAMS)
+    }
+}
+
+/**
+ * Walks a JSON text by RFC 8259's grammar alone (no comments, unquoted names, single
+ * quotes or other lenient forms) and finds any member name repeated within one object,
+ * comparing names after their escapes are decoded.
+ */
+private class StrictJsonScan private constructor(private val text: String) {
+
+    enum class Result { OK, MALFORMED, REPEATED_KEY }
+
+    private class Stop(val result: Result) : RuntimeException(null, null, false, false)
+
+    private var pos = 0
+
+    private fun run(): Result = try {
+        value(0)
+        skipWhitespace()
+        if (pos == text.length) Result.OK else Result.MALFORMED
+    } catch (stop: Stop) {
+        stop.result
+    }
+
+    private fun value(depth: Int) {
+        if (depth > MAX_DEPTH) malformed()
+        skipWhitespace()
+        when (peek()) {
+            '{' -> obj(depth)
+            '[' -> array(depth)
+            '"' -> string()
+            't' -> literal("true")
+            'f' -> literal("false")
+            'n' -> literal("null")
+            else -> number()
+        }
+    }
+
+    private fun obj(depth: Int) {
+        pos++
+        val names = HashSet<String>()
+        skipWhitespace()
+        if (peek() == '}') {
+            pos++
+            return
+        }
+        while (true) {
+            skipWhitespace()
+            if (peek() != '"') malformed()
+            if (!names.add(string())) throw Stop(Result.REPEATED_KEY)
+            skipWhitespace()
+            if (next() != ':') malformed()
+            value(depth + 1)
+            skipWhitespace()
+            when (next()) {
+                ',' -> continue
+                '}' -> return
+                else -> malformed()
+            }
+        }
+    }
+
+    private fun array(depth: Int) {
+        pos++
+        skipWhitespace()
+        if (peek() == ']') {
+            pos++
+            return
+        }
+        while (true) {
+            value(depth + 1)
+            skipWhitespace()
+            when (next()) {
+                ',' -> continue
+                ']' -> return
+                else -> malformed()
+            }
+        }
+    }
+
+    /** Reads a string at [pos] (on its opening quote) and returns it decoded. */
+    private fun string(): String {
+        pos++
+        val out = StringBuilder()
+        while (true) {
+            val c = next()
+            when {
+                c == '"' -> return out.toString()
+                c == '\\' -> out.append(escape())
+                c < ' ' -> malformed()
+                else -> out.append(c)
+            }
+        }
+    }
+
+    private fun escape(): Char = when (next()) {
+        '"' -> '"'
+        '\\' -> '\\'
+        '/' -> '/'
+        'b' -> '\b'
+        'f' -> '\u000c'
+        'n' -> '\n'
+        'r' -> '\r'
+        't' -> '\t'
+        'u' -> {
+            if (pos + HEX_DIGITS > text.length) malformed()
+            val hex = text.substring(pos, pos + HEX_DIGITS)
+            if (!hex.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }) malformed()
+            pos += HEX_DIGITS
+            hex.toInt(HEX_RADIX).toChar()
+        }
+        else -> malformed()
+    }
+
+    private fun literal(word: String) {
+        if (!text.startsWith(word, pos)) malformed()
+        pos += word.length
+    }
+
+    private fun number() {
+        if (peek() == '-') pos++
+        when {
+            peek() == '0' -> pos++
+            peek() in '1'..'9' -> digits()
+            else -> malformed()
+        }
+        if (peek() == '.') {
+            pos++
+            if (peek() !in '0'..'9') malformed()
+            digits()
+        }
+        if (peek() == 'e' || peek() == 'E') {
+            pos++
+            if (peek() == '+' || peek() == '-') pos++
+            if (peek() !in '0'..'9') malformed()
+            digits()
+        }
+    }
+
+    private fun digits() {
+        while (peek() in '0'..'9') pos++
+    }
+
+    private fun skipWhitespace() {
+        while (peek() == ' ' || peek() == '\t' || peek() == '\n' || peek() == '\r') pos++
+    }
+
+    /** The character at [pos], or NUL at the end (NUL is never valid outside a string). */
+    private fun peek(): Char = if (pos < text.length) text[pos] else END
+
+    private fun next(): Char {
+        if (pos >= text.length) malformed()
+        return text[pos++]
+    }
+
+    private fun malformed(): Nothing = throw Stop(Result.MALFORMED)
+
+    companion object {
+        private const val MAX_DEPTH = 32
+        private const val HEX_DIGITS = 4
+        private const val HEX_RADIX = 16
+        private const val END = '\u0000'
+
+        fun scan(text: String): Result = StrictJsonScan(text).run()
     }
 }

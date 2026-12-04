@@ -153,6 +153,40 @@ class DpopProofInputTest {
     }
 
     @Test
+    fun `a repeated key in the header, the payload or the jwk is refused`() {
+        // Hand-written JSON: JSONObject cannot build a repeated key.
+        val jwkText = """{"kty":"EC","crv":"P-256","x":"${b64(x)}","y":"${b64(y)}"}"""
+        val headerText = """{"typ":"dpop+jwt","alg":"ES256","jwk":$jwkText}"""
+        val payloadText = """{"jti":"$JTI","htm":"POST","htu":"$HTU","iat":$NOW}"""
+        assertEquals(HTU, DpopProofInput.parse(raw(headerText, payloadText), NOW).htu)
+        val spaced = """ { "jti" : "$JTI" , "htm":"POST","htu":"$HTU","iat":$NOW,"nonce":"a\"bé" } """
+        assertEquals(HTU, DpopProofInput.parse(raw(headerText, spaced), NOW).htu)
+
+        val other = "https://other.example.net/oauth2/refresh"
+        val repeated = listOf(
+            // Two htu in the payload: a verifier reading the last would see another URL.
+            raw(headerText, payloadText.replace("}", ""","htu":"$other"}""")),
+            // The same name spelled with an escape is the same key.
+            raw(headerText, payloadText.replace("}", ""","htu":"$other"}""")),
+            // Two alg in the header.
+            raw(headerText.replaceFirst("{", """{"alg":"none","""), payloadText),
+            // Two x in the jwk.
+            raw(headerText.replace(jwkText, jwkText.replaceFirst("{", """{"x":"${b64(ByteArray(32))}",""")), payloadText),
+            // A repeat inside an object nested in the jwk.
+            raw(headerText.replace(jwkText, jwkText.replaceFirst("{", """{"ext":{"a":1,"a":2},""")), payloadText),
+        )
+        for (input in repeated) {
+            assertRefused(input, secrets = arrayOf(other), contains = "repeated JSON key")
+        }
+
+        // Lenient forms org.json would read are not JSON here.
+        assertRefused(raw(headerText, payloadText.replace("\"jti\"", "jti")), contains = "not JSON")
+        assertRefused(raw(headerText, payloadText.replace("\"jti\"", "'jti'")), contains = "not JSON")
+        assertRefused(raw(headerText, "/* c */$payloadText"), contains = "not JSON")
+        assertRefused(raw(headerText, payloadText.replace(":\"POST\"", "=\"POST\"")), contains = "not JSON")
+    }
+
+    @Test
     fun `matchesPublicKey is true for the key's own DER and false for another P-256 key`() {
         val proof = DpopProofInput.parse(input(header(), payload()), NOW)
 
@@ -165,11 +199,17 @@ class DpopProofInputTest {
         assertFalse(proof.matchesPublicKey(byteArrayOf(0x30, 0x03, 0x02, 0x01, 0x00)))
     }
 
-    private fun assertRefused(signingInput: ByteArray, now: Long = NOW, secrets: Array<String> = emptyArray()) {
+    private fun assertRefused(
+        signingInput: ByteArray,
+        now: Long = NOW,
+        secrets: Array<String> = emptyArray(),
+        contains: String? = null,
+    ) {
         val e = assertThrows(ProtocolException::class.java) { DpopProofInput.parse(signingInput, now) }
         assertEquals(ErrorCodes.INVALID_PARAMS, e.errorCode)
         val message = requireNotNull(e.message)
         assertTrue(message, message.startsWith("DPoP proof"))
+        if (contains != null) assertTrue(message, message.contains(contains))
         // The refusal names the check, never the claim values.
         for (value in listOf(JTI, HTU, "auth.example.com") + secrets) {
             assertFalse("message echoes a claim value: $message", message.contains(value))
@@ -195,6 +235,9 @@ class DpopProofInputTest {
 
     private fun input(header: JSONObject, payload: JSONObject): ByteArray =
         "${b64(header.toString())}.${b64(payload.toString())}".toByteArray(Charsets.US_ASCII)
+
+    private fun raw(header: String, payload: String): ByteArray =
+        "${b64(header)}.${b64(payload)}".toByteArray(Charsets.US_ASCII)
 
     private fun b64(text: String): String = b64(text.toByteArray(Charsets.UTF_8))
 
