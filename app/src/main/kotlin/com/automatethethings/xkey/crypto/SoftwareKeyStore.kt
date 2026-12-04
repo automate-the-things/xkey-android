@@ -556,6 +556,11 @@ class SoftwareKeyStore(
      * that generation still deletes it. [put] writes metadata with no pin,
      * so a key stored again has a new generation as before.
      *
+     * A record whose material does not open (a
+     * [java.security.GeneralSecurityException] or [IllegalArgumentException]
+     * from [transform]) is skipped: its files are left as they were and it is
+     * not counted as rewritten.
+     *
      * @throws KeyPresenceUnreadableException if a record cannot be read.
      * @throws java.io.IOException if a record cannot be written: the records
      *   not reached are left as they were.
@@ -565,9 +570,19 @@ class SoftwareKeyStore(
         return recordChange {
             val materials = (dir.listFiles() ?: throw java.io.IOException("Cannot list the software key store"))
                 .filter { it.name.endsWith(".key") }.sortedBy { it.name }
+            var count = 0
             for (keyFile in materials) {
                 val stem = keyFile.name.removeSuffix(".key")
                 val sealed = readRecordFile(keyFile, stem)
+                // A record that does not open is left as it was, material and
+                // metadata, never rewritten or deleted; the migration counts it.
+                val rewritten = try {
+                    transform.apply(sealed, cipher::decrypt, cipher::encrypt)
+                } catch (e: java.security.GeneralSecurityException) {
+                    continue
+                } catch (e: IllegalArgumentException) {
+                    continue
+                }
                 val metaFile = File(dir, "$stem.meta")
                 val metaText = if (filePresence(metaFile) == KeyPresence.PRESENT) readRecordFile(metaFile, stem) else null
                 val meta = metaText?.let {
@@ -577,14 +592,14 @@ class SoftwareKeyStore(
                         null
                     }
                 }
-                val rewritten = transform.apply(sealed, cipher::decrypt, cipher::encrypt)
                 if (meta != null && pinnedGeneration(metaText) == null) {
                     meta.put(GENERATION_PIN, SyncCodec.sha256Hex(sealed))
                     replaceFile(metaFile, meta.toString().toByteArray(Charsets.UTF_8))
                 }
                 replaceFile(keyFile, rewritten)
+                count++
             }
-            materials.size
+            count
         }
     }
 

@@ -60,8 +60,17 @@ fun interface AppSealRecordTransform {
 class AppSealMigration(
     private val prefs: SharedPreferences,
     private val stores: List<Store>,
-    private val transform: AppSealRecordTransform = AppSealRecordTransform.REENCRYPT
+    private val transform: AppSealRecordTransform = AppSealRecordTransform.REENCRYPT,
+    private val onIncomplete: (Incomplete) -> Unit = {}
 ) {
+    /**
+     * A [run] that left records behind: [skipped] counts, per store alias, the
+     * records that did not open and were left as they were; [failed] names the
+     * stores whose pass failed. Those stores stay unmarked and are tried again
+     * on the next run.
+     */
+    data class Incomplete(val skipped: Map<String, Int>, val failed: List<String>)
+
     /**
      * One store to move: [alias] is its cipher's key (its migrated flag is
      * [KeystoreAeadCipher.migrationScope] of it), and [reencryptAll] passes
@@ -79,27 +88,72 @@ class AppSealMigration(
 
     /**
      * Moves every store not moved yet and marks it; returns how many records
-     * were rewritten. Stops at the first store whose pass throws, leaving it
-     * and the stores after it unmarked.
+     * were rewritten.
+     *
+     * A store skips a record that does not open and leaves it as it was; the
+     * transform counts it here, and a store that skipped any stays unmarked,
+     * so its v1 records still read. A store whose pass throws stays unmarked
+     * too, and the stores after it still move. Either way [onIncomplete]
+     * reports it once the other stores are done, and then the first pass
+     * failure is thrown.
      *
      * @throws AppSealedException when no keyring is installed or it holds no
      *   data key: a pass then would write v1, and must not be marked done.
-     * @throws IOException when a moved flag cannot be stored.
+     * @throws IOException when a moved flag cannot be stored, or the first
+     *   failure of a store's pass.
      */
     suspend fun run(): Int {
         loadFlags()
         AppSealKeyring.installed()?.requireDataKey() ?: throw AppSealedException("No app keyring is installed")
         var rewritten = 0
+        val skipped = linkedMapOf<String, Int>()
+        val failed = mutableListOf<String>()
+        var firstFailure: Exception? = null
         for (store in stores) {
             val scope = KeystoreAeadCipher.migrationScope(store.alias)
             if (scope in moved()) continue
-            rewritten += store.reencryptAll(transform)
-            if (!prefs.edit().putStringSet(KEY_MIGRATED, moved() + scope).commit()) {
-                throw IOException("Cannot record the store as moved")
+            val counting = CountingTransform(transform)
+            try {
+                rewritten += store.reencryptAll(counting)
+                if (counting.failures.get() > 0) {
+                    skipped[store.alias] = counting.failures.get()
+                    continue
+                }
+                if (!prefs.edit().putStringSet(KEY_MIGRATED, moved() + scope).commit()) {
+                    throw IOException("Cannot record the store as moved")
+                }
+                KeystoreAeadCipher.markMigrated(scope)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: AppSealedException) {
+                throw e
+            } catch (e: Exception) {
+                failed += store.alias
+                if (firstFailure == null) firstFailure = e
             }
-            KeystoreAeadCipher.markMigrated(scope)
         }
+        if (skipped.isNotEmpty() || failed.isNotEmpty()) onIncomplete(Incomplete(skipped, failed))
+        firstFailure?.let { throw it }
         return rewritten
+    }
+
+    /** Passes each record to [delegate] and counts the records it could not open. */
+    private class CountingTransform(private val delegate: AppSealRecordTransform) : AppSealRecordTransform {
+        val failures = java.util.concurrent.atomic.AtomicInteger()
+
+        override fun apply(
+            record: ByteArray,
+            decrypt: (ByteArray) -> ByteArray,
+            encrypt: (ByteArray) -> ByteArray
+        ): ByteArray = try {
+            delegate.apply(record, decrypt, encrypt)
+        } catch (e: java.security.GeneralSecurityException) {
+            failures.incrementAndGet()
+            throw e
+        } catch (e: IllegalArgumentException) {
+            failures.incrementAndGet()
+            throw e
+        }
     }
 
     companion object {

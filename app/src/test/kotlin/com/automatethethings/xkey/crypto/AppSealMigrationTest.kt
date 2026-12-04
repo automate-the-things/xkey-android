@@ -295,6 +295,109 @@ class AppSealMigrationTest {
         assertFalse(KeystoreAeadCipher.isMigrated(KeystoreAeadCipher.SEAL_STORE_ALIAS))
     }
 
+    /** Flips the last byte (the GCM tag) of [file], so its record no longer opens; returns the damaged bytes. */
+    private fun damage(file: File): ByteArray {
+        val bytes = file.readBytes()
+        bytes[bytes.size - 1] = (bytes[bytes.size - 1].toInt() xor 0x01).toByte()
+        file.writeBytes(bytes)
+        return bytes
+    }
+
+    @Test
+    fun `a damaged seal store record is skipped and counted while the rest and later stores move`() = runBlocking {
+        val storeDir = File(dir, "seal_store")
+        val store = SealStore(storeDir)
+        store.put("damaged", "lost secret".toByteArray())
+        val damagedFile = storeDir.listFiles()!!.single { it.name.endsWith(".sealed") }
+        store.put("first", secret)
+        store.put("second", "another secret".toByteArray())
+        val damagedBytes = damage(damagedFile)
+        val keys = SoftwareKeyStore(context)
+        keys.put(SoftwareKey("key-1", "AES", "symmetric", 256, false, false, secret))
+        unseal()
+        val reports = mutableListOf<AppSealMigration.Incomplete>()
+
+        val rewritten = AppSealMigration(
+            prefs,
+            listOf(
+                AppSealMigration.Store(KeystoreAeadCipher.SEAL_STORE_ALIAS) { store.reencryptAll(it) },
+                AppSealMigration.Store(KeystoreAeadCipher.SOFTWARE_KEY_STORE_ALIAS) { keys.reencryptAll(it) },
+            ),
+            onIncomplete = { reports += it }
+        ).run()
+
+        assertEquals(3, rewritten)
+        assertArrayEquals(secret, store.get("first"))
+        assertArrayEquals("another secret".toByteArray(), store.get("second"))
+        val sealed = storeDir.listFiles()!!.filter { it.name.endsWith(".sealed") && it.name != damagedFile.name }
+        assertTrue(sealed.all { isV2(KeystoreAeadCipher.SEAL_STORE_ALIAS, it.readBytes()) })
+        assertArrayEquals("the damaged record is neither rewritten nor deleted", damagedBytes, damagedFile.readBytes())
+        assertFalse("a store with a skipped record stays unmarked", KeystoreAeadCipher.isMigrated(KeystoreAeadCipher.SEAL_STORE_ALIAS))
+        assertTrue("the later store moves", KeystoreAeadCipher.isMigrated(KeystoreAeadCipher.SOFTWARE_KEY_STORE_ALIAS))
+        assertArrayEquals(secret, keys.get("key-1")!!.material)
+        assertEquals(listOf(AppSealMigration.Incomplete(mapOf(KeystoreAeadCipher.SEAL_STORE_ALIAS to 1), emptyList())), reports)
+    }
+
+    @Test
+    fun `a damaged software key record is skipped and counted while the rest and later stores move`() = runBlocking {
+        val keys = SoftwareKeyStore(context)
+        keys.put(SoftwareKey("key-1", "AES", "symmetric", 256, false, false, secret))
+        val keyDir = File(context.filesDir, "software_keys")
+        val damagedFile = keyDir.listFiles()!!.single { it.name.endsWith(".key") }
+        keys.put(SoftwareKey("key-2", "HMAC", "symmetric", 256, true, false, "other material".toByteArray()))
+        val damagedBytes = damage(damagedFile)
+        val damagedMeta = File(keyDir, damagedFile.name.removeSuffix(".key") + ".meta").readBytes()
+        val storeDir = File(dir, "seal_store")
+        val store = SealStore(storeDir)
+        store.put("first", secret)
+        unseal()
+        val reports = mutableListOf<AppSealMigration.Incomplete>()
+
+        val rewritten = AppSealMigration(
+            prefs,
+            listOf(
+                AppSealMigration.Store(KeystoreAeadCipher.SOFTWARE_KEY_STORE_ALIAS) { keys.reencryptAll(it) },
+                AppSealMigration.Store(KeystoreAeadCipher.SEAL_STORE_ALIAS) { store.reencryptAll(it) },
+            ),
+            onIncomplete = { reports += it }
+        ).run()
+
+        assertEquals(2, rewritten)
+        assertArrayEquals("other material".toByteArray(), SoftwareKeyStore(context).get("key-2")!!.material)
+        val other = keyDir.listFiles()!!.single { it.name.endsWith(".key") && it.name != damagedFile.name }
+        assertTrue(isV2(KeystoreAeadCipher.SOFTWARE_KEY_STORE_ALIAS, other.readBytes()))
+        assertArrayEquals("the damaged record is neither rewritten nor deleted", damagedBytes, damagedFile.readBytes())
+        assertArrayEquals("its metadata is left alone", damagedMeta, File(keyDir, damagedFile.name.removeSuffix(".key") + ".meta").readBytes())
+        assertFalse(KeystoreAeadCipher.isMigrated(KeystoreAeadCipher.SOFTWARE_KEY_STORE_ALIAS))
+        assertTrue("the later store moves", KeystoreAeadCipher.isMigrated(KeystoreAeadCipher.SEAL_STORE_ALIAS))
+        assertTrue(isV2(KeystoreAeadCipher.SEAL_STORE_ALIAS, storeDir.listFiles()!!.single { it.name.endsWith(".sealed") }.readBytes()))
+        assertEquals(listOf(AppSealMigration.Incomplete(mapOf(KeystoreAeadCipher.SOFTWARE_KEY_STORE_ALIAS to 1), emptyList())), reports)
+    }
+
+    @Test
+    fun `a store whose pass fails does not stop the later stores and the move is reported incomplete`() = runBlocking {
+        val storeDir = File(dir, "seal_store")
+        val store = SealStore(storeDir)
+        store.put("first", secret)
+        unseal()
+        val reports = mutableListOf<AppSealMigration.Incomplete>()
+        val migration = AppSealMigration(
+            prefs,
+            listOf(
+                AppSealMigration.Store(KeystoreAeadCipher.SOFTWARE_KEY_STORE_ALIAS) { throw IOException("disk full") },
+                AppSealMigration.Store(KeystoreAeadCipher.SEAL_STORE_ALIAS) { store.reencryptAll(it) },
+            ),
+            onIncomplete = { reports += it }
+        )
+
+        assertThrows(IOException::class.java) { runBlocking { migration.run() } }
+
+        assertFalse(KeystoreAeadCipher.isMigrated(KeystoreAeadCipher.SOFTWARE_KEY_STORE_ALIAS))
+        assertTrue("the later store moves", KeystoreAeadCipher.isMigrated(KeystoreAeadCipher.SEAL_STORE_ALIAS))
+        assertTrue(isV2(KeystoreAeadCipher.SEAL_STORE_ALIAS, storeDir.listFiles()!!.single { it.name.endsWith(".sealed") }.readBytes()))
+        assertEquals(listOf(AppSealMigration.Incomplete(emptyMap(), listOf(KeystoreAeadCipher.SOFTWARE_KEY_STORE_ALIAS))), reports)
+    }
+
     /** A v1 record of [secret] under the Keystore key [alias], made with no keyring in the way. */
     private fun sealV1(alias: String): ByteArray {
         KeystoreAeadCipher(alias).encrypt(byteArrayOf(0)) // makes the key while unsealed

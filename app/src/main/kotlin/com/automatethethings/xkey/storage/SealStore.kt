@@ -136,7 +136,10 @@ class SealStore(
      * Passes every sealed secret through [transform] with this store's
      * cipher, each written back to a temporary file and renamed over it, as
      * [put] writes; returns how many were rewritten. A secret deleted during
-     * the pass is skipped. Used by [AppSealMigration] to move the store to v2.
+     * the pass is skipped, and so is one that does not open (a
+     * [java.security.GeneralSecurityException] or [IllegalArgumentException]
+     * from [transform]): it is left as it was and not counted as rewritten.
+     * Used by [AppSealMigration] to move the store to v2.
      *
      * @throws IOException if the store cannot be enumerated or a secret
      *   cannot be read or written: the secrets not reached are left as they were.
@@ -160,7 +163,16 @@ class SealStore(
                 } catch (e: java.nio.file.NoSuchFileException) {
                     continue
                 }
-                replace(file, transform.apply(record, cipher::decrypt, cipher::encrypt))
+                // A record that does not open is left as it was, never
+                // rewritten or deleted; the migration counts it.
+                val moved = try {
+                    transform.apply(record, cipher::decrypt, cipher::encrypt)
+                } catch (e: java.security.GeneralSecurityException) {
+                    continue
+                } catch (e: IllegalArgumentException) {
+                    continue
+                }
+                replace(file, moved)
                 rewritten++
             }
             rewritten
