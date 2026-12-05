@@ -126,6 +126,7 @@ class LockedActivityGuardTest {
         LockWipeRegistry.clear()
         AppLock.resetForTest()
         XKeyDatabase.closeAndClear()
+        FakeAndroidKeyStore.clear()
     }
 
     // -----------------------------------------------------------------
