@@ -26,11 +26,8 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import androidx.annotation.StringRes
 import androidx.appcompat.app.AppCompatActivity
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.lifecycleScope
 import com.automatethethings.xkey.R
-import com.automatethethings.xkey.applock.LockWipeRegistry
 import com.automatethethings.xkey.ble.XKeyGattService
 import com.automatethethings.xkey.remote.RemoteBackupClient
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
@@ -59,19 +56,6 @@ class DesktopBackupDialogs(
     private val service: () -> XKeyGattService?
 ) {
 
-    /** The lock wipes of the dialogs open now. */
-    private val openWipes = mutableSetOf<String>()
-
-    init {
-        // A dialog torn down with its activity never reports its dismiss.
-        activity.lifecycle.addObserver(LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_DESTROY) {
-                openWipes.forEach(LockWipeRegistry::unregister)
-                openWipes.clear()
-            }
-        })
-    }
-
     /** Offers create or restore, or explains that no desktop is connected. */
     fun show() {
         if (connectedService() == null) {
@@ -88,7 +72,7 @@ class DesktopBackupDialogs(
             ) { _, which -> if (which == 0) showCreate() else pickLatestAndRestore() }
             .setNegativeButton(R.string.button_cancel, null)
             .create()
-            .let { SecureScreens.show(untilLock(it)) }
+            .let { SecureScreens.show(it) }
     }
 
     private fun showCreate() {
@@ -109,7 +93,7 @@ class DesktopBackupDialogs(
             .setPositiveButton(R.string.desktop_backup_create_button, null)
             .setNegativeButton(R.string.button_cancel, null)
             .create()
-        untilLock(dialog) { wipe(password); wipe(confirm) }
+        wipeOnDismiss(dialog) { wipe(password); wipe(confirm) }
         dialog.setOnShowListener {
             dialog.getButton(DialogInterface.BUTTON_POSITIVE).setOnClickListener {
                 val include = RemoteBackupClient.Include(
@@ -185,7 +169,7 @@ class DesktopBackupDialogs(
             .setPositiveButton(R.string.desktop_backup_restore_button, null)
             .setNegativeButton(R.string.button_cancel, null)
             .create()
-        untilLock(dialog) { wipe(password) }
+        wipeOnDismiss(dialog) { wipe(password) }
         dialog.setOnShowListener {
             dialog.getButton(DialogInterface.BUTTON_POSITIVE).setOnClickListener {
                 val problem = DesktopBackupForm.checkRestore(password.text)
@@ -232,7 +216,7 @@ class DesktopBackupDialogs(
             .setMessage(lines.joinToString("\n"))
             .setPositiveButton(R.string.button_ok, null)
             .create()
-            .let { SecureScreens.show(untilLock(it)) }
+            .let { SecureScreens.show(it) }
     }
 
     /**
@@ -319,19 +303,11 @@ class DesktopBackupDialogs(
     }
 
     /**
-     * Registers [dialog] to be dismissed on a lock until it is dismissed;
-     * [onDismiss] runs on every dismiss, the lock's included. Returns [dialog].
+     * Runs [onDismiss] on every dismiss of [dialog], the lock's included
+     * ([SecureScreens.show] dismisses it on a lock).
      */
-    private fun <D : Dialog> untilLock(dialog: D, onDismiss: () -> Unit = {}): D {
-        val name = "DesktopBackupDialogs@${System.identityHashCode(dialog)}"
-        LockWipeRegistry.register(name) { dialog.dismiss() }
-        openWipes += name
-        dialog.setOnDismissListener {
-            onDismiss()
-            LockWipeRegistry.unregister(name)
-            openWipes -= name
-        }
-        return dialog
+    private fun wipeOnDismiss(dialog: Dialog, onDismiss: () -> Unit) {
+        dialog.setOnDismissListener { onDismiss() }
     }
 
     /** Copies the field's characters into a new array and wipes the field. */

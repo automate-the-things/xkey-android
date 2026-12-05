@@ -15,17 +15,31 @@
 package com.automatethethings.xkey.ui
 
 import android.app.Dialog
+import android.content.Context
+import android.content.ContextWrapper
+import android.view.View
 import android.view.Window
 import android.view.WindowManager
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.LifecycleOwner
+import com.automatethethings.xkey.applock.LockWipeRegistry
+import java.lang.ref.WeakReference
+import java.util.concurrent.atomic.AtomicLong
 
 /**
- * Keeps a screen that shows or takes a secret (a password, a PIN) out of
- * screenshots, screen recordings, casting and the recents thumbnail.
+ * Keeps a screen that shows or takes a secret (a password, a PIN, a code, a
+ * key) out of screenshots, screen recordings, casting and the recents
+ * thumbnail, and closes its dialogs when the app locks.
  *
- * A dialog is a window of its own and does not inherit its activity's
- * FLAG_SECURE, so every dialog such a screen opens goes through [show].
+ * A dialog is a window of its own: it does not inherit its activity's
+ * FLAG_SECURE, and hiding the activity's content on a lock does not hide it.
+ * So every dialog such a screen opens goes through [show], which protects
+ * the dialog's window and dismisses the dialog on the next app lock.
  */
 internal object SecureScreens {
+
+    private val shownCount = AtomicLong()
 
     /** Mark [window] FLAG_SECURE. */
     fun protect(window: Window?) {
@@ -35,10 +49,64 @@ internal object SecureScreens {
         )
     }
 
-    /** Mark [dialog]'s window FLAG_SECURE, then show it. */
-    fun <D : Dialog> show(dialog: D): D {
+    /**
+     * Mark [dialog]'s window FLAG_SECURE, show it, and dismiss it on the next
+     * app lock ([LockWipeRegistry]). On that lock [onLock] runs first, to
+     * clear what the dialog shows; the caller's dismiss listener then runs as
+     * on any dismiss. The lock's dismiss is dropped once the dialog's window
+     * goes away or its activity is destroyed. Call on the main thread.
+     */
+    fun <D : Dialog> show(dialog: D, onLock: (D) -> Unit = {}): D {
         protect(dialog.window)
         dialog.show()
+        closeOnLock(dialog, onLock)
         return dialog
+    }
+
+    private fun <D : Dialog> closeOnLock(dialog: D, onLock: (D) -> Unit) {
+        val name = "SecureScreens.dialog#${shownCount.incrementAndGet()}"
+        // Weak: a registration whose release never ran keeps no screen alive.
+        val shown = WeakReference(dialog)
+        val decor = dialog.window?.decorView
+        val owner = lifecycleOwnerOf(dialog.context)
+        lateinit var detach: View.OnAttachStateChangeListener
+        lateinit var destroy: LifecycleEventObserver
+
+        fun release() {
+            LockWipeRegistry.unregister(name)
+            decor?.removeOnAttachStateChangeListener(detach)
+            owner?.lifecycle?.removeObserver(destroy)
+        }
+
+        detach = object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(v: View) = Unit
+            override fun onViewDetachedFromWindow(v: View) = release()
+        }
+        destroy = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_DESTROY) release()
+        }
+
+        LockWipeRegistry.register(name) {
+            LockWipeRegistry.unregister(name)
+            shown.get()?.let { open ->
+                try {
+                    onLock(open)
+                } finally {
+                    open.dismiss()
+                }
+            }
+        }
+        decor?.addOnAttachStateChangeListener(detach)
+        owner?.lifecycle?.addObserver(destroy)
+    }
+
+    /** The activity (or other lifecycle owner) under [context]'s wrappers. */
+    private fun lifecycleOwnerOf(context: Context): LifecycleOwner? {
+        var at: Context? = context
+        while (at != null) {
+            if (at is LifecycleOwner) return at
+            at = (at as? ContextWrapper)?.baseContext
+        }
+        return null
     }
 }
