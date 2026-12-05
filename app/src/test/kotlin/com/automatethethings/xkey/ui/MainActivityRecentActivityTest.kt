@@ -84,6 +84,7 @@ class MainActivityRecentActivityTest {
     fun tearDown() {
         MainActivity.recentActivityClock = Clock.systemDefaultZone()
         XKeyDatabase.closeAndClear()
+        FakeAndroidKeyStore.clear()
     }
 
     /** Makes [db] the instance [XKeyDatabase.getInstance] returns. */

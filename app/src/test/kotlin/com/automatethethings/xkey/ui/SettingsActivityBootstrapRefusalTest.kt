@@ -64,6 +64,7 @@ class SettingsActivityBootstrapRefusalTest {
     @After
     fun tearDown() {
         XKeyDatabase.closeAndClear()
+        FakeAndroidKeyStore.clear()
     }
 
     private fun idleMainLooper() {

@@ -89,6 +89,7 @@ class LockWipeUiTest {
     fun tearDown() {
         PasswordManagementActivity.repositoryForTest = null
         XKeyDatabase.closeAndClear()
+        FakeAndroidKeyStore.clear()
         LockWipeRegistry.clear()
         AppLock.resetForTest()
         releaseMocks()

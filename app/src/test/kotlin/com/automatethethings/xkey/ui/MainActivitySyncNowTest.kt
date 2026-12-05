@@ -99,6 +99,7 @@ class MainActivitySyncNowTest {
     @After
     fun tearDown() {
         XKeyDatabase.closeAndClear()
+        FakeAndroidKeyStore.clear()
         DesktopKeysTestService.resetSnackbars()
     }
 

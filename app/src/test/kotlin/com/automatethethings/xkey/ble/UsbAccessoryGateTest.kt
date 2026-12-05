@@ -85,6 +85,7 @@ class UsbAccessoryGateTest {
     @After
     fun tearDown() {
         serviceScope().cancel()
+        FakeAndroidKeyStore.clear()
         releaseMocks()
     }
 
