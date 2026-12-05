@@ -41,6 +41,13 @@ internal object SecureScreens {
 
     private val shownCount = AtomicLong()
 
+    /**
+     * The release of each dialog's lock dismiss, by registration name. A
+     * dialog dismissed before its window was first attached never reports a
+     * detach, so each [show] also releases those whose dialog is gone.
+     */
+    private val releases = mutableMapOf<String, Pair<WeakReference<out Dialog>, () -> Unit>>()
+
     /** Mark [window] FLAG_SECURE. */
     fun protect(window: Window?) {
         window?.setFlags(
@@ -54,7 +61,9 @@ internal object SecureScreens {
      * app lock ([LockWipeRegistry]). On that lock [onLock] runs first, to
      * clear what the dialog shows; the caller's dismiss listener then runs as
      * on any dismiss. The lock's dismiss is dropped once the dialog's window
-     * goes away or its activity is destroyed. Call on the main thread.
+     * goes away or its activity is destroyed, or, for a dialog closed before
+     * its window was first attached, at the next [show]. Call on the main
+     * thread.
      */
     fun <D : Dialog> show(dialog: D, onLock: (D) -> Unit = {}): D {
         protect(dialog.window)
@@ -76,6 +85,7 @@ internal object SecureScreens {
             LockWipeRegistry.unregister(name)
             decor?.removeOnAttachStateChangeListener(detach)
             owner?.lifecycle?.removeObserver(destroy)
+            synchronized(releases) { releases.remove(name) }
         }
 
         detach = object : View.OnAttachStateChangeListener {
@@ -98,6 +108,11 @@ internal object SecureScreens {
         }
         decor?.addOnAttachStateChangeListener(detach)
         owner?.lifecycle?.addObserver(destroy)
+        val closed = synchronized(releases) {
+            releases.values.filter { (open, _) -> open.get()?.isShowing != true }.map { it.second }
+                .also { releases[name] = shown to ::release }
+        }
+        closed.forEach { it() }
     }
 
     /** The activity (or other lifecycle owner) under [context]'s wrappers. */

@@ -28,7 +28,13 @@ import java.io.File
  * input, plus the OATH secret entry dialog, plus every screen that shows
  * keys, codes, contacts, passkeys or PIV slots or prompts to sign; in each,
  * the number of dialog builders and bottom sheets equals the number of
- * [SecureScreens.show] calls.
+ * [SecureScreens.show] calls, and no other kind of window is opened.
+ *
+ * [SecureScreens.show] also closes the dialog on the next app lock: a dialog
+ * is a window of its own, which the lock's hiding of the screen's content
+ * does not hide. So this guard is also what keeps every secret dialog from
+ * staying readable while the app is locked ([SecureScreensLockDismissTest]
+ * covers the dismiss itself).
  */
 class SecureDialogSourceGuardTest {
 
@@ -79,6 +85,19 @@ class SecureDialogSourceGuardTest {
                 secured
             )
         }
+    }
+
+    /**
+     * A popup or a bare dialog would be a window that neither the count above
+     * nor the lock dismiss sees: a secret screen opens none.
+     */
+    @Test
+    fun noSecretScreenOpensAnotherKindOfWindow() {
+        val otherWindows = Regex("(?<![A-Za-z])(Dialog|AppCompatDialog|ComponentDialog|PopupWindow|ListPopupWindow)\\(")
+        val found = guardedFiles().flatMap { file ->
+            otherWindows.findAll(file.readText()).map { "${file.name}: ${it.value}" }.toList()
+        }
+        assertTrue("windows not shown through SecureScreens.show: $found", found.isEmpty())
     }
 
     private fun guardedFiles(): List<File> {
