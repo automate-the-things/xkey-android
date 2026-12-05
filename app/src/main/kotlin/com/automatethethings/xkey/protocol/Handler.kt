@@ -156,23 +156,84 @@ interface MessageSender {
  *   the Keystore one. Tests supply a software key.
  * @param userVerificationPrompt The biometric prompt that unlocks that key for
  *   one signature; null for the activity or [BiometricHelper] prompt.
+ *
+ * The public constructor takes no handler of its own: the method table is
+ * the real one, fixed at construction. Tests that need a method answered by
+ * a stand-in build the handler through the internal [withStandIns].
  */
-class RequestHandler(
+class RequestHandler private constructor(
     private val context: Context,
     private val keystoreManager: KeystoreManager,
     private val biometricLauncher: BiometricActivityLauncher?,
     private val sessionAuthManager: SessionAuthManager?,
-    private val pairedDeviceRepository: PairedDeviceRepository? = null,
-    private val pinManager: PinManager? = null,
-    private val pivKeyManager: PivKeyManager? = null,
-    userVerificationKey: UserVerificationKey? = null,
-    private val userVerificationPrompt: UserVerificationPrompt? = null
+    private val pairedDeviceRepository: PairedDeviceRepository?,
+    private val pinManager: PinManager?,
+    private val pivKeyManager: PivKeyManager?,
+    userVerificationKey: UserVerificationKey?,
+    private val userVerificationPrompt: UserVerificationPrompt?,
+    stubHandlers: Map<String, suspend (Request) -> Response>
 ) {
+    constructor(
+        context: Context,
+        keystoreManager: KeystoreManager,
+        biometricLauncher: BiometricActivityLauncher?,
+        sessionAuthManager: SessionAuthManager?,
+        pairedDeviceRepository: PairedDeviceRepository? = null,
+        pinManager: PinManager? = null,
+        pivKeyManager: PivKeyManager? = null,
+        userVerificationKey: UserVerificationKey? = null,
+        userVerificationPrompt: UserVerificationPrompt? = null
+    ) : this(
+        context = context,
+        keystoreManager = keystoreManager,
+        biometricLauncher = biometricLauncher,
+        sessionAuthManager = sessionAuthManager,
+        pairedDeviceRepository = pairedDeviceRepository,
+        pinManager = pinManager,
+        pivKeyManager = pivKeyManager,
+        userVerificationKey = userVerificationKey,
+        userVerificationPrompt = userVerificationPrompt,
+        stubHandlers = emptyMap()
+    )
+
     companion object {
         private const val TAG = "RequestHandler"
 
         /** The refusal message of every request a sealed app is sent. */
         const val APP_SEALED_MESSAGE = "App is sealed"
+
+        /**
+         * Tests only: a handler whose [stubHandlers] answer their methods in
+         * place of the real ones, fixed at construction into the one table.
+         * The app builds the handler through the public constructor, which
+         * takes no stand-ins. The optional managers default to null, as in
+         * the public constructor, so a test can pass a stand-in together
+         * with a real one.
+         */
+        @VisibleForTesting
+        internal fun withStandIns(
+            context: Context,
+            keystoreManager: KeystoreManager,
+            biometricLauncher: BiometricActivityLauncher?,
+            sessionAuthManager: SessionAuthManager?,
+            pairedDeviceRepository: PairedDeviceRepository? = null,
+            pinManager: PinManager? = null,
+            pivKeyManager: PivKeyManager? = null,
+            userVerificationKey: UserVerificationKey? = null,
+            userVerificationPrompt: UserVerificationPrompt? = null,
+            stubHandlers: Map<String, suspend (Request) -> Response>
+        ): RequestHandler = RequestHandler(
+            context = context,
+            keystoreManager = keystoreManager,
+            biometricLauncher = biometricLauncher,
+            sessionAuthManager = sessionAuthManager,
+            pairedDeviceRepository = pairedDeviceRepository,
+            pinManager = pinManager,
+            pivKeyManager = pivKeyManager,
+            userVerificationKey = userVerificationKey,
+            userVerificationPrompt = userVerificationPrompt,
+            stubHandlers = stubHandlers
+        )
 
         /** keyType of a key-use audit entry whose key has no stored metadata. */
         const val AUDIT_KEY_TYPE_UNKNOWN = "unknown"
@@ -212,12 +273,6 @@ class RequestHandler(
 
         /** The refusal a stored-secret read gets while the app is locked. */
         const val APP_LOCKED_MESSAGE = "phone app is locked"
-
-        /**
-         * Whether a paired desktop may read stored secrets while the app is
-         * locked. Always false: the app-lock policy will set it.
-         */
-        private const val ALLOW_REQUESTS_WHILE_LOCKED = false
 
         private const val METHOD_SIGN = "sign"
         private const val METHOD_DELETE_KEY = "deleteKey"
@@ -285,10 +340,6 @@ class RequestHandler(
      */
     @VisibleForTesting
     internal var promptHost: PromptHost = PromptActivityTracker
-
-    /** Test hook: a handler answering a method in place of its own. The app never sets one. */
-    @VisibleForTesting
-    internal val handlerOverrides = java.util.concurrent.ConcurrentHashMap<String, suspend (Request) -> Response>()
 
     // BiometricNotificationHelper for lock screen notifications
     private val biometricNotificationHelper = BiometricNotificationHelper(context)
@@ -445,7 +496,7 @@ class RequestHandler(
         MethodNames.LOCAL_SHARE_PUBLIC_KEY to ::handleSharePublicKey,
         MethodNames.LOCAL_SHARE_SYMMETRIC to ::handleShareSymmetric,
         MethodNames.LOCAL_IMPORT_SHARED_KEY to ::handleImportSharedKey
-    )
+    ) + stubHandlers
 
     /**
      * Updates the biometric settings used for authentication decisions.
@@ -688,7 +739,6 @@ class RequestHandler(
      * locks finishes.
      */
     private fun requireAppUnlocked(request: Request) {
-        if (ALLOW_REQUESTS_WHILE_LOCKED) return
         if (request.method in LOCKED_REFUSED_METHODS && AppLockState.isLocked) throw AppLockedException()
     }
 
@@ -725,7 +775,7 @@ class RequestHandler(
     private suspend fun dispatch(request: Request): Response {
         Log.d(TAG, "Handling request: id=${request.id}, method=${request.method}")
 
-        val handler = handlerOverrides[request.method] ?: handlers[request.method]
+        val handler = handlers[request.method]
         if (handler == null) {
             Log.w(TAG, "Unknown method: ${request.method}")
             return Response.error(

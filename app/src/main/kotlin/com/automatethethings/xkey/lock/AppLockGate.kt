@@ -28,6 +28,7 @@ import android.view.KeyEvent
 import android.view.KeyboardShortcutGroup
 import android.view.Menu
 import android.view.MotionEvent
+import android.view.View
 import android.view.Window
 import androidx.core.content.ContextCompat
 import com.automatethethings.xkey.credential.ui.CredentialSelectorActivity
@@ -36,6 +37,8 @@ import com.automatethethings.xkey.ui.CryptoSigningActivity
 import com.automatethethings.xkey.ui.TransparentBiometricActivity
 import com.automatethethings.xkey.ui.UnsealActivity
 import java.lang.ref.WeakReference
+import java.util.Collections
+import java.util.WeakHashMap
 import kotlin.reflect.KClass
 
 /**
@@ -47,6 +50,18 @@ import kotlin.reflect.KClass
  *   starts [AppLockActivity] over itself. The gated activity is not finished
  *   or blocked: it stays created under the lock screen, so intents it handles
  *   (a USB accessory attach on MainActivity) still run.
+ * - While the app is locked, a gated activity that is started (on screen, or
+ *   about to be) has its content view hidden: when it starts or resumes
+ *   locked, and at the moment of a lock while it is shown, including when it
+ *   is paused under a translucent prompt. A lock made on the main thread
+ *   hides it at once; a lock from another thread hides it by the next
+ *   main-thread turn. So no key, code, entry or contact is drawn before or
+ *   behind the lock screen. The content comes back when it resumes unlocked
+ *   or the app unlocks.
+ * - Only the content view is hidden here. A dialog is a window of its own:
+ *   every dialog a secret screen opens goes through
+ *   [com.automatethethings.xkey.ui.SecureScreens.show], which dismisses it on
+ *   the lock ([com.automatethethings.xkey.applock.LockWipeRegistry]).
  * - A touch or key on a gated activity's window counts as user activity
  *   ([AppLockMachine.touch]).
  * - Every activity start runs [AppLockMachine.checkIdle], so a timeout that
@@ -130,7 +145,24 @@ object AppLockGate : Application.ActivityLifecycleCallbacks {
         screenOffRegistered = false
     }
 
+    /**
+     * The gated activities between start and stop, which may be on screen.
+     * Read and written on the main thread only.
+     */
+    private val shown = mutableListOf<WeakReference<Activity>>()
+
+    /** The content views this gate hid; only these are shown again on unlock. */
+    private val hidden: MutableSet<View> = Collections.newSetFromMap(WeakHashMap())
+
     private val onLockTransition: (LockTransition) -> Unit = { transition ->
+        // Hide at once when the lock is made on the main thread; a lock from
+        // another thread hides by the next main-thread turn, so content may
+        // still be drawn until then.
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            syncShownContent()
+        } else {
+            handler.post { syncShownContent() }
+        }
         if (transition.state == AppLockState.LOCKED) handler.post { gateFront() }
     }
 
@@ -150,12 +182,17 @@ object AppLockGate : Application.ActivityLifecycleCallbacks {
     override fun onActivityStarted(activity: Activity) {
         AppSeal.checkTimeout()
         AppLock.machine.checkIdle()
+        if (!isGated(activity)) return
+        if (shown.none { it.get() === activity }) shown += WeakReference(activity)
+        watch(AppLock.machine)
+        syncContent(activity)
     }
 
     override fun onActivityResumed(activity: Activity) {
         if (!isGated(activity)) return
         front = WeakReference(activity)
         watch(AppLock.machine)
+        syncContent(activity)
         AppSeal.addListener(onSeal)
         if (AppSeal.isSealed || AppLock.machine.isLocked) {
             showLockScreen(activity)
@@ -168,14 +205,45 @@ object AppLockGate : Application.ActivityLifecycleCallbacks {
         if (front?.get() !== activity) return
         front = null
         handler.removeCallbacks(idleCheck)
-        watch(null)
     }
 
-    override fun onActivityStopped(activity: Activity) = Unit
+    override fun onActivityStopped(activity: Activity) = forget(activity)
 
     override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit
 
-    override fun onActivityDestroyed(activity: Activity) = Unit
+    override fun onActivityDestroyed(activity: Activity) = forget(activity)
+
+    /** Drops [activity]; stops listening once no gated activity is started. */
+    private fun forget(activity: Activity) {
+        shown.removeAll { it.get().let { other -> other == null || other === activity } }
+        if (front?.get() === activity) {
+            front = null
+            handler.removeCallbacks(idleCheck)
+        }
+        if (shown.isEmpty() && front == null) watch(null)
+    }
+
+    private fun syncShownContent() {
+        shown.toList().forEach { it.get()?.let(::syncContent) }
+    }
+
+    /**
+     * Hides [activity]'s content view while the app is locked, and shows it
+     * again once unlocked if this gate hid it. The window and its decor stay,
+     * so the activity keeps running under the lock screen; only what it draws
+     * is not shown.
+     */
+    private fun syncContent(activity: Activity) {
+        val content = activity.window?.decorView?.findViewById<View>(android.R.id.content) ?: return
+        if (AppLock.machine.isLocked) {
+            if (content.visibility == View.VISIBLE) {
+                content.visibility = View.INVISIBLE
+                hidden += content
+            }
+        } else if (hidden.remove(content)) {
+            content.visibility = View.VISIBLE
+        }
+    }
 
     private fun watch(machine: AppLockMachine?) {
         if (watched === machine) return

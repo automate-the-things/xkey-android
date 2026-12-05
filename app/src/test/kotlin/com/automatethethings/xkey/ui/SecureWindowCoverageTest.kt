@@ -62,6 +62,7 @@ class SecureWindowCoverageTest {
     @After
     fun tearDown() {
         XKeyDatabase.closeAndClear()
+        FakeAndroidKeyStore.clear()
     }
 
     @Test

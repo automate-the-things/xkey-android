@@ -1313,6 +1313,14 @@ jobs:
       - name: CI main push proof tests
         if: ${{ steps.hold.outputs.reason == '' }}   # v1.67
         run: python3 -I scripts/testdata/main-proof-tests.py .github/workflows/ci.yml Makefile
+      # The CI Gate name and the trigger list (ci-template v1.81.1).
+      - name: CI trigger and gate name tests
+        if: ${{ steps.hold.outputs.reason == '' }}   # v1.67
+        run: python3 -I scripts/testdata/ci-trigger-gate-name-tests.py .github/workflows/ci.yml
+      # A task:ready removal starts no review (code-review v5.15.2).
+      - name: Code review label-removal tests (v5.15.2)
+        if: ${{ steps.hold.outputs.reason == '' }}   # v1.67
+        run: python3 -I scripts/testdata/code-review-v5152-tests.py .github/workflows/code-review.yml
 
   # Every stage runs in the project's own devcontainer image and no other.
   # Each job below pulls the toolchain image from the registry cache by

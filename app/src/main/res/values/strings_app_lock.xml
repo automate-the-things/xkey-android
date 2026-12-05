@@ -45,6 +45,6 @@
         <item quantity="one">%d hour</item>
         <item quantity="other">%d hours</item>
     </plurals>
-    <string name="app_seal_on_reboot_title">Seal on reboot</string>
-    <string name="app_seal_on_reboot_desc">After the phone restarts, xKey serves nothing until you unseal it with your screen lock</string>
+    <string name="app_seal_on_reboot_title">Seal on restart</string>
+    <string name="app_seal_on_reboot_desc">Whenever xKey restarts, including after the phone restarts, xKey serves nothing until you unseal it with your screen lock</string>
 </resources>

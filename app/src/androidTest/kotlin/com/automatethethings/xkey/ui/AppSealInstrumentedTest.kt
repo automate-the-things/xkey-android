@@ -15,15 +15,24 @@
 
 package com.automatethethings.xkey.ui
 
+import android.accessibilityservice.AccessibilityServiceInfo
 import android.app.Activity
 import android.app.KeyguardManager
 import android.content.Context
 import android.os.Build
+import android.os.ParcelFileDescriptor
+import android.os.SystemClock
 import android.provider.Settings
+import android.util.Log
+import android.view.accessibility.AccessibilityNodeInfo
+import android.widget.EditText
 import androidx.test.core.app.ActivityScenario
 import androidx.test.espresso.Espresso.onView
 import androidx.test.espresso.Espresso.openActionBarOverflowOrOptionsMenu
 import androidx.test.espresso.action.ViewActions.click
+import androidx.test.espresso.assertion.ViewAssertions.matches
+import androidx.test.espresso.matcher.ViewMatchers.isDisplayed
+import androidx.test.espresso.matcher.ViewMatchers.withId
 import androidx.test.espresso.matcher.ViewMatchers.withText
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -31,7 +40,7 @@ import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
 import androidx.test.runner.lifecycle.Stage
 import androidx.test.uiautomator.By
 import androidx.test.uiautomator.UiDevice
-import androidx.test.uiautomator.Until
+import androidx.test.uiautomator.UiObject2
 import com.automatethethings.xkey.R
 import com.automatethethings.xkey.XKeyApplication
 import com.automatethethings.xkey.XKeyTestRunner
@@ -48,6 +57,7 @@ import com.automatethethings.xkey.protocol.Response
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeFalse
@@ -91,7 +101,12 @@ class AppSealInstrumentedTest {
         scenario?.close()
         XKeyTestRunner.keepAppUnlocked = true
         AppLock.machine.unlocked()
-        if (pinSet) shell("locksettings clear --old $PIN")
+        if (pinSet) {
+            // A run that failed after the seal leaves the app sealed; removing
+            // the PIN then strands the keyring, so reset it first.
+            resetIfStillSealed(context)
+            shell("locksettings clear --old $PIN")
+        }
     }
 
     @Test
@@ -107,8 +122,7 @@ class AppSealInstrumentedTest {
         AppLock.machine.unlocked()
         scenario = ActivityScenario.launch(MainActivity::class.java)
         awaitResumed(MainActivity::class.java)
-        openActionBarOverflowOrOptionsMenu(context)
-        onView(withText(R.string.app_seal_action)).perform(click())
+        pickSealAction()
         onView(withText(R.string.app_seal_confirm_button)).perform(click())
 
         awaitResumed(UnsealActivity::class.java)
@@ -119,10 +133,9 @@ class AppSealInstrumentedTest {
         assertEquals("App is sealed", refused?.message)
 
         val device = UiDevice.getInstance(instrumentation)
-        val field = device.wait(Until.findObject(By.res(SYSTEM_UI, CREDENTIAL_FIELD)), PROMPT_TIMEOUT_MS)
-        assumeTrue("the credential screen did not show its PIN field", field != null)
-        field.text = PIN
-        device.pressEnter()
+        val entry = enterCredential(device, PIN)
+        assertNotNull("the credential screen did not show; windows: ${describeWindows()}", entry)
+        Log.i(TAG, "PIN entered through $entry")
 
         awaitCondition("the PIN did not unseal the app", PROMPT_TIMEOUT_MS) { !AppSeal.isSealed }
         assertTrue(!AppLock.machine.isLocked)
@@ -141,6 +154,22 @@ class AppSealInstrumentedTest {
         }
         assumeTrue("the app has no keyring", AppSealKeyring.installed() != null)
         assumeFalse("the app is already sealed", AppSeal.isSealed)
+    }
+
+    /**
+     * Picks Seal xKey from the main screen's toolbar: as an action when the
+     * toolbar has room for it, else from its overflow menu.
+     */
+    private fun pickSealAction() {
+        val shownAsAction = runCatching {
+            onView(withId(R.id.action_seal)).check(matches(isDisplayed()))
+        }.isSuccess
+        if (shownAsAction) {
+            onView(withId(R.id.action_seal)).perform(click())
+        } else {
+            openActionBarOverflowOrOptionsMenu(context)
+            onView(withText(R.string.app_seal_action)).perform(click())
+        }
     }
 
     private fun call(handler: RequestHandler): Response =
@@ -162,15 +191,175 @@ class AppSealInstrumentedTest {
         instrumentation.uiAutomation.executeShellCommand(command).close()
     }
 
+    /** How [enterCredential] put the PIN into the credential screen. */
+    enum class CredentialEntry {
+        /** Set as the text of the screen's PIN field. */
+        FIELD,
+
+        /** Typed into the focused System UI window with `input text`. */
+        SHELL_INPUT,
+    }
+
     companion object {
         const val PIN = "1357"
+        private const val TAG = "AppSealInstrumentedTest"
         private const val SYSTEM_UI = "com.android.systemui"
         private const val CREDENTIAL_FIELD = "lockPassword"
         private const val PROMPT_TIMEOUT_MS = 15_000L
+        private const val POLL_MS = 250L
+        private const val TREE_MAX_DEPTH = 10
+        private const val TREE_MAX_NODES = 80
+
+        /**
+         * Enters [pin] on the system device-credential screen and presses
+         * Enter. The PIN field is used when one is found ([findCredentialField]);
+         * the credential screen of newer releases exposes no editable node, so
+         * when none is found but a System UI window is showing (the prompt is
+         * up), the PIN is typed into it with `input text` instead. Returns the
+         * path used, or null when no credential screen showed. Whether the PIN
+         * was taken is for the caller to check: the app unseals.
+         */
+        fun enterCredential(device: UiDevice, pin: String): CredentialEntry? {
+            require(pin.isNotEmpty() && pin.all { it.isDigit() }) { "the PIN must be digits" }
+            val field = findCredentialField(device, PROMPT_TIMEOUT_MS)
+            if (field != null) {
+                field.text = pin
+                device.pressEnter()
+                return CredentialEntry.FIELD
+            }
+            if (!systemUiWindowShowing()) return null
+            shellToEnd("input text $pin")
+            device.pressEnter()
+            return CredentialEntry.SHELL_INPUT
+        }
+
+        /** True when a System UI window is on screen. */
+        private fun systemUiWindowShowing(): Boolean {
+            retrieveAllWindows()
+            val windows = runCatching { InstrumentationRegistry.getInstrumentation().uiAutomation.windows }
+                .getOrElse { return false }
+            return windows.any { it.root?.packageName == SYSTEM_UI }
+        }
+
+        /** Runs a shell command and waits for it to finish by reading its output to the end. */
+        private fun shellToEnd(command: String) {
+            val output = InstrumentationRegistry.getInstrumentation().uiAutomation.executeShellCommand(command)
+            ParcelFileDescriptor.AutoCloseInputStream(output).use { it.readBytes() }
+        }
 
         /** True on the Android emulator, never on a phone. */
         fun isEmulator(): Boolean =
             Build.HARDWARE == "ranchu" || Build.HARDWARE == "goldfish" ||
                 Build.PRODUCT.startsWith("sdk_") || Build.FINGERPRINT.startsWith("generic")
+
+        /**
+         * The PIN field of the system device-credential screen, or null after
+         * [timeoutMs]. The `lockPassword` id of older releases is tried first,
+         * then the focused EditText of a System UI window, then any EditText
+         * of one: the credential screen of newer releases names its field
+         * otherwise. That screen is a separate, secure window that is not the
+         * active one, so every window is searched. A miss logs what each window
+         * holds ([describeWindows]), so the next run names the field.
+         */
+        fun findCredentialField(device: UiDevice, timeoutMs: Long): UiObject2? {
+            retrieveAllWindows()
+            val selectors = listOf(
+                By.res(SYSTEM_UI, CREDENTIAL_FIELD),
+                By.clazz(EditText::class.java).pkg(SYSTEM_UI).focused(true),
+                By.clazz(EditText::class.java).pkg(SYSTEM_UI),
+            )
+            val deadline = SystemClock.uptimeMillis() + timeoutMs
+            while (true) {
+                for (selector in selectors) {
+                    device.findObject(selector)?.let { return it }
+                }
+                if (SystemClock.uptimeMillis() >= deadline) break
+                SystemClock.sleep(POLL_MS)
+            }
+            Log.w(TAG, "no credential field found; windows: ${describeWindows()}")
+            return null
+        }
+
+        /**
+         * Each window's type, title and package, and the class and resource
+         * id of its first editable field. The node tree of each System UI
+         * window is logged too ([logNodeTree]), so a run that finds no field
+         * shows what the credential screen holds.
+         */
+        fun describeWindows(): String {
+            retrieveAllWindows()
+            val windows = runCatching { InstrumentationRegistry.getInstrumentation().uiAutomation.windows }
+                .getOrElse { return "unavailable (${it.message})" }
+            if (windows.isEmpty()) return "none"
+            return windows.joinToString("; ") { window ->
+                val root = window.root
+                val field = root?.let { firstEditable(it) }
+                if (root?.packageName == SYSTEM_UI) logNodeTree(root)
+                "type=${window.type} title=${window.title} pkg=${root?.packageName} " +
+                    "field=${field?.className}#${field?.viewIdResourceName}"
+            }
+        }
+
+        /**
+         * Logs a window's accessibility nodes, depth first, one line each:
+         * class, resource id, text length (never the text), editable and
+         * focused. At most [TREE_MAX_NODES] nodes to depth [TREE_MAX_DEPTH].
+         */
+        private fun logNodeTree(root: AccessibilityNodeInfo) {
+            val stack = ArrayDeque<Pair<AccessibilityNodeInfo, Int>>()
+            stack.addLast(root to 0)
+            var logged = 0
+            while (stack.isNotEmpty() && logged < TREE_MAX_NODES) {
+                val (node, depth) = stack.removeLast()
+                Log.w(
+                    TAG,
+                    "node ${"  ".repeat(depth)}${node.className}#${node.viewIdResourceName} " +
+                        "textLength=${node.text?.length ?: 0} editable=${node.isEditable} focused=${node.isFocused}",
+                )
+                logged++
+                if (depth < TREE_MAX_DEPTH) {
+                    for (i in node.childCount - 1 downTo 0) node.getChild(i)?.let { stack.addLast(it to depth + 1) }
+                }
+            }
+            if (stack.isNotEmpty()) Log.w(TAG, "node tree cut at $TREE_MAX_NODES nodes")
+        }
+
+        /** Lets the test's UiAutomation see every interactive window, not only the active one. */
+        private fun retrieveAllWindows() {
+            val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
+            val info = automation.serviceInfo ?: return
+            val flag = AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
+            if (info.flags and flag == 0) {
+                info.flags = info.flags or flag
+                automation.serviceInfo = info
+            }
+        }
+
+        private fun firstEditable(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+            val queue = ArrayDeque<AccessibilityNodeInfo>()
+            queue.addLast(root)
+            while (queue.isNotEmpty()) {
+                val node = queue.removeFirst()
+                if (node.isEditable || node.className == EditText::class.java.name) return node
+                for (i in 0 until node.childCount) node.getChild(i)?.let { queue.addLast(it) }
+            }
+            return null
+        }
+
+        /**
+         * Resets the app seal when a test ends with the app still sealed: the
+         * test's PIN is about to be removed, which destroys the credential key,
+         * so the sealed data key can never be opened again. The keyring is
+         * deleted and forgotten, so the next run makes a new one instead of
+         * skipping as already sealed.
+         */
+        fun resetIfStillSealed(context: Context) {
+            if (!AppSeal.isSealed) return
+            Log.w(TAG, "the app is still sealed at the end of the test; resetting its keyring")
+            runCatching {
+                File(context.noBackupFilesDir, XKeyApplication.APP_SEAL_DIR).deleteRecursively()
+            }.onFailure { Log.w(TAG, "could not delete the keyring", it) }
+            AppSealKeyring.uninstallForTest()
+        }
     }
 }

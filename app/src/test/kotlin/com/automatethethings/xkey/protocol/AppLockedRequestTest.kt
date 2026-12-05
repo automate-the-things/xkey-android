@@ -101,19 +101,19 @@ class AppLockedRequestTest {
         every { context.getSystemService(NotificationManager::class.java) } returns
             mockk<NotificationManager>(relaxed = true)
 
-        handler = RequestHandler(
+        handler = RequestHandler.withStandIns(
             context = context,
             keystoreManager = mockk<KeystoreManager>(relaxed = true),
             biometricLauncher = null,
-            sessionAuthManager = null
+            sessionAuthManager = null,
+            stubHandlers = (REFUSED + SERVED).associateWith<String, suspend (Request) -> Response> { _ ->
+                { request ->
+                    called += request.method
+                    Response.success(request.id, JSONObject().put("ok", true))
+                }
+            }
         )
         handler.setConnectedDevicePublicKeyHex(PEER)
-        for (method in REFUSED + SERVED) {
-            handler.handlerOverrides[method] = { request ->
-                called += request.method
-                Response.success(request.id, JSONObject().put("ok", true))
-            }
-        }
         LockWipeRegistry.clear()
         unlockAppLockForTest()
     }
@@ -189,6 +189,40 @@ class AppLockedRequestTest {
         assertNull(call(MethodNames.LOCAL_OATH_LIST).error)
         assertEquals(listOf(MethodNames.LOCAL_OATH_LIST), called)
         assertEquals("an unlock wipes nothing", 1, wipes)
+    }
+
+    @Test
+    fun `from process start, with no lock call, each stored-secret read is refused and its handler never runs`() = runTest {
+        startProcess()
+
+        for (method in RequestHandler.LOCKED_REFUSED_METHODS) {
+            val response = call(method)
+            assertEquals("$method code", ErrorCodes.OPERATION_DENIED, response.error?.code)
+            assertEquals("$method message", "phone app is locked", response.error?.message)
+            assertNull("$method result", response.result)
+        }
+
+        assertEquals(emptyList<String>(), called)
+    }
+
+    @Test
+    fun `from process start, the first unlock lets the same requests reach their handlers`() = runTest {
+        startProcess()
+        assertEquals(ErrorCodes.OPERATION_DENIED, call(MethodNames.LOCAL_OATH_LIST).error?.code)
+
+        assertTrue(AppLock.machine.unlocked())
+
+        for (method in RequestHandler.LOCKED_REFUSED_METHODS) {
+            assertNull("$method error", call(method).error)
+        }
+        assertEquals(RequestHandler.LOCKED_REFUSED_METHODS.toList(), called)
+    }
+
+    /** The app lock as a new process finds it: a fresh machine, never locked or unlocked by a call. */
+    private fun startProcess() {
+        AppLock.resetForTest { 0L }
+        assertTrue(AppLockState.isLocked)
+        assertEquals(LockReason.START, AppLock.machine.lockReason)
     }
 
     @Test
