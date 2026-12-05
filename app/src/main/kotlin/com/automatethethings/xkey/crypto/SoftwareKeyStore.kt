@@ -525,10 +525,91 @@ class SoftwareKeyStore(
         if (KeyPresence.UNREADABLE in files) throw KeyPresenceUnreadableException(keyId, null)
         return when {
             // A file that stats but cannot be read is unreadable, never an
-            // IOException out of a delete (#255 verify r2z).
-            files[0] == KeyPresence.PRESENT -> SyncCodec.sha256Hex(readRecordFile(keyFile, keyId))
+            // IOException out of a delete (#255 verify r2z). A record
+            // [reencryptAll] rewrote keeps the generation it had before.
+            files[0] == KeyPresence.PRESENT ->
+                (if (files[1] == KeyPresence.PRESENT) pinnedGeneration(readRecordFile(metaFile, keyId)) else null)
+                    ?: SyncCodec.sha256Hex(readRecordFile(keyFile, keyId))
             files[1] == KeyPresence.PRESENT -> METADATA_ONLY + SyncCodec.sha256Hex(readRecordFile(metaFile, keyId))
             else -> null
+        }
+    }
+
+    /** The generation a record's metadata [text] pins ([reencryptAll]), or null. */
+    private fun pinnedGeneration(text: ByteArray): String? =
+        try {
+            JSONObject(text.toString(Charsets.UTF_8)).optString(GENERATION_PIN).takeIf { it.isNotEmpty() }
+        } catch (e: org.json.JSONException) {
+            null
+        }
+
+    /**
+     * Passes every record's material through [transform] with this store's
+     * cipher; returns how many were rewritten. Used by [AppSealMigration] to
+     * move the store to v2. The whole pass is one [recordChange], so no read
+     * or scan from any instance runs in it.
+     *
+     * Each material file is written to a temporary file and renamed over the
+     * old one, so a record is either as it was or rewritten. A record keeps
+     * its [generation]: before its material is replaced, its metadata (when
+     * it parses) pins the generation it had, so a delete recorded against
+     * that generation still deletes it. [put] writes metadata with no pin,
+     * so a key stored again has a new generation as before.
+     *
+     * A record whose material does not open (a
+     * [java.security.GeneralSecurityException] or [IllegalArgumentException]
+     * from [transform]) is skipped: its files are left as they were and it is
+     * not counted as rewritten.
+     *
+     * @throws KeyPresenceUnreadableException if a record cannot be read.
+     * @throws java.io.IOException if a record cannot be written: the records
+     *   not reached are left as they were.
+     */
+    fun reencryptAll(transform: AppSealRecordTransform): Int {
+        migrateLegacyRecords()
+        return recordChange {
+            val materials = (dir.listFiles() ?: throw java.io.IOException("Cannot list the software key store"))
+                .filter { it.name.endsWith(".key") }.sortedBy { it.name }
+            var count = 0
+            for (keyFile in materials) {
+                val stem = keyFile.name.removeSuffix(".key")
+                val sealed = readRecordFile(keyFile, stem)
+                // A record that does not open is left as it was, material and
+                // metadata, never rewritten or deleted; the migration counts it.
+                val rewritten = try {
+                    transform.apply(sealed, cipher::decrypt, cipher::encrypt)
+                } catch (e: java.security.GeneralSecurityException) {
+                    continue
+                } catch (e: IllegalArgumentException) {
+                    continue
+                }
+                val metaFile = File(dir, "$stem.meta")
+                val metaText = if (filePresence(metaFile) == KeyPresence.PRESENT) readRecordFile(metaFile, stem) else null
+                val meta = metaText?.let {
+                    try {
+                        JSONObject(it.toString(Charsets.UTF_8))
+                    } catch (e: org.json.JSONException) {
+                        null
+                    }
+                }
+                if (meta != null && pinnedGeneration(metaText) == null) {
+                    meta.put(GENERATION_PIN, SyncCodec.sha256Hex(sealed))
+                    replaceFile(metaFile, meta.toString().toByteArray(Charsets.UTF_8))
+                }
+                replaceFile(keyFile, rewritten)
+                count++
+            }
+            count
+        }
+    }
+
+    /** Writes [bytes] to a temporary file beside [target] and renames it over [target]. */
+    private fun replaceFile(target: File, bytes: ByteArray) {
+        val temp = File(dir, target.name + ".tmp")
+        writeFile(temp, bytes)
+        if (!rename(temp, target)) {
+            unlink(temp)
+            throw java.io.IOException("Cannot replace a software key record")
         }
     }
 
@@ -659,6 +740,9 @@ class SoftwareKeyStore(
          * alike, so no write takes an id the reader rejects.
          */
         fun isValidKeyId(keyId: String): Boolean = keyId.isNotEmpty()
+
+        /** The metadata field [reencryptAll] pins a record's generation in. */
+        private const val GENERATION_PIN = "generation"
 
         /** Prefix of a metadata-only record's [generation]. */
         const val METADATA_ONLY = "meta-only:"

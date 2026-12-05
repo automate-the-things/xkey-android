@@ -694,7 +694,7 @@ def section_u(src, v, ev):
                 where = f"{'fork' if fork else 'same repository'}, {'GitHub' if server == v.GH else 'Gitea'}"
                 if server == v.GH and not fork:
                     check(ran["review"] and names["review"] == REQUIRED and did and folded["gate"] and not folded["review"]
-                          and not ran["gate"] and not ran["review-opencode"],
+                          and not ran["gate"] and (label == "agent:opencode" or not ran["review-opencode"]),  # LOCAL: v5.15.1 runs the opencode job when agent:opencode is removed
                           f"U4 {label} removed ({where}): the codex job runs as {REQUIRED}, gate steps only, "
                           f"no Codex round ({ran}, {folded}, {names})")
                 else:

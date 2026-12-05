@@ -1,24 +1,38 @@
 package com.automatethethings.xkey
 
 import android.app.Application
+import android.app.KeyguardManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
 import android.os.Build
+import android.provider.Settings
+import android.util.Log
 import androidx.annotation.RequiresApi
 import com.automatethethings.xkey.applock.AppLockState
 import com.automatethethings.xkey.applock.LockWipeRegistry
 import com.automatethethings.xkey.audit.AuditLogger
+import com.automatethethings.xkey.ble.XKeyGattService
+import com.automatethethings.xkey.crypto.AppSealKeyring
+import com.automatethethings.xkey.crypto.AppSealMigration
+import com.automatethethings.xkey.crypto.KeystoreAeadCipher
 import com.automatethethings.xkey.crypto.KeystorePqcBackend
 import com.automatethethings.xkey.crypto.PqcHardware
 import com.automatethethings.xkey.crypto.PqcSoftwareKeyStore
+import com.automatethethings.xkey.crypto.SoftwareKeyStore
 import com.automatethethings.xkey.lock.AppLock
 import com.automatethethings.xkey.lock.AppLockGate
+import com.automatethethings.xkey.lock.AppSeal
+import com.automatethethings.xkey.oath.OathSecretManager
+import com.automatethethings.xkey.password.PasswordRepository
+import com.automatethethings.xkey.settings.AppLockSettingsData
 import com.automatethethings.xkey.settings.AppLockSettingsRepository
+import com.automatethethings.xkey.settings.AppSealStartupSettings
 import com.automatethethings.xkey.settings.PairedDeviceGrantCleanup
 import com.automatethethings.xkey.settings.PairedDeviceRepository
 import com.automatethethings.xkey.storage.KeyPolicyStore
+import com.automatethethings.xkey.storage.SealStore
 import com.automatethethings.xkey.storage.XKeyDatabase
 import com.automatethethings.xkey.ui.ClipboardFocusRetry
 import com.automatethethings.xkey.ui.PromptActivityTracker
@@ -26,6 +40,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import java.io.File
 
 /**
  * xKey Application class.
@@ -45,6 +60,8 @@ class XKeyApplication : Application() {
         AppLockGate.registerScreenOffReceiver(this)
         createNotificationChannels()
         initializeAuditLogger()
+        // Before any store is read: their v2 records need the installed keyring.
+        startAppSeal()
         registerPqcSoftwareStore(this)
         registerPqcHardware()
         registerGrantCleanup()
@@ -90,9 +107,89 @@ class XKeyApplication : Application() {
      */
     private fun followAppLockSettings() {
         val repository = AppLockSettingsRepository(this)
+        val startupCopy = AppSealStartupSettings(this)
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
-            repository.settingsFlow.collect { it.applyTo(AppLock.machine) }
+            repository.settingsFlow.collect {
+                it.applyTo(AppLock.machine)
+                it.applyToSeal()
+                // Keeps the copy start-up reads in step, and fills it for
+                // values saved before the copy existed.
+                startupCopy.write(it)
+            }
         }
+    }
+
+    /**
+     * Starts the app seal. A keyring on disk is installed now, before any store
+     * reads a record, and resumes unsealed unless the device rebooted with seal
+     * on reboot on. With none and a screen lock set, one is created in the
+     * background; with no screen lock nothing is installed and every store
+     * keeps its v1 records. Each unseal moves the stores still on v1 records.
+     * The seal timeout and seal on reboot come from their synchronous copy;
+     * with no copy yet the defaults (both off) apply until the settings
+     * collector reads the DataStore.
+     */
+    private fun startAppSeal() {
+        val settings = runCatching { AppSealStartupSettings(this).read() }
+            .onFailure { Log.w(TAG, "app seal settings: ${it.javaClass.simpleName}") }
+            .getOrNull()
+        settings?.applyToSeal()
+        val sealOnReboot = settings?.sealOnReboot ?: AppLockSettingsData().sealOnReboot
+        val bootCount = Settings.Global.getInt(contentResolver, Settings.Global.BOOT_COUNT, 0)
+        val keyguard = getSystemService(KeyguardManager::class.java)
+        val keyring = AppSealKeyring(
+            File(noBackupFilesDir, APP_SEAL_DIR),
+            bootCount = { bootCount },
+            screenLockSet = { keyguard?.isDeviceSecure == true }
+        )
+        val migration = AppSealMigration(
+            getSharedPreferences(APP_SEAL_PREFS, MODE_PRIVATE),
+            appSealStores(),
+            onIncomplete = { AuditLogger.logAppSealMoveIncomplete(it.skipped, it.failed) }
+        )
+        runCatching { migration.loadFlags() }
+            .onFailure { Log.w(TAG, "app seal flags: ${it.javaClass.simpleName}") }
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        AppSeal.addListener { sealed, _ ->
+            if (!sealed) {
+                scope.launch {
+                    runCatching { migration.run() }
+                        .onFailure { Log.w(TAG, "app seal migration: ${it.javaClass.simpleName}") }
+                }
+            }
+        }
+        val installed = runCatching { AppSeal.resumeAtLaunch(keyring, bootCount, sealOnReboot) }
+            .onFailure { Log.w(TAG, "app seal start: ${it.javaClass.simpleName}") }
+            .getOrDefault(false)
+        if (installed) return
+        val secure = keyguard?.isDeviceSecure == true
+        if (!secure) return
+        scope.launch {
+            runCatching { AppSeal.createAtLaunch(keyring) }
+                .onFailure { Log.w(TAG, "app seal create: ${it.javaClass.simpleName}") }
+        }
+    }
+
+    /** Every store on [com.automatethethings.xkey.crypto.KeystoreAeadCipher], for the v2 move. */
+    private fun appSealStores(): List<AppSealMigration.Store> {
+        val app = this
+        return listOf(
+            AppSealMigration.Store(KeystoreAeadCipher.SEAL_STORE_ALIAS) {
+                SealStore(File(filesDir, XKeyGattService.SEAL_STORE_DIR)).reencryptAll(it)
+            },
+            AppSealMigration.Store(KeystoreAeadCipher.SOFTWARE_KEY_STORE_ALIAS) {
+                SoftwareKeyStore(app).reencryptAll(it)
+            },
+            AppSealMigration.Store(KeystoreAeadCipher.PQC_WRAP_ALIAS_PREFIX) {
+                PqcSoftwareKeyStore.registerShared(app).reencryptAll(it)
+            },
+            AppSealMigration.Store(KeystoreAeadCipher.PASSWORD_ALIAS) {
+                PasswordRepository(XKeyDatabase.getInstance(app).passwordDao()).reencryptAll(it)
+            },
+            AppSealMigration.Store(KeystoreAeadCipher.OATH_SECRET_ALIAS) {
+                OathSecretManager().reencryptAll(XKeyDatabase.getInstance(app), it)
+            },
+        )
     }
 
     /**
@@ -160,6 +257,14 @@ class XKeyApplication : Application() {
     }
 
     companion object {
+        private const val TAG = "XKeyApplication"
+
+        /** The app seal keyring's directory under no-backup files. */
+        const val APP_SEAL_DIR = "app_seal"
+
+        /** The app seal's migration flags. */
+        private const val APP_SEAL_PREFS = "app_seal"
+
         /** Low-priority channel for foreground service status. */
         const val NOTIFICATION_CHANNEL_ID = "xkey_service"
 

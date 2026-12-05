@@ -15,6 +15,7 @@
 package com.automatethethings.xkey.settings
 
 import android.app.Application
+import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.Preferences
@@ -35,6 +36,7 @@ import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -42,6 +44,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import java.io.File
 import java.util.concurrent.atomic.AtomicReference
@@ -135,6 +138,44 @@ class AppLockSettingsRepositoryTest {
 
         assertEquals(15, settings.idleTimeoutMinutes)
         assertFalse(settings.lockOnScreenOff)
+    }
+
+    @Test
+    fun startupCopyIsNullUntilSavedAndThenHoldsTheSavedSealValues() = runBlocking {
+        val prefs = RuntimeEnvironment.getApplication()
+            .getSharedPreferences("seal_startup_test", Context.MODE_PRIVATE)
+        repository = AppLockSettingsRepository(open(), AppSealStartupSettings(prefs))
+
+        // Nothing saved: no copy, so start-up keeps the defaults (both off).
+        assertNull(AppSealStartupSettings(prefs).read())
+        assertNull(AppLockSettingsData().sealTimeoutHours)
+        assertFalse(AppLockSettingsData().sealOnReboot)
+
+        repository.updateSealTimeout(30)
+        repository.updateSealOnReboot(true)
+
+        val saved = AppSealStartupSettings(prefs).read()
+        assertEquals(AppLockSettingsData.MAX_SEAL_TIMEOUT_HOURS, saved?.sealTimeoutHours)
+        assertEquals(true, saved?.sealOnReboot)
+
+        repository.updateSealTimeout(null)
+        repository.updateSealOnReboot(false)
+
+        val off = AppSealStartupSettings(prefs).read()
+        assertNull(off?.sealTimeoutHours)
+        assertEquals(false, off?.sealOnReboot)
+    }
+
+    @Test
+    fun startupCopyWriteKeepsBothSealValues() {
+        val prefs = RuntimeEnvironment.getApplication()
+            .getSharedPreferences("seal_startup_write_test", Context.MODE_PRIVATE)
+
+        AppSealStartupSettings(prefs).write(AppLockSettingsData(sealTimeoutHours = 6, sealOnReboot = true))
+
+        val read = AppSealStartupSettings(prefs).read()
+        assertEquals(6, read?.sealTimeoutHours)
+        assertEquals(true, read?.sealOnReboot)
     }
 
     @Test
