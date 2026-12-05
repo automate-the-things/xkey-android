@@ -60,6 +60,7 @@ class MainActivityScrollViewportTest {
     @After
     fun tearDown() {
         XKeyDatabase.closeAndClear()
+        FakeAndroidKeyStore.clear()
     }
 
     /** Makes [db] the instance [XKeyDatabase.getInstance] returns. */

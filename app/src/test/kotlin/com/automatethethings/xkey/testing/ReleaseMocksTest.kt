@@ -97,6 +97,30 @@ class ReleaseMocksTest {
         )
     }
 
+    @Test
+    fun `every test class that installs the fake keystore clears it`() {
+        // The fake provider sits in the JVM-wide Security list and keeps its keys in
+        // an object, so a class that leaves keys behind hands them to every later class.
+        val installs = Regex("""\bFakeAndroidKeyStore\s*\.\s*install\s*\(""")
+        val clears = Regex("""\bFakeAndroidKeyStore\s*\.\s*clear\s*\(""")
+        val missing = File("src/test/kotlin").walkTopDown()
+            .filter { it.isFile && it.extension == "kt" }
+            .filter { file ->
+                val text = file.readText()
+                installs.containsMatchIn(text) && !clears.containsMatchIn(text)
+            }
+            .map { it.invariantSeparatorsPath }
+            .sorted()
+            .toList()
+
+        assertTrue(
+            "these test classes install FakeAndroidKeyStore but never call " +
+                "FakeAndroidKeyStore.clear() in a tear-down, so their keys stay in the " +
+                "test JVM for the rest of the run:\n" + missing.joinToString("\n"),
+            missing.isEmpty()
+        )
+    }
+
     private fun stubbedAndCalledMock(): WeakReference<Sealed> {
         val mock = mockk<Sealed>()
         every { mock.read() } returns 7

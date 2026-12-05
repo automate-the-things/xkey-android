@@ -88,6 +88,7 @@ class AppLockGateTest {
         AppLockGate.unregisterScreenOffReceiver(app)
         AppLock.resetForTest()
         XKeyDatabase.closeAndClear()
+        FakeAndroidKeyStore.clear()
     }
 
     private fun <A : Activity> launch(type: Class<A>): ActivityController<A> =

@@ -66,6 +66,7 @@ class OathScreensLayoutTest {
     fun tearDown() {
         RuntimeEnvironment.setFontScale(1.0f)
         XKeyDatabase.closeAndClear()
+        FakeAndroidKeyStore.clear()
     }
 
     @Test
