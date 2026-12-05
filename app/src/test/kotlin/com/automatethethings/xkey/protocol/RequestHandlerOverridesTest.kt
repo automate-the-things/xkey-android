@@ -128,7 +128,7 @@ class RequestHandlerOverridesTest {
 
     @Test
     fun `a stand-in is passed at construction and answers in place of the real handler`() = runTest {
-        val handler = RequestHandler(
+        val handler = RequestHandler.withStandIns(
             context = context,
             keystoreManager = mockk<KeystoreManager>(relaxed = true),
             biometricLauncher = null,
@@ -165,6 +165,18 @@ class RequestHandlerOverridesTest {
         )
     }
 
+    @Test
+    fun `no public constructor takes a handler table`() {
+        // Class.constructors lists the public ones only; the synthetic ones
+        // Kotlin emits for default arguments and private access are not API.
+        val offenders = RequestHandler::class.java.constructors
+            .filterNot { it.isSynthetic }
+            .filter { ctor -> ctor.parameterTypes.any { Map::class.java.isAssignableFrom(it) } }
+            .map { it.toGenericString() }
+
+        assertEquals("a public constructor can replace a handler", emptyList<String>(), offenders)
+    }
+
     private fun valuesAreFunctions(field: java.lang.reflect.Field): Boolean {
         val type = field.genericType as? java.lang.reflect.ParameterizedType ?: return false
         val value = type.actualTypeArguments.getOrNull(1) ?: return false
@@ -180,7 +192,9 @@ class RequestHandlerOverridesTest {
 
         val offenders = main.walkTopDown()
             .filter { it.isFile && it.extension == "kt" && it.canonicalFile != handlerFile }
-            .filter { file -> file.readText().let { "stubHandlers" in it || "handlerOverrides" in it } }
+            .filter { file ->
+                file.readText().let { "stubHandlers" in it || "handlerOverrides" in it || "withStandIns" in it }
+            }
             .map { it.path }
             .toList()
         assertEquals(emptyList<String>(), offenders)

@@ -153,23 +153,74 @@ interface MessageSender {
  *   the Keystore one. Tests supply a software key.
  * @param userVerificationPrompt The biometric prompt that unlocks that key for
  *   one signature; null for the activity or [BiometricHelper] prompt.
- * @param stubHandlers Tests only: handlers answering their methods in place
- *   of the real ones, fixed at construction. The app passes none.
+ *
+ * The public constructor takes no handler of its own: the method table is
+ * the real one, fixed at construction. Tests that need a method answered by
+ * a stand-in build the handler through the internal [withStandIns].
  */
-class RequestHandler(
+class RequestHandler private constructor(
     private val context: Context,
     private val keystoreManager: KeystoreManager,
     private val biometricLauncher: BiometricActivityLauncher?,
     private val sessionAuthManager: SessionAuthManager?,
-    private val pairedDeviceRepository: PairedDeviceRepository? = null,
-    private val pinManager: PinManager? = null,
-    private val pivKeyManager: PivKeyManager? = null,
-    userVerificationKey: UserVerificationKey? = null,
-    private val userVerificationPrompt: UserVerificationPrompt? = null,
-    stubHandlers: Map<String, suspend (Request) -> Response> = emptyMap()
+    private val pairedDeviceRepository: PairedDeviceRepository?,
+    private val pinManager: PinManager?,
+    private val pivKeyManager: PivKeyManager?,
+    userVerificationKey: UserVerificationKey?,
+    private val userVerificationPrompt: UserVerificationPrompt?,
+    stubHandlers: Map<String, suspend (Request) -> Response>
 ) {
+    constructor(
+        context: Context,
+        keystoreManager: KeystoreManager,
+        biometricLauncher: BiometricActivityLauncher?,
+        sessionAuthManager: SessionAuthManager?,
+        pairedDeviceRepository: PairedDeviceRepository? = null,
+        pinManager: PinManager? = null,
+        pivKeyManager: PivKeyManager? = null,
+        userVerificationKey: UserVerificationKey? = null,
+        userVerificationPrompt: UserVerificationPrompt? = null
+    ) : this(
+        context = context,
+        keystoreManager = keystoreManager,
+        biometricLauncher = biometricLauncher,
+        sessionAuthManager = sessionAuthManager,
+        pairedDeviceRepository = pairedDeviceRepository,
+        pinManager = pinManager,
+        pivKeyManager = pivKeyManager,
+        userVerificationKey = userVerificationKey,
+        userVerificationPrompt = userVerificationPrompt,
+        stubHandlers = emptyMap()
+    )
+
     companion object {
         private const val TAG = "RequestHandler"
+
+        /**
+         * Tests only: a handler whose [stubHandlers] answer their methods in
+         * place of the real ones, fixed at construction into the one table.
+         * The app builds the handler through the public constructor, which
+         * takes no stand-ins.
+         */
+        @VisibleForTesting
+        internal fun withStandIns(
+            context: Context,
+            keystoreManager: KeystoreManager,
+            biometricLauncher: BiometricActivityLauncher?,
+            sessionAuthManager: SessionAuthManager?,
+            stubHandlers: Map<String, suspend (Request) -> Response>
+        ): RequestHandler = RequestHandler(
+            context = context,
+            keystoreManager = keystoreManager,
+            biometricLauncher = biometricLauncher,
+            sessionAuthManager = sessionAuthManager,
+            pairedDeviceRepository = null,
+            pinManager = null,
+            pivKeyManager = null,
+            userVerificationKey = null,
+            userVerificationPrompt = null,
+            stubHandlers = stubHandlers
+        )
 
         /** keyType of a key-use audit entry whose key has no stored metadata. */
         const val AUDIT_KEY_TYPE_UNKNOWN = "unknown"
