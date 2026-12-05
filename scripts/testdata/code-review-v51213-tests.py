@@ -234,13 +234,15 @@ def job_name(text, ctx):
 
 # --- J. Job conditions ----------------------------------------------------
 
-def context(action, draft, labels, label=None, server=GH, agent=""):
+def context(action, draft, labels, label=None, server=GH, agent="", gpu=None):
     pr = {"number": 7, "state": "open", "draft": draft, "labels": [{"name": n} for n in labels],
           "head": {"repo": {"full_name": REPO}, "sha": "a" * 40}, "base": {"ref": "main"}}
     event = {"action": action, "pull_request": pr}
     if label is not None:
         event["label"] = {"name": label}
+    # v5.16.2: vars.REVIEW_GPU, the local-model review switch; None leaves it unset.
     return {"github": {"server_url": server, "repository": REPO, "event": event},
+            "vars": {} if gpu is None else {"REVIEW_GPU": gpu},
             "needs": {"scope": {"outputs": {"skip": "false", "code": "true", "row": "true"}}, "review": {"outputs": {"agent": agent}}}}
 
 
@@ -322,7 +324,7 @@ def job_problems(src):
             if not ran.get(j):
                 bad.append(f"a ready PR's {action} does not run {j}")
     ran = simulate(jobs, context("labeled", False, ("code-review", "task:ready", "agent:opencode"),
-                                 "agent:opencode", GITEA, "opencode"), src)
+                                 "agent:opencode", GITEA, "opencode", gpu="on"), src)
     if not ran.get("review-opencode"):
         bad.append("a ready PR's labeled agent:opencode on Gitea does not run review-opencode")
     return bad
