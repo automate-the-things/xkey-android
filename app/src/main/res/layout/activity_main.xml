@@ -23,6 +23,22 @@
     android:fitsSystemWindows="true"
     tools:context=".ui.MainActivity">
 
+    <!-- App bar: the activity's action bar, so the Lock and Seal actions
+         (app_lock_menu) show on screen as actions or in its overflow menu. -->
+    <com.google.android.material.appbar.AppBarLayout
+        android:id="@+id/appBarLayout"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:fitsSystemWindows="true">
+
+        <com.google.android.material.appbar.MaterialToolbar
+            android:id="@+id/toolbar"
+            android:layout_width="match_parent"
+            android:layout_height="?attr/actionBarSize"
+            app:title="@string/app_name" />
+
+    </com.google.android.material.appbar.AppBarLayout>
+
     <!-- Scrollable content with nested scrolling support -->
     <androidx.core.widget.NestedScrollView
         android:id="@+id/nestedScrollView"
