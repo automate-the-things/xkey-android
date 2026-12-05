@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- App lock: the lock screen, its unlock prompt and its settings. -->
+<resources>
+    <string name="app_lock_title">xKey is locked</string>
+    <string name="app_lock_unlock">Unlock</string>
+    <string name="app_lock_no_screen_lock">Set a screen lock (PIN, pattern or password) in the phone\'s settings to unlock xKey.</string>
+    <string name="app_lock_failed">xKey could not be unlocked. Tap Unlock to try again.</string>
+    <string name="app_lock_prompt_title">Unlock xKey</string>
+    <string name="app_lock_prompt_subtitle">Use your biometric or screen lock</string>
+    <string name="app_lock_settings_title">App lock</string>
+    <string name="app_lock_settings_desc">When xKey locks and asks for your screen lock again</string>
+    <string name="app_lock_settings_explain">xKey opens locked. Prompts for a paired computer or a passkey still work while it is locked.</string>
+    <string name="app_lock_idle_timeout_title">Lock after inactivity</string>
+    <string name="app_lock_idle_timeout_dialog_title">Minutes without use before xKey locks</string>
+    <plurals name="app_lock_idle_timeout_minutes">
+        <item quantity="one">%d minute</item>
+        <item quantity="other">%d minutes</item>
+    </plurals>
+    <string name="app_lock_screen_off_title">Lock when the screen turns off</string>
+    <string name="app_lock_screen_off_desc">Turning the screen off locks xKey at once</string>
+    <string name="app_lock_action">Lock xKey</string>
+    <string name="app_lock_tile_label">Lock xKey</string>
+    <string name="audit_log_op_app_locked">App Locked</string>
+    <string name="audit_log_op_app_unlocked">App Unlocked</string>
+    <string name="audit_log_op_app_sealed">App Sealed</string>
+    <string name="audit_log_op_app_unsealed">App Unsealed</string>
+    <string name="audit_log_op_app_seal_move_incomplete">App Seal Move Incomplete</string>
+    <string name="app_seal_title">xKey is sealed</string>
+    <string name="app_seal_explain">Its keys and secrets stay closed until you enter your screen lock.</string>
+    <string name="app_seal_unseal">Unseal</string>
+    <string name="app_seal_no_screen_lock">Set a screen lock (PIN, pattern or password) in the phone\'s settings to unseal xKey.</string>
+    <string name="app_seal_failed">xKey could not be unsealed. Tap Unseal to try again.</string>
+    <string name="app_seal_key_lost">The screen lock changed while xKey was sealed, so its keys can no longer be opened.</string>
+    <string name="app_seal_prompt_title">Unseal xKey</string>
+    <string name="app_seal_prompt_subtitle">Enter your PIN, pattern or password</string>
+    <string name="app_seal_action">Seal xKey</string>
+    <string name="app_seal_unavailable">xKey can seal once the phone has a screen lock and xKey has been restarted.</string>
+    <string name="app_seal_confirm_title">Seal xKey?</string>
+    <string name="app_seal_confirm_message">xKey drops its keys from memory and serves nothing until you unseal it with your screen lock. If the screen lock is removed or reset while xKey is sealed, its keys and secrets cannot be opened again.</string>
+    <string name="app_seal_confirm_button">Seal</string>
+    <string name="app_seal_timeout_title">Seal after inactivity</string>
+    <string name="app_seal_timeout_dialog_title">Hours without use before xKey seals</string>
+    <string name="app_seal_timeout_off">Off</string>
+    <plurals name="app_seal_timeout_hours">
+        <item quantity="one">%d hour</item>
+        <item quantity="other">%d hours</item>
+    </plurals>
+    <string name="app_seal_on_reboot_title">Seal on reboot</string>
+    <string name="app_seal_on_reboot_desc">After the phone restarts, xKey serves nothing until you unseal it with your screen lock</string>
+</resources>

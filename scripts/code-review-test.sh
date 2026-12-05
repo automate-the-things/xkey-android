@@ -369,7 +369,7 @@ check "C the posting step still takes owner-resume off only after the verdict is
 
 # ---- D: api_all reads every page, and fails closed --------------------------
 A1_START=$'api_all() {\n            local page=1 all=\'[]\' got n size=limit=50\n'
-A2_START=$'api_all() {\n            local page=1 all=\'[]\' got n\n'
+A2_START=$'api_all() {\n            local page=1 all=\'[]\' got n size=limit=50\n'
 extract a1 "${T}/guard.txt" "${A1_START}" $'\n          }\n' "the guard's api_all"
 extract a2 "${T}/oguard.txt" "${A2_START}" $'\n          }\n' "the opencode guard's api_all"
 mkpaging() { # file api_all-text
@@ -1128,7 +1128,7 @@ ctx() {
 				labels: ([{name: "code-review"}, {name: "task:ready"}] + (if $l == "" or $a == "unlabeled" then [] else [{name: $l}] end)
 					| unique | map(select($a != "unlabeled" or .name != $l)))}}
 			+ (if $a == "labeled" or $a == "unlabeled" then {label: {name: $l}} else {} end))},
-		needs: {scope: {result: "success", outputs: {skip: "false", code: "true", row: "true"}}, review: {outputs: {agent: "opencode"}}}}'
+		needs: {scope: {result: "success", outputs: {skip: "false", code: "true", row: "true"}}, review: {result: "success", outputs: {agent: (if $srv == "https://github.com" then "codex" else "opencode" end), codex_ran: "false", codex_unavailable: "false"}}}}'
 }
 b01() { if [ "$1" = true ]; then echo 1; else echo 0; fi; }
 # jobs_for SERVER ACTION LABEL DRAFT [HEAD]:
@@ -1270,7 +1270,8 @@ check "I a fork's head starts no review" "$(b01 "$(jq -n --argjson x "${fork_ctx
 # workflow a gate. Each one must be in PROTECTED or hold a PROTECTED_WORDS word.
 MERGE_CALL_RE='gh pr merge|/pulls/[^ \n]*/merge|enablePullRequestAutoMerge|mergePullRequest|--auto(?![-\w])'
 PR_WRITE_RE='(?:POST|PATCH) +"?/pulls|gh pr (?:create|reopen|ready)|-X +(?:POST|PATCH) +"?repos/[^ \n]*/pulls'
-GATE_HEAD_RE='^# *(?:[A-Za-z]+ +){0,3}gate\b'
+# ci-template v1.81: a template header names the gate after its version (signatures-template v2).
+GATE_HEAD_RE='^# *(?:(?:[A-Za-z]+ +){0,3}|[a-z-]+-template: .*? the (?:[A-Za-z]+ +){0,3})gate\b'
 # merge_guarding DIR CI_STEM: the stems of DIR/*.yml that can merge or gate a merge.
 merge_guarding() {
 	local f stem

@@ -34,6 +34,7 @@ import io.mockk.mockk
 import io.mockk.mockkObject
 import io.mockk.mockkStatic
 import com.automatethethings.xkey.testing.releaseMocks
+import com.automatethethings.xkey.testing.unlockAppLockForTest
 import java.util.Base64
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CoroutineScope
@@ -139,6 +140,8 @@ class BackupHandlerAuditTest {
             pinManager = mockk(relaxed = true)
         )
         handler.setConnectedDevicePublicKeyHex(deviceKeyHex)
+        // The app lock starts locked, and locked it refuses these requests.
+        unlockAppLockForTest()
     }
 
     @After

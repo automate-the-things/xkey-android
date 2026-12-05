@@ -36,6 +36,7 @@ import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.automatethethings.xkey.R
+import com.automatethethings.xkey.applock.LockWipeRegistry
 import com.automatethethings.xkey.password.PasswordEdits
 import com.automatethethings.xkey.password.PasswordEntryTooLargeException
 import com.automatethethings.xkey.password.PasswordRecord
@@ -71,6 +72,9 @@ class PasswordManagementActivity : AppCompatActivity() {
     private val edits: PasswordEdits by lazy { PasswordEdits(repository) }
 
     private lateinit var adapter: PasswordAdapter
+
+    /** The wipes of the detail dialogs open now, dropped with the screen. */
+    private val detailWipes = mutableSetOf<String>()
     private lateinit var emptyView: TextView
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -238,6 +242,12 @@ class PasswordManagementActivity : AppCompatActivity() {
         }
     }
 
+    override fun onDestroy() {
+        super.onDestroy()
+        detailWipes.forEach(LockWipeRegistry::unregister)
+        detailWipes.clear()
+    }
+
     private fun showUnreadableDialog(record: PasswordRecord) {
         MaterialAlertDialogBuilder(this)
             .setTitle(record.title?.takeIf { it.isNotBlank() } ?: record.name)
@@ -350,14 +360,25 @@ class PasswordManagementActivity : AppCompatActivity() {
             }
         }.trimEnd()
 
-        MaterialAlertDialogBuilder(this)
+        val dialog = MaterialAlertDialogBuilder(this)
             .setTitle(record.title?.takeIf { it.isNotBlank() } ?: record.name)
             .setMessage(details)
             .setPositiveButton(R.string.password_copy) { _, _ -> copyPassword(record.password) }
             .setNeutralButton(R.string.password_delete) { _, _ -> confirmDelete(record) }
             .setNegativeButton(R.string.password_close, null)
             .create()
-            .let { SecureScreens.show(it) }
+        // A lock clears the shown password and closes the dialog.
+        val lockWipeName = "PasswordManagementActivity.detail@${System.identityHashCode(dialog)}"
+        LockWipeRegistry.register(lockWipeName) {
+            dialog.setMessage("")
+            dialog.dismiss()
+        }
+        detailWipes += lockWipeName
+        dialog.setOnDismissListener {
+            LockWipeRegistry.unregister(lockWipeName)
+            detailWipes -= lockWipeName
+        }
+        SecureScreens.show(dialog)
     }
 
     private fun confirmDelete(record: PasswordRecord) {

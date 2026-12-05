@@ -4,8 +4,8 @@
 	lint lint-gates android-lint actionlint closing-links-test security trivy-fs ci ci-fast install-tools \
 	tools-check tools-check-trivy tools-check-actionlint tools-check-gradle \
 	deps-check deps-check-test docker-build docker-build-toolchain docker-build-it \
-	docker-run toolchain-image it-image toolchain-image-id it-image-id device-check coverage it-jvm-test \
-	reaper-test revert-red-main-test code-review-test runner-select-test ci-tier-test build-image-test image-tag-test fetch-test apt-retry-test in-toolchain-image-test gradle-retry-test ci-verify-signatures-test release-check
+	docker-run toolchain-image it-image toolchain-image-id it-image-id device-check coverage it-jvm-test it-jvm-test-shard \
+	reaper-test revert-red-main-test code-review-test runner-select-test ci-tier-test build-image-test image-tag-test fetch-test e2eprobe-args-test apt-retry-test in-toolchain-image-test gradle-retry-test ci-verify-signatures-test release-check
 
 .DEFAULT_GOAL := help
 
@@ -33,6 +33,8 @@ GRADLEW ?= ./gradlew
 # The devcontainer sets GRADLE_OFFLINE=true: every dependency comes from the
 # image's read-only cache, nothing downloads at run time.
 GRADLE := $(GRADLEW)$(if $(filter true,$(GRADLE_OFFLINE)), --offline)
+# The desktop checkout the developer scripts build the conformance probe from.
+GOXKMS ?= $(HOME)/sources/go-xkms/xkey
 TRIVY ?= trivy
 TOOLS_BIN ?= $(HOME)/.local/bin
 
@@ -64,7 +66,7 @@ COMPOSE := TOOLCHAIN_IMAGE=$$($(IMAGE_TAG) toolchain $(IMAGE_NAMESPACE)) IT_IMAG
 	docker compose -f $(DEVCONTAINER)/compose.yaml
 # APT_PROXY comes from the caller's environment.
 DOCKER_BUILD := DOCKER_BUILDKIT=1 docker build -f $(DEVCONTAINER)/Dockerfile \
-	--build-arg BASE_IMAGE=$(BASE_IMAGE) --build-arg APT_PROXY=$(DEVCACHE_APT_PROXY)
+	--build-arg BASE_IMAGE=$(BASE_IMAGE) --build-arg GOLANG_IMAGE=$(GOLANG_IMAGE) --build-arg APT_PROXY=$(DEVCACHE_APT_PROXY)
 
 help: ## Show this help
 	@echo "xKey Android Build Targets"
@@ -140,7 +142,7 @@ lint: android-lint ## Android lint on the debug variant (the repository's own ga
 # of lint: CI's lint-gates job runs `make lint-gates` in parallel with the
 # image job's `make lint`, so nothing runs twice there. It runs without -k,
 # so the first failing gate ends the run.
-lint-gates: actionlint closing-links-test revert-red-main-test runner-select-test ci-tier-test reaper-test build-image-test image-tag-test fetch-test apt-retry-test in-toolchain-image-test gradle-retry-test deps-check-test code-review-test ci-verify-signatures-test ## actionlint over .github/workflows + the signature check's fixtures + the revert workflow's closing-link and resume fixtures + the review workflow's fixtures + the reaper's fixtures + the concurrent image build fixtures + the image tag's index sums + deps-check's fixtures (offline) + the image download helper's fixtures + the image builds' apt retries + the toolchain image's Gradle download retry + the toolchain launcher's cgroup parent and CPU cap
+lint-gates: actionlint closing-links-test revert-red-main-test runner-select-test ci-tier-test reaper-test build-image-test image-tag-test fetch-test apt-retry-test in-toolchain-image-test gradle-retry-test deps-check-test code-review-test ci-verify-signatures-test e2eprobe-args-test ## actionlint over .github/workflows + the signature check's fixtures + the revert workflow's closing-link and resume fixtures + the review workflow's fixtures + the reaper's fixtures + the concurrent image build fixtures + the image tag's index sums + deps-check's fixtures (offline) + the image download helper's fixtures + the image builds' apt retries + the toolchain image's Gradle download retry + the toolchain launcher's cgroup parent and CPU cap + the desktop probe's arguments in the developer scripts
 
 android-lint: ## Android lint on the debug variant (abortOnError, see app/build.gradle.kts)
 	$(GRADLE) lintDebug
@@ -184,6 +186,9 @@ image-tag-test: ## Test that the package index sums move the integration image t
 
 fetch-test: ## Test build/docker/devcontainer/fetch.sh, the image download helper, against a stubbed curl: the primary path, the GitHub API asset fallback among several assets, bad release JSON, API failures, checksum rejection, and redirects to a GitHub release (bash, offline)
 	./scripts/fetch-test.sh
+
+e2eprobe-args-test: ## Test scripts/e2eprobe-args.sh, the desktop probe's arguments, against old and new probe sources, and that dev-interactive.sh and the e2e-setup hint use it (bash, offline)
+	./scripts/e2eprobe-args-test.sh
 
 apt-retry-test: ## Test that every Dockerfile stage running apt-get has build/docker/devcontainer/apt-retries.conf, and that apt-get update with it recovers from HTTP 500s of a loopback stub mirror and still fails on one that always fails (bash, apt-get, java; offline, unprivileged)
 	./scripts/apt-retry-test.sh
@@ -260,6 +265,7 @@ DOCKER_BUILD_IMAGE = env $(DOCKER_BUILD) --label "ci.image.repository=$${tag%%:*
 	$(if $(filter integration,$(2)),--build-arg "APK_INDEX_SUM=$${APK_INDEX_SUM:-}" --build-arg "APT_INDEX_SUM=$${APT_INDEX_SUM:-}")
 reuse_or_build = if [ "$(IMAGE_FRESH)" = true ]; then \
 		case "$(BASE_IMAGE)" in *@sha256:*) ;; *) echo "BASE_IMAGE=$(BASE_IMAGE) is not pinned by digest (scripts/tool-pins.sh)"; exit 1 ;; esac; \
+		case "$(GOLANG_IMAGE)" in *@sha256:*) ;; *) echo "GOLANG_IMAGE=$(GOLANG_IMAGE) is not pinned by digest (scripts/tool-pins.sh)"; exit 1 ;; esac; \
 		iid="$(IMAGE_ID_DIR)/$(1).iid"; mkdir -p "$(IMAGE_ID_DIR)" && rm -f "$$iid" \
 			&& ./scripts/build-image.sh --keep-name "$$tag" "$$iid" $(DOCKER_BUILD_IMAGE) --pull --no-cache; \
 	else \
@@ -320,6 +326,16 @@ it-jvm-test: $(if $(filter sha256:%,$(IT_IMAGE)),,docker-build-it) ## Run the JV
 	$(COMPOSE) -p $(IT_PROJECT) run --rm integration \
 		sh -c 'cp -R /src /tmp/src && cd /tmp/src && exec make test'
 
+# One CI shard of it-jvm-test: the JVM unit suite's shard IT_SHARD (0-based) of
+# IT_SHARDS, through `make test-shard`, in the same hardened integration
+# service. CI runs the IT_SHARDS shards as parallel jobs, each under its own
+# IT_PROJECT, so their compose stacks never collide on one host.
+IT_SHARDS ?= 3
+it-jvm-test-shard: $(if $(filter sha256:%,$(IT_IMAGE)),,docker-build-it) ## Run shard IT_SHARD=<i> of IT_SHARDS (default 3) of the JVM unit suite in the hardened integration image (no device)
+	@case "$(IT_SHARD)" in ''|*[!0-9]*) echo "usage: make it-jvm-test-shard IT_SHARD=<0..$$(($(IT_SHARDS) - 1))> [IT_SHARDS=$(IT_SHARDS)]"; exit 2;; esac
+	$(COMPOSE) -p $(IT_PROJECT) run --rm integration \
+		sh -c 'cp -R /src /tmp/src && cd /tmp/src && exec make test-shard TEST_SHARD=$(IT_SHARD) TEST_SHARDS=$(IT_SHARDS)'
+
 ci-fast: lint lint-gates build test ## Everything CI runs except the security scan
 
 ci: ci-fast security ## Everything a PR must pass
@@ -363,5 +379,15 @@ e2e-setup: install ## Configure a connected device/emulator for the go-xkms conf
 	$(ADB) forward tcp:8444 tcp:8444
 	@echo ""
 	@echo "Now launch the app and switch BLE on, then run:"
-	@echo "  cd $(HOME)/sources/go-xkms/xkey && go run ./cmd/e2eprobe"
+	@echo "  cd $(GOXKMS) && go run ./cmd/e2eprobe $$(./scripts/e2eprobe-args.sh $(GOXKMS) localhost:8444)"
 	@echo "Approve the pairing dialog on the device when it appears."
+
+e2e-setup-usb: install ## Configure a connected test device for the conformance probe over USB (accessory mode; native USB on, no adb forward)
+	$(GRADLE) assembleDebugAndroidTest
+	$(ADB) install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+	$(ADB) shell am instrument -w \
+		-e class com.automatethethings.xkey.e2e.NativeUsbSettingEnabler \
+		com.automatethethings.xkey.debug.test/com.automatethethings.xkey.XKeyTestRunner
+	@echo ""
+	@echo "Now launch the app and connect the phone to the desktop by USB."
+	@echo "Accept the USB accessory prompt on the phone when it appears."

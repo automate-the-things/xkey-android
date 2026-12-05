@@ -234,7 +234,11 @@ class PqcSoftwareKeyStore internal constructor(
      * for another alias or set, one whose clear public key is not the sealed
      * one or not its private key's, and one older than the alias's stored
      * generation. Every plaintext is zeroed before it returns. Nothing is
-     * opened without a [permit] issued for [alias] by the key's use gate.
+     * opened without a [permit] issued for [alias] by the key's use gate,
+     * save by [reencryptAll], which passes none: it seals the opened record
+     * again, unchanged, and never uses the key. [onOpened] sees the opened
+     * plaintext once every check passed, before it is zeroed; only
+     * [reencryptAll] reads it.
      *
      * @throws PqcKeyRecordException when the record does not open or is refused.
      * @throws IllegalArgumentException when [permit] is not [alias]'s.
@@ -242,10 +246,11 @@ class PqcSoftwareKeyStore internal constructor(
     private fun <T> openRecord(
         alias: String,
         record: Record,
-        permit: KeyUsePermit,
+        permit: KeyUsePermit?,
+        onOpened: (plaintext: ByteArray) -> Unit = {},
         use: (authDurationSeconds: Int, key: MLDSAPrivateKeyParameters) -> T
     ): T {
-        require(permit.covers(alias)) { "Key use permit is not for this key" }
+        require(permit == null || permit.covers(alias)) { "Key use permit is not for this key" }
         val plaintext = try {
             keyring.open(record.wrapId, record.sealed)
         } catch (e: GeneralSecurityException) {
@@ -276,6 +281,7 @@ class PqcSoftwareKeyStore internal constructor(
             if (!derivedSpki.contentEquals(record.spki)) {
                 throw PqcKeyRecordException("ML-DSA record's public key is not its private key's")
             }
+            onOpened(plaintext)
             return use(authDurationSeconds, key)
         } catch (e: IOException) {
             throw PqcKeyRecordException("ML-DSA record is damaged")
@@ -319,6 +325,55 @@ class PqcSoftwareKeyStore internal constructor(
         val generation = (runCatching { storedGeneration(alias) }.getOrNull() ?: 0L) + 1
         write(generationFileFor(alias), ByteBuffer.allocate(8).putLong(generation).array())
         return true
+    }
+
+    /**
+     * Passes every record's sealed key through [transform] with the record's
+     * own wrap key, each record written to a temporary file and renamed over
+     * the old one; returns how many were rewritten. Used by [AppSealMigration]
+     * to move the store to v2. A record that does not decode, or that
+     * [openRecord] refuses (its wrap key revoked, its fields not the sealed
+     * ones, older than its alias's generation), opens for no one and is left
+     * as it is.
+     *
+     * @throws IOException if the store cannot be listed or a record cannot be
+     *   read or written: the records not reached are left as they were.
+     */
+    @Synchronized
+    fun reencryptAll(transform: AppSealRecordTransform): Int {
+        val dir = File(context.filesDir, DIR)
+        if (!dir.exists()) return 0
+        val files = dir.listFiles() ?: throw IOException("Cannot list ML-DSA keys")
+        var rewritten = 0
+        for (file in files.filter { it.name.endsWith(".key") }.sortedBy { it.name }) {
+            val bytes = try {
+                file.readBytes()
+            } catch (e: java.io.FileNotFoundException) {
+                if (file.exists()) throw e
+                continue
+            }
+            // A damaged record opens for no one: there is nothing to move.
+            val record = try {
+                Record.decode(bytes)
+            } catch (e: IOException) {
+                continue
+            }
+            // Opened through [openRecord], so only a record that passes every
+            // check is sealed again; one that fails opens for no one and stays.
+            val opened: (ByteArray) -> ByteArray = { sealedKey ->
+                var plaintext: ByteArray? = null
+                openRecord(record.alias, record.copy(sealed = sealedKey), null, { plaintext = it.copyOf() }) { _, _ -> }
+                plaintext ?: throw PqcKeyRecordException("ML-DSA record does not open")
+            }
+            val sealed = try {
+                transform.apply(record.sealed, opened) { keyring.seal(record.wrapId, it) }
+            } catch (e: PqcKeyRecordException) {
+                continue
+            }
+            write(file, record.copy(sealed = sealed).encode())
+            rewritten++
+        }
+        return rewritten
     }
 
     /** Removes a record file; a test swaps in one that fails. */

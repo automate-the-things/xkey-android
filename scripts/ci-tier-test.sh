@@ -20,7 +20,7 @@ pass() { echo "PASS: $*"; }
 
 # The integration job's if:.
 tier="(github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full'))"
-want="if: \${{ ${tier} && !github.event.pull_request.draft && needs.preflight.outputs.hold == '' && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.integration_paths != 'false' }}"
+want="if: \${{ ${tier} && !github.event.pull_request.draft && needs.preflight.outputs.hold == '' && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.integration_paths != 'false' && needs.preflight.outputs.proof == '' }}"
 got=$(awk '/^  integration:$/ { job = 1; next } job && /^    if:/ { sub(/^    /, ""); print; exit }' "${CI}")
 if [ "${got}" = "${want}" ]; then
 	pass "integration runs on the full tier only, never on a docs-only, draft or held PR"

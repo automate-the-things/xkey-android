@@ -174,8 +174,9 @@ test in each repository.
   turns it on.
 - A backup or device transfer cannot restore it as true, since backup is off
   (above).
-- The service applies the setting on start and on every change
-  (`app/src/main/kotlin/com/automatethethings/xkey/ble/XKeyGattService.kt:422`),
+- The service applies the setting, together with USB debugging, on start and
+  on every change of either (`observeTcpTransport`,
+  `app/src/main/kotlin/com/automatethethings/xkey/ble/XKeyGattService.kt:937`),
   and the server binds loopback only
   (`app/src/main/kotlin/com/automatethethings/xkey/tcp/TcpHsmServer.kt:158`),
   reachable from a desktop only through `adb forward`.
@@ -183,9 +184,16 @@ test in each repository.
   its development conformance probe, which does not ship, and its relay
   command binds loopback and runs only when the user starts it.
 
-T1 hardens the phone side: the server stays stopped while
-`Settings.Global.ADB_ENABLED` is 0, whatever the setting says, and every
-enable is an audit event. T2 makes the desktop side explicit: a
+T1 hardens the phone side (shipped, SPEC row `tcp-adb-gate`): the server runs
+only while the setting is on and `Settings.Global.ADB_ENABLED` is 1
+(`app/src/main/kotlin/com/automatethethings/xkey/tcp/AdbDebuggingState.kt`;
+a missing or unreadable value is off). USB debugging turned off stops a
+running server whatever the setting says, and turned back on restarts it when
+the setting is on. The setting stays the user's choice: the gate never writes
+it, and the switch keeps showing it. Every enable is an audit event; a gate
+refusal is not (one log line per transition). Every start and stop goes
+through one serialized entry, and the service stops the server as it is
+destroyed. T2 makes the desktop side explicit: a
 `phone.tcp_transport_enabled` key (default false) or an `--enable-tcp` flag is
 required, with `phone_allow_tcp_transport` and `lock_phone_transport_policy`
 in the policy. Nothing flips a default, because nothing is on today.

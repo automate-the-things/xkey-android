@@ -120,6 +120,7 @@ class DesktopKeysActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        SecureScreens.protect(window)
         setContentView(R.layout.activity_desktop_keys)
 
         root = findViewById(R.id.desktopKeysRoot)

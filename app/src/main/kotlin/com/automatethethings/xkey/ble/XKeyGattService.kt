@@ -16,6 +16,7 @@ import androidx.core.app.NotificationCompat
 import androidx.fragment.app.FragmentActivity
 import com.automatethethings.xkey.XKeyApplication
 import com.automatethethings.xkey.R
+import com.automatethethings.xkey.applock.LockWipeRegistry
 import com.automatethethings.xkey.audit.AuditLogger
 import com.automatethethings.xkey.auth.BiometricActivityLauncher
 import com.automatethethings.xkey.auth.SessionAuthManager
@@ -37,6 +38,8 @@ import com.automatethethings.xkey.ui.PromptHost
 import com.automatethethings.xkey.ui.awaitHostedAnswer
 import androidx.annotation.VisibleForTesting
 import com.automatethethings.xkey.remote.BidirectionalMessageRouter
+import com.automatethethings.xkey.tcp.AdbDebuggingState
+import com.automatethethings.xkey.tcp.SystemAdbDebuggingState
 import com.automatethethings.xkey.tcp.TcpHsmServer
 import com.automatethethings.xkey.remote.RemoteKeyClient
 import com.automatethethings.xkey.remote.DesktopPeerSession
@@ -50,10 +53,13 @@ import com.automatethethings.xkey.usb.SealStoreMethods
 import com.automatethethings.xkey.storage.SealStore
 import com.automatethethings.xkey.usb.UsbAccessoryServer
 import com.automatethethings.xkey.usb.UsbAccessoryServerSlot
+import com.automatethethings.xkey.usb.UsbAccessoryState
 import com.automatethethings.xkey.password.FilePasswordVaultFactorStore
 import com.automatethethings.xkey.password.PasswordRepository
 import com.automatethethings.xkey.password.PasswordVault
+import com.automatethethings.xkey.password.PasswordVaultException
 import com.automatethethings.xkey.password.PinSettingsVaultUnlockAttemptStore
+import com.automatethethings.xkey.usb.UsbHsmSettingsData
 import com.automatethethings.xkey.usb.UsbHsmSettingsRepository
 import com.automatethethings.xkey.settings.PairedDeviceRepository
 import com.automatethethings.xkey.pin.PinManager
@@ -76,7 +82,19 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import com.automatethethings.xkey.lock.AppSeal
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Foreground service that manages the BLE GATT server for xKey operations.
@@ -98,7 +116,10 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
         private const val TAG = "XKeyGattService"
         private const val NOTIFICATION_ID = 1001
         private const val PASSWORD_VAULT_DIR = "password_vault"
-        private const val SEAL_STORE_DIR = "seal_store"
+        internal const val SEAL_STORE_DIR = "seal_store"
+
+        /** How often the service checks the seal timeout. */
+        private const val SEAL_TIMEOUT_CHECK_MS = 60_000L
 
         // Intent actions
         const val ACTION_START_ADVERTISING = "com.automatethethings.xkey.action.START_ADVERTISING"
@@ -142,6 +163,24 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
     private val usbServerSlot = UsbAccessoryServerSlot()
     private var usbHsmSettingsRepository: UsbHsmSettingsRepository? = null
     private var tcpHsmServer: TcpHsmServer? = null
+
+    /**
+     * USB debugging, which gates the TCP pairing server. Set in
+     * [initializeComponents] unless a test set a fake first; while null,
+     * [startTcpHsmServer] reads the system setting.
+     */
+    @VisibleForTesting
+    internal var adbDebuggingState: AdbDebuggingState? = null
+
+    /**
+     * Serializes every start and stop of the TCP pairing server: the watcher
+     * runs on [serviceScope]'s pool threads, and a stop must not land while a
+     * start is between opening the server and publishing it in [tcpHsmServer].
+     */
+    private val tcpTransportMutex = Mutex()
+
+    /** The watcher from [observeTcpTransport]; cancelling it stops the TCP pairing server. */
+    private var tcpTransportJob: Job? = null
     private var pairedDeviceRepository: PairedDeviceRepository? = null
 
     // WakeLock for keeping BLE radio active during background operation
@@ -191,6 +230,26 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
 
         initializeBluetooth()
         initializeComponents()
+        startSealTimeoutCheck()
+    }
+
+    /** Drops the session's verified user when the app seals. */
+    private val onSeal = AppSeal.Listener { sealed, _ ->
+        if (sealed) sessionAuthManager?.invalidateAuth()
+    }
+
+    /**
+     * Checks the seal timeout once a minute while the service runs, so the app
+     * seals on time with no screen open. A seal also drops the session's user.
+     */
+    private fun startSealTimeoutCheck() {
+        AppSeal.addListener(onSeal)
+        serviceScope.launch {
+            while (isActive) {
+                AppSeal.checkTimeout()
+                delay(SEAL_TIMEOUT_CHECK_MS)
+            }
+        }
     }
 
     override fun onBind(intent: Intent?): IBinder {
@@ -221,6 +280,7 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
 
     override fun onDestroy() {
         Log.d(TAG, "Service destroyed")
+        AppSeal.removeListener(onSeal)
 
         AuditLogger.logServiceStopped("service_destroyed")
 
@@ -414,13 +474,13 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
         // Initialize USB HSM settings
         usbHsmSettingsRepository = UsbHsmSettingsRepository(this)
 
-        // Start/stop the TCP pairing server in response to the setting (loopback :8444,
-        // for ADB-forwarded / emulator connections). Collectors receive the current
-        // value immediately, so this also applies the persisted setting at startup.
-        serviceScope.launch {
-            usbHsmSettingsRepository?.settingsFlow?.collect { settings ->
-                if (settings.tcpHsmEnabled) startTcpHsmServer() else stopTcpHsmServer()
-            }
+        // Start/stop the TCP pairing server (loopback :8444, for ADB-forwarded /
+        // emulator connections) as its setting and USB debugging change. Both
+        // flows emit their current value at once, so this also applies the
+        // persisted setting at startup.
+        val adbState = adbDebuggingState ?: SystemAdbDebuggingState(this).also { adbDebuggingState = it }
+        usbHsmSettingsRepository?.let { repository ->
+            tcpTransportJob = observeTcpTransport(repository.settingsFlow, adbState.enabled)
         }
 
         _serviceState.value = ServiceState.Ready
@@ -432,7 +492,10 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
      */
     private fun cleanupComponents() {
         onUsbAccessoryDetached()
-        stopTcpHsmServer()
+        // The watcher stops the TCP pairing server as it ends, under
+        // tcpTransportMutex, so a start in progress finishes first.
+        tcpTransportJob?.cancel()
+        tcpTransportJob = null
         usbHsmSettingsRepository = null
 
         advertisingGeneration.end()
@@ -805,22 +868,32 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
                 ),
                 SealStoreMethods(SealStore(java.io.File(filesDir, SEAL_STORE_DIR)))
             )
+            // Each app lock locks this session's vault, so the desktop must
+            // unlock it again; the wipe goes when the server closes.
+            val vaultWipe = UsbVaultLockWipe.register(passwordVault, serviceScope)
             // The slot drops a server that closes, so the next attach builds
             // a fresh one without a service restart (#134).
-            usbAttachPath.attach {
-                open(
-                    context = this@XKeyGattService,
-                    accessory = accessory,
-                    requestHandler = handler,
-                    router = usbRouter,
-                    pairingCallback = this@XKeyGattService,
-                    pairedDeviceRepository = pairedDeviceRepository,
-                    storeMethods = storeMethods,
-                )
+            val server = try {
+                usbAttachPath.attach {
+                    open(
+                        context = this@XKeyGattService,
+                        accessory = accessory,
+                        requestHandler = handler,
+                        router = usbRouter,
+                        pairingCallback = this@XKeyGattService,
+                        pairedDeviceRepository = pairedDeviceRepository,
+                        storeMethods = storeMethods,
+                    )
+                }
+            } catch (e: Throwable) {
+                LockWipeRegistry.unregister(vaultWipe)
+                throw e
             } ?: run {
+                LockWipeRegistry.unregister(vaultWipe)
                 Log.w(TAG, "USB accessory server already active, ignoring attach")
                 return@launch
             }
+            serviceScope.launch { UsbVaultLockWipe.unregisterOnClose(vaultWipe, server) }
             Log.i(TAG, "USB accessory server started")
             AuditLogger.logConnectionEstablished(
                 deviceId = accessory.toString(),
@@ -846,6 +919,10 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
      */
     private fun startTcpHsmServer() {
         if (tcpHsmServer != null) return
+        if (!usbDebuggingOn()) {
+            Log.i(TAG, "USB debugging is off, TCP HSM server not started")
+            return
+        }
         val handler = requestHandler ?: run {
             Log.e(TAG, "RequestHandler not initialized, cannot start TCP server")
             return
@@ -872,6 +949,52 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
         tcpHsmServer = null
         tcpMessageRouter = null
         refreshDesktopSession()
+    }
+
+    /**
+     * USB debugging now, from [adbDebuggingState], or from the system setting
+     * when the service was built without [initializeComponents].
+     */
+    private fun usbDebuggingOn(): Boolean =
+        (adbDebuggingState ?: SystemAdbDebuggingState(this)).isEnabled()
+
+    /**
+     * Starts or stops the TCP pairing server under [tcpTransportMutex], the
+     * one production entry to [startTcpHsmServer] and [stopTcpHsmServer].
+     */
+    @VisibleForTesting
+    internal suspend fun applyTcpTransport(wanted: Boolean) = tcpTransportMutex.withLock {
+        if (wanted) startTcpHsmServer() else stopTcpHsmServer()
+    }
+
+    /**
+     * Runs the TCP pairing server only while the "TCP Pairing (ADB)" setting
+     * and USB debugging are both on: USB debugging off stops a running server
+     * whatever the setting says, and turning it back on restarts the server
+     * when the setting is on. The setting stays the user's choice; the gate
+     * writes no audit entry. When the returned job ends (cancelled with the
+     * service), the server is stopped.
+     */
+    @VisibleForTesting
+    internal fun observeTcpTransport(
+        settings: Flow<UsbHsmSettingsData>,
+        adbEnabled: Flow<Boolean>,
+        scope: CoroutineScope = serviceScope
+    ): Job = scope.launch {
+        try {
+            combine(settings, adbEnabled) { current, adb -> current.tcpHsmEnabled to adb }
+                .distinctUntilChanged()
+                .onEach { (setting, adb) ->
+                    if (setting && !adb) {
+                        Log.i(TAG, "TCP pairing is on but USB debugging is off: TCP HSM server stopped")
+                    }
+                }
+                .map { (setting, adb) -> setting && adb }
+                .distinctUntilChanged()
+                .collect { wanted -> applyTcpTransport(wanted) }
+        } finally {
+            withContext(NonCancellable) { applyTcpTransport(false) }
+        }
     }
 
     /**
@@ -1184,6 +1307,49 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
                 .setPositiveButton(getString(R.string.pairing_dialog_allow)) { _, _ -> answer(true) }
                 .setNegativeButton(getString(R.string.pairing_dialog_deny)) { _, _ -> answer(false) }
                 .setCancelable(false)
+        }
+    }
+}
+
+/**
+ * Locks a USB session's [PasswordVault] on each app lock, through
+ * [LockWipeRegistry]. Every session registers under its own name, from its
+ * attach until its server closes.
+ *
+ * The lock runs on the given scope because [PasswordVault.lock] waits for
+ * the vault's own lock; until it lands, the session's store methods are
+ * already refused for the app lock.
+ */
+internal object UsbVaultLockWipe {
+
+    private const val TAG = "UsbVaultLockWipe"
+    private val sessions = AtomicLong()
+
+    /** Registers the wipe of [vault] and returns its name. */
+    fun register(vault: PasswordVault, scope: CoroutineScope): String {
+        val name = "usb-session-vault-${sessions.incrementAndGet()}"
+        LockWipeRegistry.register(name) {
+            scope.launch {
+                try {
+                    vault.lock()
+                } catch (e: PasswordVaultException) {
+                    // Locked regardless: no factor enrolled, or factors unreadable.
+                    Log.d(TAG, "Session vault locked: ${e.javaClass.simpleName}")
+                }
+            }
+        }
+        return name
+    }
+
+    /**
+     * Waits until [server] closes (disconnected, or failed to open), then
+     * unregisters the wipe [name]. A cancelled wait unregisters it too.
+     */
+    suspend fun unregisterOnClose(name: String, server: UsbAccessoryServer) {
+        try {
+            server.state.first { it is UsbAccessoryState.Disconnected || it is UsbAccessoryState.Error }
+        } finally {
+            LockWipeRegistry.unregister(name)
         }
     }
 }

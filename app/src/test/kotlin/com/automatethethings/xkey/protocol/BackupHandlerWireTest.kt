@@ -27,6 +27,7 @@ import io.mockk.mockk
 import io.mockk.mockkObject
 import io.mockk.mockkStatic
 import com.automatethethings.xkey.testing.releaseMocks
+import com.automatethethings.xkey.testing.unlockAppLockForTest
 import java.io.File
 import java.nio.ByteBuffer
 import java.time.Instant
@@ -103,6 +104,8 @@ class BackupHandlerWireTest {
             pairedDeviceRepository = null,
             pinManager = mockk(relaxed = true)
         )
+        // The app lock starts locked, and locked it refuses these requests.
+        unlockAppLockForTest()
     }
 
     @After

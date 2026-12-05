@@ -1052,6 +1052,83 @@ object AuditLogger {
     }
 
     /**
+     * Log that the app locked. Called on a real lock only, never on a lock
+     * while already locked.
+     *
+     * @param reason What locked the app, by name (IDLE, SCREEN_OFF, ACTION, TILE).
+     */
+    fun logAppLocked(reason: String) {
+        val details = JSONObject().apply {
+            put("reason", reason)
+        }
+        log(
+            AuditLogEntity(
+                operationType = AuditOperationType.APP_LOCKED,
+                success = true,
+                details = details.toString()
+            )
+        )
+    }
+
+    /** Log that the user unlocked the app. Called on a real unlock only. */
+    fun logAppUnlocked() {
+        log(
+            AuditLogEntity(
+                operationType = AuditOperationType.APP_UNLOCKED,
+                success = true
+            )
+        )
+    }
+
+    /**
+     * Log that the app sealed. Called on a real seal only, never on a seal
+     * while already sealed.
+     *
+     * @param reason What sealed the app, by name (ACTION, TIMEOUT, REBOOT).
+     */
+    fun logAppSealed(reason: String) {
+        val details = JSONObject().apply {
+            put("reason", reason)
+        }
+        log(
+            AuditLogEntity(
+                operationType = AuditOperationType.APP_SEALED,
+                success = true,
+                details = details.toString()
+            )
+        )
+    }
+
+    /**
+     * Log that the move of the stores to the app data key left records
+     * behind: [skipped] counts, per store, the records that did not open (left
+     * as they were), and [failed] names the stores whose pass failed.
+     */
+    fun logAppSealMoveIncomplete(skipped: Map<String, Int>, failed: List<String>) {
+        val details = JSONObject().apply {
+            put("skipped", JSONObject(skipped))
+            put("failed", org.json.JSONArray(failed))
+        }
+        log(
+            AuditLogEntity(
+                operationType = AuditOperationType.APP_SEAL_MOVE_INCOMPLETE,
+                success = false,
+                details = details.toString()
+            )
+        )
+    }
+
+    /** Log that the user unsealed the app. Called on a real unseal only. */
+    fun logAppUnsealed() {
+        log(
+            AuditLogEntity(
+                operationType = AuditOperationType.APP_UNSEALED,
+                success = true
+            )
+        )
+    }
+
+    /**
      * Log a failed biometric authentication.
      *
      * @param purpose The purpose of the authentication.

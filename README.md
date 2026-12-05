@@ -313,6 +313,8 @@ has no enrolled biometric and Keystore will not create auth-bound keys without
 one. On a real phone with a fingerprint enrolled, turn it back on and approve
 each prompt.
 
+The same sweep over USB, on a dedicated test phone, is described in [docs/usb-transport/live-run.md](docs/usb-transport/live-run.md).
+
 ### WebAuthn against the go-xkms relying party
 
 `make webauthn-test` runs a passkey registration and sign-in from Chrome on the
