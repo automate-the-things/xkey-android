@@ -381,3 +381,13 @@ e2e-setup: install ## Configure a connected device/emulator for the go-xkms conf
 	@echo "Now launch the app and switch BLE on, then run:"
 	@echo "  cd $(GOXKMS) && go run ./cmd/e2eprobe $$(./scripts/e2eprobe-args.sh $(GOXKMS) localhost:8444)"
 	@echo "Approve the pairing dialog on the device when it appears."
+
+e2e-setup-usb: install ## Configure a connected test device for the conformance probe over USB (accessory mode; native USB on, no adb forward)
+	$(GRADLE) assembleDebugAndroidTest
+	$(ADB) install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+	$(ADB) shell am instrument -w \
+		-e class com.automatethethings.xkey.e2e.NativeUsbSettingEnabler \
+		com.automatethethings.xkey.debug.test/com.automatethethings.xkey.XKeyTestRunner
+	@echo ""
+	@echo "Now launch the app and connect the phone to the desktop by USB."
+	@echo "Accept the USB accessory prompt on the phone when it appears."

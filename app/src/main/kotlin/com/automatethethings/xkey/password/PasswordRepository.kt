@@ -14,6 +14,7 @@
  */
 package com.automatethethings.xkey.password
 
+import com.automatethethings.xkey.crypto.AppSealRecordTransform
 import com.automatethethings.xkey.crypto.KeystoreAeadCipher
 import kotlinx.coroutines.flow.Flow
 
@@ -441,6 +442,58 @@ class PasswordRepository(
 
     /** Number of stored passwords. */
     suspend fun count(): Int = dao.count()
+
+    /**
+     * Passes every entry's encrypted password through [transform] with this
+     * repository's cipher; returns how many were rewritten. Used by
+     * [com.automatethethings.xkey.crypto.AppSealMigration] to move the store
+     * to v2. Each entry is written back only if no field changed since it was
+     * read ([PasswordDao.updateFieldsIfUnchanged]); an entry changed in
+     * between is read again and passed again, and one deleted is skipped.
+     * Every other field, [PasswordEntity.updatedAt] included, is kept.
+     */
+    suspend fun reencryptAll(transform: AppSealRecordTransform): Int {
+        var rewritten = 0
+        for (row in dao.getAll()) {
+            var entry: PasswordEntity? = row
+            while (entry != null) {
+                val current: PasswordEntity = entry
+                val passwordEncrypted = transform.apply(current.passwordEncrypted, cipher::decrypt, cipher::encrypt)
+                val changed = dao.updateFieldsIfUnchanged(
+                    id = current.id,
+                    expectedPasswordEncrypted = current.passwordEncrypted,
+                    expectedName = current.name,
+                    expectedTitle = current.title,
+                    expectedUsername = current.username,
+                    expectedUrl = current.url,
+                    expectedNotes = current.notes,
+                    expectedFolderPath = current.folderPath,
+                    expectedSource = current.source,
+                    expectedCreatedAt = current.createdAt,
+                    expectedUpdatedAt = current.updatedAt,
+                    expectedExpiresAt = current.expiresAt,
+                    expectedShared = current.shared,
+                    expectedTenantId = current.tenantId,
+                    name = current.name,
+                    title = current.title,
+                    username = current.username,
+                    passwordEncrypted = passwordEncrypted,
+                    url = current.url,
+                    notes = current.notes,
+                    folderPath = current.folderPath,
+                    source = current.source,
+                    expiresAt = current.expiresAt,
+                    updatedAt = current.updatedAt
+                )
+                if (changed > 0) {
+                    rewritten++
+                    break
+                }
+                entry = dao.getByPasswordId(current.passwordId)
+            }
+        }
+        return rewritten
+    }
 
     /** Observe stored password entities (encrypted) for reactive UI. */
     fun observeAll(): Flow<List<PasswordEntity>> = dao.observeAll()
