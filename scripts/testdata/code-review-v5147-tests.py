@@ -30,8 +30,9 @@ round, and removing `needs-owner` restarts the review.
   U. `unlabeled`: the trigger takes it; its run is alone in its run-id
      group; the removal of `needs-owner` runs the codex job under the
      required name and its guard as a fresh request (a review starts), a
-     fork head's scope and gate run; any other removal starts no job and
-     no skipped job carries the required name; on a head Codex already
+     fork head's scope and gate run; any other removal (v5.15.2, go-xkms
+     #2518) runs the required check as a gate alone, no review round; on
+     a head Codex already
      approved, the guard ends skip=reviewed (no new round) and the gate
      passes.
 
@@ -71,7 +72,7 @@ REPO = "o/r"
 GATE = "Require a Codex approval of the head, or a no-review change"
 GUARD = "Check the container, the request, the head and any standing verdict"
 CODE_STEP = "Does the change touch code, and is it a SPEC row PR?"
-QUEUE_STEP = "Require a Codex approval of the queued PR's head"
+QUEUE_STEP = "Require an allowlisted approval of the queued PR's head"
 REQUIRED = "Code Review (codex)"
 UNL = "(github.event.action != 'unlabeled' || github.event.label.name == 'needs-owner')"
 READER = re.compile(r"\n( *)# v5\.14\.7 \(ruling 443\): THE CONFIG-ONLY READER,.*?\n\1# End of the config-only reader\.\n", re.S)
@@ -691,29 +692,17 @@ def section_u(src, v, ev):
         for fork in (False, True):
             for server in (v.GH, v.GITEA):
                 ran, folded, did, names = outcome(label, ready, fork=fork, server=server)
-                where = f"{'fork' if fork else 'same repository'}, {'GitHub' if server == v.GH else 'Gitea'}"
+                # v5.15.2 (go-xkms PR #2518, Codex round 4 P1): every removal keeps the
+                # required check as an API-only gate; only needs-owner
+                # starts a review round.
+                where = f"{label} removed ({'fork' if fork else 'same repository'}, {'GitHub' if server == v.GH else 'Gitea'})"
                 if server == v.GH and not fork:
-                    check(ran["review"] and names["review"] == REQUIRED and did and folded["gate"] and not folded["review"]
-                          and not ran["gate"] and (label == "agent:opencode" or not ran["review-opencode"]),  # LOCAL: v5.15.1 runs the opencode job when agent:opencode is removed
-                          f"U4 {label} removed ({where}): the codex job runs as {REQUIRED}, gate steps only, "
-                          f"no Codex round ({ran}, {folded}, {names})")
+                    check(ran["review"] and did and names["review"] == REQUIRED and folded["gate"] and not folded["review"]
+                          and not ran["scope"] and not ran["gate"],
+                          f"U4 {where}: the codex job runs as {REQUIRED} with the gate steps only, no guard or review ({ran}, {folded})")
                 else:
-                    check(ran["scope"] and ran["gate"] and names["gate"] == REQUIRED
-                          and not ran["review"] and not ran["review-opencode"],
-                          f"U4 {label} removed ({where}): the scope job and the hosted gate run as {REQUIRED}, "
-                          f"no review ({ran}, {names})")
-                check(not ran["queue"], f"U4 {label} removed ({where}): no queue job ({ran})")
-    # U4: the removal's codex job waits in the PR and head's gate-codex group, as an
-    # unrelated `labeled` event does, so it never replaces a pending requested review.
-    rgroup = once(r"\n    concurrency:\n      group: >-\n(.*?)\n      cancel-in-progress:", job(src, "review"), "the codex job's group")
-    rgroup = " ".join(rgroup.split())
-    for label, want in (("dept:software", "code-review-gate-codex-7-" + HEAD), ("needs-owner", "code-review-7-" + HEAD)):
-        ctx = v.context("unlabeled", False, ready, label=label)
-        ctx["github"]["event_name"] = "pull_request_target"
-        ctx["github"]["event"]["pull_request"]["number"] = 7
-        ctx["github"]["event"]["pull_request"]["head"]["sha"] = HEAD
-        got = ev["evaluate"](rgroup, ctx)[0]
-        check(got == want, f"U4 {label} removed: the codex job's group is {want} (got {got!r})")
+                    check(ran["scope"] and ran["gate"] and not ran["review"] and names["gate"] == REQUIRED,
+                          f"U4 {where}: scope and the gate run as {REQUIRED}, no review ({ran}, {names})")
 
     # U5: the guard reads the removal as a fresh request on the live head.
     guard = run_script(step(job(src, "review"), GUARD))
