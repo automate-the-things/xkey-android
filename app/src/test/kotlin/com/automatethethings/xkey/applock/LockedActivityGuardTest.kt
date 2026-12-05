@@ -24,7 +24,9 @@ import androidx.room.Room
 import com.automatethethings.xkey.lock.AppLock
 import com.automatethethings.xkey.lock.AppLockGate
 import com.automatethethings.xkey.lock.LockReason
+import com.automatethethings.xkey.pin.PinManager
 import com.automatethethings.xkey.storage.XKeyDatabase
+import com.automatethethings.xkey.testing.MainLooperWait
 import com.automatethethings.xkey.ui.AppLockActivity
 import com.automatethethings.xkey.ui.ContactManagementActivity
 import com.automatethethings.xkey.ui.CryptoSigningActivity
@@ -42,6 +44,7 @@ import com.automatethethings.xkey.ui.PinManagementActivity
 import com.automatethethings.xkey.ui.PivActivity
 import com.automatethethings.xkey.ui.PivSlotDetailActivity
 import com.automatethethings.xkey.ui.TransparentBiometricActivity
+import kotlinx.coroutines.sync.Mutex
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -270,16 +273,37 @@ class LockedActivityGuardTest {
         Robolectric.buildActivity(type).setup().also { controllers += it }
 
     /**
-     * Takes the screen down to destroyed, one step at a time, so a step that
-     * throws on a screen that finished early does not leave it alive.
+     * Lets the screen finish its startup writes, then takes it down to
+     * destroyed one step at a time, so a step that throws on a screen that
+     * finished early does not leave it alive.
      */
     private fun close(controller: ActivityController<out Activity>) {
         controllers -= controller
         if (controller.get().isDestroyed) return
+        settle(controller.get())
         runCatching { controller.pause() }
         runCatching { controller.stop() }
         runCatching { controller.destroy() }
         idleMain()
+    }
+
+    /**
+     * Waits until the PIN screen has read its lockout state. That read writes
+     * the state back to the process-wide PIN store, and the store runs the
+     * write's change on the main thread: a test that ended with that change
+     * still queued would leave the store held, and every later read of it in
+     * this process would never return.
+     */
+    private fun settle(activity: Activity) {
+        if (activity !is PinManagementActivity || activity.isFinishing) return
+        val shown = PinManagementActivity::class.java.getDeclaredField("lockoutDisplay")
+            .apply { isAccessible = true }
+        val pinState = PinManager::class.java.getDeclaredField("pinStateMutex")
+            .apply { isAccessible = true }
+            .get(null) as Mutex
+        MainLooperWait.until("the PIN screen never read its lockout state") {
+            shown.get(activity) != null && !pinState.isLocked
+        }
     }
 
     private fun idleMain() = shadowOf(Looper.getMainLooper()).idle()
