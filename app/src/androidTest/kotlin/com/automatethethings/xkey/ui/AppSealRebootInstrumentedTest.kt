@@ -17,13 +17,13 @@ package com.automatethethings.xkey.ui
 
 import android.app.KeyguardManager
 import android.content.Context
+import android.os.UserManager
 import android.provider.Settings
+import android.util.Log
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
-import androidx.test.uiautomator.By
 import androidx.test.uiautomator.UiDevice
-import androidx.test.uiautomator.Until
 import com.automatethethings.xkey.XKeyApplication
 import com.automatethethings.xkey.XKeyTestRunner
 import com.automatethethings.xkey.crypto.AppSealKeyring
@@ -33,6 +33,7 @@ import com.automatethethings.xkey.lock.SealReason
 import com.automatethethings.xkey.settings.AppLockSettingsRepository
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeFalse
 import org.junit.Assume.assumeTrue
@@ -51,14 +52,27 @@ import java.io.File
  *   -e class com.automatethethings.xkey.ui.AppSealRebootInstrumentedTest \
  *   com.automatethethings.xkey.debug.test/com.automatethethings.xkey.XKeyTestRunner
  * adb reboot && adb wait-for-device
+ * adb shell 'while [ "$(getprop sys.boot_completed)" != 1 ]; do sleep 1; done'
+ * # Unlock the user: until the first unlock after a reboot the app's
+ * # credential-encrypted storage is closed and the app cannot start.
+ * adb shell input keyevent KEYCODE_WAKEUP
+ * adb shell wm dismiss-keyguard
+ * adb shell input text 1357
+ * adb shell input keyevent KEYCODE_ENTER
+ * adb shell am get-started-user-state 0   # RUNNING_UNLOCKED
  * adb shell am instrument -w -e appSealRebootPhase after \
  *   -e class com.automatethethings.xkey.ui.AppSealRebootInstrumentedTest \
  *   com.automatethethings.xkey.debug.test/com.automatethethings.xkey.XKeyTestRunner
  * ```
  *
  * The first run sets a screen lock PIN, makes the keyring and turns seal on
- * reboot on. The second run checks the app started sealed for the reboot,
- * unseals with the PIN, then turns the setting off and removes the PIN.
+ * reboot on. Between the runs the device is unlocked with that PIN
+ * ([AppSealInstrumentedTest.PIN]): the app is not direct-boot aware, so it
+ * never starts before the first unlock. The second run checks the app started
+ * sealed for the reboot, unseals with the PIN, then turns the setting off and
+ * removes the PIN. When the unseal fails, it resets the keyring
+ * ([AppSealInstrumentedTest.resetIfStillSealed]) before removing the PIN, so a
+ * later run does not find the app sealed for good.
  */
 @RunWith(AndroidJUnit4::class)
 class AppSealRebootInstrumentedTest {
@@ -90,6 +104,11 @@ class AppSealRebootInstrumentedTest {
     fun afterRebootTheAppStartsSealed() {
         assumeTrue("runs only as the after phase", phase == PHASE_AFTER)
         assumeTrue("runs on an emulator only", AppSealInstrumentedTest.isEmulator())
+        assumeTrue(
+            "the user is still locked after the reboot: unlock the device with the test PIN " +
+                "(${AppSealInstrumentedTest.PIN}) before this phase, as the procedure above says",
+            context.getSystemService(UserManager::class.java)?.isUserUnlocked == true,
+        )
         XKeyTestRunner.keepAppUnlocked = false
         try {
             assertTrue("the app did not start sealed", AppSeal.isSealed)
@@ -97,16 +116,25 @@ class AppSealRebootInstrumentedTest {
 
             ActivityScenario.launch(UnsealActivity::class.java).use {
                 val device = UiDevice.getInstance(instrumentation)
-                val field = device.wait(Until.findObject(By.res(SYSTEM_UI, CREDENTIAL_FIELD)), PROMPT_TIMEOUT_MS)
-                assertTrue("the credential screen did not show its PIN field", field != null)
-                field.text = AppSealInstrumentedTest.PIN
+                val field = AppSealInstrumentedTest.findCredentialField(device, PROMPT_TIMEOUT_MS)
+                assertNotNull(
+                    "the credential screen did not show its PIN field; windows: " +
+                        AppSealInstrumentedTest.describeWindows(),
+                    field,
+                )
+                field!!.text = AppSealInstrumentedTest.PIN
                 device.pressEnter()
                 awaitCondition("the PIN did not unseal the app", PROMPT_TIMEOUT_MS) { !AppSeal.isSealed }
             }
         } finally {
-            runBlocking { AppLockSettingsRepository(context).updateSealOnReboot(false) }
+            // Each step runs even when an earlier one fails, so the device and
+            // the app are put back as far as they can be.
+            runCatching { runBlocking { AppLockSettingsRepository(context).updateSealOnReboot(false) } }
+                .onFailure { Log.w(TAG, "could not turn seal on reboot off", it) }
             XKeyTestRunner.keepAppUnlocked = true
-            AppLock.machine.unlocked()
+            runCatching { AppLock.machine.unlocked() }
+            runCatching { AppSealInstrumentedTest.resetIfStillSealed(context) }
+                .onFailure { Log.w(TAG, "could not reset the app seal", it) }
             if (keyguard?.isDeviceSecure == true) shell("locksettings clear --old ${AppSealInstrumentedTest.PIN}")
         }
     }
@@ -119,8 +147,7 @@ class AppSealRebootInstrumentedTest {
         const val PHASE_ARGUMENT = "appSealRebootPhase"
         const val PHASE_BEFORE = "before"
         const val PHASE_AFTER = "after"
-        const val SYSTEM_UI = "com.android.systemui"
-        const val CREDENTIAL_FIELD = "lockPassword"
+        const val TAG = "AppSealRebootTest"
         const val PROMPT_TIMEOUT_MS = 15_000L
     }
 }
