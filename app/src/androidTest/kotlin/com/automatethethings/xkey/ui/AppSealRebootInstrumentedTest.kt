@@ -116,14 +116,13 @@ class AppSealRebootInstrumentedTest {
 
             ActivityScenario.launch(UnsealActivity::class.java).use {
                 val device = UiDevice.getInstance(instrumentation)
-                val field = AppSealInstrumentedTest.findCredentialField(device, PROMPT_TIMEOUT_MS)
+                val entry = AppSealInstrumentedTest.enterCredential(device, AppSealInstrumentedTest.PIN)
                 assertNotNull(
-                    "the credential screen did not show its PIN field; windows: " +
+                    "the credential screen did not show; windows: " +
                         AppSealInstrumentedTest.describeWindows(),
-                    field,
+                    entry,
                 )
-                field!!.text = AppSealInstrumentedTest.PIN
-                device.pressEnter()
+                Log.i(TAG, "PIN entered through $entry")
                 awaitCondition("the PIN did not unseal the app", PROMPT_TIMEOUT_MS) { !AppSeal.isSealed }
             }
         } finally {
