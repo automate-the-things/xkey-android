@@ -524,7 +524,7 @@ done
 extract gjob "${WORKFLOW}" $'\n  gate:\n' $'\n    steps:\n' "the gate job"
 check "F the gate's timeout is 10 minutes" "$(yn contains "${gjob}" $'\n    timeout-minutes: 10\n')" yes
 GATE_START=$'\n      - name: Require a Codex approval of the head, or a no-review change\n        run: |\n'
-GATE_END=$'fail "no $REVIEWER approval of $EVENT_SHA: $why" ;;\n          esac\n'   # v5.14.5: the true cause
+GATE_END=$'other than the author (REVIEW_APPROVERS, ruling 590): $why" ;;\n          esac\n'   # v5.14.5: the true cause; v5.16.0: the allowlist
 extract gate "${WORKFLOW}" "${GATE_START}" "${GATE_END}" "the gate step"
 G="${T}/g"
 GAPI=https://api.example.invalid/repos/o/r
@@ -642,13 +642,13 @@ grun "${RUNS_P}" 502 "${mine}"
 gjobs 502 completed
 gate_run
 check "F a twin whose review has ended is no twin: no approval fails as before" \
-	"${RC} $(yn contains "${OUT}" "no ${REVIEWER} approval of ${SHA}:") $(yn contains "${OUT}" "runs in run")" "3 yes no"
+	"${RC} $(yn contains "${OUT}" "no ${REVIEWER} approval of ${SHA}, and none by another allowlisted reviewer") $(yn contains "${OUT}" "runs in run")" "3 yes no"
 
 # (c) No twin and no approval fails as before.
 gate_setup
 gate_run
 check "F no twin, no approval: the gate fails as before" \
-	"${RC} $(yn contains "${OUT}" "no ${REVIEWER} approval of ${SHA}:") $(yn contains "${OUT}" "runs in run") $(yn contains "${OUT}" SLEPT)" \
+	"${RC} $(yn contains "${OUT}" "no ${REVIEWER} approval of ${SHA}, and none by another allowlisted reviewer") $(yn contains "${OUT}" "runs in run") $(yn contains "${OUT}" SLEPT)" \
 	"3 yes no no"
 gate_setup
 gverdict REQUEST_CHANGES
