@@ -156,6 +156,9 @@ class MainActivity : AppCompatActivity() {
 
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
+        // The theme has no window action bar: the toolbar is the action bar, so
+        // the options menu (Lock, Seal xKey) has an on-screen anchor.
+        setSupportActionBar(binding.toolbar)
 
         pairedDeviceRepository = PairedDeviceRepository(this)
         trustStoreRepository = TrustStoreRepository(this)
