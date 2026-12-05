@@ -101,7 +101,7 @@ class AppLockedRequestTest {
         every { context.getSystemService(NotificationManager::class.java) } returns
             mockk<NotificationManager>(relaxed = true)
 
-        handler = RequestHandler(
+        handler = RequestHandler.withStandIns(
             context = context,
             keystoreManager = mockk<KeystoreManager>(relaxed = true),
             biometricLauncher = null,
