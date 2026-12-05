@@ -20,6 +20,7 @@ import android.app.Activity
 import android.app.KeyguardManager
 import android.content.Context
 import android.os.Build
+import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
@@ -132,10 +133,9 @@ class AppSealInstrumentedTest {
         assertEquals("App is sealed", refused?.message)
 
         val device = UiDevice.getInstance(instrumentation)
-        val field = findCredentialField(device, PROMPT_TIMEOUT_MS)
-        assertNotNull("the credential screen did not show its PIN field; windows: ${describeWindows()}", field)
-        field!!.text = PIN
-        device.pressEnter()
+        val entry = enterCredential(device, PIN)
+        assertNotNull("the credential screen did not show; windows: ${describeWindows()}", entry)
+        Log.i(TAG, "PIN entered through $entry")
 
         awaitCondition("the PIN did not unseal the app", PROMPT_TIMEOUT_MS) { !AppSeal.isSealed }
         assertTrue(!AppLock.machine.isLocked)
@@ -191,6 +191,15 @@ class AppSealInstrumentedTest {
         instrumentation.uiAutomation.executeShellCommand(command).close()
     }
 
+    /** How [enterCredential] put the PIN into the credential screen. */
+    enum class CredentialEntry {
+        /** Set as the text of the screen's PIN field. */
+        FIELD,
+
+        /** Typed into the focused System UI window with `input text`. */
+        SHELL_INPUT,
+    }
+
     companion object {
         const val PIN = "1357"
         private const val TAG = "AppSealInstrumentedTest"
@@ -198,6 +207,45 @@ class AppSealInstrumentedTest {
         private const val CREDENTIAL_FIELD = "lockPassword"
         private const val PROMPT_TIMEOUT_MS = 15_000L
         private const val POLL_MS = 250L
+        private const val TREE_MAX_DEPTH = 10
+        private const val TREE_MAX_NODES = 80
+
+        /**
+         * Enters [pin] on the system device-credential screen and presses
+         * Enter. The PIN field is used when one is found ([findCredentialField]);
+         * the credential screen of newer releases exposes no editable node, so
+         * when none is found but a System UI window is showing (the prompt is
+         * up), the PIN is typed into it with `input text` instead. Returns the
+         * path used, or null when no credential screen showed. Whether the PIN
+         * was taken is for the caller to check: the app unseals.
+         */
+        fun enterCredential(device: UiDevice, pin: String): CredentialEntry? {
+            require(pin.isNotEmpty() && pin.all { it.isDigit() }) { "the PIN must be digits" }
+            val field = findCredentialField(device, PROMPT_TIMEOUT_MS)
+            if (field != null) {
+                field.text = pin
+                device.pressEnter()
+                return CredentialEntry.FIELD
+            }
+            if (!systemUiWindowShowing()) return null
+            shellToEnd("input text $pin")
+            device.pressEnter()
+            return CredentialEntry.SHELL_INPUT
+        }
+
+        /** True when a System UI window is on screen. */
+        private fun systemUiWindowShowing(): Boolean {
+            retrieveAllWindows()
+            val windows = runCatching { InstrumentationRegistry.getInstrumentation().uiAutomation.windows }
+                .getOrElse { return false }
+            return windows.any { it.root?.packageName == SYSTEM_UI }
+        }
+
+        /** Runs a shell command and waits for it to finish by reading its output to the end. */
+        private fun shellToEnd(command: String) {
+            val output = InstrumentationRegistry.getInstrumentation().uiAutomation.executeShellCommand(command)
+            ParcelFileDescriptor.AutoCloseInputStream(output).use { it.readBytes() }
+        }
 
         /** True on the Android emulator, never on a phone. */
         fun isEmulator(): Boolean =
@@ -234,7 +282,9 @@ class AppSealInstrumentedTest {
 
         /**
          * Each window's type, title and package, and the class and resource
-         * id of its first editable field.
+         * id of its first editable field. The node tree of each System UI
+         * window is logged too ([logNodeTree]), so a run that finds no field
+         * shows what the credential screen holds.
          */
         fun describeWindows(): String {
             retrieveAllWindows()
@@ -244,9 +294,34 @@ class AppSealInstrumentedTest {
             return windows.joinToString("; ") { window ->
                 val root = window.root
                 val field = root?.let { firstEditable(it) }
+                if (root?.packageName == SYSTEM_UI) logNodeTree(root)
                 "type=${window.type} title=${window.title} pkg=${root?.packageName} " +
                     "field=${field?.className}#${field?.viewIdResourceName}"
             }
+        }
+
+        /**
+         * Logs a window's accessibility nodes, depth first, one line each:
+         * class, resource id, text length (never the text), editable and
+         * focused. At most [TREE_MAX_NODES] nodes to depth [TREE_MAX_DEPTH].
+         */
+        private fun logNodeTree(root: AccessibilityNodeInfo) {
+            val stack = ArrayDeque<Pair<AccessibilityNodeInfo, Int>>()
+            stack.addLast(root to 0)
+            var logged = 0
+            while (stack.isNotEmpty() && logged < TREE_MAX_NODES) {
+                val (node, depth) = stack.removeLast()
+                Log.w(
+                    TAG,
+                    "node ${"  ".repeat(depth)}${node.className}#${node.viewIdResourceName} " +
+                        "textLength=${node.text?.length ?: 0} editable=${node.isEditable} focused=${node.isFocused}",
+                )
+                logged++
+                if (depth < TREE_MAX_DEPTH) {
+                    for (i in node.childCount - 1 downTo 0) node.getChild(i)?.let { stack.addLast(it to depth + 1) }
+                }
+            }
+            if (stack.isNotEmpty()) Log.w(TAG, "node tree cut at $TREE_MAX_NODES nodes")
         }
 
         /** Lets the test's UiAutomation see every interactive window, not only the active one. */
