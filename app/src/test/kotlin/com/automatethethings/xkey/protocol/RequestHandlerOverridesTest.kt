@@ -30,6 +30,7 @@ import com.automatethethings.xkey.settings.PairedDeviceRepository
 import com.automatethethings.xkey.storage.XKeyDatabase
 import com.automatethethings.xkey.testing.releaseMocks
 import io.mockk.coEvery
+import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkObject
@@ -140,6 +141,32 @@ class RequestHandlerOverridesTest {
 
         assertEquals(true, response.result?.optBoolean("stand-in"))
         assertFalse(response.result?.has("pong") ?: true)
+    }
+
+    @Test
+    fun `a stand-in and a PinManager are passed together and each answers its own method`() = runTest {
+        val pins = mockk<PinManager>(relaxed = true)
+        coEvery { pins.verifyUserPIN("123456") } returns true
+        val handler = RequestHandler.withStandIns(
+            context = context,
+            keystoreManager = mockk<KeystoreManager>(relaxed = true),
+            biometricLauncher = null,
+            sessionAuthManager = null,
+            pinManager = pins,
+            stubHandlers = mapOf("ping" to { request -> Response.success(request.id, JSONObject().put("stand-in", true)) })
+        )
+
+        val ping = handler.ping()
+        val verify = Response.fromJson(
+            handler.handleRawRequest(
+                Request(id = 4, method = MethodNames.LOCAL_PIN_VERIFY, params = JSONObject().put("pin", "123456")).toJson()
+            )
+        )
+
+        assertEquals(true, ping.result?.optBoolean("stand-in"))
+        assertNull(verify.error)
+        assertEquals(true, verify.result?.optBoolean("verified"))
+        coVerify(exactly = 1) { pins.verifyUserPIN("123456") }
     }
 
     @Test
