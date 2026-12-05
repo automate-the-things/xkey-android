@@ -35,6 +35,7 @@ import com.automatethethings.xkey.credential.ui.CredentialSelectorActivity
 import com.automatethethings.xkey.ui.AppLockActivity
 import com.automatethethings.xkey.ui.CryptoSigningActivity
 import com.automatethethings.xkey.ui.TransparentBiometricActivity
+import com.automatethethings.xkey.ui.UnsealActivity
 import java.lang.ref.WeakReference
 import java.util.Collections
 import java.util.WeakHashMap
@@ -84,9 +85,14 @@ object AppLockGate : Application.ActivityLifecycleCallbacks {
         CredentialSelectorActivity::class,
         // The lock screen.
         AppLockActivity::class,
+        // The unseal screen.
+        UnsealActivity::class,
     )
 
-    /** Whether [activity] routes to the lock screen while the app is locked. */
+    /**
+     * Whether [activity] routes to the lock screen while the app is locked, or
+     * to the unseal screen while it is sealed.
+     */
     fun isGated(activity: Activity): Boolean = activity::class !in EXEMPT
 
     private val handler by lazy { Handler(Looper.getMainLooper()) }
@@ -154,6 +160,10 @@ object AppLockGate : Application.ActivityLifecycleCallbacks {
         if (transition.state == AppLockState.LOCKED) handler.post { gateFront() }
     }
 
+    private val onSeal = AppSeal.Listener { sealed, _ ->
+        if (sealed) handler.post { gateFront() }
+    }
+
     override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {
         if (!isGated(activity)) return
         val window = activity.window ?: return
@@ -164,6 +174,7 @@ object AppLockGate : Application.ActivityLifecycleCallbacks {
     }
 
     override fun onActivityStarted(activity: Activity) {
+        AppSeal.checkTimeout()
         AppLock.machine.checkIdle()
         if (!isGated(activity)) return
         if (shown.none { it.get() === activity }) shown += WeakReference(activity)
@@ -176,7 +187,8 @@ object AppLockGate : Application.ActivityLifecycleCallbacks {
         front = WeakReference(activity)
         watch(AppLock.machine)
         syncContent(activity)
-        if (AppLock.machine.isLocked) {
+        AppSeal.addListener(onSeal)
+        if (AppSeal.isSealed || AppLock.machine.isLocked) {
             showLockScreen(activity)
         } else {
             scheduleIdleCheck()
@@ -249,13 +261,15 @@ object AppLockGate : Application.ActivityLifecycleCallbacks {
     private fun gateFront() {
         val activity = front?.get() ?: return
         if (activity.isFinishing || activity.isDestroyed) return
-        if (AppLock.machine.isLocked) showLockScreen(activity)
+        if (AppSeal.isSealed || AppLock.machine.isLocked) showLockScreen(activity)
     }
 
+    /** Starts the unseal screen while sealed, else the lock screen. */
     private fun showLockScreen(activity: Activity) {
         handler.removeCallbacks(idleCheck)
+        val screen = if (AppSeal.isSealed) UnsealActivity::class.java else AppLockActivity::class.java
         activity.startActivity(
-            Intent(activity, AppLockActivity::class.java)
+            Intent(activity, screen)
                 .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
         )
     }
@@ -269,11 +283,13 @@ object AppLockGate : Application.ActivityLifecycleCallbacks {
     ) : Window.Callback by delegate {
         override fun dispatchTouchEvent(event: MotionEvent): Boolean {
             AppLock.machine.touch()
+            AppSeal.touch()
             return delegate.dispatchTouchEvent(event)
         }
 
         override fun dispatchKeyEvent(event: KeyEvent): Boolean {
             AppLock.machine.touch()
+            AppSeal.touch()
             return delegate.dispatchKeyEvent(event)
         }
 
