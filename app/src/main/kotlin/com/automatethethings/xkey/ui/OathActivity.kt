@@ -802,7 +802,7 @@ class OathActivity : AppCompatActivity() {
     /**
      * Shows a desktop code until its deadline: the remaining seconds count
      * down while the dialog is open, and at zero the code is replaced by
-     * the expired notice.
+     * the expired notice. A lock clears the code and closes the dialog.
      */
     private fun showDesktopCodeDialog(deadline: DesktopCodeDeadline) {
         fun render(): String = when (val view = deadline.view()) {
@@ -818,7 +818,7 @@ class OathActivity : AppCompatActivity() {
             .setMessage(render())
             .setPositiveButton(android.R.string.ok, null)
             .create()
-            .let { SecureScreens.show(it) }
+            .let { SecureScreens.show(it) { shown -> shown.setMessage("") } }
         val ticker = lifecycleScope.launch {
             while (true) {
                 val wait = deadline.millisUntilChange() ?: break

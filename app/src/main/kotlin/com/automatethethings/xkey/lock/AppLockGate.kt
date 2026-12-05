@@ -53,9 +53,15 @@ import kotlin.reflect.KClass
  * - While the app is locked, a gated activity that is started (on screen, or
  *   about to be) has its content view hidden: when it starts or resumes
  *   locked, and at the moment of a lock while it is shown, including when it
- *   is paused under a translucent prompt. So no key, code, entry or contact
- *   is drawn before or behind the lock screen. The content comes back when
- *   it resumes unlocked or the app unlocks.
+ *   is paused under a translucent prompt. A lock made on the main thread
+ *   hides it at once; a lock from another thread hides it by the next
+ *   main-thread turn. So no key, code, entry or contact is drawn before or
+ *   behind the lock screen. The content comes back when it resumes unlocked
+ *   or the app unlocks.
+ * - Only the content view is hidden here. A dialog is a window of its own:
+ *   every dialog a secret screen opens goes through
+ *   [com.automatethethings.xkey.ui.SecureScreens.show], which dismisses it on
+ *   the lock ([com.automatethethings.xkey.applock.LockWipeRegistry]).
  * - A touch or key on a gated activity's window counts as user activity
  *   ([AppLockMachine.touch]).
  * - Every activity start runs [AppLockMachine.checkIdle], so a timeout that
@@ -149,9 +155,9 @@ object AppLockGate : Application.ActivityLifecycleCallbacks {
     private val hidden: MutableSet<View> = Collections.newSetFromMap(WeakHashMap())
 
     private val onLockTransition: (LockTransition) -> Unit = { transition ->
-        // Hide at once when the lock is made on the main thread, so no frame
-        // of secret content is drawn after the lock; otherwise on the next
-        // main-thread turn.
+        // Hide at once when the lock is made on the main thread; a lock from
+        // another thread hides by the next main-thread turn, so content may
+        // still be drawn until then.
         if (Looper.myLooper() == Looper.getMainLooper()) {
             syncShownContent()
         } else {
