@@ -60,6 +60,7 @@ import com.google.android.material.card.MaterialCardView
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.floatingactionbutton.ExtendedFloatingActionButton
 import com.google.android.material.snackbar.Snackbar
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -813,21 +814,36 @@ class OathActivity : AppCompatActivity() {
             DesktopCodeDeadline.View.Expired -> getString(R.string.oath_desktop_code_expired)
         }
 
+        // Set by the lock before it clears the code. The dialog's dismiss
+        // listener runs only later, so a tick already due, or a resume, in
+        // between must not write the code back.
+        var locked = false
+        var ticker: Job? = null
         val dialog = MaterialAlertDialogBuilder(this)
             .setTitle(R.string.oath_desktop_code_title)
             .setMessage(render())
             .setPositiveButton(android.R.string.ok, null)
             .create()
-            .let { SecureScreens.show(it) { shown -> shown.setMessage("") } }
-        val ticker = lifecycleScope.launch {
+            .let {
+                SecureScreens.show(it) { shown ->
+                    locked = true
+                    ticker?.cancel()
+                    shown.setMessage("")
+                }
+            }
+
+        fun update() {
+            if (!locked) dialog.setMessage(render())
+        }
+        ticker = lifecycleScope.launch {
             while (true) {
                 val wait = deadline.millisUntilChange() ?: break
                 kotlinx.coroutines.delay(wait)
-                dialog.setMessage(render())
+                update()
             }
-            dialog.setMessage(render())
+            update()
         }
-        val refresh = { dialog.setMessage(render()) }
+        val refresh = { update() }
         desktopCodeRefresh = refresh
         dialog.setOnDismissListener {
             ticker.cancel()

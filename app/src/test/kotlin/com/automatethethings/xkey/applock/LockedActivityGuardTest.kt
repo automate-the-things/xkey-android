@@ -19,7 +19,9 @@ import android.app.Activity
 import android.app.Application
 import android.content.Intent
 import android.os.Looper
+import android.text.Editable
 import android.text.InputType
+import android.text.TextWatcher
 import android.view.View
 import android.view.ViewGroup
 import android.widget.EditText
@@ -77,6 +79,8 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.android.controller.ActivityController
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowDialog
+import org.robolectric.shadows.ShadowSystemClock
+import java.time.Duration
 import java.util.concurrent.atomic.AtomicReference
 
 /**
@@ -316,6 +320,43 @@ class LockedActivityGuardTest {
     }
 
     @Test
+    fun aCodeTickDueAtTheLockNeverWritesTheCodeBack() {
+        AppLock.machine.unlocked()
+        val controller = launch(OathActivity::class.java)
+        idleMain()
+        OathActivity::class.java
+            .getDeclaredMethod("showDesktopCodeDialog", DesktopCodeDeadline::class.java)
+            .apply { isAccessible = true }
+            .invoke(controller.get(), DesktopCodeDeadline("975310", 30, MonotonicClock.SYSTEM))
+        idleMain()
+        val dialog = ShadowDialog.getLatestDialog() as AlertDialog
+        val message = dialog.findViewById<TextView>(android.R.id.message)!!
+        assertTrue("the dialog shows the code", dialog.isShowing && message.text.contains("975310"))
+        val writes = mutableListOf<String>()
+        message.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+            override fun afterTextChanged(s: Editable?) {
+                writes += s.toString()
+            }
+        })
+        // The countdown's next tick falls due; the main looper has not run it yet.
+        ShadowSystemClock.advanceBy(Duration.ofMillis(1_500))
+
+        AppLock.machine.lock(LockReason.ACTION)
+        idleMain()
+        ShadowSystemClock.advanceBy(Duration.ofMillis(3_000))
+        idleMain()
+
+        assertFalse("the desktop code dialog is still showing", dialog.isShowing)
+        assertTrue("the lock did not clear the code", writes.isNotEmpty())
+        assertFalse(
+            "the code was written back after the lock: $writes",
+            writes.any { it.contains("975310") } || message.text.contains("975310")
+        )
+    }
+
+    @Test
     fun aClosedSecretDialogLeavesNoLockDismissBehind() {
         AppLock.machine.unlocked()
         val controller = launch(OathActivity::class.java)
@@ -356,18 +397,54 @@ class LockedActivityGuardTest {
 
     @Test
     fun unlockWhileAScreenIsShownShowsTheContentAgain() {
+        assertGateRegistered()
         AppLock.machine.unlocked()
         val controller = launch(PasswordManagementActivity::class.java)
         idleMain()
-        controller.pause()
+        assertTrue("content hidden before any lock", contentVisible(controller.get()))
+        lockScreenStarts()
+
         AppLock.machine.lock(LockReason.ACTION)
         idleMain()
-        assertFalse(contentVisible(controller.get()))
+        assertFalse("content visible while locked", contentVisible(controller.get()))
+        assertEquals(1, lockScreenStarts())
+        // The lock screen is translucent over it: paused, still shown.
+        controller.pause()
 
         AppLock.machine.unlocked()
         idleMain()
+        assertTrue("content still hidden after the unlock", contentVisible(controller.get()))
 
-        assertTrue(contentVisible(controller.get()))
+        // The lock screen finishes and the screen comes back to the front.
+        controller.resume()
+        idleMain()
+        assertTrue("content hidden after resuming unlocked", contentVisible(controller.get()))
+        assertEquals(0, lockScreenStarts())
+    }
+
+    @Test
+    fun aScreenCoveredByTheLockScreenShowsItsContentWhenItResumesUnlocked() {
+        assertGateRegistered()
+        AppLock.machine.unlocked()
+        val controller = launch(OathActivity::class.java)
+        idleMain()
+        assertTrue("content hidden before any lock", contentVisible(controller.get()))
+        lockScreenStarts()
+
+        AppLock.machine.lock(LockReason.ACTION)
+        idleMain()
+        assertFalse("content visible while locked", contentVisible(controller.get()))
+        assertEquals(1, lockScreenStarts())
+        // The lock screen covers it fully: stopped, so no longer shown.
+        controller.pause().stop()
+
+        AppLock.machine.unlocked()
+        idleMain()
+        controller.restart().resume()
+        idleMain()
+
+        assertTrue("content hidden after resuming unlocked", contentVisible(controller.get()))
+        assertEquals(0, lockScreenStarts())
     }
 
     // -----------------------------------------------------------------
@@ -433,6 +510,14 @@ class LockedActivityGuardTest {
     }
 
     private fun idleMain() = shadowOf(Looper.getMainLooper()).idle()
+
+    /** The gate under test is the one the application calls back, as in the app. */
+    private fun assertGateRegistered() {
+        val callbacks = Application::class.java.getDeclaredField("mActivityLifecycleCallbacks")
+            .apply { isAccessible = true }
+            .get(app) as List<*>
+        assertTrue("AppLockGate is not registered with the application", AppLockGate in callbacks)
+    }
 
     private fun find(root: View, match: (View) -> Boolean): View? {
         if (match(root)) return root
