@@ -1321,6 +1321,14 @@ jobs:
       - name: Code review label-removal tests (v5.15.2)
         if: ${{ steps.hold.outputs.reason == '' }}   # v1.67
         run: python3 -I scripts/testdata/code-review-v5152-tests.py .github/workflows/code-review.yml
+      # code-review v5.16.0 carrier (Tenant Agent order 2026-12-05 09:46Z): the
+      # carried suites run against the workflow.
+      - name: Code review workflow tests (v5.15.0)
+        if: ${{ steps.hold.outputs.reason == '' }}   # v1.67
+        run: python3 -I scripts/testdata/code-review-v5150-tests.py .github/workflows/code-review.yml
+      - name: Code review workflow tests (v5.16.0)
+        if: ${{ steps.hold.outputs.reason == '' }}   # v1.67
+        run: python3 -I scripts/testdata/code-review-v5160-tests.py .github/workflows/code-review.yml
 
   # Every stage runs in the project's own devcontainer image and no other.
   # Each job below pulls the toolchain image from the registry cache by
