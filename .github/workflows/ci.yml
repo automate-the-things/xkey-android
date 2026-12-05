@@ -1555,6 +1555,7 @@ jobs:
       # IN_IMAGE_COPY_OUT brings the shard's .exec (and on shard 0 the class
       # trees the report reads) back from the container.
       - name: make test-shard
+        id: test_shard
         if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' }}
         env:
           TEST_SHARD: ${{ matrix.shard }}
@@ -1563,8 +1564,11 @@ jobs:
             ${{ matrix.shard == 0 && 'app/build/tmp/kotlin-classes/debug app/build/intermediates/javac/debug' || '' }}
         run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make test-shard TEST_SHARD=$TEST_SHARD TEST_SHARDS=6"
 
+      # Upload only after a passing test step: a failed one leaves no data,
+      # and the failure is the test step's, not the upload's. A passing shard
+      # that wrote no data still fails here (if-no-files-found: error).
       - name: Upload the shard's coverage data
-        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' }}
+        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && steps.test_shard.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: unit-exec-${{ matrix.shard }}
@@ -1573,7 +1577,7 @@ jobs:
           retention-days: 1
 
       - name: Upload the class trees
-        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && matrix.shard == 0 }}
+        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && steps.test_shard.outcome == 'success' && matrix.shard == 0 }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: unit-classes
