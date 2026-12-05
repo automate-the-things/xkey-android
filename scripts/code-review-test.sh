@@ -1067,7 +1067,9 @@ done
 
 # ---- I: which jobs take a runner, and the gate's name (v5.12.9 - v5.12.11) -
 # Each job's `if:` and the gate's and the review job's `name:` are read from
-# the workflow and translated to jq: paths gain a leading dot, && and || become
+# the workflow and translated to jq: paths (github., needs. and vars., the
+# last read from the context's vars object, so an unset variable is null)
+# gain a leading dot, && and || become
 # and/or, contains(), !contains(), startsWith(), always() and !cancelled()
 # become jq, and a name's `C && 'A' || 'B'` becomes `if C then "A" else "B"
 # end`. Each is then evaluated against an event context. The translator knows
@@ -1081,7 +1083,7 @@ gh2jq() { # expression text on stdin -> jq program
 	jq -Rrs '
 		gsub("\\$\\{\\{|\\}\\}"; "")
 		| gsub("!cancelled\\(\\)"; "true")
-		| gsub("(?<![\\w./])(?<p>(github|needs)\\.)"; ".\(.p)")
+		| gsub("(?<![\\w./])(?<p>(github|needs|vars)\\.)"; ".\(.p)")
 		| gsub("!contains\\((?<p>[a-z_.]+)\\.\\*\\.name, (?<v>\\x27[^\\x27]*\\x27)\\)"; "(any(\(.p)[]?; .name == \(.v)) | not)")
 		| gsub("contains\\((?<p>[a-z_.]+)\\.\\*\\.name, (?<v>\\x27[^\\x27]*\\x27)\\)"; "any(\(.p)[]?; .name == \(.v))")
 		| gsub("startsWith\\((?<p>[a-z_.]+), (?<v>\\x27[^\\x27]*\\x27)\\)"; "((\(.p) // \"\") | startswith(\(.v)))")
@@ -1120,9 +1122,11 @@ check "I the gate's if: is the draft clause, the merge_group clause and the unfo
 # ctx SERVER ACTION LABEL DRAFT [HEAD]: a pull_request_target event on PR 12
 # (labels code-review and task:ready, plus LABEL when it is added, less LABEL
 # when it is removed, v5.14.7), its head in HEAD (this repository by default),
-# after a scope job that succeeded.
+# after a scope job that succeeded. CASE_GPU, when set, is the REVIEW_GPU
+# variable (v5.16.2); unset, vars has no REVIEW_GPU.
 ctx() {
-	jq -cn --arg srv "$1" --arg a "$2" --arg l "$3" --argjson d "$4" --arg h "${5:-o/r}" '{
+	jq -cn --arg srv "$1" --arg a "$2" --arg l "$3" --argjson d "$4" --arg h "${5:-o/r}" --arg g "${CASE_GPU-}" '{
+		vars: (if $g == "" then {} else {REVIEW_GPU: $g} end),
 		github: {server_url: $srv, repository: "o/r", event_name: "pull_request_target", event: ({action: $a,
 			pull_request: {draft: $d, state: "open", head: {repo: {full_name: $h}},
 				labels: ([{name: "code-review"}, {name: "task:ready"}] + (if $l == "" or $a == "unlabeled" then [] else [{name: $l}] end)
@@ -1193,17 +1197,26 @@ synchronize//true|0 0 0 0 0:${NR}:${RV}
 unlabeled/needs-owner/false|1 0 0 0 1:${CX}:${RV}
 unlabeled/dept:software/false|1 0 0 0 1:${CX}:${RV}
 EOF
-# The opencode job (Gitea only) keeps the shared condition; supersede never
-# runs off GitHub.
-while IFS='|' read -r ev want; do
+# The opencode job (Gitea only) keeps the shared condition and runs only
+# while REVIEW_GPU is on or true (v5.16.2): unset or off, it takes no runner
+# and every other job is as with it on. Supersede never runs off GitHub.
+while IFS='|' read -r g ev want; do
 	IFS=/ read -r a l d <<<"${ev}"
-	check "I gitea ${a}${l:+ ${l}}$(dsfx "${d}")" "$(jobs_for "${GT}" "${a}" "${l}" "${d}")" "${want}"
+	check "I gitea REVIEW_GPU=${g:-unset} ${a}${l:+ ${l}}$(dsfx "${d}")" \
+		"$(CASE_GPU="${g}" jobs_for "${GT}" "${a}" "${l}" "${d}")" "${want}"
 done <<EOF
-opened//false|1 1 1 0 1:${CX}:${RV}
-synchronize//false|1 1 1 0 1:${CX}:${RV}
-labeled/agent:opencode/false|1 1 1 0 1:${CX}:${RV}
-labeled/dept:software/false|1 0 0 0 1:${CX}:${RV}
-opened//true|0 0 0 0 0:${NR}:${RV}
+on|opened//false|1 1 1 0 1:${CX}:${RV}
+on|synchronize//false|1 1 1 0 1:${CX}:${RV}
+on|labeled/agent:opencode/false|1 1 1 0 1:${CX}:${RV}
+on|labeled/dept:software/false|1 0 0 0 1:${CX}:${RV}
+on|opened//true|0 0 0 0 0:${NR}:${RV}
+true|opened//false|1 1 1 0 1:${CX}:${RV}
+|opened//false|1 1 0 0 1:${CX}:${RV}
+|synchronize//false|1 1 0 0 1:${CX}:${RV}
+|labeled/agent:opencode/false|1 1 0 0 1:${CX}:${RV}
+off|opened//false|1 1 0 0 1:${CX}:${RV}
+off|synchronize//false|1 1 0 0 1:${CX}:${RV}
+off|labeled/agent:opencode/false|1 1 0 0 1:${CX}:${RV}
 EOF
 # Invariants over every action, label, draft state and head: the required
 # name is posted exactly by the job that runs (the gate, or the folded review
@@ -1259,7 +1272,7 @@ check "I scope's if: is the draft clause, the open state and the unfolded heads 
 closed_ctx=$(ctx "${GH}" labeled dept:software false fork/r | jq -c '.github.event.pull_request.state = "closed"')
 check "I scope skips a closed PR" "$(b01 "$(jq -n --argjson x "${closed_ctx}" "\$x | (${IF_SCOPE})")")" 0
 check "I review and review-opencode keep the shared condition (an unrelated label starts neither)" \
-	"$(jobs_for "${GT}" labeled ci:full false | cut -c3-5)" "0 0"
+	"$(CASE_GPU=on jobs_for "${GT}" labeled ci:full false | cut -c3-5)" "0 0"
 # A fork's head never takes the codex runner (v5.10.6), under the shared condition.
 fork_ctx=$(ctx "${GH}" opened "" false | jq -c '.github.event.pull_request.head.repo.full_name = "fork/r"')
 check "I a fork's head starts no review" "$(b01 "$(jq -n --argjson x "${fork_ctx}" "\$x | (${IF_REVIEW})")")" 0
