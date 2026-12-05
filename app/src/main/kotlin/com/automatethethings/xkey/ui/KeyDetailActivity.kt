@@ -137,6 +137,7 @@ class KeyDetailActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        SecureScreens.protect(window)
 
         val keyId = intent.getStringExtra(EXTRA_KEY_ID) ?: run {
             finish()
@@ -1198,7 +1199,7 @@ class KeyDetailActivity : AppCompatActivity() {
         content.addView(buttonsRow)
 
         bottomSheet.setContentView(content)
-        bottomSheet.show()
+        SecureScreens.show(bottomSheet)
     }
 
     // -------------------------------------------------------------------------
@@ -1293,7 +1294,7 @@ class KeyDetailActivity : AppCompatActivity() {
         content.addView(okButton)
 
         bottomSheet.setContentView(content)
-        bottomSheet.show()
+        SecureScreens.show(bottomSheet)
     }
 
     /**

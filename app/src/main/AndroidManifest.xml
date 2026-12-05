@@ -419,6 +419,32 @@
                 android:resource="@xml/file_paths" />
         </provider>
 
+        <!-- Lock screen, shown over every screen but the prompt hosts while the app is locked -->
+        <activity
+            android:name=".ui.AppLockActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:launchMode="singleTop" />
+
+        <!-- Unseal screen: the screen lock reopens the sealed app data key -->
+        <activity
+            android:name=".ui.UnsealActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:launchMode="singleTop" />
+
+        <!-- Quick-settings tile that locks the app; it never unlocks -->
+        <service
+            android:name=".lock.AppLockTileService"
+            android:exported="true"
+            android:icon="@drawable/ic_lock"
+            android:label="@string/app_lock_tile_label"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+
     </application>
 
 </manifest>

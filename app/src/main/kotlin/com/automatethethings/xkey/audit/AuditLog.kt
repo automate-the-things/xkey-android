@@ -201,7 +201,24 @@ enum class AuditOperationType {
     /** The user cleared the whole audit log; details carry the deleted count. */
     AUDIT_LOG_CLEARED,
     /** The user deleted old audit entries; details carry the count and cutoff. */
-    AUDIT_LOG_PRUNED
+    AUDIT_LOG_PRUNED,
+
+    // App lock (stored by name, so no schema change)
+    /** The app locked; details carry the reason (idle, screen off, Lock action, tile). */
+    APP_LOCKED,
+    /** The user unlocked the app with the screen lock credential or a biometric. */
+    APP_UNLOCKED,
+
+    // App seal (stored by name, so no schema change)
+    /** The app sealed; details carry the reason (Seal action, timeout, reboot). */
+    APP_SEALED,
+    /** The user unsealed the app with the screen lock credential. */
+    APP_UNSEALED,
+    /**
+     * The move of the stores to the app data key left records behind: details
+     * carry the records skipped per store and the stores whose pass failed.
+     */
+    APP_SEAL_MOVE_INCOMPLETE
 }
 
 /**

@@ -14,6 +14,7 @@
  */
 package com.automatethethings.xkey.ui
 
+import android.app.Dialog
 import android.content.DialogInterface
 import android.text.InputType
 import android.util.Log
@@ -25,8 +26,11 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import androidx.annotation.StringRes
 import androidx.appcompat.app.AppCompatActivity
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.lifecycleScope
 import com.automatethethings.xkey.R
+import com.automatethethings.xkey.applock.LockWipeRegistry
 import com.automatethethings.xkey.ble.XKeyGattService
 import com.automatethethings.xkey.remote.RemoteBackupClient
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
@@ -46,12 +50,27 @@ import kotlinx.coroutines.launch
  * the fields are wiped, and the array is zeroed once the request is done,
  * whether it returned or threw. The fields keep no saved state, offer nothing to autofill
  * and ask the keyboard not to learn from them.
+ *
+ * A lock dismisses every dialog open here, which wipes its fields.
  */
 class DesktopBackupDialogs(
     private val activity: AppCompatActivity,
     private val root: View,
     private val service: () -> XKeyGattService?
 ) {
+
+    /** The lock wipes of the dialogs open now. */
+    private val openWipes = mutableSetOf<String>()
+
+    init {
+        // A dialog torn down with its activity never reports its dismiss.
+        activity.lifecycle.addObserver(LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_DESTROY) {
+                openWipes.forEach(LockWipeRegistry::unregister)
+                openWipes.clear()
+            }
+        })
+    }
 
     /** Offers create or restore, or explains that no desktop is connected. */
     fun show() {
@@ -69,7 +88,7 @@ class DesktopBackupDialogs(
             ) { _, which -> if (which == 0) showCreate() else pickLatestAndRestore() }
             .setNegativeButton(R.string.button_cancel, null)
             .create()
-            .let { SecureScreens.show(it) }
+            .let { SecureScreens.show(untilLock(it)) }
     }
 
     private fun showCreate() {
@@ -90,7 +109,7 @@ class DesktopBackupDialogs(
             .setPositiveButton(R.string.desktop_backup_create_button, null)
             .setNegativeButton(R.string.button_cancel, null)
             .create()
-        dialog.setOnDismissListener { wipe(password); wipe(confirm) }
+        untilLock(dialog) { wipe(password); wipe(confirm) }
         dialog.setOnShowListener {
             dialog.getButton(DialogInterface.BUTTON_POSITIVE).setOnClickListener {
                 val include = RemoteBackupClient.Include(
@@ -166,7 +185,7 @@ class DesktopBackupDialogs(
             .setPositiveButton(R.string.desktop_backup_restore_button, null)
             .setNegativeButton(R.string.button_cancel, null)
             .create()
-        dialog.setOnDismissListener { wipe(password) }
+        untilLock(dialog) { wipe(password) }
         dialog.setOnShowListener {
             dialog.getButton(DialogInterface.BUTTON_POSITIVE).setOnClickListener {
                 val problem = DesktopBackupForm.checkRestore(password.text)
@@ -213,7 +232,7 @@ class DesktopBackupDialogs(
             .setMessage(lines.joinToString("\n"))
             .setPositiveButton(R.string.button_ok, null)
             .create()
-            .let { SecureScreens.show(it) }
+            .let { SecureScreens.show(untilLock(it)) }
     }
 
     /**
@@ -297,6 +316,22 @@ class DesktopBackupDialogs(
         val vPad = UIHelpers.dpToPxInt(activity, 8)
         setPadding(hPad, vPad, hPad, vPad)
         views.forEach(::addView)
+    }
+
+    /**
+     * Registers [dialog] to be dismissed on a lock until it is dismissed;
+     * [onDismiss] runs on every dismiss, the lock's included. Returns [dialog].
+     */
+    private fun <D : Dialog> untilLock(dialog: D, onDismiss: () -> Unit = {}): D {
+        val name = "DesktopBackupDialogs@${System.identityHashCode(dialog)}"
+        LockWipeRegistry.register(name) { dialog.dismiss() }
+        openWipes += name
+        dialog.setOnDismissListener {
+            onDismiss()
+            LockWipeRegistry.unregister(name)
+            openWipes -= name
+        }
+        return dialog
     }
 
     /** Copies the field's characters into a new array and wipes the field. */

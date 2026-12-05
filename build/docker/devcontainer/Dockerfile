@@ -2,6 +2,19 @@
 # The project devcontainer: base, toolchain and integration stages; versions from scripts/tool-pins.sh, APT_PROXY optional.
 
 ARG BASE_IMAGE
+ARG GOLANG_IMAGE
+
+# ---- actionlint: build-only. Builds the pinned actionlint from source with the
+# pinned Go image (scripts/tool-pins.sh); only /go/bin/actionlint leaves it.
+# -X sets the bare version the tools check expects (go install alone prints
+# v<version>). ----
+FROM ${GOLANG_IMAGE} AS actionlint
+SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
+COPY scripts/tool-pins.sh /tmp/tool-pins.sh
+RUN . /tmp/tool-pins.sh; \
+    CGO_ENABLED=0 GOTOOLCHAIN=local GOFLAGS="-trimpath -modcacherw" \
+      go install -ldflags "-X github.com/rhysd/actionlint.version=${ACTIONLINT_VERSION}" \
+      "github.com/rhysd/actionlint/cmd/actionlint@v${ACTIONLINT_VERSION}"
 
 # ---- fetch: build-only. Downloads and verifies; only /opt leaves it. ----
 FROM ${BASE_IMAGE} AS fetch
@@ -20,8 +33,8 @@ COPY scripts/tool-pins.sh /tmp/tool-pins.sh
 COPY --chmod=0755 build/docker/devcontainer/fetch.sh /usr/local/bin/fetch
 RUN . /tmp/tool-pins.sh; \
     case "${TARGETARCH}" in \
-      amd64) jarch=x64 jsum=${JBR_SHA256_X64} tsum=${TRIVY_SHA256_X64} tarch=64bit asum=${ACTIONLINT_SHA256_X64} ;; \
-      arm64) jarch=aarch64 jsum=${JBR_SHA256_AARCH64} tsum=${TRIVY_SHA256_ARM64} tarch=ARM64 asum=${ACTIONLINT_SHA256_ARM64} ;; \
+      amd64) jarch=x64 jsum=${JBR_SHA256_X64} tsum=${TRIVY_SHA256_X64} tarch=64bit ;; \
+      arm64) jarch=aarch64 jsum=${JBR_SHA256_AARCH64} tsum=${TRIVY_SHA256_ARM64} tarch=ARM64 ;; \
       *) echo "unsupported TARGETARCH ${TARGETARCH}" >&2; exit 1 ;; \
     esac; \
     cd /tmp; \
@@ -32,8 +45,6 @@ RUN . /tmp/tool-pins.sh; \
     mkdir -p /opt/tools; \
     fetch "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_Linux-${tarch}.tar.gz" trivy.tgz "${tsum}"; \
     tar -xzf trivy.tgz -C /opt/tools trivy; \
-    fetch "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_${TARGETARCH}.tar.gz" actionlint.tgz "${asum}"; \
-    tar -xzf actionlint.tgz -C /opt/tools actionlint; \
     rm -f ./*.tgz ./*.zip
 # The SDK: sdkmanager installs it (package.xml and the layout AGP reads), then
 # each installed package is compared file by file with its SHA-256-pinned
@@ -244,7 +255,8 @@ USER root
 RUN if [ -n "${APT_PROXY}" ]; then echo "Acquire::http::Proxy \"${APT_PROXY}\";" > /etc/apt/apt.conf.d/01proxy; fi \
  && apt-get update && apt-get install -y --no-install-recommends bash curl git jq make openssh-client shellcheck \
  && rm -rf /var/lib/apt/lists/* /etc/apt/apt.conf.d/01proxy
-COPY --from=fetch /opt/tools/trivy /opt/tools/actionlint /usr/local/bin/
+COPY --from=fetch /opt/tools/trivy /usr/local/bin/
+COPY --from=actionlint /go/bin/actionlint /usr/local/bin/
 USER 1000
 
 # ---- integration: base plus make and the source; suites run offline ----

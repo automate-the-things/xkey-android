@@ -55,6 +55,9 @@ import com.automatethethings.xkey.bootstrap.BootstrapFailedException
 import com.automatethethings.xkey.bootstrap.NoMethodsConfiguredException
 import com.automatethethings.xkey.credential.CredentialProviderSettingsRepository
 import com.automatethethings.xkey.databinding.ActivitySettingsBinding
+import com.automatethethings.xkey.lock.AppLockMachine
+import com.automatethethings.xkey.settings.AppLockSettingsData
+import com.automatethethings.xkey.settings.AppLockSettingsRepository
 import com.automatethethings.xkey.settings.AttestationBiometricPolicy
 import com.automatethethings.xkey.settings.AuthTimeWindow
 import com.automatethethings.xkey.settings.BiometricAuthMode
@@ -293,6 +296,7 @@ class SettingsActivity : AppCompatActivity() {
         buildMediaSigningSection(rootLinearLayout)
         buildConnectivitySection(rootLinearLayout)
         buildPinManagementSection(rootLinearLayout)
+        buildAppLockSection(rootLinearLayout)
     }
 
     /** Removes [view] from its parent, if it still has one. */
@@ -1730,6 +1734,176 @@ class SettingsActivity : AppCompatActivity() {
             soPinStatusText?.text = "SO PIN: ${if (pinSettings.soPinSet) "Set" else "Not Set"}"
             userPinStatusText?.text = "User PIN: ${if (pinSettings.userPinSet) "Set" else "Not Set"}"
         }
+    }
+
+    // -------------------------------------------------------------------------
+    // App Lock Section
+    // -------------------------------------------------------------------------
+
+    /**
+     * Builds the App lock section: the idle timeout (1 to 60 minutes, picked
+     * in a dialog) and the lock-on-screen-off switch. Both write through
+     * [AppLockSettingsRepository], which audits each change; the running lock
+     * machine follows the stored values (`XKeyApplication`).
+     */
+    private fun buildAppLockSection(parent: LinearLayout) {
+        val repository = AppLockSettingsRepository(this)
+        val card = PremiumCardFactory.createElevatedCard(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                setMargins(dp(4), dp(6), dp(4), dp(18))
+            }
+        }
+        PremiumCardFactory.setNonInteractive(card)
+
+        val cardContent = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        cardContent.addView(createSectionHeader(
+            iconRes = R.drawable.ic_lock,
+            title = getString(R.string.app_lock_settings_title),
+            description = getString(R.string.app_lock_settings_desc)
+        ))
+
+        val contentPadding = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(12), dp(16), dp(16))
+        }
+        contentPadding.addView(createExplanationText(getString(R.string.app_lock_settings_explain)))
+
+        var current = AppLockSettingsData()
+        val timeoutButton = com.google.android.material.button.MaterialButton(
+            this, null, com.google.android.material.R.attr.materialButtonOutlinedStyle
+        ).apply {
+            text = timeoutLabel(current.idleTimeoutMinutes)
+            isEnabled = false
+            setOnClickListener { pickIdleTimeout(current.idleTimeoutMinutes, repository) }
+        }
+        val timeoutRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = android.view.Gravity.CENTER_VERTICAL
+            setPadding(0, dp(8), 0, dp(8))
+            addView(TextView(this@SettingsActivity).apply {
+                text = getString(R.string.app_lock_idle_timeout_title)
+                setTextAppearance(com.google.android.material.R.style.TextAppearance_Material3_BodyMedium)
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            })
+            addView(timeoutButton)
+        }
+        contentPadding.addView(timeoutRow)
+
+        val (screenOffRow, screenOffSwitch) = createSettingRowWithSwitch(
+            title = getString(R.string.app_lock_screen_off_title),
+            description = getString(R.string.app_lock_screen_off_desc)
+        )
+        screenOffSwitch.isEnabled = false
+        var showing = false
+        screenOffSwitch.setOnCheckedChangeListener { _, isChecked ->
+            if (showing) return@setOnCheckedChangeListener
+            lifecycleScope.launch { repository.updateLockOnScreenOff(isChecked) }
+        }
+        contentPadding.addView(screenOffRow)
+
+        val sealTimeoutButton = com.google.android.material.button.MaterialButton(
+            this, null, com.google.android.material.R.attr.materialButtonOutlinedStyle
+        ).apply {
+            text = sealTimeoutLabel(current.sealTimeoutHours)
+            isEnabled = false
+            setOnClickListener { pickSealTimeout(current.sealTimeoutHours, repository) }
+        }
+        contentPadding.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = android.view.Gravity.CENTER_VERTICAL
+            setPadding(0, dp(8), 0, dp(8))
+            addView(TextView(this@SettingsActivity).apply {
+                text = getString(R.string.app_seal_timeout_title)
+                setTextAppearance(com.google.android.material.R.style.TextAppearance_Material3_BodyMedium)
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            })
+            addView(sealTimeoutButton)
+        })
+
+        val (sealOnRebootRow, sealOnRebootSwitch) = createSettingRowWithSwitch(
+            title = getString(R.string.app_seal_on_reboot_title),
+            description = getString(R.string.app_seal_on_reboot_desc)
+        )
+        sealOnRebootSwitch.isEnabled = false
+        sealOnRebootSwitch.setOnCheckedChangeListener { _, isChecked ->
+            if (showing) return@setOnCheckedChangeListener
+            lifecycleScope.launch { repository.updateSealOnReboot(isChecked) }
+        }
+        contentPadding.addView(sealOnRebootRow)
+
+        cardContent.addView(contentPadding)
+        card.addView(cardContent)
+        parent.addView(card)
+
+        lifecycleScope.launch {
+            repository.settingsFlow.collect { settings ->
+                current = settings
+                timeoutButton.text = timeoutLabel(settings.idleTimeoutMinutes)
+                timeoutButton.isEnabled = true
+                showing = true
+                screenOffSwitch.isChecked = settings.lockOnScreenOff
+                sealOnRebootSwitch.isChecked = settings.sealOnReboot
+                showing = false
+                screenOffSwitch.isEnabled = true
+                sealTimeoutButton.text = sealTimeoutLabel(settings.sealTimeoutHours)
+                sealTimeoutButton.isEnabled = true
+                sealOnRebootSwitch.isEnabled = true
+            }
+        }
+    }
+
+    private fun timeoutLabel(minutes: Int): String =
+        resources.getQuantityString(R.plurals.app_lock_idle_timeout_minutes, minutes, minutes)
+
+    private fun sealTimeoutLabel(hours: Int?): String =
+        if (hours == null) getString(R.string.app_seal_timeout_off)
+        else resources.getQuantityString(R.plurals.app_seal_timeout_hours, hours, hours)
+
+    /** Asks for a seal timeout of 1 to 24 hours, or off, and stores the choice. */
+    private fun pickSealTimeout(currentHours: Int?, repository: AppLockSettingsRepository) {
+        val max = AppLockSettingsData.MAX_SEAL_TIMEOUT_HOURS
+        val picker = android.widget.NumberPicker(this).apply {
+            minValue = 0
+            maxValue = max
+            displayedValues = Array(max + 1) { sealTimeoutLabel(it.takeIf { h -> h > 0 }) }
+            value = currentHours ?: 0
+            wrapSelectorWheel = false
+        }
+        MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.app_seal_timeout_dialog_title)
+            .setView(picker)
+            .setPositiveButton(android.R.string.ok) { _, _ ->
+                picker.clearFocus()
+                val hours = picker.value.takeIf { it > 0 }
+                lifecycleScope.launch { repository.updateSealTimeout(hours) }
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
+    }
+
+    /** Asks for an idle timeout of 1 to 60 minutes and stores the choice. */
+    private fun pickIdleTimeout(currentMinutes: Int, repository: AppLockSettingsRepository) {
+        val picker = android.widget.NumberPicker(this).apply {
+            minValue = AppLockMachine.MIN_IDLE_TIMEOUT_MINUTES
+            maxValue = AppLockMachine.MAX_IDLE_TIMEOUT_MINUTES
+            value = currentMinutes
+            wrapSelectorWheel = false
+        }
+        MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.app_lock_idle_timeout_dialog_title)
+            .setView(picker)
+            .setPositiveButton(android.R.string.ok) { _, _ ->
+                picker.clearFocus()
+                val minutes = picker.value
+                lifecycleScope.launch { repository.updateIdleTimeout(minutes) }
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
     }
 
     // -------------------------------------------------------------------------

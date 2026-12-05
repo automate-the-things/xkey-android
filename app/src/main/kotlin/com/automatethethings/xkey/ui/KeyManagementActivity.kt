@@ -162,6 +162,7 @@ class KeyManagementActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        SecureScreens.protect(window)
         buildUI()
         setContentView(rootLayout)
         observeKeys()
@@ -1168,7 +1169,8 @@ class KeyManagementActivity : AppCompatActivity() {
                 createKey(label, purpose.keyType, algorithm, biometric, backing)
             }
             .setNegativeButton(getString(R.string.button_cancel), null)
-            .show()
+            .create()
+            .let { SecureScreens.show(it) }
     }
 
     /**
@@ -1325,7 +1327,8 @@ class KeyManagementActivity : AppCompatActivity() {
             .setMessage(message)
             .setPositiveButton(getString(R.string.key_delete_confirm)) { _, _ -> deleteKey(key) }
             .setNegativeButton(getString(R.string.button_cancel), null)
-            .show()
+            .create()
+            .let { SecureScreens.show(it) }
     }
 
     /**
