@@ -206,7 +206,9 @@ class RequestHandler private constructor(
          * Tests only: a handler whose [stubHandlers] answer their methods in
          * place of the real ones, fixed at construction into the one table.
          * The app builds the handler through the public constructor, which
-         * takes no stand-ins.
+         * takes no stand-ins. The optional managers default to null, as in
+         * the public constructor, so a test can pass a stand-in together
+         * with a real one.
          */
         @VisibleForTesting
         internal fun withStandIns(
@@ -214,17 +216,22 @@ class RequestHandler private constructor(
             keystoreManager: KeystoreManager,
             biometricLauncher: BiometricActivityLauncher?,
             sessionAuthManager: SessionAuthManager?,
+            pairedDeviceRepository: PairedDeviceRepository? = null,
+            pinManager: PinManager? = null,
+            pivKeyManager: PivKeyManager? = null,
+            userVerificationKey: UserVerificationKey? = null,
+            userVerificationPrompt: UserVerificationPrompt? = null,
             stubHandlers: Map<String, suspend (Request) -> Response>
         ): RequestHandler = RequestHandler(
             context = context,
             keystoreManager = keystoreManager,
             biometricLauncher = biometricLauncher,
             sessionAuthManager = sessionAuthManager,
-            pairedDeviceRepository = null,
-            pinManager = null,
-            pivKeyManager = null,
-            userVerificationKey = null,
-            userVerificationPrompt = null,
+            pairedDeviceRepository = pairedDeviceRepository,
+            pinManager = pinManager,
+            pivKeyManager = pivKeyManager,
+            userVerificationKey = userVerificationKey,
+            userVerificationPrompt = userVerificationPrompt,
             stubHandlers = stubHandlers
         )
 
