@@ -100,21 +100,27 @@ class XKeyApplication : Application() {
     }
 
     /**
-     * Keeps the lock machine's idle timeout and screen-off switch on the
-     * stored [com.automatethethings.xkey.settings.AppLockSettingsData]. Until
-     * the first read the machine keeps its defaults (5 minutes, lock on screen
-     * off), which are the stored defaults too.
+     * Keeps the lock machine's idle timeout and screen-off switch, and the
+     * seal's timeout and reboot flag, on the settings in force: the stored
+     * [com.automatethethings.xkey.settings.AppLockSettingsData] tightened by
+     * the app lock policy, if any. Until the first read the machine keeps its
+     * defaults (5 minutes, lock on screen off), which are the stored defaults
+     * too. A tighter value takes effect at once: the idle and seal timeouts
+     * are checked again after each change.
      */
     private fun followAppLockSettings() {
         val repository = AppLockSettingsRepository(this)
         val startupCopy = AppSealStartupSettings(this)
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
-            repository.settingsFlow.collect {
+            repository.effectiveSettingsFlow.collect {
                 it.applyTo(AppLock.machine)
                 it.applyToSeal()
+                AppLock.machine.checkIdle()
+                AppSeal.checkTimeout()
                 // Keeps the copy start-up reads in step, and fills it for
-                // values saved before the copy existed.
-                startupCopy.write(it)
+                // values saved before the copy existed. The copy holds the
+                // user's own values.
+                startupCopy.write(it.user)
             }
         }
     }
