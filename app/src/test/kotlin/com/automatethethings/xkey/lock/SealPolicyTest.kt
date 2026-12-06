@@ -21,6 +21,8 @@ import com.automatethethings.xkey.settings.AppLockSettingsData
 import io.mockk.every
 import io.mockk.mockkStatic
 import io.mockk.unmockkStatic
+import com.automatethethings.xkey.testing.releaseMocks
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -42,6 +44,9 @@ class SealPolicyTest {
     private val state = AppSealState(clock = { now }, bootCount = { boots })
 
     private val user = AppLockSettingsData()
+
+    @After
+    fun tearDown() = releaseMocks()
 
     private fun minutes(m: Long): Long = Duration.ofMinutes(m).toMillis()
 
