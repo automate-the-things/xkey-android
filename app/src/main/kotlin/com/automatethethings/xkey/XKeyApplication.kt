@@ -115,6 +115,8 @@ class XKeyApplication : Application() {
             repository.effectiveSettingsFlow.collect {
                 it.applyTo(AppLock.machine)
                 it.applyToSeal()
+                com.automatethethings.xkey.applock.AppLockState.requestsAllowedWhileLocked =
+                    it.requestsAllowedWhileLocked
                 AppLock.machine.checkIdle()
                 AppSeal.checkTimeout()
                 // Keeps the copy start-up reads in step, and fills it for

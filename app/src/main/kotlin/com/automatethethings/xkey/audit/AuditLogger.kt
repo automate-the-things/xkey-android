@@ -1070,6 +1070,26 @@ object AuditLogger {
         )
     }
 
+    /**
+     * Log a paired desktop's stored-secret read that went through while the
+     * app was locked, because the security officer policy allows it.
+     *
+     * @param method The request method let through.
+     */
+    fun logLockedRequestAllowed(method: String) {
+        val details = JSONObject().apply {
+            put("method", method)
+            put("reason", "allowed while locked by policy")
+        }
+        log(
+            AuditLogEntity(
+                operationType = AuditOperationType.APP_LOCKED_REQUEST_ALLOWED,
+                success = true,
+                details = details.toString()
+            )
+        )
+    }
+
     /** Log that the user unlocked the app. Called on a real unlock only. */
     fun logAppUnlocked() {
         log(
