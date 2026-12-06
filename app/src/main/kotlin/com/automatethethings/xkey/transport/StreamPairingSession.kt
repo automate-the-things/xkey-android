@@ -16,6 +16,9 @@ package com.automatethethings.xkey.transport
 
 import android.util.Log
 import com.automatethethings.xkey.applock.AppLockState
+import com.automatethethings.xkey.audit.AuditLogger
+import com.automatethethings.xkey.crypto.AppSealKeyring
+import com.automatethethings.xkey.lock.AppSeal
 import com.automatethethings.xkey.ble.NoiseSession
 import com.automatethethings.xkey.ble.PairingConfirmationCallback
 import com.automatethethings.xkey.ble.copyOf
@@ -114,6 +117,15 @@ class StreamPairingSession(
             PasswordStoreMethods.PASSWORD_STORE_STATUS,
             PasswordStoreMethods.PASSWORD_STORE_LOCK,
             SealStoreMethods.SEAL_STORE_STATUS
+        )
+
+        // The stored-secret reads a policy may let through while locked; writes stay refused.
+        internal val READ_WHILE_LOCKED_BY_POLICY = setOf(
+            PasswordStoreMethods.PASSWORD_GET,
+            PasswordStoreMethods.PASSWORD_LIST,
+            PasswordStoreMethods.PASSWORD_STORE_UNLOCK,
+            SealStoreMethods.SEAL_STORE_GET,
+            SealStoreMethods.SEAL_STORE_LIST
         )
 
         // Pre-handshake identity exchange constants — must match go-xkms
@@ -910,11 +922,20 @@ class StreamPairingSession(
      * Whether [method] of [family] is refused because the app is locked:
      * every password- and seal-store method reads or changes stored secrets,
      * except the status and lock methods, which stay served.
+     *
+     * When the policy allows requests while locked
+     * ([AppLockState.requestsAllowedWhileLocked]), the reads
+     * ([READ_WHILE_LOCKED_BY_POLICY]) go on to their handlers, each one
+     * audited; writes stay refused, and a sealed app refuses them all.
      */
     private fun refusedWhileLocked(family: TransportMethods, method: String): Boolean {
         if (family !is PasswordStoreMethods && family !is SealStoreMethods) return false
         if (method in SERVED_WHILE_LOCKED) return false
-        return AppLockState.isLocked
+        if (!AppLockState.isLocked) return false
+        if (!AppLockState.requestsAllowedWhileLocked || method !in READ_WHILE_LOCKED_BY_POLICY) return true
+        if (AppSealKeyring.installed() != null && AppSeal.sealedForRequest()) return true
+        AuditLogger.logLockedRequestAllowed(method)
+        return false
     }
 
     /**
