@@ -208,6 +208,11 @@ enum class AuditOperationType {
     APP_LOCKED,
     /** The user unlocked the app with the screen lock credential or a biometric. */
     APP_UNLOCKED,
+    /**
+     * A paired desktop's stored-secret read went through while the app was
+     * locked, as the policy allows; details carry the method.
+     */
+    APP_LOCKED_REQUEST_ALLOWED,
 
     // App seal (stored by name, so no schema change)
     /** The app sealed; details carry the reason (Seal action, timeout, reboot). */

@@ -26,9 +26,9 @@ import com.automatethethings.xkey.lock.AppLockGate
 import com.automatethethings.xkey.lock.AppSeal
 import com.automatethethings.xkey.oath.OathSecretManager
 import com.automatethethings.xkey.password.PasswordRepository
-import com.automatethethings.xkey.settings.AppLockSettingsData
 import com.automatethethings.xkey.settings.AppLockSettingsRepository
 import com.automatethethings.xkey.settings.AppSealStartupSettings
+import com.automatethethings.xkey.settings.AppSealStartupValues
 import com.automatethethings.xkey.settings.PairedDeviceGrantCleanup
 import com.automatethethings.xkey.settings.PairedDeviceRepository
 import com.automatethethings.xkey.storage.KeyPolicyStore
@@ -100,20 +100,28 @@ class XKeyApplication : Application() {
     }
 
     /**
-     * Keeps the lock machine's idle timeout and screen-off switch on the
-     * stored [com.automatethethings.xkey.settings.AppLockSettingsData]. Until
-     * the first read the machine keeps its defaults (5 minutes, lock on screen
-     * off), which are the stored defaults too.
+     * Keeps the lock machine's idle timeout and screen-off switch, and the
+     * seal's timeout and reboot flag, on the settings in force: the stored
+     * [com.automatethethings.xkey.settings.AppLockSettingsData] tightened by
+     * the app lock policy, if any. Until the first read the machine keeps its
+     * defaults (5 minutes, lock on screen off), which are the stored defaults
+     * too. A tighter value takes effect at once: the idle and seal timeouts
+     * are checked again after each change.
      */
     private fun followAppLockSettings() {
         val repository = AppLockSettingsRepository(this)
         val startupCopy = AppSealStartupSettings(this)
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
-            repository.settingsFlow.collect {
+            repository.effectiveSettingsFlow.collect {
                 it.applyTo(AppLock.machine)
                 it.applyToSeal()
-                // Keeps the copy start-up reads in step, and fills it for
-                // values saved before the copy existed.
+                com.automatethethings.xkey.applock.AppLockState.requestsAllowedWhileLocked =
+                    it.requestsAllowedWhileLocked
+                AppLock.machine.checkIdle()
+                AppSeal.checkTimeout()
+                // Keeps the copy start-up reads in step with the values in
+                // force, policy included, and fills it for values saved
+                // before the copy existed.
                 startupCopy.write(it)
             }
         }
@@ -125,16 +133,15 @@ class XKeyApplication : Application() {
      * on reboot on. With none and a screen lock set, one is created in the
      * background; with no screen lock nothing is installed and every store
      * keeps its v1 records. Each unseal moves the stores still on v1 records.
-     * The seal timeout and seal on reboot come from their synchronous copy;
-     * with no copy yet the defaults (both off) apply until the settings
-     * collector reads the DataStore.
+     * The seal timeout and seal on reboot in force, policy included, come
+     * from their synchronous copy; with no copy yet the defaults (both off)
+     * apply until the settings collector reads the DataStore.
      */
     private fun startAppSeal() {
         val settings = runCatching { AppSealStartupSettings(this).read() }
             .onFailure { Log.w(TAG, "app seal settings: ${it.javaClass.simpleName}") }
             .getOrNull()
-        settings?.applyToSeal()
-        val sealOnReboot = settings?.sealOnReboot ?: AppLockSettingsData().sealOnReboot
+            ?: AppSealStartupValues(sealTimeoutMs = null, sealOnReboot = false)
         val bootCount = Settings.Global.getInt(contentResolver, Settings.Global.BOOT_COUNT, 0)
         val keyguard = getSystemService(KeyguardManager::class.java)
         val keyring = AppSealKeyring(
@@ -158,7 +165,7 @@ class XKeyApplication : Application() {
                 }
             }
         }
-        val installed = runCatching { AppSeal.resumeAtLaunch(keyring, bootCount, sealOnReboot) }
+        val installed = runCatching { settings.resumeAtLaunch(keyring, bootCount) }
             .onFailure { Log.w(TAG, "app seal start: ${it.javaClass.simpleName}") }
             .getOrDefault(false)
         if (installed) return
