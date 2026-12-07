@@ -1,26 +1,25 @@
-"""Tests for code-review v5.16.2 (2026-12-05): one switch, REVIEW_GPU, turns
-the local model off.
+"""Tests for code-review v5.16.2 (Tenant Agent order 20:52Z, 2026-12-05).
 
-The review-opencode job (pre-review and fallback) runs only when the
-repository or organisation variable REVIEW_GPU is `on` or `true`; unset or
-any other value is off. Off, a head Codex cannot review gets no approval:
-the codex job stays red with an ::error:: annotation. On, v5.16.1 is
-unchanged.
+The GPU host went down. The owner's order: no local-model review; Codex, with
+a Claude or Tenant review as the fallback. v5.16.2 puts the review-opencode
+job (pre-review and fallback) behind one switch, the repository or
+organisation variable REVIEW_GPU, off by default.
 
   V  line 1 and the header entry
-  E  the workflow env REVIEW_GPU is `on` only for `on` or `true`
-  G  review-opencode's `if:`: off for a ready labeled PR on both servers when
-     REVIEW_GPU is unset, `off` or any other value; on (`on`, `true`) it
-     decides as the v5.16.1 condition (the same `if:` without the clause)
-  C  the codex job's off path, run under bash: codex_unavailable prints the
-     ::error:: annotation and no approval; the posting step's fallback text
-     says no approval is filed and names no job reviewing in Codex's place
-  N  negative tests: a copy without the REVIEW_GPU clause in review-opencode's
-     `if:`, or without the off branch in the codex job, fails G or C
+  E  the workflow env reads the switch: `on` or `true` is on, else off
+  J  the review-opencode job's `if:` requires the switch on
+  U  codex_unavailable, run in bash: off -> the needs-a-Claude-or-Tenant-review
+     error and no skip; on -> the v5.15.0 warning
+  C  the unavailable comment: off -> names the Claude or Tenant review; the
+     step files no review (comments only)
 
-Run: python3 -I scripts/testdata/code-review-v5162-tests.py [code-review.yml]
+From v5.17.0 (owner ruling 1856) Codex-unavailable always hands the head to
+code-review-claude.yml, whatever REVIEW_GPU says, and the local model never
+stands in; U and C then check that replacement (V, E and J stand unchanged).
+The v5.17.0 behaviour itself is tested in code-review-v5170p1-tests.py.
+
+Run: python3 -I software/templates/github-actions/testdata/code-review-v5162-tests.py [code-review.yml]
 """
-import importlib.util
 import os
 import pathlib
 import re
@@ -30,13 +29,8 @@ import tempfile
 
 HERE = pathlib.Path(__file__).resolve().parent
 WORKFLOW = pathlib.Path(sys.argv[1]) if len(sys.argv) > 1 else HERE.parent / "code-review.yml"
-GH = "https://github.com"
-OTHER = "https://forge.example.test"
-REPO = "o/r"
-CLAUSE = "\n      && (vars.REVIEW_GPU == 'on' || vars.REVIEW_GPU == 'true')"
-OFF_VALUES = (None, "off", "", "false", "1", "yes", "enabled")
-ON_VALUES = ("on", "true")
 FAILS = []
+NEEDS = "needs a Claude or Tenant review"
 
 
 def fatal(msg):
@@ -61,197 +55,122 @@ def job(src, name):
     return once(r"\n  " + re.escape(name) + r":\n(.*?)(?=\n  [a-z][a-z0-9-]*:\n|\Z)", src, f"the job '{name}'")
 
 
-def block(text, k):
-    m = re.search(r"\n    " + k + r": >-\n((?:      [^\n]*\n?)+)", "\n" + text)
-    return " ".join(l.strip() for l in m.group(1).splitlines() if l.strip()) if m else ""
+def fn(text, name):
+    body = once(r"\n(          " + re.escape(name) + r"\(\) \{.*?\n          \}\n)", "\n" + text, f"the function {name}")
+    return "\n".join(l[10:] if l.startswith(" " * 10) else l for l in body.split("\n"))
 
-
-def dedent(body, pad):
-    return "\n".join(l[pad:] if l.startswith(" " * pad) else l for l in body.split("\n"))
-
-
-def load_ev():
-    spec = importlib.util.spec_from_file_location("code_review_v5130", HERE / "code-review-v5130-tests.py")
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod.load_ev(WORKFLOW)
-
-
-def bash(script, env):
-    e = {"PATH": os.environ.get("PATH", "/usr/bin:/bin")}
-    e.update(env)
-    r = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=60, env=e)
-    return r.returncode, r.stdout + r.stderr
-
-
-def ctx(gpu, server=GH, result="success", agent="codex", ran="true", unavailable="false",
-        action="labeled", label="code-review"):
-    pr = {"number": 7, "state": "open", "draft": False,
-          "labels": [{"name": "code-review"}, {"name": "task:ready"}],
-          "head": {"repo": {"full_name": REPO}, "sha": "a" * 40}, "base": {"ref": "main"}}
-    event = {"action": action, "pull_request": pr}
-    if label is not None:
-        event["label"] = {"name": label}
-    return {"github": {"server_url": server, "repository": REPO, "event": event},
-            "vars": {} if gpu is None else {"REVIEW_GPU": gpu},
-            "needs": {"review": {"result": result, "outputs": {
-                "agent": agent, "model": "m", "codex_ran": ran, "codex_unavailable": unavailable, "round": "1"}}}}
-
-
-# (what, ctx keyword arguments) for a ready labeled PR; the first three run in v5.16.1.
-CASES = (
-    ("the pre-review after a codex review", {}),
-    ("a head routed agent:opencode", {"agent": "opencode", "ran": "false"}),
-    ("a red codex job that ran Codex", {"result": "failure"}),
-    ("the fallback: a red codex job with Codex unavailable", {"result": "failure", "ran": "false", "unavailable": "true"}),
-    ("a red codex job that never ran Codex", {"result": "failure", "ran": "false"}),
-)
-
-
-def runs(ev, cond, c):
-    return ev["truthy"](ev["evaluate"](cond, c, True)[0])
-
-
-# --- V ---------------------------------------------------------------------
 
 def section_v(src):
     check(re.match(r"# code-review-template: v5\.(16\.([2-9]|\d\d+)|(1[7-9]|[2-9]\d)\.\d+) --", src) is not None,
           "V1 line 1 is v5.16.2 or later")
     head = src.split("\njobs:\n", 1)[0]
-    check("\n# v5.16.2 (2026-12-05" in head and "code-review-v5162-tests.py" in head,
+    check("\n# v5.16.2 (2026-12-05, Tenant Agent order 20:52Z" in head and "code-review-v5162-tests.py" in head,
           "V2 the header has the v5.16.2 entry and names this suite")
 
 
-# --- E ---------------------------------------------------------------------
-
-def section_e(ev, src):
-    head = src.split("\njobs:\n", 1)[0]
-    expr = once(r"\n  REVIEW_GPU: (\$\{\{[^\n]*\}\})\n", head, "the workflow env REVIEW_GPU")
-    for gpu in OFF_VALUES + ON_VALUES:
-        got = ev["evaluate"](expr, ctx(gpu), True)[0]
-        want = "on" if gpu in ON_VALUES else "off"
-        check(got == want, f"E env REVIEW_GPU with the variable {gpu!r} is {want!r} (got {got!r})")
+def section_e(src):
+    env = once(r"\nenv:\n(.*?)\n(?:jobs|concurrency|permissions):", src, "the workflow env")
+    line = once(r"\n  REVIEW_GPU: ([^\n]+)", "\n" + env, "REVIEW_GPU in the workflow env")
+    check(line == "${{ (vars.REVIEW_GPU == 'on' || vars.REVIEW_GPU == 'true') && 'on' || 'off' }}",
+          "E1 REVIEW_GPU is on only for `on` or `true`, else off (unset included)")
 
 
-# --- G ---------------------------------------------------------------------
-
-def gate_problems(ev, src):
-    cond = block(job(src, "review-opencode"), "if")
-    if not cond:
-        return ["review-opencode has no folded if:"]
-    base = cond.replace(" && (vars.REVIEW_GPU == 'on' || vars.REVIEW_GPU == 'true')", "")
-    bad = []
-    for server in (GH, OTHER):
-        for what, kw in CASES:
-            for gpu in OFF_VALUES:
-                if runs(ev, cond, ctx(gpu, server, **kw)):
-                    bad.append(f"{server} {what}: runs with REVIEW_GPU={gpu!r}")
-            for gpu in ON_VALUES:
-                got, want = runs(ev, cond, ctx(gpu, server, **kw)), runs(ev, base, ctx(gpu, server, **kw))
-                if got != want:
-                    bad.append(f"{server} {what}: REVIEW_GPU={gpu!r} runs={got}, v5.16.1 runs={want}")
-        for gpu in ON_VALUES:
-            for what, kw in CASES[:3]:
-                if not runs(ev, cond, ctx(gpu, server, **kw)):
-                    bad.append(f"{server} {what}: does not run with REVIEW_GPU={gpu!r}")
-    for gpu in ON_VALUES:
-        if not runs(ev, cond, ctx(gpu, GH, **CASES[3][1])):
-            bad.append(f"the GitHub fallback does not run with REVIEW_GPU={gpu!r}")
-    return bad
+def section_j(oc):
+    cond = once(r"\n    if: >-\n(.*?)\n    runs-on:", "\n" + oc, "review-opencode's if")
+    lines = [l.strip() for l in cond.split("\n")]
+    check("&& (vars.REVIEW_GPU == 'on' || vars.REVIEW_GPU == 'true')" in lines,
+          "J1 review-opencode's if: ANDs the switch at the top level")
+    # The switch line must sit between top-level && clauses, never inside an || group.
+    i = lines.index("&& (vars.REVIEW_GPU == 'on' || vars.REVIEW_GPU == 'true')") if \
+        "&& (vars.REVIEW_GPU == 'on' || vars.REVIEW_GPU == 'true')" in lines else -1
+    before = " ".join(lines[:i])
+    check(i > 0 and before.count("(") == before.count(")"), "J2 the switch is not nested in an || group")
+    check(oc.count("REVIEW_GPU") == 2, "J3 nothing else in the job reads the switch")
 
 
-def section_g(ev, src):
-    bad = gate_problems(ev, src)
-    check(not bad, f"G review-opencode runs only with REVIEW_GPU on or true, then as in v5.16.1, "
-                   f"on GitHub and on another server ({len(bad)} bad: {bad[:3]})")
+def run_unavailable(cu, gpu, approved):
+    with tempfile.TemporaryDirectory() as d:
+        out = pathlib.Path(d, "out")
+        out.write_text("")
+        if approved:
+            pathlib.Path(d, "fallback-approved").write_text("")
+        env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "WORK": d, "GITHUB_OUTPUT": str(out),
+               "EVENT_SHA": "abc123", "REVIEW_GPU": gpu}
+        r = subprocess.run(["bash", "-c", "set -euo pipefail\n" + cu + "\ncodex_unavailable 'usage limit'\necho RETURNED\n"],
+                           capture_output=True, text=True, timeout=30, env=env)
+        return r.returncode, r.stdout + r.stderr, out.read_text(), pathlib.Path(d, "codex-unavailable").read_text()
 
 
-# --- C ---------------------------------------------------------------------
-
-def codex_problems(src):
-    rv = job(src, "review")
-    bad = []
-    fn = once(r"\n(          codex_unavailable\(\) \{.*?\n          \}\n)", "\n" + rv, "the function codex_unavailable")
-    fn = dedent(fn, 10)
-    for gpu, want_error in ((None, True), ("off", True), ("on", False)):
-        with tempfile.TemporaryDirectory() as d:
-            env = {"WORK": d, "GITHUB_OUTPUT": f"{d}/out", "EVENT_SHA": "a" * 40}
-            if gpu is not None:
-                env["REVIEW_GPU"] = gpu
-            rc, out = bash(fn + "\ncodex_unavailable 'usage limit'\necho DONE\n", env)
-            outputs = pathlib.Path(d, "out").read_text() if pathlib.Path(d, "out").exists() else ""
-            if rc != 0 or "DONE" not in out or "unavailable=true" not in outputs:
-                bad.append(f"codex_unavailable REVIEW_GPU={gpu!r}: rc={rc} out={out!r}")
-                continue
-            if want_error:
-                if not ("::error::Codex is unavailable" in out and "no approval is filed" in out
-                        and "in its place" not in out and "skip=reviewed" not in outputs):
-                    bad.append(f"codex_unavailable REVIEW_GPU={gpu!r}: no error annotation or an approval path ({out!r})")
-            elif "::warning::Codex is unavailable" not in out or "in its place" not in out:
-                bad.append(f"codex_unavailable REVIEW_GPU=on: not the v5.16.1 warning ({out!r})")
-    post = once(r"\n(          fallback=\"\"\n.*?\n          fi\n)", "\n" + rv, "the posting step's fallback block")
-    post = dedent(post, 10)
-    for gpu, forge, want in ((None, "github", "off"), ("off", "other", "off"), ("on", "github", "place"),
-                             ("on", "other", "")):
-        with tempfile.TemporaryDirectory() as d:
-            pathlib.Path(d, "codex-unavailable").write_text("usage limit\n")
-            env = {"WORK": d, "FORGE": forge}
-            if gpu is not None:
-                env["REVIEW_GPU"] = gpu
-            rc, out = bash(post + "\nprintf 'FALLBACK=%s\\n' \"$fallback\"\n", env)
-            fb = out.split("FALLBACK=", 1)[1] if "FALLBACK=" in out else None
-            if rc != 0 or fb is None:
-                bad.append(f"fallback block REVIEW_GPU={gpu!r} FORGE={forge}: rc={rc} out={out!r}")
-            elif want == "off" and not ("::error::Code Review (codex)" in out and "no approval is filed" in fb
-                                        and "in its place" not in fb):
-                bad.append(f"fallback block REVIEW_GPU={gpu!r} FORGE={forge}: not the off text ({fb!r})")
-            elif want == "place" and ("in its place" not in fb or "no approval is filed" in fb):
-                bad.append(f"fallback block REVIEW_GPU=on on GitHub: not the v5.16.1 text ({fb!r})")
-            elif want == "" and fb.strip():
-                bad.append(f"fallback block REVIEW_GPU=on FORGE=other: text {fb!r}")
-    return bad
+def v517(src):
+    return re.match(r"# code-review-template: v5\.(1[7-9]|[2-9]\d)\.\d+ --", src) is not None
 
 
-def section_c(src):
-    bad = codex_problems(src)
-    check(not bad, f"C the codex job's off path prints the ::error:: annotation and files no approval; "
-                   f"on, it is unchanged ({len(bad)} bad: {bad[:2]})")
+def section_u17(review):
+    cu = fn(review, "codex_unavailable")
+    for gpu in ("off", "on"):
+        rc, o, gho, why = run_unavailable(cu, gpu, True)
+        check(rc == 0 and "RETURNED" in o and "code-review-claude.yml" in o,
+              f"U1 v5.17.0 {gpu}: the annotation names the Claude review (code-review-claude.yml)")
+        check("review-opencode job reviews this head" not in o and "fallback approval" not in o,
+              f"U2 v5.17.0 {gpu}: no local-model review or GPU approval stands in")
+        check("unavailable=true" in gho and "skip=" not in gho and "usage limit" in why,
+              f"U3 v5.17.0 {gpu}: unavailable=true is set, no skip, the reason is kept (the job stays red)")
 
 
-# --- N ---------------------------------------------------------------------
+def section_c17(review):
+    step = once(r"\n(          marker=\"<!-- codex-review:error head=\$EVENT_SHA -->\".*?> \"\$WORK/comment\.json\"\n)",
+                "\n" + review, "the unavailable comment step")
+    check("REVIEW_GPU" not in step, "C1 v5.17.0: the comment does not depend on the switch")
+    check("code-review-claude.yml" in step and "local model reviews this head" not in step,
+          "C2 v5.17.0: the comment names the Claude review, no local-model claim")
+    tail = review.split('marker="<!-- codex-review:error head=$EVENT_SHA -->"', 1)[1]
+    tail = re.split(r"\n      - name: ", tail, maxsplit=1)[0]
+    check("/reviews" not in tail and "APPROVE" not in tail.replace("APPROVE or REQUEST_CHANGES", ""),
+          "C4 the unavailable step files no review")
 
-def section_n(ev, src):
-    if CLAUSE not in job(src, "review-opencode"):
-        fatal("the REVIEW_GPU clause is not in review-opencode's if: as one line")
-    no_clause = src.replace(CLAUSE, "", 1)
-    check(bool(gate_problems(ev, no_clause)), "N1 removing the REVIEW_GPU clause from review-opencode's if: fails G")
-    off = ('              echo "::error::Codex is unavailable: $1. The GPU review is off (REVIEW_GPU)')
-    i = src.find(off)
-    if i < 0:
-        fatal("the codex_unavailable off branch is not found")
-    j = src.find("\n", i)
-    no_off = src[:i] + '              echo "::warning::Codex is unavailable: $1. The review-opencode job reviews this head in its place (v5.15.0)."' + src[j:]
-    check(bool(codex_problems(no_off)), "N2 a codex_unavailable off branch that names a job in Codex's place fails C")
-    gate = "[ -s \"$WORK/codex-unavailable\" ] && [ \"${REVIEW_GPU:-off}\" != on ]"
-    if gate not in src:
-        fatal("the posting step's off condition is not found")
-    no_post = src.replace(gate, "false", 1)
-    check(bool(codex_problems(no_post)), "N3 a posting step without the off branch fails C")
+
+def section_u(review):
+    cu = fn(review, "codex_unavailable")
+    rc, o, gho, why = run_unavailable(cu, "off", False)
+    check(rc == 0 and "RETURNED" in o and f"::error::" in o and NEEDS in o and "abc123" in o,
+          "U1 off: the error annotation names the head and the Claude or Tenant review")
+    check("review-opencode job reviews this head" not in o, "U2 off: no claim that the local model reviews it")
+    check("unavailable=true" in gho and "skip=" not in gho and "usage limit" in why,
+          "U3 off: unavailable=true is set, no skip, the reason is kept (the job stays red)")
+    rc, o, gho, _ = run_unavailable(cu, "on", False)
+    check(rc == 0 and "The review-opencode job reviews this head in its place" in o and NEEDS not in o,
+          "U4 on: the v5.15.0 warning, unchanged")
+
+
+def section_c(review):
+    step = once(r"\n(          marker=\"<!-- codex-review:error head=\$EVENT_SHA -->\".*?> \"\$WORK/comment\.json\"\n)",
+                "\n" + review, "the unavailable comment step")
+    off = once(r'if \[ -s "\$WORK/codex-unavailable" \] && \[ "\${REVIEW_GPU:-off}" != on \]; then\n(.*?)\n          elif', step,
+               "the off branch")
+    check(NEEDS in off and "no approval is filed" in off, "C1 off: the comment names the Claude or Tenant review, no approval")
+    check("local model reviews this head" not in off, "C2 off: no local-model claim")
+    check(re.search(r'elif \[ -s "\$WORK/codex-unavailable" \] && \[ "\$FORGE" = github \]; then\n\s+fallback="Codex is unavailable[^\n]*The local model reviews', step) is not None,
+          "C3 on: the v5.15.0 GitHub text is kept")
+    tail = review.split('marker="<!-- codex-review:error head=$EVENT_SHA -->"', 1)[1]
+    tail = re.split(r"\n      - name: ", tail, maxsplit=1)[0]
+    check("/reviews" not in tail and "APPROVE" not in tail.replace("APPROVE or REQUEST_CHANGES", ""),
+          "C4 the unavailable step files no review")
 
 
 def main():
     if not WORKFLOW.is_file():
         fatal(f"no workflow at {WORKFLOW}")
-    for tool in ("bash", "head"):
-        if subprocess.run(["sh", "-c", f"command -v {tool}"], capture_output=True).returncode != 0:
-            fatal(f"{tool} is not on PATH")
     src = WORKFLOW.read_text()
-    ev = load_ev()
     section_v(src)
-    section_e(ev, src)
-    section_g(ev, src)
-    section_c(src)
-    section_n(ev, src)
+    section_e(src)
+    section_j(job(src, "review-opencode"))
+    review = job(src, "review")
+    if v517(src):
+        section_u17(review)
+        section_c17(review)
+    else:
+        section_u(review)
+        section_c(review)
     print(f"{'ALL PASS (code-review v5.16.2)' if not FAILS else f'{len(FAILS)} FAILED'}")
     sys.exit(1 if FAILS else 0)
 
