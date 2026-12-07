@@ -737,9 +737,18 @@ class RequestHandler private constructor(
      * request in [LOCKED_REFUSED_METHODS] is refused, and its handler never
      * reads a stored secret. A request already past this gate when the app
      * locks finishes.
+     *
+     * When the policy allows requests while locked
+     * ([AppLockState.requestsAllowedWhileLocked]), the reads go on to their
+     * handlers and their own prompts, each one audited; a backup stays
+     * refused. The seal gate runs first, so a sealed app refuses them all.
      */
     private fun requireAppUnlocked(request: Request) {
-        if (request.method in LOCKED_REFUSED_METHODS && AppLockState.isLocked) throw AppLockedException()
+        if (request.method !in LOCKED_REFUSED_METHODS || !AppLockState.isLocked) return
+        if (request.method == MethodNames.LOCAL_CREATE_BACKUP || !AppLockState.requestsAllowedWhileLocked) {
+            throw AppLockedException()
+        }
+        AuditLogger.logLockedRequestAllowed(request.method)
     }
 
     /** The namespace a key id parameter names when no one namespace holds the id: `credentialId` a credential. */
