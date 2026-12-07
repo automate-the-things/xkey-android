@@ -90,6 +90,12 @@ class AppLockPolicyRequestTest {
         val database = mockk<XKeyDatabase>(relaxed = true)
         every { database.keyPolicyDao() } returns mockk<com.automatethethings.xkey.storage.dao.KeyPolicyDao>(relaxed = true) {
             coEvery { deletion(any()) } returns null
+            // A key whose delete reported success: the deleted-key gate refuses it.
+            coEvery { deletion(DELETED_KEY) } returns com.automatethethings.xkey.storage.entity.KeyDeletionEntity(
+                keyId = DELETED_KEY,
+                keyInstance = com.automatethethings.xkey.storage.KeyPolicyStore.NO_ROW,
+                source = null
+            )
         }
         mockkObject(XKeyDatabase.Companion)
         every { XKeyDatabase.getInstance(any()) } returns database
@@ -210,18 +216,44 @@ class AppLockPolicyRequestTest {
         assertEquals(emptyList<String>(), allowed)
     }
 
+    @Test
+    fun `locked, a read the policy allows but a later gate refuses is not audited`() = runTest {
+        AppLockState.requestsAllowedWhileLocked = true
+        AppLock.machine.lock(LockReason.ACTION)
+
+        val response = call(MethodNames.LOCAL_OATH_GENERATE, JSONObject().put("keyId", DELETED_KEY))
+
+        assertEquals("refused by the deleted-key gate", true, response.error != null)
+        assertNull(response.result)
+        assertEquals(emptyList<String>(), called)
+        assertEquals(emptyList<String>(), allowed)
+    }
+
+    @Test
+    fun `locked, a read the policy allows and that is served is audited exactly once`() = runTest {
+        AppLockState.requestsAllowedWhileLocked = true
+        AppLock.machine.lock(LockReason.ACTION)
+
+        val response = call(MethodNames.LOCAL_OATH_GENERATE, JSONObject().put("keyId", "kept-key"))
+
+        assertNull(response.error)
+        assertEquals(listOf(MethodNames.LOCAL_OATH_GENERATE), called)
+        assertEquals(listOf(MethodNames.LOCAL_OATH_GENERATE), allowed)
+    }
+
     private fun assertLocked(method: String, response: Response) {
         assertEquals("$method code", ErrorCodes.OPERATION_DENIED, response.error?.code)
         assertEquals("$method message", "phone app is locked", response.error?.message)
         assertNull("$method result", response.result)
     }
 
-    private suspend fun call(method: String): Response {
-        val request = Request(id = 7, method = method, params = JSONObject())
+    private suspend fun call(method: String, params: JSONObject = JSONObject()): Response {
+        val request = Request(id = 7, method = method, params = params)
         return Response.fromJson(handler.handleRawRequest(request.toJson()))
     }
 
     private companion object {
+        const val DELETED_KEY = "deleted-key"
         const val PEER = "0a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f9"
 
         val READS = listOf(
