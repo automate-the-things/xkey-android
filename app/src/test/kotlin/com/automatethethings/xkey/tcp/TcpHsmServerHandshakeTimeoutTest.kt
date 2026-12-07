@@ -115,7 +115,7 @@ class TcpHsmServerHandshakeTimeoutTest {
             withTimeout(TIMEOUT_MS) { server.state.first { it is TcpHsmState.Listening } }
             warmUp()
         }
-        // Read at the start of each connection's serve, so from the next one on.
+        // Read as each connection is accepted, when no test deadline is queued.
         server.handshakeTimeoutMs = DEADLINE_MS
     }
 
@@ -151,6 +151,10 @@ class TcpHsmServerHandshakeTimeoutTest {
      */
     @Test
     fun aPeerThatGoesQuietMidHandshakeIsCutAndTheNextDesktopPairs() = runBlocking {
+        // Each connection's deadline, fixed before it connects: the next
+        // desktop waits in the backlog and can be accepted the moment the
+        // silent peer is cut.
+        queueDeadlines(DEADLINE_MS, PAIRING_DEADLINE_MS)
         val silentSocket = Socket(InetAddress.getLoopbackAddress(), port)
         val started = System.nanoTime()
         val silent = DesktopPeer(silentSocket)
@@ -163,10 +167,6 @@ class TcpHsmServerHandshakeTimeoutTest {
         repo.addDevice(next.publicKeyHex, "desktop")
 
         assertClosedByThePhone(silentSocket)
-        // The silent peer's deadline has fired, so this applies from the next
-        // connection on. If the accept loop reads it first, the next desktop
-        // keeps the short deadline, as before.
-        server.handshakeTimeoutMs = PAIRING_DEADLINE_MS
         val elapsedMs = (System.nanoTime() - started) / 1_000_000
         assertTrue("cut after ${elapsedMs} ms, before the deadline", elapsedMs >= DEADLINE_MS)
         // The cut connection never reached the encrypted session.
@@ -175,6 +175,7 @@ class TcpHsmServerHandshakeTimeoutTest {
         next.handshake()
         withTimeout(TIMEOUT_MS) { server.state.first { it is TcpHsmState.Connected } }
         assertTrue(next.request("system.ping").getJSONObject("result").getBoolean("ok"))
+        assertTrue("a queued deadline was not taken", server.handshakeDeadlinesForTest.isEmpty())
         silent.close()
         server.closeAndAwaitListening(next)
     }
@@ -193,6 +194,8 @@ class TcpHsmServerHandshakeTimeoutTest {
         val frame = byteArrayOf(0x00, 0x21, 0x01) + ByteArray(32) { 0x11 }
         assertTrue("the drip must outlast the test timeout", frame.size * gapMs > TIMEOUT_MS)
         val dripped = AtomicBoolean(false)
+        // The dripper's deadline, then the next desktop's, before either connects.
+        queueDeadlines(DEADLINE_MS, PAIRING_DEADLINE_MS)
         val started = System.nanoTime()
         val socket = Socket(InetAddress.getLoopbackAddress(), port)
         val dripper = thread(name = "drip") {
@@ -217,12 +220,11 @@ class TcpHsmServerHandshakeTimeoutTest {
         dripper.join()
         socket.close()
 
-        // The dripper's deadline has fired; the next desktop gets a long one.
-        server.handshakeTimeoutMs = PAIRING_DEADLINE_MS
         val next = DesktopPeer(Socket(InetAddress.getLoopbackAddress(), port))
         repo.addDevice(next.publicKeyHex, "desktop")
         next.handshake()
         assertTrue(next.request("system.ping").getJSONObject("result").getBoolean("ok"))
+        assertTrue("a queued deadline was not taken", server.handshakeDeadlinesForTest.isEmpty())
         server.closeAndAwaitListening(next)
     }
 
@@ -246,6 +248,15 @@ class TcpHsmServerHandshakeTimeoutTest {
         assertTrue(server.state.value is TcpHsmState.Connected)
         assertTrue(desktop.request("system.ping").getJSONObject("result").getBoolean("ok"))
         server.closeAndAwaitListening(desktop)
+    }
+
+    /**
+     * Queues one handshake deadline per connection, taken in order as each is
+     * accepted. Called before the first of them connects, so the accept loop
+     * cannot take a connection before its deadline is set.
+     */
+    private fun queueDeadlines(vararg deadlinesMs: Long) {
+        server.handshakeDeadlinesForTest.addAll(deadlinesMs.toList())
     }
 
     /**

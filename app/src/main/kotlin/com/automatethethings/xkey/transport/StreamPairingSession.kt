@@ -447,13 +447,15 @@ class StreamPairingSession(
     /**
      * Runs the full responder protocol over [input]/[output] until the peer
      * disconnects, [isActive] returns false, or the peer is unpaired. A peer
-     * that has not finished the handshake within [handshakeTimeoutMs] has its
+     * that has not finished the handshake within [handshakeDeadlineMs] has its
      * streams closed, and this returns (#64).
      *
      * @param noiseSession a session with its static key already loaded.
      * @param connectionId the id the transport assigned this connection when it
      *   connected; every request on it carries this id to the handler, which
      *   keys PER_SESSION approval on it (#134).
+     * @param handshakeDeadlineMs this connection's handshake deadline, fixed
+     *   by the caller; [handshakeTimeoutMs] unless a test sets one.
      * @param isActive returns false to stop the message loop (e.g., on shutdown).
      * @param onConnected invoked once the encrypted session is established.
      */
@@ -462,6 +464,7 @@ class StreamPairingSession(
         output: OutputStream,
         noiseSession: NoiseSession,
         connectionId: String,
+        handshakeDeadlineMs: Long = handshakeTimeoutMs,
         isActive: () -> Boolean,
         onConnected: suspend () -> Unit,
     ) {
@@ -471,7 +474,7 @@ class StreamPairingSession(
         // streams under it. Once the handshake is installed it no longer
         // applies: a paired desktop may stay quiet for as long as it likes.
         val deadline = teardownScope.launch {
-            delay(handshakeTimeoutMs)
+            delay(handshakeDeadlineMs)
             connection.expireHandshake()
         }
         try {
@@ -483,7 +486,7 @@ class StreamPairingSession(
                 connection.install()
             } catch (e: IOException) {
                 if (!connection.handshakeExpired) throw e
-                Log.w(TAG, "[$transportLabel] handshake did not complete within $handshakeTimeoutMs ms; closing the connection")
+                Log.w(TAG, "[$transportLabel] handshake did not complete within $handshakeDeadlineMs ms; closing the connection")
                 return
             } finally {
                 deadline.cancel()
