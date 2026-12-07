@@ -23,6 +23,7 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.automatethethings.xkey.audit.AuditLogger
+import com.automatethethings.xkey.crypto.AppSealKeyring
 import com.automatethethings.xkey.lock.AppLockMachine
 import com.automatethethings.xkey.lock.AppSeal
 import kotlinx.coroutines.flow.Flow
@@ -133,11 +134,15 @@ private val Context.appLockSettingsDataStore: DataStore<Preferences> by preferen
 )
 
 /**
- * A copy of the seal timeout and seal on reboot in plain SharedPreferences,
- * which start-up reads synchronously, so the seal is set before any store
- * reads a record without waiting on the DataStore. [AppLockSettingsRepository]
- * writes it on each save of either value; start-up also refreshes it from the
- * DataStore in the background, which fills it for values saved before it existed.
+ * A copy of the seal timeout and seal on reboot in force (the user's values
+ * tightened by the app lock policy, if any) in plain SharedPreferences, which
+ * start-up reads synchronously, so the seal is set before any store reads a
+ * record without waiting on the DataStore. [AppLockSettingsRepository] writes
+ * it on each save of either value; start-up also refreshes it from the
+ * settings in force in the background, which fills it for values saved before
+ * it existed and follows each change of the policy. It never holds the user's
+ * values alone while a policy tightens them, so a policy seal on reboot or a
+ * shorter policy seal timeout applies at the next launch.
  *
  * @param prefs The SharedPreferences the copy is kept in.
  */
@@ -150,22 +155,38 @@ class AppSealStartupSettings(private val prefs: SharedPreferences) {
     )
 
     /**
-     * The copied seal timeout and seal on reboot (the other fields keep their
-     * defaults), or null when no copy is written yet; then the defaults, both
-     * off, apply.
+     * The copied seal timeout and seal on reboot, or null when no copy is
+     * written yet; then the defaults, both off, apply. A copy written before
+     * the timeout was kept in milliseconds gives its whole hours.
      */
-    fun read(): AppLockSettingsData? {
+    fun read(): AppSealStartupValues? {
         if (!prefs.contains(KEY_SEAL_ON_REBOOT)) return null
-        return AppLockSettingsData(
-            sealTimeoutHours = AppLockSettingsData.coerceSealTimeout(prefs.getInt(KEY_SEAL_TIMEOUT_HOURS, 0)),
+        val timeoutMs = if (prefs.contains(KEY_SEAL_TIMEOUT_MS)) {
+            prefs.getLong(KEY_SEAL_TIMEOUT_MS, 0L).takeIf { it > 0L }
+        } else {
+            AppLockSettingsData.coerceSealTimeout(prefs.getInt(KEY_SEAL_TIMEOUT_HOURS, 0))
+                ?.let { TimeUnit.HOURS.toMillis(it.toLong()) }
+        }
+        return AppSealStartupValues(
+            sealTimeoutMs = timeoutMs,
             sealOnReboot = prefs.getBoolean(KEY_SEAL_ON_REBOOT, false)
         )
     }
 
-    /** Copies the seal timeout and seal on reboot of [settings]. */
-    fun write(settings: AppLockSettingsData) {
+    /**
+     * Copies the seal timeout and seal on reboot in force of [settings]. The
+     * hour field an older version reads gets the timeout in whole hours,
+     * rounded down and at least 1, the closest it can hold.
+     */
+    fun write(settings: EffectiveAppLockSettings) {
+        val timeoutMs = settings.sealTimeoutMs?.takeIf { it > 0L }
+        val hours = timeoutMs?.let {
+            TimeUnit.MILLISECONDS.toHours(it).toInt()
+                .coerceIn(1, AppLockSettingsData.MAX_SEAL_TIMEOUT_HOURS)
+        }
         prefs.edit()
-            .putInt(KEY_SEAL_TIMEOUT_HOURS, settings.sealTimeoutHours ?: 0)
+            .putLong(KEY_SEAL_TIMEOUT_MS, timeoutMs ?: 0L)
+            .putInt(KEY_SEAL_TIMEOUT_HOURS, hours ?: 0)
             .putBoolean(KEY_SEAL_ON_REBOOT, settings.sealOnReboot)
             .apply()
     }
@@ -175,8 +196,37 @@ class AppSealStartupSettings(private val prefs: SharedPreferences) {
         const val PREFS_NAME = "app_seal_startup"
 
         // 0 is off.
+        private const val KEY_SEAL_TIMEOUT_MS = "seal_timeout_ms"
         private const val KEY_SEAL_TIMEOUT_HOURS = "seal_timeout_hours"
         private const val KEY_SEAL_ON_REBOOT = "seal_on_reboot"
+    }
+}
+
+/**
+ * The seal values start-up reads from [AppSealStartupSettings].
+ *
+ * @property sealTimeoutMs Milliseconds without use before the app seals, or null for never.
+ * @property sealOnReboot Whether the app starts sealed after a reboot.
+ */
+data class AppSealStartupValues(
+    val sealTimeoutMs: Long?,
+    val sealOnReboot: Boolean
+) {
+    /** Sets the process-wide [AppSeal]'s timeout and reboot flag. */
+    fun applyToSeal() {
+        AppSeal.sealTimeoutMs = sealTimeoutMs
+        AppSeal.sealOnReboot = sealOnReboot
+    }
+
+    /**
+     * Applies these values and starts the seal at launch with [keyring] and
+     * the device's [bootCount], as `Application.onCreate` does.
+     *
+     * @return false when there is no keyring on disk.
+     */
+    fun resumeAtLaunch(keyring: AppSealKeyring, bootCount: Int): Boolean {
+        applyToSeal()
+        return AppSeal.resumeAtLaunch(keyring, bootCount, sealOnReboot)
     }
 }
 
@@ -184,7 +234,7 @@ class AppSealStartupSettings(private val prefs: SharedPreferences) {
  * Stores the [AppLockSettingsData] in a Preferences DataStore. The idle
  * timeout is clamped to 1..60 on write and on read. Every change goes through
  * [AuditLogger.editAuditedSetting]. Each save of the seal timeout or seal on
- * reboot also writes both to [startupCopy].
+ * reboot also writes both, as in force under the policy, to [startupCopy].
  *
  * A policy ([policyFlow]) tightens the settings in force
  * ([effectiveSettingsFlow]) without rewriting the stored user values.
@@ -258,7 +308,7 @@ class AppLockSettingsRepository internal constructor(
         setAudited(SETTING_SEAL_TIMEOUT, { it.sealTimeoutHours.toString() }, clamped.toString()) {
             it[KEY_SEAL_TIMEOUT_HOURS] = clamped ?: 0
         }
-        startupCopy?.write(getSettings())
+        startupCopy?.write(getEffectiveSettings())
     }
 
     /**
@@ -270,7 +320,7 @@ class AppLockSettingsRepository internal constructor(
         setAudited(SETTING_SEAL_ON_REBOOT, { it.sealOnReboot.toString() }, enabled.toString()) {
             it[KEY_SEAL_ON_REBOOT] = enabled
         }
-        startupCopy?.write(getSettings())
+        startupCopy?.write(getEffectiveSettings())
     }
 
     private suspend fun setAudited(
