@@ -77,6 +77,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -114,6 +115,9 @@ import java.util.concurrent.atomic.AtomicLong
 class XKeyGattService : Service(), PairingConfirmationCallback {
     companion object {
         private const val TAG = "XKeyGattService"
+
+        /** The `operation` of a `POLICY_DENIED` entry for a refused BLE start. */
+        private const val AUDIT_BLE_ADVERTISING = "bleAdvertising"
         private const val NOTIFICATION_ID = 1001
         private const val PASSWORD_VAULT_DIR = "password_vault"
         internal const val SEAL_STORE_DIR = "seal_store"
@@ -181,6 +185,9 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
 
     /** The watcher from [observeTcpTransport]; cancelling it stops the TCP pairing server. */
     private var tcpTransportJob: Job? = null
+
+    /** The watcher from [observeBleTransport]; it stops BLE when the policy turns it off. */
+    private var bleTransportJob: Job? = null
     private var pairedDeviceRepository: PairedDeviceRepository? = null
 
     // WakeLock for keeping BLE radio active during background operation
@@ -481,6 +488,8 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
         val adbState = adbDebuggingState ?: SystemAdbDebuggingState(this).also { adbDebuggingState = it }
         usbHsmSettingsRepository?.let { repository ->
             tcpTransportJob = observeTcpTransport(repository.settingsFlow, adbState.enabled)
+            // The enterprise policy's phone_allow_ble: false stops BLE.
+            bleTransportJob = observeBleTransport(repository.bleAllowed)
         }
 
         _serviceState.value = ServiceState.Ready
@@ -496,6 +505,8 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
         // tcpTransportMutex, so a start in progress finishes first.
         tcpTransportJob?.cancel()
         tcpTransportJob = null
+        bleTransportJob?.cancel()
+        bleTransportJob = null
         usbHsmSettingsRepository = null
 
         advertisingGeneration.end()
@@ -525,6 +536,8 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
      *
      * This also acquires a partial wake lock to keep the BLE radio active
      * even when the phone screen is off or the device is in Doze mode.
+     * While the enterprise policy forbids BLE, the start opens nothing and
+     * records a `POLICY_DENIED` entry.
      */
     fun startAdvertising() {
         Log.d(TAG, "Starting advertising")
@@ -567,6 +580,15 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
         // Start GATT server on background thread (start() blocks waiting for service to be added)
         serviceScope.launch(Dispatchers.IO) {
             try {
+                // The enterprise policy may forbid BLE: refuse before any
+                // server opens. A policy change after this check stops BLE
+                // through observeBleTransport, which makes this start stale.
+                if (!bleAllowedByPolicy()) {
+                    refuseBleAdvertising()
+                    releaseWakeLock()
+                    return@launch
+                }
+
                 // Start GATT server
                 if (!server.isRunning()) {
                     var started = server.start()
@@ -995,6 +1017,44 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
         } finally {
             withContext(NonCancellable) { applyTcpTransport(false) }
         }
+    }
+
+    /**
+     * Stops BLE advertising and the GATT servers each time the enterprise
+     * policy turns BLE off (`phone_allow_ble` false, or a policy that cannot
+     * be read). Turning it back on starts nothing: the next
+     * [startAdvertising] does. [mainContext] is where the stop runs, since
+     * the BLE APIs want the main thread.
+     */
+    @VisibleForTesting
+    internal fun observeBleTransport(
+        allowed: Flow<Boolean>,
+        scope: CoroutineScope = serviceScope,
+        mainContext: CoroutineContext = Dispatchers.Main
+    ): Job = scope.launch {
+        allowed.distinctUntilChanged().collect { bleAllowed ->
+            if (!bleAllowed) {
+                Log.i(TAG, "Enterprise policy forbids BLE: advertising stopped")
+                withContext(mainContext) { stopAdvertising() }
+            }
+        }
+    }
+
+    /**
+     * Whether the enterprise policy lets BLE run now. With no settings
+     * repository (before the components exist or after they are cleaned up)
+     * there is nothing to advertise with, so this answers true.
+     */
+    private suspend fun bleAllowedByPolicy(): Boolean =
+        usbHsmSettingsRepository?.bleAllowed?.first() ?: true
+
+    /** Records one refused start of BLE advertising. */
+    private fun refuseBleAdvertising() {
+        Log.w(TAG, "Enterprise policy forbids BLE: advertising refused")
+        AuditLogger.logPolicyDenied(
+            reason = "enterprise policy sets phone_allow_ble to false or cannot be read",
+            operation = AUDIT_BLE_ADVERTISING
+        )
     }
 
     /**

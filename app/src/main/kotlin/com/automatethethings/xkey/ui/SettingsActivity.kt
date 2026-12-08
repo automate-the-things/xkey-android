@@ -55,6 +55,7 @@ import com.automatethethings.xkey.bootstrap.BootstrapFailedException
 import com.automatethethings.xkey.bootstrap.NoMethodsConfiguredException
 import com.automatethethings.xkey.credential.CredentialProviderSettingsRepository
 import com.automatethethings.xkey.databinding.ActivitySettingsBinding
+import com.automatethethings.xkey.enterprise.PolicyLockedException
 import com.automatethethings.xkey.lock.AppLockMachine
 import com.automatethethings.xkey.settings.AppLockSettingsData
 import com.automatethethings.xkey.settings.AppLockSettingsRepository
@@ -1610,7 +1611,13 @@ class SettingsActivity : AppCompatActivity() {
             switch.setOnCheckedChangeListener { _, isChecked ->
                 if (isInitializing) return@setOnCheckedChangeListener
                 lifecycleScope.launch {
-                    usbHsmSettingsRepository.setNativeUsbEnabled(isChecked)
+                    try {
+                        usbHsmSettingsRepository.setNativeUsbEnabled(isChecked)
+                    } catch (e: PolicyLockedException) {
+                        // Refused and audited; show the enforced value again
+                        // without writing it over the user's stored choice.
+                        populateUi { switch.isChecked = false }
+                    }
                 }
             }
         }.first)
@@ -1632,7 +1639,13 @@ class SettingsActivity : AppCompatActivity() {
             switch.setOnCheckedChangeListener { _, isChecked ->
                 if (isInitializing) return@setOnCheckedChangeListener
                 lifecycleScope.launch {
-                    usbHsmSettingsRepository.setTcpHsmEnabled(isChecked)
+                    try {
+                        usbHsmSettingsRepository.setTcpHsmEnabled(isChecked)
+                    } catch (e: PolicyLockedException) {
+                        // Refused and audited; show the enforced value again
+                        // without writing it over the user's stored choice.
+                        populateUi { switch.isChecked = false }
+                    }
                 }
             }
         }.first)
