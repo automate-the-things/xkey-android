@@ -100,6 +100,13 @@ class EnterprisePolicyStoreTest {
 
     private fun keyId(key: java.security.KeyPair) = PolicySignature.keyId(spki(key))
 
+    private fun alias(generation: Long) = KeystoreAeadCipher.ENTERPRISE_POLICY_ALIAS_PREFIX + generation
+
+    private fun storeKeys(): Set<String> =
+        FakeAndroidKeyStore.keys.keys.filter { it.startsWith(KeystoreAeadCipher.ENTERPRISE_POLICY_ALIAS_PREFIX) }.toSet()
+
+    private val tmp: File get() = File(file.parentFile, file.name + ".tmp")
+
     @Test
     fun `an empty store has no policy`() {
         assertEquals(EffectivePolicy.None, store().effectivePolicy.value)
@@ -124,7 +131,7 @@ class EnterprisePolicyStoreTest {
         val onDisk = String(file.readBytes(), Charsets.ISO_8859_1)
         assertFalse(onDisk.contains("example.org"))
         assertFalse(onDisk.contains("XEP1"))
-        assertTrue(FakeAndroidKeyStore.keys.containsKey(KeystoreAeadCipher.ENTERPRISE_POLICY_ALIAS))
+        assertTrue(FakeAndroidKeyStore.keys.containsKey(alias(1)))
     }
 
     @Test
@@ -171,6 +178,27 @@ class EnterprisePolicyStoreTest {
 
         assertEquals(ApplyResult.Refused(RefusalReason.PIN_MISMATCH), result)
         assertFalse(file.exists())
+    }
+
+    @Test
+    fun `a managed pin different from the stored pin wins`() {
+        store().applyNow(sign(payload(1), soKey))
+
+        val reopened = store()
+        val managed = reopened.applyNow(
+            sign(payload(2), otherKey),
+            source = PolicySourceKind.MANAGED_CONFIGURATION,
+            managedPin = pinOf(otherKey),
+            offeredKey = spki(otherKey),
+        )
+
+        assertEquals(ApplyResult.Applied::class, managed::class)
+        assertEquals(2L, reopened.serialInForce())
+        assertEquals(
+            ApplyResult.Refused(RefusalReason.WRONG_KEY),
+            store().applyNow(sign(payload(3), soKey))
+        )
+        assertEquals(ApplyResult.Applied::class, store().applyNow(sign(payload(3), otherKey), offeredKey = null)::class)
     }
 
     @Test
@@ -241,7 +269,7 @@ class EnterprisePolicyStoreTest {
     fun `a deleted key makes the store unreadable and apply refuses`() {
         store().applyNow(sign(payload(3), soKey))
         val before = file.readBytes()
-        FakeAndroidKeyStore.keys.remove(KeystoreAeadCipher.ENTERPRISE_POLICY_ALIAS)
+        FakeAndroidKeyStore.keys.remove(alias(1))
         sink.events.clear()
 
         val reopened = store()
@@ -253,8 +281,133 @@ class EnterprisePolicyStoreTest {
         )
         assertEquals(EffectivePolicy.Unreadable, reopened.effectivePolicy.value)
         assertArrayEquals(before, file.readBytes())
-        assertFalse(FakeAndroidKeyStore.keys.containsKey(KeystoreAeadCipher.ENTERPRISE_POLICY_ALIAS))
+        assertFalse(FakeAndroidKeyStore.keys.containsKey(alias(1)))
         assertEquals(listOf("refused reason=STORE_UNREADABLE source=USER_IMPORT serial=null"), sink.events)
+    }
+
+    @Test
+    fun `a deleted record with its sealing key present makes the store unreadable`() {
+        store().applyNow(sign(payload(3), soKey))
+        assertTrue(file.delete())
+        sink.events.clear()
+
+        val reopened = store()
+
+        assertEquals(EffectivePolicy.Unreadable, reopened.effectivePolicy.value)
+        assertEquals(
+            ApplyResult.Refused(RefusalReason.STORE_UNREADABLE),
+            reopened.applyNow(sign(payload(4), soKey))
+        )
+        assertEquals(
+            ApplyResult.Refused(RefusalReason.STORE_UNREADABLE),
+            reopened.applyNow(
+                sign(payload(5), soKey),
+                source = PolicySourceKind.MANAGED_CONFIGURATION,
+                managedPin = pinOf(soKey),
+            )
+        )
+        assertEquals(EffectivePolicy.Unreadable, reopened.effectivePolicy.value)
+        assertFalse(file.exists())
+        assertEquals(
+            listOf(
+                "refused reason=STORE_UNREADABLE source=USER_IMPORT serial=null",
+                "refused reason=STORE_UNREADABLE source=MANAGED_CONFIGURATION serial=null",
+            ),
+            sink.events
+        )
+    }
+
+    @Test
+    fun `no record and no sealing key is a fresh store with no policy`() {
+        store().applyNow(sign(payload(3), soKey))
+        assertTrue(file.delete())
+        FakeAndroidKeyStore.keys.clear()
+
+        assertEquals(EffectivePolicy.None, store().effectivePolicy.value)
+    }
+
+    @Test
+    fun `each write seals under a new key and deletes the previous one`() {
+        val store = store()
+        store.applyNow(sign(payload(3), soKey))
+        assertEquals(setOf(alias(1)), storeKeys())
+
+        store.applyNow(sign(payload(4), soKey))
+
+        assertEquals(setOf(alias(2)), storeKeys())
+        assertEquals(4L, store().serialInForce())
+        assertTrue(KeystoreAeadCipher.isInternalAlias(alias(2)))
+    }
+
+    @Test
+    fun `an older sealed copy written back after a later apply is refused`() {
+        val store = store()
+        store.applyNow(sign(payload(3), soKey))
+        val older = file.readBytes()
+        store.applyNow(sign(payload(4), soKey))
+        file.writeBytes(older)
+        sink.events.clear()
+
+        val reopened = store()
+
+        assertEquals(EffectivePolicy.Unreadable, reopened.effectivePolicy.value)
+        assertEquals(
+            ApplyResult.Refused(RefusalReason.STORE_UNREADABLE),
+            reopened.applyNow(sign(payload(5), soKey))
+        )
+        assertArrayEquals(older, file.readBytes())
+        assertEquals(listOf("refused reason=STORE_UNREADABLE source=USER_IMPORT serial=null"), sink.events)
+    }
+
+    @Test
+    fun `a write stopped after its rename opens the newest record and deletes the older key`() {
+        val store = store()
+        store.applyNow(sign(payload(3), soKey))
+        val olderKey = FakeAndroidKeyStore.keys.getValue(alias(1))
+        val older = file.readBytes()
+        store.applyNow(sign(payload(4), soKey))
+        val newer = file.readBytes()
+        FakeAndroidKeyStore.keys[alias(1)] = olderKey
+
+        file.writeBytes(older)
+        assertEquals(EffectivePolicy.Unreadable, store().effectivePolicy.value)
+
+        file.writeBytes(newer)
+        FakeAndroidKeyStore.keys[alias(1)] = olderKey
+        assertEquals(4L, store().serialInForce())
+        assertEquals(setOf(alias(2)), storeKeys())
+    }
+
+    @Test
+    fun `a write stopped before its rename is completed from the temporary file`() {
+        val store = store()
+        store.applyNow(sign(payload(3), soKey))
+        val olderKey = FakeAndroidKeyStore.keys.getValue(alias(1))
+        val older = file.readBytes()
+        store.applyNow(sign(payload(4), soKey))
+        assertTrue(file.renameTo(tmp))
+        file.writeBytes(older)
+        FakeAndroidKeyStore.keys[alias(1)] = olderKey
+
+        val reopened = store()
+
+        assertEquals(4L, reopened.serialInForce())
+        assertFalse(tmp.exists())
+        assertEquals(setOf(alias(2)), storeKeys())
+        assertEquals(ApplyResult.Applied::class, reopened.applyNow(sign(payload(5), soKey))::class)
+        assertEquals(setOf(alias(3)), storeKeys())
+    }
+
+    @Test
+    fun `an older temporary file does not open under the newest key`() {
+        val store = store()
+        store.applyNow(sign(payload(3), soKey))
+        val older = file.readBytes()
+        store.applyNow(sign(payload(4), soKey))
+        assertTrue(file.delete())
+        tmp.writeBytes(older)
+
+        assertEquals(EffectivePolicy.Unreadable, store().effectivePolicy.value)
     }
 
     @Test
