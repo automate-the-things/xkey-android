@@ -1438,11 +1438,13 @@ jobs:
         if: ${{ steps.tcache.outputs.hit != 'true' }}   # v1.77
         env:
           IMAGE_ID_DIR: ${{ runner.temp }}/image-ids
-          DEVCACHE_APT_PROXY: ${{ runner.environment == 'self-hosted' && vars.DEVCACHE_APT_PROXY || '' }}
-          DEVCACHE_GOPROXY: ${{ runner.environment == 'self-hosted' && vars.DEVCACHE_GOPROXY || '' }}
+          DEVCACHE_APT_PROXY: ${{ runner.environment == 'self-hosted' && secrets.DEVCACHE_APT_PROXY || '' }}
+          DEVCACHE_GOPROXY: ${{ runner.environment == 'self-hosted' && secrets.DEVCACHE_GOPROXY || '' }}
+          DEVCACHE_NPM_REGISTRY: ${{ runner.environment == 'self-hosted' && secrets.DEVCACHE_NPM_REGISTRY || '' }}
         run: |
           make docker-build-toolchain
           tc=$(make -s toolchain-image-id)
+          make -s image-history-check IMAGES="$tc"
           echo "toolchain image $(make -s toolchain-image) = $tc"
           echo "TOOLCHAIN_IMAGE=$tc" >> "$GITHUB_ENV"
 
@@ -1518,11 +1520,13 @@ jobs:
         if: ${{ steps.tcache.outputs.hit != 'true' }}   # v1.77
         env:
           IMAGE_ID_DIR: ${{ runner.temp }}/image-ids
-          DEVCACHE_APT_PROXY: ${{ runner.environment == 'self-hosted' && vars.DEVCACHE_APT_PROXY || '' }}
-          DEVCACHE_GOPROXY: ${{ runner.environment == 'self-hosted' && vars.DEVCACHE_GOPROXY || '' }}
+          DEVCACHE_APT_PROXY: ${{ runner.environment == 'self-hosted' && secrets.DEVCACHE_APT_PROXY || '' }}
+          DEVCACHE_GOPROXY: ${{ runner.environment == 'self-hosted' && secrets.DEVCACHE_GOPROXY || '' }}
+          DEVCACHE_NPM_REGISTRY: ${{ runner.environment == 'self-hosted' && secrets.DEVCACHE_NPM_REGISTRY || '' }}
         run: |
           make docker-build-toolchain
           tc=$(make -s toolchain-image-id)
+          make -s image-history-check IMAGES="$tc"
           echo "toolchain image $(make -s toolchain-image) = $tc"
           echo "TOOLCHAIN_IMAGE=$tc" >> "$GITHUB_ENV"
 
@@ -1606,11 +1610,13 @@ jobs:
         if: ${{ steps.tcache.outputs.hit != 'true' }}   # v1.77
         env:
           IMAGE_ID_DIR: ${{ runner.temp }}/image-ids
-          DEVCACHE_APT_PROXY: ${{ runner.environment == 'self-hosted' && vars.DEVCACHE_APT_PROXY || '' }}
-          DEVCACHE_GOPROXY: ${{ runner.environment == 'self-hosted' && vars.DEVCACHE_GOPROXY || '' }}
+          DEVCACHE_APT_PROXY: ${{ runner.environment == 'self-hosted' && secrets.DEVCACHE_APT_PROXY || '' }}
+          DEVCACHE_GOPROXY: ${{ runner.environment == 'self-hosted' && secrets.DEVCACHE_GOPROXY || '' }}
+          DEVCACHE_NPM_REGISTRY: ${{ runner.environment == 'self-hosted' && secrets.DEVCACHE_NPM_REGISTRY || '' }}
         run: |
           make docker-build-toolchain
           tc=$(make -s toolchain-image-id)
+          make -s image-history-check IMAGES="$tc"
           echo "toolchain image $(make -s toolchain-image) = $tc"
           echo "TOOLCHAIN_IMAGE=$tc" >> "$GITHUB_ENV"
 
@@ -1717,11 +1723,13 @@ jobs:
         if: ${{ steps.tcache.outputs.hit != 'true' }}   # v1.77
         env:
           IMAGE_ID_DIR: ${{ runner.temp }}/image-ids
-          DEVCACHE_APT_PROXY: ${{ runner.environment == 'self-hosted' && vars.DEVCACHE_APT_PROXY || '' }}
-          DEVCACHE_GOPROXY: ${{ runner.environment == 'self-hosted' && vars.DEVCACHE_GOPROXY || '' }}
+          DEVCACHE_APT_PROXY: ${{ runner.environment == 'self-hosted' && secrets.DEVCACHE_APT_PROXY || '' }}
+          DEVCACHE_GOPROXY: ${{ runner.environment == 'self-hosted' && secrets.DEVCACHE_GOPROXY || '' }}
+          DEVCACHE_NPM_REGISTRY: ${{ runner.environment == 'self-hosted' && secrets.DEVCACHE_NPM_REGISTRY || '' }}
         run: |
           make docker-build-toolchain
           tc=$(make -s toolchain-image-id)
+          make -s image-history-check IMAGES="$tc"
           echo "toolchain image $(make -s toolchain-image) = $tc"
           echo "TOOLCHAIN_IMAGE=$tc" >> "$GITHUB_ENV"
 
@@ -1845,11 +1853,13 @@ jobs:
         if: ${{ steps.tcache.outputs.hit != 'true' }}   # v1.77
         env:
           IMAGE_ID_DIR: ${{ runner.temp }}/image-ids
-          DEVCACHE_APT_PROXY: ${{ runner.environment == 'self-hosted' && vars.DEVCACHE_APT_PROXY || '' }}
-          DEVCACHE_GOPROXY: ${{ runner.environment == 'self-hosted' && vars.DEVCACHE_GOPROXY || '' }}
+          DEVCACHE_APT_PROXY: ${{ runner.environment == 'self-hosted' && secrets.DEVCACHE_APT_PROXY || '' }}
+          DEVCACHE_GOPROXY: ${{ runner.environment == 'self-hosted' && secrets.DEVCACHE_GOPROXY || '' }}
+          DEVCACHE_NPM_REGISTRY: ${{ runner.environment == 'self-hosted' && secrets.DEVCACHE_NPM_REGISTRY || '' }}
         run: |
           make docker-build-toolchain
           tc=$(make -s toolchain-image-id)
+          make -s image-history-check IMAGES="$tc"
           echo "toolchain image $(make -s toolchain-image) = $tc"
           echo "TOOLCHAIN_IMAGE=$tc" >> "$GITHUB_ENV"
 
@@ -2034,11 +2044,13 @@ jobs:
       - name: Build the integration image
         env:
           IMAGE_ID_DIR: ${{ runner.temp }}/image-ids
-          DEVCACHE_APT_PROXY: ${{ runner.environment == 'self-hosted' && vars.DEVCACHE_APT_PROXY || '' }}
-          DEVCACHE_GOPROXY: ${{ runner.environment == 'self-hosted' && vars.DEVCACHE_GOPROXY || '' }}
+          DEVCACHE_APT_PROXY: ${{ runner.environment == 'self-hosted' && secrets.DEVCACHE_APT_PROXY || '' }}
+          DEVCACHE_GOPROXY: ${{ runner.environment == 'self-hosted' && secrets.DEVCACHE_GOPROXY || '' }}
+          DEVCACHE_NPM_REGISTRY: ${{ runner.environment == 'self-hosted' && secrets.DEVCACHE_NPM_REGISTRY || '' }}
         run: |
           make docker-build-it IT_IMAGE="$IT_IMAGE"
           it=$(make -s it-image-id IT_IMAGE="$IT_IMAGE")
+          make -s image-history-check IMAGES="$it"
           echo "integration image $IT_IMAGE = $it"
           echo "IT_IMAGE=$it" >> "$GITHUB_ENV"
           rm -rf "$IMAGE_ID_DIR"
@@ -2136,11 +2148,13 @@ jobs:
       - name: Build the integration image
         env:
           IMAGE_ID_DIR: ${{ runner.temp }}/image-ids
-          DEVCACHE_APT_PROXY: ${{ runner.environment == 'self-hosted' && vars.DEVCACHE_APT_PROXY || '' }}
-          DEVCACHE_GOPROXY: ${{ runner.environment == 'self-hosted' && vars.DEVCACHE_GOPROXY || '' }}
+          DEVCACHE_APT_PROXY: ${{ runner.environment == 'self-hosted' && secrets.DEVCACHE_APT_PROXY || '' }}
+          DEVCACHE_GOPROXY: ${{ runner.environment == 'self-hosted' && secrets.DEVCACHE_GOPROXY || '' }}
+          DEVCACHE_NPM_REGISTRY: ${{ runner.environment == 'self-hosted' && secrets.DEVCACHE_NPM_REGISTRY || '' }}
         run: |
           make docker-build-it IT_IMAGE="$IT_IMAGE"
           it=$(make -s it-image-id IT_IMAGE="$IT_IMAGE")
+          make -s image-history-check IMAGES="$it"
           echo "integration image $IT_IMAGE = $it"
           echo "IT_IMAGE=$it" >> "$GITHUB_ENV"
           rm -rf "$IMAGE_ID_DIR"

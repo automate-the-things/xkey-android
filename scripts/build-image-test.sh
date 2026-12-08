@@ -212,18 +212,27 @@ check "apt: the toolchain build does not" eq "$(grep -c '^toolchain:.*APT_INDEX_
 
 # Cache addresses reach the build only as BuildKit secrets, and only when set.
 reset
-env -u DEVCACHE_APT_PROXY -u DEVCACHE_GOPROXY PATH="${T}/bin:${PATH}" STUB_STATE="${S}" \
+env -u DEVCACHE_APT_PROXY -u DEVCACHE_GOPROXY -u DEVCACHE_NPM_REGISTRY PATH="${T}/bin:${PATH}" STUB_STATE="${S}" \
 	make -s -C "${ROOT}" docker-build-toolchain > "${T}/out-a" 2>&1 || true
 check "cache: the build ran with no cache set" grep -q '^toolchain:' "${S}/buildargs"
 check "cache: no secret when none is set" eq "$(grep -c 'secret:' "${S}/buildargs" || true)" 0
 check "cache: no proxy build arg" eq "$(grep -c 'PROXY' "${S}/buildargs" || true)" 0
 reset
 stub DEVCACHE_APT_PROXY=http://apt-cache.example.invalid:3142 DEVCACHE_GOPROXY=http://go-cache.example.invalid \
+	DEVCACHE_NPM_REGISTRY=http://npm-cache.example.invalid \
 	make -s -C "${ROOT}" docker-build-it IT_IMAGE="${IT}" > "${T}/out-a" 2>&1 || true
 check "cache: apt_proxy is a secret read from the environment" \
 	grep -q '^integration:.* secret:id=apt_proxy,env=DEVCACHE_APT_PROXY:set' "${S}/buildargs"
 check "cache: goproxy is a secret read from the environment" \
 	grep -q '^integration:.* secret:id=goproxy,env=DEVCACHE_GOPROXY:set' "${S}/buildargs"
+check "cache: npm_registry is a secret read from the environment" \
+	grep -q '^integration:.* secret:id=npm_registry,env=DEVCACHE_NPM_REGISTRY:set' "${S}/buildargs"
+reset
+env -u DEVCACHE_NPM_REGISTRY PATH="${T}/bin:${PATH}" STUB_STATE="${S}" DEVCACHE_APT_PROXY=http://apt-cache.example.invalid:3142 \
+	make -s -C "${ROOT}" docker-build-toolchain > "${T}/out-a" 2>&1 || true
+check "cache: no npm_registry secret when DEVCACHE_NPM_REGISTRY is unset" \
+	eq "$(grep -c 'secret:id=npm_registry' "${S}/buildargs" || true)" 0
+check "cache: the other secrets still pass without it" grep -q '^toolchain:.* secret:id=apt_proxy' "${S}/buildargs"
 check "cache: no address on the command line" eq "$(grep -c 'example.invalid' "${S}/buildargs" || true)" 0
 
 # retag <fails> <exists|other> [--keep-name]: only `already exists` is retried, up to 5 tries; sets RC, ID and TRIES.
@@ -257,6 +266,45 @@ for keep in "" --keep-name; do
 	check "retag: ${k}another error: one try" eq "${TRIES}" 1
 	check "retag: ${k}another error: the build's own name stays only with --keep-name" eq "$(ls "${S}/names" | wc -l)" "${kept}"
 done
+
+# image-history-check.sh against a stub docker whose history and inspect print
+# STUB_HISTORY and STUB_INSPECT.
+mkdir -p "${T}/hist-bin"
+cat > "${T}/hist-bin/docker" << 'EOF'
+#!/usr/bin/env bash
+case $1 in
+history) printf '%s\n' "${STUB_HISTORY:-}" ;;
+inspect) printf '%s\n' "${STUB_INSPECT:-[{}]}" ;;
+*) echo "stub docker: unexpected $1" >&2; exit 99 ;;
+esac
+EOF
+chmod +x "${T}/hist-bin/docker"
+unsets=()
+for n in $(compgen -v DEVCACHE_ || true); do unsets+=(-u "${n}"); done
+# hcheck <VAR=value...>: the check on one image with only the given DEVCACHE_* set; sets RC.
+hcheck() {
+	RC=0
+	env "${unsets[@]}" PATH="${T}/hist-bin:${PATH}" "$@" "${ROOT}/scripts/image-history-check.sh" img:1 > "${T}/hout" 2>&1 || RC=$?
+}
+apt_run="RUN /bin/bash -euo pipefail -c if [ -s /run/secrets/apt_proxy ]; then printf 'Acquire::http::Proxy \"%s\";\\n' \"\$(cat /run/secrets/apt_proxy)\" > /etc/apt/apt.conf.d/01proxy; fi"
+addr=http://cache.example.invalid:3142
+hcheck STUB_HISTORY="${apt_run}"
+check "history: an apt step reading a secret mount passes" eq "${RC}" 0
+hcheck STUB_HISTORY="${apt_run}" DEVCACHE_APT_PROXY="${addr}" DEVCACHE_NPM_REGISTRY=http://npm.example.invalid
+check "history: set cache addresses absent from the image pass" eq "${RC}" 0
+hcheck STUB_HISTORY="|1 APT_PROXY=${addr} /bin/sh -c apt-get update" DEVCACHE_APT_PROXY="${addr}"
+check "history: a proxy build arg fails" eq "${RC}" 1
+check "history: names the marker" grep -q 'history holds APT_PROXY' "${T}/hout"
+check "history: names the variable whose value it found" grep -q 'history holds the value of DEVCACHE_APT_PROXY' "${T}/hout"
+check "history: never prints the address" eq "$(grep -c 'example.invalid' "${T}/hout" || true)" 0
+hcheck STUB_HISTORY="RUN echo 'Acquire::http::Proxy \"${addr}\";' > /etc/apt/apt.conf.d/01proxy"
+check "history: a literal apt proxy line fails" eq "${RC}" 1
+hcheck STUB_HISTORY="${apt_run}" STUB_INSPECT='[{"Config":{"Env":["GOPROXY=http://go.example.invalid"]}}]'
+check "config: a GOPROXY in ENV fails" eq "${RC}" 1
+hcheck STUB_HISTORY="${apt_run}" STUB_INSPECT='[{"Config":{"Env":["NPM=http://npm.example.invalid"]}}]' DEVCACHE_NPM_REGISTRY=http://npm.example.invalid
+check "config: a cache address under another name fails" eq "${RC}" 1
+hcheck STUB_HISTORY="${apt_run}" STUB_INSPECT='[{"Config":{"Labels":{"apt":"/etc/apt/apt.conf.d/01proxy"}}}]'
+check "config: 01proxy fails" eq "${RC}" 1
 
 if [ "${FAILED}" != 0 ]; then
 	echo "build-image-test: FAILED"
