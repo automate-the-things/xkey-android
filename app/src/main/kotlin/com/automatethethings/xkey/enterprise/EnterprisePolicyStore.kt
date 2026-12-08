@@ -11,7 +11,6 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
 import java.nio.ByteBuffer
-import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.security.GeneralSecurityException
@@ -106,7 +105,8 @@ class EnterprisePolicyStore(
 
     /** Shared by every store on this file, so one apply at a time reads and writes it. */
     private val mutex = lockOf(file)
-    private val keyStore: KeyStore = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
+    /** Opened on first use, inside [load], so a Keystore that fails reads as unreadable. */
+    private val keyStore: KeyStore by lazy { KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) } }
 
     private var loaded: Loaded = load()
 
@@ -165,9 +165,8 @@ class EnterprisePolicyStore(
         val record = Record(accepted.rotatedTo ?: accepted.key, policy.policySerial, bytes.copyOf(), policy)
         try {
             write(record)
-        } catch (e: IOException) {
-            return refuse(RefusalReason.STORE_WRITE_FAILED, source, policy.policySerial)
-        } catch (e: GeneralSecurityException) {
+        } catch (e: Exception) {
+            // Any failure, a Keystore ProviderException included, keeps the record in place.
             return refuse(RefusalReason.STORE_WRITE_FAILED, source, policy.policySerial)
         }
         loaded = Loaded.Ok(record)
@@ -213,9 +212,8 @@ class EnterprisePolicyStore(
                 ?: return Loaded.Broken
             generations.filter { it != newest }.forEach(::deleteKeyQuietly)
             Loaded.Ok(record)
-        } catch (e: IOException) {
-            Loaded.Broken
-        } catch (e: GeneralSecurityException) {
+        } catch (e: Exception) {
+            // Any failure, a Keystore ProviderException included, fails closed.
             Loaded.Broken
         }
     }
@@ -223,7 +221,8 @@ class EnterprisePolicyStore(
     /**
      * Seals [record] under a new generation key and moves it into place, then
      * deletes every older generation key. On failure the new key and the
-     * temporary file are removed and the record in place is untouched.
+     * temporary file are removed and the record in place is untouched. The
+     * rename is atomic or the write fails: there is no copy-and-delete fallback.
      */
     private fun write(record: Record) {
         val previous = generations()
@@ -252,12 +251,9 @@ class EnterprisePolicyStore(
 
     private fun tmpFile(): File = File(file.absoluteFile.parentFile, file.name + TMP_SUFFIX)
 
+    /** Renames [tmp] over the record atomically; with no atomic rename it throws and nothing moves. */
     private fun moveIntoPlace(tmp: File) {
-        try {
-            Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
-        } catch (e: AtomicMoveNotSupportedException) {
-            Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING)
-        }
+        Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
     }
 
     /** The generation of every policy store key in the Keystore. */
