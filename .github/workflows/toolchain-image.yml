@@ -1,0 +1,91 @@
+# toolchain-image: v2 (ci-template v1.81, 2026-12-04, Tenant Agent order
+# 12:40Z): every publish run on main calls failure-issue.yml v1 from the new
+# `failure-issue` job: a failed publish opens or updates the workflow's ONE
+# issue, labelled `main-fix` and `task:ready`, on the milestone "Dev
+# complete", and the next green publish closes it. The issue job is not a
+# required check. The concurrency group is the event and the sha (it was the
+# ref): a push to main is never cancelled, not even while pending behind
+# another push's run.
+# v1 (ci-template v1.77, 2026-12-02, owner order 21:45Z via
+# the Tenant Agent). Copy to .github/workflows/toolchain-image.yml beside
+# ci.yml v1.77 and scripts/ci-image-cache.sh v5.
+#
+# The toolchain image cache on github.com. On a push to main (and a dispatch
+# on main), this workflow builds the toolchain image once per content hash
+# (`make -s toolchain-image`: the hash of the devcontainer image inputs) and
+# pushes it to ghcr.io under the repository,
+# ghcr.io/<owner>/<repo>/toolchain:<hash>-main, with the workflow's own
+# GITHUB_TOKEN (packages: write, on this job only). No other credential
+# exists for it. When ghcr.io already holds the hash it does nothing. ci.yml's
+# pull_request and merge_group jobs resolve that tag to its digest, pull by
+# digest and build no toolchain image; a pull request that changes a
+# toolchain input misses and builds its own image, as before. A trusted run
+# (IMAGE_FRESH=true) still builds its own.
+#
+# The build here is a trusted one (IMAGE_NAMESPACE trusted, IMAGE_FRESH true):
+# no tag reuse and no build cache. Before the push, ci-image-cache.sh v5 scans
+# the image with the pinned trivy (fixed CRITICAL and HIGH refuse the push)
+# and checks its history and config for a private address. It is not a
+# required check and not in CI Gate's needs: a registry fault never turns
+# main red, and every consumer falls back to a local build.
+#
+# The job runs on ubuntu-latest, never on a `release` runner.
+name: Toolchain image
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.sha }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    name: Publish the toolchain image
+    runs-on: ubuntu-latest
+    if: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
+    timeout-minutes: 75       # a cold toolchain image build, as in ci.yml's lint job
+    permissions:
+      contents: read
+      packages: write         # the push to ghcr.io, with GITHUB_TOKEN alone
+    env:
+      IMAGE_NAMESPACE: trusted
+      IMAGE_FRESH: 'true'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      # As in ci.yml: the Android toolchain image needs the room.
+      - name: Free runner disk
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup
+          df -h /
+
+      - name: Publish the toolchain image when ghcr.io lacks its hash
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          IMAGE_ID_DIR: ${{ runner.temp }}/image-ids
+        run: scripts/ci-image-cache.sh publish
+
+      - name: Tear down
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/image-ids"
+
+  # v2 (ci-template v1.81): the workflow's ONE failure issue, opened or
+  # updated by a failed publish on main and closed by a green one.
+  failure-issue:
+    name: Failure issue
+    needs: [publish]
+    if: ${{ always() && github.server_url == 'https://github.com' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
+    permissions:
+      issues: write
+    uses: ./.github/workflows/failure-issue.yml
+    with:
+      needs: ${{ toJSON(needs) }}
