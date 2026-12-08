@@ -1,0 +1,10 @@
+title = "xkey-android gitleaks config"
+
+[extend]
+useDefault = true
+
+# The golden enterprise-policy fixture holds a public key (SPKI), not a secret.
+[[allowlists]]
+description = "Golden enterprise-policy test fixture: its next_so_key_spki is a public key (SPKI), not a secret. The file must stay byte-identical to its upstream copy, so it is not edited."
+targetRules = ["generic-api-key"]
+paths = ['''^app/src/test/resources/enterprise-policy/golden-policy\.json$''']
