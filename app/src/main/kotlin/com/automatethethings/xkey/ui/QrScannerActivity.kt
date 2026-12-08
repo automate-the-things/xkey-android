@@ -115,6 +115,7 @@ class QrScannerActivity : AppCompatActivity() {
                     when (payloadKind) {
                         QrPayloadKind.OTPAUTH -> R.string.oath_qr_invalid
                         QrPayloadKind.COSIGN -> R.string.cosign_qr_invalid
+                        QrPayloadKind.POLICY -> R.string.policy_qr_invalid
                     },
                     Snackbar.LENGTH_SHORT
                 ).show()
@@ -185,7 +186,10 @@ enum class QrPayloadKind {
     OTPAUTH,
 
     /** A co-sign request or response JSON object. */
-    COSIGN;
+    COSIGN,
+
+    /** A signed organization policy envelope JSON object, carried whole in one code. */
+    POLICY;
 
     companion object {
         /** The kind named by the intent extra; otpauth when it is absent or unknown. */
@@ -199,7 +203,25 @@ object QrPayloadFilter {
     fun accepts(value: String, kind: QrPayloadKind): Boolean = when (kind) {
         QrPayloadKind.OTPAUTH -> value.startsWith("otpauth://")
         QrPayloadKind.COSIGN -> isCoSignPayload(value)
+        QrPayloadKind.POLICY -> isPolicyEnvelope(value)
     }
+
+    /**
+     * The envelope's outer form only: a JSON object with `payload`, `alg`,
+     * `kid` and `sig`. The import screen verifies the signature.
+     */
+    private fun isPolicyEnvelope(value: String): Boolean {
+        val trimmed = value.trim()
+        if (!trimmed.startsWith("{")) return false
+        return try {
+            val json = JSONObject(trimmed)
+            POLICY_ENVELOPE_FIELDS.all { json.has(it) }
+        } catch (_: JSONException) {
+            false
+        }
+    }
+
+    private val POLICY_ENVELOPE_FIELDS = listOf("payload", "alg", "kid", "sig")
 
     private fun isCoSignPayload(value: String): Boolean {
         val trimmed = value.trim()

@@ -1,5 +1,7 @@
 package com.automatethethings.xkey.ui
 
+import android.app.Activity
+import android.content.Context
 import android.content.Intent
 import android.content.res.Resources
 import android.util.Log
@@ -14,6 +16,7 @@ import com.automatethethings.xkey.R
 import com.automatethethings.xkey.enterprise.EffectivePolicy
 import com.automatethethings.xkey.enterprise.EnterprisePolicyStoreHolder
 import com.google.android.material.button.MaterialButton
+import com.google.android.material.snackbar.Snackbar
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -32,10 +35,34 @@ internal fun enterprisePolicyStatus(policy: EffectivePolicy, res: Resources): St
     )
 }
 
+/** Starts [QrScannerActivity] for a signed policy envelope. */
+internal fun policyScanIntent(context: Context): Intent = Intent(context, QrScannerActivity::class.java)
+    .putExtra(QrScannerActivity.EXTRA_PAYLOAD_KIND, QrPayloadKind.POLICY.name)
+
 /**
- * Adds the organization policy card to [parent]: the policy in force and an
- * "Import policy file" button that picks a file and hands it to
- * [PolicyImportActivity]. Must be called from `onCreate`, since it registers
+ * Hands a scanned envelope to [PolicyImportActivity] as shared text, so the
+ * file import's preview and confirmation run unchanged; [showMessage] says
+ * why nothing was scanned when the camera was refused.
+ */
+internal fun Activity.onPolicyScanResult(scan: QrScanResult, showMessage: (String) -> Unit) {
+    when (scan) {
+        is QrScanResult.Scanned -> startActivity(policyQrImportIntent(this, scan.value))
+        QrScanResult.CameraDenied -> showMessage(getString(R.string.qr_camera_denied))
+        QrScanResult.Cancelled -> Unit
+    }
+}
+
+/** A scanned envelope as text shared to [PolicyImportActivity]. */
+internal fun policyQrImportIntent(context: Context, envelope: String): Intent =
+    Intent(context, PolicyImportActivity::class.java)
+        .setAction(Intent.ACTION_SEND)
+        .setType("text/plain")
+        .putExtra(Intent.EXTRA_TEXT, envelope)
+
+/**
+ * Adds the organization policy card to [parent]: the policy in force, an
+ * "Import policy file" button that picks a file and a "Scan policy QR"
+ * button that scans one, each handing it to [PolicyImportActivity]. Must be called from `onCreate`, since it registers
  * an activity result. When the store cannot be built the card shows the
  * unreadable status and the rest of Settings keeps working.
  */
@@ -83,6 +110,18 @@ internal fun SettingsActivity.buildEnterprisePolicySection(parent: LinearLayout)
     ).apply {
         text = getString(R.string.enterprise_policy_import_button)
         setOnClickListener { picker.launch(arrayOf("application/json", "text/plain", "*/*")) }
+    })
+
+    val scanner = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        onPolicyScanResult(QrScanResult.from(result)) { message ->
+            Snackbar.make(card, message, Snackbar.LENGTH_LONG).show()
+        }
+    }
+    content.addView(MaterialButton(
+        this, null, com.google.android.material.R.attr.materialButtonOutlinedStyle
+    ).apply {
+        text = getString(R.string.enterprise_policy_scan_button)
+        setOnClickListener { scanner.launch(policyScanIntent(this@buildEnterprisePolicySection)) }
     })
 
     card.addView(content)
