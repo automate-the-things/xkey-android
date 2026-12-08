@@ -17,11 +17,35 @@ import java.nio.charset.CodingErrorAction
  * @param storeImport The store's import call: bytes, source, managed pin and
  *   offered key in, the store's result out.
  * @param audit Where a refusal made here is reported.
+ * @param storePreview The store's preview call: bytes and offered key in,
+ *   what an apply would do out. Without a store it refuses everything.
+ * @param trustAnchor Where a carrier's offered key comes from; never the user.
  */
 class PolicyIntake(
     private val storeImport: suspend (ByteArray, PolicySourceKind, ByteArray?, ByteArray?) -> ApplyResult,
     private val audit: PolicyAuditSink = PolicyAuditSink.Default,
+    private val storePreview: suspend (ByteArray, ByteArray?) -> PolicyPreview =
+        { _, _ -> PolicyPreview.Refused(RefusalReason.NO_KEY) },
+    val trustAnchor: TrustAnchorSource = StoredPinTrustAnchor,
 ) {
+    /**
+     * What applying [bytes] from the carrier [kind] would do, with the key
+     * [trustAnchor] offers for [kind]. A file that is not a policy file is
+     * refused [RefusalReason.BAD_FORMAT] without calling the store. A refusal
+     * is audited once with [kind]; an accepted preview is not audited, and
+     * nothing is written. Applying is a separate [submitPolicy], which
+     * verifies again.
+     */
+    suspend fun previewPolicy(kind: PolicySourceKind, bytes: ByteArray): PolicyPreview {
+        if (!isPolicyFile(bytes)) {
+            audit.refused(RefusalReason.BAD_FORMAT, kind, null)
+            return PolicyPreview.Refused(RefusalReason.BAD_FORMAT)
+        }
+        val preview = storePreview(bytes, trustAnchor.anchorFor(kind))
+        if (preview is PolicyPreview.Refused) audit.refused(preview.reason, kind, preview.serial)
+        return preview
+    }
+
     /**
      * Hands [delivery] from the carrier [kind] to the store and returns the
      * store's result, or refuses it as [RefusalReason.BAD_FORMAT] (audited
@@ -47,9 +71,17 @@ class PolicyIntake(
 
         private val MEMBERS = setOf("payload", "alg", "kid", "sig")
 
-        /** An intake in front of [store]: the only place that names the store's import call. */
-        fun of(store: EnterprisePolicyStore, audit: PolicyAuditSink = PolicyAuditSink.Default): PolicyIntake =
-            PolicyIntake({ bytes, kind, pin, key -> store.apply(bytes, kind, pin, key) }, audit)
+        /** An intake in front of [store]: the only place that names the store's import and preview calls. */
+        fun of(
+            store: EnterprisePolicyStore,
+            audit: PolicyAuditSink = PolicyAuditSink.Default,
+            trustAnchor: TrustAnchorSource = StoredPinTrustAnchor,
+        ): PolicyIntake = PolicyIntake(
+            { bytes, kind, pin, key -> store.applyPolicy(bytes, kind, pin, key) },
+            audit,
+            { bytes, key -> store.previewPolicy(bytes, key) },
+            trustAnchor,
+        )
 
         /** True when [bytes] fit, are strict UTF-8 and hold a JSON object with the signed file's members. */
         internal fun isPolicyFile(bytes: ByteArray): Boolean {

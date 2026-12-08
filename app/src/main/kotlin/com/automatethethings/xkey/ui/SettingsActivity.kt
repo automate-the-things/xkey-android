@@ -297,6 +297,7 @@ class SettingsActivity : AppCompatActivity() {
         buildConnectivitySection(rootLinearLayout)
         buildPinManagementSection(rootLinearLayout)
         buildAppLockSection(rootLinearLayout)
+        buildEnterprisePolicySection(rootLinearLayout)
     }
 
     /** Removes [view] from its parent, if it still has one. */
