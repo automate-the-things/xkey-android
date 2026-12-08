@@ -160,7 +160,11 @@ class DesktopPushPolicySourceTest {
         val cases = listOf(good to spki(soKey), bad to spki(soKey), good to null)
         for ((i, case) in cases.withIndex()) {
             val (bytes, offered) = case
+            // Every store finds its sealing keys by one alias prefix: a key
+            // left by the previous store would make the next one unreadable.
+            FakeAndroidKeyStore.clear()
             val pushed = DesktopPushPolicySource(store(newFile("push$i"))).push(bytes, offered)
+            FakeAndroidKeyStore.clear()
             val direct = runBlocking {
                 store(newFile("direct$i")).applyPolicy(bytes, PolicySourceKind.USER_IMPORT, null, offered)
             }
