@@ -150,6 +150,31 @@
                 android:value=".ui.DeviceDetailActivity" />
         </activity>
 
+        <!-- Imports a signed organization policy file after a preview and a
+             confirmation. Exported so a file can be shared or opened into it;
+             the policy's own signature decides whether it applies. -->
+        <activity
+            android:name=".ui.PolicyImportActivity"
+            android:exported="true"
+            android:label="@string/policy_import_title"
+            android:parentActivityName=".ui.SettingsActivity">
+            <meta-data
+                android:name="android.support.PARENT_ACTIVITY"
+                android:value=".ui.SettingsActivity" />
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="application/json" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="content" />
+                <data android:mimeType="application/json" />
+            </intent-filter>
+        </activity>
+
         <!-- Trust Store activity for managing trusted CA certificates -->
         <activity
             android:name=".ui.TrustStoreActivity"

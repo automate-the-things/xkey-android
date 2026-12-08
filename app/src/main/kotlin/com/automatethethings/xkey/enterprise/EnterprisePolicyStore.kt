@@ -161,6 +161,29 @@ class EnterprisePolicyStore(
         ApplyResult.Applied(policy, rotated = accepted.rotatedTo != null)
     }
 
+    /**
+     * What [applyPolicy] would do with [bytes] now, from any carrier with no
+     * managed pin: the same verification against the stored pin and serial at
+     * the clock's now, under the same lock. It writes nothing, changes no
+     * state and audits nothing. [offeredKey] counts only when no pin is
+     * stored. Bytes identical to the policy in force are refused
+     * [RefusalReason.LOW_SERIAL], since their serial is not above its own.
+     */
+    suspend fun previewPolicy(bytes: ByteArray, offeredKey: ByteArray?): PolicyPreview = mutex.withLock {
+        val current = when (val now = loaded) {
+            Loaded.Broken -> return PolicyPreview.Refused(RefusalReason.STORE_UNREADABLE)
+            Loaded.Empty -> null
+            is Loaded.Ok -> now.record
+        }
+        if (current != null && current.envelope.contentEquals(bytes)) {
+            return PolicyPreview.Refused(RefusalReason.LOW_SERIAL, current.serial)
+        }
+        when (val verified = PolicyEnvelopeVerifier.verify(bytes, current?.pin, null, offeredKey, current?.serial, clock.instant())) {
+            is VerifyResult.Refused -> PolicyPreview.Refused(verified.reason, verified.serial)
+            is VerifyResult.Accepted -> PolicyPreview.Accepted(verified.policy, verified.key.keyId, firstPin = current == null)
+        }
+    }
+
     private fun refuse(reason: RefusalReason, source: PolicySourceKind, serial: Long?): ApplyResult {
         audit.refused(reason, source, serial)
         return ApplyResult.Refused(reason)
