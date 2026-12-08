@@ -150,6 +150,24 @@ class EnterprisePolicyStoreTest {
     }
 
     @Test
+    fun `a policy with an unknown phone field is refused and the stored one kept`() {
+        val store = store()
+        store.applyNow(sign(payload(3), soKey))
+        val before = file.readBytes()
+
+        val result = store.applyNow(sign(payload(4, extra = "\"phone_future_restriction\":true"), soKey))
+
+        assertEquals(ApplyResult.Refused(RefusalReason.BAD_FORMAT), result)
+        assertEquals(3L, store.serialInForce())
+        assertArrayEquals(before, file.readBytes())
+        assertEquals(3L, store().serialInForce())
+        // A non-phone field the phone does not know is still ignored.
+        val next = store.applyNow(sign(payload(4, extra = "\"desktop_future\":1"), soKey))
+        assertEquals(ApplyResult.Applied::class, next::class)
+        assertEquals(4L, store.serialInForce())
+    }
+
+    @Test
     fun `a refused first import writes nothing`() {
         val store = store()
 
