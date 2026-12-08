@@ -82,6 +82,9 @@ object PolicySignature {
         }
     }
 
+    /** True when [spkiDer] is a SubjectPublicKeyInfo DER of an EC public key on P-256. */
+    internal fun isP256Spki(spkiDer: ByteArray): Boolean = p256PublicKey(spkiDer) != null
+
     /** Decodes [spkiDer] as an EC public key on P-256, or null for anything else. */
     private fun p256PublicKey(spkiDer: ByteArray): ECPublicKey? {
         val key = try {
