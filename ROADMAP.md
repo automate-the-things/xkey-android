@@ -95,7 +95,7 @@ Designed, not started: work begins only after the testing of the current work ab
 - **oidc-phone-dpop-key** — O3: StrongBox DPoP key on the phone for refresh-time proofs — [docs/oidc/](docs/oidc/) — planned: depends on the desktop project's DPoP signer change (O2)
 - **oidc-phone-gated-refresh** — O4: optional refresh token wrapped to a phone key — [docs/oidc/](docs/oidc/) — planned: on demand only
 - **app-seal** — L3: seal state and unseal with the device credential — [docs/app-lock/](docs/app-lock/), [#457](../../issues/457), PR #496 — done
-- **app-lock-policy** — L4: lock and seal policy fields — [docs/app-lock/](docs/app-lock/) — planned: needs E1
+- **app-lock-policy** — L4: lock and seal policy fields — [docs/app-lock/](docs/app-lock/) — in progress: built and unit tested, the instrumented request test over a policy import left
 
 ## Later
 
