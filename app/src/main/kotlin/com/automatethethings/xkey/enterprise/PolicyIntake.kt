@@ -49,7 +49,7 @@ class PolicyIntake(
 
         /** An intake in front of [store]: the only place that names the store's import call. */
         fun of(store: EnterprisePolicyStore, audit: PolicyAuditSink = PolicyAuditSink.Default): PolicyIntake =
-            PolicyIntake({ bytes, kind, pin, key -> store.apply(bytes, kind, pin, key) }, audit)
+            PolicyIntake({ bytes, kind, pin, key -> store.applyPolicy(bytes, kind, pin, key) }, audit)
 
         /** True when [bytes] fit, are strict UTF-8 and hold a JSON object with the signed file's members. */
         internal fun isPolicyFile(bytes: ByteArray): Boolean {
