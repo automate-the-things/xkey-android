@@ -16,6 +16,7 @@ import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.security.GeneralSecurityException
 import java.security.KeyStore
+import java.security.KeyStoreException
 import java.time.Clock
 import javax.crypto.Cipher
 import javax.crypto.SecretKey
@@ -63,11 +64,16 @@ sealed interface ApplyResult {
  * The security officer policy in force, with its signing key pin and its
  * anti-rollback serial, kept in one app-private file.
  *
- * The file is sealed with AES-256-GCM under its own Android Keystore key
- * ([KeystoreAeadCipher.ENTERPRISE_POLICY_ALIAS]), not through the app data
+ * The file is sealed with AES-256-GCM under an Android Keystore key of its
+ * own, a new one for each write ([KeystoreAeadCipher.ENTERPRISE_POLICY_ALIAS_PREFIX]
+ * and the write's generation); the previous key is deleted once the new
+ * record is in place, so a saved copy of an older record no longer opens.
+ * The keys are not made through the app data
  * key layer of [KeystoreAeadCipher]: that layer opens nothing while the app is
  * sealed, and the policy must stay readable and in force while the app is
- * sealed and at boot. The pin and the serial are inside the sealed record.
+ * sealed and at boot. The pin and the serial are inside the sealed record;
+ * the serial and the key's generation are also in the file's clear header
+ * and bound to the seal as associated data.
  *
  * There is no way to clear the store: a policy is removed only by wiping the
  * app (clear data or uninstall), which deletes the file and its key.
@@ -177,19 +183,26 @@ class EnterprisePolicyStore(
      * Reads the record. The stored envelope's signature is not checked again:
      * after a rotation the pin is the next key, not the one that signed it,
      * and the GCM seal already covers the record's integrity.
+     *
+     * Only the newest generation key is used, so a saved copy of an older
+     * record, sealed under a key since deleted, never opens. A generation key
+     * with no record means the record was removed, not that no policy was ever
+     * applied: fail closed. A record left in the temporary file by a write
+     * that stopped before its rename opens under the newest key and is moved
+     * into place. Older generation keys, left by a write that stopped after its
+     * rename, are deleted once the newest opens.
      */
     private fun load(): Loaded {
         return try {
-            // A sealing key with no record means the record was removed, not
-            // that no policy was ever applied: fail closed.
-            if (!file.exists()) {
-                return if (keyStore.containsAlias(KeystoreAeadCipher.ENTERPRISE_POLICY_ALIAS)) Loaded.Broken
-                else Loaded.Empty
-            }
-            val key = keyStore.getKey(KeystoreAeadCipher.ENTERPRISE_POLICY_ALIAS, null) as? SecretKey
+            val generations = generations()
+            val newest = generations.maxOrNull()
+                ?: return if (file.exists()) Loaded.Broken else Loaded.Empty
+            val key = keyStore.getKey(aliasOf(newest), null) as? SecretKey ?: return Loaded.Broken
+            val record = readSealed(file, key, newest)
+                ?: readSealed(tmpFile(), key, newest)?.also { moveIntoPlace(tmpFile()) }
                 ?: return Loaded.Broken
-            val plain = open(key, file.readBytes()) ?: return Loaded.Broken
-            decode(plain)?.let { Loaded.Ok(it) } ?: Loaded.Broken
+            generations.filter { it != newest }.forEach(::deleteKeyQuietly)
+            Loaded.Ok(record)
         } catch (e: IOException) {
             Loaded.Broken
         } catch (e: GeneralSecurityException) {
@@ -197,16 +210,39 @@ class EnterprisePolicyStore(
         }
     }
 
+    /**
+     * Seals [record] under a new generation key and moves it into place, then
+     * deletes every older generation key. On failure the new key and the
+     * temporary file are removed and the record in place is untouched.
+     */
     private fun write(record: Record) {
-        val key = KeystoreAeadCipher.keystoreKey(keyStore, KeystoreAeadCipher.ENTERPRISE_POLICY_ALIAS)
-        val sealed = seal(key, encode(record))
+        val previous = generations()
+        val generation = (previous.maxOrNull() ?: 0L) + 1
         val dir = file.absoluteFile.parentFile ?: throw IOException("no directory for ${file.name}")
         if (!dir.isDirectory && !dir.mkdirs()) throw IOException("cannot make ${dir.name}")
-        val tmp = File(dir, file.name + TMP_SUFFIX)
-        FileOutputStream(tmp).use { out ->
-            out.write(sealed)
-            out.fd.sync()
+        val tmp = tmpFile()
+        var written = false
+        try {
+            val key = KeystoreAeadCipher.keystoreKey(keyStore, aliasOf(generation))
+            val sealed = seal(key, generation, record.serial, encode(record))
+            FileOutputStream(tmp).use { out ->
+                out.write(sealed)
+                out.fd.sync()
+            }
+            moveIntoPlace(tmp)
+            written = true
+        } finally {
+            if (!written) {
+                tmp.delete()
+                deleteKeyQuietly(generation)
+            }
         }
+        previous.forEach(::deleteKeyQuietly)
+    }
+
+    private fun tmpFile(): File = File(file.absoluteFile.parentFile, file.name + TMP_SUFFIX)
+
+    private fun moveIntoPlace(tmp: File) {
         try {
             Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
         } catch (e: AtomicMoveNotSupportedException) {
@@ -214,19 +250,58 @@ class EnterprisePolicyStore(
         }
     }
 
-    private fun seal(key: SecretKey, plain: ByteArray): ByteArray {
-        val cipher = Cipher.getInstance(AES_GCM)
-        cipher.init(Cipher.ENCRYPT_MODE, key)
-        cipher.updateAAD(MAGIC)
-        return cipher.iv + cipher.doFinal(plain)
+    /** The generation of every policy store key in the Keystore. */
+    private fun generations(): List<Long> = keyStore.aliases().toList().mapNotNull { alias ->
+        if (!alias.startsWith(KeystoreAeadCipher.ENTERPRISE_POLICY_ALIAS_PREFIX)) return@mapNotNull null
+        alias.removePrefix(KeystoreAeadCipher.ENTERPRISE_POLICY_ALIAS_PREFIX).toLongOrNull()?.takeIf { it > 0 }
     }
 
-    private fun open(key: SecretKey, sealed: ByteArray): ByteArray? {
-        if (sealed.size < GCM_IV_BYTES + GCM_TAG_BITS / 8) return null
+    private fun deleteKeyQuietly(generation: Long) {
+        try {
+            keyStore.deleteEntry(aliasOf(generation))
+        } catch (e: KeyStoreException) {
+            // Left behind, it is deleted by the next load or write.
+        }
+    }
+
+    /** The record in [source] if it is sealed under [key] as generation [generation], else null. */
+    private fun readSealed(source: File, key: SecretKey, generation: Long): Record? {
+        if (!source.exists()) return null
+        return try {
+            open(key, generation, source.readBytes())?.let(::decode)
+        } catch (e: IOException) {
+            null
+        } catch (e: GeneralSecurityException) {
+            null
+        }
+    }
+
+    /** `generation (8) | serial (8) | IV | ciphertext | tag`, with `MAGIC | generation | serial` as the AAD. */
+    private fun seal(key: SecretKey, generation: Long, serial: Long, plain: ByteArray): ByteArray {
+        val header = header(generation, serial)
         val cipher = Cipher.getInstance(AES_GCM)
-        cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, sealed, 0, GCM_IV_BYTES))
-        cipher.updateAAD(MAGIC)
-        return cipher.doFinal(sealed, GCM_IV_BYTES, sealed.size - GCM_IV_BYTES)
+        cipher.init(Cipher.ENCRYPT_MODE, key)
+        cipher.updateAAD(MAGIC + header)
+        return header + cipher.iv + cipher.doFinal(plain)
+    }
+
+    /**
+     * The plaintext of [sealed] if its header names [generation] and it opens
+     * under [key], else null; the record inside must carry the header's serial.
+     */
+    private fun open(key: SecretKey, generation: Long, sealed: ByteArray): ByteArray? {
+        if (sealed.size < HEADER_BYTES + GCM_IV_BYTES + GCM_TAG_BITS / 8) return null
+        val buf = ByteBuffer.wrap(sealed, 0, HEADER_BYTES)
+        if (buf.long != generation) return null
+        val serial = buf.long
+        val cipher = Cipher.getInstance(AES_GCM)
+        cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, sealed, HEADER_BYTES, GCM_IV_BYTES))
+        cipher.updateAAD(MAGIC + header(generation, serial))
+        val start = HEADER_BYTES + GCM_IV_BYTES
+        val plain = cipher.doFinal(sealed, start, sealed.size - start)
+        val recordSerial = ByteBuffer.wrap(plain).takeIf { it.remaining() >= MAGIC.size + Long.SIZE_BYTES }
+            ?.apply { position(MAGIC.size) }?.long
+        return plain.takeIf { recordSerial == serial }
     }
 
     companion object {
@@ -238,6 +313,14 @@ class EnterprisePolicyStore(
         private const val GCM_IV_BYTES = 12
         private const val GCM_TAG_BITS = 128
         private const val TMP_SUFFIX = ".tmp"
+        private const val HEADER_BYTES = 2 * Long.SIZE_BYTES
+
+        /** The Keystore alias of the policy store key of [generation]. */
+        private fun aliasOf(generation: Long) = KeystoreAeadCipher.ENTERPRISE_POLICY_ALIAS_PREFIX + generation
+
+        /** The clear header of a sealed file: `generation (8) | serial (8)`, big-endian. */
+        private fun header(generation: Long, serial: Long): ByteArray =
+            ByteBuffer.allocate(HEADER_BYTES).putLong(generation).putLong(serial).array()
 
         /** The largest pin (an SPKI DER) and envelope a record holds. */
         private const val MAX_PIN_BYTES = 1024
