@@ -24,6 +24,8 @@ build)
 		--iidfile) iid=$2; shift 2 ;;
 		--target) target=$2; shift 2 ;;
 		--build-arg) bargs+=" $2"; shift 2 ;;
+		# --secret id=<id>,env=<var>: recorded with whether <var> reached docker, never its value.
+		--secret) v=${2##*env=}; bargs+=" secret:$2:${!v:+set}"; shift 2 ;;
 		-f | --label) shift 2 ;;
 		*) shift ;;
 		esac
@@ -207,6 +209,22 @@ check "apk: the toolchain build does not" eq "$(grep -c '^toolchain:.*APK_INDEX_
 check "apk: the toolchain build ran" grep -q '^toolchain:' "${S}/buildargs"
 check "apt: the integration build takes APT_INDEX_SUM" grep -q '^integration:.* APT_INDEX_SUM=aptsum1' "${S}/buildargs"
 check "apt: the toolchain build does not" eq "$(grep -c '^toolchain:.*APT_INDEX_SUM' "${S}/buildargs" || true)" 0
+
+# Cache addresses reach the build only as BuildKit secrets, and only when set.
+reset
+env -u DEVCACHE_APT_PROXY -u DEVCACHE_GOPROXY PATH="${T}/bin:${PATH}" STUB_STATE="${S}" \
+	make -s -C "${ROOT}" docker-build-toolchain > "${T}/out-a" 2>&1 || true
+check "cache: the build ran with no cache set" grep -q '^toolchain:' "${S}/buildargs"
+check "cache: no secret when none is set" eq "$(grep -c 'secret:' "${S}/buildargs" || true)" 0
+check "cache: no proxy build arg" eq "$(grep -c 'PROXY' "${S}/buildargs" || true)" 0
+reset
+stub DEVCACHE_APT_PROXY=http://apt-cache.example.invalid:3142 DEVCACHE_GOPROXY=http://go-cache.example.invalid \
+	make -s -C "${ROOT}" docker-build-it IT_IMAGE="${IT}" > "${T}/out-a" 2>&1 || true
+check "cache: apt_proxy is a secret read from the environment" \
+	grep -q '^integration:.* secret:id=apt_proxy,env=DEVCACHE_APT_PROXY:set' "${S}/buildargs"
+check "cache: goproxy is a secret read from the environment" \
+	grep -q '^integration:.* secret:id=goproxy,env=DEVCACHE_GOPROXY:set' "${S}/buildargs"
+check "cache: no address on the command line" eq "$(grep -c 'example.invalid' "${S}/buildargs" || true)" 0
 
 # retag <fails> <exists|other> [--keep-name]: only `already exists` is retried, up to 5 tries; sets RC, ID and TRIES.
 retag() {

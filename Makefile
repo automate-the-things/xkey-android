@@ -64,9 +64,15 @@ IMAGE_ID_DIR ?= build/image-ids
 # whichever service it runs.
 COMPOSE := TOOLCHAIN_IMAGE=$$($(IMAGE_TAG) toolchain $(IMAGE_NAMESPACE)) IT_IMAGE=$${IT_IMAGE:-$$($(IMAGE_TAG) it $(IMAGE_NAMESPACE))} \
 	docker compose -f $(DEVCONTAINER)/compose.yaml
-# APT_PROXY comes from the caller's environment.
+# Cache addresses come from the caller's environment (DEVCACHE_APT_PROXY,
+# DEVCACHE_GOPROXY) and reach the build only as BuildKit secrets, each passed
+# when its variable is non-empty; docker reads the value from its own
+# environment (env=), so no address is on the command line or in the image.
+comma := ,
 DOCKER_BUILD := DOCKER_BUILDKIT=1 docker build -f $(DEVCONTAINER)/Dockerfile \
-	--build-arg BASE_IMAGE=$(BASE_IMAGE) --build-arg GOLANG_IMAGE=$(GOLANG_IMAGE) --build-arg APT_PROXY=$(DEVCACHE_APT_PROXY)
+	--build-arg BASE_IMAGE=$(BASE_IMAGE) --build-arg GOLANG_IMAGE=$(GOLANG_IMAGE) \
+	$(if $(DEVCACHE_APT_PROXY),--secret id=apt_proxy$(comma)env=DEVCACHE_APT_PROXY) \
+	$(if $(DEVCACHE_GOPROXY),--secret id=goproxy$(comma)env=DEVCACHE_GOPROXY)
 
 help: ## Show this help
 	@echo "xKey Android Build Targets"
