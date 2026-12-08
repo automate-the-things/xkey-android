@@ -488,6 +488,12 @@ object ErrorCodes {
     const val ECDH_FAILED = -32015
     const val EXPORT_FAILED = -32049
     const val ATTESTATION_FAILED = -32009
+
+    /**
+     * The desktop has no usable TPM or no endorsement key certificate for TCG
+     * enrollment (go-xkms `ErrorCodeAttestUnsupported`).
+     */
+    const val ATTESTATION_UNSUPPORTED = -32010
     const val BACKEND_DENIED = -32008
     const val OPERATION_DENIED = -32011
     const val STORAGE_FULL = -32006
