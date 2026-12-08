@@ -68,7 +68,12 @@ class AuditOperationLabelsTest {
     @Test
     fun `every refusal the screen colors as a warning has a chip`() {
         assertEquals(
-            setOf(AuditOperationType.PAIRING_DENIED, AuditOperationType.POLICY_DENIED, AuditOperationType.BIOMETRIC_FAILURE),
+            setOf(
+                AuditOperationType.PAIRING_DENIED,
+                AuditOperationType.POLICY_DENIED,
+                AuditOperationType.BIOMETRIC_FAILURE,
+                AuditOperationType.POLICY_REFUSED
+            ),
             AuditOperationLabels.refusalTypes
         )
         assertEquals(

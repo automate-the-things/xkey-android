@@ -1,0 +1,284 @@
+package com.automatethethings.xkey.enterprise
+
+import android.app.Application
+import com.automatethethings.xkey.crypto.AppSealKeyring
+import com.automatethethings.xkey.crypto.KeystoreAeadCipher
+import com.automatethethings.xkey.enterprise.PolicyTestSigner.p256
+import com.automatethethings.xkey.enterprise.PolicyTestSigner.payload
+import com.automatethethings.xkey.enterprise.PolicyTestSigner.pinOf
+import com.automatethethings.xkey.enterprise.PolicyTestSigner.sign
+import com.automatethethings.xkey.enterprise.PolicyTestSigner.spki
+import com.automatethethings.xkey.policy.PolicySignature
+import com.automatethethings.xkey.ui.FakeAndroidKeyStore
+import java.io.File
+import java.lang.reflect.Modifier
+import java.time.Clock
+import java.time.Instant
+import java.time.ZoneOffset
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], application = Application::class)
+class EnterprisePolicyStoreTest {
+
+    @get:Rule
+    val temp = TemporaryFolder()
+
+    private val clock = Clock.fixed(Instant.parse("2026-06-01T00:00:00Z"), ZoneOffset.UTC)
+    private val soKey = p256()
+    private val nextKey = p256()
+    private val otherKey = p256()
+    private lateinit var file: File
+    private lateinit var sink: RecordingSink
+
+    /** Every audit call the store made, in order. */
+    private class RecordingSink : PolicyAuditSink {
+        val events = mutableListOf<String>()
+
+        override fun applied(serial: Long, orgId: String, source: PolicySourceKind, keyId: String) {
+            events += "applied serial=$serial org=$orgId source=$source key=$keyId"
+        }
+
+        override fun refused(reason: RefusalReason, source: PolicySourceKind, serial: Long?) {
+            events += "refused reason=$reason source=$source serial=$serial"
+        }
+
+        override fun keyRotated(fromKeyId: String, toKeyId: String, serial: Long) {
+            events += "rotated from=$fromKeyId to=$toKeyId serial=$serial"
+        }
+    }
+
+    @Before
+    fun setUp() {
+        FakeAndroidKeyStore.install()
+        FakeAndroidKeyStore.clear()
+        AppSealKeyring.uninstallForTest()
+        file = File(temp.newFolder("policy"), EnterprisePolicyStore.FILE_NAME)
+        sink = RecordingSink()
+    }
+
+    @After
+    fun tearDown() {
+        AppSealKeyring.uninstallForTest()
+        FakeAndroidKeyStore.clear()
+    }
+
+    private fun store() = EnterprisePolicyStore(file, clock, sink)
+
+    private fun EnterprisePolicyStore.applyNow(
+        bytes: ByteArray,
+        source: PolicySourceKind = PolicySourceKind.USER_IMPORT,
+        managedPin: ByteArray? = null,
+        offeredKey: ByteArray? = spki(soKey),
+    ): ApplyResult = runBlocking { apply(bytes, source, managedPin, offeredKey) }
+
+    private fun EnterprisePolicyStore.serialInForce(): Long? =
+        (effectivePolicy.value as? EffectivePolicy.Applied)?.policy?.policySerial
+
+    private fun keyId(key: java.security.KeyPair) = PolicySignature.keyId(spki(key))
+
+    @Test
+    fun `an empty store has no policy`() {
+        assertEquals(EffectivePolicy.None, store().effectivePolicy.value)
+        assertFalse(file.exists())
+    }
+
+    @Test
+    fun `an applied policy persists across a new store instance`() {
+        val result = store().applyNow(sign(payload(3), soKey))
+
+        assertTrue(result is ApplyResult.Applied)
+        assertFalse((result as ApplyResult.Applied).rotated)
+        val reopened = store()
+        assertEquals(3L, reopened.serialInForce())
+        assertEquals("example.org", (reopened.effectivePolicy.value as EffectivePolicy.Applied).policy.orgId)
+    }
+
+    @Test
+    fun `the record on disk is sealed`() {
+        store().applyNow(sign(payload(3), soKey))
+
+        val onDisk = String(file.readBytes(), Charsets.ISO_8859_1)
+        assertFalse(onDisk.contains("example.org"))
+        assertFalse(onDisk.contains("XEP1"))
+        assertTrue(FakeAndroidKeyStore.keys.containsKey(KeystoreAeadCipher.ENTERPRISE_POLICY_ALIAS))
+    }
+
+    @Test
+    fun `an apply logs the serial, org, source and signing key`() {
+        store().applyNow(sign(payload(3), soKey), source = PolicySourceKind.MANAGED_CONFIGURATION)
+
+        assertEquals(
+            listOf("applied serial=3 org=example.org source=MANAGED_CONFIGURATION key=${keyId(soKey)}"),
+            sink.events
+        )
+    }
+
+    @Test
+    fun `a refused policy leaves the stored one and the file unchanged`() {
+        val store = store()
+        store.applyNow(sign(payload(3), soKey))
+        val before = file.readBytes()
+        sink.events.clear()
+
+        val result = store.applyNow(sign(payload(4), otherKey), source = PolicySourceKind.DESKTOP_PUSH)
+
+        assertEquals(ApplyResult.Refused(RefusalReason.WRONG_KEY), result)
+        assertEquals(3L, store.serialInForce())
+        assertArrayEquals(before, file.readBytes())
+        assertEquals(3L, store().serialInForce())
+        assertEquals(listOf("refused reason=WRONG_KEY source=DESKTOP_PUSH serial=null"), sink.events)
+    }
+
+    @Test
+    fun `a refused first import writes nothing`() {
+        val store = store()
+
+        val result = store.applyNow(sign(payload(1), soKey), offeredKey = null)
+
+        assertEquals(ApplyResult.Refused(RefusalReason.NO_KEY), result)
+        assertEquals(EffectivePolicy.None, store.effectivePolicy.value)
+        assertFalse(file.exists())
+        assertEquals(listOf("refused reason=NO_KEY source=USER_IMPORT serial=null"), sink.events)
+    }
+
+    @Test
+    fun `a managed pin that does not match the offered key refuses the first import`() {
+        val result = store().applyNow(sign(payload(1), soKey), managedPin = pinOf(otherKey))
+
+        assertEquals(ApplyResult.Refused(RefusalReason.PIN_MISMATCH), result)
+        assertFalse(file.exists())
+    }
+
+    @Test
+    fun `a key rotation is logged and the next key's policy then applies`() {
+        val store = store()
+        store.applyNow(sign(payload(1), soKey))
+        sink.events.clear()
+
+        val rotation = store.applyNow(sign(payload(2, next = spki(nextKey)), soKey))
+
+        assertTrue((rotation as ApplyResult.Applied).rotated)
+        assertEquals(
+            listOf(
+                "applied serial=2 org=example.org source=USER_IMPORT key=${keyId(soKey)}",
+                "rotated from=${keyId(soKey)} to=${keyId(nextKey)} serial=2",
+            ),
+            sink.events
+        )
+
+        val reopened = store()
+        assertEquals(
+            ApplyResult.Refused(RefusalReason.WRONG_KEY),
+            reopened.applyNow(sign(payload(3), soKey))
+        )
+        val next = reopened.applyNow(sign(payload(3), nextKey), offeredKey = null)
+        assertEquals(ApplyResult.Applied::class, next::class)
+        assertEquals(3L, reopened.serialInForce())
+    }
+
+    @Test
+    fun `a lower serial after a restart is refused`() {
+        store().applyNow(sign(payload(5), soKey))
+
+        val reopened = store()
+        sink.events.clear()
+        assertEquals(ApplyResult.Refused(RefusalReason.LOW_SERIAL), reopened.applyNow(sign(payload(4), soKey)))
+        assertEquals(ApplyResult.Refused(RefusalReason.LOW_SERIAL), reopened.applyNow(sign(payload(5), soKey)))
+        assertEquals(5L, reopened.serialInForce())
+        assertEquals("refused reason=LOW_SERIAL source=USER_IMPORT serial=4", sink.events.first())
+    }
+
+    @Test
+    fun `an identical re-delivery is unchanged with no write and no audit entry`() {
+        val bytes = sign(payload(3), soKey)
+        store().applyNow(bytes)
+        val before = file.readBytes()
+        sink.events.clear()
+
+        val reopened = store()
+        assertEquals(ApplyResult.Unchanged, reopened.applyNow(bytes, source = PolicySourceKind.MANAGED_CONFIGURATION))
+        assertEquals(ApplyResult.Unchanged, reopened.applyNow(bytes))
+
+        assertArrayEquals(before, file.readBytes())
+        assertTrue(sink.events.isEmpty())
+        assertEquals(3L, reopened.serialInForce())
+    }
+
+    @Test
+    fun `an expired policy in force stays in force`() {
+        store().applyNow(sign(payload(3, expires = "2026-07-01T00:00:00Z"), soKey))
+
+        val later = EnterprisePolicyStore(file, Clock.fixed(Instant.parse("2026-08-01T00:00:00Z"), ZoneOffset.UTC), sink)
+
+        assertEquals(3L, later.serialInForce())
+    }
+
+    @Test
+    fun `a deleted key makes the store unreadable and apply refuses`() {
+        store().applyNow(sign(payload(3), soKey))
+        val before = file.readBytes()
+        FakeAndroidKeyStore.keys.remove(KeystoreAeadCipher.ENTERPRISE_POLICY_ALIAS)
+        sink.events.clear()
+
+        val reopened = store()
+
+        assertEquals(EffectivePolicy.Unreadable, reopened.effectivePolicy.value)
+        assertEquals(
+            ApplyResult.Refused(RefusalReason.STORE_UNREADABLE),
+            reopened.applyNow(sign(payload(4), soKey))
+        )
+        assertEquals(EffectivePolicy.Unreadable, reopened.effectivePolicy.value)
+        assertArrayEquals(before, file.readBytes())
+        assertFalse(FakeAndroidKeyStore.keys.containsKey(KeystoreAeadCipher.ENTERPRISE_POLICY_ALIAS))
+        assertEquals(listOf("refused reason=STORE_UNREADABLE source=USER_IMPORT serial=null"), sink.events)
+    }
+
+    @Test
+    fun `a damaged record makes the store unreadable`() {
+        store().applyNow(sign(payload(3), soKey))
+        val bytes = file.readBytes()
+        bytes[bytes.size - 1] = (bytes[bytes.size - 1].toInt() xor 1).toByte()
+        file.writeBytes(bytes)
+
+        assertEquals(EffectivePolicy.Unreadable, store().effectivePolicy.value)
+
+        file.writeBytes(ByteArray(3))
+        assertEquals(EffectivePolicy.Unreadable, store().effectivePolicy.value)
+    }
+
+    @Test
+    fun `a sealed app still loads and applies a policy`() {
+        store().applyNow(sign(payload(3), soKey))
+        AppSealKeyring.install(AppSealKeyring(File(temp.root, "keyring"), bootCount = { 1 }))
+
+        val sealed = store()
+
+        assertEquals(3L, sealed.serialInForce())
+        assertEquals(ApplyResult.Applied::class, sealed.applyNow(sign(payload(4), soKey))::class)
+        assertEquals(4L, store().serialInForce())
+    }
+
+    @Test
+    fun `the store has no way to clear a policy`() {
+        val forbidden = listOf("clear", "reset", "delete", "remove", "wipe")
+        val exposed = EnterprisePolicyStore::class.java.declaredMethods
+            .filterNot { Modifier.isPrivate(it.modifiers) }
+            .map { it.name.lowercase() }
+            .filter { name -> forbidden.any { name.contains(it) } }
+
+        assertTrue("store exposes $exposed", exposed.isEmpty())
+    }
+}

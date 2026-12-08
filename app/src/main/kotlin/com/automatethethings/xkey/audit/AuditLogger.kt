@@ -1204,6 +1204,74 @@ object AuditLogger {
         )
     }
 
+    /**
+     * Log a security officer policy that was applied.
+     *
+     * @param serial The policy's `policy_serial`.
+     * @param orgId The policy's `org_id`.
+     * @param source The carrier it arrived through.
+     * @param keyId The key id (hex SHA-256 of the SPKI) of the key that signed it.
+     */
+    fun logPolicyApplied(serial: Long, orgId: String, source: String, keyId: String) {
+        val details = JSONObject().apply {
+            put("serial", serial)
+            put("orgId", orgId)
+            put("source", source)
+            put("keyId", keyId)
+        }
+        log(
+            AuditLogEntity(
+                operationType = AuditOperationType.POLICY_APPLIED,
+                success = true,
+                details = details.toString()
+            )
+        )
+    }
+
+    /**
+     * Log a delivered security officer policy that was refused.
+     *
+     * @param reason Why it was refused.
+     * @param source The carrier it arrived through.
+     * @param serial The policy's `policy_serial`, when it was read that far.
+     */
+    fun logPolicyRefused(reason: String, source: String, serial: Long? = null) {
+        val details = JSONObject().apply {
+            put("reason", reason)
+            put("source", source)
+            serial?.let { put("serial", it) }
+        }
+        log(
+            AuditLogEntity(
+                operationType = AuditOperationType.POLICY_REFUSED,
+                success = false,
+                details = details.toString()
+            )
+        )
+    }
+
+    /**
+     * Log an applied policy that moved the pinned signing key.
+     *
+     * @param fromKeyId The key id of the key pinned before.
+     * @param toKeyId The key id of the key pinned now.
+     * @param serial The `policy_serial` of the policy that moved it.
+     */
+    fun logPolicyKeyRotated(fromKeyId: String, toKeyId: String, serial: Long) {
+        val details = JSONObject().apply {
+            put("fromKeyId", fromKeyId)
+            put("toKeyId", toKeyId)
+            put("serial", serial)
+        }
+        log(
+            AuditLogEntity(
+                operationType = AuditOperationType.POLICY_KEY_ROTATED,
+                success = true,
+                details = details.toString()
+            )
+        )
+    }
+
     // -------------------------------------------------------------------------
     // Service Events
     // -------------------------------------------------------------------------
