@@ -15,6 +15,9 @@ import java.lang.reflect.Modifier
 import java.time.Clock
 import java.time.Instant
 import java.time.ZoneOffset
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.joinAll
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
@@ -245,6 +248,50 @@ class EnterprisePolicyStoreTest {
         assertEquals(ApplyResult.Refused(RefusalReason.LOW_SERIAL), reopened.applyNow(sign(payload(5), soKey)))
         assertEquals(5L, reopened.serialInForce())
         assertEquals("refused reason=LOW_SERIAL source=USER_IMPORT serial=4", sink.events.first())
+    }
+
+    @Test
+    fun `a second store on the same file checks the serial on disk`() {
+        val first = store()
+        first.applyNow(sign(payload(3), soKey))
+        val second = store()
+        assertEquals(3L, second.serialInForce())
+        first.applyNow(sign(payload(5), soKey))
+        sink.events.clear()
+
+        val stale = second.applyNow(sign(payload(4), soKey))
+
+        assertEquals(ApplyResult.Refused(RefusalReason.LOW_SERIAL), stale)
+        assertEquals(listOf("refused reason=LOW_SERIAL source=USER_IMPORT serial=4"), sink.events)
+        assertEquals(5L, second.serialInForce())
+        assertEquals(5L, store().serialInForce())
+        // A path naming the same file through another route shares the lock and the record.
+        val sameFile = EnterprisePolicyStore(File(file.parentFile, "../policy/" + file.name), clock, sink)
+        assertEquals(ApplyResult.Refused(RefusalReason.LOW_SERIAL), sameFile.applyNow(sign(payload(4), soKey)))
+        assertEquals(ApplyResult.Applied::class, second.applyNow(sign(payload(6), soKey))::class)
+        assertEquals(ApplyResult.Refused(RefusalReason.LOW_SERIAL), first.applyNow(sign(payload(6), soKey)))
+        assertEquals(6L, first.serialInForce())
+        assertEquals(6L, store().serialInForce())
+    }
+
+    @Test
+    fun `stores on one file applying at once leave the highest serial`() {
+        val stores = List(4) { store() }
+        runBlocking {
+            stores.mapIndexed { i, store ->
+                launch(Dispatchers.Default) {
+                    for (serial in (1L + i)..20L step stores.size.toLong()) {
+                        store.applyPolicy(sign(payload(serial), soKey), PolicySourceKind.USER_IMPORT, null, spki(soKey))
+                    }
+                }
+            }.joinAll()
+        }
+
+        assertEquals(20L, store().serialInForce())
+        for (store in stores) {
+            assertEquals(ApplyResult.Refused(RefusalReason.LOW_SERIAL), store.applyNow(sign(payload(19), soKey)))
+            assertEquals(20L, store.serialInForce())
+        }
     }
 
     @Test

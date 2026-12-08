@@ -18,6 +18,7 @@ import java.security.GeneralSecurityException
 import java.security.KeyStore
 import java.security.KeyStoreException
 import java.time.Clock
+import java.util.concurrent.ConcurrentHashMap
 import javax.crypto.Cipher
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
@@ -103,7 +104,8 @@ class EnterprisePolicyStore(
         data object Broken : Loaded
     }
 
-    private val mutex = Mutex()
+    /** Shared by every store on this file, so one apply at a time reads and writes it. */
+    private val mutex = lockOf(file)
     private val keyStore: KeyStore = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
 
     private var loaded: Loaded = load()
@@ -130,6 +132,10 @@ class EnterprisePolicyStore(
      * with no write and no audit entry, so a carrier may deliver the same
      * policy at every start. While the store is unreadable every apply is
      * refused ([RefusalReason.STORE_UNREADABLE]) and nothing is written.
+     *
+     * Every store on the same file in this process shares one lock, and each
+     * apply re-reads the record under it, so a store that loaded an older
+     * record cannot write a lower serial over a higher one.
      */
     suspend fun applyPolicy(
         bytes: ByteArray,
@@ -137,6 +143,10 @@ class EnterprisePolicyStore(
         managedPin: ByteArray?,
         offeredKey: ByteArray? = null,
     ): ApplyResult = mutex.withLock {
+        // Another store on this file may have written since this one loaded:
+        // check the serial against the record on disk, not a cached copy.
+        loaded = load()
+        state.value = effectiveOf(loaded)
         val current = when (val now = loaded) {
             Loaded.Broken -> return refuse(RefusalReason.STORE_UNREADABLE, source, null)
             Loaded.Empty -> null
@@ -314,6 +324,18 @@ class EnterprisePolicyStore(
         private const val GCM_TAG_BITS = 128
         private const val TMP_SUFFIX = ".tmp"
         private const val HEADER_BYTES = 2 * Long.SIZE_BYTES
+
+        /** One lock per record file in this process, keyed by its canonical path. */
+        private val fileLocks = ConcurrentHashMap<String, Mutex>()
+
+        private fun lockOf(file: File): Mutex {
+            val path = try {
+                file.canonicalPath
+            } catch (e: IOException) {
+                file.absolutePath
+            }
+            return fileLocks.computeIfAbsent(path) { Mutex() }
+        }
 
         /** The Keystore alias of the policy store key of [generation]. */
         private fun aliasOf(generation: Long) = KeystoreAeadCipher.ENTERPRISE_POLICY_ALIAS_PREFIX + generation
