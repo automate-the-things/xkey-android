@@ -627,6 +627,7 @@
     <string name="audit_log_op_policy_applied">Organization Policy Applied</string>
     <string name="audit_log_op_policy_refused">Organization Policy Refused</string>
     <string name="audit_log_op_policy_key_rotated">Policy Signing Key Rotated</string>
+    <string name="audit_log_op_policy_pin_replaced">Policy Signing Key Pin Replaced</string>
     <string name="audit_log_op_service_started">Service Started</string>
     <string name="audit_log_op_service_stopped">Service Stopped</string>
     <string name="audit_log_op_cert_issued">Certificate Issued</string>

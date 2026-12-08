@@ -121,4 +121,20 @@ class AuditLoggerPolicyTest {
         assertEquals(2L, details.getLong("serial"))
         assertTrue(entries(AuditOperationType.POLICY_APPLIED).isEmpty())
     }
+
+    @Test
+    fun pinReplacedWritesBothKeyIdsSerialAndSource() {
+        AuditLogger.logPolicyPinReplaced("ab12", "ef56", 3L, "MANAGED_CONFIGURATION")
+
+        val replaced = entries(AuditOperationType.POLICY_PIN_REPLACED)
+        assertEquals(1, replaced.size)
+        assertTrue(replaced.single().success)
+        val details = detailsOf(replaced.single())
+        assertEquals("ab12", details.getString("fromKeyId"))
+        assertEquals("ef56", details.getString("toKeyId"))
+        assertEquals(3L, details.getLong("serial"))
+        assertEquals("MANAGED_CONFIGURATION", details.getString("source"))
+        assertTrue(entries(AuditOperationType.POLICY_KEY_ROTATED).isEmpty())
+        assertTrue(entries(AuditOperationType.POLICY_APPLIED).isEmpty())
+    }
 }

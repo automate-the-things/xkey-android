@@ -1272,6 +1272,30 @@ object AuditLogger {
         )
     }
 
+    /**
+     * Log an applied policy whose managed pin replaced a differing stored pin.
+     *
+     * @param fromKeyId The key id of the key pinned before.
+     * @param toKeyId The key id of the key the managed pin names.
+     * @param serial The `policy_serial` of the policy applied.
+     * @param source The carrier the policy arrived through.
+     */
+    fun logPolicyPinReplaced(fromKeyId: String, toKeyId: String, serial: Long, source: String) {
+        val details = JSONObject().apply {
+            put("fromKeyId", fromKeyId)
+            put("toKeyId", toKeyId)
+            put("serial", serial)
+            put("source", source)
+        }
+        log(
+            AuditLogEntity(
+                operationType = AuditOperationType.POLICY_PIN_REPLACED,
+                success = true,
+                details = details.toString()
+            )
+        )
+    }
+
     // -------------------------------------------------------------------------
     // Service Events
     // -------------------------------------------------------------------------

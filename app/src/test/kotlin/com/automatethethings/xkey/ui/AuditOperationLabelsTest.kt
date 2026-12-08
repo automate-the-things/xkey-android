@@ -15,6 +15,7 @@
 
 package com.automatethethings.xkey.ui
 
+import com.automatethethings.xkey.R
 import com.automatethethings.xkey.audit.AuditLogEntity
 import com.automatethethings.xkey.audit.AuditOperationType
 import org.junit.Assert.assertEquals
@@ -63,6 +64,15 @@ class AuditOperationLabelsTest {
         assertEquals("a chip type is listed twice", AuditOperationLabels.filterTypes.size, chips.size)
         assertEquals("types with a chip and without one", emptySet<AuditOperationType>(), chips intersect none)
         assertEquals("types with neither", emptySet<AuditOperationType>(), AuditOperationType.entries.toSet() - chips - none)
+    }
+
+    @Test
+    fun `a pin replaced by a managed pin has its own label and no chip`() {
+        assertEquals(
+            R.string.audit_log_op_policy_pin_replaced,
+            AuditOperationLabels.labelRes(AuditOperationType.POLICY_PIN_REPLACED)
+        )
+        assertTrue(AuditOperationType.POLICY_PIN_REPLACED in AuditOperationLabels.typesWithoutChip)
     }
 
     @Test
