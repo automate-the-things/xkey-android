@@ -21,6 +21,10 @@ import com.automatethethings.xkey.crypto.KeystorePqcBackend
 import com.automatethethings.xkey.crypto.PqcHardware
 import com.automatethethings.xkey.crypto.PqcSoftwareKeyStore
 import com.automatethethings.xkey.crypto.SoftwareKeyStore
+import com.automatethethings.xkey.enterprise.EnterprisePolicyStoreHolder
+import com.automatethethings.xkey.enterprise.ManagedConfigPolicySource
+import com.automatethethings.xkey.enterprise.ManagedConfigWatcher
+import com.automatethethings.xkey.enterprise.PolicyIntake
 import com.automatethethings.xkey.lock.AppLock
 import com.automatethethings.xkey.lock.AppLockGate
 import com.automatethethings.xkey.lock.AppSeal
@@ -62,6 +66,8 @@ class XKeyApplication : Application() {
         initializeAuditLogger()
         // Before any store is read: their v2 records need the installed keyring.
         startAppSeal()
+        // After the audit logger, so the first managed policy refusal is logged.
+        startManagedPolicy()
         registerPqcSoftwareStore(this)
         registerPqcHardware()
         registerGrantCleanup()
@@ -174,6 +180,26 @@ class XKeyApplication : Application() {
         scope.launch {
             runCatching { AppSeal.createAtLaunch(keyring) }
                 .onFailure { Log.w(TAG, "app seal create: ${it.javaClass.simpleName}") }
+        }
+    }
+
+    /**
+     * Hands the security officer policy from the app's managed configuration
+     * to the policy store, now and on each change, off the main thread. The
+     * store opens the Android Keystore, so a failure to build it is logged,
+     * never thrown.
+     */
+    private fun startManagedPolicy() {
+        val app = this
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        scope.launch {
+            try {
+                val intake = PolicyIntake.of(EnterprisePolicyStoreHolder.get(app))
+                val source = ManagedConfigPolicySource(intake, ManagedConfigPolicySource.prefs(app))
+                ManagedConfigWatcher(app, source, scope).start()
+            } catch (e: Exception) {
+                Log.w(TAG, "managed policy start: ${e.javaClass.simpleName}")
+            }
         }
     }
 

@@ -63,6 +63,11 @@
         android:theme="@style/Theme.xKey"
         tools:targetApi="34">
 
+        <!-- The managed configuration an EMM may set: the signed SO policy and its key. -->
+        <meta-data
+            android:name="android.content.APP_RESTRICTIONS"
+            android:resource="@xml/app_restrictions" />
+
         <activity
             android:name=".ui.MainActivity"
             android:exported="true"
