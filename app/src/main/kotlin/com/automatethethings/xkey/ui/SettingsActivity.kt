@@ -1744,7 +1744,10 @@ class SettingsActivity : AppCompatActivity() {
      * Builds the App lock section: the idle timeout (1 to 60 minutes, picked
      * in a dialog) and the lock-on-screen-off switch. Both write through
      * [AppLockSettingsRepository], which audits each change; the running lock
-     * machine follows the stored values (`XKeyApplication`).
+     * machine follows the stored values (`XKeyApplication`). The controls show
+     * the values in force: an organization's idle cap is the picker's maximum,
+     * a forced screen-off lock shows on and cannot be changed, and either shows
+     * the "set by your organization" line.
      */
     private fun buildAppLockSection(parent: LinearLayout) {
         val repository = AppLockSettingsRepository(this)
@@ -1774,12 +1777,13 @@ class SettingsActivity : AppCompatActivity() {
         contentPadding.addView(createExplanationText(getString(R.string.app_lock_settings_explain)))
 
         var current = AppLockSettingsData()
+        var controls = appLockControls(current.effective(null))
         val timeoutButton = com.google.android.material.button.MaterialButton(
             this, null, com.google.android.material.R.attr.materialButtonOutlinedStyle
         ).apply {
             text = timeoutLabel(current.idleTimeoutMinutes)
             isEnabled = false
-            setOnClickListener { pickIdleTimeout(current.idleTimeoutMinutes, repository) }
+            setOnClickListener { pickIdleTimeout(controls.idleMinutes, controls.idleMax, repository) }
         }
         val timeoutRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -1805,6 +1809,10 @@ class SettingsActivity : AppCompatActivity() {
             lifecycleScope.launch { repository.updateLockOnScreenOff(isChecked) }
         }
         contentPadding.addView(screenOffRow)
+        val setByOrganizationText = createExplanationText(getString(R.string.app_lock_set_by_organization)).apply {
+            visibility = View.GONE
+        }
+        contentPadding.addView(setByOrganizationText)
 
         val sealTimeoutButton = com.google.android.material.button.MaterialButton(
             this, null, com.google.android.material.R.attr.materialButtonOutlinedStyle
@@ -1841,15 +1849,18 @@ class SettingsActivity : AppCompatActivity() {
         parent.addView(card)
 
         lifecycleScope.launch {
-            repository.settingsFlow.collect { settings ->
+            repository.effectiveSettingsFlow.collect { effective ->
+                val settings = effective.user
                 current = settings
-                timeoutButton.text = timeoutLabel(settings.idleTimeoutMinutes)
+                controls = appLockControls(effective)
+                timeoutButton.text = timeoutLabel(controls.idleMinutes)
                 timeoutButton.isEnabled = true
                 showing = true
-                screenOffSwitch.isChecked = settings.lockOnScreenOff
+                screenOffSwitch.isChecked = controls.screenOffChecked
                 sealOnRebootSwitch.isChecked = settings.sealOnReboot
                 showing = false
-                screenOffSwitch.isEnabled = true
+                screenOffSwitch.isEnabled = controls.screenOffEnabled
+                setByOrganizationText.visibility = if (controls.setByOrganization) View.VISIBLE else View.GONE
                 sealTimeoutButton.text = sealTimeoutLabel(settings.sealTimeoutHours)
                 sealTimeoutButton.isEnabled = true
                 sealOnRebootSwitch.isEnabled = true
@@ -1886,12 +1897,15 @@ class SettingsActivity : AppCompatActivity() {
             .show()
     }
 
-    /** Asks for an idle timeout of 1 to 60 minutes and stores the choice. */
-    private fun pickIdleTimeout(currentMinutes: Int, repository: AppLockSettingsRepository) {
+    /**
+     * Asks for an idle timeout of 1 to [maxMinutes] minutes (60, or the
+     * organization's cap) and stores the choice.
+     */
+    private fun pickIdleTimeout(currentMinutes: Int, maxMinutes: Int, repository: AppLockSettingsRepository) {
         val picker = android.widget.NumberPicker(this).apply {
             minValue = AppLockMachine.MIN_IDLE_TIMEOUT_MINUTES
-            maxValue = AppLockMachine.MAX_IDLE_TIMEOUT_MINUTES
-            value = currentMinutes
+            maxValue = maxMinutes
+            value = currentMinutes.coerceAtMost(maxMinutes)
             wrapSelectorWheel = false
         }
         MaterialAlertDialogBuilder(this)
