@@ -143,13 +143,43 @@ class PolicyEnvelopeVerifierTest {
     }
 
     @Test
-    fun `a stored pin governs over a managed pin and an offered key`() {
-        val result = accepted(
-            verify(sign(payload(2), soKey), managedPin = pinOf(otherKey), offeredKey = spki(otherKey))
-        )
+    fun `with no managed pin a stored pin governs over an offered key`() {
+        val result = accepted(verify(sign(payload(2), soKey), offeredKey = spki(otherKey)))
 
         assertEquals(soPin, result.key)
         assertEquals(RefusalReason.WRONG_KEY, refusal(verify(sign(payload(2), otherKey), offeredKey = spki(otherKey))))
+    }
+
+    @Test
+    fun `a managed pin different from the stored pin wins`() {
+        val result = accepted(
+            verify(sign(payload(2), otherKey), managedPin = pinOf(otherKey), offeredKey = spki(otherKey))
+        )
+
+        assertEquals(PinnedKey(spki(otherKey)), result.key)
+        assertEquals(
+            RefusalReason.WRONG_KEY,
+            refusal(verify(sign(payload(2), soKey), managedPin = pinOf(otherKey), offeredKey = spki(otherKey)))
+        )
+    }
+
+    @Test
+    fun `a managed pin different from the stored pin refuses without its key`() {
+        assertEquals(
+            RefusalReason.PIN_MISMATCH,
+            refusal(verify(sign(payload(2), soKey), managedPin = pinOf(otherKey)))
+        )
+        assertEquals(
+            RefusalReason.PIN_MISMATCH,
+            refusal(verify(sign(payload(2), soKey), managedPin = pinOf(otherKey), offeredKey = spki(soKey)))
+        )
+    }
+
+    @Test
+    fun `a managed pin equal to the stored pin keeps it`() {
+        val result = accepted(verify(sign(payload(2), soKey), managedPin = pinOf(soKey), offeredKey = spki(otherKey)))
+
+        assertEquals(soPin, result.key)
     }
 
     @Test
@@ -214,6 +244,14 @@ class PolicyEnvelopeVerifierTest {
 
         assertEquals(RefusalReason.BAD_FORMAT, refusal(verify(sign(payload(2, next = spki(p384)), soKey))))
         assertEquals(RefusalReason.BAD_FORMAT, refusal(verify(sign(payload(2, next = byteArrayOf(1, 2, 3)), soKey))))
+    }
+
+    @Test
+    fun `a next key whose point is not on P-256 is a bad format`() {
+        val prefix = "3059301306072a8648ce3d020106082a8648ce3d03010703420004"
+        val zeroPoint = (prefix + "0".repeat(128)).chunked(2).map { it.toInt(16).toByte() }.toByteArray()
+
+        assertEquals(RefusalReason.BAD_FORMAT, refusal(verify(sign(payload(2, next = zeroPoint), soKey))))
     }
 
     @Test

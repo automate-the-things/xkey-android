@@ -44,7 +44,7 @@ class PolicyDelivery(bytes: ByteArray, managedPin: ByteArray? = null, offeredKey
 
 /**
  * A carrier of security officer policies. Each delivery goes to
- * [EnterprisePolicyStore.apply] with this source's [kind]; the store decides
+ * [EnterprisePolicyStore.applyPolicy] with this source's [kind]; the store decides
  * whether it applies.
  */
 interface PolicySource {

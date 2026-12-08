@@ -89,13 +89,16 @@ object PolicyEnvelopeVerifier {
     /**
      * Verifies [bytes], a policy file, and never throws.
      *
-     * The signing key: with a stored [pin], the key is the pin, and [managedPin]
-     * and [offeredKey] are ignored, because the pin moves only through a
-     * policy signed by the current key (its `next_so_key_spki`). With no pin
-     * (first import), the key is [offeredKey], the SO key's SPKI DER that the
-     * carrier brings, since the file names its signer only by `kid`, a
-     * digest; a [managedPin], the 32-byte SHA-256 of the SO key's SPKI from
-     * the managed configuration, must then equal the offered key's digest.
+     * The signing key: a [managedPin], the 32-byte SHA-256 of the SO key's
+     * SPKI from the managed configuration, is authoritative when present: the
+     * key is the stored [pin] if it matches, else [offeredKey] (the SO key's
+     * SPKI DER that the carrier brings, since the file names its signer only
+     * by `kid`, a digest) if it matches, so a managed pin replaces a pin set by
+     * first use; with neither matching the policy is refused. With no managed
+     * pin and a stored [pin], the key is the pin and [offeredKey] is ignored,
+     * because the pin moves only through a policy signed by the current key
+     * (its `next_so_key_spki`). With neither (first import), the key is
+     * [offeredKey].
      *
      * Only after the signature verifies is the payload read, so an unsigned
      * file never reaches the payload parser. A payload whose app lock fields
@@ -116,12 +119,15 @@ object PolicyEnvelopeVerifier {
         }
 
         val key = when {
+            managedPin != null -> when {
+                pin != null && matchesPin(managedPin, pin.spkiDer) -> pin
+                offeredKey != null && matchesPin(managedPin, offeredKey) -> PinnedKey(offeredKey)
+                pin == null && offeredKey == null -> return VerifyResult.Refused(RefusalReason.NO_KEY)
+                else -> return VerifyResult.Refused(RefusalReason.PIN_MISMATCH)
+            }
             pin != null -> pin
             offeredKey == null -> return VerifyResult.Refused(RefusalReason.NO_KEY)
             else -> PinnedKey(offeredKey)
-        }
-        if (pin == null && managedPin != null && !matchesPin(managedPin, key.spkiDer)) {
-            return VerifyResult.Refused(RefusalReason.PIN_MISMATCH)
         }
         if (envelope.kid != key.keyId) return VerifyResult.Refused(RefusalReason.WRONG_KEY)
         if (!PolicySignature.verify(envelope, key.spkiDer)) return VerifyResult.Refused(RefusalReason.BAD_SIGNATURE)
