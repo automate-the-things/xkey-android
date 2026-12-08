@@ -1,0 +1,356 @@
+# When main's full tier goes red because of a merge, opens a revert PR, puts the change back up as a draft and reopens its issues.
+# It reverts only a deterministic-stage failure on a merge whose parent was green; runs from the base definition and runs no PR code.
+
+name: Revert Red Main
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: revert-red-main
+  cancel-in-progress: false
+
+jobs:
+  revert:
+    timeout-minutes: 10
+    name: Revert a merge that turned main red
+    if: >-
+      github.server_url != 'https://github.com' &&
+      github.event.workflow_run.conclusion == 'failure' &&
+      github.event.workflow_run.head_branch == 'main'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Revert, reland, report
+        env:
+          BOT: ${{ secrets.AGENT_TOKEN }}
+          REPO_API: ${{ github.server_url }}/api/v1/repos/${{ github.repository }}
+          GIT_URL: ${{ github.server_url }}/${{ github.repository }}.git
+          SERVER: ${{ github.server_url }}
+          REPOSITORY: ${{ github.repository }}
+          RED_RUN: ${{ github.event.workflow_run.id }}
+          AGENT_LOGIN: ${{ vars.AGENT_LOGIN }}
+          AGENT_DOMAIN: ${{ vars.AGENT_DOMAIN }}
+          GATE_CONTEXT: 'CI / CI Gate (push)'
+          # Extended regex over ci.yml's deterministic step names; never a security, deps-check, trivy or setup step.
+          REVERT_STEPS: '^(make lint|make lint-gates|make build|make coverage.*|make it-jvm-test.*|Soak.*|No runBlocking in production sources)$'
+          # automerge.yml's closing-link grammar; scripts/closing-links-test.sh holds its fixtures.
+          CLOSING_LINK: '(?i)(?:^|[^A-Za-z0-9_])(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):?\s+#([0-9]+)'
+          INFRA_MARKERS: 'Cannot connect to the Docker daemon|no space left on device|signal: killed|exit status 137|exit code 137|OOMKilled|toomanyrequests|lost communication with the server|The runner has received a shutdown signal'
+        run: |
+          set -euo pipefail
+          shopt -s inherit_errexit
+          [ -n "${BOT:-}" ] || { echo "::error::AGENT_TOKEN is not set on this repository"; exit 1; }
+          [ -n "${AGENT_DOMAIN:-}" ] || { echo "::error::AGENT_DOMAIN is not set as a repository variable"; exit 1; }
+          me="${AGENT_LOGIN:-agent-${REPOSITORY#*/}}"
+          me_email="$me@$AGENT_DOMAIN"
+          # The token reaches curl as a header from a file descriptor, never
+          # on its command line.
+          api() { # method path [body] -> http code; body in /tmp/api.json
+            curl -sS -o /tmp/api.json -w '%{http_code}' -X "$1" \
+              -H @<(printf 'Authorization: token %s\n' "$BOT") -H 'Content-Type: application/json' \
+              ${3:+-d "$3"} "$REPO_API$2"
+          }
+          die() { echo "::error::$*"; exit 1; }
+          leave() { echo "not reverting: $*"; exit 0; }
+          # Each comment ends in a marker and is skipped when present, so a rerun posts nothing twice.
+          did="" found=""
+          # Recovery steps this run could not do; the run exits 1 after the summary so a rerun retries them.
+          incomplete=""
+          noted() { # did|found item -> the item appended to that list
+            printf -v "$1" '%s' "${!1}${!1:+, }$2"
+          }
+          comment() { # issue-or-pr kind body
+            local m="<!-- revert-red-main ${short:-} $2 -->" c
+            # Only a successful read says the marker is absent; a failed read posts nothing.
+            c=$(api GET "/issues/$1/comments") || true
+            if [ "$c" != 200 ]; then
+              echo "cannot read the comments of #$1 (HTTP $c)"; incomplete="$incomplete comment#$1"; return 0
+            fi
+            if jq -e --arg m "$m" 'any(.[]; (.body // "") | contains($m))' /tmp/api.json >/dev/null; then
+              noted found "comment on #$1"; return 0
+            fi
+            c=$(api POST "/issues/$1/comments" "$(jq -n --arg b "$3"$'\n\n'"$m" '{body: $b}')") || true
+            if [ "$c" = 201 ]; then noted did "comment on #$1"; else echo "cannot comment on #$1 (HTTP $c)"; incomplete="$incomplete comment#$1"; fi
+          }
+          paged() { # path out -> every page of a JSON-array endpoint (automerge.yml's)
+            echo '[]' > "$2"
+            local page=1 sep='?' code
+            case $1 in *\?*) sep='&' ;; esac
+            while :; do
+              code=$(api GET "$1${sep}limit=50&page=$page")
+              [ "$code" = 200 ] || die "cannot read $1 (HTTP $code)"
+              [ "$(jq 'length' /tmp/api.json)" -gt 0 ] || break
+              jq -s '.[0] + .[1]' "$2" /tmp/api.json > "$2.next"
+              mv "$2.next" "$2"
+              page=$((page + 1))
+            done
+          }
+          headpr() { # branch -> "number state merged author" of the newest PR from it, or nothing
+            jq -r --arg h "$1" '[.[] | select(.head.ref == $h)] | sort_by(.number) | last // empty
+              | "\(.number) \(.state) \(.merged) \(.user.login)"' /tmp/pulls.json
+          }
+          # CUSTOMIZE (xkey-android): links()'s parse, over a body on stdin.
+          closes() { # self -> the issue numbers the body closes, one per line
+            jq -Rsr --argjson self "$1" --arg re "$CLOSING_LINK" \
+              '[ scan($re) | .[0] | tonumber | select(. != $self) ] | unique | .[]'
+          }
+
+          # 1. The run, read again by id: a push to main that failed.
+          [ "$(api GET "/actions/runs/$RED_RUN")" = 200 ] || die "cannot read run $RED_RUN"
+          event=$(jq -r '.event // ""' /tmp/api.json)
+          branch=$(jq -r '.head_branch // ""' /tmp/api.json)
+          conclusion=$(jq -r '.conclusion // ""' /tmp/api.json)
+          sha=$(jq -r '.head_sha // ""' /tmp/api.json)
+          run_url=$(jq -r '.html_url // ""' /tmp/api.json)
+          # An explicit if, not `A && B || C` (SC2015): leave unless the run is a push on main.
+          if [ "$event" != push ] || [ "$branch" != main ]; then
+            leave "run $RED_RUN is $event on $branch, not a push to main"
+          fi
+          [ "$conclusion" = failure ] || leave "run $RED_RUN concluded $conclusion"
+          [[ $sha =~ ^[0-9a-f]{40}$ ]] || die "run $RED_RUN has no head sha"
+          short=${sha:0:12}
+
+          # 2. A deterministic stage failed, and no failed job shows an infra fault.
+          [ "$(api GET "/actions/runs/$RED_RUN/jobs?limit=100")" = 200 ] || die "cannot read the jobs of run $RED_RUN"
+          cp /tmp/api.json /tmp/jobs.json
+          failed=$(jq -r '.jobs[] | select(.conclusion == "failure" and .name != "CI Gate") | .id' /tmp/jobs.json)
+          [ -n "$failed" ] || leave "no job but CI Gate failed in run $RED_RUN"
+          hit="" jobs_red=""
+          for id in $failed; do
+            name=$(jq -r --argjson i "$id" '.jobs[] | select(.id == $i) | .name' /tmp/jobs.json)
+            jobs_red="$jobs_red${jobs_red:+, }$name"
+            steps=$(jq -r --argjson i "$id" '.jobs[] | select(.id == $i) | .steps[]? | select(.conclusion == "failure") | .name' /tmp/jobs.json)
+            # Every failed job's log is read, or there is no revert: an
+            # unreadable log is no evidence the fault was not the runner's.
+            rm -f /tmp/job.log
+            if ! curl -fsS -H @<(printf 'Authorization: token %s\n' "$BOT") "$REPO_API/actions/jobs/$id/logs" -o /tmp/job.log \
+               || [ ! -s /tmp/job.log ]; then
+              leave "cannot read the log of job \"$name\"; a maintainer decides"
+            fi
+            if grep -Eq "$INFRA_MARKERS" /tmp/job.log; then
+              leave "job \"$name\" shows a runner or host fault; rerun it"
+            fi
+            while IFS= read -r s; do
+              [ -n "$s" ] || continue
+              if [[ $s =~ $REVERT_STEPS ]]; then hit="$hit${hit:+, }$name: $s"; fi
+            done <<< "$steps"
+          done
+          [ -n "$hit" ] || leave "no failed step in run $RED_RUN is a deterministic stage ($jobs_red)"
+
+          # 3. The merge, and main green before it.
+          [ "$(api GET "/git/commits/$sha")" = 200 ] || die "cannot read commit $short"
+          parents=$(jq -r '.parents | length' /tmp/api.json)
+          parent=$(jq -r '.parents[0].sha // ""' /tmp/api.json)
+          [ -n "$parent" ] || leave "$short has no parent"
+          # A status other than 200 or 404 is a failed read and fails the run; only a 404 sends the lookup to the commit message.
+          code=$(api GET "/commits/$parent/statuses?limit=100")
+          [ "$code" = 200 ] || die "cannot read the statuses of ${parent:0:12} (HTTP $code)"
+          gate=$(jq -r --arg c "$GATE_CONTEXT" \
+            '[.[] | select(.context == $c)] | sort_by(.id) | last | .status // "none"' /tmp/api.json)
+          [ "$gate" = success ] || leave "the parent ${parent:0:12} has $GATE_CONTEXT $gate, so the culprit is not proven"
+
+          pr="" ; title=""
+          code=$(api GET "/commits/$sha/pull")
+          if [ "$code" = 200 ]; then
+            pr=$(jq -r '.number' /tmp/api.json)
+          elif [ "$code" = 404 ]; then
+            [ "$(api GET "/git/commits/$sha")" = 200 ] || die "cannot read commit $short"
+            pr=$(jq -r '.commit.message' /tmp/api.json | head -1 | sed -n 's/.*(#\([0-9][0-9]*\))$/\1/p')
+          else
+            die "cannot read the PR of $short (HTTP $code)"
+          fi
+          [[ $pr =~ ^[0-9]+$ ]] || leave "no PR found for $short"
+          [ "$(api GET "/pulls/$pr")" = 200 ] || die "cannot read PR #$pr"
+          cp /tmp/api.json /tmp/pr.json
+          title=$(jq -r '.title' /tmp/pr.json)
+          head_ref=$(jq -r '.head.ref' /tmp/pr.json)
+          case $head_ref in revert/*) leave "#$pr is a revert; a red revert goes to a maintainer" ;; esac
+
+          # 4. The revert, onto main's tip, in a fresh repository. Config by
+          # environment keeps the token out of argv (automerge.yml's form).
+          repo=/tmp/revert-repo
+          rm -rf "$repo"; git init -q "$repo"
+          auth=$(printf '%s:%s' "$me" "$BOT" | base64 -w0)
+          export GIT_CONFIG_COUNT=3 \
+            GIT_CONFIG_KEY_0=http.extraHeader GIT_CONFIG_VALUE_0="Authorization: Basic $auth" \
+            GIT_CONFIG_KEY_1=core.hooksPath GIT_CONFIG_VALUE_1=/dev/null \
+            GIT_CONFIG_KEY_2=commit.gpgSign GIT_CONFIG_VALUE_2=false \
+            GIT_AUTHOR_NAME="$me" GIT_AUTHOR_EMAIL="$me_email" \
+            GIT_COMMITTER_NAME="$me" GIT_COMMITTER_EMAIL="$me_email"
+          git -C "$repo" fetch -q --no-tags "$GIT_URL" "+refs/heads/main:refs/red/main" "+refs/pull/$pr/head:refs/red/pr" \
+            || die "cannot fetch main and #$pr"
+          git -C "$repo" merge-base --is-ancestor "$sha" refs/red/main || leave "$short is not on main"
+          # Resume a partial run: reuse this merge's open revert PR or its exact revert branch; never overwrite anything else by that name.
+          paged "/pulls?state=all" /tmp/pulls.json
+          rpr="" rstate="" rmerged="" rlogin=""
+          read -r rpr rstate rmerged rlogin <<< "$(headpr "revert/$short")" || true
+          if [ -n "$rpr" ] && [ "$rlogin" != "$me" ]; then
+            die "PR #$rpr from revert/$short was opened by $rlogin, not $me; a maintainer decides"
+          fi
+          if [ "$rstate" = closed ] && [ "$rmerged" != true ]; then
+            leave "revert PR #$rpr for $short was closed without merging; a maintainer decides"
+          fi
+          if [ "$rmerged" = true ]; then
+            noted found "revert PR #$rpr merged"
+          else
+            # git --grep, not `git log | grep -q`, which SIGPIPEs git under pipefail.
+            if [ -n "$(git -C "$repo" log -1 --format=%H --grep="^This reverts commit $sha" refs/red/main)" ]; then
+              leave "main already carries a revert of $short"
+            fi
+            mflag=(); [ "$parents" -gt 1 ] && mflag=(-m 1)
+            code=$(api GET "/branches/revert/$short")
+            if [ -n "$rpr" ]; then
+              # Its open PR owns the branch from here: automerge may have
+              # merged main into it, so its tip is not checked again.
+              [ "$code" = 200 ] || die "revert PR #$rpr is open but revert/$short is gone (HTTP $code); a maintainer decides"
+              noted found "branch revert/$short"
+            elif [ "$code" = 200 ]; then
+              git -C "$repo" fetch -q --no-tags "$GIT_URL" "+refs/heads/revert/$short:refs/red/revert" \
+                || die "cannot fetch revert/$short"
+              tip=$(git -C "$repo" rev-parse refs/red/revert)
+              if [ "$(git -C "$repo" rev-list --parents -n 1 "$tip" | wc -w)" != 2 ] \
+                 || [[ $(git -C "$repo" log -1 --format=%B "$tip") != *"This reverts commit $sha"* ]] \
+                 || ! git -C "$repo" merge-base --is-ancestor "$tip^" refs/red/main \
+                 || ! git -C "$repo" checkout -q --detach "$tip^" \
+                 || ! git -C "$repo" revert --no-edit "${mflag[@]}" "$sha" >/tmp/revert.log 2>&1 \
+                 || [ "$(git -C "$repo" rev-parse 'HEAD^{tree}')" != "$(git -C "$repo" rev-parse "$tip^{tree}")" ]; then
+                die "revert/$short exists at ${tip:0:12} and is not the revert of $short onto main; not overwritten, a maintainer decides"
+              fi
+              noted found "branch revert/$short"
+            elif [ "$code" = 404 ]; then
+              git -C "$repo" checkout -q --detach refs/red/main
+              if ! git -C "$repo" revert --no-edit "${mflag[@]}" "$sha" >/tmp/revert.log 2>&1; then
+                comment "$pr" unclean "Main went red after this merged ($run_url: $hit), and $short does not revert cleanly onto main's tip. Left to a maintainer."
+                die "$short does not revert cleanly onto main"
+              fi
+              git -C "$repo" push -q "$GIT_URL" "HEAD:refs/heads/revert/$short" || die "cannot push revert/$short"
+              noted did "pushed revert/$short"
+            else
+              die "cannot read branch revert/$short (HTTP $code)"
+            fi
+            if [ -n "$rpr" ]; then
+              noted found "revert PR #$rpr"
+            else
+              body=$(printf 'Reverts %s (#%s): main went red at that merge.\n\nRun: %s\nFailed: %s\nParent %s was green (%s).\n\nOpened by revert-red-main.yml. It merges on the PR tier like any PR.' \
+                "$short" "$pr" "$run_url" "$hit" "${parent:0:12}" "$GATE_CONTEXT")
+              code=$(api POST /pulls "$(jq -n --arg t "Revert \"$title\" (#$pr)" --arg b "$body" --arg h "revert/$short" \
+                '{title: $t, body: $b, head: $h, base: "main"}')")
+              [ "$code" = 201 ] || die "cannot open the revert PR (HTTP $code)"
+              rpr=$(jq -r '.number' /tmp/api.json)
+              echo "opened revert PR #$rpr for $short (#$pr)"
+              noted did "opened revert PR #$rpr"
+            fi
+          fi
+
+          # 5. Put the change back up as a draft, and reopen what it closed.
+          note="Main went red after this merged: $run_url ($hit). Reverted by #$rpr."
+          why="Reopened by revert-red-main.yml: run $run_url failed in $hit; reverted by #$rpr."
+          carried=()
+          case $head_ref in
+            merge-train/*)
+              # The train's head commit records "pr <n> <head>" per carried PR.
+              while read -r _ n h; do carried+=("$n $h"); done < <(git -C "$repo" log -1 --format=%B refs/red/pr | grep -E '^pr [0-9]+ [0-9a-f]{40}$' || true) ;;
+            *) carried=("$pr $(jq -r '.head.sha' /tmp/pr.json)") ;;
+          esac
+          relanded=""
+          # Each put-back resumes: existing relands and reopened PRs are kept; a failed step adds to incomplete and the loop goes on.
+          mark="<!-- revert-red-main $short -->"
+          for c in "${carried[@]}"; do
+            read -r n h <<< "$c"
+            [ "$(api GET "/pulls/$n")" = 200 ] || { echo "cannot read #$n; not relanded"; incomplete="$incomplete read-pr#$n"; continue; }
+            cp /tmp/api.json /tmp/c.json
+            ctitle=$(jq -r '.title' /tmp/c.json)
+            cref=$(jq -r '.head.ref' /tmp/c.json)
+            cmerged=$(jq -r '.merged' /tmp/c.json)
+            if [ "$cmerged" = true ]; then
+              l="" lstate=""
+              read -r l lstate _ <<< "$(headpr "reland/$n")" || true
+              if [ -n "$l" ]; then
+                relanded="$relanded #$l"; noted found "reland PR #$l ($lstate)"
+                comment "$n" relanded "$note Relanded as draft #$l."; continue
+              fi
+            elif jq -e --arg m "$mark" '(.body // "") | contains($m)' /tmp/c.json >/dev/null \
+                 || { [ "$(jq -r '.state' /tmp/c.json)" = open ] && [[ $ctitle == WIP:* ]]; }; then
+              relanded="$relanded #$n"; noted found "#$n reopened"
+              comment "$n" reopened "$note Reopened as a draft; fix the failure, then drop the WIP prefix."; continue
+            fi
+            git -C "$repo" fetch -q --no-tags "$GIT_URL" "+refs/pull/$n/head:refs/red/c$n" || { echo "cannot fetch #$n"; incomplete="$incomplete fetch#$n"; continue; }
+            [ "$(git -C "$repo" rev-parse "refs/red/c$n")" = "$h" ] || { comment "$n" moved "$note This PR's head moved from $h; not reopened."; continue; }
+            if [ "$cmerged" = true ]; then
+              # A merged PR cannot be reopened: open a new draft from its head; only a 404 lets reland/<n> be pushed.
+              code=$(api GET "/branches/reland/$n")
+              if [ "$code" = 200 ] && [ "$(jq -r '.commit.id' /tmp/api.json)" = "$h" ]; then
+                noted found "branch reland/$n"
+              elif [ "$code" = 200 ]; then
+                comment "$n" reland-taken "$note Its branch reland/$n exists at another commit; not relanded."; continue
+              elif [ "$code" != 404 ]; then
+                echo "cannot read branch reland/$n (HTTP $code)"; incomplete="$incomplete read-branch#$n"; continue
+              elif git -C "$repo" push -q "$GIT_URL" "$h:refs/heads/reland/$n"; then
+                noted did "pushed reland/$n"
+              else
+                echo "cannot push reland/$n"; incomplete="$incomplete reland-push#$n"; continue
+              fi
+              # One `Closes #N` line per closing link closes() finds.
+              refs=""
+              for i in $(jq -r '.body // ""' /tmp/c.json | closes "$n"); do refs="$refs${refs:+$'\n'}Closes #$i"; done
+              cbody=$(printf '%s\n\nRelands #%s. Fix the failure, then drop the WIP prefix to merge.\n\n%s' \
+                "$why" "$n" "$refs")
+              code=$(api POST /pulls "$(jq -n --arg t "WIP: Reland #$n: $ctitle" --arg b "$cbody" --arg h "reland/$n" \
+                '{title: $t, body: $b, head: $h, base: "main"}')")
+              if [ "$code" = 201 ]; then
+                l=$(jq -r '.number' /tmp/api.json); relanded="$relanded #$l"; noted did "opened reland PR #$l"
+                comment "$n" relanded "$note Relanded as draft #$l."
+              else
+                incomplete="$incomplete reland-pr#$n"
+                comment "$n" reland-failed "$note The draft reland PR could not be opened (HTTP $code)."
+              fi
+            else
+              # Closed by the train: restore its branch at the recorded head and reopen it as a draft; a failed read skips the item.
+              code=$(api GET "/branches/$cref")
+              if [ "$code" = 200 ] && [ "$(jq -r '.commit.id' /tmp/api.json)" = "$h" ]; then
+                noted found "branch $cref"
+              elif [ "$code" != 200 ] && [ "$code" != 404 ]; then
+                echo "cannot read branch $cref (HTTP $code)"; incomplete="$incomplete read-branch#$n"; continue
+              elif ! git -C "$repo" push -q "$GIT_URL" "$h:refs/heads/$cref"; then
+                incomplete="$incomplete restore#$n"
+                comment "$n" restore-failed "$note Its branch $cref could not be restored at $h; not reopened."; continue
+              fi
+              case $ctitle in WIP:*) ;; *) ctitle="WIP: $ctitle" ;; esac
+              cbody=$(printf '%s\n%s\n\n%s' "$why" "$mark" "$(jq -r '.body // ""' /tmp/c.json)")
+              code=$(api PATCH "/pulls/$n" "$(jq -n --arg t "$ctitle" --arg b "$cbody" '{state: "open", title: $t, body: $b}')")
+              if [ "$code" = 201 ] || [ "$code" = 200 ]; then
+                relanded="$relanded #$n"; noted did "reopened #$n"
+                comment "$n" reopened "$note Reopened as a draft; fix the failure, then drop the WIP prefix."
+              else
+                incomplete="$incomplete reopen-pr#$n"
+                comment "$n" reopen-failed "$note It could not be reopened (HTTP $code)."
+              fi
+            fi
+          done
+          # Reopen the issues closes() finds, once each; only a 404 from the PR endpoint makes a number an issue.
+          for i in $(jq -r '.body // ""' /tmp/pr.json | closes "$pr"); do
+            code=$(api GET "/pulls/$i")
+            [ "$code" = 200 ] && continue   # a carried PR, handled above
+            [ "$code" = 404 ] || { echo "cannot read #$i as a PR (HTTP $code)"; incomplete="$incomplete read-pr#$i"; continue; }
+            [ "$(api GET "/issues/$i")" = 200 ] || { echo "cannot read issue #$i"; incomplete="$incomplete read-issue#$i"; continue; }
+            if [ "$(jq -r '.state' /tmp/api.json)" = open ]; then
+              noted found "issue #$i open"
+            elif [ "$(api PATCH "/issues/$i" '{"state":"open"}')" = 201 ]; then
+              noted did "reopened issue #$i"
+            else
+              echo "cannot reopen issue #$i"; incomplete="$incomplete reopen-issue#$i"; continue
+            fi
+            comment "$i" reopened "$why"
+          done
+          comment "$pr" "summary$relanded" "$note Back up as draft:${relanded:- none}."
+          echo "reverted $short (#$pr) in #$rpr; drafts:${relanded:- none}; did: ${did:-nothing}; found done: ${found:-nothing}; failed:${incomplete:- nothing}"
+          # A step left undone fails the run so its rerun retries it.
+          if [ -n "$incomplete" ]; then
+            echo "::error::recovery incomplete:$incomplete"
+            exit 1
+          fi

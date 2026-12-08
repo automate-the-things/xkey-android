@@ -1,0 +1,47 @@
+# Gradle
+.gradle/
+.kotlin/
+build/
+# ...except build/docker/, which holds the devcontainer image sources.
+!/build/
+/build/*
+!/build/docker/
+app/build/
+
+# IDE
+.idea/
+*.iml
+*.ipr
+*.iws
+.project
+.classpath
+.settings/
+
+# Local configuration
+local.properties
+keystore.properties
+
+# Signing
+*.jks
+*.keystore
+!debug.keystore
+
+# Logs
+*.log
+
+# Editor and tool state
+.serena/
+.claude/
+lane-records/
+scheduled_tasks.lock
+
+# Generated
+*.apk
+*.ap_
+*.aab
+
+# OS
+.DS_Store
+Thumbs.db
+go.work
+go.work.sum
