@@ -158,6 +158,13 @@ both. Unknown fields are ignored on both sides, so either side can add fields
 first. E2 keeps the two parsers in step: one golden fixture, parsed by a unit
 test in each repository.
 
+The fixture is `app/src/test/resources/enterprise-policy/golden-policy.json`:
+the canonical JSON (RFC 8785) of a payload that sets every phone and shared
+field, plus desktop-only and unknown fields. Its SHA-256 is in
+`golden-policy.json.sha256` next to it. The desktop repository is to hold the
+same bytes and assert the same hash, so a fixture change lands in both
+repositories with the new hash.
+
 ## Transport defaults
 
 ### TCP over adb: off by default on both sides
