@@ -68,7 +68,7 @@ interface PolicyAuditSink {
     }
 }
 
-/** The outcome of [EnterprisePolicyStore.apply]. */
+/** The outcome of [EnterprisePolicyStore.applyPolicy]. */
 sealed interface ApplyResult {
     /** [policy] is now in force; [rotated] when it moved the pinned signing key. */
     data class Applied(val policy: PolicyPayload, val rotated: Boolean) : ApplyResult
@@ -145,7 +145,7 @@ class EnterprisePolicyStore(
      * policy at every start. While the store is unreadable every apply is
      * refused ([RefusalReason.STORE_UNREADABLE]) and nothing is written.
      */
-    suspend fun apply(
+    suspend fun applyPolicy(
         bytes: ByteArray,
         source: PolicySourceKind,
         managedPin: ByteArray?,

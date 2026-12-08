@@ -93,7 +93,7 @@ class EnterprisePolicyStoreTest {
         source: PolicySourceKind = PolicySourceKind.USER_IMPORT,
         managedPin: ByteArray? = null,
         offeredKey: ByteArray? = spki(soKey),
-    ): ApplyResult = runBlocking { apply(bytes, source, managedPin, offeredKey) }
+    ): ApplyResult = runBlocking { applyPolicy(bytes, source, managedPin, offeredKey) }
 
     private fun EnterprisePolicyStore.serialInForce(): Long? =
         (effectivePolicy.value as? EffectivePolicy.Applied)?.policy?.policySerial
