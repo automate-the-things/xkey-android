@@ -178,6 +178,9 @@ class ManagedConfigPolicySourceTest {
         assertTrue("applied: $result", result is ApplyResult.Applied)
         assertEquals(3L, (real.effectivePolicy.value as EffectivePolicy.Applied).policy.policySerial)
 
+        // The store's sealing keys are app-wide: a key with no record reads as a
+        // removed policy, so a fresh store needs a fresh Keystore, as on a new phone.
+        FakeAndroidKeyStore.clear()
         val fresh = EnterprisePolicyStore(File(temp.newFolder("b"), EnterprisePolicyStore.FILE_NAME), clock, realAudit)
         val noKey = ManagedConfigPolicySource(
             PolicyIntake.of(fresh, realAudit),
