@@ -1,0 +1,73 @@
+package com.automatethethings.xkey.enterprise
+
+import com.automatethethings.xkey.policy.CanonicalJson
+import com.automatethethings.xkey.policy.JsonObject
+import com.automatethethings.xkey.policy.PolicyFormatException
+import java.nio.ByteBuffer
+import java.nio.charset.CharacterCodingException
+import java.nio.charset.CodingErrorAction
+
+/**
+ * The one path from every policy carrier to the policy store. It refuses
+ * what is plainly not a policy file before the store sees it (too large, not
+ * UTF-8, not a JSON object with the four members of a signed policy) and
+ * passes everything else to the store unchanged. It never reads the payload:
+ * verification, pinning, the serial and the audit of an apply are the store's.
+ *
+ * @param storeImport The store's import call: bytes, source, managed pin and
+ *   offered key in, the store's result out.
+ * @param audit Where a refusal made here is reported.
+ */
+class PolicyIntake(
+    private val storeImport: suspend (ByteArray, PolicySourceKind, ByteArray?, ByteArray?) -> ApplyResult,
+    private val audit: PolicyAuditSink = PolicyAuditSink.Default,
+) {
+    /**
+     * Hands [delivery] from the carrier [kind] to the store and returns the
+     * store's result, or refuses it as [RefusalReason.BAD_FORMAT] (audited
+     * once) without calling the store when it is not a policy file.
+     */
+    suspend fun submitPolicy(kind: PolicySourceKind, delivery: PolicyDelivery): ApplyResult {
+        if (!isPolicyFile(delivery.bytes)) return refuseMalformed(kind, RefusalReason.BAD_FORMAT)
+        return storeImport(delivery.bytes, kind, delivery.managedPin, delivery.offeredKey)
+    }
+
+    /**
+     * Refuses a delivery the carrier [kind] could not read, such as a
+     * malformed managed pin or key: audits [reason] once and returns it.
+     */
+    fun refuseMalformed(kind: PolicySourceKind, reason: RefusalReason): ApplyResult {
+        audit.refused(reason, kind, null)
+        return ApplyResult.Refused(reason)
+    }
+
+    companion object {
+        /** The largest policy file accepted, the store's own limit. */
+        const val MAX_ENVELOPE_BYTES = 65536
+
+        private val MEMBERS = setOf("payload", "alg", "kid", "sig")
+
+        /** An intake in front of [store]: the only place that names the store's import call. */
+        fun of(store: EnterprisePolicyStore, audit: PolicyAuditSink = PolicyAuditSink.Default): PolicyIntake =
+            PolicyIntake({ bytes, kind, pin, key -> store.apply(bytes, kind, pin, key) }, audit)
+
+        /** True when [bytes] fit, are strict UTF-8 and hold a JSON object with the signed file's members. */
+        internal fun isPolicyFile(bytes: ByteArray): Boolean {
+            if (bytes.size > MAX_ENVELOPE_BYTES) return false
+            try {
+                Charsets.UTF_8.newDecoder()
+                    .onMalformedInput(CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(CodingErrorAction.REPORT)
+                    .decode(ByteBuffer.wrap(bytes))
+            } catch (e: CharacterCodingException) {
+                return false
+            }
+            val value = try {
+                CanonicalJson.parse(bytes)
+            } catch (e: PolicyFormatException) {
+                return false
+            }
+            return value is JsonObject && value.members.keys.containsAll(MEMBERS)
+        }
+    }
+}
