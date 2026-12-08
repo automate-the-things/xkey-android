@@ -19,18 +19,16 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
-import android.util.Log
 import com.automatethethings.xkey.audit.AuditLogger
 import com.automatethethings.xkey.enterprise.EffectivePolicy
-import com.automatethethings.xkey.enterprise.EnterprisePolicyStoreHolder
 import com.automatethethings.xkey.enterprise.PolicyLockedException
+import com.automatethethings.xkey.enterprise.enterprisePolicyFlow
+import com.automatethethings.xkey.enterprise.refusePolicyWrite
 import com.automatethethings.xkey.policy.PhonePolicy
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 
@@ -72,7 +70,7 @@ class UsbHsmSettingsRepository internal constructor(
      * @param context The Android context used to access DataStore and the
      *   process's enterprise policy store.
      */
-    constructor(context: Context) : this(context.usbHsmSettingsDataStore, policyOf(context))
+    constructor(context: Context) : this(context.usbHsmSettingsDataStore, enterprisePolicyFlow(context))
 
     /** The enterprise policy in force, as given to the constructor. */
     private val policyFlow: Flow<EffectivePolicy> = policy.distinctUntilChanged()
@@ -156,8 +154,7 @@ class UsbHsmSettingsRepository internal constructor(
         } else {
             "enterprise policy sets $field to false"
         }
-        AuditLogger.logPolicyDenied(reason = reason, operation = operation)
-        throw PolicyLockedException(field, reason)
+        refusePolicyWrite(field, reason, operation)
     }
 
     /**
@@ -179,7 +176,6 @@ class UsbHsmSettingsRepository internal constructor(
     }
 
     private companion object {
-        const val TAG = "UsbHsmSettings"
         val KEY_NATIVE_USB_ENABLED = booleanPreferencesKey("native_usb_enabled")
         val KEY_TCP_HSM_ENABLED = booleanPreferencesKey("tcp_hsm_enabled")
         const val AUDIT_NATIVE_USB = "nativeUsb"
@@ -196,22 +192,6 @@ class UsbHsmSettingsRepository internal constructor(
             EffectivePolicy.None -> true
             EffectivePolicy.Unreadable -> false
             is EffectivePolicy.Applied -> field(policy.policy.phone) != false
-        }
-
-        /**
-         * The process's enterprise policy, taken from
-         * [EnterprisePolicyStoreHolder] when first collected. A store that
-         * cannot be built (no Keystore) reads as [EffectivePolicy.Unreadable],
-         * so every transport fails closed.
-         */
-        fun policyOf(context: Context): Flow<EffectivePolicy> = flow {
-            val store = try {
-                EnterprisePolicyStoreHolder.get(context)
-            } catch (e: Exception) {
-                Log.e(TAG, "Enterprise policy store unavailable; transports fail closed", e)
-                null
-            }
-            if (store == null) emit(EffectivePolicy.Unreadable) else emitAll(store.effectivePolicy)
         }
     }
 }
