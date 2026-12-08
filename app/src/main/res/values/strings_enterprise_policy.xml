@@ -35,4 +35,8 @@
     <string name="enterprise_policy_status_applied">%1$s (%2$s)\nSerial %3$d</string>
     <string name="enterprise_policy_status_unreadable">The stored organization policy cannot be read. It is treated as in force, not as absent.</string>
     <string name="enterprise_policy_import_button">Import policy file</string>
+    <string name="enterprise_policy_scan_button">Scan policy QR</string>
+
+    <!-- Scanner: a code that is not a signed organization policy -->
+    <string name="policy_qr_invalid">Not an organization policy QR code</string>
 </resources>
