@@ -43,7 +43,7 @@ class DesktopPushPolicySource(private val store: EnterprisePolicyStore) : Policy
         peerPublicKeyHex: String,
         offeredKey: ByteArray?,
     ): PushResult {
-        val result = store.apply(
+        val result = store.applyPolicy(
             envelope,
             PolicySourceKind.DESKTOP_PUSH,
             managedPin = null,

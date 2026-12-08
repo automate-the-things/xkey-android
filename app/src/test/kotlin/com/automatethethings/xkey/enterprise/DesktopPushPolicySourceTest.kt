@@ -162,7 +162,7 @@ class DesktopPushPolicySourceTest {
             val (bytes, offered) = case
             val pushed = DesktopPushPolicySource(store(newFile("push$i"))).push(bytes, offered)
             val direct = runBlocking {
-                store(newFile("direct$i")).apply(bytes, PolicySourceKind.USER_IMPORT, null, offered)
+                store(newFile("direct$i")).applyPolicy(bytes, PolicySourceKind.USER_IMPORT, null, offered)
             }
             val expected = when (direct) {
                 is ApplyResult.Applied -> PushResult.Applied(direct.policy.policySerial, direct.rotated)
