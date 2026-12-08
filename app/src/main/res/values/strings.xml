@@ -627,12 +627,6 @@
     <string name="audit_log_op_policy_applied">Organization Policy Applied</string>
     <string name="audit_log_op_policy_refused">Organization Policy Refused</string>
     <string name="audit_log_op_policy_key_rotated">Policy Signing Key Rotated</string>
-    <string name="restriction_so_policy_title">Security officer policy</string>
-    <string name="restriction_so_policy_description">The signed security officer policy file, as its JSON text.</string>
-    <string name="restriction_so_key_pin_title">Security officer key pin</string>
-    <string name="restriction_so_key_pin_description">The SHA-256 of the security officer key\'s SubjectPublicKeyInfo, as 64 hex digits. The first policy applies only if its key matches.</string>
-    <string name="restriction_so_key_title">Security officer key</string>
-    <string name="restriction_so_key_description">The security officer key\'s SubjectPublicKeyInfo DER in standard base64, needed for the first policy on this phone.</string>
     <string name="audit_log_op_service_started">Service Started</string>
     <string name="audit_log_op_service_stopped">Service Stopped</string>
     <string name="audit_log_op_cert_issued">Certificate Issued</string>
