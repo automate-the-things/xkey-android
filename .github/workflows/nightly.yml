@@ -160,6 +160,8 @@ jobs:
         if: ${{ steps.probe.outputs.has_target == 'true' }}
         env:
           IMAGE_ID_DIR: ${{ runner.temp }}/image-ids
+          DEVCACHE_APT_PROXY: ${{ runner.environment == 'self-hosted' && vars.DEVCACHE_APT_PROXY || '' }}
+          DEVCACHE_GOPROXY: ${{ runner.environment == 'self-hosted' && vars.DEVCACHE_GOPROXY || '' }}
         run: |
           make docker-build-toolchain
           tc=$(make -s toolchain-image-id)

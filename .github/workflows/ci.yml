@@ -1438,6 +1438,8 @@ jobs:
         if: ${{ steps.tcache.outputs.hit != 'true' }}   # v1.77
         env:
           IMAGE_ID_DIR: ${{ runner.temp }}/image-ids
+          DEVCACHE_APT_PROXY: ${{ runner.environment == 'self-hosted' && vars.DEVCACHE_APT_PROXY || '' }}
+          DEVCACHE_GOPROXY: ${{ runner.environment == 'self-hosted' && vars.DEVCACHE_GOPROXY || '' }}
         run: |
           make docker-build-toolchain
           tc=$(make -s toolchain-image-id)
@@ -1516,6 +1518,8 @@ jobs:
         if: ${{ steps.tcache.outputs.hit != 'true' }}   # v1.77
         env:
           IMAGE_ID_DIR: ${{ runner.temp }}/image-ids
+          DEVCACHE_APT_PROXY: ${{ runner.environment == 'self-hosted' && vars.DEVCACHE_APT_PROXY || '' }}
+          DEVCACHE_GOPROXY: ${{ runner.environment == 'self-hosted' && vars.DEVCACHE_GOPROXY || '' }}
         run: |
           make docker-build-toolchain
           tc=$(make -s toolchain-image-id)
@@ -1602,6 +1606,8 @@ jobs:
         if: ${{ steps.tcache.outputs.hit != 'true' }}   # v1.77
         env:
           IMAGE_ID_DIR: ${{ runner.temp }}/image-ids
+          DEVCACHE_APT_PROXY: ${{ runner.environment == 'self-hosted' && vars.DEVCACHE_APT_PROXY || '' }}
+          DEVCACHE_GOPROXY: ${{ runner.environment == 'self-hosted' && vars.DEVCACHE_GOPROXY || '' }}
         run: |
           make docker-build-toolchain
           tc=$(make -s toolchain-image-id)
@@ -1711,6 +1717,8 @@ jobs:
         if: ${{ steps.tcache.outputs.hit != 'true' }}   # v1.77
         env:
           IMAGE_ID_DIR: ${{ runner.temp }}/image-ids
+          DEVCACHE_APT_PROXY: ${{ runner.environment == 'self-hosted' && vars.DEVCACHE_APT_PROXY || '' }}
+          DEVCACHE_GOPROXY: ${{ runner.environment == 'self-hosted' && vars.DEVCACHE_GOPROXY || '' }}
         run: |
           make docker-build-toolchain
           tc=$(make -s toolchain-image-id)
@@ -1837,6 +1845,8 @@ jobs:
         if: ${{ steps.tcache.outputs.hit != 'true' }}   # v1.77
         env:
           IMAGE_ID_DIR: ${{ runner.temp }}/image-ids
+          DEVCACHE_APT_PROXY: ${{ runner.environment == 'self-hosted' && vars.DEVCACHE_APT_PROXY || '' }}
+          DEVCACHE_GOPROXY: ${{ runner.environment == 'self-hosted' && vars.DEVCACHE_GOPROXY || '' }}
         run: |
           make docker-build-toolchain
           tc=$(make -s toolchain-image-id)
@@ -2024,6 +2034,8 @@ jobs:
       - name: Build the integration image
         env:
           IMAGE_ID_DIR: ${{ runner.temp }}/image-ids
+          DEVCACHE_APT_PROXY: ${{ runner.environment == 'self-hosted' && vars.DEVCACHE_APT_PROXY || '' }}
+          DEVCACHE_GOPROXY: ${{ runner.environment == 'self-hosted' && vars.DEVCACHE_GOPROXY || '' }}
         run: |
           make docker-build-it IT_IMAGE="$IT_IMAGE"
           it=$(make -s it-image-id IT_IMAGE="$IT_IMAGE")
@@ -2124,6 +2136,8 @@ jobs:
       - name: Build the integration image
         env:
           IMAGE_ID_DIR: ${{ runner.temp }}/image-ids
+          DEVCACHE_APT_PROXY: ${{ runner.environment == 'self-hosted' && vars.DEVCACHE_APT_PROXY || '' }}
+          DEVCACHE_GOPROXY: ${{ runner.environment == 'self-hosted' && vars.DEVCACHE_GOPROXY || '' }}
         run: |
           make docker-build-it IT_IMAGE="$IT_IMAGE"
           it=$(make -s it-image-id IT_IMAGE="$IT_IMAGE")
