@@ -268,6 +268,47 @@ class EnterprisePolicyStoreTest {
     }
 
     @Test
+    fun `a deleted record with its sealing key present makes the store unreadable`() {
+        store().applyNow(sign(payload(3), soKey))
+        assertTrue(file.delete())
+        sink.events.clear()
+
+        val reopened = store()
+
+        assertEquals(EffectivePolicy.Unreadable, reopened.effectivePolicy.value)
+        assertEquals(
+            ApplyResult.Refused(RefusalReason.STORE_UNREADABLE),
+            reopened.applyNow(sign(payload(4), soKey))
+        )
+        assertEquals(
+            ApplyResult.Refused(RefusalReason.STORE_UNREADABLE),
+            reopened.applyNow(
+                sign(payload(5), soKey),
+                source = PolicySourceKind.MANAGED_CONFIGURATION,
+                managedPin = pinOf(soKey),
+            )
+        )
+        assertEquals(EffectivePolicy.Unreadable, reopened.effectivePolicy.value)
+        assertFalse(file.exists())
+        assertEquals(
+            listOf(
+                "refused reason=STORE_UNREADABLE source=USER_IMPORT serial=null",
+                "refused reason=STORE_UNREADABLE source=MANAGED_CONFIGURATION serial=null",
+            ),
+            sink.events
+        )
+    }
+
+    @Test
+    fun `no record and no sealing key is a fresh store with no policy`() {
+        store().applyNow(sign(payload(3), soKey))
+        assertTrue(file.delete())
+        FakeAndroidKeyStore.keys.clear()
+
+        assertEquals(EffectivePolicy.None, store().effectivePolicy.value)
+    }
+
+    @Test
     fun `a damaged record makes the store unreadable`() {
         store().applyNow(sign(payload(3), soKey))
         val bytes = file.readBytes()

@@ -179,8 +179,13 @@ class EnterprisePolicyStore(
      * and the GCM seal already covers the record's integrity.
      */
     private fun load(): Loaded {
-        if (!file.exists()) return Loaded.Empty
         return try {
+            // A sealing key with no record means the record was removed, not
+            // that no policy was ever applied: fail closed.
+            if (!file.exists()) {
+                return if (keyStore.containsAlias(KeystoreAeadCipher.ENTERPRISE_POLICY_ALIAS)) Loaded.Broken
+                else Loaded.Empty
+            }
             val key = keyStore.getKey(KeystoreAeadCipher.ENTERPRISE_POLICY_ALIAS, null) as? SecretKey
                 ?: return Loaded.Broken
             val plain = open(key, file.readBytes()) ?: return Loaded.Broken
