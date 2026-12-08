@@ -23,9 +23,18 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.automatethethings.xkey.audit.AuditLogger
+import com.automatethethings.xkey.enterprise.EffectivePolicy
+import com.automatethethings.xkey.enterprise.PolicyLockedException
+import com.automatethethings.xkey.enterprise.enterprisePolicyFlow
+import com.automatethethings.xkey.enterprise.refusePolicyWrite
+import com.automatethethings.xkey.policy.PhonePolicy
+import java.time.Duration
+import java.util.Locale
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.flowOf
 
 /**
  * User verification policy for FIDO2/WebAuthn operations.
@@ -351,28 +360,45 @@ private val Context.biometricSettingsDataStore: DataStore<Preferences> by prefer
  * )
  * ```
  *
+ * The enterprise policy overlays what the repository reports
+ * (`fido2_always_uv`, `phone_auth_time_window_max`,
+ * `phone_attestation_biometric_policy`) and refuses a single-field write that
+ * asks for a value the policy forbids. The stored user values are never
+ * changed by the policy, so lifting it brings the user's choices back.
+ *
  * @param dataStore The DataStore holding the settings.
+ * @param policy The enterprise policy in force.
  */
 public class BiometricSettingsRepository internal constructor(
-    private val dataStore: DataStore<Preferences>
+    private val dataStore: DataStore<Preferences>,
+    policy: Flow<EffectivePolicy> = flowOf(EffectivePolicy.None)
 ) {
     /**
-     * @param context The Android context used to access DataStore.
+     * @param context The Android context used to access DataStore and the
+     *   process's enterprise policy store.
      */
-    public constructor(context: Context) : this(context.biometricSettingsDataStore)
+    public constructor(context: Context) : this(context.biometricSettingsDataStore, enterprisePolicyFlow(context))
+
+    /** The enterprise policy in force, as given to the constructor. */
+    private val policyFlow: Flow<EffectivePolicy> = policy.distinctUntilChanged()
 
     /**
-     * Flow of biometric settings that emits whenever settings change.
+     * Flow of biometric settings that emits whenever settings or the
+     * enterprise policy change.
+     *
+     * The values are the user's stored choices with the enterprise policy
+     * applied (see [applyPolicy]); the stored choices themselves are left as
+     * they are.
      *
      * Collectors will receive the current settings immediately upon subscription
      * and subsequent updates as they occur.
      */
-    public val settingsFlow: Flow<BiometricSettingsData> = dataStore.data.map { preferences ->
-        mapPreferencesToSettings(preferences)
+    public val settingsFlow: Flow<BiometricSettingsData> = combine(dataStore.data, policyFlow) { preferences, current ->
+        applyPolicy(mapPreferencesToSettings(preferences), current)
     }
 
     /**
-     * Get the current biometric settings synchronously.
+     * Get the current biometric settings, with the enterprise policy applied.
      *
      * This is a suspend function that retrieves the current settings
      * without setting up a continuous flow.
@@ -385,6 +411,9 @@ public class BiometricSettingsRepository internal constructor(
 
     /**
      * Update all biometric settings at once.
+     *
+     * The enterprise policy does not refuse this write: it stores the user's
+     * values, and [settingsFlow] still applies the policy when they are read.
      *
      * @param settings The new settings to persist.
      */
@@ -422,9 +451,21 @@ public class BiometricSettingsRepository internal constructor(
      * Update the user verification policy.
      *
      * @param policy The new user verification policy.
+     * @throws PolicyLockedException when [policy] is
+     *   [UserVerificationPolicy.DISABLED] and the enterprise policy sets
+     *   `fido2_always_uv` or cannot be read; nothing is stored.
      */
     public suspend fun updateUserVerificationPolicy(policy: UserVerificationPolicy) {
-        AuditLogger.editAuditedSetting(dataStore, "userVerificationPolicy") { preferences ->
+        if (policy == UserVerificationPolicy.DISABLED) {
+            when (val current = policyFlow.first()) {
+                EffectivePolicy.None -> Unit
+                EffectivePolicy.Unreadable -> refuseUnreadable(FIELD_FIDO2_ALWAYS_UV, AUDIT_UV_POLICY)
+                is EffectivePolicy.Applied -> if (current.policy.phone.fido2AlwaysUv == true) {
+                    refuseSet(FIELD_FIDO2_ALWAYS_UV, "true", AUDIT_UV_POLICY)
+                }
+            }
+        }
+        AuditLogger.editAuditedSetting(dataStore, AUDIT_UV_POLICY) { preferences ->
             val oldValue = mapPreferencesToSettings(preferences).uvPolicy.name
             preferences[KEY_UV_POLICY] = policy.name
             if (oldValue == policy.name) null else AuditLogger.SettingChange(oldValue, policy.name)
@@ -448,10 +489,25 @@ public class BiometricSettingsRepository internal constructor(
      * Update the time window duration for [BiometricAuthMode.TIME_WINDOW] mode.
      *
      * @param seconds The time window duration in seconds.
+     * @throws PolicyLockedException when [seconds] is longer than the
+     *   enterprise policy's `phone_auth_time_window_max`, or, when the policy
+     *   cannot be read, longer than the stored window; nothing is stored.
      */
     public suspend fun updateTimeWindow(seconds: Int) {
         require(seconds > 0) { "Time window must be positive" }
-        AuditLogger.editAuditedSetting(dataStore, "timeWindowSeconds") { preferences ->
+        when (val current = policyFlow.first()) {
+            EffectivePolicy.None -> Unit
+            EffectivePolicy.Unreadable -> {
+                val stored = mapPreferencesToSettings(dataStore.data.first()).timeWindowSeconds
+                if (seconds > stored) refuseUnreadable(FIELD_TIME_WINDOW_MAX, AUDIT_TIME_WINDOW)
+            }
+            is EffectivePolicy.Applied -> current.policy.phone.phoneAuthTimeWindowMax?.let { max ->
+                if (seconds > capSeconds(max)) {
+                    refuseSet(FIELD_TIME_WINDOW_MAX, "${max.seconds}s", AUDIT_TIME_WINDOW)
+                }
+            }
+        }
+        AuditLogger.editAuditedSetting(dataStore, AUDIT_TIME_WINDOW) { preferences ->
             // The old value is the clamped read, the window the app was using.
             val oldValue = mapPreferencesToSettings(preferences).timeWindowSeconds.toString()
             preferences[KEY_TIME_WINDOW_SECONDS] = seconds
@@ -472,9 +528,24 @@ public class BiometricSettingsRepository internal constructor(
      * Update the biometric policy for attestation operations.
      *
      * @param policy The new attestation biometric policy.
+     * @throws PolicyLockedException when the enterprise policy sets
+     *   `phone_attestation_biometric_policy` to another value, or cannot be
+     *   read and [policy] is not [AttestationBiometricPolicy.ALWAYS]; nothing
+     *   is stored.
      */
     public suspend fun updateAttestationBiometricPolicy(policy: AttestationBiometricPolicy) {
-        AuditLogger.editAuditedSetting(dataStore, "attestationBiometricPolicy") { preferences ->
+        when (val current = policyFlow.first()) {
+            EffectivePolicy.None -> Unit
+            EffectivePolicy.Unreadable -> if (policy != AttestationBiometricPolicy.ALWAYS) {
+                refuseUnreadable(FIELD_ATTESTATION_BIOMETRIC, AUDIT_ATTESTATION_BIOMETRIC)
+            }
+            is EffectivePolicy.Applied -> current.policy.phone.phoneAttestationBiometricPolicy?.let { text ->
+                if (policy != attestationBiometricPolicyOf(text)) {
+                    refuseSet(FIELD_ATTESTATION_BIOMETRIC, text, AUDIT_ATTESTATION_BIOMETRIC)
+                }
+            }
+        }
+        AuditLogger.editAuditedSetting(dataStore, AUDIT_ATTESTATION_BIOMETRIC) { preferences ->
             val oldValue = mapPreferencesToSettings(preferences).attestationBiometricPolicy.name
             preferences[KEY_ATTESTATION_BIOMETRIC_POLICY] = policy.name
             if (oldValue == policy.name) null else AuditLogger.SettingChange(oldValue, policy.name)
@@ -488,6 +559,9 @@ public class BiometricSettingsRepository internal constructor(
      * when enabled or [UserVerificationPolicy.DISABLED] when disabled.
      *
      * @param enabled True to enable biometric authentication, false to disable.
+     * @throws PolicyLockedException when [enabled] is false and the
+     *   enterprise policy sets `fido2_always_uv` or cannot be read; nothing is
+     *   stored.
      */
     public suspend fun setBiometricEnabled(enabled: Boolean) {
         val policy = if (enabled) {
@@ -550,5 +624,95 @@ public class BiometricSettingsRepository internal constructor(
         val KEY_TIME_WINDOW_SECONDS = intPreferencesKey("time_window_seconds")
         val KEY_ATTESTATION_BIOMETRIC_POLICY = stringPreferencesKey("attestation_biometric_policy")
         val KEY_STRICT_USER_VERIFICATION = booleanPreferencesKey("strict_user_verification")
+        const val AUDIT_UV_POLICY = "userVerificationPolicy"
+        const val AUDIT_TIME_WINDOW = "timeWindowSeconds"
+        const val AUDIT_ATTESTATION_BIOMETRIC = "attestationBiometricPolicy"
+        const val FIELD_FIDO2_ALWAYS_UV = "fido2_always_uv"
+        const val FIELD_TIME_WINDOW_MAX = "phone_auth_time_window_max"
+        const val FIELD_ATTESTATION_BIOMETRIC = "phone_attestation_biometric_policy"
+
+        /**
+         * Handler's auth duration for [BiometricAuthMode.PER_SESSION]
+         * (`Handler.DEFAULT_SESSION_DURATION_SECONDS`): a time-window cap
+         * below it turns a session into a capped time window.
+         */
+        const val SESSION_DURATION_SECONDS = 300
+
+        /**
+         * [settings] as the enterprise [policy] lets the phone use them.
+         *
+         * - `fido2_always_uv = true` forces [UserVerificationPolicy.REQUIRED].
+         * - `phone_auth_time_window_max` caps how long one verification lasts
+         *   when verification is required: a [BiometricAuthMode.TIME_WINDOW]
+         *   window is cut to the cap; a [BiometricAuthMode.PER_SESSION] longer
+         *   than the cap becomes a time window of the cap; a cap under the
+         *   shortest window ([AuthTimeWindow.SECONDS_30]) makes it
+         *   [BiometricAuthMode.PER_OPERATION].
+         * - `phone_attestation_biometric_policy` sets the attestation policy
+         *   (see [attestationBiometricPolicyOf]).
+         * - A policy that cannot be read gives the strictest values.
+         */
+        fun applyPolicy(settings: BiometricSettingsData, policy: EffectivePolicy): BiometricSettingsData =
+            when (policy) {
+                EffectivePolicy.None -> settings
+                EffectivePolicy.Unreadable -> settings.copy(
+                    uvPolicy = UserVerificationPolicy.REQUIRED,
+                    authMode = BiometricAuthMode.PER_OPERATION,
+                    attestationBiometricPolicy = AttestationBiometricPolicy.ALWAYS
+                )
+                is EffectivePolicy.Applied -> applyPhonePolicy(settings, policy.policy.phone)
+            }
+
+        private fun applyPhonePolicy(settings: BiometricSettingsData, phone: PhonePolicy): BiometricSettingsData {
+            var result = settings
+            if (phone.fido2AlwaysUv == true) {
+                result = result.copy(uvPolicy = UserVerificationPolicy.REQUIRED)
+            }
+            phone.phoneAttestationBiometricPolicy?.let { text ->
+                result = result.copy(attestationBiometricPolicy = attestationBiometricPolicyOf(text))
+            }
+            phone.phoneAuthTimeWindowMax?.let { max ->
+                result = capTimeWindow(result, capSeconds(max))
+            }
+            return result
+        }
+
+        private fun capTimeWindow(settings: BiometricSettingsData, cap: Int): BiometricSettingsData {
+            if (settings.uvPolicy != UserVerificationPolicy.REQUIRED) return settings
+            return when (settings.authMode) {
+                BiometricAuthMode.PER_OPERATION -> settings
+                BiometricAuthMode.TIME_WINDOW,
+                BiometricAuthMode.PER_SESSION -> when {
+                    cap < AuthTimeWindow.SECONDS_30.seconds ->
+                        settings.copy(authMode = BiometricAuthMode.PER_OPERATION)
+                    settings.authMode == BiometricAuthMode.TIME_WINDOW ->
+                        settings.copy(timeWindowSeconds = minOf(settings.timeWindowSeconds, cap))
+                    cap < SESSION_DURATION_SECONDS ->
+                        settings.copy(authMode = BiometricAuthMode.TIME_WINDOW, timeWindowSeconds = cap)
+                    else -> settings
+                }
+            }
+        }
+
+        /** [max] in whole seconds, as an Int. */
+        fun capSeconds(max: Duration): Int = max.seconds.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+
+        /**
+         * The phone's values of `phone_attestation_biometric_policy`:
+         * `always`, `paired_devices_skip` and `never`, in any case. Any other
+         * value is [AttestationBiometricPolicy.ALWAYS] (fail closed).
+         */
+        fun attestationBiometricPolicyOf(text: String): AttestationBiometricPolicy =
+            when (text.lowercase(Locale.ROOT)) {
+                "paired_devices_skip" -> AttestationBiometricPolicy.PAIRED_DEVICES_SKIP
+                "never" -> AttestationBiometricPolicy.NEVER
+                else -> AttestationBiometricPolicy.ALWAYS
+            }
+
+        fun refuseSet(field: String, value: String, operation: String): Nothing =
+            refusePolicyWrite(field, "enterprise policy sets $field to $value", operation)
+
+        fun refuseUnreadable(field: String, operation: String): Nothing =
+            refusePolicyWrite(field, "enterprise policy unreadable: $field treated as strictest", operation)
     }
 }

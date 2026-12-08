@@ -357,7 +357,11 @@ class SettingsActivity : AppCompatActivity() {
                     } else {
                         UserVerificationPolicy.DISABLED
                     }
-                    settingsRepository.updateUserVerificationPolicy(policy)
+                    try {
+                        settingsRepository.updateUserVerificationPolicy(policy)
+                    } catch (e: PolicyLockedException) {
+                        showEnforcedBiometricSettings()
+                    }
                 }
             }
         }.first)
@@ -453,7 +457,11 @@ class SettingsActivity : AppCompatActivity() {
                 if (isInitializing) return
                 val selectedTimeWindow = timeWindowValues.getOrNull(position) ?: AuthTimeWindow.MINUTES_2
                 lifecycleScope.launch {
-                    settingsRepository.updateTimeWindow(selectedTimeWindow)
+                    try {
+                        settingsRepository.updateTimeWindow(selectedTimeWindow)
+                    } catch (e: PolicyLockedException) {
+                        showEnforcedBiometricSettings()
+                    }
                 }
             }
             override fun onNothingSelected(parent: AdapterView<*>?) {}
@@ -509,7 +517,11 @@ class SettingsActivity : AppCompatActivity() {
                 else -> AttestationBiometricPolicy.ALWAYS
             }
             lifecycleScope.launch {
-                settingsRepository.updateAttestationBiometricPolicy(policy)
+                try {
+                    settingsRepository.updateAttestationBiometricPolicy(policy)
+                } catch (e: PolicyLockedException) {
+                    showEnforcedBiometricSettings()
+                }
             }
         }
 
@@ -1244,7 +1256,12 @@ class SettingsActivity : AppCompatActivity() {
             switch.setOnCheckedChangeListener { _, isChecked ->
                 if (isInitializing) return@setOnCheckedChangeListener
                 lifecycleScope.launch {
-                    trustedComputingSettingsRepository.updateRequireTrustedIDevID(isChecked)
+                    try {
+                        trustedComputingSettingsRepository.updateRequireTrustedIDevID(isChecked)
+                    } catch (e: PolicyLockedException) {
+                        // Refused and audited: only turning it off is refused.
+                        populateUi { switch.isChecked = true }
+                    }
                 }
             }
         }.first)
@@ -1259,7 +1276,12 @@ class SettingsActivity : AppCompatActivity() {
             switch.setOnCheckedChangeListener { _, isChecked ->
                 if (isInitializing) return@setOnCheckedChangeListener
                 lifecycleScope.launch {
-                    trustedComputingSettingsRepository.updateRequireFullAttestation(isChecked)
+                    try {
+                        trustedComputingSettingsRepository.updateRequireFullAttestation(isChecked)
+                    } catch (e: PolicyLockedException) {
+                        // Refused and audited: only turning it off is refused.
+                        populateUi { switch.isChecked = true }
+                    }
                 }
             }
         }.first)
@@ -1274,7 +1296,12 @@ class SettingsActivity : AppCompatActivity() {
             switch.setOnCheckedChangeListener { _, isChecked ->
                 if (isInitializing) return@setOnCheckedChangeListener
                 lifecycleScope.launch {
-                    trustedComputingSettingsRepository.updateTrustNewDevices(isChecked)
+                    try {
+                        trustedComputingSettingsRepository.updateTrustNewDevices(isChecked)
+                    } catch (e: PolicyLockedException) {
+                        // Refused and audited: only turning it on is refused.
+                        populateUi { switch.isChecked = false }
+                    }
                 }
             }
         }.first)
@@ -2656,6 +2683,16 @@ class SettingsActivity : AppCompatActivity() {
         val pinSettings = pinSettingsRepository.getSettings()
         soPinStatusText?.text = "SO PIN: ${if (pinSettings.soPinSet) "Set" else "Not Set"}"
         userPinStatusText?.text = "User PIN: ${if (pinSettings.userPinSet) "Set" else "Not Set"}"
+    }
+
+    /**
+     * Shows the biometric settings the enterprise policy enforces again after
+     * a refused write: the refusal stored nothing, so the settings flow does
+     * not emit, and the control the user changed must be put back.
+     */
+    private suspend fun showEnforcedBiometricSettings() {
+        val enforced = settingsRepository.getSettings()
+        populateUi { updateUIWithBiometricSettings(enforced) }
     }
 
     /**
