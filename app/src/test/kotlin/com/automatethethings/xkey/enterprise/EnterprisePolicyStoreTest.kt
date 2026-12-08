@@ -163,6 +163,27 @@ class EnterprisePolicyStoreTest {
     }
 
     @Test
+    fun `a managed pin different from the stored pin wins`() {
+        store().applyNow(sign(payload(1), soKey))
+
+        val reopened = store()
+        val managed = reopened.applyNow(
+            sign(payload(2), otherKey),
+            source = PolicySourceKind.MANAGED_CONFIGURATION,
+            managedPin = pinOf(otherKey),
+            offeredKey = spki(otherKey),
+        )
+
+        assertEquals(ApplyResult.Applied::class, managed::class)
+        assertEquals(2L, reopened.serialInForce())
+        assertEquals(
+            ApplyResult.Refused(RefusalReason.WRONG_KEY),
+            store().applyNow(sign(payload(3), soKey))
+        )
+        assertEquals(ApplyResult.Applied::class, store().applyNow(sign(payload(3), otherKey), offeredKey = null)::class)
+    }
+
+    @Test
     fun `a key rotation is logged and the next key's policy then applies`() {
         val store = store()
         store.applyNow(sign(payload(1), soKey))

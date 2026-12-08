@@ -118,8 +118,9 @@ class EnterprisePolicyStore(
      * (the policy's next key if it names one, else its signing key), its
      * serial and [bytes] in one atomic write.
      *
-     * [managedPin] and [offeredKey] count only on first import (no stored
-     * pin). Bytes identical to the policy in force are [ApplyResult.Unchanged],
+     * A [managedPin], when present, is authoritative and replaces a stored pin
+     * that differs from it; without one, [offeredKey] counts only on first
+     * import (no stored pin). Bytes identical to the policy in force are [ApplyResult.Unchanged],
      * with no write and no audit entry, so a carrier may deliver the same
      * policy at every start. While the store is unreadable every apply is
      * refused ([RefusalReason.STORE_UNREADABLE]) and nothing is written.
