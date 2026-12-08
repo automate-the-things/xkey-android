@@ -247,6 +247,14 @@ class PolicyEnvelopeVerifierTest {
     }
 
     @Test
+    fun `a next key whose point is not on P-256 is a bad format`() {
+        val prefix = "3059301306072a8648ce3d020106082a8648ce3d03010703420004"
+        val zeroPoint = (prefix + "0".repeat(128)).chunked(2).map { it.toInt(16).toByte() }.toByteArray()
+
+        assertEquals(RefusalReason.BAD_FORMAT, refusal(verify(sign(payload(2, next = zeroPoint), soKey))))
+    }
+
+    @Test
     fun `unknown and desktop-only payload fields are ignored`() {
         val extra = "\"some_future_field\":{\"a\":[1,2]},\"allowed_backends\":[\"tpm\"]," +
             "\"storage_type\":\"file\",\"phone_allow_ble\":true"
