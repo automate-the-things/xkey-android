@@ -737,9 +737,22 @@ class RequestHandler private constructor(
      * request in [LOCKED_REFUSED_METHODS] is refused, and its handler never
      * reads a stored secret. A request already past this gate when the app
      * locks finishes.
+     *
+     * When the policy allows requests while locked
+     * ([AppLockState.requestsAllowedWhileLocked]), the reads go on to their
+     * handlers and their own prompts, each one audited once no later gate
+     * refuses it; a backup stays refused. The seal gate runs first, so a
+     * sealed app refuses them all.
+     *
+     * @return true when the request goes on only because the policy allows it
+     *   while locked; the caller audits it after its last refusing check.
      */
-    private fun requireAppUnlocked(request: Request) {
-        if (request.method in LOCKED_REFUSED_METHODS && AppLockState.isLocked) throw AppLockedException()
+    private fun requireAppUnlocked(request: Request): Boolean {
+        if (request.method !in LOCKED_REFUSED_METHODS || !AppLockState.isLocked) return false
+        if (request.method == MethodNames.LOCAL_CREATE_BACKUP || !AppLockState.requestsAllowedWhileLocked) {
+            throw AppLockedException()
+        }
+        return true
     }
 
     /** The namespace a key id parameter names when no one namespace holds the id: `credentialId` a credential. */
@@ -791,8 +804,10 @@ class RequestHandler private constructor(
             // served past it and a sealed app always refuses as sealed.
             if (appSealed()) throw AppSealedException()
             // A locked but unsealed app refuses the lock-gated methods as locked.
-            requireAppUnlocked(request)
+            val allowedWhileLocked = requireAppUnlocked(request)
             requireKeysUsable(request)
+            // Audited only once no gate refuses it, just before its handler.
+            if (allowedWhileLocked) AuditLogger.logLockedRequestAllowed(request.method)
             handler(request)
         } catch (e: AppSealedException) {
             // Sealed before the request, or while its handler ran: one refusal.

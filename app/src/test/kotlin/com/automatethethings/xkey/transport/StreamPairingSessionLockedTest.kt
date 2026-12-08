@@ -15,6 +15,8 @@
 package com.automatethethings.xkey.transport
 
 import android.app.Application
+import com.automatethethings.xkey.applock.AppLockState
+import com.automatethethings.xkey.audit.AuditLogger
 import com.automatethethings.xkey.lock.AppLock
 import com.automatethethings.xkey.lock.LockReason
 import com.automatethethings.xkey.password.PasswordRepository
@@ -31,7 +33,12 @@ import com.automatethethings.xkey.usb.UsbAccessoryServer
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.confirmVerified
+import io.mockk.every
+import io.mockk.just
 import io.mockk.mockk
+import io.mockk.mockkObject
+import io.mockk.runs
+import io.mockk.verify
 import kotlinx.coroutines.test.runTest
 import org.json.JSONObject
 import org.junit.After
@@ -81,6 +88,7 @@ class StreamPairingSessionLockedTest {
 
     @After
     fun tearDown() {
+        AppLockState.requestsAllowedWhileLocked = false
         AppLock.resetForTest()
         releaseMocks()
     }
@@ -172,6 +180,45 @@ class StreamPairingSessionLockedTest {
         coVerify(exactly = 1) { repository.get("entry-1", any()) }
     }
 
+    @Test
+    fun `locked, a policy that allows requests lets the password and seal reads through, audited`() = runTest {
+        mockkObject(AuditLogger)
+        every { AuditLogger.logLockedRequestAllowed(any()) } just runs
+        AppLockState.requestsAllowedWhileLocked = true
+        AppLock.machine.lock(LockReason.ACTION)
+
+        for (method in READ_BY_POLICY) {
+            val envelope = call(method, """{"id":"entry-1","name":"seal-1","passphrase":"pass"}""")
+            assertNotEquals("$method", LOCKED, envelope.optJSONObject("error")?.optString("message"))
+            verify(exactly = 1) { AuditLogger.logLockedRequestAllowed(method) }
+        }
+        coVerify(exactly = 1) { repository.get("entry-1", any()) }
+    }
+
+    @Test
+    fun `locked, a policy that allows requests still refuses every write`() = runTest {
+        AppLockState.requestsAllowedWhileLocked = true
+        AppLock.machine.lock(LockReason.ACTION)
+
+        for (method in REFUSED - READ_BY_POLICY.toSet()) {
+            assertRefused(method, call(method, "{}"))
+        }
+
+        confirmVerified(repository, factors, sealStore)
+    }
+
+    @Test
+    fun `locked, with the policy on, status methods are answered as before`() = runTest {
+        AppLockState.requestsAllowedWhileLocked = true
+        AppLock.machine.lock(LockReason.ACTION)
+
+        for (method in listOf("PasswordStoreStatus", "SealStoreStatus")) {
+            val envelope = call(method)
+            assertFalse("$method: unexpected error ${envelope.opt("error")}", envelope.has("error"))
+            assertTrue("$method: result", envelope.get("result") is JSONObject)
+        }
+    }
+
     /** The app lock as a new process finds it: a fresh machine, never locked or unlocked by a call. */
     private fun startProcess() {
         AppLock.resetForTest { 0L }
@@ -198,6 +245,14 @@ class StreamPairingSessionLockedTest {
 
     private companion object {
         const val LOCKED = "phone app is locked"
+
+        val READ_BY_POLICY = listOf(
+            PasswordStoreMethods.PASSWORD_GET,
+            PasswordStoreMethods.PASSWORD_LIST,
+            PasswordStoreMethods.PASSWORD_STORE_UNLOCK,
+            SealStoreMethods.SEAL_STORE_GET,
+            SealStoreMethods.SEAL_STORE_LIST,
+        )
 
         val REFUSED = listOf(
             PasswordStoreMethods.PASSWORD_ADD,
