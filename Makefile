@@ -4,7 +4,7 @@
 	lint lint-gates android-lint actionlint closing-links-test security trivy-fs ci ci-fast install-tools \
 	tools-check tools-check-trivy tools-check-actionlint tools-check-gradle \
 	deps-check deps-check-test docker-build docker-build-toolchain docker-build-it \
-	docker-run toolchain-image it-image toolchain-image-id it-image-id device-check coverage it-jvm-test it-jvm-test-shard \
+	docker-run toolchain-image it-image toolchain-image-id it-image-id image-history-check device-check coverage it-jvm-test it-jvm-test-shard \
 	reaper-test revert-red-main-test code-review-test runner-select-test ci-tier-test build-image-test image-tag-test fetch-test e2eprobe-args-test apt-retry-test in-toolchain-image-test gradle-retry-test ci-verify-signatures-test release-check
 
 .DEFAULT_GOAL := help
@@ -65,14 +65,15 @@ IMAGE_ID_DIR ?= build/image-ids
 COMPOSE := TOOLCHAIN_IMAGE=$$($(IMAGE_TAG) toolchain $(IMAGE_NAMESPACE)) IT_IMAGE=$${IT_IMAGE:-$$($(IMAGE_TAG) it $(IMAGE_NAMESPACE))} \
 	docker compose -f $(DEVCONTAINER)/compose.yaml
 # Cache addresses come from the caller's environment (DEVCACHE_APT_PROXY,
-# DEVCACHE_GOPROXY) and reach the build only as BuildKit secrets, each passed
+# DEVCACHE_GOPROXY, DEVCACHE_NPM_REGISTRY) and reach the build only as BuildKit secrets, each passed
 # when its variable is non-empty; docker reads the value from its own
 # environment (env=), so no address is on the command line or in the image.
 comma := ,
 DOCKER_BUILD := DOCKER_BUILDKIT=1 docker build -f $(DEVCONTAINER)/Dockerfile \
 	--build-arg BASE_IMAGE=$(BASE_IMAGE) --build-arg GOLANG_IMAGE=$(GOLANG_IMAGE) \
 	$(if $(DEVCACHE_APT_PROXY),--secret id=apt_proxy$(comma)env=DEVCACHE_APT_PROXY) \
-	$(if $(DEVCACHE_GOPROXY),--secret id=goproxy$(comma)env=DEVCACHE_GOPROXY)
+	$(if $(DEVCACHE_GOPROXY),--secret id=goproxy$(comma)env=DEVCACHE_GOPROXY) \
+	$(if $(DEVCACHE_NPM_REGISTRY),--secret id=npm_registry$(comma)env=DEVCACHE_NPM_REGISTRY)
 
 help: ## Show this help
 	@echo "xKey Android Build Targets"
@@ -316,6 +317,14 @@ toolchain-image-id: ## Print the toolchain image's ID (IMAGE_FRESH=true: the one
 it-image-id: ## Print the integration image's ID (IMAGE_FRESH=true: the one its build wrote)
 	@tag=$${IT_IMAGE:-$$($(IMAGE_TAG) it $(IMAGE_NAMESPACE))} || exit; \
 		$(call image_id,it,$$tag)
+
+# IMAGES: the images to check, by tag or ID; empty checks the toolchain and
+# integration tags. The DEVCACHE_* values to look for come from the environment.
+IMAGES ?=
+image-history-check: ## Fail when an image's history or config holds a cache address or proxy setting (IMAGES, default the toolchain and integration tags)
+	@if [ -n "$(IMAGES)" ]; then set -- $(IMAGES); \
+		else set -- "$$($(IMAGE_TAG) toolchain $(IMAGE_NAMESPACE))" "$${IT_IMAGE:-$$($(IMAGE_TAG) it $(IMAGE_NAMESPACE))}" || exit; fi; \
+		./scripts/image-history-check.sh "$$@"
 
 # CI's integration and soak jobs: the instrumented suites need a device, which
 # the runners lack, so CI proves the hardened integration image with the JVM
