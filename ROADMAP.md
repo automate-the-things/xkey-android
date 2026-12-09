@@ -50,6 +50,7 @@ Wire-coupled to go-xkms through the pairing contract (Noise-XX + JSON-RPC), not 
 - **protected-memory** — Noise static, ephemeral and session keys zeroed with `fill(0)`, documented as best-effort hygiene on the managed heap — [#6](../../issues/6), PR #46 — done
 - **app-lock** — L1: app lock with idle timeout, screen-off lock, Lock action and tile — [docs/app-lock/](docs/app-lock/), [#455](../../issues/455), PR #489 — done
 - **app-lock-memory-wipe** — L2: nothing secret shown while locked, in-memory secrets wiped on lock, `FLAG_SECURE` on secret screens, desktop reads of stored secrets refused while locked — [docs/app-lock/](docs/app-lock/), [#456](../../issues/456), PR #486 — done
+- **policy-desktop-push** — E5: signed policy pushed from a paired desktop — [docs/enterprise-policy/](docs/enterprise-policy/), [#450](../../issues/450), PR #552 — done
 
 Release-readiness checklist for [Dev complete](../../milestone/23), done; none of these is a SPEC.md feature:
 
@@ -89,13 +90,12 @@ Designed, not started: work begins only after the testing of the current work ab
 - **policy-golden-fixture** — E2: shared golden policy fixture parsed on both sides — [docs/enterprise-policy/](docs/enterprise-policy/) — planned: needs E1
 - **enterprise-policy-store** — E3: verify, pin, anti-rollback and apply the locks — [docs/enterprise-policy/](docs/enterprise-policy/) — planned: needs E1
 - **policy-carriers** — E4: managed configuration and user import — [docs/enterprise-policy/](docs/enterprise-policy/) — planned: needs E3
-- **policy-desktop-push** — E5: signed policy pushed from a paired desktop — [docs/enterprise-policy/](docs/enterprise-policy/) — planned: needs E3
 - **oidc-phone-passkey** — O1: identity-provider sign-in with the phone's passkey, documentation — [docs/oidc/](docs/oidc/) — planned
 - **oidc-dpop-signer** — O2: DPoP proofs through a generic signer, TPM DPoP key on the desktop — [docs/oidc/](docs/oidc/) — planned: depends on the desktop project's DPoP signer change
 - **oidc-phone-dpop-key** — O3: StrongBox DPoP key on the phone for refresh-time proofs — [docs/oidc/](docs/oidc/) — planned: depends on the desktop project's DPoP signer change (O2)
 - **oidc-phone-gated-refresh** — O4: optional refresh token wrapped to a phone key — [docs/oidc/](docs/oidc/) — planned: on demand only
 - **app-seal** — L3: seal state and unseal with the device credential — [docs/app-lock/](docs/app-lock/), [#457](../../issues/457), PR #496 — done
-- **app-lock-policy** — L4: lock and seal policy fields — [docs/app-lock/](docs/app-lock/) — in progress: built and unit tested, the instrumented request test over a policy import left
+- **app-lock-policy** — L4: lock and seal policy fields — [docs/app-lock/](docs/app-lock/) — planned: needs E1
 
 ## Later
 

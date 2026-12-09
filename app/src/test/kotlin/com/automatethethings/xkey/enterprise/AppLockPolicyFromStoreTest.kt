@@ -70,9 +70,15 @@ class AppLockPolicyFromStoreTest {
     private lateinit var settingsFile: File
 
     private object NoAudit : PolicyAuditSink {
-        override fun applied(serial: Long, orgId: String, source: PolicySourceKind, keyId: String) = Unit
+        override fun applied(
+            serial: Long,
+            orgId: String,
+            source: PolicySourceKind,
+            keyId: String,
+            origin: String?,
+        ) = Unit
 
-        override fun refused(reason: RefusalReason, source: PolicySourceKind, serial: Long?) = Unit
+        override fun refused(reason: RefusalReason, source: PolicySourceKind, serial: Long?, origin: String?) = Unit
 
         override fun keyRotated(fromKeyId: String, toKeyId: String, serial: Long) = Unit
     }
