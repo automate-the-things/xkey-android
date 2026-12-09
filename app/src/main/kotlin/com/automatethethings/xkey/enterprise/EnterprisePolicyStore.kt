@@ -47,8 +47,12 @@ interface PolicyAuditSink {
 
     fun keyRotated(fromKeyId: String, toKeyId: String, serial: Long)
 
-    /** A managed pin replaced the stored pin [fromKeyId] with [toKeyId]. */
-    fun pinReplaced(fromKeyId: String, toKeyId: String, serial: Long, source: PolicySourceKind)
+    /**
+     * A managed pin replaced the stored pin [fromKeyId] with [toKeyId].
+     * [Default] writes it to the audit log; a sink with no use for it may
+     * leave this empty body in place.
+     */
+    fun pinReplaced(fromKeyId: String, toKeyId: String, serial: Long, source: PolicySourceKind) = Unit
 
     /** The app's audit log. */
     object Default : PolicyAuditSink {
