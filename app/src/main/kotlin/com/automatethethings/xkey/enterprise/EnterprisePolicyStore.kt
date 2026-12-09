@@ -29,19 +29,40 @@ import kotlinx.coroutines.sync.withLock
 
 /** Where the store reports each apply, refusal and key rotation. */
 interface PolicyAuditSink {
-    fun applied(serial: Long, orgId: String, source: PolicySourceKind, keyId: String)
+    /** [origin] names who delivered the policy (a pushing desktop's key hex), when the carrier knows. */
+    fun applied(
+        serial: Long,
+        orgId: String,
+        source: PolicySourceKind,
+        keyId: String,
+        origin: String? = null,
+    )
 
-    fun refused(reason: RefusalReason, source: PolicySourceKind, serial: Long?)
+    fun refused(
+        reason: RefusalReason,
+        source: PolicySourceKind,
+        serial: Long?,
+        origin: String? = null,
+    )
 
     fun keyRotated(fromKeyId: String, toKeyId: String, serial: Long)
 
     /** The app's audit log. */
     object Default : PolicyAuditSink {
-        override fun applied(serial: Long, orgId: String, source: PolicySourceKind, keyId: String) =
-            AuditLogger.logPolicyApplied(serial, orgId, source.name, keyId)
+        override fun applied(
+            serial: Long,
+            orgId: String,
+            source: PolicySourceKind,
+            keyId: String,
+            origin: String?,
+        ) = AuditLogger.logPolicyApplied(serial, orgId, source.name, keyId, origin)
 
-        override fun refused(reason: RefusalReason, source: PolicySourceKind, serial: Long?) =
-            AuditLogger.logPolicyRefused(reason.name, source.name, serial)
+        override fun refused(
+            reason: RefusalReason,
+            source: PolicySourceKind,
+            serial: Long?,
+            origin: String?,
+        ) = AuditLogger.logPolicyRefused(reason.name, source.name, serial, origin)
 
         override fun keyRotated(fromKeyId: String, toKeyId: String, serial: Long) =
             AuditLogger.logPolicyKeyRotated(fromKeyId, toKeyId, serial)
@@ -142,13 +163,14 @@ class EnterprisePolicyStore(
         source: PolicySourceKind,
         managedPin: ByteArray?,
         offeredKey: ByteArray? = null,
+        origin: String? = null,
     ): ApplyResult = mutex.withLock {
         // Another store on this file may have written since this one loaded:
         // check the serial against the record on disk, not a cached copy.
         loaded = load()
         state.value = effectiveOf(loaded)
         val current = when (val now = loaded) {
-            Loaded.Broken -> return refuse(RefusalReason.STORE_UNREADABLE, source, null)
+            Loaded.Broken -> return refuse(RefusalReason.STORE_UNREADABLE, source, null, origin)
             Loaded.Empty -> null
             is Loaded.Ok -> now.record
         }
@@ -158,7 +180,7 @@ class EnterprisePolicyStore(
             bytes, current?.pin, managedPin, offeredKey, current?.serial, clock.instant()
         )
         val accepted = when (verified) {
-            is VerifyResult.Refused -> return refuse(verified.reason, source, verified.serial)
+            is VerifyResult.Refused -> return refuse(verified.reason, source, verified.serial, origin)
             is VerifyResult.Accepted -> verified
         }
         val policy = accepted.policy
@@ -167,18 +189,18 @@ class EnterprisePolicyStore(
             write(record)
         } catch (e: Exception) {
             // Any failure, a Keystore ProviderException included, keeps the record in place.
-            return refuse(RefusalReason.STORE_WRITE_FAILED, source, policy.policySerial)
+            return refuse(RefusalReason.STORE_WRITE_FAILED, source, policy.policySerial, origin)
         }
         loaded = Loaded.Ok(record)
         state.value = EffectivePolicy.Applied(policy)
 
-        audit.applied(policy.policySerial, policy.orgId, source, accepted.key.keyId)
+        audit.applied(policy.policySerial, policy.orgId, source, accepted.key.keyId, origin)
         accepted.rotatedTo?.let { audit.keyRotated(accepted.key.keyId, it.keyId, policy.policySerial) }
         ApplyResult.Applied(policy, rotated = accepted.rotatedTo != null)
     }
 
-    private fun refuse(reason: RefusalReason, source: PolicySourceKind, serial: Long?): ApplyResult {
-        audit.refused(reason, source, serial)
+    private fun refuse(reason: RefusalReason, source: PolicySourceKind, serial: Long?, origin: String?): ApplyResult {
+        audit.refused(reason, source, serial, origin)
         return ApplyResult.Refused(reason)
     }
 
