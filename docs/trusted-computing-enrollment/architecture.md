@@ -1,167 +1,195 @@
 # Trusted computing enrollment architecture
 
-> Status: reference. Last checked against main on 2026-12-09.
-> This page describes how the phone, as the certificate authority of a freshly paired desktop, enrols that desktop's TPM: the TCG IAK and IDevID installation over the `remote.*` enrollment methods, and why the phone refuses the `local.*` TPM family.
+> **Status: REFERENCE** · Last verified: 2026-12-09
+> How the phone, acting as the certificate authority of a freshly paired desktop, runs TCG IAK and IDevID enrollment against the desktop's TPM, how it refuses, and why the phone's own `local.*` TCG methods answer `NOT_APPLICABLE`.
 
-## Overview
+## Summary
 
-After a desktop pairs over BLE, the phone can run the single-pass IAK and
-IDevID installation of TCG "TPM 2.0 Keys for Device Identity and
-Attestation", section 6.2, against the desktop's TPM. The phone is the
-initiator: it sends four `remote.*` requests on the paired session, verifies
-every answer, and issues the IAK and IDevID certificates from its own
-certificate authority only after the desktop has proved, by credential
-activation and a fresh quote, that it holds the TPM its endorsement key (EK)
-certificate names.
+When a desktop pairs and trusted computing is on with this phone as its
+certificate authority, the phone runs the single-pass IAK and IDevID
+enrollment of TCG "TPM 2.0 Keys for Device Identity and Attestation". It asks
+the desktop for its enrollment package, checks it, challenges the desktop's
+TPM with credential activation, asks for a quote over a nonce it chose, checks
+that the IDevID key is certified by the IAK, and only then issues an IAK and an
+IDevID certificate from its own CA, hands them back and records the desktop as
+enrolled with trust level `full-attestation`.
 
-The ceremony is dormant on both sides. On the phone it runs only when the
-user turns trusted computing on and picks this phone as the certificate
-authority (`TrustedComputingSettingsData.enabled` and `caSource =
-CertificateAuthoritySource.THIS_DEVICE`; both default off). On the desktop
-the four `remote.*` methods are answered by go-xkms (`xkey/pkg/pairing`)
-from its TPM; until the desktop uses them, nothing runs.
+Each check refuses by name. A refusal is written to the audit log and kept
+beside the enrollment list, where the device's own screen shows it. Nothing is
+issued before every check has passed.
 
-In this protocol the namespace names the enrollee, not the sender. The phone
-has no TPM, so it never enrols as a TPM device: the five `local.*` TPM methods
-are refused with `NOT_APPLICABLE`, and the phone-as-enrollee path is
-`local.getDeviceEnrollmentRequest` and `local.storeDeviceCredential`, which
-prove the phone with Keystore attestation instead.
+The phone has no TPM, so it does not serve the mirror ceremony: the five
+`local.*` TPM methods answer `NOT_APPLICABLE`.
 
-## Components
+## Where it lives
 
-| Component | File | Role |
-|-----------|------|------|
-| `GattServer.performPostPairingEnrollment` | `app/src/main/kotlin/com/automatethethings/xkey/ble/GattServer.kt` | The settings gate; builds the ceremony with the session's outbound request path (`sendRequestAndWaitForResponse`) and `isCurrent(session)`. The only production caller |
-| `EnrollmentRequester` | `app/src/main/kotlin/com/automatethethings/xkey/ble/TcgEnrollmentCeremony.kt` | `suspend fun request(method, params): JSONObject`, the seam between the ceremony and the session |
-| `TcgEnrollmentCeremony` | `app/src/main/kotlin/com/automatethethings/xkey/ble/TcgEnrollmentCeremony.kt` | `run(publicKeyHex, deviceName)`: steps 1 to 7 below; `verifyEndorsementKey`, `refuseEnrollment`, `enrollmentSubject`, `serializePCRValues`; `EnrollmentRefusedException` |
-| `TcgCsrIDevID` | `app/src/main/kotlin/com/automatethethings/xkey/crypto/TcgCsrIDevID.kt` | `parse`, `parseCertificate`, `verifySelfSignature`; the IAK and IDevID public areas and the IDevID certification |
-| `TpmMakeCredential` | `app/src/main/kotlin/com/automatethethings/xkey/crypto/TpmMakeCredential.kt` | The phone's half of TPM2 credential activation: a software `TPM2_MakeCredential` sealing a random secret to the RSA EK, bound to the IAK's Name |
-| `TpmQuoteVerifier`, `TpmCertifyVerifier` | `app/src/main/kotlin/com/automatethethings/xkey/crypto/TpmAttest.kt` | Verify the quote under the IAK (nonce, bank, PCR digest) and the IDevID's certification by the IAK |
-| `TpmPublicArea`, `TpmAlg` | `app/src/main/kotlin/com/automatethethings/xkey/crypto/TpmPublicArea.kt` | `TPMT_PUBLIC` parsing, `name()`, `TpmAlg.bankName` |
-| `IDevIDVerifier` | `app/src/main/kotlin/com/automatethethings/xkey/truststore/IDevIDVerifier.kt` | Chains the EK certificate to the trust store's TPM vendor roots (see [trust-store-bootstrap](../trust-store-bootstrap/architecture.md)) |
-| `AndroidCA.issueForPublicKey`, `getCABundle` | `app/src/main/kotlin/com/automatethethings/xkey/ca/AndroidCA.kt` | Issue the IAK and IDevID certificates (`CertificateProfile.IDevID`) and the chain (see [certificate-authority](../certificate-authority/architecture.md)) |
-| `EnrolledDeviceRepository` | `app/src/main/kotlin/com/automatethethings/xkey/ca/EnrolledDeviceRepository.kt` | `enroll`, `recordRefusal`, the `EnrollmentRefusal` cases |
-| `PairedDeviceRepository.updateDeviceIDevID` | `app/src/main/kotlin/com/automatethethings/xkey/settings/PairedDeviceRepository.kt` | Records the IDevID certificate and trust level on the paired desktop |
-| `RequestHandler.refuseTpmOnlyMethod` | `app/src/main/kotlin/com/automatethethings/xkey/protocol/Handler.kt` | Answers the five `local.*` TPM methods with `ErrorCodes.NOT_APPLICABLE` |
-| `Remote*Params`, `Remote*Result`, `MethodNames` | `app/src/main/kotlin/com/automatethethings/xkey/protocol/Messages.kt` | The enrollment request and response bodies |
+All paths are under `app/src/main/kotlin/com/automatethethings/xkey/`.
 
-## Wire methods
+- `ble/TcgEnrollmentCeremony.kt`: `TcgEnrollmentCeremony.run(publicKeyHex,
+  deviceName)` holds the seven steps. It talks to the desktop only through
+  `EnrollmentRequester` (`suspend fun request(method, params): JSONObject`),
+  and every request goes through one private function, `ask`.
+- `ble/GattServer.kt`: `performPostPairingEnrollment` holds the settings gate
+  and is the only production caller. It builds the ceremony with
+  `sendRequestAndWaitForResponse(session, …)` as the requester and
+  `isCurrent(session)` as the check that the desktop is still paired on the
+  session it paired on. It runs as a request of that session after pairing is
+  accepted; a failure is logged and does not break pairing.
+- `ca/EnrolledDeviceRepository.kt`: `enroll`, `recordRefusal` and the
+  `EnrollmentRefusal` cases.
+- `ca/AndroidCA.kt`: `issueForPublicKey` with `CertificateProfile.IDevID()`,
+  and `getCABundle` for the chain.
+- `truststore/IDevIDVerifier.kt`: checks the EK certificate against the trust
+  store's TPM vendor roots (see
+  [trust-store-bootstrap](../trust-store-bootstrap/architecture.md)).
+- `crypto/TcgCsrIDevID.kt`, `crypto/TpmMakeCredential.kt`,
+  `crypto/TpmAttest.kt` (`TpmQuoteVerifier`, `TpmCertifyVerifier`),
+  `crypto/TpmPublicArea.kt`: the TPM2 structures and checks.
+- `protocol/Messages.kt`: the four `remote.*` request and result types,
+  `MethodNames` and `ErrorCodes`.
+- `protocol/Handler.kt`: `refuseTpmOnlyMethod`, the `local.*` refusal.
+- `settings/TrustedComputingSettings.kt`: `TrustedComputingSettingsData`.
 
-Sent by the phone (the desktop answers):
+## The settings gate
 
-- `remote.getTCGCSRIDevID`: the enrollment package. Result: the TCG-CSR-IDEVID,
-  the IAK and IDevID public areas, the EK certificate (optional beside the
-  CSR), platform manufacturer, model and serial.
-- `remote.activateCredential`: params `credentialBlob`, `encryptedSecret`;
-  result `decryptedSecret`.
-- `remote.getAttestationQuote`: params `nonce` (32 random bytes),
-  `pcrIndices` (0 to 7), `pcrBank` (the IAK's name algorithm bank); result
-  `quoted`, `signature`, `nonce`, `pcrBank`, `pcrValues`.
-- `remote.storeEnrollmentCerts`: params `iakCert`, `idevidCert`, `chain`;
-  result `stored`.
+`performPostPairingEnrollment` runs the ceremony only when all of these hold:
 
-Served by the phone, all refused with `ErrorCodes.NOT_APPLICABLE` (-32036)
-on every transport that reaches `RequestHandler`: `local.getTCGCSRIDevID`,
-`local.activateCredential`, `local.getAttestationQuote`,
-`local.getIAKPublicKey`, `local.storeEnrollmentCerts`. The message names the
-method and points the caller to `local.getDeviceEnrollmentRequest`.
+- a `TrustedComputingSettingsRepository` is configured and its
+  `TrustedComputingSettingsData.enabled` is true (default false);
+- `caSource` is `CertificateAuthoritySource.THIS_DEVICE` (default `NONE`).
+  With `XKMS` the desktop enrolls against that server itself, and with `NONE`
+  there is nothing to issue;
+- an `AndroidCA` and an `EnrolledDeviceRepository` are configured.
 
-## Main flow
+Otherwise it logs and returns: nothing is asked, refused or recorded.
 
-```mermaid
-sequenceDiagram
-    participant Desk as go-xkms desktop (TPM)
-    participant GS as GattServer
-    participant Cer as TcgEnrollmentCeremony
-    participant CA as AndroidCA
-    participant Repo as EnrolledDeviceRepository
+## The ceremony
 
-    Desk->>GS: pairing complete
-    GS->>GS: settings gate (enabled, caSource = THIS_DEVICE)
-    GS->>Cer: run(publicKeyHex, deviceName)
-    Cer->>Desk: remote.getTCGCSRIDevID
-    Desk-->>Cer: CSR, IAK and IDevID public areas, EK certificate
-    Cer->>Cer: parse CSR, compare public areas, self-signature, EK chain (IDevIDVerifier)
-    Cer->>Cer: TpmMakeCredential.make(EK, IAK name)
-    Cer->>Desk: remote.activateCredential
-    Desk-->>Cer: decryptedSecret (must equal the secret)
-    Cer->>Desk: remote.getAttestationQuote (fresh nonce, PCR 0-7, IAK bank)
-    Desk-->>Cer: quote
-    Cer->>Cer: TpmQuoteVerifier, TpmCertifyVerifier (IDevID by IAK)
-    Cer->>CA: issueForPublicKey (IAK), issueForPublicKey (IDevID)
-    Cer->>Desk: remote.storeEnrollmentCerts
-    Desk-->>Cer: stored
-    Cer->>Repo: enroll (trust level full-attestation)
-    Cer->>GS: PairedDeviceRepository.updateDeviceIDevID
-```
+The phone sends four requests to the desktop. In this protocol the namespace
+names the enrollee, so the requests are `remote.*`: the desktop is enrolled.
 
-1. Ask for the enrollment package.
-2. Verify it: the CSR parses; the IAK and IDevID public areas beside it equal
-   the ones inside it; its self-signature verifies; the EK certificate (one
-   copy, or two that agree) parses, is in date and chains to a trusted TPM
-   vendor root through `IDevIDVerifier`.
-3. Credential activation: a random secret sealed to the RSA EK and bound to
-   the IAK's Name; the desktop must return the same secret.
-4. A quote over PCRs 0 to 7 in the IAK's bank, bound to a fresh 32-byte nonce,
-   verified under the IAK; every requested PCR must be present.
-5. The IDevID's certification by the IAK (from the CSR) is verified, so the
-   signing key is proved to live in the same TPM.
-6. Only then, and only if the desktop is still paired on this session, the
-   IAK and IDevID certificates are issued.
-7. The certificates and chain go back; the desktop is recorded as enrolled
-   with the EK fingerprint, the verified quote and its PCRs.
+| Step | What happens | Request |
+|------|--------------|---------|
+| 1 | Ask for the enrollment package: the TCG-CSR-IDEVID, the IAK and IDevID public areas, and the EK certificate. | `remote.getTCGCSRIDevID` |
+| 2 | Verify the package: the CSR parses; the IAK and IDevID public areas beside it equal the ones inside it; its self-signature verifies; the EK certificate is present, the copies inside and beside the CSR agree when both are sent, it parses, is in date, and `IDevIDVerifier` returns `Trusted`. | none |
+| 3 | Credential activation: a random secret is wrapped to the RSA endorsement key and bound to the IAK's Name with `TpmMakeCredential.make`; the desktop must return exactly that secret. | `remote.activateCredential` |
+| 4 | Quote: a fresh 32-byte random nonce, PCRs 0 to 7, in the PCR bank of the IAK's name algorithm. The quote must echo the nonce, carry every requested PCR and verify under the IAK (`TpmQuoteVerifier`). | `remote.getAttestationQuote` |
+| 5 | The IDevID must be certified by the IAK: the certify structure in the CSR is checked with `TpmCertifyVerifier`. | none |
+| 6 | If the desktop is still paired on its session, issue the IAK certificate and the IDevID certificate with the IDevID profile. | none |
+| 7 | Hand both certificates and the CA bundle back. Then, if the desktop is still paired, record it with `enroll` (EK fingerprint and certificate, both issued certificates, the quote, its signature and PCR values) and update the paired device's IDevID with `updateDeviceIDevID`. | `remote.storeEnrollmentCerts` |
 
-## Errors and refusals
+Activation (step 3) is what gives the EK certificate meaning: everything else
+in the package is public. The quote (step 4) shows the IAK signs this TPM's
+current state now. Certification (step 5) is what ties the IDevID to the same
+TPM; the CSR's self-signature alone only shows that someone holds the IDevID
+private key, which a software key satisfies.
 
-Each refusal is written to the audit log and beside the enrollment list
-(`EnrolledDeviceRepository.recordRefusal`), then ends the ceremony with
-`EnrollmentRefusedException`. Nothing is issued before step 5 passes.
+The shapes of the four requests and results, and the enrollment error codes,
+are those of the desktop's handlers in go-xkms `xkey/v0.66.0-alpha`
+(`xkey/pkg/pairing/bridge_attestation.go`). `TcgEnrollmentWireContractTest`
+pins them on the phone side.
 
-- `MalformedPackage`: the CSR does not parse or its self-signature fails; a
-  public area disagrees with the CSR; an EK certificate copy does not parse or
-  the two copies disagree; the IAK's name algorithm has no PCR bank.
-- `UntrustedEndorsement`: no EK certificate; it is out of date, self-signed,
-  does not chain to a trusted root, cannot be verified, or no verifier is
-  configured.
-- `ActivationUnsupported`: the EK is not RSA (an EC EK cannot be challenged
-  here) or the challenge could not be built.
-- `ActivationMismatch`: the desktop returned a different secret.
-- `QuoteInvalid`: the quote echoes another nonce, has no PCR values, omits a
-  requested PCR, or fails verification.
-- `SigningKeyNotCertified`: the IDevID is not certified by the IAK.
-- A desktop unpaired during the ceremony (`isCurrent()` false) is issued
-  nothing and not recorded: `PeerNotPairedException`.
-- A desktop that answers `remote.storeEnrollmentCerts` with `stored = false`
-  is still recorded as enrolled; the phone logs a warning.
+## Refusals
 
-Not covered: the event log (`initialEventLog` stays null), re-enrollment and
-revocation, enrollment against an xkms server (`CertificateAuthoritySource.XKMS`),
-and EC endorsement keys. `requireTrustedIDevID`, `requireFullAttestation` and
-`trustNewDevices` are stored and shown in the settings screen; the ceremony
-does not read them.
+A refusal ends the ceremony through `refuseEnrollment`. It writes the audit
+event `logDeviceEnrollmentRefused` with the case name and detail, then records
+an `EnrollmentRefusalRecord` with `recordRefusal`, which replaces any earlier
+refusal for the same desktop. The device detail screen reads that record. The
+detail never carries certificate or reply bytes.
+
+| Case (audit name) | Recorded when |
+|-------------------|---------------|
+| `MalformedPackage` (`malformed-package`) | Step 1 reply does not parse (for example a missing `csr`); the CSR does not parse; a public area beside the CSR differs from the one inside it; the CSR self-signature fails; an EK certificate copy does not parse or the two copies disagree; the IAK's name algorithm has no PCR bank. |
+| `UntrustedEndorsement` (`untrusted-endorsement`) | No EK certificate; it is not currently valid; no `IDevIDVerifier` is configured; the verifier answers self-signed, untrusted, no certificate or error. |
+| `ActivationUnsupported` (`activation-unsupported`) | The desktop answers an error, or gives no answer, at step 1, 3, 4 or 7; the step 3 or step 7 reply does not parse; the EK is not RSA; the challenge cannot be built. |
+| `ActivationMismatch` (`activation-mismatch`) | The desktop returns a different secret at step 3: it does not hold the endorsement key it presented. |
+| `QuoteInvalid` (`quote-invalid`) | The step 4 reply does not parse; the quote echoes another nonce, carries no PCR values, omits a requested PCR, or fails verification. |
+| `SigningKeyNotCertified` (`signing-key-not-certified`) | Step 5: the IDevID is not certified by the IAK. |
+
+A desktop error answer or a missing reply reaches `ask` as a
+`ProtocolException`. The detail then names the method, the desktop's code (for
+example `ATTESTATION_UNSUPPORTED`, -32010, for a desktop with no usable TPM or
+EK certificate) and at most 200 characters of the desktop's message. A desktop
+with no TPM therefore leaves a recorded `ActivationUnsupported` refusal with
+the desktop's reason.
+
+At step 7 the certificates have already been issued. An error answer or an
+unparseable reply there (including a missing or non-boolean `stored`) is a
+fault, not an answer: it is refused with `ActivationUnsupported`, and nothing
+is enrolled. Only a well-formed reply carrying `stored = false` is a negative
+answer; the desktop is then still enrolled, with a warning in the log.
+
+### What escapes unrecorded
+
+These end the ceremony with no refusal record and no audit refusal event:
+
+- `PeerNotPairedException`: the desktop was unpaired or its session replaced
+  before issue (step 6), before recording (step 7), or during a request.
+  Before step 6 nothing is issued; between step 6 and recording, the issued
+  certificates are not recorded.
+- `IOException` from the transport, and cancellation (unpairing cancels the
+  session's requests).
+- Any other exception, for example from the CA while issuing.
+
+`GattServer` logs each of them as a failed post-pairing enrollment.
+
+## The `local.*` refusal
+
+The mirror methods, in which the phone would be the TPM-holding enrollee, are
+`local.getTCGCSRIDevID`, `local.activateCredential`,
+`local.getAttestationQuote`, `local.getIAKPublicKey` and
+`local.storeEnrollmentCerts`. A phone has no TPM and no endorsement key, so
+`RequestHandler.refuseTpmOnlyMethod` answers all five with
+`ErrorCodes.NOT_APPLICABLE` (-32036) and a message pointing the caller to
+`local.getDeviceEnrollmentRequest`, which proves hardware backing with Android
+Keystore attestation instead. A successful-looking answer would be worse than
+none: credential activation is the step that proves the enrollee holds the
+hardware it claims.
+
+## Known limits
+
+These are the current behaviour, not plans:
+
+- Only RSA endorsement keys can be challenged. An EC EK is refused with
+  `ActivationUnsupported`.
+- The five `local.*` TPM methods answer `NOT_APPLICABLE` (-32036): the phone
+  does not implement them, because it has no TPM.
+- A well-formed `stored = false` at step 7 still enrolls the desktop.
+- `requireTrustedIDevID`, `requireFullAttestation` and `trustNewDevices` in
+  `TrustedComputingSettingsData` are stored and shown in the settings screen,
+  but nothing reads them to refuse a connection: they are not enforced.
+- Event logs are not checked: `initialEventLog` is recorded as null.
+- Enrollment against an xkms server (`CertificateAuthoritySource.XKMS`) is out
+  of scope; the phone does not run the ceremony then.
+- The phone side is proven against a software TPM fixture and the pinned wire
+  shapes; this repository has no test against a real desktop TPM.
 
 ## Tests
 
-- JVM (`app/src/test/kotlin/com/automatethethings/xkey/`):
-  `ble/TcgEnrollmentCeremonyTest` runs the whole ceremony against
-  `crypto/SoftwareTpm` (a software TPM with a test-issued RSA EK, IAK and
-  IDevID that can be told to answer wrongly), one case per refusal above;
-  `ble/GattServerEndorsementVerifierTest` covers `verifyEndorsementKey`;
-  `crypto/SoftwareTpmTest`, `crypto/TpmMakeCredentialTest` (activation
-  round trip and reference vectors), `crypto/TcgCsrIDevIDTest`,
-  `crypto/TcgCsrIDevIDBoundsTest`, `protocol/TcgAttestationMessagesTest`;
-  `protocol/HandlerTpmOnlyRefusalTest` pins the five `local.*` refusals.
-- Instrumented (`app/src/androidTest/kotlin/com/automatethethings/xkey/`, run
-  by `make integration-test` on an emulator, not by CI):
-  `ble/GattServerTcgEnrollmentTest`, `ble/GattServerEnrollmentRefusalTest`,
-  `ble/GattServerEnrollmentTest` (the settings gate and the first request);
-  `ca/TcgEnrollmentIssuerTest` (issuance over real Keystore keys).
-- No test in this repository runs against a real TPM; the desktop side's own
-  suite is the interoperability check.
+Unit tests (JVM, `app/src/test`), run in CI:
 
-## Related features
+- `ble.TcgEnrollmentCeremonyTest`: the whole ceremony against `SoftwareTpm`,
+  every refusal above, desktop error answers and missing replies, the step 7
+  cases, and unpairing during the ceremony.
+- `protocol.TcgEnrollmentWireContractTest`: the four requests and results and
+  the enrollment error codes against the desktop's JSON shapes.
+- `crypto.SoftwareTpmTest`: the test TPM fixture itself.
+- `crypto.TpmMakeCredentialTest`: the credential challenge, recovered by
+  `SoftwareTpm.activateCredential`.
+- `protocol.HandlerTpmOnlyRefusalTest`: the five `local.*` methods answer
+  `NOT_APPLICABLE`.
+- `ble.GattServerEndorsementVerifierTest`: the EK certificate checks of
+  `verifyEndorsementKey`.
 
-- [certificate-authority](../certificate-authority/architecture.md): the CA that issues the certificates.
-- [trust-store-bootstrap](../trust-store-bootstrap/architecture.md): the TPM vendor roots behind `IDevIDVerifier`.
-- [remote-key-access](../remote-key-access/architecture.md): the outbound request path the ceremony uses.
-- [noise-pairing](../noise-pairing/architecture.md): the pairing that starts the ceremony and the refused `local.*` methods.
+```
+./gradlew :app:testDebugUnitTest --tests '*TcgEnrollmentCeremonyTest' \
+  --tests '*TcgEnrollmentWireContractTest' --tests '*SoftwareTpmTest' \
+  --tests '*TpmMakeCredentialTest' --tests '*HandlerTpmOnlyRefusalTest' \
+  --tests '*GattServerEndorsementVerifierTest'
+```
+
+Instrumented tests (`app/src/androidTest`, `make integration-test` on an
+emulator; no CI job runs them): `ble.GattServerTcgEnrollmentTest`,
+`ble.GattServerEnrollmentRefusalTest` and `ble.GattServerEnrollmentTest`
+cover the settings gate and the first request; `ca.TcgEnrollmentIssuerTest`
+covers issuance over real Keystore keys.

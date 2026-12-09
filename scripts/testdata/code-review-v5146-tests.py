@@ -224,7 +224,7 @@ names = json.load(open(os.path.join(state, "files")))
 chunk = names[(page - 1) * size: page * size]
 if mode == "notlist":
     chunk = {"message": "x"}
-open(out, "w").write(json.dumps(chunk if mode == "notlist" else [{"filename": n} for n in chunk]))
+open(out, "w").write(json.dumps(chunk if mode == "notlist" else [{"filename": n, "patch": "@@ -1 +1 @@"} for n in chunk]))
 sys.stdout.write("200")
 '''
 

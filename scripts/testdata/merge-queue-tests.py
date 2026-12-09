@@ -10,7 +10,7 @@ fast tier and the merge_group run the full tier (M15-M17), a pull_request run
 is held by preflight (M18-M20), and automerge re-runs a held run when a hold
 label comes off (M22). automerge v13.6 also restarts a held run on its CI run's
 completion, each such run in its own concurrency group (M22c), and v13.7
-re-runs only the newest CI run on the head (M22d), with no schedule and no
+re-runs only the newest CI run on the head (M22d, v13.8 and later too), with no schedule and no
 job that merges (M23). v1.70: CI Gate reports a held run in its own step,
 which hold-tests.py runs; the fail-closed step has no held branch (M20b).
 
@@ -170,10 +170,10 @@ def main():
           and "github.event.workflow_run.event == 'pull_request'" in rj.group(1)
           and "format('ci-run-{0}', github.event.workflow_run.id)" in am,
           "M22c v13.6: a completed pull_request CI run reaches the restart, in a concurrency group of its own")
-    check(re.match(r"# automerge v13\.7\b", am) is not None and rj is not None
+    check(re.match(r"# automerge v13\.(?:[7-9]|[1-9][0-9])\b", am) is not None and rj is not None
           and "HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}" in rj.group(1)
           and rj.group(1).index('newest=$(latest)') < rj.group(1).index("actions/runs/$id/rerun"),
-          "M22d v13.7: the restart lists the head's CI runs before any re-run and reads the run's branch through env")
+          "M22d v13.7 and later (v13.8): the restart lists the head's CI runs before any re-run and reads the run's branch through env")
     # M23 v13.7: event-only, one job, and nothing in it merges.
     on = re.search(r"\non:\n((?:  [^\n]*\n|\s*\n)*)", am)
     triggers = re.findall(r"^  ([a-z_]+):", on.group(1), re.M) if on else None

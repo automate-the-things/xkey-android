@@ -224,7 +224,8 @@ class CoSignActivity : AppCompatActivity() {
         }
 
         // Premium gradient toolbar.
-        // TODO: replace with the shared PremiumToolbar.install(...) helper once it lands.
+        // Kept off PremiumToolbar.install: this bar shows the default dark back
+        // arrow and does not turn on show-home, which install would change.
         val toolbarContainer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             layoutParams = LinearLayout.LayoutParams(
