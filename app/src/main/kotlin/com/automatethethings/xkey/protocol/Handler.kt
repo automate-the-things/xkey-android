@@ -36,6 +36,9 @@ import com.automatethethings.xkey.crypto.BiometricLockoutException
 import com.automatethethings.xkey.crypto.BiometricRequiredException
 import com.automatethethings.xkey.crypto.DecryptionException
 import com.automatethethings.xkey.crypto.DeviceAttestationKey
+import com.automatethethings.xkey.enterprise.BootStateGate
+import com.automatethethings.xkey.enterprise.EffectivePolicy
+import com.automatethethings.xkey.enterprise.enterprisePolicyFlow
 import com.automatethethings.xkey.crypto.ECDHException
 import com.automatethethings.xkey.crypto.KeystoreCapabilities
 import com.automatethethings.xkey.crypto.EncryptionException
@@ -85,6 +88,8 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import org.json.JSONObject
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
@@ -406,7 +411,25 @@ class RequestHandler private constructor(
      * [deviceIdentity]. Lazy because minting the key is a hardware operation
      * that must not run until an attestation is actually asked for.
      */
-    private val deviceAttestationKey by lazy { DeviceAttestationKey() }
+    private val defaultDeviceAttestationKey by lazy { DeviceAttestationKey() }
+
+    /**
+     * The attestation key tests pin in place of [defaultDeviceAttestationKey];
+     * null (production) keeps the lazily built Keystore key.
+     */
+    @VisibleForTesting
+    internal var pinnedDeviceAttestationKey: DeviceAttestationKey? = null
+
+    private val deviceAttestationKey: DeviceAttestationKey
+        get() = pinnedDeviceAttestationKey ?: defaultDeviceAttestationKey
+
+    /**
+     * The security officer policy in force, read where a request is gated
+     * (the boot-state gate in [handleLocalAttestDevice]). Cold: nothing is
+     * built until it is collected. Tests may replace it.
+     */
+    @VisibleForTesting
+    internal var enterprisePolicy: Flow<EffectivePolicy> = enterprisePolicyFlow(context)
 
     /**
      * The key `local.verifyUser` signs with, never the DAK. Lazy
@@ -920,7 +943,10 @@ class RequestHandler private constructor(
      * keeps its failed KEY_EXPORTED record, written where it is refused.) The row carries the requesting peer, the
      * request method and the refusal message, which names at most a key or
      * credential id, never key material or request data. Recording never
-     * changes the response.
+     * changes the response. One refusal is recorded where it is refused
+     * instead: the boot-state refusal in [handleLocalAttestDevice] answers
+     * [ErrorCodes.ATTESTATION_FAILED], which [dispatch] does not audit, so it
+     * writes its own single row.
      *
      * A refusal on a served connection (one with a [CallerSession]) that
      * authenticated no peer writes no row: every row names the caller's
@@ -4314,6 +4340,17 @@ class RequestHandler private constructor(
             )
         }
         val leafCert = certChain.first()
+        val (securityLevel, rootOfTrust) = parseAttestationExtension(leafCert)
+
+        // The enterprise policy's trusted boot states (phone_trusted_boot_keys):
+        // refused before anything is signed or bound, and audited here, since
+        // dispatch audits only OPERATION_DENIED.
+        val policy = withContext(Dispatchers.IO) { enterprisePolicy.first() }
+        BootStateGate.refusalReason(policy, rootOfTrust)?.let { reason ->
+            auditPolicyDenied(request.method, reason)
+            throw ProtocolException(reason, errorCode = ErrorCodes.ATTESTATION_FAILED)
+        }
+
         val fingerprint = AttestedKeyFingerprint.of(leafCert.encoded)
 
         val signature = try {
@@ -4331,8 +4368,6 @@ class RequestHandler private constructor(
                 errorCode = ErrorCodes.ATTESTATION_FAILED
             )
         }
-
-        val (securityLevel, rootOfTrust) = parseAttestationExtension(leafCert)
 
         bindFingerprintAtPairing(attestParams.purpose, fingerprint)
 
