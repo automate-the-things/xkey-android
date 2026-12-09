@@ -269,7 +269,7 @@ class SyncBackupPolicyTest {
     }
 
     @Test
-    fun theBackupStoreItselfRefusesAForbiddenBackup() {
+    fun theBackupStoreItselfRefusesAForbiddenBackup() = runTest {
         val store = BackupStore(
             context,
             enterprisePolicy = MutableStateFlow(applied(PhonePolicy(phoneAllowDesktopBackup = false)))

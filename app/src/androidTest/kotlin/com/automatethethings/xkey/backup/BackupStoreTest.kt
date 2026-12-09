@@ -17,6 +17,7 @@ package com.automatethethings.xkey.backup
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -72,7 +73,7 @@ class BackupStoreTest {
 
     /** Stores [data] under [backupId] and remembers the sanitised name for cleanup. */
     private fun store(backupId: String, data: ByteArray): String {
-        val id = store.store(backupId, data)
+        val id = runBlocking { store.store(backupId, data) }
         writtenNames += sanitised(id)
         return id
     }
@@ -138,7 +139,7 @@ class BackupStoreTest {
 
     @Test
     fun store_generatesATimestampIdForABlankBackupId() {
-        val id = store.store("", byteArrayOf(1))
+        val id = runBlocking { store.store("", byteArrayOf(1)) }
         writtenNames += sanitised(id)
 
         assertTrue(id.startsWith("backup-"))
@@ -147,7 +148,7 @@ class BackupStoreTest {
 
     @Test
     fun store_generatesAnIdForAWhitespaceOnlyBackupId() {
-        val id = store.store("   ", byteArrayOf(1))
+        val id = runBlocking { store.store("   ", byteArrayOf(1)) }
         writtenNames += sanitised(id)
 
         assertTrue(id.startsWith("backup-"))

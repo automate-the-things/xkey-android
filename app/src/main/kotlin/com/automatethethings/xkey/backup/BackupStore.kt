@@ -21,7 +21,6 @@ import com.automatethethings.xkey.enterprise.EnterprisePolicyGate
 import com.automatethethings.xkey.enterprise.PolicyLockedException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
-import kotlinx.coroutines.runBlocking
 import java.io.DataInputStream
 import java.io.EOFException
 import java.io.File
@@ -136,8 +135,8 @@ class BackupStore(
      * @throws PolicyLockedException if the enterprise policy forbids desktop
      *   backups; nothing is written.
      */
-    fun store(backupId: String, data: ByteArray): String {
-        runBlocking { policyGate.checkDesktopBackup() }
+    suspend fun store(backupId: String, data: ByteArray): String {
+        policyGate.checkDesktopBackup()
         return storeAllowed(backupId, data)
     }
 
