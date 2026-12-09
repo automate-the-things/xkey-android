@@ -144,7 +144,8 @@ class PasswordManagementActivity : AppCompatActivity() {
      * Builds the app's gradient toolbar (navy gradient, on_primary title and a
      * dimmed subtitle) to match [KeyManagementActivity].
      *
-     * TODO: replace with the shared `PremiumToolbar.install(...)` helper once it lands.
+     * Kept off `PremiumToolbar.install`: this bar is a MaterialToolbar that is not
+     * the support action bar and closes the screen from its own navigation click.
      */
     private fun buildPremiumToolbar(): LinearLayout {
         val toolbarContainer = LinearLayout(this).apply {
