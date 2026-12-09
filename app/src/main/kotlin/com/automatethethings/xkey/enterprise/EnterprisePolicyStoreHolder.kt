@@ -8,7 +8,9 @@ import androidx.annotation.VisibleForTesting
  *
  * Every carrier gets the store here, never from its own constructor call: two
  * stores on one file would each hold their own lock and their own view of the
- * pin and serial, so one could apply over the other's newer policy.
+ * pin and serial, so one could apply over the other's newer policy. Every
+ * reader gets it here too, so all of them see the same policy in force and
+ * the same [EnterprisePolicyStore.effectivePolicy] flow.
  */
 object EnterprisePolicyStoreHolder {
     @Volatile
@@ -16,7 +18,12 @@ object EnterprisePolicyStoreHolder {
 
     private val lock = Any()
 
-    /** The store, built on first use from [context]'s application context. */
+    /**
+     * The store, built on first use from [context]'s application context.
+     *
+     * @throws Exception whatever building the store throws (for example when
+     *   the Android Keystore is unavailable); the next call tries again.
+     */
     fun get(context: Context): EnterprisePolicyStore {
         store?.let { return it }
         return synchronized(lock) {

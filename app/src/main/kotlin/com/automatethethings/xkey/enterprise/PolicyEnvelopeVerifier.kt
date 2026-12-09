@@ -70,9 +70,16 @@ sealed interface VerifyResult {
     /**
      * The policy verified. [key] signed it; [rotatedTo] is the key the policy
      * names as the next signing key when that differs from [key], else null.
-     * The pin to store after this policy is `rotatedTo ?: key`.
+     * The pin to store after this policy is `rotatedTo ?: key`. [replacedPin]
+     * is the stored pin when a managed pin replaced it with a different [key],
+     * else null (no stored pin, or the stored pin already matched).
      */
-    data class Accepted(val policy: PolicyPayload, val key: PinnedKey, val rotatedTo: PinnedKey?) : VerifyResult
+    data class Accepted(
+        val policy: PolicyPayload,
+        val key: PinnedKey,
+        val rotatedTo: PinnedKey?,
+        val replacedPin: PinnedKey? = null,
+    ) : VerifyResult
 
     /** The policy was refused; [serial] is its `policy_serial` when the payload was read that far. */
     data class Refused(val reason: RefusalReason, val serial: Long? = null) : VerifyResult
@@ -148,7 +155,8 @@ object PolicyEnvelopeVerifier {
         if (!now.isBefore(policy.expires)) return VerifyResult.Refused(RefusalReason.EXPIRED, policy.policySerial)
 
         val rotatedTo = next?.let(::PinnedKey)?.takeIf { it.keyId != key.keyId }
-        return VerifyResult.Accepted(policy, key, rotatedTo)
+        val replacedPin = pin?.takeIf { managedPin != null && it.keyId != key.keyId }
+        return VerifyResult.Accepted(policy, key, rotatedTo, replacedPin)
     }
 
     private sealed interface Parsed {

@@ -14,8 +14,11 @@
  */
 package com.automatethethings.xkey.settings
 
+import com.automatethethings.xkey.policy.CanonicalJson
+import com.automatethethings.xkey.policy.JsonObject
 import com.automatethethings.xkey.policy.PhonePolicy
 import com.automatethethings.xkey.policy.PolicyFormatException
+import com.automatethethings.xkey.policy.PolicyPayload
 import com.automatethethings.xkey.policy.SealTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -117,4 +120,26 @@ class AppLockPolicyTest {
         )
         assertTrue("a timed seal also seals at boot", policy.sealsOnReboot)
     }
+
+    @Test
+    fun goldenFixture() {
+        val payload = PolicyPayload.from(CanonicalJson.parse(goldenPolicy()) as JsonObject)
+
+        val policy = AppLockPolicy.from(payload.phone)
+
+        assertEquals(
+            AppLockPolicy(
+                maxIdleTimeout = Duration.ofMinutes(5),
+                sealTimeout = SealTimeout.After(Duration.ofMinutes(90)),
+                lockOnScreenOff = true,
+                allowRequestsWhileLocked = false,
+            ),
+            policy
+        )
+        assertTrue("a timed seal also seals at boot", policy.sealsOnReboot)
+    }
+
+    /** The shared golden policy fixture, `enterprise-policy/golden-policy.json`. */
+    private fun goldenPolicy(): ByteArray =
+        javaClass.classLoader!!.getResourceAsStream("enterprise-policy/golden-policy.json")!!.use { it.readBytes() }
 }

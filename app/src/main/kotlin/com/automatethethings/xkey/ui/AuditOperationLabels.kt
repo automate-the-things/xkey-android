@@ -102,6 +102,7 @@ object AuditOperationLabels {
         AuditOperationType.POLICY_APPLIED -> R.string.audit_log_op_policy_applied
         AuditOperationType.POLICY_REFUSED -> R.string.audit_log_op_policy_refused
         AuditOperationType.POLICY_KEY_ROTATED -> R.string.audit_log_op_policy_key_rotated
+        AuditOperationType.POLICY_PIN_REPLACED -> R.string.audit_log_op_policy_pin_replaced
     }
 
     /** The refusals the audit screen colors as a warning. */
@@ -192,7 +193,8 @@ object AuditOperationLabels {
         AuditOperationType.APP_UNSEALED,
         AuditOperationType.APP_SEAL_MOVE_INCOMPLETE,
         AuditOperationType.POLICY_APPLIED,
-        AuditOperationType.POLICY_KEY_ROTATED
+        AuditOperationType.POLICY_KEY_ROTATED,
+        AuditOperationType.POLICY_PIN_REPLACED
     )
 
     /** The entries of one operation type, or every entry when [type] is null. */

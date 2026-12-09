@@ -231,7 +231,12 @@ enum class AuditOperationType {
     /** A delivered policy was refused; details carry the reason, the source and the serial if read. */
     POLICY_REFUSED,
     /** An applied policy moved the pinned signing key; details carry both key ids and the serial. */
-    POLICY_KEY_ROTATED
+    POLICY_KEY_ROTATED,
+    /**
+     * A managed pin replaced a differing stored pin; details carry both key
+     * ids, the serial and the source.
+     */
+    POLICY_PIN_REPLACED
 }
 
 /**
