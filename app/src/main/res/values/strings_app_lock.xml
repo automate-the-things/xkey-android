@@ -18,10 +18,12 @@
     </plurals>
     <string name="app_lock_screen_off_title">Lock when the screen turns off</string>
     <string name="app_lock_screen_off_desc">Turning the screen off locks xKey at once</string>
+    <string name="app_lock_set_by_organization">Set by your organization</string>
     <string name="app_lock_action">Lock xKey</string>
     <string name="app_lock_tile_label">Lock xKey</string>
     <string name="audit_log_op_app_locked">App Locked</string>
     <string name="audit_log_op_app_unlocked">App Unlocked</string>
+    <string name="audit_log_op_app_locked_request_allowed">Request Allowed While Locked</string>
     <string name="audit_log_op_app_sealed">App Sealed</string>
     <string name="audit_log_op_app_unsealed">App Unsealed</string>
     <string name="audit_log_op_app_seal_move_incomplete">App Seal Move Incomplete</string>
