@@ -28,7 +28,8 @@ import tempfile
 HERE = pathlib.Path(__file__).resolve().parent
 WORKFLOW = pathlib.Path(sys.argv[1]) if len(sys.argv) > 1 else HERE.parent / "code-review.yml"
 README = HERE.parent / "README.md"
-CEILING = 480_000
+# Local: template ceiling 480,000; template 479,959 bytes, this copy with its local lines 482,466 bytes, so 483,000 (GitHub's limit is 512 KiB).
+CEILING = 483_000
 FAILS = []
 
 
