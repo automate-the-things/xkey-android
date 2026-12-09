@@ -64,11 +64,11 @@ class PolicyQrImportTest {
         val applied = mutableListOf<Pair<Long, PolicySourceKind>>()
         val refused = mutableListOf<Pair<RefusalReason, PolicySourceKind>>()
 
-        override fun applied(serial: Long, orgId: String, source: PolicySourceKind, keyId: String) {
+        override fun applied(serial: Long, orgId: String, source: PolicySourceKind, keyId: String, origin: String?) {
             applied += serial to source
         }
 
-        override fun refused(reason: RefusalReason, source: PolicySourceKind, serial: Long?) {
+        override fun refused(reason: RefusalReason, source: PolicySourceKind, serial: Long?, origin: String?) {
             refused += reason to source
         }
 

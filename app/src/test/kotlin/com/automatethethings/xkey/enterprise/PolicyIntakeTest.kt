@@ -19,9 +19,9 @@ import org.junit.Test
 internal class RecordingPolicyAudit : PolicyAuditSink {
     val refusals = mutableListOf<Triple<RefusalReason, PolicySourceKind, Long?>>()
 
-    override fun applied(serial: Long, orgId: String, source: PolicySourceKind, keyId: String) = Unit
+    override fun applied(serial: Long, orgId: String, source: PolicySourceKind, keyId: String, origin: String?) = Unit
 
-    override fun refused(reason: RefusalReason, source: PolicySourceKind, serial: Long?) {
+    override fun refused(reason: RefusalReason, source: PolicySourceKind, serial: Long?, origin: String?) {
         refusals += Triple(reason, source, serial)
     }
 
