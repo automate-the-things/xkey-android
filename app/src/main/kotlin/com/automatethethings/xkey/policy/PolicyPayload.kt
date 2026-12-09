@@ -8,9 +8,11 @@ import java.util.Locale
 
 /**
  * The typed payload of a [PolicyEnvelope]: the fields the phone reads from a
- * security-officer policy. [from] reads known keys only; unknown keys and the
- * desktop-only keys (`allowed_backends`, `storage_type`, `extension_*`,
- * `api_explorer_*`) are ignored, so either side can add fields first.
+ * security-officer policy. A `phone_*` key the phone does not read is refused
+ * as a format error, since a restriction the phone cannot enforce must not be
+ * silently dropped. Other unknown keys and the desktop-only keys
+ * (`allowed_backends`, `storage_type`, `extension_*`, `api_explorer_*`) are
+ * ignored, so the desktop can add its own fields first.
  *
  * This is the format only: it trusts nothing and changes no setting. Whether
  * a payload is applied (key pin, serial, validity) is decided by its caller.
@@ -142,7 +144,47 @@ data class PhonePolicy(
         private const val ON_REBOOT = "on_reboot"
         private val BOOT_KEY = Regex("[0-9a-fA-F]{64}")
 
-        internal fun from(fields: PayloadFields): PhonePolicy = PhonePolicy(
+        /** The prefix of the phone's own keys: one it does not know is refused. */
+        const val PHONE_PREFIX = "phone_"
+
+        /** Every `phone_*` key [from] reads. */
+        private val PHONE_KEYS = setOf(
+            "phone_allow_tcp_transport",
+            "phone_allow_native_usb",
+            "phone_allow_ble",
+            "phone_allowed_key_algorithms",
+            "phone_require_strongbox",
+            "phone_attestation_biometric_policy",
+            "phone_auth_time_window_max",
+            "phone_allow_desktop_backup",
+            "phone_allow_key_export",
+            "phone_allowed_sharing_policies",
+            "phone_sync_allow_secret_export",
+            "phone_allow_store_sync",
+            "phone_trusted_boot_keys",
+            "phone_max_idle_timeout",
+            "phone_seal_timeout",
+            "phone_lock_on_screen_off",
+            "phone_allow_requests_while_locked",
+        )
+
+        internal fun from(fields: PayloadFields): PhonePolicy {
+            refuseUnknownPhoneKeys(fields)
+            return read(fields)
+        }
+
+        /**
+         * A `phone_*` key the phone does not read is a restriction it cannot
+         * enforce, so the whole policy is refused rather than half applied.
+         */
+        private fun refuseUnknownPhoneKeys(fields: PayloadFields) {
+            val unknown = fields.keys().filter { it.startsWith(PHONE_PREFIX) && it !in PHONE_KEYS }.sorted()
+            if (unknown.isNotEmpty()) {
+                throw PolicyFormatException("unknown phone field: ${unknown.joinToString()}")
+            }
+        }
+
+        private fun read(fields: PayloadFields): PhonePolicy = PhonePolicy(
             phoneAllowTcpTransport = fields.boolean("phone_allow_tcp_transport"),
             phoneAllowNativeUsb = fields.boolean("phone_allow_native_usb"),
             phoneAllowBle = fields.boolean("phone_allow_ble"),
@@ -212,6 +254,9 @@ object PolicyDuration {
 internal class PayloadFields(private val members: Map<String, JsonValue>) {
 
     private fun value(key: String): JsonValue? = members[key]?.takeUnless { it == JsonNull }
+
+    /** Every member key, whatever its value. */
+    fun keys(): Set<String> = members.keys
 
     private fun wrongType(key: String, expected: String): Nothing =
         throw PolicyFormatException("$key is not $expected")

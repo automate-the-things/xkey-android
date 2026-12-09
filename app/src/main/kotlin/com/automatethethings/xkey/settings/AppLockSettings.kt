@@ -24,6 +24,7 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.automatethethings.xkey.audit.AuditLogger
 import com.automatethethings.xkey.crypto.AppSealKeyring
+import com.automatethethings.xkey.enterprise.AppLockPolicySource
 import com.automatethethings.xkey.lock.AppLockMachine
 import com.automatethethings.xkey.lock.AppSeal
 import kotlinx.coroutines.flow.Flow
@@ -241,7 +242,8 @@ data class AppSealStartupValues(
  *
  * @param dataStore The DataStore the settings are persisted in.
  * @param startupCopy The synchronous copy of the seal settings, or null for none.
- * @param policyFlow The app lock policy in force, null for none; no policy by default.
+ * @param policyFlow The app lock policy in force, null for none; no policy by
+ *   default here, the policy store's through the context constructor.
  */
 class AppLockSettingsRepository internal constructor(
     private val dataStore: DataStore<Preferences>,
@@ -249,11 +251,15 @@ class AppLockSettingsRepository internal constructor(
     private val policyFlow: Flow<AppLockPolicy?> = flowOf(null)
 ) {
     /**
-     * @param context The Android context used to access DataStore.
+     * The app's repository, tightened by the security officer policy in force
+     * ([AppLockPolicySource.policies]).
+     *
+     * @param context The Android context used to access DataStore and the policy store.
      */
     constructor(context: Context) : this(
         context.applicationContext.appLockSettingsDataStore,
-        AppSealStartupSettings(context)
+        AppSealStartupSettings(context),
+        AppLockPolicySource.policies(context)
     )
 
     /** The settings, emitted now and on every change. */

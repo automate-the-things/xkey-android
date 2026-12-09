@@ -43,17 +43,23 @@ object PolicyFlowSigner {
 
     fun spki(key: KeyPair): ByteArray = key.public.encoded
 
-    /** A payload for `example.org` with [serial], valid from a day ago for 30 days. */
-    fun payload(serial: Long, now: Instant = Instant.now()): String {
+    /**
+     * A payload for `example.org` with [serial], valid from a day ago for 30
+     * days, with [extra] (comma-separated `"name":value` fields) appended
+     * when not empty.
+     */
+    fun payload(serial: Long, now: Instant = Instant.now(), extra: String = ""): String {
         val notBefore = now.minus(Duration.ofDays(1)).truncatedTo(ChronoUnit.SECONDS)
         val expires = now.plus(Duration.ofDays(30)).truncatedTo(ChronoUnit.SECONDS)
-        return listOf(
-            "\"policy_version\":1",
-            "\"policy_serial\":$serial",
-            "\"org_id\":\"example.org\"",
-            "\"not_before\":\"$notBefore\"",
-            "\"expires\":\"$expires\"",
-        ).joinToString(",", "{", "}")
+        return (
+            listOf(
+                "\"policy_version\":1",
+                "\"policy_serial\":$serial",
+                "\"org_id\":\"example.org\"",
+                "\"not_before\":\"$notBefore\"",
+                "\"expires\":\"$expires\"",
+            ) + listOf(extra).filter { it.isNotEmpty() }
+            ).joinToString(",", "{", "}")
     }
 
     /** A policy file holding [payload], signed by [signer]. */
