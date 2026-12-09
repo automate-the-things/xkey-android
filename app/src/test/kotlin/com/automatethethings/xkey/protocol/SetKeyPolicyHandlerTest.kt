@@ -181,7 +181,7 @@ class SetKeyPolicyHandlerTest {
         coEvery { policyDao.putPolicyRow(any()) } answers { denial = firstArg<KeyPolicyEntity>().denial }
         coEvery { policyDao.setKeyPolicy(keyId, any()) } coAnswers { write(secondArg()) }
         mockkObject(KeyPolicyStore.Companion)
-        every { KeyPolicyStore.of(any(), any()) } answers {
+        every { KeyPolicyStore.of(any(), any(), any()) } answers {
             KeyPolicyStore(
                 policyDao,
                 object : KeyPolicyStore.Transactor {

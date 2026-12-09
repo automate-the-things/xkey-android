@@ -1535,7 +1535,7 @@ class KeyShareAuditTest {
         // The store on in-memory tables: a relaxed database's transaction never ends.
         val tables = com.automatethethings.xkey.storage.FakeKeyPolicyTables()
         mockkObject(com.automatethethings.xkey.storage.KeyPolicyStore.Companion)
-        every { com.automatethethings.xkey.storage.KeyPolicyStore.of(any(), any()) } returns
+        every { com.automatethethings.xkey.storage.KeyPolicyStore.of(any(), any(), any()) } returns
             tables.store(com.automatethethings.xkey.storage.KeyPolicyStore.KeyResolver { id, kind -> keystore.resolveKey(id, kind) })
         handler = RequestHandler(
             context = context,

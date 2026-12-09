@@ -105,7 +105,7 @@ class GenerateAfterFailedDeleteTest {
         mockkObject(XKeyDatabase.Companion)
         every { XKeyDatabase.getInstance(any()) } returns database
         mockkObject(KeyPolicyStore.Companion)
-        every { KeyPolicyStore.of(any(), any()) } answers { tables.store() }
+        every { KeyPolicyStore.of(any(), any(), any()) } answers { tables.store() }
 
         mockkObject(AuditLogger)
         every { AuditLogger.logFido2Registration(any(), any(), any(), any()) } just runs

@@ -1216,7 +1216,8 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
             val desktop = connectedDesktop()
                 ?: throw IllegalStateException("No desktop connected; pair and connect before a backup")
             Log.i(TAG, "Starting phone-initiated backup")
-            val result = RemoteBackupClient(desktop)
+            val policy = com.automatethethings.xkey.enterprise.enterprisePolicyFlow(applicationContext)
+            val result = RemoteBackupClient(desktop, enterprisePolicy = policy)
                 .createBackup(password, include, "phone-${System.currentTimeMillis()}")
             // A reply with no backup_id is stored under a generated id: hand
             // back that id, the one a restore can find.

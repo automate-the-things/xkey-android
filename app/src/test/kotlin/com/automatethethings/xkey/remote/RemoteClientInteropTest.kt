@@ -14,6 +14,7 @@
  */
 package com.automatethethings.xkey.remote
 
+import com.automatethethings.xkey.enterprise.noEnterprisePolicy
 import android.content.Context
 import com.automatethethings.xkey.protocol.ErrorCodes
 import com.automatethethings.xkey.protocol.ProtocolException
@@ -90,7 +91,7 @@ class RemoteClientInteropTest {
         router = BidirectionalMessageRouter(mockk<RequestHandler>())
         sender = ScriptedMessageSender(router)
         keyClient = RemoteKeyClient(desktopOf(sender, router), requestTimeoutMs = 5_000L)
-        syncClient = RemoteSyncClient(context, desktopOf(sender, router), requestTimeoutMs = 5_000L)
+        syncClient = RemoteSyncClient(context, desktopOf(sender, router), requestTimeoutMs = 5_000L, enterprisePolicy = noEnterprisePolicy())
     }
 
     @After
@@ -149,7 +150,7 @@ class RemoteClientInteropTest {
                 "remote.restoreBackup" to """{"success":true,"restored":[]}"""
             )
         )
-        val backupClient = RemoteBackupClient(desktopOf(sender, router), requestTimeoutMs = 5_000L)
+        val backupClient = RemoteBackupClient(desktopOf(sender, router), requestTimeoutMs = 5_000L, enterprisePolicy = noEnterprisePolicy())
 
         keyClient.listBackends()
         backupClient.restoreBackup(bytes("{}"), "pw".toCharArray())
@@ -165,8 +166,8 @@ class RemoteClientInteropTest {
     @Test
     fun `a backup reply resolves only the backup request in flight beside a sync`() = runTest {
         val holding = HoldingMessageSender()
-        val backupClient = RemoteBackupClient(desktopOf(holding, router), requestTimeoutMs = 5_000L)
-        val sync = RemoteSyncClient(context, desktopOf(holding, router), requestTimeoutMs = 5_000L)
+        val backupClient = RemoteBackupClient(desktopOf(holding, router), requestTimeoutMs = 5_000L, enterprisePolicy = noEnterprisePolicy())
+        val sync = RemoteSyncClient(context, desktopOf(holding, router), requestTimeoutMs = 5_000L, enterprisePolicy = noEnterprisePolicy())
 
         val restore = async { backupClient.restoreBackup(bytes("{}"), "pw".toCharArray()) }
         val certs = async { sync.syncTrustStore() }

@@ -14,6 +14,7 @@
  */
 package com.automatethethings.xkey.remote
 
+import com.automatethethings.xkey.enterprise.noEnterprisePolicy
 import android.content.Context
 import com.automatethethings.xkey.protocol.RequestHandler
 import com.automatethethings.xkey.sync.SyncEngine
@@ -78,7 +79,7 @@ class RemoteLocalRoutingTest {
     fun `remote key, sync and PIV requests go to the desktop and their replies return to the client`() = runTest {
         val session = desktopOf(desktop, router)
         val keys = RemoteKeyClient(session, requestTimeoutMs = 5_000L)
-        val sync = RemoteSyncClient(context, session, requestTimeoutMs = 5_000L)
+        val sync = RemoteSyncClient(context, session, requestTimeoutMs = 5_000L, enterprisePolicy = noEnterprisePolicy())
 
         assertEquals("k1", keys.listKeys("tpm2").single().keyId)
         assertEquals("desk-1", sync.syncStatus().deviceId)

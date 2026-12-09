@@ -1141,7 +1141,7 @@ class StreamPairingSessionRevocationTest {
         // transaction inline: a mock database has no Room transaction
         // executor, so withTransaction would never return.
         mockkObject(com.automatethethings.xkey.storage.KeyPolicyStore.Companion)
-        every { com.automatethethings.xkey.storage.KeyPolicyStore.of(any(), any()) } answers { tables.store() }
+        every { com.automatethethings.xkey.storage.KeyPolicyStore.of(any(), any(), any()) } answers { tables.store() }
         mockkObject(XKeyDatabase.Companion)
         every { XKeyDatabase.getInstance(any()) } returns database
         every { context.getSystemService(Context.KEYGUARD_SERVICE) } returns mockk<KeyguardManager>(relaxed = true)
