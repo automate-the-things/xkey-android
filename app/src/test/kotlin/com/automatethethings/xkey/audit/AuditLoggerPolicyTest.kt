@@ -121,4 +121,20 @@ class AuditLoggerPolicyTest {
         assertEquals(2L, details.getLong("serial"))
         assertTrue(entries(AuditOperationType.POLICY_APPLIED).isEmpty())
     }
+
+
+    @Test
+    fun originIsWrittenAsPeerOnlyWhenKnown() {
+        AuditLogger.logPolicyApplied(7L, "example.org", "DESKTOP_PUSH", "ab12", origin = "0a0b")
+        AuditLogger.logPolicyApplied(8L, "example.org", "USER_IMPORT", "ab12")
+        AuditLogger.logPolicyRefused("LOW_SERIAL", "DESKTOP_PUSH", 4L, origin = "0a0b")
+        AuditLogger.logPolicyRefused("LOW_SERIAL", "USER_IMPORT", 4L)
+
+        val applied = entries(AuditOperationType.POLICY_APPLIED)
+        assertEquals("0a0b", detailsOf(applied[0]).getString("peer"))
+        assertFalse(detailsOf(applied[1]).has("peer"))
+        val refused = entries(AuditOperationType.POLICY_REFUSED)
+        assertEquals("0a0b", detailsOf(refused[0]).getString("peer"))
+        assertFalse(detailsOf(refused[1]).has("peer"))
+    }
 }

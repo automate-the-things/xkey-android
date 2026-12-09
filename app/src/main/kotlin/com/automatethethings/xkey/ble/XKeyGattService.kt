@@ -407,7 +407,10 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
             sessionAuthManager = sessionAuthManager,
             pairedDeviceRepository = pairedDeviceRepository,
             pinManager = PinManager(PinSettingsRepository(this)),
-            pivKeyManager = PivKeyManager(XKeyDatabase.getInstance(this).pivSlotDao())
+            pivKeyManager = PivKeyManager(XKeyDatabase.getInstance(this).pivSlotDao()),
+            desktopPushPolicySource = com.automatethethings.xkey.enterprise.DesktopPushPolicySource(
+                com.automatethethings.xkey.enterprise.EnterprisePolicyStoreHolder.get(this)
+            )
         )
 
         // Initialize bidirectional message router for remote.* requests
