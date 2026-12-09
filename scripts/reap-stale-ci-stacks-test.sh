@@ -43,6 +43,9 @@ case ${cmd} in
     echo lockid ;;
   import) ;;
   inspect)
+    # STUB_HANG=<id>: an inspect of that container blocks, as one does behind
+    # another job's long docker cp into it on a host under I/O pressure.
+    for a in "$@"; do [ "${a}" = "${STUB_HANG:-}" ] && exec sleep 600; done
     fmt=$2
     shift 2
     case $1 in *image-lock) [ -s "${fix}/lockheld" ] && cat "${fix}/lockheld"; exit 0 ;; esac
@@ -204,6 +207,49 @@ runs=$((runs + 1))
 rc=0
 env PATH="${tmp}/bin:${PATH}" STUB_FIXTURE="${tmp}/fix" REAP_LOCK_WAIT=x "${REAPER}" "${PREFIX}" > /dev/null 2>&1 || rc=$?
 [ "${rc}" = 2 ] || fail "bad REAP_LOCK_WAIT: want exit 2, got ${rc}"
+
+# v6: an inspect that does not answer keeps its container, with a warning,
+# and the reaper goes on, exits 0 and ends inside its budget although the
+# inspect blocks for 600 s. The in-use list cannot be read either, so every
+# image is kept. Without the hang the same container is reaped (it was
+# eligible), and so is the image.
+hung_fixture() {
+	fixture "\
+h1 ${PREFIX}hang-1 created ${NEVER} $(ago $((4 * H))) - $(sha 1)
+c2 ${PREFIX}tc-2-1 created ${NEVER} $(ago $((4 * H))) - $(sha 2)" \
+		"$(sha 3) ${TC}:aaaa $(ago $((5 * H))) $((now - 5 * H)) ${TC}"
+}
+hung_fixture
+t0=${SECONDS}
+reap "hung inspect" "rm c2" REAP_IMAGE_REPOS="${TC}" REAP_CMD_TIMEOUT=2 STUB_HANG=h1
+secs=$((SECONDS - t0))
+[ "${secs}" -lt 60 ] || fail "hung inspect: the reaper took ${secs}s, not bounded by REAP_CMD_TIMEOUT=2"
+grep -q '^warn  container h1 kept (inspect failed or did not answer within 2s)' "${tmp}/out" \
+	|| fail "hung inspect: no kept-container warning: $(cat "${tmp}/out")"
+grep -q '^keep  every image (the images in use could not be listed' "${tmp}/out" \
+	|| fail "hung inspect: images not all kept: $(cat "${tmp}/out")"
+[ ! -e "${tmp}/fix/lockheld" ] || fail "hung inspect: the reaper left the image lock held"
+hung_fixture
+reap "hung inspect answered" "rm h1
+rm c2
+image rm ${TC}:aaaa" REAP_IMAGE_REPOS="${TC}"
+
+# v6: a spent budget starts nothing, warns once, takes no image lock and
+# exits 0; a REAP_CMD_TIMEOUT of 0 or not a number, and a REAP_BUDGET not a
+# number, are refused.
+hung_fixture
+reap "budget spent" "" REAP_IMAGE_REPOS="${TC}" REAP_BUDGET=0
+n=$(grep -c 'budget is spent' "${tmp}/out" || true)
+[ "${n}" = 1 ] || fail "budget spent: want one budget warning, got ${n}: $(cat "${tmp}/out")"
+grep -q '^keep  every image (the image lock was not free' "${tmp}/out" \
+	|| fail "budget spent: the image lock was taken or waited for: $(cat "${tmp}/out")"
+[ ! -e "${tmp}/fix/lockheld" ] || fail "budget spent: the image lock was taken"
+for bad in REAP_CMD_TIMEOUT=0 REAP_CMD_TIMEOUT=00 REAP_CMD_TIMEOUT=x REAP_CMD_TIMEOUT=-1 REAP_BUDGET=x; do
+	runs=$((runs + 1))
+	rc=0
+	env PATH="${tmp}/bin:${PATH}" STUB_FIXTURE="${tmp}/fix" "${bad}" "${REAPER}" "${PREFIX}" > /dev/null 2>&1 || rc=$?
+	[ "${rc}" = 2 ] || fail "${bad}: want exit 2, got ${rc}"
+done
 
 [ "${fails}" -eq 0 ] || { echo "reaper-test: ${fails} of ${runs} failed"; exit 1; }
 echo "reaper-test: all ${runs} passed"
