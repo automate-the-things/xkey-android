@@ -36,6 +36,9 @@ import com.automatethethings.xkey.crypto.BiometricLockoutException
 import com.automatethethings.xkey.crypto.BiometricRequiredException
 import com.automatethethings.xkey.crypto.DecryptionException
 import com.automatethethings.xkey.crypto.DeviceAttestationKey
+import com.automatethethings.xkey.enterprise.BootStateGate
+import com.automatethethings.xkey.enterprise.EffectivePolicy
+import com.automatethethings.xkey.enterprise.enterprisePolicyFlow
 import com.automatethethings.xkey.crypto.ECDHException
 import com.automatethethings.xkey.crypto.KeystoreCapabilities
 import com.automatethethings.xkey.crypto.EncryptionException
@@ -65,6 +68,8 @@ import com.automatethethings.xkey.crypto.publicKeySizeBits
 import com.automatethethings.xkey.crypto.generateMlDsaKeyAndCommit
 import com.automatethethings.xkey.crypto.createKeyAndCommit
 import com.automatethethings.xkey.crypto.signApprovedOnTurn
+import com.automatethethings.xkey.enterprise.DesktopPushPolicySource
+import com.automatethethings.xkey.enterprise.PushResult
 import com.automatethethings.xkey.remote.SharePermissionLedger
 import com.automatethethings.xkey.storage.KeyPolicyStore
 import com.automatethethings.xkey.storage.XKeyDatabase
@@ -83,6 +88,8 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import org.json.JSONObject
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
@@ -171,7 +178,8 @@ class RequestHandler private constructor(
     private val pivKeyManager: PivKeyManager?,
     userVerificationKey: UserVerificationKey?,
     private val userVerificationPrompt: UserVerificationPrompt?,
-    stubHandlers: Map<String, suspend (Request) -> Response>
+    stubHandlers: Map<String, suspend (Request) -> Response>,
+    private val desktopPushPolicySource: DesktopPushPolicySource? = null
 ) {
     constructor(
         context: Context,
@@ -182,7 +190,8 @@ class RequestHandler private constructor(
         pinManager: PinManager? = null,
         pivKeyManager: PivKeyManager? = null,
         userVerificationKey: UserVerificationKey? = null,
-        userVerificationPrompt: UserVerificationPrompt? = null
+        userVerificationPrompt: UserVerificationPrompt? = null,
+        desktopPushPolicySource: DesktopPushPolicySource? = null
     ) : this(
         context = context,
         keystoreManager = keystoreManager,
@@ -193,7 +202,8 @@ class RequestHandler private constructor(
         pivKeyManager = pivKeyManager,
         userVerificationKey = userVerificationKey,
         userVerificationPrompt = userVerificationPrompt,
-        stubHandlers = emptyMap()
+        stubHandlers = emptyMap(),
+        desktopPushPolicySource = desktopPushPolicySource
     )
 
     companion object {
@@ -221,7 +231,8 @@ class RequestHandler private constructor(
             pivKeyManager: PivKeyManager? = null,
             userVerificationKey: UserVerificationKey? = null,
             userVerificationPrompt: UserVerificationPrompt? = null,
-            stubHandlers: Map<String, suspend (Request) -> Response>
+            stubHandlers: Map<String, suspend (Request) -> Response>,
+            desktopPushPolicySource: DesktopPushPolicySource? = null
         ): RequestHandler = RequestHandler(
             context = context,
             keystoreManager = keystoreManager,
@@ -232,7 +243,8 @@ class RequestHandler private constructor(
             pivKeyManager = pivKeyManager,
             userVerificationKey = userVerificationKey,
             userVerificationPrompt = userVerificationPrompt,
-            stubHandlers = stubHandlers
+            stubHandlers = stubHandlers,
+            desktopPushPolicySource = desktopPushPolicySource
         )
 
         /** keyType of a key-use audit entry whose key has no stored metadata. */
@@ -399,7 +411,25 @@ class RequestHandler private constructor(
      * [deviceIdentity]. Lazy because minting the key is a hardware operation
      * that must not run until an attestation is actually asked for.
      */
-    private val deviceAttestationKey by lazy { DeviceAttestationKey() }
+    private val defaultDeviceAttestationKey by lazy { DeviceAttestationKey() }
+
+    /**
+     * The attestation key tests pin in place of [defaultDeviceAttestationKey];
+     * null (production) keeps the lazily built Keystore key.
+     */
+    @VisibleForTesting
+    internal var pinnedDeviceAttestationKey: DeviceAttestationKey? = null
+
+    private val deviceAttestationKey: DeviceAttestationKey
+        get() = pinnedDeviceAttestationKey ?: defaultDeviceAttestationKey
+
+    /**
+     * The security officer policy in force, read where a request is gated
+     * (the boot-state gate in [handleLocalAttestDevice]). Cold: nothing is
+     * built until it is collected. Tests may replace it.
+     */
+    @VisibleForTesting
+    internal var enterprisePolicy: Flow<EffectivePolicy> = enterprisePolicyFlow(context)
 
     /**
      * The key `local.verifyUser` signs with, never the DAK. Lazy
@@ -447,6 +477,7 @@ class RequestHandler private constructor(
         MethodNames.LOCAL_GET_KEY_INFO to ::handleLocalGetKeyInfo,
         MethodNames.LOCAL_DELETE_KEY to ::handleLocalDeleteKey,
         MethodNames.LOCAL_SET_KEY_POLICY to ::handleLocalSetKeyPolicy,
+        MethodNames.LOCAL_SET_POLICY to ::handleLocalSetPolicy,
         MethodNames.LOCAL_ATTEST_KEY to ::handleLocalAttestKey,
         MethodNames.LOCAL_ATTEST_DEVICE to ::handleLocalAttestDevice,
         MethodNames.LOCAL_VERIFY_USER to ::handleLocalVerifyUser,
@@ -912,7 +943,10 @@ class RequestHandler private constructor(
      * keeps its failed KEY_EXPORTED record, written where it is refused.) The row carries the requesting peer, the
      * request method and the refusal message, which names at most a key or
      * credential id, never key material or request data. Recording never
-     * changes the response.
+     * changes the response. One refusal is recorded where it is refused
+     * instead: the boot-state refusal in [handleLocalAttestDevice] answers
+     * [ErrorCodes.ATTESTATION_FAILED], which [dispatch] does not audit, so it
+     * writes its own single row.
      *
      * A refusal on a served connection (one with a [CallerSession]) that
      * authenticated no peer writes no row: every row names the caller's
@@ -4306,6 +4340,17 @@ class RequestHandler private constructor(
             )
         }
         val leafCert = certChain.first()
+        val (securityLevel, rootOfTrust) = parseAttestationExtension(leafCert)
+
+        // The enterprise policy's trusted boot states (phone_trusted_boot_keys):
+        // refused before anything is signed or bound, and audited here, since
+        // dispatch audits only OPERATION_DENIED.
+        val policy = withContext(Dispatchers.IO) { enterprisePolicy.first() }
+        BootStateGate.refusalReason(policy, rootOfTrust)?.let { reason ->
+            auditPolicyDenied(request.method, reason)
+            throw ProtocolException(reason, errorCode = ErrorCodes.ATTESTATION_FAILED)
+        }
+
         val fingerprint = AttestedKeyFingerprint.of(leafCert.encoded)
 
         val signature = try {
@@ -4323,8 +4368,6 @@ class RequestHandler private constructor(
                 errorCode = ErrorCodes.ATTESTATION_FAILED
             )
         }
-
-        val (securityLevel, rootOfTrust) = parseAttestationExtension(leafCert)
 
         bindFingerprintAtPairing(attestParams.purpose, fingerprint)
 
@@ -5697,6 +5740,51 @@ class RequestHandler private constructor(
             "$operation requires a confirmed peer identity",
             errorCode = ErrorCodes.OPERATION_DENIED
         )
+    }
+
+    /**
+     * Handle local.setPolicy: a paired desktop pushes a signed security
+     * officer policy.
+     *
+     * The desktop is a carrier only: the envelope's exact bytes go to the
+     * policy store, which verifies them against the pinned key and serial as
+     * for every carrier and alone decides whether they apply. A bad request is
+     * refused before the store is reached. A refusal names the reason only,
+     * never the pinned key or the serial in force, and is audited by the
+     * store (with the pushing desktop), not again here.
+     */
+    private suspend fun handleLocalSetPolicy(request: Request): Response {
+        val params = request.params
+            ?: throw ProtocolException("Missing parameters", errorCode = ErrorCodes.INVALID_PARAMS)
+        val policyParams = LocalSetPolicyParams.fromJson(params)
+        val peer = requirePairedPeer("Setting the enterprise policy")
+        val source = desktopPushPolicySource ?: throw ProtocolException(
+            "Enterprise policy is not available on this transport",
+            errorCode = ErrorCodes.FEATURE_UNAVAILABLE
+        )
+        val result = when (
+            val outcome = source.applyPushedPolicy(
+                policyParams.envelope.toByteArray(Charsets.UTF_8),
+                peer,
+                policyParams.soKeySpki
+            )
+        ) {
+            is PushResult.Applied -> JSONObject().apply {
+                put("applied", true)
+                put("policySerial", outcome.serial)
+                put("keyRotated", outcome.rotated)
+            }
+            is PushResult.Unchanged -> JSONObject().apply {
+                put("applied", false)
+                put("unchanged", true)
+                outcome.serial?.let { put("policySerial", it) }
+            }
+            is PushResult.Refused -> throw ProtocolException(
+                "Policy refused: ${outcome.reason.name}",
+                errorCode = ErrorCodes.OPERATION_DENIED
+            )
+        }
+        return Response.success(request.id, result)
     }
 
     /**

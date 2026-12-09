@@ -11,13 +11,13 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
 import java.nio.ByteBuffer
-import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.security.GeneralSecurityException
 import java.security.KeyStore
 import java.security.KeyStoreException
 import java.time.Clock
+import java.util.concurrent.ConcurrentHashMap
 import javax.crypto.Cipher
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
@@ -29,9 +29,21 @@ import kotlinx.coroutines.sync.withLock
 
 /** Where the store reports each apply, refusal and key rotation. */
 interface PolicyAuditSink {
-    fun applied(serial: Long, orgId: String, source: PolicySourceKind, keyId: String)
+    /** [origin] names who delivered the policy (a pushing desktop's key hex), when the carrier knows. */
+    fun applied(
+        serial: Long,
+        orgId: String,
+        source: PolicySourceKind,
+        keyId: String,
+        origin: String? = null,
+    )
 
-    fun refused(reason: RefusalReason, source: PolicySourceKind, serial: Long?)
+    fun refused(
+        reason: RefusalReason,
+        source: PolicySourceKind,
+        serial: Long?,
+        origin: String? = null,
+    )
 
     fun keyRotated(fromKeyId: String, toKeyId: String, serial: Long)
 
@@ -40,11 +52,20 @@ interface PolicyAuditSink {
 
     /** The app's audit log. */
     object Default : PolicyAuditSink {
-        override fun applied(serial: Long, orgId: String, source: PolicySourceKind, keyId: String) =
-            AuditLogger.logPolicyApplied(serial, orgId, source.name, keyId)
+        override fun applied(
+            serial: Long,
+            orgId: String,
+            source: PolicySourceKind,
+            keyId: String,
+            origin: String?,
+        ) = AuditLogger.logPolicyApplied(serial, orgId, source.name, keyId, origin)
 
-        override fun refused(reason: RefusalReason, source: PolicySourceKind, serial: Long?) =
-            AuditLogger.logPolicyRefused(reason.name, source.name, serial)
+        override fun refused(
+            reason: RefusalReason,
+            source: PolicySourceKind,
+            serial: Long?,
+            origin: String?,
+        ) = AuditLogger.logPolicyRefused(reason.name, source.name, serial, origin)
 
         override fun keyRotated(fromKeyId: String, toKeyId: String, serial: Long) =
             AuditLogger.logPolicyKeyRotated(fromKeyId, toKeyId, serial)
@@ -109,8 +130,10 @@ class EnterprisePolicyStore(
         data object Broken : Loaded
     }
 
-    private val mutex = Mutex()
-    private val keyStore: KeyStore = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
+    /** Shared by every store on this file, so one apply at a time reads and writes it. */
+    private val mutex = lockOf(file)
+    /** Opened on first use, inside [load], so a Keystore that fails reads as unreadable. */
+    private val keyStore: KeyStore by lazy { KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) } }
 
     private var loaded: Loaded = load()
 
@@ -136,15 +159,24 @@ class EnterprisePolicyStore(
      * with no write and no audit entry, so a carrier may deliver the same
      * policy at every start. While the store is unreadable every apply is
      * refused ([RefusalReason.STORE_UNREADABLE]) and nothing is written.
+     *
+     * Every store on the same file in this process shares one lock, and each
+     * apply re-reads the record under it, so a store that loaded an older
+     * record cannot write a lower serial over a higher one.
      */
     suspend fun applyPolicy(
         bytes: ByteArray,
         source: PolicySourceKind,
         managedPin: ByteArray?,
         offeredKey: ByteArray? = null,
+        origin: String? = null,
     ): ApplyResult = mutex.withLock {
+        // Another store on this file may have written since this one loaded:
+        // check the serial against the record on disk, not a cached copy.
+        loaded = load()
+        state.value = effectiveOf(loaded)
         val current = when (val now = loaded) {
-            Loaded.Broken -> return refuse(RefusalReason.STORE_UNREADABLE, source, null)
+            Loaded.Broken -> return refuse(RefusalReason.STORE_UNREADABLE, source, null, origin)
             Loaded.Empty -> null
             is Loaded.Ok -> now.record
         }
@@ -154,29 +186,51 @@ class EnterprisePolicyStore(
             bytes, current?.pin, managedPin, offeredKey, current?.serial, clock.instant()
         )
         val accepted = when (verified) {
-            is VerifyResult.Refused -> return refuse(verified.reason, source, verified.serial)
+            is VerifyResult.Refused -> return refuse(verified.reason, source, verified.serial, origin)
             is VerifyResult.Accepted -> verified
         }
         val policy = accepted.policy
         val record = Record(accepted.rotatedTo ?: accepted.key, policy.policySerial, bytes.copyOf(), policy)
         try {
             write(record)
-        } catch (e: IOException) {
-            return refuse(RefusalReason.STORE_WRITE_FAILED, source, policy.policySerial)
-        } catch (e: GeneralSecurityException) {
-            return refuse(RefusalReason.STORE_WRITE_FAILED, source, policy.policySerial)
+        } catch (e: Exception) {
+            // Any failure, a Keystore ProviderException included, keeps the record in place.
+            return refuse(RefusalReason.STORE_WRITE_FAILED, source, policy.policySerial, origin)
         }
         loaded = Loaded.Ok(record)
         state.value = EffectivePolicy.Applied(policy)
 
-        audit.applied(policy.policySerial, policy.orgId, source, accepted.key.keyId)
+        audit.applied(policy.policySerial, policy.orgId, source, accepted.key.keyId, origin)
         accepted.replacedPin?.let { audit.pinReplaced(it.keyId, accepted.key.keyId, policy.policySerial, source) }
         accepted.rotatedTo?.let { audit.keyRotated(accepted.key.keyId, it.keyId, policy.policySerial) }
         ApplyResult.Applied(policy, rotated = accepted.rotatedTo != null)
     }
 
-    private fun refuse(reason: RefusalReason, source: PolicySourceKind, serial: Long?): ApplyResult {
-        audit.refused(reason, source, serial)
+    /**
+     * What [applyPolicy] would do with [bytes] now, from any carrier with no
+     * managed pin: the same verification against the stored pin and serial at
+     * the clock's now, under the same lock. It writes nothing, changes no
+     * state and audits nothing. [offeredKey] counts only when no pin is
+     * stored. Bytes identical to the policy in force are refused
+     * [RefusalReason.LOW_SERIAL], since their serial is not above its own.
+     */
+    suspend fun previewPolicy(bytes: ByteArray, offeredKey: ByteArray?): PolicyPreview = mutex.withLock {
+        val current = when (val now = loaded) {
+            Loaded.Broken -> return PolicyPreview.Refused(RefusalReason.STORE_UNREADABLE)
+            Loaded.Empty -> null
+            is Loaded.Ok -> now.record
+        }
+        if (current != null && current.envelope.contentEquals(bytes)) {
+            return PolicyPreview.Refused(RefusalReason.LOW_SERIAL, current.serial)
+        }
+        when (val verified = PolicyEnvelopeVerifier.verify(bytes, current?.pin, null, offeredKey, current?.serial, clock.instant())) {
+            is VerifyResult.Refused -> PolicyPreview.Refused(verified.reason, verified.serial)
+            is VerifyResult.Accepted -> PolicyPreview.Accepted(verified.policy, verified.key.keyId, firstPin = current == null)
+        }
+    }
+
+    private fun refuse(reason: RefusalReason, source: PolicySourceKind, serial: Long?, origin: String?): ApplyResult {
+        audit.refused(reason, source, serial, origin)
         return ApplyResult.Refused(reason)
     }
 
@@ -210,9 +264,8 @@ class EnterprisePolicyStore(
                 ?: return Loaded.Broken
             generations.filter { it != newest }.forEach(::deleteKeyQuietly)
             Loaded.Ok(record)
-        } catch (e: IOException) {
-            Loaded.Broken
-        } catch (e: GeneralSecurityException) {
+        } catch (e: Exception) {
+            // Any failure, a Keystore ProviderException included, fails closed.
             Loaded.Broken
         }
     }
@@ -220,7 +273,8 @@ class EnterprisePolicyStore(
     /**
      * Seals [record] under a new generation key and moves it into place, then
      * deletes every older generation key. On failure the new key and the
-     * temporary file are removed and the record in place is untouched.
+     * temporary file are removed and the record in place is untouched. The
+     * rename is atomic or the write fails: there is no copy-and-delete fallback.
      */
     private fun write(record: Record) {
         val previous = generations()
@@ -249,12 +303,9 @@ class EnterprisePolicyStore(
 
     private fun tmpFile(): File = File(file.absoluteFile.parentFile, file.name + TMP_SUFFIX)
 
+    /** Renames [tmp] over the record atomically; with no atomic rename it throws and nothing moves. */
     private fun moveIntoPlace(tmp: File) {
-        try {
-            Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
-        } catch (e: AtomicMoveNotSupportedException) {
-            Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING)
-        }
+        Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
     }
 
     /** The generation of every policy store key in the Keystore. */
@@ -321,6 +372,18 @@ class EnterprisePolicyStore(
         private const val GCM_TAG_BITS = 128
         private const val TMP_SUFFIX = ".tmp"
         private const val HEADER_BYTES = 2 * Long.SIZE_BYTES
+
+        /** One lock per record file in this process, keyed by its canonical path. */
+        private val fileLocks = ConcurrentHashMap<String, Mutex>()
+
+        private fun lockOf(file: File): Mutex {
+            val path = try {
+                file.canonicalPath
+            } catch (e: IOException) {
+                file.absolutePath
+            }
+            return fileLocks.computeIfAbsent(path) { Mutex() }
+        }
 
         /** The Keystore alias of the policy store key of [generation]. */
         private fun aliasOf(generation: Long) = KeystoreAeadCipher.ENTERPRISE_POLICY_ALIAS_PREFIX + generation

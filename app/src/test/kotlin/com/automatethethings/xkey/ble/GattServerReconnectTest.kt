@@ -229,6 +229,24 @@ class GattServerReconnectTest {
         coVerify(exactly = 1) { requestHandler.handleRawRequest(any<ByteArray>()) }
     }
 
+
+    /** A policy push before pairing.confirm is refused by the gate, never handled. */
+    @Test
+    fun aPolicyPushBeforePairingConfirmIsRefused() = runBlocking<Unit> {
+        coEvery { callback.onPairingConfirmationRequired(any(), any(), any()) } returns true
+        val desktop = NoiseInitiatorSession(randomKey())
+        val keyHex = desktop.getLocalStaticPublicKey().hex()
+        val fragments = captureFragments()
+
+        reconnect(desktop, claimedPeerKeyHex = keyHex)
+
+        val push = """{"jsonrpc":"2.0","id":6,"method":"local.setPolicy","params":{"envelope":"{}"}}"""
+        call("handleApplicationMessage", device, desktop.encrypt(push.toByteArray()))
+        coVerify(exactly = 0) { requestHandler.handleRawRequest(any<ByteArray>()) }
+        val refusal = JSONObject(String(desktop.decrypt(reassemble(fragments).single())))
+        assertEquals(ErrorCodes.PAIRING_REQUIRED, refusal.getJSONObject("error").getInt("code"))
+    }
+
     /**
      * A server built without a paired-device repository cannot approve a
      * peer, so it serves nothing: requests are refused and pairing.confirm is
