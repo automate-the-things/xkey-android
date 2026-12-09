@@ -9,6 +9,8 @@ describes the design, components and data flow; `engineering.md`, where a
 folder has one, is the implementation contract. `plans/` holds one plan per
 issue, written by the branch that worked on it.
 
+Where the phone sits in the stack: [stack](stack/architecture.md).
+
 ## Pairing and transports
 
 - [noise-pairing](noise-pairing/architecture.md): the identity exchange, the Noise_XX handshake, the JSON-RPC base methods and the pairing approval flow.
