@@ -21,6 +21,7 @@ import android.os.Looper
 import android.util.Log
 import com.automatethethings.xkey.crypto.KeystoreManager
 import com.automatethethings.xkey.crypto.SyncCodec
+import com.automatethethings.xkey.enterprise.withNoEnterprisePolicy
 import com.automatethethings.xkey.storage.XKeyDatabase
 import io.mockk.every
 import io.mockk.mockk
@@ -103,7 +104,7 @@ class BackupHandlerWireTest {
             sessionAuthManager = null,
             pairedDeviceRepository = null,
             pinManager = mockk(relaxed = true)
-        )
+        ).withNoEnterprisePolicy()
         // The app lock starts locked, and locked it refuses these requests.
         unlockAppLockForTest()
     }
