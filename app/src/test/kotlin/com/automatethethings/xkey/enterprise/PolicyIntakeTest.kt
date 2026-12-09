@@ -19,10 +19,14 @@ import org.junit.Test
 internal class RecordingPolicyAudit : PolicyAuditSink {
     val refusals = mutableListOf<Triple<RefusalReason, PolicySourceKind, Long?>>()
 
+    /** The origin of each refusal, in the order of [refusals]. */
+    val origins = mutableListOf<String?>()
+
     override fun applied(serial: Long, orgId: String, source: PolicySourceKind, keyId: String, origin: String?) = Unit
 
     override fun refused(reason: RefusalReason, source: PolicySourceKind, serial: Long?, origin: String?) {
         refusals += Triple(reason, source, serial)
+        origins += origin
     }
 
     override fun keyRotated(fromKeyId: String, toKeyId: String, serial: Long) = Unit
@@ -30,14 +34,21 @@ internal class RecordingPolicyAudit : PolicyAuditSink {
 
 /** A store import call that records each call and answers [result]. */
 internal class RecordingStoreImport(var result: ApplyResult = ApplyResult.Unchanged) {
-    class Call(val bytes: ByteArray, val kind: PolicySourceKind, val pin: ByteArray?, val key: ByteArray?)
+    class Call(
+        val bytes: ByteArray,
+        val kind: PolicySourceKind,
+        val pin: ByteArray?,
+        val key: ByteArray?,
+        val origin: String? = null,
+    )
 
     val calls = mutableListOf<Call>()
 
-    val call: suspend (ByteArray, PolicySourceKind, ByteArray?, ByteArray?) -> ApplyResult = { bytes, kind, pin, key ->
-        calls += Call(bytes, kind, pin, key)
-        result
-    }
+    val call: suspend (ByteArray, PolicySourceKind, ByteArray?, ByteArray?, String?) -> ApplyResult =
+        { bytes, kind, pin, key, origin ->
+            calls += Call(bytes, kind, pin, key, origin)
+            result
+        }
 }
 
 class PolicyIntakeTest {

@@ -189,6 +189,38 @@ class DesktopPushPolicySourceTest {
     }
 
     @Test
+    fun pushGoesThroughTheIntakeWithThePeer() {
+        val imports = RecordingStoreImport()
+        val audit = RecordingPolicyAudit()
+        val source = DesktopPushPolicySource(store(newFile("p")), PolicyIntake(imports.call, audit))
+        val bytes = sign(payload(3), soKey)
+
+        assertEquals(PushResult.Unchanged(null), source.push(bytes))
+
+        assertEquals(1, imports.calls.size)
+        val call = imports.calls.single()
+        assertArrayEquals(bytes, call.bytes)
+        assertEquals(PolicySourceKind.DESKTOP_PUSH, call.kind)
+        assertEquals(null, call.pin)
+        assertArrayEquals(spki(soKey), call.key)
+        assertEquals(peer, call.origin)
+    }
+
+    @Test
+    fun malformedPushIsRefusedAtTheIntake() {
+        val imports = RecordingStoreImport()
+        val audit = RecordingPolicyAudit()
+        val source = DesktopPushPolicySource(store(newFile("p")), PolicyIntake(imports.call, audit))
+
+        val result = source.push("{\"payload\":".toByteArray(Charsets.UTF_8))
+
+        assertEquals(PushResult.Refused(RefusalReason.BAD_FORMAT), result)
+        assertTrue(imports.calls.isEmpty())
+        assertEquals(listOf(Triple(RefusalReason.BAD_FORMAT, PolicySourceKind.DESKTOP_PUSH, null)), audit.refusals)
+        assertEquals(listOf<String?>(peer), audit.origins)
+    }
+
+    @Test
     fun auditsApplyAndRefusalWithThePeer() {
         val source = DesktopPushPolicySource(store(newFile("p")))
         source.push(sign(payload(3), soKey))

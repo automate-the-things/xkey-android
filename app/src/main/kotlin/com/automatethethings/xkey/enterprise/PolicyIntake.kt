@@ -14,15 +14,15 @@ import java.nio.charset.CodingErrorAction
  * passes everything else to the store unchanged. It never reads the payload:
  * verification, pinning, the serial and the audit of an apply are the store's.
  *
- * @param storeImport The store's import call: bytes, source, managed pin and
- *   offered key in, the store's result out.
+ * @param storeImport The store's import call: bytes, source, managed pin,
+ *   offered key and origin in, the store's result out.
  * @param audit Where a refusal made here is reported.
  * @param storePreview The store's preview call: bytes and offered key in,
  *   what an apply would do out. Without a store it refuses everything.
  * @param trustAnchor Where a carrier's offered key comes from; never the user.
  */
 class PolicyIntake(
-    private val storeImport: suspend (ByteArray, PolicySourceKind, ByteArray?, ByteArray?) -> ApplyResult,
+    private val storeImport: suspend (ByteArray, PolicySourceKind, ByteArray?, ByteArray?, String?) -> ApplyResult,
     private val audit: PolicyAuditSink = PolicyAuditSink.Default,
     private val storePreview: suspend (ByteArray, ByteArray?) -> PolicyPreview =
         { _, _ -> PolicyPreview.Refused(RefusalReason.NO_KEY) },
@@ -49,19 +49,22 @@ class PolicyIntake(
     /**
      * Hands [delivery] from the carrier [kind] to the store and returns the
      * store's result, or refuses it as [RefusalReason.BAD_FORMAT] (audited
-     * once) without calling the store when it is not a policy file.
+     * once) without calling the store when it is not a policy file. [origin]
+     * names who delivered it (a pushing desktop's key hex), when the carrier
+     * knows, and goes into the audit entry of the apply or refusal.
      */
-    suspend fun submitPolicy(kind: PolicySourceKind, delivery: PolicyDelivery): ApplyResult {
-        if (!isPolicyFile(delivery.bytes)) return refuseMalformed(kind, RefusalReason.BAD_FORMAT)
-        return storeImport(delivery.bytes, kind, delivery.managedPin, delivery.offeredKey)
+    suspend fun submitPolicy(kind: PolicySourceKind, delivery: PolicyDelivery, origin: String? = null): ApplyResult {
+        if (!isPolicyFile(delivery.bytes)) return refuseMalformed(kind, RefusalReason.BAD_FORMAT, origin)
+        return storeImport(delivery.bytes, kind, delivery.managedPin, delivery.offeredKey, origin)
     }
 
     /**
      * Refuses a delivery the carrier [kind] could not read, such as a
-     * malformed managed pin or key: audits [reason] once and returns it.
+     * malformed managed pin or key: audits [reason] once, with [origin], and
+     * returns it.
      */
-    fun refuseMalformed(kind: PolicySourceKind, reason: RefusalReason): ApplyResult {
-        audit.refused(reason, kind, null)
+    fun refuseMalformed(kind: PolicySourceKind, reason: RefusalReason, origin: String? = null): ApplyResult {
+        audit.refused(reason, kind, null, origin)
         return ApplyResult.Refused(reason)
     }
 
@@ -77,7 +80,7 @@ class PolicyIntake(
             audit: PolicyAuditSink = PolicyAuditSink.Default,
             trustAnchor: TrustAnchorSource = StoredPinTrustAnchor,
         ): PolicyIntake = PolicyIntake(
-            { bytes, kind, pin, key -> store.applyPolicy(bytes, kind, pin, key) },
+            { bytes, kind, pin, key, origin -> store.applyPolicy(bytes, kind, pin, key, origin) },
             audit,
             { bytes, key -> store.previewPolicy(bytes, key) },
             trustAnchor,
