@@ -15,6 +15,7 @@
 package com.automatethethings.xkey.remote
 
 import com.automatethethings.xkey.enterprise.noEnterprisePolicy
+import com.automatethethings.xkey.enterprise.readEnterprisePolicyInline
 import android.content.Context
 import android.net.Uri
 import com.automatethethings.xkey.audit.AuditLogDao
@@ -727,6 +728,9 @@ class RemoteSyncClientTest {
 
     @Test
     fun `a status request beside a sync from another client on one router gets its own id and reply`() = runTest {
+        // The sync's policy check runs on the test thread, so runCurrent()
+        // has sent the store request before the status request is made.
+        readEnterprisePolicyInline()
         stubIdleEngine()
         sender.neverReply()
         // XKeyGattService builds a fresh client for desktopSyncStatus while

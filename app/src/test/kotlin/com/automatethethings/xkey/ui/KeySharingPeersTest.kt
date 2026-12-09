@@ -1127,6 +1127,8 @@ class KeySharingPeersTest {
      */
     @Test
     fun aDismissedSheetsUnsavedPolicyDenialIsRetriedAndShownUntilDurable() = runTest {
+        // The policy check runs on the test thread, so runCurrent() orders it.
+        readEnterprisePolicyInline()
         rows(KEY to PEER_A)
         tables.failing += setOf("setKeyPolicy", "putPolicyRow")
         val peers = peersOf()
