@@ -154,8 +154,9 @@ policy:
 The desktop ignores the `phone_*` fields. The phone ignores desktop-only fields
 (`allowed_backends`, `storage_type`, `extension_*`, `api_explorer_*`). Shared
 fields such as the PIN rules, `fido2_always_uv` and `attestation_mode` apply on
-both. Unknown fields are ignored on both sides, so either side can add fields
-first. E2 keeps the two parsers in step: one golden fixture, parsed by a unit
+both. The phone refuses a policy with an unknown `phone_*` field, because a
+restriction it cannot enforce must not pass as applied; other unknown fields
+are ignored on both sides, so either side can add its own fields first. E2 keeps the two parsers in step: one golden fixture, parsed by a unit
 test in each repository.
 
 The fixture is `app/src/test/resources/enterprise-policy/golden-policy.json`:

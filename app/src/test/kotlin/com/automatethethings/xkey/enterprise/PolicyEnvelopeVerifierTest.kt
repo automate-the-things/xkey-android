@@ -264,6 +264,13 @@ class PolicyEnvelopeVerifierTest {
     }
 
     @Test
+    fun `a signed payload with an unknown phone field is a bad format`() {
+        val extra = "\"phone_allow_ble\":true,\"phone_future_restriction\":true"
+
+        assertEquals(RefusalReason.BAD_FORMAT, refusal(verify(sign(payload(7, extra = extra), soKey))))
+    }
+
+    @Test
     fun `a pinned key compares by content and hides its bytes`() {
         val a = PinnedKey(spki(soKey))
         val b = PinnedKey(spki(soKey).copyOf())
