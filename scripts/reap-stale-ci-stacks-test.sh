@@ -78,7 +78,10 @@ case ${cmd} in
         while read -r id ref created tagged _; do
           [ "${ref}" = "$3" ] || [ "${id}" = "$3" ] || continue
           case $2 in
-            *LastTagTime*) date -u -d "@${tagged}" '+%Y-%m-%d %H:%M:%S.25 +0000 UTC' ;;
+            # A tagged column of timeout exits 124, as timeout does; empty prints nothing.
+            *LastTagTime*)
+              case ${tagged} in timeout) exit 124 ;; empty) exit 0 ;; esac
+              date -u -d "@${tagged}" '+%Y-%m-%d %H:%M:%S.25 +0000 UTC' ;;
             *) echo "${id} ${created}" ;;
           esac
           exit 0
@@ -249,6 +252,19 @@ for bad in REAP_CMD_TIMEOUT=0 REAP_CMD_TIMEOUT=00 REAP_CMD_TIMEOUT=x REAP_CMD_TI
 	rc=0
 	env PATH="${tmp}/bin:${PATH}" STUB_FIXTURE="${tmp}/fix" "${bad}" "${REAPER}" "${PREFIX}" > /dev/null 2>&1 || rc=$?
 	[ "${rc}" = 2 ] || fail "${bad}: want exit 2, got ${rc}"
+done
+
+# v6: a tag-time inspect that times out (exit 124) or prints nothing keeps
+# its image, which an empty time would otherwise date to midnight today;
+# the reaper goes on to the next image.
+for how in timeout empty; do
+	fixture "" "\
+$(sha 1) ${TC}:aaaa $(ago $((5 * H))) ${how} ${TC}
+$(sha 2) ${TC}:bbbb $(ago $((5 * H))) $((now - 5 * H)) ${TC}"
+	reap "tag time ${how}" "image rm ${TC}:bbbb" REAP_IMAGE_REPOS="${TC}"
+	grep -q "^keep  image ${TC}:aaaa (docker image inspect gave no tag time" "${tmp}/out" \
+		|| fail "tag time ${how}: no keep line for ${TC}:aaaa: $(cat "${tmp}/out")"
+	! grep -q "image rm ${TC}:aaaa" "${tmp}/fix/log" || fail "tag time ${how}: ${TC}:aaaa was removed"
 done
 
 [ "${fails}" -eq 0 ] || { echo "reaper-test: ${fails} of ${runs} failed"; exit 1; }

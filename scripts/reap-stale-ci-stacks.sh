@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Remove this repo's stale CI compose stacks, containers, leases and idle images on a long-lived runner host, under the daemon image lock. Usage: scripts/reap-stale-ci-stacks.sh <prefix> [min-age-seconds]
 # REAP_DRY_RUN=1 prints what would go; a failed removal never fails the job.
-# v6: every docker call runs under REAP_CMD_TIMEOUT seconds (default 30), and no new item starts and the image-lock wait stops once REAP_BUDGET seconds (default 300) have passed, since a docker inspect can block for as long as another job's docker cp holds the container; a container not inspected in time is kept, what the budget leaves is the next job's reap, and either is a warning: the reaper exits 0.
+# v6: every docker call runs under REAP_CMD_TIMEOUT seconds (default 30), and no new item starts and the image-lock wait stops once REAP_BUDGET seconds (default 300) have passed, since a docker inspect can block for as long as another job's docker cp holds the container; a container not inspected in time is kept, what the budget leaves is the next job's reap, and either is a warning: the reaper exits 0. An image whose tag time is not read in time, or is empty, is kept.
 set -u
 
 prefix=${1:-}
@@ -159,7 +159,7 @@ in_use=' '
 # reap_image <ref>: remove the image <ref> (a tag, or an untagged image's ID)
 # when no container uses it and its last use is REAP_IMAGE_MIN_AGE ago.
 reap_image() {
-  local id='' created='' tagged t
+  local id='' created='' tagged frac t
   read -r id created < <(dk image inspect -f '{{.Id}} {{.Created}}' "$1" 2>/dev/null)
   if [ -z "$id" ] || [ -z "$created" ]; then
     echo "keep  image $1 (docker image inspect gave no id)"
@@ -170,9 +170,20 @@ reap_image() {
     return 0 ;;
   esac
   t=$(date -d "$created" +%s 2>/dev/null) || return 0
+  # v6: no pipe, so a tag-time inspect that fails or times out is seen; an
+  # empty value would read as midnight today under date -d, so it keeps the
+  # image, and so does a tag time date cannot read.
+  if ! tagged=$(dk image inspect -f '{{.Metadata.LastTagTime}}' "$1" 2>/dev/null) || [ -z "$tagged" ]; then
+    echo "keep  image $1 (docker image inspect gave no tag time within ${cmd_timeout}s)"
+    return 0
+  fi
   # date -d takes the tag time without fraction and zone; a never-tagged image reports a large negative time.
-  tagged=$(dk image inspect -f '{{.Metadata.LastTagTime}}' "$1" 2>/dev/null | sed -E 's/\.[0-9]+//; s/ [A-Z]+$//')
-  tagged=$(date -d "$tagged" +%s 2>/dev/null) || tagged=
+  case $tagged in *.*) frac=${tagged#*.}; tagged=${tagged%%.*}${frac#"${frac%%[!0-9]*}"} ;; esac
+  case ${tagged##* } in '' | *[!A-Z]*) ;; *) tagged=${tagged% *} ;; esac
+  if ! tagged=$(date -d "$tagged" +%s 2>/dev/null) || [ -z "$tagged" ]; then
+    echo "keep  image $1 (its tag time could not be read)"
+    return 0
+  fi
   case $tagged in ''|*[!0-9]*) ;; *) [ "$tagged" -le "$t" ] || t=$tagged ;; esac
   if [ $((now - t)) -lt "$image_min_age" ]; then
     echo "keep  image $1 (created or tagged within ${image_min_age}s)"
