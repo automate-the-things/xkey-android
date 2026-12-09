@@ -16,6 +16,12 @@ package com.automatethethings.xkey.backup
 
 import android.content.Context
 import com.automatethethings.xkey.crypto.SyncCodec
+import com.automatethethings.xkey.enterprise.EffectivePolicy
+import com.automatethethings.xkey.enterprise.EnterprisePolicyGate
+import com.automatethethings.xkey.enterprise.PolicyLockedException
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.runBlocking
 import java.io.DataInputStream
 import java.io.EOFException
 import java.io.File
@@ -92,8 +98,20 @@ import java.nio.file.StandardCopyOption
  * [createdAtMillis]: an unreadable backup is never treated as absent, so a
  * restore without an id cannot silently fall back to an older backup.
  */
-class BackupStore(context: Context, private val clock: () -> Long = System::currentTimeMillis) {
+class BackupStore(
+    context: Context,
+    private val clock: () -> Long = System::currentTimeMillis,
+    enterprisePolicy: Flow<EffectivePolicy> = flowOf(EffectivePolicy.None),
+    auditRefusals: Boolean = true,
+) {
     private val dir: File = File(context.filesDir, "backups").apply { mkdirs() }
+
+    /**
+     * Refuses [store] when the enterprise policy forbids desktop backups
+     * (`phone_allow_desktop_backup`). A caller that writes its own
+     * POLICY_DENIED row for the refusal passes `auditRefusals = false`.
+     */
+    private val policyGate = EnterprisePolicyGate(enterprisePolicy, auditRefusals)
 
     private var migrated = false
 
@@ -113,8 +131,16 @@ class BackupStore(context: Context, private val clock: () -> Long = System::curr
      * Store a backup blob. If [backupId] is blank a unique id is generated.
      * Returns the id under which the blob was stored. Storing an existing id
      * again replaces it and makes it the latest backup.
+     *
+     * @throws PolicyLockedException if the enterprise policy forbids desktop
+     *   backups; nothing is written.
      */
-    fun store(backupId: String, data: ByteArray): String = synchronized(LOCK) {
+    fun store(backupId: String, data: ByteArray): String {
+        runBlocking { policyGate.checkDesktopBackup() }
+        return storeAllowed(backupId, data)
+    }
+
+    private fun storeAllowed(backupId: String, data: ByteArray): String = synchronized(LOCK) {
         migrateLegacyRecords()
         var sequence = nextSequence()
         val now = clock()
