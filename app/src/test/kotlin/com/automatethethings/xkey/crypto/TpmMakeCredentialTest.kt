@@ -175,7 +175,7 @@ class TpmMakeCredentialTest {
 
     @Test
     fun `id object matches the go-tpm reference composition`() {
-        val actual = TpmMakeCredential.idObject(katName, katCredential, katSeed)
+        val actual = TpmMakeCredential.idObject(katName, katCredential, katSeed, TpmAlg.SHA256, 128)
         assertEquals(katIdObject, bytesToHex(actual))
     }
 
@@ -546,6 +546,81 @@ class TpmMakeCredentialTest {
             TpmMakeCredential.makeWithEphemeral(
                 ek.public as ECPublicKey, name, ByteArray(32), fixedEphemeral("secp256r1")
             )
+        }
+    }
+
+    // ---------------------------------------------------------------
+    // EK profile: the TCG EK Credential Profile template of the key
+    // ---------------------------------------------------------------
+
+    @Test
+    fun `the EK profile follows the TCG template of each accepted key`() {
+        val cases = listOf(
+            TpmTestStructures.generateRsaKeyPair(2048) to (TpmAlg.SHA256 to 128),
+            TpmTestStructures.generateRsaKeyPair(3072) to (TpmAlg.SHA384 to 256),
+            TpmTestStructures.generateEcKeyPair("secp256r1") to (TpmAlg.SHA256 to 128),
+            TpmTestStructures.generateEcKeyPair("secp384r1") to (TpmAlg.SHA384 to 256),
+            TpmTestStructures.generateEcKeyPair("secp521r1") to (TpmAlg.SHA512 to 256)
+        )
+        for ((keys, expected) in cases) {
+            val profile = TpmMakeCredential.ekProfile(keys.public)
+            assertEquals(keys.public.toString(), expected.first, profile.nameAlg)
+            assertEquals(keys.public.toString(), expected.second, profile.symmetricKeyBits)
+        }
+    }
+
+    @Test
+    fun `an RSA endorsement key outside the EK templates has no profile`() {
+        for (bits in listOf(1024, 4096)) {
+            val e = assertThrows(TpmStructureException::class.java) {
+                TpmMakeCredential.ekProfile(TpmTestStructures.generateRsaKeyPair(bits).public)
+            }
+            assertTrue(e.message!!.contains("size $bits"))
+        }
+    }
+
+    @Test
+    fun `an ECC endorsement key on another curve has no profile`() {
+        val k1 = KeyPairGenerator.getInstance("EC", BouncyCastleProvider()).apply {
+            initialize(ECGenParameterSpec("secp256k1"))
+        }.generateKeyPair()
+        val e = assertThrows(TpmStructureException::class.java) { TpmMakeCredential.ekProfile(k1.public) }
+        assertTrue(e.message!!.contains("curve"))
+    }
+
+    @Test
+    fun `an endorsement key that is neither RSA nor ECC has no profile`() {
+        val ed = KeyPairGenerator.getInstance("Ed25519").generateKeyPair()
+        val e = assertThrows(TpmStructureException::class.java) { TpmMakeCredential.ekProfile(ed.public) }
+        assertTrue(e.message!!.contains("algorithm"))
+    }
+
+    @Test
+    fun `an RSA 3072 challenge uses SHA-384 and AES-256 by default`() {
+        val ek = TpmTestStructures.generateRsaKeyPair(3072)
+        val name = MessageDigest.getInstance("SHA-384").digest("iak".toByteArray())
+        val credential = TpmMakeCredential.make(ek.public as RSAPublicKey, name)
+
+        val recovered = SoftwareTpm.activateCredential(
+            ek.private as RSAPrivateKey, name, credential.credentialBlob, credential.encryptedSecret,
+            TpmAlg.SHA384, 256
+        )
+        assertArrayEquals(credential.secret, recovered)
+        // The outer HMAC is a SHA-384 digest.
+        assertEquals(48, ((credential.credentialBlob[0].toInt() and 0xFF) shl 8) or (credential.credentialBlob[1].toInt() and 0xFF))
+    }
+
+    @Test
+    fun `an ECC challenge takes the curve's name algorithm and key size by default`() {
+        for ((curve, nameAlg) in listOf("secp384r1" to TpmAlg.SHA384, "secp521r1" to TpmAlg.SHA512)) {
+            val ek = TpmTestStructures.generateEcKeyPair(curve)
+            val name = MessageDigest.getInstance("SHA-256").digest("iak".toByteArray())
+            val credential = TpmMakeCredential.make(ek.public as ECPublicKey, name)
+
+            val recovered = SoftwareTpm.activateEccCredential(
+                ek, name, credential.credentialBlob, credential.encryptedSecret, nameAlg, 256
+            )
+            assertArrayEquals(curve, credential.secret, recovered)
         }
     }
 

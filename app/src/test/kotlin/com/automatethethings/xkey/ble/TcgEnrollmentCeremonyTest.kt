@@ -249,6 +249,41 @@ class TcgEnrollmentCeremonyTest {
         verify(exactly = 1) { AuditLogger.logDeviceAttested(DEVICE_KEY, DEVICE_NAME, any(), any()) }
     }
 
+    @Test
+    fun `a TPM with an ECC P-256 endorsement key is challenged and enrolled`() =
+        assertEnrolled(SoftwareTpm(ecEndorsementKey = true, ecCurve = "secp256r1"))
+
+    @Test
+    fun `a TPM with an ECC P-384 endorsement key is challenged and enrolled`() =
+        assertEnrolled(SoftwareTpm(ecEndorsementKey = true, ecCurve = "secp384r1"))
+
+    @Test
+    fun `a TPM with an RSA 3072 endorsement key is challenged and enrolled`() =
+        assertEnrolled(SoftwareTpm(ekRsaBits = 3072))
+
+    /** Runs the ceremony against [tpm] and checks it activated and was enrolled. */
+    private fun assertEnrolled(tpm: SoftwareTpm) {
+        val enrolled = slot<EnrolledDevice>()
+        every { enrolledRepo.enroll(capture(enrolled)) } just Runs
+
+        runBlocking { ceremony(tpm).run(DEVICE_KEY, DEVICE_NAME) }
+
+        assertEquals(
+            listOf(
+                MethodNames.REMOTE_GET_TCG_CSR_IDEVID,
+                MethodNames.REMOTE_ACTIVATE_CREDENTIAL,
+                MethodNames.REMOTE_GET_ATTESTATION_QUOTE,
+                MethodNames.REMOTE_STORE_ENROLLMENT_CERTS
+            ),
+            methods
+        )
+        assertEquals(2, issued.size)
+        assertArrayEquals(tpm.ekCertificate.encoded, enrolled.captured.ekCertificateDER)
+        assertEquals(TcgEnrollmentCeremony.TRUST_LEVEL_FULL_ATTESTATION, enrolled.captured.trustLevel)
+        verify(exactly = 1) { AuditLogger.logDeviceAttested(DEVICE_KEY, DEVICE_NAME, any(), any()) }
+        verify(exactly = 0) { enrolledRepo.recordRefusal(any()) }
+    }
+
     // ---------------------------------------------------------------
     // Refusals
     // ---------------------------------------------------------------
@@ -258,8 +293,15 @@ class TcgEnrollmentCeremonyTest {
         assertRefused(SoftwareTpm(wrongActivationSecret = true), EnrollmentRefusal.ActivationMismatch::class.java)
 
     @Test
-    fun `an EC endorsement key cannot be challenged and is refused`() =
-        assertRefused(SoftwareTpm(ecEndorsementKey = true), EnrollmentRefusal.ActivationUnsupported::class.java)
+    fun `an RSA 1024 endorsement key is outside the EK templates and is refused`() {
+        assertRefused(
+            SoftwareTpm(ekRsaBits = 1024),
+            EnrollmentRefusal.ActivationUnsupported::class.java,
+            detail = "endorsement key size 1024"
+        )
+        // Refused before any challenge was put to the device.
+        assertEquals(listOf(MethodNames.REMOTE_GET_TCG_CSR_IDEVID), methods)
+    }
 
     @Test
     fun `a quote echoing another nonce is refused`() =

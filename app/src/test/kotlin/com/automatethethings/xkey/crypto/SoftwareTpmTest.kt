@@ -101,6 +101,19 @@ class SoftwareTpmTest {
     }
 
     @Test
+    fun `an ECC P-521 endorsement key activates under its SHA-512 and AES-256 profile`() {
+        val tpm = SoftwareTpm(ecEndorsementKey = true, ecCurve = "secp521r1")
+        val challenge = TpmMakeCredential.make(
+            tpm.ekCertificate.publicKey as java.security.interfaces.ECPublicKey, tpm.iak.name()
+        )
+
+        assertArrayEquals(
+            challenge.secret,
+            tpm.activateCredential(challenge.credentialBlob, challenge.encryptedSecret)
+        )
+    }
+
+    @Test
     fun `an ECC endorsement key refuses a credential bound to another name`() {
         val tpm = SoftwareTpm(ecEndorsementKey = true)
         val other = MessageDigest.getInstance("SHA-256").digest("other".toByteArray())

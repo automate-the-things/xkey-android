@@ -22,6 +22,7 @@ import java.security.AlgorithmParameters
 import java.security.KeyPair
 import java.security.KeyPairGenerator
 import java.security.MessageDigest
+import java.security.PublicKey
 import java.security.SecureRandom
 import java.security.interfaces.ECPrivateKey
 import java.security.interfaces.ECPublicKey
@@ -109,13 +110,42 @@ object TpmMakeCredential {
     private const val LABEL_INTEGRITY = "INTEGRITY"
 
     /**
-     * The name algorithm of the standard TCG endorsement key templates
-     * (TCG EK Credential Profile, Table 2 for RSA).
+     * The name algorithm and symmetric key size of an endorsement key's
+     * public area, which select the KDF hash and the credential cipher.
      */
-    const val EK_NAME_ALG = TpmAlg.SHA256
+    class EkProfile(val nameAlg: Int, val symmetricKeyBits: Int)
 
-    /** The symmetric key size of the standard EK templates, in bits. */
-    const val EK_SYMMETRIC_KEY_BITS = 128
+    /**
+     * The profile of the TCG EK Credential Profile template [ekPublicKey] was
+     * created under. An EK certificate carries only the public key, not the
+     * EK's TPMT_PUBLIC, so the name algorithm and symmetric definition are
+     * those of the template for the key's type and size:
+     *
+     *  - RSA 2048 and ECC P-256: SHA-256, AES-128
+     *  - RSA 3072 and ECC P-384: SHA-384, AES-256
+     *  - ECC P-521:              SHA-512, AES-256
+     *
+     * Any other algorithm, key size or curve, or an ECC point that is not on
+     * its curve, is a [TpmStructureException].
+     */
+    fun ekProfile(ekPublicKey: PublicKey): EkProfile = when (ekPublicKey) {
+        is RSAPublicKey -> when (val bits = ekPublicKey.modulus.bitLength()) {
+            2048 -> EkProfile(TpmAlg.SHA256, 128)
+            3072 -> EkProfile(TpmAlg.SHA384, 256)
+            else -> throw TpmStructureException(
+                "unsupported RSA endorsement key size $bits: only 2048 and 3072 bits are accepted"
+            )
+        }
+        is ECPublicKey -> when (eccCurve(ekPublicKey).jcaName) {
+            "secp256r1" -> EkProfile(TpmAlg.SHA256, 128)
+            "secp384r1" -> EkProfile(TpmAlg.SHA384, 256)
+            "secp521r1" -> EkProfile(TpmAlg.SHA512, 256)
+            else -> throw TpmStructureException("unsupported ECC curve for an endorsement key")
+        }
+        else -> throw TpmStructureException(
+            "unsupported endorsement key algorithm ${ekPublicKey.algorithm}: only RSA and ECC are accepted"
+        )
+    }
 
     /**
      * Creates a credential challenge for [objectName] encrypted to [ekPublicKey].
@@ -125,14 +155,15 @@ object TpmMakeCredential {
      *   enrollment, the Name of the IAK.
      * @param secretSize Size of the credential to generate, in bytes.
      * @param nameAlg The EK's name algorithm; also the OAEP and KDFa hash.
-     * @param symmetricKeyBits The EK's symmetric key size.
+     * @param symmetricKeyBits The EK's symmetric key size. Both default to
+     *   [ekProfile] of the key.
      */
     fun make(
         ekPublicKey: RSAPublicKey,
         objectName: ByteArray,
         secretSize: Int = 32,
-        nameAlg: Int = EK_NAME_ALG,
-        symmetricKeyBits: Int = EK_SYMMETRIC_KEY_BITS,
+        nameAlg: Int = ekProfile(ekPublicKey).nameAlg,
+        symmetricKeyBits: Int = ekProfile(ekPublicKey).symmetricKeyBits,
         random: SecureRandom = SecureRandom()
     ): TpmCredential {
         require(objectName.isNotEmpty()) { "object name is required" }
@@ -157,8 +188,8 @@ object TpmMakeCredential {
         objectName: ByteArray,
         secret: ByteArray,
         seed: ByteArray,
-        nameAlg: Int = EK_NAME_ALG,
-        symmetricKeyBits: Int = EK_SYMMETRIC_KEY_BITS
+        nameAlg: Int = ekProfile(ekPublicKey).nameAlg,
+        symmetricKeyBits: Int = ekProfile(ekPublicKey).symmetricKeyBits
     ): TpmCredential {
         val encryptedSecret = encryptSeed(ekPublicKey, seed, nameAlg)
         val credentialBlob = idObject(objectName, secret, seed, nameAlg, symmetricKeyBits)
@@ -170,7 +201,7 @@ object TpmMakeCredential {
      * `"IDENTITY\0"`, which is what makes the result usable only by a TPM in an
      * activation and not, say, as a general decryption oracle.
      */
-    fun encryptSeed(ekPublicKey: RSAPublicKey, seed: ByteArray, nameAlg: Int = EK_NAME_ALG): ByteArray {
+    fun encryptSeed(ekPublicKey: RSAPublicKey, seed: ByteArray, nameAlg: Int = ekProfile(ekPublicKey).nameAlg): ByteArray {
         val digestName = TpmAlg.digestName(nameAlg)
             ?: throw TpmStructureException("unsupported name algorithm 0x%04x".format(nameAlg))
         val label = (LABEL_IDENTITY + "\u0000").toByteArray(Charsets.US_ASCII)
@@ -194,14 +225,15 @@ object TpmMakeCredential {
      * @param objectName The TPM Name of the credentialed object.
      * @param secretSize Size of the credential to generate, in bytes.
      * @param nameAlg The EK's name algorithm; also the KDFe and KDFa hash.
-     * @param symmetricKeyBits The EK's symmetric key size.
+     * @param symmetricKeyBits The EK's symmetric key size. Both default to
+     *   [ekProfile] of the key.
      */
     fun make(
         ekPublicKey: ECPublicKey,
         objectName: ByteArray,
         secretSize: Int = 32,
-        nameAlg: Int = EK_NAME_ALG,
-        symmetricKeyBits: Int = EK_SYMMETRIC_KEY_BITS,
+        nameAlg: Int = ekProfile(ekPublicKey).nameAlg,
+        symmetricKeyBits: Int = ekProfile(ekPublicKey).symmetricKeyBits,
         random: SecureRandom = SecureRandom()
     ): TpmCredential {
         require(objectName.isNotEmpty()) { "object name is required" }
@@ -226,8 +258,8 @@ object TpmMakeCredential {
         objectName: ByteArray,
         secret: ByteArray,
         ephemeral: KeyPair,
-        nameAlg: Int = EK_NAME_ALG,
-        symmetricKeyBits: Int = EK_SYMMETRIC_KEY_BITS
+        nameAlg: Int = ekProfile(ekPublicKey).nameAlg,
+        symmetricKeyBits: Int = ekProfile(ekPublicKey).symmetricKeyBits
     ): TpmCredential {
         require(objectName.isNotEmpty()) { "object name is required" }
         val shared = encryptSeed(ekPublicKey, ephemeral, nameAlg)
@@ -242,7 +274,7 @@ object TpmMakeCredential {
      * KDFe(nameAlg, Z, "IDENTITY", ephemeral x, EK x, digestBits), every
      * coordinate at the curve's byte size.
      */
-    fun encryptSeed(ekPublicKey: ECPublicKey, ephemeral: KeyPair, nameAlg: Int = EK_NAME_ALG): TpmEccSeed {
+    fun encryptSeed(ekPublicKey: ECPublicKey, ephemeral: KeyPair, nameAlg: Int = ekProfile(ekPublicKey).nameAlg): TpmEccSeed {
         val digestName = TpmAlg.digestName(nameAlg)
             ?: throw TpmStructureException("unsupported name algorithm 0x%04x".format(nameAlg))
         val digestBits = MessageDigest.getInstance(digestName).digestLength * 8
@@ -345,8 +377,8 @@ object TpmMakeCredential {
         objectName: ByteArray,
         secret: ByteArray,
         seed: ByteArray,
-        nameAlg: Int = EK_NAME_ALG,
-        symmetricKeyBits: Int = EK_SYMMETRIC_KEY_BITS
+        nameAlg: Int,
+        symmetricKeyBits: Int
     ): ByteArray {
         val digestName = TpmAlg.digestName(nameAlg)
             ?: throw TpmStructureException("unsupported name algorithm 0x%04x".format(nameAlg))

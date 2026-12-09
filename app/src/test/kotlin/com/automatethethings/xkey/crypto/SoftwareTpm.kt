@@ -51,9 +51,14 @@ import javax.crypto.spec.SecretKeySpec
  * requests the enrollment ceremony puts to a desktop the way a real TPM would,
  * so the ceremony can run end to end in a unit test.
  *
- * Each knob makes the device misbehave in one way the ceremony must refuse:
- * - [ecEndorsementKey]: the EK is a P-256 key; it activates ECC credentials, but
- *   the ceremony does not yet challenge an EC EK and refuses it.
+ * The endorsement key is RSA [ekRsaBits] bits by default, or an ECC key on
+ * [ecCurve] when [ecEndorsementKey] is set. Activation uses the name algorithm
+ * and symmetric key size of the key's TCG template
+ * ([TpmMakeCredential.ekProfile]), as the phone does when it makes the
+ * challenge. A size or curve outside those templates is refused by the
+ * ceremony before any challenge is put to the device.
+ *
+ * Each other knob makes the device misbehave in one way the ceremony must refuse:
  * - [wrongActivationSecret]: activation answers with a secret it never recovered.
  * - [quoteNonceOverride]: the quote echoes this nonce instead of the one it was sent.
  * - [quoteDropIndex]: the quote leaves this PCR out of its values.
@@ -64,6 +69,8 @@ import javax.crypto.spec.SecretKeySpec
  */
 class SoftwareTpm(
     val ecEndorsementKey: Boolean = false,
+    val ecCurve: String = "secp256r1",
+    val ekRsaBits: Int = 2048,
     val wrongActivationSecret: Boolean = false,
     val quoteNonceOverride: ByteArray? = null,
     val quoteDropIndex: Int? = null,
@@ -78,7 +85,11 @@ class SoftwareTpm(
         certificate("CN=Software TPM Vendor Root", "CN=Software TPM Vendor Root", rootKeys.public, rootKeys.private)
 
     val ekKeys: KeyPair =
-        if (ecEndorsementKey) TpmTestStructures.generateEcKeyPair() else TpmTestStructures.generateRsaKeyPair()
+        if (ecEndorsementKey) {
+            TpmTestStructures.generateEcKeyPair(ecCurve)
+        } else {
+            TpmTestStructures.generateRsaKeyPair(ekRsaBits)
+        }
     val ekCertificate: X509Certificate =
         certificate("CN=Software TPM Vendor Root", "CN=Software TPM EK", ekKeys.public, rootKeys.private)
 
@@ -143,8 +154,16 @@ class SoftwareTpm(
     fun activateCredential(credentialBlob: ByteArray, encryptedSecret: ByteArray): ByteArray {
         calls += "activateCredential"
         if (wrongActivationSecret) return ByteArray(32).also { SecureRandom().nextBytes(it) }
-        if (ecEndorsementKey) return activateEccCredential(ekKeys, iak.name(), credentialBlob, encryptedSecret)
-        return activateCredential(ekKeys.private as RSAPrivateKey, iak.name(), credentialBlob, encryptedSecret)
+        val profile = TpmMakeCredential.ekProfile(ekKeys.public)
+        if (ecEndorsementKey) {
+            return activateEccCredential(
+                ekKeys, iak.name(), credentialBlob, encryptedSecret, profile.nameAlg, profile.symmetricKeyBits
+            )
+        }
+        return activateCredential(
+            ekKeys.private as RSAPrivateKey, iak.name(), credentialBlob, encryptedSecret,
+            profile.nameAlg, profile.symmetricKeyBits
+        )
     }
 
     /** TPM2_Quote over [indices] of [bank], signed by the IAK. */
@@ -174,10 +193,19 @@ class SoftwareTpm(
     }
 
     companion object {
-        /** RSA-OAEP decryption of a TPM seed under [label], as the EK does it. */
-        fun unwrapSeed(ek: RSAPrivateKey, ciphertext: ByteArray, label: String): ByteArray {
+        /**
+         * RSA-OAEP decryption of a TPM seed under [label], as the EK does it,
+         * with [nameAlg] as the OAEP and MGF1 hash.
+         */
+        fun unwrapSeed(
+            ek: RSAPrivateKey,
+            ciphertext: ByteArray,
+            label: String,
+            nameAlg: Int = TpmAlg.SHA256
+        ): ByteArray {
+            val digestName = TpmAlg.digestName(nameAlg)!!
             val spec = OAEPParameterSpec(
-                "SHA-256", "MGF1", MGF1ParameterSpec.SHA256,
+                digestName, "MGF1", MGF1ParameterSpec(digestName),
                 PSource.PSpecified(label.toByteArray(Charsets.US_ASCII))
             )
             val cipher = Cipher.getInstance("RSA/ECB/OAEPPadding")
@@ -190,14 +218,19 @@ class SoftwareTpm(
          * the integrity and storage keys from it and the object's own Name, check the
          * outer HMAC, then decrypt the credential. Every failure (OAEP unwrap,
          * integrity check, credential decode) surfaces as IllegalStateException.
+         * [nameAlg] and [symmetricKeyBits] are the EK's; the defaults are the
+         * RSA 2048 template's.
          */
         fun activateCredential(
             ek: RSAPrivateKey,
             name: ByteArray,
             credentialBlob: ByteArray,
-            encryptedSecret: ByteArray
+            encryptedSecret: ByteArray,
+            nameAlg: Int = TpmAlg.SHA256,
+            symmetricKeyBits: Int = 128
         ): ByteArray = try {
-            activateOrThrow(ek, name, credentialBlob, encryptedSecret)
+            val seed = unwrapSeed(ek, encryptedSecret, "IDENTITY\u0000", nameAlg)
+            openIdObject(seed, name, credentialBlob, nameAlg, symmetricKeyBits)
         } catch (e: IllegalStateException) {
             throw e
         } catch (e: java.security.GeneralSecurityException) {
@@ -206,16 +239,6 @@ class SoftwareTpm(
         } catch (e: RuntimeException) {
             // A garbled seed or blob can fail with an argument or index error.
             throw IllegalStateException("credential activation failed", e)
-        }
-
-        private fun activateOrThrow(
-            ek: RSAPrivateKey,
-            name: ByteArray,
-            credentialBlob: ByteArray,
-            encryptedSecret: ByteArray
-        ): ByteArray {
-            val seed = unwrapSeed(ek, encryptedSecret, "IDENTITY\u0000")
-            return openIdObject(seed, name, credentialBlob, TpmAlg.SHA256, 128)
         }
 
         /**
@@ -231,8 +254,8 @@ class SoftwareTpm(
             name: ByteArray,
             credentialBlob: ByteArray,
             encryptedSecret: ByteArray,
-            nameAlg: Int = TpmAlg.SHA256,
-            symmetricKeyBits: Int = 128
+            nameAlg: Int = TpmMakeCredential.ekProfile(ek.public).nameAlg,
+            symmetricKeyBits: Int = TpmMakeCredential.ekProfile(ek.public).symmetricKeyBits
         ): ByteArray = try {
             val seed = eccSeed(ek, encryptedSecret, nameAlg)
             openIdObject(seed, name, credentialBlob, nameAlg, symmetricKeyBits)
