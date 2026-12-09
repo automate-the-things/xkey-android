@@ -15,6 +15,10 @@
 
 package com.automatethethings.xkey.ui
 
+import com.automatethethings.xkey.enterprise.readEnterprisePolicyInline
+
+import com.automatethethings.xkey.enterprise.withNoEnterprisePolicy
+
 import android.app.Application
 import android.app.KeyguardManager
 import android.app.Notification
@@ -113,6 +117,8 @@ class ApprovalPromptFlowTest {
 
     @Before
     fun setUp() {
+        // The policy checks run on the test thread, so runCurrent() orders them.
+        readEnterprisePolicyInline()
         Dispatchers.setMain(UnconfinedTestDispatcher())
         app = RuntimeEnvironment.getApplication()
         notifications = app.getSystemService(NotificationManager::class.java)
@@ -187,7 +193,7 @@ class ApprovalPromptFlowTest {
         },
         biometricLauncher = launcher,
         sessionAuthManager = null
-    ).also { it.setConnectedDevicePublicKeyHex(peer) }
+    ).withNoEnterprisePolicy().also { it.setConnectedDevicePublicKeyHex(peer) }
 
     /** A peer's request to share the key with every peer, on [handler] (by default one of its own). */
     private fun TestScope.shareWithAllPeers(handler: RequestHandler = newHandler()): Deferred<Response> = async {
@@ -223,7 +229,7 @@ class ApprovalPromptFlowTest {
             },
             biometricLauncher = launcher,
             sessionAuthManager = null
-        ).also { it.setConnectedDevicePublicKeyHex(peer) }.handleRequest(
+        ).withNoEnterprisePolicy().also { it.setConnectedDevicePublicKeyHex(peer) }.handleRequest(
             Request(
                 id = 180L,
                 method = MethodNames.LOCAL_GENERATE_KEY,

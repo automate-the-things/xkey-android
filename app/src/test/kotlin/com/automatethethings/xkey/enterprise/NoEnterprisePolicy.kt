@@ -32,10 +32,11 @@ import kotlinx.coroutines.flow.flowOf
 fun noEnterprisePolicy(): Flow<EffectivePolicy> = flowOf(EffectivePolicy.None)
 
 /**
- * Makes [EnterprisePolicyGate]'s policy read run inline on the test thread.
- * The gate reads on [Dispatchers.IO], a real thread the test scheduler does
- * not drive, so a test that orders work with `runCurrent()` would assert
- * before a checked operation ran. Every other `Dispatchers.IO` hop in the
+ * Makes [EnterprisePolicyGate]'s policy read run inline on the caller's
+ * thread. The gate reads on `Dispatchers.IO`, a real thread the test
+ * scheduler does not drive, so a test that orders work with `runCurrent()`
+ * would assert before a checked operation ran. The gate still reads the same
+ * policy and refuses what it forbids. Every other `Dispatchers.IO` hop in the
  * test runs inline too. Call it on the test thread; `releaseMocks()` ends it.
  */
 fun readEnterprisePolicyInline() {
