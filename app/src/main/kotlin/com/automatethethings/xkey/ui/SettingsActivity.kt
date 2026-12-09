@@ -2643,7 +2643,7 @@ class SettingsActivity : AppCompatActivity() {
         val summary = TextView(this).apply {
             text = POLICY_LOCK_SUMMARY
             setTextAppearance(com.google.android.material.R.style.TextAppearance_Material3_BodySmall)
-            setTextColor(UIHelpers.resolveThemeColor(this@SettingsActivity, com.google.android.material.R.attr.colorPrimary))
+            setTextColor(UIHelpers.resolveThemeColor(this@SettingsActivity, androidx.appcompat.R.attr.colorPrimary))
         }
         val parent = control.parent as? ViewGroup ?: return
         val textColumn = if (control is MaterialSwitch) parent.getChildAt(0) as? LinearLayout else null
@@ -2869,6 +2869,8 @@ internal enum class PolicyLockedControl {
  * no policy locks none. The time-window cap only bounds the choice, so it
  * locks nothing here.
  */
+private val POLICY_USER_CHOICE_ATTESTATION_MODES = setOf("", "auto", "software")
+
 internal fun policyLockedControls(policy: EffectivePolicy): Set<PolicyLockedControl> = when (policy) {
     EffectivePolicy.None -> emptySet()
     EffectivePolicy.Unreadable -> PolicyLockedControl.entries.toSet()
@@ -2876,16 +2878,15 @@ internal fun policyLockedControls(policy: EffectivePolicy): Set<PolicyLockedCont
         val phone = policy.policy.phone
         if (phone.fido2AlwaysUv == true) add(PolicyLockedControl.BIOMETRIC_REQUIRED)
         if (phone.phoneAttestationBiometricPolicy != null) add(PolicyLockedControl.ATTESTATION_BIOMETRIC)
-        if (phone.attestationMode?.let(TrustedComputingSettingsRepository::forcesAttestation) == true) {
+        // The repositories' own rules (private there): an attestation mode
+        // outside the user's choices forces attestation, and a transport
+        // field set to false forbids that transport.
+        if (phone.attestationMode?.let { it !in POLICY_USER_CHOICE_ATTESTATION_MODES } == true) {
             add(PolicyLockedControl.REQUIRE_IDEVID)
             add(PolicyLockedControl.FULL_ATTESTATION)
         }
         if (phone.pairingAllowUnattestableDevices == false) add(PolicyLockedControl.TRUST_NEW_DEVICES)
-        if (!UsbHsmSettingsRepository.allows(policy, PhonePolicy::phoneAllowNativeUsb)) {
-            add(PolicyLockedControl.NATIVE_USB)
-        }
-        if (!UsbHsmSettingsRepository.allows(policy, PhonePolicy::phoneAllowTcpTransport)) {
-            add(PolicyLockedControl.TCP_HSM)
-        }
+        if (phone.phoneAllowNativeUsb == false) add(PolicyLockedControl.NATIVE_USB)
+        if (phone.phoneAllowTcpTransport == false) add(PolicyLockedControl.TCP_HSM)
     }
 }
