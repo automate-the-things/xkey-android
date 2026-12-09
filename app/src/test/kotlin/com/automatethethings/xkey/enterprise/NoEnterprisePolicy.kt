@@ -16,6 +16,9 @@
 package com.automatethethings.xkey.enterprise
 
 import com.automatethethings.xkey.protocol.RequestHandler
+import io.mockk.every
+import io.mockk.mockkStatic
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
 
@@ -27,6 +30,18 @@ import kotlinx.coroutines.flow.flowOf
  * else must not inherit.
  */
 fun noEnterprisePolicy(): Flow<EffectivePolicy> = flowOf(EffectivePolicy.None)
+
+/**
+ * Makes [EnterprisePolicyGate]'s policy read run inline on the test thread.
+ * The gate reads on [Dispatchers.IO], a real thread the test scheduler does
+ * not drive, so a test that orders work with `runCurrent()` would assert
+ * before a checked operation ran. Every other `Dispatchers.IO` hop in the
+ * test runs inline too. Call it on the test thread; `releaseMocks()` ends it.
+ */
+fun readEnterprisePolicyInline() {
+    mockkStatic(Dispatchers::class)
+    every { Dispatchers.IO } returns Dispatchers.Unconfined
+}
 
 /** [this] handler with no enterprise policy installed; see [noEnterprisePolicy]. */
 internal fun RequestHandler.withNoEnterprisePolicy(): RequestHandler =

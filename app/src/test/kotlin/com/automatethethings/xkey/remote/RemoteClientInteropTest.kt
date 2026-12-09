@@ -15,6 +15,7 @@
 package com.automatethethings.xkey.remote
 
 import com.automatethethings.xkey.enterprise.noEnterprisePolicy
+import com.automatethethings.xkey.enterprise.readEnterprisePolicyInline
 import android.content.Context
 import com.automatethethings.xkey.protocol.ErrorCodes
 import com.automatethethings.xkey.protocol.ProtocolException
@@ -73,6 +74,9 @@ class RemoteClientInteropTest {
     @Before
     fun setUp() {
         stubAndroidLog()
+        // The clients' policy checks run on the test thread, so a request is
+        // sent when runCurrent() returns.
+        readEnterprisePolicyInline()
         mockkConstructor(SyncEngine::class)
         coEvery { anyConstructed<SyncEngine>().markSynced() } returns Unit
         coEvery { anyConstructed<SyncEngine>().gatherCertificates() } returns JSONArray()

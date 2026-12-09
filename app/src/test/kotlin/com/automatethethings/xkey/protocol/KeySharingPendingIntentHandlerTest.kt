@@ -22,6 +22,7 @@ import android.content.Context
 import android.os.Looper
 import android.util.Log
 import com.automatethethings.xkey.audit.AuditLogger
+import com.automatethethings.xkey.enterprise.readEnterprisePolicyInline
 import com.automatethethings.xkey.enterprise.withNoEnterprisePolicy
 import com.automatethethings.xkey.settings.InMemorySharedPreferences
 import com.automatethethings.xkey.settings.PairedDeviceRepository
@@ -111,6 +112,9 @@ class KeySharingPendingIntentHandlerTest {
         every { Log.v(any(), any<String>()) } returns 0
         mockkObject(AuditLogger)
         every { AuditLogger.logDeviceUnpaired(any(), any()) } just runs
+        // The policy checks in the handler and the store run on the test
+        // thread, so a detached edit has run when runCurrent() returns.
+        readEnterprisePolicyInline()
 
         otherInstance = tables.addKey(OTHER_KEY, SharingPolicyType.SELECTED_PEERS)
         dao = mockk()
