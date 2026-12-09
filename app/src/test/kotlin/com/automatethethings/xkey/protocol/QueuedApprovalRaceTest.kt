@@ -14,6 +14,10 @@
  */
 package com.automatethethings.xkey.protocol
 
+import com.automatethethings.xkey.enterprise.readEnterprisePolicyInline
+
+import com.automatethethings.xkey.enterprise.withNoEnterprisePolicy
+
 import android.app.KeyguardManager
 import android.app.NotificationManager
 import android.content.Context
@@ -103,6 +107,8 @@ class QueuedApprovalRaceTest {
 
     @Before
     fun setUp() {
+        // The policy checks run on the test thread, so runCurrent() orders them.
+        readEnterprisePolicyInline()
         mockkStatic(Log::class)
         every { Log.v(any(), any<String>()) } returns 0
         every { Log.d(any(), any<String>()) } returns 0
@@ -212,7 +218,7 @@ class QueuedApprovalRaceTest {
         keystoreManager = keystore,
         biometricLauncher = launcher,
         sessionAuthManager = null
-    ).also { it.setConnectedDevicePublicKeyHex(peer) }
+    ).withNoEnterprisePolicy().also { it.setConnectedDevicePublicKeyHex(peer) }
 
     private fun passkey(signCount: Long) = KeyEntity(
         id = 1L,

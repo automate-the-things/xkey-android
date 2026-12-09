@@ -15,6 +15,9 @@
 
 package com.automatethethings.xkey.protocol
 
+import com.automatethethings.xkey.enterprise.readEnterprisePolicyInline
+import com.automatethethings.xkey.enterprise.withNoEnterprisePolicy
+
 import android.app.KeyguardManager
 import android.app.NotificationManager
 import android.content.Context
@@ -1543,7 +1546,10 @@ class KeyShareAuditTest {
             biometricLauncher = null,
             sessionAuthManager = null,
             pairedDeviceRepository = pairedDevices
-        )
+        ).withNoEnterprisePolicy()
+        // The first creation reaches its held generation before the second
+        // arrives: the policy checks run on the test thread.
+        readEnterprisePolicyInline()
         handler.setConnectedDevicePublicKeyHex(PEER)
         val legacy = Request(
             id = 9,

@@ -15,6 +15,8 @@
 
 package com.automatethethings.xkey.ui
 
+import com.automatethethings.xkey.enterprise.readEnterprisePolicyInline
+
 import com.automatethethings.xkey.storage.tombstoneDelete
 import android.content.SharedPreferences
 import android.util.Log
@@ -411,6 +413,8 @@ class KeySharingPeersTest {
 
     @Test
     fun aPrivatePolicyQueuedBehindAGrantSurvivesTheSheetsDismissal() = runTest {
+        // The policy check runs on the test thread, so runCurrent() orders it.
+        readEnterprisePolicyInline()
         rows(KEY to PEER_A)
         val gate = holdGrants()
         val peers = KeySharingPeers(KEY, instance, store, repo, UnconfinedTestDispatcher(testScheduler), editScope = this)
@@ -473,6 +477,8 @@ class KeySharingPeersTest {
      */
     @Test
     fun aDetachedPrivatePolicyThatFailsDeniesEveryPeerUntilALaterChangeLands() = runTest {
+        // The policy check runs on the test thread, so runCurrent() orders it.
+        readEnterprisePolicyInline()
         rows(KEY to PEER_A)
         val gate = holdGrants()
         tables.failing += "setKeyPolicy"
@@ -1232,6 +1238,8 @@ class KeySharingPeersTest {
 
     @Test
     fun aKeyWideClearQueuedBehindAGrantSurvivesTheSheetsDismissal() = runTest {
+        // The policy check runs on the test thread, so runCurrent() orders it.
+        readEnterprisePolicyInline()
         val gate = holdGrants()
         val peers = peersOf()
 
