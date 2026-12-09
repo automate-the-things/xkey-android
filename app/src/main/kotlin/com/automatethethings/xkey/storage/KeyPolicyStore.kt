@@ -135,9 +135,11 @@ class KeyPolicyStore(
      * The enterprise policy in force, whose `phone_allowed_sharing_policies`
      * [setPolicy] enforces. Defaults to no policy, so a store built only to
      * read keys behaves as before; every caller that sets a sharing policy
-     * passes the process's policy.
+     * passes the process's policy, here or by setting it once after
+     * [Companion.of] (the protocol handler does, so a test that stubs
+     * [Companion.of] still reaches the handler's policy).
      */
-    private val enterprisePolicy: Flow<EffectivePolicy> = flowOf(EffectivePolicy.None)
+    internal var enterprisePolicy: Flow<EffectivePolicy> = flowOf(EffectivePolicy.None)
 ) {
 
     /**

@@ -341,11 +341,9 @@ class RequestHandler private constructor(
     private val keyPolicyStore: KeyPolicyStore by lazy {
         // The policy is read through [enterprisePolicy] when a write is
         // checked, so a test that replaces it reaches the store too.
-        KeyPolicyStore.of(
-            XKeyDatabase.getInstance(context),
-            keystoreManager,
-            kotlinx.coroutines.flow.flow { emitAll(enterprisePolicy) }
-        )
+        KeyPolicyStore.of(XKeyDatabase.getInstance(context), keystoreManager).also {
+            it.enterprisePolicy = kotlinx.coroutines.flow.flow { emitAll(enterprisePolicy) }
+        }
     }
 
     /**
@@ -5530,6 +5528,8 @@ class RequestHandler private constructor(
      * certificate body. The reply keeps its `added`/`skipped`/`remote` shape.
      */
     private suspend fun handleSyncTrustStore(request: Request): Response {
+        // Outside the try: a refusal reaches dispatch, which answers it.
+        policyGate.checkStoreSync()
         val peerId = currentPeerPublicKeyHex()
         val peerName = auditPeerName(peerId)
         return try {
@@ -5600,6 +5600,9 @@ class RequestHandler private constructor(
         sync: suspend (com.automatethethings.xkey.sync.SyncEngine, org.json.JSONArray) ->
             Pair<com.automatethethings.xkey.sync.SyncEngine.ItemCounts, org.json.JSONArray>
     ): Response {
+        // The enterprise policy's store-sync lock, before anything is merged;
+        // outside the try, so dispatch answers the refusal and records it.
+        policyGate.checkStoreSync()
         val peerId = currentPeerPublicKeyHex()
         val peerName = auditPeerName(peerId)
         fun failed(why: String) =
@@ -5685,6 +5688,8 @@ class RequestHandler private constructor(
         if (dataB64.isEmpty()) {
             return Response.error(request.id, ErrorCodes.INVALID_PARAMS, "Missing backup_data")
         }
+        // Outside the try: a refusal reaches dispatch, which answers it.
+        policyGate.checkDesktopBackup()
         return try {
             val bytes = decodeBase64Strict("backup_data", dataB64)
             val label = params.optString("label", "")
