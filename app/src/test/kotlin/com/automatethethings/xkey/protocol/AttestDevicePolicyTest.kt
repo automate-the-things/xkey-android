@@ -127,7 +127,7 @@ class AttestDevicePolicyTest {
             BiometricSettingsData(attestationBiometricPolicy = AttestationBiometricPolicy.NEVER)
         )
         handler.enterprisePolicy = policy
-        handler.deviceAttestationKeyOverride = attestationKey
+        handler.pinnedDeviceAttestationKey = attestationKey
     }
 
     @After

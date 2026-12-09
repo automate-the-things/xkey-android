@@ -407,14 +407,14 @@ class RequestHandler private constructor(
     private val defaultDeviceAttestationKey by lazy { DeviceAttestationKey() }
 
     /**
-     * Replaces [defaultDeviceAttestationKey] in tests; null (production) keeps
-     * the lazily built Keystore key.
+     * The attestation key tests pin in place of [defaultDeviceAttestationKey];
+     * null (production) keeps the lazily built Keystore key.
      */
     @VisibleForTesting
-    internal var deviceAttestationKeyOverride: DeviceAttestationKey? = null
+    internal var pinnedDeviceAttestationKey: DeviceAttestationKey? = null
 
     private val deviceAttestationKey: DeviceAttestationKey
-        get() = deviceAttestationKeyOverride ?: defaultDeviceAttestationKey
+        get() = pinnedDeviceAttestationKey ?: defaultDeviceAttestationKey
 
     /**
      * The security officer policy in force, read where a request is gated
