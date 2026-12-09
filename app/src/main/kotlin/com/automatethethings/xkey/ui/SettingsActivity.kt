@@ -55,7 +55,9 @@ import com.automatethethings.xkey.bootstrap.BootstrapFailedException
 import com.automatethethings.xkey.bootstrap.NoMethodsConfiguredException
 import com.automatethethings.xkey.credential.CredentialProviderSettingsRepository
 import com.automatethethings.xkey.databinding.ActivitySettingsBinding
+import com.automatethethings.xkey.enterprise.EffectivePolicy
 import com.automatethethings.xkey.enterprise.PolicyLockedException
+import com.automatethethings.xkey.policy.PhonePolicy
 import com.automatethethings.xkey.lock.AppLockMachine
 import com.automatethethings.xkey.settings.AppLockSettingsData
 import com.automatethethings.xkey.settings.AppLockSettingsRepository
@@ -204,6 +206,13 @@ class SettingsActivity : AppCompatActivity() {
     private var switchUsbNative: MaterialSwitch? = null
     private var switchTcpHsm: MaterialSwitch? = null
 
+    /** The column every settings card is added to; the policy banner goes first. */
+    private var settingsRoot: LinearLayout? = null
+    /** Shown while the enterprise policy cannot be read. */
+    private var policyUnreadableBanner: View? = null
+    /** The "Set by your organisation" line under each locked control. */
+    private val policyLockSummaries = mutableMapOf<View, TextView>()
+
     // Bootstrap Configuration UI elements
     private var bootstrapMethodsContainer: LinearLayout? = null
     private var switchAutoBootstrap: MaterialSwitch? = null
@@ -275,6 +284,7 @@ class SettingsActivity : AppCompatActivity() {
         val scrollView = binding.root.getChildAt(2) as? androidx.core.widget.NestedScrollView
             ?: return
         val rootLinearLayout = scrollView.getChildAt(0) as? LinearLayout ?: return
+        settingsRoot = rootLinearLayout
 
         // The XML layout still declares an older, superseded copy of the
         // authentication cards. They are detached rather than merely hidden: a
@@ -2562,6 +2572,12 @@ class SettingsActivity : AppCompatActivity() {
         }
         lifecycleScope.launch {
             lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                com.automatethethings.xkey.enterprise.enterprisePolicyFlow(this@SettingsActivity)
+                    .collect { applyPolicyLocks(it) }
+            }
+        }
+        lifecycleScope.launch {
+            lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
                 settingsRepository.settingsFlow.collect { settings ->
                     populateUi {
                         updateUIWithBiometricSettings(settings)
@@ -2570,6 +2586,73 @@ class SettingsActivity : AppCompatActivity() {
                 }
             }
         }
+    }
+
+    /**
+     * Shows which settings the enterprise [policy] decides: each control in
+     * [policyLockedControls] is disabled and carries a "Set by your
+     * organisation" line (the repositories already show the enforced value),
+     * and an unreadable policy adds a banner saying the app must be cleared.
+     * A control the policy stops locking is enabled again.
+     */
+    internal fun applyPolicyLocks(policy: EffectivePolicy) {
+        val locked = policyLockedControls(policy)
+        fun control(c: PolicyLockedControl): View? = when (c) {
+            PolicyLockedControl.BIOMETRIC_REQUIRED -> switchBiometricAuth
+            PolicyLockedControl.ATTESTATION_BIOMETRIC -> attestationPolicyRadioGroup
+            PolicyLockedControl.REQUIRE_IDEVID -> switchRequireIDevID
+            PolicyLockedControl.FULL_ATTESTATION -> switchFullAttestation
+            PolicyLockedControl.TRUST_NEW_DEVICES -> switchTrustNewDevices
+            PolicyLockedControl.NATIVE_USB -> switchUsbNative
+            PolicyLockedControl.TCP_HSM -> switchTcpHsm
+        }
+        for (c in PolicyLockedControl.entries) {
+            control(c)?.let { showPolicyLock(it, c in locked) }
+        }
+
+        val root = settingsRoot ?: return
+        if (policy == EffectivePolicy.Unreadable) {
+            if (policyUnreadableBanner == null) {
+                policyUnreadableBanner = createSecurityInfoBanner(POLICY_UNREADABLE_MESSAGE).also {
+                    root.addView(it, 0)
+                }
+            }
+        } else {
+            policyUnreadableBanner?.let { root.removeView(it) }
+            policyUnreadableBanner = null
+        }
+    }
+
+    /**
+     * Enables or disables [control] and adds or removes its "Set by your
+     * organisation" line: in the text column of a switch row, or under any
+     * other control.
+     */
+    private fun showPolicyLock(control: View, locked: Boolean) {
+        control.isEnabled = !locked
+        if (control is ViewGroup) {
+            for (i in 0 until control.childCount) control.getChildAt(i).isEnabled = !locked
+        }
+        val existing = policyLockSummaries[control]
+        if (!locked) {
+            existing?.let { (it.parent as? ViewGroup)?.removeView(it) }
+            policyLockSummaries.remove(control)
+            return
+        }
+        if (existing != null) return
+        val summary = TextView(this).apply {
+            text = POLICY_LOCK_SUMMARY
+            setTextAppearance(com.google.android.material.R.style.TextAppearance_Material3_BodySmall)
+            setTextColor(UIHelpers.resolveThemeColor(this@SettingsActivity, com.google.android.material.R.attr.colorPrimary))
+        }
+        val parent = control.parent as? ViewGroup ?: return
+        val textColumn = if (control is MaterialSwitch) parent.getChildAt(0) as? LinearLayout else null
+        if (textColumn != null) {
+            textColumn.addView(summary)
+        } else {
+            parent.addView(summary, parent.indexOfChild(control) + 1)
+        }
+        policyLockSummaries[control] = summary
     }
 
     /**
@@ -2757,4 +2840,52 @@ class SettingsActivity : AppCompatActivity() {
 /** The keys the media-signing picker offers: signing and FIDO2 keys MediaSigningService signs with and SignatureVerifier verifies. */
 internal fun mediaSigningKeys(keys: List<KeyEntity>): List<KeyEntity> = keys.filter {
     (it.keyType == "signing" || it.keyType == "fido2") && com.automatethethings.xkey.media.SignatureVerifier.offersSigning(it.algorithm)
+}
+
+/** The line under a setting the enterprise policy decides. */
+internal const val POLICY_LOCK_SUMMARY = "Set by your organisation"
+
+/** The banner shown while the enterprise policy cannot be read. */
+internal const val POLICY_UNREADABLE_MESSAGE =
+    "Your organisation's policy cannot be read, so its settings are at their strictest. " +
+        "Clear this app's storage to remove the policy, then enrol again."
+
+/** The Settings controls an enterprise policy can lock. */
+internal enum class PolicyLockedControl {
+    BIOMETRIC_REQUIRED,
+    ATTESTATION_BIOMETRIC,
+    REQUIRE_IDEVID,
+    FULL_ATTESTATION,
+    TRUST_NEW_DEVICES,
+    NATIVE_USB,
+    TCP_HSM,
+}
+
+/**
+ * The controls [policy] locks, by the same rules the settings repositories
+ * use to refuse a write: `fido2_always_uv`, `phone_attestation_biometric_policy`,
+ * a forcing `attestation_mode`, `pairing_allow_unattestable_devices = false`
+ * and the transport fields set false. An unreadable policy locks them all;
+ * no policy locks none. The time-window cap only bounds the choice, so it
+ * locks nothing here.
+ */
+internal fun policyLockedControls(policy: EffectivePolicy): Set<PolicyLockedControl> = when (policy) {
+    EffectivePolicy.None -> emptySet()
+    EffectivePolicy.Unreadable -> PolicyLockedControl.entries.toSet()
+    is EffectivePolicy.Applied -> buildSet {
+        val phone = policy.policy.phone
+        if (phone.fido2AlwaysUv == true) add(PolicyLockedControl.BIOMETRIC_REQUIRED)
+        if (phone.phoneAttestationBiometricPolicy != null) add(PolicyLockedControl.ATTESTATION_BIOMETRIC)
+        if (phone.attestationMode?.let(TrustedComputingSettingsRepository::forcesAttestation) == true) {
+            add(PolicyLockedControl.REQUIRE_IDEVID)
+            add(PolicyLockedControl.FULL_ATTESTATION)
+        }
+        if (phone.pairingAllowUnattestableDevices == false) add(PolicyLockedControl.TRUST_NEW_DEVICES)
+        if (!UsbHsmSettingsRepository.allows(policy, PhonePolicy::phoneAllowNativeUsb)) {
+            add(PolicyLockedControl.NATIVE_USB)
+        }
+        if (!UsbHsmSettingsRepository.allows(policy, PhonePolicy::phoneAllowTcpTransport)) {
+            add(PolicyLockedControl.TCP_HSM)
+        }
+    }
 }
