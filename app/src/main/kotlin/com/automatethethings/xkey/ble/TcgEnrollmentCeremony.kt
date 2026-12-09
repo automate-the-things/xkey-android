@@ -30,6 +30,7 @@ import com.automatethethings.xkey.crypto.TpmCertifyVerifier
 import com.automatethethings.xkey.crypto.TpmMakeCredential
 import com.automatethethings.xkey.crypto.TpmQuoteException
 import com.automatethethings.xkey.crypto.TpmQuoteVerifier
+import com.automatethethings.xkey.crypto.TpmStructureException
 import com.automatethethings.xkey.protocol.MethodNames
 import com.automatethethings.xkey.protocol.ProtocolException
 import com.automatethethings.xkey.protocol.RemoteActivateCredentialParams
@@ -51,6 +52,7 @@ import kotlinx.coroutines.CancellationException
 import org.json.JSONException
 import org.json.JSONObject
 import java.security.MessageDigest
+import java.security.interfaces.ECPublicKey
 import java.security.interfaces.RSAPublicKey
 
 /**
@@ -241,19 +243,22 @@ class TcgEnrollmentCeremony(
 
             // Step 3: credential activation. Only a TPM holding both this
             // endorsement key and this attestation key can recover the secret.
-            // An EK this side cannot wrap a secret to is an interoperability
-            // problem, not a device that failed to prove anything: no challenge
-            // was ever put to it.
-            val ekPublicKey = ekCertificate.publicKey as? RSAPublicKey
-                ?: refuseEnrollment(
-                    publicKeyHex, deviceName,
-                    EnrollmentRefusal.ActivationUnsupported(
-                        "EK certificate carries a ${ekCertificate.publicKey.algorithm} key; " +
-                            "credential activation needs an RSA endorsement key"
-                    )
-                )
+            // The secret is wrapped by RSA-OAEP to an RSA EK and by ECDH with
+            // KDFe to an ECC EK, under the name algorithm and symmetric key
+            // size of the EK's TCG template (TpmMakeCredential.ekProfile). An
+            // EK this side cannot wrap a secret to (an algorithm, key size or
+            // curve outside those templates) is an interoperability problem,
+            // not a device that failed to prove anything: no challenge was
+            // ever put to it.
             val challenge = try {
-                TpmMakeCredential.make(ekPublicKey, iak.name())
+                when (val ekPublicKey = ekCertificate.publicKey) {
+                    is RSAPublicKey -> TpmMakeCredential.make(ekPublicKey, iak.name())
+                    is ECPublicKey -> TpmMakeCredential.make(ekPublicKey, iak.name())
+                    else -> throw TpmStructureException(
+                        "EK certificate carries a ${ekPublicKey.algorithm} key; " +
+                            "credential activation needs an RSA or ECC endorsement key"
+                    )
+                }
             } catch (e: Exception) {
                 refuseEnrollment(
                     publicKeyHex, deviceName,
