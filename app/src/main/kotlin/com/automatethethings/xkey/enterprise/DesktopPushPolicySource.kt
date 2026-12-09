@@ -20,13 +20,21 @@ sealed interface PushResult {
  * The carrier for a policy a paired desktop pushes over its session.
  *
  * The desktop is a carrier, not a trust root: the bytes it sends go unchanged
- * to [EnterprisePolicyStore], which verifies them against the pinned key and
- * serial exactly as for any other carrier. This class parses, verifies and
- * stores nothing itself. A push never carries a managed pin (that is the
- * managed configuration's value); the key it offers counts only on a first
- * import, when the store has no pin yet.
+ * through [PolicyIntake], the one path every carrier takes, to
+ * [EnterprisePolicyStore], which verifies them against the pinned key and
+ * serial exactly as for any other carrier. The intake refuses what is plainly
+ * not a policy file before the store sees it. This class parses, verifies and
+ * stores nothing itself; it reads [store] only for the serial in force. A push
+ * never carries a managed pin (that is the managed configuration's value); the
+ * key it offers counts only on a first import, when the store has no pin yet.
+ *
+ * @param store The policy store, read for the serial in force.
+ * @param intake The path to [store] every pushed policy takes.
  */
-class DesktopPushPolicySource(private val store: EnterprisePolicyStore) : PolicySource {
+class DesktopPushPolicySource(
+    private val store: EnterprisePolicyStore,
+    private val intake: PolicyIntake = PolicyIntake.of(store),
+) : PolicySource {
     override val kind: PolicySourceKind = PolicySourceKind.DESKTOP_PUSH
 
     private val pushed = MutableSharedFlow<PolicyDelivery>(replay = 0, extraBufferCapacity = 1)
@@ -34,7 +42,7 @@ class DesktopPushPolicySource(private val store: EnterprisePolicyStore) : Policy
     override fun deliveries(): Flow<PolicyDelivery> = pushed.asSharedFlow()
 
     /**
-     * Hands [envelope], the signed policy file's exact bytes, to the store
+     * Hands [envelope], the signed policy file's exact bytes, to the intake
      * with [offeredKey] (the SO key's SPKI DER, for a first import), and
      * records [peerPublicKeyHex], the pushing desktop, in the audit entry.
      */
@@ -43,13 +51,8 @@ class DesktopPushPolicySource(private val store: EnterprisePolicyStore) : Policy
         peerPublicKeyHex: String,
         offeredKey: ByteArray?,
     ): PushResult {
-        val result = store.applyPolicy(
-            envelope,
-            PolicySourceKind.DESKTOP_PUSH,
-            managedPin = null,
-            offeredKey = offeredKey,
-            origin = peerPublicKeyHex,
-        )
+        val delivery = PolicyDelivery(envelope, managedPin = null, offeredKey = offeredKey)
+        val result = intake.submitPolicy(PolicySourceKind.DESKTOP_PUSH, delivery, origin = peerPublicKeyHex)
         val outcome = when (result) {
             is ApplyResult.Applied -> PushResult.Applied(result.policy.policySerial, result.rotated)
             is ApplyResult.Refused -> PushResult.Refused(result.reason)
@@ -57,7 +60,7 @@ class DesktopPushPolicySource(private val store: EnterprisePolicyStore) : Policy
                 (store.effectivePolicy.value as? EffectivePolicy.Applied)?.policy?.policySerial
             )
         }
-        pushed.tryEmit(PolicyDelivery(envelope, null, offeredKey))
+        pushed.tryEmit(delivery)
         return outcome
     }
 }

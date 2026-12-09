@@ -49,7 +49,7 @@ class QrScannerChokePointTest {
     @Test
     fun everyScannerLauncher_readsTheResultThroughQrScanResult() {
         val launchers = filesContaining("QrScannerActivity::class.java")
-        assertEquals(setOf("CoSignActivity.kt", "OathActivity.kt"), launchers)
+        assertEquals(setOf("CoSignActivity.kt", "EnterprisePolicySection.kt", "OathActivity.kt"), launchers)
         val bypassing = launchers.filterNot { name ->
             sources.single { it.name == name }.readText().contains("QrScanResult.from(")
         }
