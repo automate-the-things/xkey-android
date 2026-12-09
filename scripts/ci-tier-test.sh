@@ -6,7 +6,9 @@
 # not selected, and (v1.70) reports a held pull request run in its own step,
 # `Report a held run (v1.70)`, which runs only when preflight succeeded and
 # passes only under CI_MERGE_QUEUE `true`; the fail-closed step runs only
-# when that step skipped and has no held branch.
+# when that step skipped and has no held branch. (v1.76) INTEGRATION_PATTERN
+# misses docs-only and app/src-only changes and hits the image, compose,
+# Makefile, Gradle build and workflow files.
 # Needs bash only. `make ci-tier-test`.
 set -euo pipefail
 
@@ -127,6 +129,37 @@ if [ "${got}" = "${want}" ]; then
 else
 	fail "CI Gate's if: is ${got}, want ${want}"
 fi
+
+# v1.76: INTEGRATION_PATTERN, read from ci.yml, checked with preflight's grep.
+pattern=$(sed -n "s/^  INTEGRATION_PATTERN: '\(.*\)'\$/\1/p" "${CI}")
+if [ -z "${pattern}" ] || [ "${pattern}" = . ]; then
+	fail "INTEGRATION_PATTERN is '${pattern}', want a pattern narrower than every file"
+	pattern='^$'
+else
+	pass "INTEGRATION_PATTERN is set and narrower than every file"
+fi
+# paths <name> <want: hit|miss> <changed file>...
+paths() {
+	local name=$1 want=$2 got=miss
+	shift 2
+	if printf '%s\n' "$@" | grep -qE "${pattern}"; then got=hit; fi
+	if [ "${got}" = "${want}" ]; then pass "${name}"; else fail "${name}: ${got}, want ${want}"; fi
+}
+paths "a docs-only PR misses the integration paths" miss docs/x.md README.md
+paths "an app/src-only PR misses the integration paths" miss \
+	app/src/main/kotlin/com/automatethethings/xkey/A.kt \
+	app/src/test/kotlin/com/automatethethings/xkey/B.kt
+paths "the compose file hits" hit docs/x.md build/docker/devcontainer/compose.yaml
+paths "the Dockerfile hits" hit build/docker/devcontainer/Dockerfile
+paths "the Makefile hits" hit README.md Makefile
+paths "the workflow hits" hit .github/workflows/ci.yml
+paths "a Gradle build file hits" hit app/build.gradle.kts
+paths "one hit among app/src files hits" hit \
+	app/src/main/kotlin/com/automatethethings/xkey/A.kt \
+	gradle/libs.versions.toml \
+	app/src/test/kotlin/com/automatethethings/xkey/B.kt
+paths "a file merely named like an integration path misses" miss \
+	docs/Makefile.md app/src/main/kotlin/build.gradle.kts.txt
 
 [ "${fails}" = 0 ] || { echo "ci-tier-test: ${fails} failed"; exit 1; }
 echo "ci-tier-test: all passed"

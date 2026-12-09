@@ -538,11 +538,14 @@ env:
   # generates from docs/.
   DOCS_ONLY_PATTERN: '(\.md$|^docs/)'
   # v1.76: a ci:full pull request runs the Integration job only when a changed
-  # file matches this extended regex. CUSTOMIZE: narrow it to the paths the
-  # integration tests exercise. The default matches every file, so every
-  # ci:full PR runs Integration. The merge_group run and main never read it:
-  # they are always the full tier.
-  INTEGRATION_PATTERN: '.'
+  # file matches this extended regex. CUSTOMIZE: it names what only Integration
+  # proves: the image and the hardened compose service (build/docker/, the
+  # pins and index-sum scripts, .dockerignore, the Makefile targets), the
+  # Gradle build files and wrapper the image's read-only offline cache is
+  # built from, and this workflow. app/src is out on purpose: the suite inside
+  # is the JVM unit suite the fast-tier Unit tests job runs on every PR. The
+  # merge_group run and main never read it: they are always the full tier.
+  INTEGRATION_PATTERN: '^(\.github/workflows/ci\.yml|\.dockerignore|Makefile|build/docker/.*|scripts/(tool-pins|apk-index-sum|apt-index-sum)\.sh|(app/)?build\.gradle\.kts|settings\.gradle\.kts|gradle\.properties|gradle/.*|gradlew)$'
   # The repository's releasability test, which a docs-only PR still runs
   # because make coverage skips on it: a make target name. Empty: this repository has no such test, so the hook
   # and its docs-only step stay and run nothing.
