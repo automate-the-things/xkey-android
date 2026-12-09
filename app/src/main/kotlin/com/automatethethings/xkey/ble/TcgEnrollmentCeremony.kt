@@ -407,10 +407,12 @@ class TcgEnrollmentCeremony(
             Log.i(TAG, "Issued IAK and IDevID certificates for $deviceName")
 
             // Step 7: hand both back, then record what was verified.
-            // A desktop that answers this with an error, or with a reply that
-            // does not parse, is treated as one that answered stored = false:
-            // the certificates are issued and it is still enrolled. Whether
-            // that is the intended behaviour is an open question to the owner.
+            // An error answer, or a reply that does not parse, says nothing
+            // about whether the desktop stored the certificates: it is
+            // refused and recorded like a fault at steps 1, 3 and 4, and
+            // nothing is enrolled. Only a well-formed reply carrying
+            // stored = false is a stored = false result; whether that should
+            // still enroll is an open question to the owner.
             val stored = ask(
                 MethodNames.REMOTE_STORE_ENROLLMENT_CERTS,
                 RemoteStoreEnrollmentCertsParams(
@@ -418,14 +420,17 @@ class TcgEnrollmentCeremony(
                     idevidCert = idevidCertificate.certificate,
                     chain = ca.getCABundle()
                 ).toJson(),
-                parse = { RemoteStoreEnrollmentCertsResult.fromJson(it).stored },
-                onError = { detail ->
-                    Log.w(TAG, "Desktop refused the enrollment certificates: $detail")
-                    false
+                parse = {
+                    // fromJson reads a missing or non-boolean stored as false;
+                    // that is not a well-formed answer.
+                    require(it.opt("stored") is Boolean) { "stored is not a boolean" }
+                    RemoteStoreEnrollmentCertsResult.fromJson(it).stored
                 },
-                onUnparseable = { detail ->
-                    Log.w(TAG, detail)
-                    false
+                onError = {
+                    refuseEnrollment(publicKeyHex, deviceName, EnrollmentRefusal.ActivationUnsupported(it))
+                },
+                onUnparseable = {
+                    refuseEnrollment(publicKeyHex, deviceName, EnrollmentRefusal.ActivationUnsupported(it))
                 }
             )
             if (!stored) {
