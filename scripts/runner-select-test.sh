@@ -88,8 +88,8 @@ fixture() {
 # queue label, v1.67, v1.68). ML and MLD are empty otherwise, as the runner
 # passes an unset repository variable; POOL and QL are left out of the
 # environment altogether. want main: the main-only label main-a; queue:
-# exactly the queue label mq and mq-docker, in place of bigdisk and
-# bigdisk-docker (v1.68).
+# the queue label mq appended to each pool list, beside bigdisk and
+# bigdisk-docker (v1.82; v1.68 put mq and mq-docker in their place).
 extra=()
 pick() {
 	local name=$1 want=$2 calls=$3
@@ -103,8 +103,8 @@ pick() {
 	grep -qx 'runner="ubuntu-latest"' "${T}/out" && got=hosted
 	grep -qx 'runner=\["self-hosted","linux","x64","main-a"\]' "${T}/out" && got=main
 	grep -q '^runner=\["self-hosted","linux","x64","bigdisk"\]$' "${T}/out" && got=self
-	grep -qx 'runner=\["self-hosted","linux","x64","mq"\]' "${T}/out" &&
-		grep -qx 'runner_docker=\["self-hosted","linux","x64","mq-docker"\]' "${T}/out" && got=queue
+	grep -qx 'runner=\["self-hosted","linux","x64","bigdisk","mq"\]' "${T}/out" &&
+		grep -qx 'runner_docker=\["self-hosted","linux","x64","bigdisk-docker","mq"\]' "${T}/out" && got=queue
 	local called=no
 	[ -s "${T}/fake/calls.log" ] && called=yes
 	if [ "${got}" != "${want}" ] || [ "${called}" != "${calls}" ]; then
@@ -177,12 +177,12 @@ extra=(POOL=Balanced)
 pick "CI_RUNNER_POOL Balanced (not the exact word): a push to main stays hosted" hosted no push "${M}" "" "" ""
 extra=(POOL=hosted)
 pick "CI_RUNNER_POOL hosted: a same-repository pull request stays hosted" hosted no pull_request refs/pull/1/merge o/r "" ""
-# v1.68 (replacing v1.67's append): CI_QUEUE_RUNNER_LABEL replaces every
-# self-hosted list of a merge_group run (mq-docker for the host-Docker list);
+# v1.82: CI_QUEUE_RUNNER_LABEL is appended to every self-hosted list of a
+# merge_group run, beside its pool label (v1.68 replaced the pool label);
 # a push to main, a pull request, a hosted pick, an unset, empty or invalid
 # value, and a run without CI_RUNNER_POOL=balanced never take it.
 extra=(POOL=balanced QL=mq)
-pick "queue label: a merge_group run on the self-hosted pool runs only on mq and mq-docker" queue yes merge_group "${Q}" "" "" ""
+pick "queue label: a merge_group run on the self-hosted pool asks for its pool label and mq" queue yes merge_group "${Q}" "" "" ""
 pick "queue label: a push to main keeps the pool lists (v1.68)" self yes push "${M}" "" "" ""
 pick "queue label: a same-repository pull request never takes it" self yes pull_request refs/pull/1/merge o/r "" ""
 pick "queue label: a merge_group run the balance sends hosted stays hosted" hosted yes merge_group "${Q}" "" "" "h s1"
