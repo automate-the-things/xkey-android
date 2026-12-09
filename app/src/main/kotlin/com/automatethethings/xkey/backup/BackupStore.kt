@@ -100,9 +100,10 @@ import java.nio.file.StandardCopyOption
  */
 class BackupStore(
     context: Context,
-    private val clock: () -> Long = System::currentTimeMillis,
     enterprisePolicy: Flow<EffectivePolicy> = flowOf(EffectivePolicy.None),
     auditRefusals: Boolean = true,
+    // Last, so a test passes a fixed clock as a trailing lambda.
+    private val clock: () -> Long = System::currentTimeMillis,
 ) {
     private val dir: File = File(context.filesDir, "backups").apply { mkdirs() }
 
