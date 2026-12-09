@@ -31,7 +31,10 @@ import com.automatethethings.xkey.storage.entity.KeySharingPolicy
 import com.automatethethings.xkey.storage.entity.SharingPolicyType
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import com.automatethethings.xkey.enterprise.EffectivePolicy
+import com.automatethethings.xkey.enterprise.EnterprisePolicyGate
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.io.IOException
@@ -127,7 +130,14 @@ class KeyPolicyStore(
     private val transactor: Transactor,
     private val unrecorded: MutableMap<String, Held> = processObligations,
     private val audit: DeletionAudit = DeletionAudit.APP,
-    private val keys: KeyResolver = KeyResolver.NONE
+    private val keys: KeyResolver = KeyResolver.NONE,
+    /**
+     * The enterprise policy in force, whose `phone_allowed_sharing_policies`
+     * [setPolicy] enforces. Defaults to no policy, so a store built only to
+     * read keys behaves as before; every caller that sets a sharing policy
+     * passes the process's policy.
+     */
+    private val enterprisePolicy: Flow<EffectivePolicy> = flowOf(EffectivePolicy.None)
 ) {
 
     /**
@@ -264,6 +274,20 @@ class KeyPolicyStore(
         instance: Long,
         policy: SharingPolicyType,
         decision: RemoteDecision? = null
+    ): Boolean {
+        // The enterprise policy's sharing lock, before anything is touched. A
+        // remote change is answered by the protocol handler, whose dispatch
+        // writes the one POLICY_DENIED row; the sheet's own change is
+        // recorded here.
+        EnterprisePolicyGate(enterprisePolicy, auditRefusals = decision == null).checkSharingPolicy(policy.name)
+        return storePolicy(keyId, instance, policy, decision)
+    }
+
+    private suspend fun storePolicy(
+        keyId: String,
+        instance: Long,
+        policy: SharingPolicyType,
+        decision: RemoteDecision?
     ): Boolean = com.automatethethings.xkey.remote.SharePermissionLedger.revoking(keyId) {
         try {
             var replaced: SharingPolicyType? = null
@@ -1045,13 +1069,18 @@ class KeyPolicyStore(
          * The store over [database], each write in a Room transaction, its
          * use gate resolving ids through [keystore] (#255 review r2).
          */
-        fun of(database: XKeyDatabase, keystore: KeystoreManager): KeyPolicyStore =
+        fun of(
+            database: XKeyDatabase,
+            keystore: KeystoreManager,
+            enterprisePolicy: Flow<EffectivePolicy> = flowOf(EffectivePolicy.None)
+        ): KeyPolicyStore =
             KeyPolicyStore(
                 database.keyPolicyDao(),
                 object : Transactor {
                     override suspend fun <T> run(block: suspend () -> T): T = database.withTransaction { block() }
                 },
-                keys = KeyResolver { keyId, kind -> keystore.resolveKey(keyId, kind) }
+                keys = KeyResolver { keyId, kind -> keystore.resolveKey(keyId, kind) },
+                enterprisePolicy = enterprisePolicy
             )
     }
 }
