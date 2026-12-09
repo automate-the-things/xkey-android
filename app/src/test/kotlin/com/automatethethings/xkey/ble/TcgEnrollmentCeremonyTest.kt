@@ -407,22 +407,43 @@ class TcgEnrollmentCeremonyTest {
     }
 
     @Test
-    fun `a desktop that errors on storing the certificates is still enrolled`() {
-        runBlocking {
-            ceremony(
-                SoftwareTpm(),
-                failOn = mapOf(
-                    MethodNames.REMOTE_STORE_ENROLLMENT_CERTS to
-                        remoteError(ErrorCodes.ATTESTATION_FAILED, "TPM operation failed")
-                )
-            ).run(DEVICE_KEY, DEVICE_NAME)
-        }
+    fun `a desktop that errors on storing the certificates is refused`() {
+        val refusal = assertRefusedWith(
+            SoftwareTpm(),
+            EnrollmentRefusal.ActivationUnsupported::class.java,
+            failOn = mapOf(
+                MethodNames.REMOTE_STORE_ENROLLMENT_CERTS to
+                    remoteError(ErrorCodes.ATTESTATION_FAILED, "TPM operation failed")
+            ),
+            // Step 6 has already issued both certificates.
+            issuedBeforeRefusal = 2
+        )
+        assertTrue(refusal.detail, refusal.detail.contains(MethodNames.REMOTE_STORE_ENROLLMENT_CERTS))
+        assertTrue(refusal.detail, refusal.detail.contains("-32009"))
+    }
 
-        assertEquals(2, issued.size)
-        verify(exactly = 1) { enrolledRepo.enroll(any()) }
-        verify(exactly = 1) { pairedRepo.updateDeviceIDevID(DEVICE_KEY, any(), any(), any(), any(), any()) }
-        verify(exactly = 0) { enrolledRepo.recordRefusal(any()) }
-        verify(exactly = 0) { AuditLogger.logDeviceEnrollmentRefused(any(), any(), any(), any()) }
+    @Test
+    fun `a store reply that does not parse is refused`() {
+        val refusal = assertRefusedWith(
+            SoftwareTpm(),
+            EnrollmentRefusal.ActivationUnsupported::class.java,
+            reply = mapOf(MethodNames.REMOTE_STORE_ENROLLMENT_CERTS to """{"stored":"!!"}"""),
+            issuedBeforeRefusal = 2
+        )
+        assertTrue(refusal.detail, refusal.detail.contains(MethodNames.REMOTE_STORE_ENROLLMENT_CERTS))
+        // The reply's own text is never copied into the detail.
+        assertTrue(refusal.detail, !refusal.detail.contains("!!"))
+    }
+
+    @Test
+    fun `a store reply without stored is refused`() {
+        val refusal = assertRefusedWith(
+            SoftwareTpm(),
+            EnrollmentRefusal.ActivationUnsupported::class.java,
+            reply = mapOf(MethodNames.REMOTE_STORE_ENROLLMENT_CERTS to "{}"),
+            issuedBeforeRefusal = 2
+        )
+        assertTrue(refusal.detail, refusal.detail.contains(MethodNames.REMOTE_STORE_ENROLLMENT_CERTS))
     }
 
     @Test
@@ -472,7 +493,9 @@ class TcgEnrollmentCeremonyTest {
         expected: Class<out EnrollmentRefusal>,
         detail: String? = null,
         failOn: Map<String, Throwable> = emptyMap(),
-        reply: Map<String, String> = emptyMap()
+        reply: Map<String, String> = emptyMap(),
+        // Certificates issued before the refusal: only a step 7 refusal has any.
+        issuedBeforeRefusal: Int = 0
     ): EnrollmentRefusal {
         val refusal = try {
             runBlocking { ceremony(tpm, failOn = failOn, reply = reply).run(DEVICE_KEY, DEVICE_NAME) }
@@ -486,7 +509,7 @@ class TcgEnrollmentCeremonyTest {
             detail?.let { assertTrue("detail: ${e.refusal.detail}", e.refusal.detail.contains(it)) }
             e.refusal
         }
-        assertEquals(0, issued.size)
+        assertEquals(issuedBeforeRefusal, issued.size)
         assertNull(storeParams)
         verify(exactly = 0) { enrolledRepo.enroll(any()) }
         verify(exactly = 0) { pairedRepo.updateDeviceIDevID(any(), any(), any(), any(), any(), any()) }
