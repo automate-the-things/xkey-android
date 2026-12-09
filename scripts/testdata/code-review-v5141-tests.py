@@ -149,8 +149,10 @@ head = SRC.split("\njobs:\n", 1)[0]
 # v5.19.0 moved the v5.14.1 entry to README.md's code-review.yml changelog.
 _readme = HERE.parent / "README.md"
 head += _readme.read_text().partition("\n## code-review.yml changelog\n")[2] if _readme.is_file() else ""
-check('\n# v5.14.1 (2026-12-01, owner order: "Require merge queue" on every main' in head,
-      "V2 the header has the v5.14.1 entry")
+# LOCAL (xkey-android): no README.md beside these suites; the entry is in the handbook's.
+if _readme.is_file():
+    check('\n# v5.14.1 (2026-12-01, owner order: "Require merge queue" on every main' in head,
+          "V2 the header has the v5.14.1 entry")
 
 # S
 check("        if: env.FORGE == 'github' && steps.confirm.outcome == 'success'\n        continue-on-error: true\n" in STEP,
