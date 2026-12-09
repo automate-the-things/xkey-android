@@ -112,6 +112,9 @@ class StreamPairingSession(
     companion object {
         private const val TAG = "StreamPairingSession"
 
+        /** A Noise static key (X25519) is 32 bytes. */
+        private const val NOISE_STATIC_KEY_SIZE = 32
+
         /** The store methods served while the app is locked: status and lock, which read no secret. */
         private val SERVED_WHILE_LOCKED = setOf(
             PasswordStoreMethods.PASSWORD_STORE_STATUS,
@@ -262,6 +265,9 @@ class StreamPairingSession(
 
         /** The handshake did not complete by the deadline, which ended the connection. */
         @Volatile var handshakeExpired = false
+
+        /** [transportMethods] have been told this connection's peer; see [confirm]. */
+        @Volatile var peerAnnounced = false
 
         /** The peer has sent its one pairing.confirm; see [beginConfirm]. */
         @Volatile var confirmAttempted = false
@@ -959,13 +965,43 @@ class StreamPairingSession(
     /**
      * Confirms [connection] for [peerKeyHex] if it is still the current,
      * unrevoked connection. Under its lock, so a revocation either sees the
-     * confirmation or prevents it.
+     * confirmation or prevents it. The first confirmation of a connection
+     * hands its peer's static key to every [transportMethods] family.
      */
     private fun confirm(connection: Connection, peerKeyHex: String): Boolean = synchronized(connection.state) {
         if (!connection.isCurrent) return false
         connection.confirmed = true
         requestHandler.setConnectedDevicePublicKeyHex(peerKeyHex, owner = connection)
+        announcePeer(connection)
         true
+    }
+
+    /**
+     * Tells every [transportMethods] family the confirmed peer's 32-byte
+     * Noise static key, once per connection. The key is the one the
+     * handshake authenticated ([Connection.peerKeyHex]); each family gets
+     * its own copy. Call under the connection's lock, after it is confirmed.
+     */
+    private fun announcePeer(connection: Connection) {
+        if (connection.peerAnnounced || transportMethods.isEmpty()) return
+        val peerKey = connection.peerKeyHex?.hexToBytes() ?: return
+        connection.peerAnnounced = true
+        try {
+            if (peerKey.size != NOISE_STATIC_KEY_SIZE) {
+                Log.w(TAG, "[$transportLabel] peer static key is not $NOISE_STATIC_KEY_SIZE bytes; not announced")
+                return
+            }
+            for (family in transportMethods) {
+                val copy = peerKey.copyOf()
+                try {
+                    family.onPeerAuthenticated(copy)
+                } catch (e: RuntimeException) {
+                    Log.w(TAG, "[$transportLabel] a transport method family refused the confirmed peer", e)
+                }
+            }
+        } finally {
+            peerKey.fill(0)
+        }
     }
 
     /** Whether [plaintext] is a pairing.confirm request, well formed or not. */
