@@ -23,6 +23,7 @@ import android.util.Log
 import com.automatethethings.xkey.audit.AuditLogger
 import com.automatethethings.xkey.crypto.KeystoreManager
 import com.automatethethings.xkey.crypto.UserKeyKind
+import com.automatethethings.xkey.enterprise.withNoEnterprisePolicy
 import com.automatethethings.xkey.storage.FakeKeyPolicyTables
 import com.automatethethings.xkey.storage.KeyMaterial
 import com.automatethethings.xkey.storage.KeyPolicyStore
@@ -171,7 +172,8 @@ class GenerateAfterFailedDeleteTest {
         tables.deletions.value = tables.deletions.value + (keyId to KeyDeletionEntity(keyId, 1L, "android", "old"))
     }
 
-    private fun handler() = RequestHandler(context, keystore, biometricLauncher = null, sessionAuthManager = null)
+    private fun handler() =
+        RequestHandler(context, keystore, biometricLauncher = null, sessionAuthManager = null).withNoEnterprisePolicy()
         .also { it.setConnectedDevicePublicKeyHex(peer) }
 
     private suspend fun localGenerate(keyId: String): JSONObject = call(
