@@ -283,4 +283,26 @@ class TransportPolicyServiceTest {
         verify(exactly = 1) { AuditLogger.logPolicyDenied(reason = any(), operation = "bleAdvertising") }
         assertFalse("the start guard is released", getField<Boolean>("isStartingAdvertising"))
     }
+
+    @Test
+    fun `with no settings repository a start opens nothing and is audited once`() {
+        val advertiser = mockk<Advertiser>(relaxed = true)
+        val gatt = mockk<GattServer>(relaxed = true)
+        every { gatt.isRunning() } returns false
+        val adapter = mockk<BluetoothAdapter>(relaxed = true)
+        every { adapter.isEnabled } returns true
+        setField("advertiser", advertiser)
+        setField("gattServer", gatt)
+        setField("bluetoothAdapter", adapter)
+        // The policy cannot be read, so the lock fails closed.
+        setField("usbHsmSettingsRepository", null)
+
+        service.startAdvertising()
+        awaitServiceJobs()
+
+        verify(exactly = 0) { gatt.start() }
+        verify(exactly = 0) { advertiser.startAdvertising() }
+        verify(exactly = 1) { AuditLogger.logPolicyDenied(reason = any(), operation = "bleAdvertising") }
+        assertFalse("the start guard is released", getField<Boolean>("isStartingAdvertising"))
+    }
 }
