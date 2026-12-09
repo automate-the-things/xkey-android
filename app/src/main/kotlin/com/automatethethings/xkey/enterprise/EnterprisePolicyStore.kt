@@ -47,6 +47,13 @@ interface PolicyAuditSink {
 
     fun keyRotated(fromKeyId: String, toKeyId: String, serial: Long)
 
+    /**
+     * A managed pin replaced the stored pin [fromKeyId] with [toKeyId].
+     * [Default] writes it to the audit log; a sink with no use for it may
+     * leave this empty body in place.
+     */
+    fun pinReplaced(fromKeyId: String, toKeyId: String, serial: Long, source: PolicySourceKind) = Unit
+
     /** The app's audit log. */
     object Default : PolicyAuditSink {
         override fun applied(
@@ -66,6 +73,9 @@ interface PolicyAuditSink {
 
         override fun keyRotated(fromKeyId: String, toKeyId: String, serial: Long) =
             AuditLogger.logPolicyKeyRotated(fromKeyId, toKeyId, serial)
+
+        override fun pinReplaced(fromKeyId: String, toKeyId: String, serial: Long, source: PolicySourceKind) =
+            AuditLogger.logPolicyPinReplaced(fromKeyId, toKeyId, serial, source.name)
     }
 }
 
@@ -195,6 +205,7 @@ class EnterprisePolicyStore(
         state.value = EffectivePolicy.Applied(policy)
 
         audit.applied(policy.policySerial, policy.orgId, source, accepted.key.keyId, origin)
+        accepted.replacedPin?.let { audit.pinReplaced(it.keyId, accepted.key.keyId, policy.policySerial, source) }
         accepted.rotatedTo?.let { audit.keyRotated(accepted.key.keyId, it.keyId, policy.policySerial) }
         ApplyResult.Applied(policy, rotated = accepted.rotatedTo != null)
     }

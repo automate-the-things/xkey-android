@@ -87,6 +87,10 @@ class EnterprisePolicyStoreTest {
         override fun keyRotated(fromKeyId: String, toKeyId: String, serial: Long) {
             events += "rotated from=$fromKeyId to=$toKeyId serial=$serial"
         }
+
+        override fun pinReplaced(fromKeyId: String, toKeyId: String, serial: Long, source: PolicySourceKind) {
+            events += "pin replaced from=$fromKeyId to=$toKeyId serial=$serial source=$source"
+        }
     }
 
     @Before
@@ -238,6 +242,81 @@ class EnterprisePolicyStoreTest {
             store().applyNow(sign(payload(3), soKey))
         )
         assertEquals(ApplyResult.Applied::class, store().applyNow(sign(payload(3), otherKey), offeredKey = null)::class)
+    }
+
+    @Test
+    fun `a managed pin replacing the stored pin writes one pin replaced entry`() {
+        store().applyNow(sign(payload(1), soKey))
+        sink.events.clear()
+
+        store().applyNow(
+            sign(payload(2), otherKey),
+            source = PolicySourceKind.MANAGED_CONFIGURATION,
+            managedPin = pinOf(otherKey),
+            offeredKey = spki(otherKey),
+        )
+
+        assertEquals(
+            listOf(
+                "applied serial=2 org=example.org source=MANAGED_CONFIGURATION key=${keyId(otherKey)}",
+                "pin replaced from=${keyId(soKey)} to=${keyId(otherKey)} serial=2 source=MANAGED_CONFIGURATION",
+            ),
+            sink.events
+        )
+    }
+
+    @Test
+    fun `a managed pin matching the stored pin writes no pin replaced entry`() {
+        store().applyNow(sign(payload(1), soKey))
+        sink.events.clear()
+
+        store().applyNow(
+            sign(payload(2), soKey),
+            source = PolicySourceKind.MANAGED_CONFIGURATION,
+            managedPin = pinOf(soKey),
+            offeredKey = spki(otherKey),
+        )
+
+        assertEquals(
+            listOf("applied serial=2 org=example.org source=MANAGED_CONFIGURATION key=${keyId(soKey)}"),
+            sink.events
+        )
+    }
+
+    @Test
+    fun `a first import under a managed pin writes no pin replaced entry`() {
+        store().applyNow(
+            sign(payload(1), soKey),
+            source = PolicySourceKind.MANAGED_CONFIGURATION,
+            managedPin = pinOf(soKey),
+        )
+
+        assertEquals(
+            listOf("applied serial=1 org=example.org source=MANAGED_CONFIGURATION key=${keyId(soKey)}"),
+            sink.events
+        )
+    }
+
+    @Test
+    fun `a managed pin replacement that also rotates writes both entries`() {
+        store().applyNow(sign(payload(1), soKey))
+        sink.events.clear()
+
+        store().applyNow(
+            sign(payload(2, next = spki(nextKey)), otherKey),
+            source = PolicySourceKind.MANAGED_CONFIGURATION,
+            managedPin = pinOf(otherKey),
+            offeredKey = spki(otherKey),
+        )
+
+        assertEquals(
+            listOf(
+                "applied serial=2 org=example.org source=MANAGED_CONFIGURATION key=${keyId(otherKey)}",
+                "pin replaced from=${keyId(soKey)} to=${keyId(otherKey)} serial=2 source=MANAGED_CONFIGURATION",
+                "rotated from=${keyId(otherKey)} to=${keyId(nextKey)} serial=2",
+            ),
+            sink.events
+        )
     }
 
     @Test
