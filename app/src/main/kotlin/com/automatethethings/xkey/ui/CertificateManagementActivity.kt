@@ -41,7 +41,6 @@ import android.widget.ScrollView
 import android.widget.Spinner
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
-import androidx.appcompat.widget.Toolbar
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
@@ -240,62 +239,12 @@ class CertificateManagementActivity : AppCompatActivity() {
      * Creates the toolbar with gradient background and back navigation.
      */
     private fun buildToolbar() {
-        val toolbarContainer = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            )
-        }
-
-        val gradientStart = ContextCompat.getColor(this, R.color.gradient_primary_start)
-        val gradientEnd = ContextCompat.getColor(this, R.color.gradient_primary_end)
-        val gradient = GradientDrawable(
-            GradientDrawable.Orientation.LEFT_RIGHT,
-            intArrayOf(gradientStart, gradientEnd)
+        PremiumToolbar.install(
+            activity = this,
+            parent = contentLayout,
+            titleRes = R.string.certificate_management_title,
+            subtitleRes = R.string.certificate_management_subtitle
         )
-        toolbarContainer.background = gradient
-
-        val toolbar = Toolbar(this).apply {
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                UIHelpers.resolveActionBarSize(this@CertificateManagementActivity)
-            )
-            setBackgroundColor(android.graphics.Color.TRANSPARENT)
-            title = getString(R.string.certificate_management_title)
-            setTitleTextColor(ContextCompat.getColor(
-                this@CertificateManagementActivity,
-                R.color.on_primary
-            ))
-            elevation = 0f
-        }
-
-        val subtitle = TextView(this).apply {
-            text = getString(R.string.certificate_management_subtitle)
-            setTextColor(ContextCompat.getColor(
-                this@CertificateManagementActivity,
-                R.color.on_primary
-            ).let { UIHelpers.applyAlpha(it, 0.85f) })
-            textSize = 14f
-            setPadding(
-                UIHelpers.dpToPxInt(this@CertificateManagementActivity, 72),
-                0,
-                UIHelpers.dpToPxInt(this@CertificateManagementActivity, 16),
-                UIHelpers.dpToPxInt(this@CertificateManagementActivity, 12)
-            )
-        }
-
-        toolbarContainer.addView(toolbar)
-        toolbarContainer.addView(subtitle)
-        contentLayout.addView(toolbarContainer)
-
-        setSupportActionBar(toolbar)
-        supportActionBar?.apply {
-            setDisplayHomeAsUpEnabled(true)
-            setDisplayShowHomeEnabled(true)
-            setHomeAsUpIndicator(R.drawable.ic_chevron_right)
-        }
-        toolbar.navigationIcon?.setTint(ContextCompat.getColor(this, R.color.on_primary))
     }
 
     /**

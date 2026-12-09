@@ -407,7 +407,10 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
             sessionAuthManager = sessionAuthManager,
             pairedDeviceRepository = pairedDeviceRepository,
             pinManager = PinManager(PinSettingsRepository(this)),
-            pivKeyManager = PivKeyManager(XKeyDatabase.getInstance(this).pivSlotDao())
+            pivKeyManager = PivKeyManager(XKeyDatabase.getInstance(this).pivSlotDao()),
+            desktopPushPolicySource = com.automatethethings.xkey.enterprise.DesktopPushPolicySource(
+                com.automatethethings.xkey.enterprise.EnterprisePolicyStoreHolder.get(this)
+            )
         )
 
         // Initialize bidirectional message router for remote.* requests
@@ -1043,10 +1046,11 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
     /**
      * Whether the enterprise policy lets BLE run now. With no settings
      * repository (before the components exist or after they are cleaned up)
-     * there is nothing to advertise with, so this answers true.
+     * the policy cannot be read, so this answers false: a missing repository
+     * refuses BLE (fail closed), never lets it run past a policy lock.
      */
     private suspend fun bleAllowedByPolicy(): Boolean =
-        usbHsmSettingsRepository?.bleAllowed?.first() ?: true
+        usbHsmSettingsRepository?.bleAllowed?.first() ?: false
 
     /** Records one refused start of BLE advertising. */
     private fun refuseBleAdvertising() {

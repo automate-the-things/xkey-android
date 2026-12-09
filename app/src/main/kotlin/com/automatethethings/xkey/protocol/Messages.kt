@@ -1073,6 +1073,7 @@ object MethodNames {
     const val LOCAL_GET_KEY_INFO = "local.getKeyInfo"
     const val LOCAL_DELETE_KEY = "local.deleteKey"
     const val LOCAL_SET_KEY_POLICY = "local.setKeyPolicy"
+    const val LOCAL_SET_POLICY = "local.setPolicy"
     const val LOCAL_ATTEST_KEY = "local.attestKey"
     const val LOCAL_ATTEST_DEVICE = "local.attestDevice"
     const val LOCAL_VERIFY_USER = "local.verifyUser"
@@ -1882,6 +1883,57 @@ data class LocalSetKeyPolicyParams(
                     ?: throw ProtocolException("Missing 'keyId'", errorCode = ErrorCodes.INVALID_PARAMS),
                 shareable = if (params.has("shareable")) params.getBoolean("shareable") else null
             )
+        }
+    }
+}
+
+/**
+ * Parameters for local.setPolicy: a signed security officer policy a paired
+ * desktop pushes.
+ *
+ * @property envelope The signed policy file's exact text, so the bytes the
+ * signature covers are the bytes verified.
+ * @property soKeySpki The SO key's SPKI DER (standard base64 on the wire),
+ * offered for a first import only: the file names its signer by digest.
+ */
+data class LocalSetPolicyParams(
+    val envelope: String,
+    val soKeySpki: ByteArray?
+) {
+    override fun equals(other: Any?): Boolean =
+        other is LocalSetPolicyParams &&
+            envelope == other.envelope &&
+            soKeySpki.contentEquals(other.soKeySpki)
+
+    override fun hashCode(): Int = 31 * envelope.hashCode() + (soKeySpki?.contentHashCode() ?: 0)
+
+    companion object {
+        /** The largest envelope accepted, in UTF-8 bytes. */
+        const val MAX_ENVELOPE_BYTES = 64 * 1024
+
+        fun fromJson(params: JSONObject): LocalSetPolicyParams {
+            val envelope = params.opt("envelope") as? String
+            if (envelope.isNullOrBlank()) {
+                throw ProtocolException("Missing 'envelope'", errorCode = ErrorCodes.INVALID_PARAMS)
+            }
+            if (envelope.toByteArray(Charsets.UTF_8).size > MAX_ENVELOPE_BYTES) {
+                throw ProtocolException(
+                    "'envelope' is larger than $MAX_ENVELOPE_BYTES bytes",
+                    errorCode = ErrorCodes.INVALID_PARAMS
+                )
+            }
+            val soKeySpki = if (params.has("soKeySpki") && !params.isNull("soKeySpki")) {
+                val encoded = params.opt("soKeySpki") as? String
+                    ?: throw ProtocolException("'soKeySpki' must be a string", errorCode = ErrorCodes.INVALID_PARAMS)
+                try {
+                    Base64.getDecoder().decode(encoded)
+                } catch (e: IllegalArgumentException) {
+                    throw ProtocolException("'soKeySpki' is not valid base64", errorCode = ErrorCodes.INVALID_PARAMS)
+                }
+            } else {
+                null
+            }
+            return LocalSetPolicyParams(envelope, soKeySpki)
         }
     }
 }
