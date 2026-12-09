@@ -1,5 +1,7 @@
-# codeql-template: v1.3 — CodeQL on main, in the merge queue and weekly, never on a pull request.
-# v1.3 (2026-12-09): java-kotlin builds manually (`build-mode: manual`):
+# codeql-template: v1.2 — CodeQL on main, in the merge queue and weekly, never on a pull request.
+# Local, not in the template (this repository's #567 and #570, numbered
+# v1.3 here before): the languages are actions and java-kotlin (the
+# CUSTOMIZE matrix below), and java-kotlin builds manually (`build-mode: manual`):
 # autobuild cannot build the Android app (compileSdk 37, AGP, Kotlin), and
 # `build-mode: none` does not extract Kotlin. The job sets the runner's
 # preinstalled JDK 17, installs the SDK platform and build-tools that
@@ -84,7 +86,7 @@ jobs:
           languages: ${{ matrix.language }}
           build-mode: ${{ matrix.build-mode }}
 
-      # v1.3: the manual build for java-kotlin. The JDK and sdkmanager come
+      # Local (see the header): the manual build for java-kotlin. The JDK and sdkmanager come
       # from the runner image (no setup action); the SDK packages are the
       # pins in scripts/tool-pins.sh (ANDROID_PLATFORM, ANDROID_BUILD_TOOLS).
       - name: Use the runner's JDK 17
