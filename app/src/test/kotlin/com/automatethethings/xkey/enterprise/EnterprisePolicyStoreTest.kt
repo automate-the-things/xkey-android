@@ -47,11 +47,22 @@ class EnterprisePolicyStoreTest {
     private class RecordingSink : PolicyAuditSink {
         val events = mutableListOf<String>()
 
-        override fun applied(serial: Long, orgId: String, source: PolicySourceKind, keyId: String) {
+        override fun applied(
+            serial: Long,
+            orgId: String,
+            source: PolicySourceKind,
+            keyId: String,
+            origin: String?,
+        ) {
             events += "applied serial=$serial org=$orgId source=$source key=$keyId"
         }
 
-        override fun refused(reason: RefusalReason, source: PolicySourceKind, serial: Long?) {
+        override fun refused(
+            reason: RefusalReason,
+            source: PolicySourceKind,
+            serial: Long?,
+            origin: String?,
+        ) {
             events += "refused reason=$reason source=$source serial=$serial"
         }
 
