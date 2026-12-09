@@ -1,3 +1,9 @@
+# scans-template: v1.1.1 — the scheduled scans on main and their one findings issue.
+# Local, not in the template: one job runs make deps-check, make security
+# (trivy fs) and trivy image of the integration image, with one findings
+# issue. The template's deps-bump fix PR (this repository has no deps-bump
+# target), its separate `security` and `security-issue` jobs and its
+# toolchain image pull stay out, so the output `issue` is the scan issue only.
 # Scheduled scans on main (deps-check, trivy fs and image); a finding opens or updates one issue and fails the run, a clean run closes it.
 # v1.1.1 (2026-12-04, ci-template v1.81): the reusable workflow's output
 # `issue` is the scan issue this run opened, updated or closed (empty when
