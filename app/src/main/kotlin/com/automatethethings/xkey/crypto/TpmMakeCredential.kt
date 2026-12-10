@@ -79,8 +79,10 @@ class TpmEccSeed(
  * terms of a public-key encryption, the KDFa key derivation, a symmetric cipher
  * and an HMAC. Nothing in it needs a private key or a TPM.
  *
- * The construction, given the endorsement key's public area and the Name of the
- * object being credentialed:
+ * The construction, given the endorsement key and the Name of the object being
+ * credentialed. A CA sees only the EK certificate, never the EK's public area,
+ * so `nameAlg` and the AES key size are those of the TCG EK Credential Profile
+ * template for the certificate's key ([ekProfile]):
  *
  *  1. `seed`            — random, the size of a digest under the EK's name algorithm
  *  2. `encryptedSecret` — RSA-OAEP(seed) to the EK, with the label `"IDENTITY\0"`
