@@ -3,7 +3,7 @@
 agp = "9.5.3"
 
 # Kotlin
-kotlin = "2.4.21"
+kotlin = "2.5.0"
 
 # AndroidX
 coreKtx = "1.19.1"
