@@ -454,7 +454,10 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
                     keystoreManager = keystoreManager!!,
                     userPrompt = BiometricFidoUserPrompt(this) { biometricLauncher },
                     settings = { currentSettings },
-                    pendingKeyDeletions = FilePendingKeyDeletions(java.io.File(noBackupFilesDir, "fido_pending_key_deletions"))
+                    pendingKeyDeletions = FilePendingKeyDeletions(java.io.File(noBackupFilesDir, "fido_pending_key_deletions")),
+                    policyGate = com.automatethethings.xkey.enterprise.EnterprisePolicyGate(
+                        com.automatethethings.xkey.enterprise.enterprisePolicyFlow(applicationContext)
+                    )
                 )
             )
         )
@@ -1225,8 +1228,11 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
                 .createBackup(password, include, "phone-${System.currentTimeMillis()}")
             // A reply with no backup_id is stored under a generated id: hand
             // back that id, the one a restore can find.
+            // The store checks the policy again: one that forbids backups
+            // since createBackup's check refuses here and writes that row
+            // (createBackup wrote none, it passed).
             val storedId = withContext(Dispatchers.IO) {
-                BackupStore(applicationContext).store(result.backupId, result.backupData)
+                BackupStore(applicationContext, policy).store(result.backupId, result.backupData)
             }
             if (storedId == result.backupId) return result
             return RemoteBackupClient.CreateResult(result.backupData, storedId, result.itemCount)
