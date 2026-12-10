@@ -35,9 +35,12 @@ import org.robolectric.annotation.Config
  * `xkey/v0.66.0-alpha`) writes and reads.
  *
  * The JSON lives in fixture files under `app/src/test/resources/tcg-enrollment/`,
- * one file per message, which the desktop's integration suite reads too; the
- * README there names the desktop release they are pinned to, and
- * [DESKTOP_RELEASE] must name the same one.
+ * one file per message; the README there names the desktop release they are
+ * pinned to, and [DESKTOP_RELEASE] must name the same one. This test is the
+ * only reader of the files today. The desktop's integration suite, which is to
+ * drive the desktop's enrollment handlers with the same files over TCP pairing
+ * with a software TPM, is the planned proof of interoperability: it is not
+ * built yet, and the row does not ship until it runs.
  *
  * Go's encoding/json writes every `[]byte` as standard base64 with padding,
  * a `map[int][]byte` as an object with decimal string keys, and leaves an
