@@ -126,6 +126,12 @@ GO_TEST_PKGS_OK = $(if $(GO_TEST_PKGS_BAD),$(error usage: GO_TEST_PKGS="<package
 # then passes empty instead of failing "No tests found for given includes"
 # (app/build.gradle.kts). Unset or empty, neither is added.
 GO_TEST_FILTERS = $(if $(GO_TEST_PKGS_OK), $(patsubst %,--tests '%.*',$(GO_TEST_PKGS_OK)) -PgoTestPkgs=true)
+# A narrowed shard can hold no matching class: Gradle then runs no test JVM
+# and JaCoCo writes no execution data, so test-shard leaves an empty file in
+# its place (JaCoCo reads it as no data), and CI still finds one .exec per
+# shard. Gradle deletes the file before the next test run, so it is never stale.
+GO_TEST_EMPTY_SHARD_EXEC = [ -f app/build/outputs/unit_test_code_coverage/debugUnitTest/testDebugUnitTest.exec ] || \
+	{ mkdir -p app/build/outputs/unit_test_code_coverage/debugUnitTest && : > app/build/outputs/unit_test_code_coverage/debugUnitTest/testDebugUnitTest.exec; }
 # The same packages handed to the make that runs inside the integration image.
 GO_TEST_MAKE_ARG = $(if $(GO_TEST_PKGS_OK), GO_TEST_PKGS="$(GO_TEST_PKGS_OK)")
 
@@ -151,6 +157,7 @@ test-shard: ## Run one shard of the unit tests, TEST_SHARD=<i> of TEST_SHARDS (d
 	@[ -n "$(TEST_SHARD)" ] || { echo "usage: make test-shard TEST_SHARD=<0..$$(($(TEST_SHARDS) - 1))> [TEST_SHARDS=$(TEST_SHARDS)]"; exit 2; }
 	$(GRADLE) testDebugUnitTest$(GO_TEST_FILTERS) -PtestShard=$(TEST_SHARD) -PtestShards=$(TEST_SHARDS)
 	mkdir -p app/build/outputs/unit_test_code_coverage/shards
+	$(if $(GO_TEST_PKGS_OK),$(GO_TEST_EMPTY_SHARD_EXEC))
 	cp app/build/outputs/unit_test_code_coverage/debugUnitTest/testDebugUnitTest.exec \
 		app/build/outputs/unit_test_code_coverage/shards/shard-$(TEST_SHARD).exec
 
