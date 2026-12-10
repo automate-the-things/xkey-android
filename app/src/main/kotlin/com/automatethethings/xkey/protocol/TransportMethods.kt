@@ -45,4 +45,17 @@ interface TransportMethods {
      * state living on the shared handler.
      */
     fun routingContext(): CoroutineContext = EmptyCoroutineContext
+
+    /**
+     * Called once per connection, after the connection is confirmed (by a
+     * successful `pairing.confirm`, or because the peer is already paired),
+     * with the desktop's 32-byte Noise static key: the identity the
+     * handshake authenticated, never anything the peer asserts in params.
+     * Never called for an unconfirmed, revoked or replaced connection.
+     *
+     * [peerStaticKey] is this family's own copy. The session calls this
+     * under the connection's lock, so it must be quick and must not block;
+     * a throw is logged and does not undo the confirmation.
+     */
+    fun onPeerAuthenticated(peerStaticKey: ByteArray) {}
 }
