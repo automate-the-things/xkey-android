@@ -83,6 +83,9 @@ enum class CertificateAuthoritySource {
  * @property trustNewDevices When true, allow first-time pairing with devices that
  *                           have not been previously trusted. When false, devices must
  *                           be pre-provisioned in the trust store.
+ *
+ * The last three are enforced only while [enabled]; [TrustedComputingPolicy]
+ * decides what each refuses.
  * @property importToSystemStore When true, import CA certificates to the Android
  *                                system trust store for system-wide trust.
  */
