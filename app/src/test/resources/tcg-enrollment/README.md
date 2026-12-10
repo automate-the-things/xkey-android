@@ -27,16 +27,18 @@ writes a `map[int][]byte`; an `omitempty` field the desktop leaves out is
 absent. `error-codes.json` maps the phone's `ErrorCodes` names to their
 JSON-RPC codes.
 
-Two suites read these files:
+One suite reads these files today:
 
 - this repository's `protocol.TcgEnrollmentWireContractTest` (JVM): the phone
   parses every result file, builds every request file exactly from the inputs
   the test names, and its `ErrorCodes` match `error-codes.json`. The test also
   checks that the release named above equals the release it is pinned to.
-- the desktop's integration suite, which pairs over TCP with a software TPM
-  and drives the desktop's enrollment handlers with these requests and
-  results.
+  It pins the phone's messages to these files; it does not run the desktop.
 
-Interoperability holds when both suites are green against the same desktop
-release. A change to the desktop's wire format is a new release: change the
-line above, the constant in the contract test and the files together.
+The proof of interoperability is planned, not built: the desktop's
+integration suite is to pair over TCP with a software TPM and drive the
+desktop's enrollment handlers with these requests and results. The desktop
+repository has no reader for these files yet, and the row does not ship until
+that suite runs green against the release named above. A change to the
+desktop's wire format is a new release: change the line above, the constant
+in the contract test and the files together.

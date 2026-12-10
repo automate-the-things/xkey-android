@@ -99,18 +99,21 @@ desktop's `omitempty` cases (`remote.getTCGCSRIDevID.result.without-ekCert.json`
 `remote.storeEnrollmentCerts.result.not-stored.json`), and `error-codes.json`.
 The `README.md` beside them names the desktop release they are pinned to.
 
-Interoperability is proven by two suites reading the same files:
+One suite reads the files today:
 
 - this repository's `protocol.TcgEnrollmentWireContractTest` (JVM, in CI): the
   phone parses every result file, builds every request file exactly, its
   `ErrorCodes` match `error-codes.json`, and the release the README names
-  equals the release the test is pinned to;
-- the desktop's integration suite, which pairs over TCP with a software TPM
-  and drives the desktop's enrollment handlers with these fixtures.
+  equals the release the test is pinned to. It pins the phone's messages to
+  the files; it does not run the desktop.
 
-The phone and the desktop interoperate on a desktop release when both suites
-are green against it. A desktop release that changes the wire changes the
-README's release line, the test's constant and the fixtures together.
+The proof that the phone and the desktop interoperate is planned and not
+built yet: the desktop's integration suite is to pair over TCP with a
+software TPM and drive the desktop's enrollment handlers with these
+fixtures. The desktop repository has no reader for them today, and the row
+does not ship until that suite runs green against the release the README
+names. A desktop release that changes the wire changes the README's release
+line, the test's constant and the fixtures together.
 
 ## Refusals
 
