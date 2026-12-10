@@ -37,10 +37,15 @@ case $cache in
   on | off) ;;
   *) echo "CI_CACHE must be on or off: $cache" >&2; exit 2 ;;
 esac
+# CI_CACHE_CLASS (in-toolchain-template v7, ci-template v1.85.0): `main` (a
+# push or schedule on main), `mq` (merge_group) or `pr` (everything else). A
+# merge group is about to become main, so it never shares the `pr` volumes a
+# pull request writes. A `pr` or `mq` volume that is still empty is seeded
+# once from main's, mounted read-only: no class but main writes main's.
 class=${CI_CACHE_CLASS:-pr}
 case $class in
-  pr | main) ;;
-  *) echo "CI_CACHE_CLASS must be pr or main: $class" >&2; exit 2 ;;
+  pr | mq | main) ;;
+  *) echo "CI_CACHE_CLASS must be pr, mq or main: $class" >&2; exit 2 ;;
 esac
 cpus=${IN_IMAGE_CPUS:-}
 if [ -z "$cpus" ]; then
@@ -97,10 +102,17 @@ args=(
 modcache=/tmp/gomodcache
 if [ "$cache" = on ]; then
   vols="${prefix}cache-${class}"
+  main="${prefix}cache-main"
+  seed=
+  margs=()
+  if [ "$class" != main ]; then
+    seed="for k in gobuild golangci gomod; do [ -n \"\$(ls -A /c/\$k 2>/dev/null)\" ] || [ ! -d /m/\$k ] || cp -a /m/\$k/. /c/\$k/ 2>/dev/null || true; done; "
+    margs=(-v "$main-gobuild:/m/gobuild:ro" -v "$main-golangci:/m/golangci:ro" -v "$main-gomod:/m/gomod:ro")
+  fi
   docker run --rm "${cgroup_args[@]}" --cpus 1 --network none --cap-drop ALL --cap-add CHOWN \
     --security-opt no-new-privileges:true --user 0:0 \
-    -v "$vols-gobuild:/c/gobuild" -v "$vols-golangci:/c/golangci" -v "$vols-gomod:/c/gomod" \
-    "$image" sh -c "for d in /c/*; do [ \"\$(stat -c %u:%g \"\$d\")\" = $uid:$uid ] || chown $uid:$uid \"\$d\"; done" >/dev/null
+    -v "$vols-gobuild:/c/gobuild" -v "$vols-golangci:/c/golangci" -v "$vols-gomod:/c/gomod" "${margs[@]}" \
+    "$image" sh -c "${seed}for d in /c/*; do [ \"\$(stat -c %u:%g \"\$d\")\" = $uid:$uid ] || chown -R $uid:$uid \"\$d\"; done" >/dev/null
   args+=(
     -v "$vols-gobuild:/cache/gobuild" --env GOCACHE=/cache/gobuild
     -v "$vols-golangci:/cache/golangci" --env GOLANGCI_LINT_CACHE=/cache/golangci
