@@ -1201,7 +1201,7 @@ class CertificateManagementActivity : AppCompatActivity() {
                                 keyDao.insert(keyEntity)
                             }
                         },
-                        audit = {
+                        auditKeyCreated = {
                             com.automatethethings.xkey.audit.AuditLogger.logKeyCreated(
                                 keyId = keyId,
                                 keyLabel = "$cn (${profile.display})",

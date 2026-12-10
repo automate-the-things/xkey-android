@@ -36,7 +36,7 @@ internal const val CERTIFICATE_KEY_ALGORITHM = "ES256"
  * already made is discarded first, so nothing is left behind.
  *
  * Runs inside the store's [KeyPolicyStore.withKeyMaterial] for [keyId]
- * ([held]). [audit] records the creation once the row is stored. Returns the
+ * ([held]). [auditKeyCreated] records the creation once the row is stored. Returns the
  * new key's public key (DER).
  */
 internal suspend fun createCertificateSigningKey(
@@ -45,7 +45,7 @@ internal suspend fun createCertificateSigningKey(
     keyId: String,
     held: KeyPolicyStore.KeyMaterialHeld,
     insertRow: suspend (publicKeyDer: ByteArray) -> Unit,
-    audit: () -> Unit,
+    auditKeyCreated: () -> Unit,
 ): ByteArray {
     policyGate.checkKeyCreation(
         CERTIFICATE_KEY_ALGORITHM,
@@ -69,6 +69,6 @@ internal suspend fun createCertificateSigningKey(
             insertRow(publicKeyDer)
             publicKeyDer
         },
-        audit = { audit() }
+        audit = { auditKeyCreated() }
     )
 }
