@@ -20,48 +20,99 @@ import java.util.Base64
 
 /**
  * One factor's credential for the per-user password vault: the body of
- * `PasswordStoreUnlock`, mirroring go-xkms `transport.PasswordVaultCredential`.
+ * `PasswordStoreUnlock` and of `PasswordVaultEnroll`, mirroring go-xkms
+ * `transport.PasswordVaultCredential`.
  *
- * Wire forms (Go `[]byte` fields are standard base64):
+ * Unlock forms (Go `[]byte` fields are standard base64):
  * - `{"factor":"passphrase","passphrase":"…"}`
  * - `{"factor":"passkey","credential_id":"<b64>","secret":"<b64>"}`, where
  *   `secret` is the 32-byte hmac-secret output (see [WebAuthnPrf])
- * - `{"factor":"piv"|"certificate"|"tpm","key_fingerprint":"…","secret":"<b64>"}`
+ * - `{"factor":"piv"|"certificate"|"tpm","key_fingerprint":"…","secret":"<b64>"}`,
+ *   where `secret` is the 32-byte secret the desktop recovered from the
+ *   factor's key challenge
  *
+ * Enroll forms add the optional `label` to each, and:
+ * - passphrase: `passphrase` of [MIN_PASSPHRASE_BYTES] UTF-8 bytes or more
+ * - passkey: `rp_id` and the 32-byte `prf_salt` (base64)
+ * - key factors: exactly one of `public_key` (DER, base64) and `certificate`
+ *   (DER, base64), and the optional `key_ref`; no `key_fingerprint` or
+ *   `secret`, which the phone derives when it seals the factor
+ *
+ * The enroll fields are null on a credential parsed for unlock. The
+ * `recovery` factor is never enrolled directly: it comes from recovery only.
  * The deployment-wide `{"user_pin":…}` body this replaced is refused: the
  * device PIN no longer unlocks the password store.
  *
- * Not a data class, so a secret never reaches a log through `toString`.
+ * Secrets are byte arrays the caller zeroes with [zero] once used. Not a data
+ * class, so a secret never reaches a log through `toString`.
  */
 sealed class PasswordVaultCredential {
 
     /** The factor name exactly as it travels on the wire. */
     abstract val factor: String
 
-    /** A passphrase factor. */
-    class Passphrase(val passphrase: String) : PasswordVaultCredential() {
+    /** The user's name for the factor, read at enrollment only. */
+    abstract val label: String?
+
+    /** Overwrites every secret this credential holds with zeros. */
+    abstract fun zero()
+
+    /**
+     * A passphrase factor, held as its UTF-8 bytes.
+     */
+    class Passphrase(
+        val passphraseBytes: ByteArray,
+        override val label: String? = null
+    ) : PasswordVaultCredential() {
+        constructor(passphrase: String) : this(passphrase.toByteArray(Charsets.UTF_8))
+
         override val factor: String get() = FACTOR_PASSPHRASE
+
+        /**
+         * The passphrase as a String, for the shipped verifier path only: the
+         * String is a copy that cannot be zeroed. Prefer [passphraseBytes].
+         */
+        val passphrase: String get() = String(passphraseBytes, Charsets.UTF_8)
+
+        override fun zero() = passphraseBytes.fill(0)
     }
 
     /**
      * A passkey factor: the authenticator's hmac-secret output for the
      * enrolled credential, evaluated over [WebAuthnPrf.hmacSecretSalt] of the
-     * factor's PRF salt.
+     * factor's PRF salt. At enrollment [prfSalt] and [rpId] are present.
      */
     class Passkey(
         val credentialId: ByteArray,
         val secret: ByteArray,
-        val prfSalt: ByteArray?
+        val prfSalt: ByteArray?,
+        val rpId: String? = null,
+        override val label: String? = null
     ) : PasswordVaultCredential() {
         override val factor: String get() = FACTOR_PASSKEY
+
+        override fun zero() = secret.fill(0)
     }
 
-    /** A key factor ([FACTOR_PIV], [FACTOR_CERTIFICATE] or [FACTOR_TPM]). */
+    /**
+     * A key factor ([FACTOR_PIV], [FACTOR_CERTIFICATE] or [FACTOR_TPM]).
+     * Parsed for unlock it holds [keyFingerprint] and the 32-byte [secret];
+     * parsed for enrollment it holds exactly one of [publicKey] and
+     * [certificate], and [keyRef] if the desktop sent one.
+     */
     class Key(
         override val factor: String,
-        val keyFingerprint: String,
-        val secret: ByteArray
-    ) : PasswordVaultCredential()
+        val keyFingerprint: String?,
+        val secret: ByteArray?,
+        val publicKey: ByteArray? = null,
+        val certificate: ByteArray? = null,
+        val keyRef: String? = null,
+        override val label: String? = null
+    ) : PasswordVaultCredential() {
+        override fun zero() {
+            secret?.fill(0)
+        }
+    }
 
     companion object {
         const val FACTOR_PASSPHRASE = "passphrase"
@@ -70,18 +121,33 @@ sealed class PasswordVaultCredential {
         const val FACTOR_CERTIFICATE = "certificate"
         const val FACTOR_TPM = "tpm"
 
+        /** The factor recovery creates; never an enroll body. */
+        const val FACTOR_RECOVERY = "recovery"
+
         /** Size of a CTAP2 hmac-secret output for one salt. */
         const val HMAC_SECRET_OUTPUT_SIZE = 32
+
+        /** Size of a passkey factor's PRF salt. */
+        const val PRF_SALT_SIZE = 32
+
+        /** Size of the secret a key factor's challenge carries. */
+        const val KEY_SECRET_SIZE = 32
+
+        /** Shortest passphrase enrollment takes, in UTF-8 bytes. */
+        const val MIN_PASSPHRASE_BYTES = 8
 
         private val KEY_FACTORS = setOf(FACTOR_PIV, FACTOR_CERTIFICATE, FACTOR_TPM)
 
         /**
-         * Parses a credential from request params.
+         * Parses a credential from request params: the unlock body, or with
+         * [enrolling] the enroll body, which also carries the enroll fields.
+         * Parsing only: whether a public key is one the vault can seal to is
+         * checked when it seals.
          *
          * @throws VaultCredentialInvalidException if the body is malformed. The
-         *   message names the field at fault, never a secret's value.
+         *   message names the field at fault, never a value.
          */
-        fun fromJson(params: JSONObject?): PasswordVaultCredential {
+        fun fromJson(params: JSONObject?, enrolling: Boolean): PasswordVaultCredential {
             if (params == null) throw VaultCredentialInvalidException("missing credential")
             val factor = params.stringField("factor")
             if (factor.isNullOrEmpty()) {
@@ -92,41 +158,103 @@ sealed class PasswordVaultCredential {
                 }
                 throw VaultCredentialInvalidException("factor is required")
             }
+            val label = if (enrolling) params.stringField("label") else null
             return when (factor) {
-                FACTOR_PASSPHRASE -> {
-                    val passphrase = params.stringField("passphrase")
-                    if (passphrase.isNullOrEmpty()) {
-                        throw VaultCredentialInvalidException("passphrase is required")
-                    }
-                    Passphrase(passphrase)
-                }
-                FACTOR_PASSKEY -> {
-                    val credentialId = params.bytesField("credential_id")
-                    if (credentialId == null || credentialId.isEmpty()) {
-                        throw VaultCredentialInvalidException("credential_id is required")
-                    }
-                    val secret = params.bytesField("secret")
-                    if (secret == null || secret.size != HMAC_SECRET_OUTPUT_SIZE) {
-                        throw VaultCredentialInvalidException(
-                            "secret must be the $HMAC_SECRET_OUTPUT_SIZE-byte hmac-secret output"
-                        )
-                    }
-                    Passkey(credentialId, secret, params.bytesField("prf_salt"))
-                }
-                in KEY_FACTORS -> {
-                    val fingerprint = params.stringField("key_fingerprint")
-                    if (fingerprint.isNullOrEmpty()) {
-                        throw VaultCredentialInvalidException("key_fingerprint is required")
-                    }
-                    val secret = params.bytesField("secret")
-                    if (secret == null || secret.isEmpty()) {
-                        throw VaultCredentialInvalidException("secret is required")
-                    }
-                    Key(factor, fingerprint, secret)
-                }
-                else -> throw VaultCredentialInvalidException("unknown factor: $factor")
+                FACTOR_PASSPHRASE -> passphrase(params, enrolling, label)
+                FACTOR_PASSKEY -> passkey(params, enrolling, label)
+                in KEY_FACTORS -> if (enrolling) keyEnrollment(factor, params, label) else keyUnlock(factor, params)
+                FACTOR_RECOVERY -> throw VaultCredentialInvalidException(
+                    if (enrolling) "factor recovery is never enrolled: it comes from recovery only" else "unknown factor"
+                )
+                else -> throw VaultCredentialInvalidException("unknown factor")
             }
         }
+
+        private fun passphrase(params: JSONObject, enrolling: Boolean, label: String?): Passphrase {
+            val passphrase = params.stringField("passphrase")
+            if (passphrase.isNullOrEmpty()) {
+                throw VaultCredentialInvalidException("passphrase is required")
+            }
+            val bytes = passphrase.toByteArray(Charsets.UTF_8)
+            if (enrolling && bytes.size < MIN_PASSPHRASE_BYTES) {
+                bytes.fill(0)
+                throw VaultCredentialInvalidException(
+                    "passphrase must be at least $MIN_PASSPHRASE_BYTES UTF-8 bytes"
+                )
+            }
+            return Passphrase(bytes, label)
+        }
+
+        private fun passkey(params: JSONObject, enrolling: Boolean, label: String?): Passkey {
+            val credentialId = params.bytesField("credential_id")
+            if (credentialId == null || credentialId.isEmpty()) {
+                throw VaultCredentialInvalidException("credential_id is required")
+            }
+            val secret = params.bytesField("secret")
+            if (secret == null || secret.size != HMAC_SECRET_OUTPUT_SIZE) {
+                secret?.fill(0)
+                throw VaultCredentialInvalidException(
+                    "secret must be the $HMAC_SECRET_OUTPUT_SIZE-byte hmac-secret output"
+                )
+            }
+            return zeroOnRefusal(secret) {
+                val prfSalt = params.bytesField("prf_salt")
+                var rpId: String? = null
+                if (enrolling) {
+                    if (prfSalt == null || prfSalt.size != PRF_SALT_SIZE) {
+                        throw VaultCredentialInvalidException("prf_salt must be $PRF_SALT_SIZE bytes")
+                    }
+                    rpId = params.stringField("rp_id")
+                    if (rpId.isNullOrEmpty()) {
+                        throw VaultCredentialInvalidException("rp_id is required")
+                    }
+                }
+                Passkey(credentialId, secret, prfSalt, rpId, label)
+            }
+        }
+
+        private fun keyUnlock(factor: String, params: JSONObject): Key {
+            val fingerprint = params.stringField("key_fingerprint")
+            if (fingerprint.isNullOrEmpty()) {
+                throw VaultCredentialInvalidException("key_fingerprint is required")
+            }
+            val secret = params.bytesField("secret")
+            if (secret == null || secret.size != KEY_SECRET_SIZE) {
+                secret?.fill(0)
+                throw VaultCredentialInvalidException("secret must be $KEY_SECRET_SIZE bytes")
+            }
+            return Key(factor, fingerprint, secret)
+        }
+
+        private fun keyEnrollment(factor: String, params: JSONObject, label: String?): Key {
+            val publicKey = params.bytesField("public_key")?.takeIf { it.isNotEmpty() }
+            val certificate = params.bytesField("certificate")?.takeIf { it.isNotEmpty() }
+            if (publicKey == null && certificate == null) {
+                throw VaultCredentialInvalidException("public_key or certificate is required")
+            }
+            if (publicKey != null && certificate != null) {
+                throw VaultCredentialInvalidException("send one of public_key and certificate, not both")
+            }
+            val keyRef = params.stringField("key_ref")
+            return Key(
+                factor = factor,
+                keyFingerprint = null,
+                secret = null,
+                publicKey = publicKey,
+                certificate = certificate,
+                keyRef = keyRef,
+                label = label
+            )
+        }
+
+        /** Runs [block], zeroing [secret] if it throws. */
+        private inline fun <T> zeroOnRefusal(secret: ByteArray, block: () -> T): T =
+            try {
+                block()
+            } catch (e: VaultCredentialInvalidException) {
+                secret.fill(0)
+                throw e
+            }
 
         private fun JSONObject.stringField(key: String): String? {
             if (!has(key) || isNull(key)) return null
