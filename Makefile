@@ -5,7 +5,7 @@
 	tools-check tools-check-trivy tools-check-actionlint tools-check-gradle \
 	deps-check deps-check-test docker-build docker-build-toolchain docker-build-it \
 	docker-run toolchain-image it-image toolchain-image-id it-image-id device-check coverage it-jvm-test it-jvm-test-shard \
-	reaper-test revert-red-main-test code-review-test runner-select-test ci-tier-test build-image-test image-tag-test fetch-test e2eprobe-args-test apt-retry-test in-toolchain-image-test gradle-retry-test ci-verify-signatures-test release-check
+	reaper-test revert-red-main-test code-review-test runner-select-test ci-tier-test build-image-test image-build-args-test image-tag-test fetch-test e2eprobe-args-test apt-retry-test in-toolchain-image-test gradle-retry-test ci-verify-signatures-test release-check
 
 .DEFAULT_GOAL := help
 
@@ -146,7 +146,7 @@ lint: android-lint ## Android lint on the debug variant (the repository's own ga
 # of lint: CI's lint-gates job runs `make lint-gates` in parallel with the
 # image job's `make lint`, so nothing runs twice there. It runs without -k,
 # so the first failing gate ends the run.
-lint-gates: actionlint closing-links-test revert-red-main-test runner-select-test ci-tier-test reaper-test build-image-test image-tag-test fetch-test apt-retry-test in-toolchain-image-test gradle-retry-test deps-check-test code-review-test ci-verify-signatures-test e2eprobe-args-test ## actionlint over .github/workflows + the signature check's fixtures + the revert workflow's closing-link and resume fixtures + the review workflow's fixtures + the reaper's fixtures + the concurrent image build fixtures + the image tag's index sums + deps-check's fixtures (offline) + the image download helper's fixtures + the image builds' apt retries + the toolchain image's Gradle download retry + the toolchain launcher's cgroup parent and CPU cap + the desktop probe's arguments in the developer scripts
+lint-gates: actionlint closing-links-test revert-red-main-test runner-select-test ci-tier-test reaper-test build-image-test image-build-args-test image-tag-test fetch-test apt-retry-test in-toolchain-image-test gradle-retry-test deps-check-test code-review-test ci-verify-signatures-test e2eprobe-args-test ## actionlint over .github/workflows + the signature check's fixtures + the revert workflow's closing-link and resume fixtures + the review workflow's fixtures + the reaper's fixtures + the concurrent image build fixtures + the image build-argument guard + the image tag's index sums + deps-check's fixtures (offline) + the image download helper's fixtures + the image builds' apt retries + the toolchain image's Gradle download retry + the toolchain launcher's cgroup parent and CPU cap + the desktop probe's arguments in the developer scripts
 
 android-lint: ## Android lint on the debug variant (abortOnError, see app/build.gradle.kts)
 	$(GRADLE) lintDebug
@@ -184,6 +184,9 @@ reaper-test: ## Test reap-stale-ci-stacks.sh's image and lease rules against a s
 
 build-image-test: ## Test two concurrent cold builds of one image tag (make docker-build-toolchain, docker-build-it), and that DEVCACHE_APT_PROXY reaches them only as the apt_proxy BuildKit secret, against a stubbed docker (bash)
 	./scripts/build-image-test.sh
+
+image-build-args-test: ## Test that no Dockerfile ARG/ENV, Makefile or script build argument, or workflow build-args entry carries a proxy, cache, mirror or registry address name (such values go in as BuildKit secrets), with its own fixtures (bash)
+	./scripts/image-build-args-test.sh
 
 image-tag-test: ## Test that the package index sums move the integration image tag and never the toolchain's, and scripts/apt-index-sum.sh against a stubbed docker (bash)
 	./scripts/image-tag-test.sh
