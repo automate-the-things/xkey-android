@@ -1129,16 +1129,13 @@ class RequestHandler private constructor(
         )
         // A credential the Keystore placed outside StrongBox when the policy
         // requires it is removed before anything is answered.
-        try {
-            refuseOutsideStrongBox("ES256", level)
-        } catch (e: com.automatethethings.xkey.enterprise.PolicyLockedException) {
+        refuseOutsideStrongBox("ES256", level) {
             keystoreManager.discardGeneratedKey(
                 com.automatethethings.xkey.crypto.KeystoreManager.userKeyAlias(
                     generateParams.credentialId,
                     com.automatethethings.xkey.crypto.UserKeyKind.CREDENTIAL
                 )
             )
-            throw e
         }
 
         // The leaf of the Keystore chain is the key attestation certificate; the
@@ -2204,11 +2201,11 @@ class RequestHandler private constructor(
      * cannot make the algorithm) is refused before its row is stored, so the
      * creation step removes the material and nothing is left behind.
      */
-    private suspend fun refuseOutsideStrongBox(algorithmName: String, level: KeySecurityLevel?) {
-        if (level == KeySecurityLevel.STRONGBOX) return
-        if (!com.automatethethings.xkey.enterprise.EnterprisePolicyGate.requiresStrongBox(policyGate.current())) return
-        policyGate.checkKeyCreation(algorithmName, strongBox = false, exportable = false)
-    }
+    private suspend fun refuseOutsideStrongBox(
+        algorithmName: String,
+        level: KeySecurityLevel?,
+        discard: suspend () -> Unit = {}
+    ) = policyGate.refuseOutsideStrongBox(algorithmName, level, discard)
 
     /**
      * Where an ML-DSA key of [set] for [genParams] goes: the requested
@@ -5701,7 +5698,10 @@ class RequestHandler private constructor(
         return try {
             val bytes = decodeBase64Strict("backup_data", dataB64)
             val label = params.optString("label", "")
-            val id = com.automatethethings.xkey.backup.BackupStore(context).store("", bytes)
+            // The store refuses on its own as well; the dispatch writes the
+            // one POLICY_DENIED row, so the store writes none.
+            val id = com.automatethethings.xkey.backup.BackupStore(context, enterprisePolicy, auditRefusals = false)
+                .store("", bytes)
             val peer = backupAuditPeer()
             AuditLogger.logBackupCreated(
                 backupId = id,

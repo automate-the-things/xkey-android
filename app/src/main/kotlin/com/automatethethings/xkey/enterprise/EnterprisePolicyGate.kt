@@ -15,7 +15,9 @@
 
 package com.automatethethings.xkey.enterprise
 
+import com.automatethethings.xkey.crypto.KeySecurityLevel
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
@@ -59,6 +61,27 @@ class EnterprisePolicyGate(
      */
     suspend fun checkKeyCreation(algorithm: String, strongBox: Boolean, exportable: Boolean) =
         refuseIf(keyCreationRefusal(current(), algorithm, strongBox, exportable))
+
+    /**
+     * The `phone_require_strongbox` backstop every key-creating path runs
+     * once its key is made and before its row is stored: a key the Keystore
+     * placed outside StrongBox ([level] not STRONGBOX, its fallback when
+     * StrongBox cannot make the algorithm, or a software key) is refused when
+     * the policy requires StrongBox. On a refusal [discard] removes the new
+     * key material first, then the [PolicyLockedException] is thrown, so
+     * nothing is left behind. The caller checks [checkKeyCreation] before it
+     * makes the key; this is the second half of the same gate.
+     */
+    suspend fun refuseOutsideStrongBox(algorithm: String, level: KeySecurityLevel?, discard: suspend () -> Unit = {}) {
+        if (level == KeySecurityLevel.STRONGBOX) return
+        if (!requiresStrongBox(current())) return
+        try {
+            checkKeyCreation(algorithm, strongBox = false, exportable = false)
+        } catch (e: PolicyLockedException) {
+            withContext(NonCancellable) { runCatching { discard() } }
+            throw e
+        }
+    }
 
     /** Refuses setting a key's sharing policy to [sharingPolicy] (for example `ALL_PEERS`) unless the policy lists it. */
     suspend fun checkSharingPolicy(sharingPolicy: String) =
