@@ -168,6 +168,17 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
     private var usbHsmSettingsRepository: UsbHsmSettingsRepository? = null
     private var tcpHsmServer: TcpHsmServer? = null
 
+    /** The trusted computing settings every transport's policy checks read. */
+    private val trustedComputingSettingsRepository by lazy { TrustedComputingSettingsRepository(this) }
+
+    /**
+     * Refuses first-time pairings when trustNewDevices is off. GattServer asks
+     * its own; the TCP and USB transports prompt through [NewDevicePairingGate.guarding].
+     */
+    private val newDevicePairingGate by lazy {
+        NewDevicePairingGate { trustedComputingSettingsRepository.getSettings() }
+    }
+
     /**
      * USB debugging, which gates the TCP pairing server. Set in
      * [initializeComponents] unless a test set a fake first; while null,
@@ -410,7 +421,8 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
             pivKeyManager = PivKeyManager(XKeyDatabase.getInstance(this).pivSlotDao()),
             desktopPushPolicySource = com.automatethethings.xkey.enterprise.DesktopPushPolicySource(
                 com.automatethethings.xkey.enterprise.EnterprisePolicyStoreHolder.get(this)
-            )
+            ),
+            trustedComputingSettings = { trustedComputingSettingsRepository.getSettings() }
         )
 
         // Initialize bidirectional message router for remote.* requests
@@ -427,7 +439,7 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
             messageRouter = bleMessageRouter,
             pairingCallback = this,
             pairedDeviceRepository = pairedDeviceRepository,
-            trustedComputingSettingsRepository = TrustedComputingSettingsRepository(this),
+            trustedComputingSettingsRepository = trustedComputingSettingsRepository,
             androidCA = enrollmentCA,
             enrolledDeviceRepository = EnrolledDeviceRepository(this),
             idevidVerifier = IDevIDVerifier(TrustStoreRepository(this))
@@ -905,7 +917,7 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
                         accessory = accessory,
                         requestHandler = handler,
                         router = usbRouter,
-                        pairingCallback = this@XKeyGattService,
+                        pairingCallback = newDevicePairingGate.guarding(this@XKeyGattService),
                         pairedDeviceRepository = pairedDeviceRepository,
                         storeMethods = storeMethods,
                     )
@@ -955,7 +967,7 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
         val tcpRouter = BidirectionalMessageRouter(handler)
         tcpMessageRouter = tcpRouter
         tcpHsmServer = TcpHsmServer(
-            handler, tcpRouter, this, pairedDeviceRepository
+            handler, tcpRouter, newDevicePairingGate.guarding(this), pairedDeviceRepository
         ).also { server ->
             server.start(this)
             // A TCP desktop connecting or dropping changes the desktop session.
