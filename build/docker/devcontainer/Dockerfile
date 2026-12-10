@@ -1,5 +1,10 @@
 # syntax=docker/dockerfile:1@sha256:4edf897a3ffa55b89f906fc8cc78afdb3f1834cc9c7083565e611a8a7d5fe99e
-# The project devcontainer: base, toolchain and integration stages; versions from scripts/tool-pins.sh, APT_PROXY optional.
+# The project devcontainer: base, toolchain and integration stages; versions from scripts/tool-pins.sh.
+# The caller's apt cache (DEVCACHE_APT_PROXY, optional) reaches each apt-get RUN
+# as the `apt_proxy` BuildKit secret, never as a build argument: BuildKit records
+# a build argument in the history entry of every RUN in its scope, and the
+# cache's address stays out of every layer and history entry. The RUN writes it
+# to 01proxy and deletes the file in the same layer.
 
 ARG BASE_IMAGE
 ARG GOLANG_IMAGE
@@ -18,12 +23,13 @@ RUN . /tmp/tool-pins.sh; \
 
 # ---- fetch: build-only. Downloads and verifies; only /opt leaves it. ----
 FROM ${BASE_IMAGE} AS fetch
-ARG APT_PROXY=
 ARG TARGETARCH
 SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
 # apt-get retries transient mirror errors (apt-retries.conf, checked by scripts/apt-retry-test.sh).
 COPY build/docker/devcontainer/apt-retries.conf /etc/apt/apt.conf.d/80retries
-RUN if [ -n "${APT_PROXY}" ]; then echo "Acquire::http::Proxy \"${APT_PROXY}\";" > /etc/apt/apt.conf.d/01proxy; fi \
+RUN --mount=type=secret,id=apt_proxy \
+    APT_PROXY="$(cat /run/secrets/apt_proxy 2>/dev/null || :)"; \
+    if [ -n "${APT_PROXY}" ]; then echo "Acquire::http::Proxy \"${APT_PROXY}\";" > /etc/apt/apt.conf.d/01proxy; fi \
  && apt-get update && apt-get install -y --no-install-recommends ca-certificates curl unzip \
  && rm -rf /var/lib/apt/lists/* /etc/apt/apt.conf.d/01proxy
 COPY scripts/tool-pins.sh /tmp/tool-pins.sh
@@ -222,12 +228,13 @@ RUN rm -rf build app/build .gradle .kotlin "${GRADLE_USER_HOME}"; \
 
 # ---- base: the toolchain, the dependency cache and a non-root user ----
 FROM ${BASE_IMAGE} AS base
-ARG APT_PROXY=
 # 80retries (as in fetch): kept in the image, so the apt-get calls of this
 # stage and of toolchain and integration (FROM base) all retry transient
 # mirror errors.
 COPY build/docker/devcontainer/apt-retries.conf /etc/apt/apt.conf.d/80retries
-RUN if [ -n "${APT_PROXY}" ]; then echo "Acquire::http::Proxy \"${APT_PROXY}\";" > /etc/apt/apt.conf.d/01proxy; fi \
+RUN --mount=type=secret,id=apt_proxy \
+    APT_PROXY="$(cat /run/secrets/apt_proxy 2>/dev/null || :)"; \
+    if [ -n "${APT_PROXY}" ]; then echo "Acquire::http::Proxy \"${APT_PROXY}\";" > /etc/apt/apt.conf.d/01proxy; fi \
  && apt-get update && apt-get upgrade -y && apt-get install -y --no-install-recommends ca-certificates \
  && rm -rf /var/lib/apt/lists/* /etc/apt/apt.conf.d/01proxy \
  && useradd --uid 1000 --create-home --shell /bin/bash builder \
@@ -250,9 +257,10 @@ WORKDIR /src
 
 # ---- toolchain: base plus every tool the Makefile uses ----
 FROM base AS toolchain
-ARG APT_PROXY=
 USER root
-RUN if [ -n "${APT_PROXY}" ]; then echo "Acquire::http::Proxy \"${APT_PROXY}\";" > /etc/apt/apt.conf.d/01proxy; fi \
+RUN --mount=type=secret,id=apt_proxy \
+    APT_PROXY="$(cat /run/secrets/apt_proxy 2>/dev/null || :)"; \
+    if [ -n "${APT_PROXY}" ]; then echo "Acquire::http::Proxy \"${APT_PROXY}\";" > /etc/apt/apt.conf.d/01proxy; fi \
  && apt-get update && apt-get install -y --no-install-recommends bash curl git jq make openssh-client shellcheck \
  && rm -rf /var/lib/apt/lists/* /etc/apt/apt.conf.d/01proxy
 COPY --from=fetch /opt/tools/trivy /usr/local/bin/
@@ -262,11 +270,12 @@ USER 1000
 # ---- integration: base plus make and the source; suites run offline ----
 # TODO(#35): device or emulator access; until then `make integration-test` stops at device-check.
 FROM base AS integration
-ARG APT_PROXY=
 # APT_INDEX_SUM (scripts/apt-index-sum.sh) busts the cache so apt-get upgrade takes fixed packages; a failed index refresh fails the build.
 ARG APT_INDEX_SUM=
 USER root
-RUN if [ -n "${APT_PROXY}" ]; then echo "Acquire::http::Proxy \"${APT_PROXY}\";" > /etc/apt/apt.conf.d/01proxy; fi \
+RUN --mount=type=secret,id=apt_proxy \
+    APT_PROXY="$(cat /run/secrets/apt_proxy 2>/dev/null || :)"; \
+    if [ -n "${APT_PROXY}" ]; then echo "Acquire::http::Proxy \"${APT_PROXY}\";" > /etc/apt/apt.conf.d/01proxy; fi \
  && apt-get -o APT::Update::Error-Mode=any update && apt-get upgrade -y && apt-get install -y --no-install-recommends make \
  && rm -rf /var/lib/apt/lists/* /etc/apt/apt.conf.d/01proxy
 USER 1000
