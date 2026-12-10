@@ -27,6 +27,9 @@ import com.automatethethings.xkey.crypto.KeystoreManager
 import com.automatethethings.xkey.crypto.UserCancelledException
 import com.automatethethings.xkey.crypto.GeneratedKeyDiscard
 import com.automatethethings.xkey.crypto.UserKeyKind
+import com.automatethethings.xkey.enterprise.EffectivePolicy
+import com.automatethethings.xkey.enterprise.EnterprisePolicyGate
+import com.automatethethings.xkey.enterprise.PolicyLockedException
 import com.automatethethings.xkey.protocol.Fido2WireIds.decodeBase64
 import com.automatethethings.xkey.protocol.Fido2WireIds.wireId
 import com.automatethethings.xkey.protocol.KeyIdReservations
@@ -43,6 +46,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -113,7 +117,10 @@ class AndroidFidoCredentialBackend(
     private val keystoreManager: KeystoreManager,
     private val userPrompt: FidoUserPrompt?,
     private val settings: () -> BiometricSettingsData,
-    private val pendingKeyDeletions: PendingKeyDeletions
+    private val pendingKeyDeletions: PendingKeyDeletions,
+    // The enterprise policy's key creation and sharing locks. A BLE client is
+    // no paired desktop, so a refusal here writes its own audit row.
+    private val policyGate: EnterprisePolicyGate = EnterprisePolicyGate(flowOf(EffectivePolicy.None))
 ) : FidoCredentialBackend {
 
     override val userVerificationAvailable: Boolean
@@ -246,6 +253,17 @@ class AndroidFidoCredentialBackend(
 
     private suspend fun createLocked(request: CredentialRequest): NewCredential {
         retryPendingKeyDeletions()
+        // The enterprise policy's locks, before any key material is made or
+        // recorded: the algorithm, StrongBox when the policy requires it, and
+        // the sharing the row is stored with (ALL_PEERS, below).
+        refusedByPolicy {
+            policyGate.checkKeyCreation(
+                SIGNING_ALGORITHM,
+                strongBox = keystoreManager.isStrongBoxAvailable(),
+                exportable = false
+            )
+            policyGate.checkSharingPolicy(SharingPolicyType.ALL_PEERS.name)
+        }
         val rawId = ByteArray(CREDENTIAL_ID_BYTES).also { SecureRandom().nextBytes(it) }
         val keyId = encodeId(rawId)
         // Recorded before its key is made, and forgotten once the passkey is
@@ -276,6 +294,11 @@ class AndroidFidoCredentialBackend(
         } catch (e: Throwable) {
             withContext(NonCancellable) { dropNewKey(keyId) }
             throw e
+        }
+        // A key the Keystore placed outside StrongBox when the policy requires
+        // it is dropped, with its pending record, before any row is written.
+        refusedByPolicy {
+            policyGate.refuseOutsideStrongBox(SIGNING_ALGORITHM, securityLevel) { dropNewKey(keyId) }
         }
         val userId = encodeId(request.userHandle)
         val rpName = request.rpName ?: request.rpId
@@ -635,6 +658,18 @@ class AndroidFidoCredentialBackend(
      * recorded for a retry; when even the record fails it is logged, never
      * thrown over the registration's own failure.
      */
+    /**
+     * Runs the enterprise policy checks in [block]; a refusal answers the
+     * client CTAP2_ERR_OPERATION_DENIED, as every other refused operation of
+     * this backend does.
+     */
+    private inline fun <T> refusedByPolicy(block: () -> T): T = try {
+        block()
+    } catch (e: PolicyLockedException) {
+        Log.w(TAG, "The enterprise policy refused a BLE passkey registration: ${e.message}")
+        throw FidoRefusedException(Ctap2.ERR_OPERATION_DENIED, e.message ?: "Refused by the enterprise policy")
+    }
+
     private suspend fun dropNewKey(keyId: String) {
         try {
             deleteUnownedKey(PendingKey(keyId, UserKeyKind.CREDENTIAL))
