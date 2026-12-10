@@ -82,7 +82,7 @@ class CertificateSigningKeyTest {
                 keyId,
                 KeyPolicyStore.KeyMaterialHeld(keyId),
                 insertRow = { rows += it },
-                audit = {}
+                auditKeyCreated = {}
             )
         }
     }
