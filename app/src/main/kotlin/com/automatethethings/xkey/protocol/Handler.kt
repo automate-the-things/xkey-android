@@ -79,6 +79,8 @@ import com.automatethethings.xkey.settings.AttestationBiometricPolicy
 import com.automatethethings.xkey.settings.BiometricAuthMode
 import com.automatethethings.xkey.settings.BiometricSettingsData
 import com.automatethethings.xkey.settings.DeviceLookup
+import com.automatethethings.xkey.settings.TrustedComputingPolicy
+import com.automatethethings.xkey.settings.TrustedComputingSettingsData
 import com.automatethethings.xkey.settings.PairedDeviceRepository
 import com.automatethethings.xkey.storage.dao.KeySharingPolicyDao
 import com.automatethethings.xkey.storage.entity.SharingPolicyType
@@ -179,7 +181,13 @@ class RequestHandler private constructor(
     userVerificationKey: UserVerificationKey?,
     private val userVerificationPrompt: UserVerificationPrompt?,
     stubHandlers: Map<String, suspend (Request) -> Response>,
-    private val desktopPushPolicySource: DesktopPushPolicySource? = null
+    private val desktopPushPolicySource: DesktopPushPolicySource? = null,
+    /**
+     * Reads the trusted computing settings whose requireTrustedIDevID and
+     * requireFullAttestation [isDeviceAttestationCurrent] enforces. Null:
+     * no trusted computing policy applies (a handler without the settings).
+     */
+    private val trustedComputingSettings: (suspend () -> TrustedComputingSettingsData)? = null
 ) {
     constructor(
         context: Context,
@@ -191,7 +199,8 @@ class RequestHandler private constructor(
         pivKeyManager: PivKeyManager? = null,
         userVerificationKey: UserVerificationKey? = null,
         userVerificationPrompt: UserVerificationPrompt? = null,
-        desktopPushPolicySource: DesktopPushPolicySource? = null
+        desktopPushPolicySource: DesktopPushPolicySource? = null,
+        trustedComputingSettings: (suspend () -> TrustedComputingSettingsData)? = null
     ) : this(
         context = context,
         keystoreManager = keystoreManager,
@@ -203,7 +212,8 @@ class RequestHandler private constructor(
         userVerificationKey = userVerificationKey,
         userVerificationPrompt = userVerificationPrompt,
         stubHandlers = emptyMap(),
-        desktopPushPolicySource = desktopPushPolicySource
+        desktopPushPolicySource = desktopPushPolicySource,
+        trustedComputingSettings = trustedComputingSettings
     )
 
     companion object {
@@ -211,6 +221,12 @@ class RequestHandler private constructor(
 
         /** The refusal message of every request a sealed app is sent. */
         const val APP_SEALED_MESSAGE = "App is sealed"
+
+        /** Audit device id of a trusted computing refusal with no authenticated peer. */
+        internal const val UNKNOWN_PEER = "unknown"
+
+        /** Audit case of a trusted computing refusal whose settings could not be read. */
+        internal const val TRUSTED_COMPUTING_SETTINGS_UNREADABLE = "trustedComputingSettingsUnreadable"
 
         /**
          * Tests only: a handler whose [stubHandlers] answer their methods in
@@ -232,7 +248,8 @@ class RequestHandler private constructor(
             userVerificationKey: UserVerificationKey? = null,
             userVerificationPrompt: UserVerificationPrompt? = null,
             stubHandlers: Map<String, suspend (Request) -> Response>,
-            desktopPushPolicySource: DesktopPushPolicySource? = null
+            desktopPushPolicySource: DesktopPushPolicySource? = null,
+            trustedComputingSettings: (suspend () -> TrustedComputingSettingsData)? = null
         ): RequestHandler = RequestHandler(
             context = context,
             keystoreManager = keystoreManager,
@@ -244,7 +261,8 @@ class RequestHandler private constructor(
             userVerificationKey = userVerificationKey,
             userVerificationPrompt = userVerificationPrompt,
             stubHandlers = stubHandlers,
-            desktopPushPolicySource = desktopPushPolicySource
+            desktopPushPolicySource = desktopPushPolicySource,
+            trustedComputingSettings = trustedComputingSettings
         )
 
         /** keyType of a key-use audit entry whose key has no stored metadata. */
@@ -1622,10 +1640,17 @@ class RequestHandler private constructor(
      * record or a handler with no paired-device store is refused: no device
      * policy can be checked for it. Key attestation still allows them.
      *
+     * With trusted computing enabled and requireTrustedIDevID or
+     * requireFullAttestation on, the peer must also be onboarded first
+     * ([isOnboardedUnderTrustedComputing]), for key use and key attestation
+     * alike.
+     *
      * @return True if attestation is current or not required, false if attestation is required but expired,
-     *   the peer's record cannot be read, or (for key use) the peer is unknown or not paired.
+     *   the peer's record cannot be read, (for key use) the peer is unknown or not paired, or
+     *   trusted computing requires an enrollment the peer has not completed.
      */
     private suspend fun isDeviceAttestationCurrent(forKeyUse: Boolean): Boolean {
+        if (!isOnboardedUnderTrustedComputing()) return false
         val publicKeyHex = attestingPeerPublicKeyHex() ?: run {
             if (forKeyUse) Log.w(TAG, "Key use with no authenticated peer; refusing")
             return !forKeyUse
@@ -1655,6 +1680,50 @@ class RequestHandler private constructor(
         val lastAttest = device.lastAttestationTime ?: return false  // Never attested
         val graceMs = device.attestationGracePeriodMinutes * 60 * 1000L
         return System.currentTimeMillis() - lastAttest <= graceMs
+    }
+
+    /**
+     * Enforces requireTrustedIDevID and requireFullAttestation: with trusted
+     * computing enabled and either on, a desktop is onboarded only once the
+     * TCG enrollment ceremony has completed for it, EK verification included
+     * ([TrustedComputingPolicy.isOnboarded]). Until then, and for a request
+     * with no paired peer, key use and key attestation are refused, with one
+     * audit row naming the setting. With trusted computing disabled, or with
+     * no settings source, nothing is refused here.
+     *
+     * Settings that cannot be read refuse (fail closed): the policy cannot be
+     * checked.
+     */
+    private suspend fun isOnboardedUnderTrustedComputing(): Boolean {
+        val source = trustedComputingSettings ?: return true
+        val publicKeyHex = attestingPeerPublicKeyHex()
+        val settings = try {
+            source()
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "Trusted computing settings unreadable; refusing until the policy can be checked", e)
+            AuditLogger.logDeviceEnrollmentRefused(
+                deviceId = publicKeyHex ?: UNKNOWN_PEER,
+                deviceName = "",
+                refusalCase = TRUSTED_COMPUTING_SETTINGS_UNREADABLE,
+                detail = "trusted computing settings could not be read"
+            )
+            return false
+        }
+        if (!TrustedComputingPolicy.requiresOnboarding(settings)) return true
+        val device = publicKeyHex
+            ?.let { pairedDeviceRepository?.lookupDevice(it) as? DeviceLookup.Paired }
+            ?.device
+        val setting = TrustedComputingPolicy.onboardingRefusal(settings, device) ?: return true
+        Log.w(TAG, "Desktop has not completed TCG enrollment; $setting refuses it")
+        AuditLogger.logDeviceEnrollmentRefused(
+            deviceId = publicKeyHex ?: UNKNOWN_PEER,
+            deviceName = device?.deviceName ?: "",
+            refusalCase = setting,
+            detail = "$setting: the desktop has not completed TCG enrollment with EK verification"
+        )
+        return false
     }
 
     /**
