@@ -550,21 +550,6 @@ class TrustedComputingSettingsRepository internal constructor(
         const val FIELD_PAIRING_UNATTESTABLE = "pairing_allow_unattestable_devices"
 
         /**
-         * The `attestation_mode` values that leave the attestation switches to
-         * the user: the desktop attestor modes `auto` and `software`, and the
-         * empty string.
-         */
-        private val USER_CHOICE_ATTESTATION_MODES = setOf("", "auto", "software")
-
-        /**
-         * Whether `attestation_mode` [mode] forces [TrustedComputingSettingsData.requireFullAttestation]
-         * and [TrustedComputingSettingsData.requireTrustedIDevID] on: `tpm2`
-         * and `strict` do, and so does any value the phone does not know
-         * (fail closed).
-         */
-        fun forcesAttestation(mode: String): Boolean = mode !in USER_CHOICE_ATTESTATION_MODES
-
-        /**
          * [settings] as the enterprise [policy] lets the phone use them:
          * `attestation_mode` (see [forcesAttestation]) forces both attestation
          * requirements on, `pairing_allow_unattestable_devices = false` forces
@@ -599,3 +584,18 @@ class TrustedComputingSettingsRepository internal constructor(
             refusePolicyWrite(field, "enterprise policy unreadable: $field treated as strictest", operation)
     }
 }
+
+/**
+ * The `attestation_mode` values that leave the attestation switches to the
+ * user: the desktop attestor modes `auto` and `software`, and the empty string.
+ */
+private val USER_CHOICE_ATTESTATION_MODES = setOf("", "auto", "software")
+
+/**
+ * Whether `attestation_mode` [mode] forces [TrustedComputingSettingsData.requireFullAttestation]
+ * and [TrustedComputingSettingsData.requireTrustedIDevID] on: `tpm2` and
+ * `strict` do, and so does any value the phone does not know (fail closed).
+ * The repository refuses those writes and Settings locks those controls by
+ * this one rule.
+ */
+internal fun forcesAttestation(mode: String): Boolean = mode !in USER_CHOICE_ATTESTATION_MODES

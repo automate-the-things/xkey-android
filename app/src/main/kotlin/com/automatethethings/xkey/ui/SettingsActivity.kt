@@ -71,6 +71,7 @@ import com.automatethethings.xkey.settings.BootstrapSettingsRepository
 import com.automatethethings.xkey.settings.BootstrapTimeout
 import com.automatethethings.xkey.settings.TrustedComputingSettingsRepository
 import com.automatethethings.xkey.settings.UserVerificationPolicy
+import com.automatethethings.xkey.settings.forcesAttestation
 import com.automatethethings.xkey.truststore.TrustStoreRepository
 import com.automatethethings.xkey.media.MediaSigningService
 import com.automatethethings.xkey.settings.MediaSigningSettingsRepository
@@ -2884,8 +2885,6 @@ internal enum class PolicyLockedControl {
  * no policy locks none. The time-window cap only bounds the choice, so it
  * locks nothing here.
  */
-private val POLICY_USER_CHOICE_ATTESTATION_MODES = setOf("", "auto", "software")
-
 internal fun policyLockedControls(policy: EffectivePolicy): Set<PolicyLockedControl> = when (policy) {
     EffectivePolicy.None -> emptySet()
     EffectivePolicy.Unreadable -> PolicyLockedControl.entries.toSet()
@@ -2893,10 +2892,7 @@ internal fun policyLockedControls(policy: EffectivePolicy): Set<PolicyLockedCont
         val phone = policy.policy.phone
         if (phone.fido2AlwaysUv == true) add(PolicyLockedControl.BIOMETRIC_REQUIRED)
         if (phone.phoneAttestationBiometricPolicy != null) add(PolicyLockedControl.ATTESTATION_BIOMETRIC)
-        // The repositories' own rules (private there): an attestation mode
-        // outside the user's choices forces attestation, and a transport
-        // field set to false forbids that transport.
-        if (phone.attestationMode?.let { it !in POLICY_USER_CHOICE_ATTESTATION_MODES } == true) {
+        if (phone.attestationMode?.let(::forcesAttestation) == true) {
             add(PolicyLockedControl.REQUIRE_IDEVID)
             add(PolicyLockedControl.FULL_ATTESTATION)
         }

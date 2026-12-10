@@ -653,12 +653,6 @@ class AndroidFidoCredentialBackend(
             entity.algorithm.equals(SIGNING_ALGORITHM, ignoreCase = true)
 
     /**
-     * Drop the Keystore key of a registration that failed before its rows
-     * were written: no row owns it. [deleteKey] deletes it or keeps it
-     * recorded for a retry; when even the record fails it is logged, never
-     * thrown over the registration's own failure.
-     */
-    /**
      * Runs the enterprise policy checks in [block]; a refusal answers the
      * client CTAP2_ERR_OPERATION_DENIED, as every other refused operation of
      * this backend does.
@@ -670,6 +664,12 @@ class AndroidFidoCredentialBackend(
         throw FidoRefusedException(Ctap2.ERR_OPERATION_DENIED, e.message ?: "Refused by the enterprise policy")
     }
 
+    /**
+     * Drop the Keystore key of a registration that failed before its rows
+     * were written: no row owns it. [deleteKey] deletes it or keeps it
+     * recorded for a retry; when even the record fails it is logged, never
+     * thrown over the registration's own failure.
+     */
     private suspend fun dropNewKey(keyId: String) {
         try {
             deleteUnownedKey(PendingKey(keyId, UserKeyKind.CREDENTIAL))

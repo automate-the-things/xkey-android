@@ -26,10 +26,10 @@ import com.automatethethings.xkey.R
 import com.automatethethings.xkey.enterprise.EffectivePolicy
 import com.automatethethings.xkey.policy.PhonePolicy
 import com.automatethethings.xkey.policy.PolicyPayload
+import com.automatethethings.xkey.settings.forcesAttestation
 import com.automatethethings.xkey.storage.XKeyDatabase
 import com.google.android.material.materialswitch.MaterialSwitch
 import java.time.Instant
-import java.util.concurrent.atomic.AtomicReference
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -63,14 +63,11 @@ class SettingsLockedStateTest {
     fun setUp() {
         app = RuntimeEnvironment.getApplication()
         FakeAndroidKeyStore.install()
-        val database = Room.inMemoryDatabaseBuilder(app, XKeyDatabase::class.java)
-            .allowMainThreadQueries()
-            .build()
-        @Suppress("UNCHECKED_CAST")
-        val instance = XKeyDatabase::class.java.getDeclaredField("instanceRef")
-            .apply { isAccessible = true }
-            .get(null) as AtomicReference<XKeyDatabase?>
-        instance.set(database)
+        XKeyDatabase.installForTest(
+            Room.inMemoryDatabaseBuilder(app, XKeyDatabase::class.java)
+                .allowMainThreadQueries()
+                .build()
+        )
     }
 
     @After
@@ -119,6 +116,22 @@ class SettingsLockedStateTest {
             setOf(PolicyLockedControl.NATIVE_USB, PolicyLockedControl.TCP_HSM),
             policyLockedControls(applied(PhonePolicy(phoneAllowNativeUsb = false, phoneAllowTcpTransport = false)))
         )
+    }
+
+
+    @Test
+    fun attestationLocksFollowTheRepositoryRule() {
+        val attestationLocks = setOf(PolicyLockedControl.REQUIRE_IDEVID, PolicyLockedControl.FULL_ATTESTATION)
+        for (mode in listOf("", "auto", "software")) {
+            assertFalse(mode, forcesAttestation(mode))
+            assertEquals(mode, emptySet<PolicyLockedControl>(), policyLockedControls(applied(PhonePolicy(attestationMode = mode))))
+        }
+        // tpm2 and strict force attestation, and so does a mode the phone
+        // does not know (fail closed).
+        for (mode in listOf("tpm2", "strict", "a-future-mode")) {
+            assertTrue(mode, forcesAttestation(mode))
+            assertEquals(mode, attestationLocks, policyLockedControls(applied(PhonePolicy(attestationMode = mode))))
+        }
     }
 
     @Test
