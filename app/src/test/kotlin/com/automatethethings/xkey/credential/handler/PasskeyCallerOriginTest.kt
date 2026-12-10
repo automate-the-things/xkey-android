@@ -25,7 +25,15 @@ import com.automatethethings.xkey.audit.AuditLogger
 import com.automatethethings.xkey.credential.CredentialAssertionException
 import com.automatethethings.xkey.credential.CredentialCreationException
 import com.automatethethings.xkey.crypto.BiometricHelper
+import com.automatethethings.xkey.crypto.KeySecurityLevel
 import com.automatethethings.xkey.crypto.KeystoreManager
+import com.automatethethings.xkey.crypto.UserKeyKind
+import com.automatethethings.xkey.enterprise.EffectivePolicy
+import com.automatethethings.xkey.enterprise.PolicyLockedException
+import com.automatethethings.xkey.enterprise.appliedPolicy
+import com.automatethethings.xkey.enterprise.policyOf
+import com.automatethethings.xkey.policy.PhonePolicy
+import io.mockk.verify
 import com.automatethethings.xkey.settings.BiometricSettingsData
 import com.automatethethings.xkey.settings.BiometricSettingsRepository
 import com.automatethethings.xkey.storage.XKeyDatabase
@@ -66,6 +74,8 @@ class PasskeyCallerOriginTest {
     private lateinit var keystoreManager: KeystoreManager
     private lateinit var settings: BiometricSettingsRepository
     private val generationReached = IllegalStateException("key generation reached")
+    private lateinit var credentialDao: CredentialMetadataDao
+    private var policy: EffectivePolicy = EffectivePolicy.None
 
     @Before
     fun setUp() {
@@ -77,7 +87,7 @@ class PasskeyCallerOriginTest {
         coEvery { keystoreManager.generateKeyWithAuthDuration(any(), any(), any()) } throws generationReached
         settings = mockk { coEvery { getSettings() } returns BiometricSettingsData() }
 
-        val credentialDao = mockk<CredentialMetadataDao>(relaxed = true)
+        credentialDao = mockk(relaxed = true)
         coEvery { credentialDao.getByCredentialId(CREDENTIAL_ID) } returns CredentialMetadataEntity(
             credentialId = CREDENTIAL_ID,
             rpId = RP_ID,
@@ -101,6 +111,7 @@ class PasskeyCallerOriginTest {
         every { XKeyDatabase.getInstance(any()) } returns database
         mockkObject(AuditLogger)
         every { AuditLogger.logFido2Authentication(any(), any(), any(), any(), any(), any()) } returns Unit
+        every { AuditLogger.logPolicyDenied(any(), any(), any(), any(), any(), any()) } returns Unit
     }
 
     @After
@@ -179,6 +190,49 @@ class PasskeyCallerOriginTest {
     }
 
     // ---------------------------------------------------------------
+    // Enterprise policy
+    // ---------------------------------------------------------------
+
+    @Test
+    fun `a passkey whose algorithm the policy does not list is refused before key generation`() = runTest {
+        policy = appliedPolicy(PhonePolicy(phoneAllowedKeyAlgorithms = listOf("Ed25519")))
+
+        val result = runCatching { create(browser("https://$RP_ID")) }
+
+        assertTrue("got $result", result.exceptionOrNull() is CredentialCreationException)
+        assertTrue("got $result", result.exceptionOrNull()?.cause is PolicyLockedException)
+        coVerify(exactly = 0) { keystoreManager.generateKeyWithAuthDuration(any(), any(), any()) }
+        coVerify(exactly = 0) { credentialDao.insert(any()) }
+        verify(exactly = 1) { AuditLogger.logPolicyDenied(any(), any(), any(), any(), any(), any()) }
+    }
+
+    @Test
+    fun `an unreadable policy refuses a passkey before key generation`() = runTest {
+        policy = EffectivePolicy.Unreadable
+
+        val result = runCatching { create(browser("https://$RP_ID")) }
+
+        assertTrue("got $result", result.exceptionOrNull()?.cause is PolicyLockedException)
+        coVerify(exactly = 0) { keystoreManager.generateKeyWithAuthDuration(any(), any(), any()) }
+        coVerify(exactly = 0) { credentialDao.insert(any()) }
+    }
+
+    @Test
+    fun `a passkey key placed outside StrongBox is deleted with no row when the policy requires StrongBox`() = runTest {
+        policy = appliedPolicy(PhonePolicy(phoneRequireStrongbox = true))
+        every { keystoreManager.isStrongBoxAvailable() } returns true
+        coEvery { keystoreManager.generateKeyWithAuthDuration(any(), any(), any()) } returns ByteArray(77)
+        every { keystoreManager.credentialSecurityLevel(any()) } returns KeySecurityLevel.TEE
+
+        val result = runCatching { create(browser("https://$RP_ID")) }
+
+        assertTrue("got $result", result.exceptionOrNull() is CredentialCreationException)
+        assertTrue("got $result", result.exceptionOrNull()?.cause is PolicyLockedException)
+        coVerify(exactly = 1) { keystoreManager.deleteKey(any(), UserKeyKind.CREDENTIAL) }
+        coVerify(exactly = 0) { credentialDao.insert(any()) }
+    }
+
+    // ---------------------------------------------------------------
     // Helpers
     // ---------------------------------------------------------------
 
@@ -210,7 +264,7 @@ class PasskeyCallerOriginTest {
             every { this@mockk.callingRequest } returns callingRequest
             every { callingAppInfo } returns caller
         }
-        val handler = CreateCredentialHandler(RuntimeEnvironment.getApplication(), keystoreManager, settings)
+        val handler = CreateCredentialHandler(RuntimeEnvironment.getApplication(), keystoreManager, settings, policyOf(policy))
         return handler.handleCreateCredential(request, userVerified = false)
     }
 
