@@ -27,6 +27,17 @@
 # CI Gate reads CODE_SEL with no event (it is never false off a pull
 # request), as it reads INTEGRATION_SEL; Integration skips through
 # integration_paths, which is false whenever code_paths is.
+# v1.84.0-local (2026-12-10, owner decision: CI under 30 minutes): the new
+# job `integration-image` (Integration image [build once]) builds the
+# integration image once per run and hands it to the Integration shards as
+# a run artifact by image ID (no registry, no new permission); each shard
+# loads it and refuses to run unless the loaded ID equals the job's output,
+# where before each of the three shards built the same image itself. The
+# shards' tests, matrix, tree and CI Gate class (`full`) are unchanged, and
+# CI Gate and the main push proof check the image job as they check a
+# shard. Publishing to ghcr by content hash was not taken: the integration
+# tag hashes the whole tree, so every merge queue tree would miss, and a
+# push from pull_request or merge_group jobs would need packages: write.
 # v1.83.0 (2026-12-09, Tenant Agent order 05:35Z: runner capacity limits
 # every merge; a pull request with a change request at its head runs
 # nothing until a new head arrives). `Hold a pull request run` also reads
@@ -425,7 +436,9 @@
 # Gradle, integration is `make it-jvm-test`; no build tags, gosec, race,
 # fips, go-objstore or module-credential steps.)
 # (adapted: no publish-images job and no registry image cache; each job builds
-# its images from its own inputs, IMAGE_FRESH on a trusted run.)
+# its images from its own inputs, IMAGE_FRESH on a trusted run. v1.84.0-local:
+# the integration image is built once per run by `integration-image` and
+# handed to the Integration shards as a run artifact, by image ID.)
 # (adapted: no schedule guard: this workflow has no schedule trigger, and the
 # scheduled scans are .github/workflows/scans.yml.)
 # (adapted: no `Runner labels` lint step: every runs-on here is ubuntu-latest,
@@ -2041,36 +2054,25 @@ jobs:
           esac
           echo "releasability: $count private patterns, 0 matches"
 
-  # Integration tests run in the integration image, as a
-  # compose stack on the runner host started by `make integration-test`. The
-  # stack is named per run under the repo's prefix, and the job keeps its own
-  # teardown last under `if: always()`.
-  # The full tier (v1.67): CI_FULL_TIER's expression again, so a pull_request
-  # runs it only when labelled ci:full and the merge_group run always does;
-  # never a docs-only PR, a draft or a held run. CI Gate reads it as `full`.
-  # 2026-12-03: three shards in parallel (a matrix), each building the
-  # integration image and running its third of the JVM suite through
-  # `make it-jvm-test-shard`. Each shard's compose project carries its shard
-  # number, so parallel stacks on one host never collide, and each tears its
-  # own down. CI Gate reads the matrix's one result: failure when any shard
-  # fails.
-  integration:
-    name: Integration [shard ${{ matrix.shard }}]
-    # v1.76: a ci:full PR also needs a changed file matching
-    # INTEGRATION_PATTERN (preflight's integration_paths, never false off a PR).
-    # v1.72: never on a push to main that a merge_group run proves.
+  # v1.84.0-local (owner decision: CI under 30 minutes): the integration
+  # image is built ONCE per run, here, and handed to every Integration shard
+  # as a run artifact by image ID (no registry, no new permission). Its `if:`,
+  # runs-on and needs are Integration's own, so it runs exactly when the
+  # shards do. Its name starts `Integration`, so the main push proof requires
+  # it green in the merge_group run, and CI Gate checks it as `full`, as it
+  # checks the shards. The job output is the bare image ID (v1.53: a job
+  # output never carries a registry address); each shard loads the artifact
+  # and refuses to run unless the loaded ID equals it.
+  integration-image:
+    name: Integration image [build once]
     if: ${{ (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && !github.event.pull_request.draft && needs.preflight.outputs.hold == '' && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.integration_paths != 'false' && needs.preflight.outputs.proof == '' }}
     runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner_docker) || 'bigdisk' }}   # v1.48
     needs: preflight   # v1.48: reads runner_docker
-    timeout-minutes: 120      # a cold integration image build and a third of the JVM suite
-    strategy:
-      fail-fast: false        # every shard reports, as the unit shards do
-      matrix:
-        shard: [0, 1, 2]      # IT_SHARDS (Makefile) is 3
+    timeout-minutes: 90       # a cold integration image build plus its save and upload
     env:
       CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
-      IT_SHARD: ${{ matrix.shard }}
-      IT_PROJECT: ${{ github.event.repository.name }}-ci-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.shard }}
+    outputs:
+      image_id: ${{ steps.save.outputs.image_id }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
@@ -2135,6 +2137,140 @@ jobs:
           echo "integration image $IT_IMAGE = $it"
           echo "IT_IMAGE=$it" >> "$GITHUB_ENV"
           rm -rf "$IMAGE_ID_DIR"
+
+      # Saves the image this run built BY ID (zstd when the runner has it,
+      # else gzip) and outputs that ID, checked to be a bare sha256 image ID.
+      - name: Save the integration image
+        id: save
+        run: |
+          set -o pipefail
+          if ! printf '%s\n' "$IT_IMAGE" | grep -qxE 'sha256:[0-9a-f]{64}'; then
+            echo "::error::the integration image is not an image ID: '$IT_IMAGE'"
+            exit 1
+          fi
+          d="$RUNNER_TEMP/it-image"
+          rm -rf "$d"
+          mkdir -p "$d"
+          if command -v zstd >/dev/null 2>&1; then
+            docker save "$IT_IMAGE" | zstd -T0 -3 -q -o "$d/it-image.tar.zst"
+          else
+            docker save "$IT_IMAGE" | gzip -1 > "$d/it-image.tar.gz"
+          fi
+          ls -l "$d"
+          echo "image_id=$IT_IMAGE" >> "$GITHUB_OUTPUT"
+
+      # Already compressed, so stored as it is; a full re-run replaces it.
+      - name: Upload the integration image
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: integration-image
+          path: ${{ runner.temp }}/it-image/
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+          overwrite: true
+
+  # Integration tests run in the integration image, as a
+  # compose stack on the runner host started by `make integration-test`. The
+  # stack is named per run under the repo's prefix, and the job keeps its own
+  # teardown last under `if: always()`.
+  # The full tier (v1.67): CI_FULL_TIER's expression again, so a pull_request
+  # runs it only when labelled ci:full and the merge_group run always does;
+  # never a docs-only PR, a draft or a held run. CI Gate reads it as `full`.
+  # 2026-12-03: three shards in parallel (a matrix), each running its third
+  # of the JVM suite through `make it-jvm-test-shard`. v1.84.0-local: no
+  # shard builds the integration image; each loads the one `integration-image`
+  # built in this run, by its ID. Each shard's compose project carries its shard
+  # number, so parallel stacks on one host never collide, and each tears its
+  # own down. CI Gate reads the matrix's one result: failure when any shard
+  # fails.
+  integration:
+    name: Integration [shard ${{ matrix.shard }}]
+    # v1.76: a ci:full PR also needs a changed file matching
+    # INTEGRATION_PATTERN (preflight's integration_paths, never false off a PR).
+    # v1.72: never on a push to main that a merge_group run proves.
+    if: ${{ (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && !github.event.pull_request.draft && needs.preflight.outputs.hold == '' && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.integration_paths != 'false' && needs.preflight.outputs.proof == '' }}
+    runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner_docker) || 'bigdisk' }}   # v1.48
+    needs: [preflight, integration-image]   # v1.48: reads runner_docker; v1.84.0-local: the image
+    timeout-minutes: 120      # the image load and a third of the JVM suite
+    strategy:
+      fail-fast: false        # every shard reports, as the unit shards do
+      matrix:
+        shard: [0, 1, 2]      # IT_SHARDS (Makefile) is 3
+    env:
+      CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
+      IT_SHARD: ${{ matrix.shard }}
+      IT_PROJECT: ${{ github.event.repository.name }}-ci-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.shard }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+
+      # Mask the forge credentials before any other step. A runner that injects
+      # them does so as plain environment, which the log does not mask by itself,
+      # and the token sits inside GIT_CONFIG_KEY_0's URL, so it is masked alone
+      # as well.
+      - name: Mask the forge credentials
+        run: |
+          for v in GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; do
+            val=${!v:-}
+            [ -n "$val" ] || continue
+            echo "::add-mask::$val"
+            case $val in *://*:*@*) t=${val#*://}; t=${t%%@*}; echo "::add-mask::${t#*:}" ;; esac
+          done
+
+
+      # A hosted runner is a fresh VM per job, so nothing removed here is
+      # shared. The host's .NET, Android SDK and GHC go only below 30 GiB
+      # free (87G free measured on ubuntu-latest, 2026-12-08).
+      - name: Free runner disk
+        if: ${{ runner.environment == 'github-hosted' }}
+        run: |
+          df -h /
+          avail=$(df --output=avail -B1G / | tail -1)
+          if [ "$avail" -lt 30 ]; then
+            sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup
+            df -h /
+          fi
+
+      # v1.84.0-local: the integration image this run's `integration-image`
+      # job built, from its artifact. The shard runs only the ID that job
+      # output: a missing artifact, a malformed ID or a loaded image whose ID
+      # differs fails the shard, and `make it-jvm-test-shard` builds nothing
+      # for a sha256: IT_IMAGE.
+      - name: Download the integration image
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: integration-image
+          path: ${{ runner.temp }}/it-image
+
+      - name: Load the integration image
+        env:
+          IMAGE_ID: ${{ needs.integration-image.outputs.image_id }}
+        run: |
+          set -o pipefail
+          if ! printf '%s\n' "$IMAGE_ID" | grep -qxE 'sha256:[0-9a-f]{64}'; then
+            echo "::error::the integration-image job output no image ID: '$IMAGE_ID'"
+            exit 1
+          fi
+          d="$RUNNER_TEMP/it-image"
+          if [ -f "$d/it-image.tar.zst" ] && command -v zstd >/dev/null 2>&1; then
+            zstd -dc "$d/it-image.tar.zst" | docker load
+          elif [ -f "$d/it-image.tar.zst" ]; then
+            docker load -i "$d/it-image.tar.zst"
+          elif [ -f "$d/it-image.tar.gz" ]; then
+            gzip -dc "$d/it-image.tar.gz" | docker load
+          else
+            echo "::error::the integration-image artifact holds no image"
+            ls -l "$d" || true
+            exit 1
+          fi
+          got=$(docker image inspect -f '{{.Id}}' "$IMAGE_ID") || got=
+          if [ "$got" != "$IMAGE_ID" ]; then
+            echo "::error::the loaded integration image is '$got', not $IMAGE_ID"
+            exit 1
+          fi
+          echo "integration image $IMAGE_ID loaded"
+          echo "IT_IMAGE=$IMAGE_ID" >> "$GITHUB_ENV"
+          rm -rf "$d"
 
       # Host tuning the suite needs goes here; the container shares the runner's kernel.
 
@@ -2497,7 +2633,7 @@ jobs:
     if: ${{ ((github.event_name == 'merge_group' || (startsWith(github.event_name, 'pull_request') && vars.CI_MERGE_QUEUE != 'true')) && always() || !cancelled()) && !(github.event_name == 'pull_request' && vars.CI_MERGE_QUEUE == 'true' && needs.preflight.result == 'success' && startsWith(needs.preflight.outputs.hold, 'draft')) }}
     # The job list. Add every new job here AND as a check line below.
     # v1.80 gitleaks; v1.78 template-harness
-    needs: [preflight, lint, build, unit-tests, coverage, lint-gates, integration, soak, gitleaks, template-harness]
+    needs: [preflight, lint, build, unit-tests, coverage, lint-gates, integration-image, integration, soak, gitleaks, template-harness]
     steps:
       # v1.70: a held pull request run (a draft, a conflict with the base, or
       # a hold label; only a pull_request run is ever held, and preflight must
@@ -2607,6 +2743,7 @@ jobs:
           check unit-tests  "${{ needs.unit-tests.result }}" code
           check coverage    "${{ needs.coverage.result }}" code
           check lint-gates  "${{ needs.lint-gates.result }}" pr
+          check integration-image "${{ needs.integration-image.result }}" full   # v1.84.0-local: the shards' image
           check integration "${{ needs.integration.result }}" full   # v1.67: the full tier
           check soak        "${{ needs.soak.result }}" dispatch
           check gitleaks    "${{ needs.gitleaks.result }}" diff   # v1.80
@@ -2623,7 +2760,7 @@ jobs:
   # dispatch run. CUSTOMIZE: needs lists every job above.
   failure-issue:
     name: Failure issue (schedule, v1.81)
-    needs: [preflight, lint, build, unit-tests, coverage, lint-gates, integration, soak, gitleaks, template-harness, ci-gate]
+    needs: [preflight, lint, build, unit-tests, coverage, lint-gates, integration-image, integration, soak, gitleaks, template-harness, ci-gate]
     if: ${{ always() && github.server_url == 'https://github.com' && github.event_name == 'schedule' }}
     permissions:
       issues: write
