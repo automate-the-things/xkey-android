@@ -5,7 +5,8 @@
 # and empty print exactly the commands of the Makefile at TEST_PKGS_BASE_REF
 # (default HEAD, written to a temp file and run with make -f); one package
 # gives one --tests filter, two packages exactly those two, and either passes
-# -PgoTestPkgs=true once (unset and empty never do); an invalid name fails
+# -PgoTestPkgs=true once (unset and empty never do), and test-shard then
+# leaves an empty .exec for a shard with no matching class; an invalid name fails
 # before the target's own recipe prints a command. The it-jvm targets hand the
 # packages to the make inside the image, so for them the check is the
 # GO_TEST_PKGS argument they pass. Nothing runs: make -n prints, and
@@ -32,6 +33,9 @@ check() {
 	fi
 }
 eq() { [ "$1" = "$2" ]; }
+not() { ! "$@"; }
+# $1 holds test-shard's line that writes an empty .exec when no test JVM ran.
+empty_exec_fallback() { [[ $1 == *"testDebugUnitTest.exec ] || {"*": > app/build/outputs/unit_test_code_coverage/debugUnitTest/testDebugUnitTest.exec; }"* ]]; }
 # $1 make's exit status, $2 its output.
 refused_with_usage() { [ "$1" != 0 ] && [[ $2 == *"usage: GO_TEST_PKGS="* ]]; }
 no_command() { [[ $1 != *gradlew* && $1 != *"docker compose"* ]]; }
@@ -100,6 +104,10 @@ while read -r target rest; do
 		check "${target}: two packages pass -PgoTestPkgs=true once" eq "$(props "${two}")" 1
 		;;
 	esac
+	if [ "${target}" = test-shard ]; then
+		check "${target}: one package leaves an empty .exec when no class ran" empty_exec_fallback "${one}"
+		check "${target}: unset has no empty .exec fallback" not empty_exec_fallback "${unset_out}"
+	fi
 	rc=0
 	bad=$(mk "${target}" "$@" 'GO_TEST_PKGS=com.x;rm') || rc=$?
 	check "${target}: 'com.x;rm' fails with a usage line" refused_with_usage "${rc}" "${bad}"
