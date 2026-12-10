@@ -252,6 +252,51 @@ class KeyCreationPolicyTest {
         )
     }
 
+    /**
+     * Every production file that calls a key generator is listed, calls
+     * [com.automatethethings.xkey.enterprise.EnterprisePolicyGate.checkKeyCreation]
+     * before its first generator call, and (unless listed otherwise) calls
+     * the StrongBox backstop after it. A new file that makes key material
+     * fails here, by path, until it is gated and listed; a listed file whose
+     * gate or backstop is removed fails too.
+     */
+    @Test
+    fun everyFileThatMakesKeyMaterialCallsTheGateAndTheBackstop() {
+        val root = listOf(
+            "src/main/kotlin/com/automatethethings/xkey",
+            "app/src/main/kotlin/com/automatethethings/xkey"
+        ).map { java.io.File(it) }.first { it.isDirectory }
+        val makers = root.walkTopDown()
+            .filter { it.isFile && it.extension == "kt" }
+            .associateBy { it.relativeTo(root).invariantSeparatorsPath }
+            .filterKeys { it !in GENERATOR_DEFINITIONS }
+            .mapValues { (_, file) -> codeOf(file) }
+            .filterValues { code -> GENERATORS.any { it in code } }
+
+        assertEquals(
+            "files that make key material but are not listed in KEY_CREATING_FILES",
+            emptySet<String>(),
+            makers.keys - KEY_CREATING_FILES.keys
+        )
+        for ((path, backstop) in KEY_CREATING_FILES) {
+            val code = makers[path] ?: throw AssertionError("$path makes no key material any more; update the list")
+            val first = GENERATORS.map { code.indexOf(it) }.filter { it >= 0 }.min()
+            val gate = code.indexOf("checkKeyCreation(")
+            assertTrue("$path makes key material without calling checkKeyCreation first", gate in 0 until first)
+            if (backstop) {
+                assertTrue(
+                    "$path stores a key without the StrongBox backstop after it is made",
+                    code.lastIndexOf("refuseOutsideStrongBox(") > first
+                )
+            }
+        }
+    }
+
+    /** [file]'s text without its comment lines. */
+    private fun codeOf(file: java.io.File): String = file.readLines()
+        .filterNot { line -> line.trim().let { it.startsWith("*") || it.startsWith("//") || it.startsWith("/*") } }
+        .joinToString("\n")
+
     private fun handlerFunctions(): Map<String, String> {
         val path = listOf(
             "src/main/kotlin/com/automatethethings/xkey/protocol/Handler.kt",
@@ -355,6 +400,29 @@ class KeyCreationPolicyTest {
 
         /** Functions that store a generated key's row: each refuses one placed outside StrongBox. */
         val STRONGBOX_BACKSTOPS = listOf("commitSymmetricKey", "commitAsymmetricKey", "createMlDsaKey", "createCredential")
+
+        /** Calls that make key material. */
+        val GENERATORS = CREATION_MARKERS.filter { it.startsWith("generate") || it.endsWith(".generateKey(") } +
+            "pivKeyManager.generateKey("
+
+        /** The files that define the generators, not callers of them. */
+        val GENERATOR_DEFINITIONS = setOf("crypto/KeystoreManager.kt", "crypto/MlDsaKeyCommit.kt")
+
+        /**
+         * Each production file that makes key material, and whether it must
+         * call the StrongBox backstop after the key is made. The PIV screen
+         * asks the gate for a key outside StrongBox (`strongBox = false`),
+         * so a policy requiring StrongBox refuses it before it is made and no
+         * backstop applies, as on `local.pivGenerateKey`.
+         */
+        val KEY_CREATING_FILES = mapOf(
+            "protocol/Handler.kt" to true,
+            "ui/KeyManagementActivity.kt" to true,
+            "ui/CertificateSigningKey.kt" to true,
+            "ble/fido/AndroidFidoCredentialBackend.kt" to true,
+            "credential/handler/CreateCredentialHandler.kt" to true,
+            "ui/PivActivity.kt" to false,
+        )
 
         const val PEER = "bb22bb22bb22bb22bb22bb22bb22bb22bb22bb22bb22bb22bb22bb22bb22bb22"
 
