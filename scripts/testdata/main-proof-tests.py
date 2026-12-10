@@ -54,7 +54,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 CI = sys.argv[1] if len(sys.argv) > 1 else os.path.join(os.path.dirname(HERE), "ci.yml")
 failures = []
 SHA = "a" * 40
-TEST_JOBS = ("lint", "build", "unit-tests", "coverage", "lint-gates", "integration")
+TEST_JOBS = ("lint", "build", "unit-tests", "coverage", "lint-gates", "integration-image", "integration")
 
 
 def check(cond, msg):
