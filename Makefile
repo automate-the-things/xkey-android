@@ -330,8 +330,8 @@ it-jvm-test: $(if $(filter sha256:%,$(IT_IMAGE)),,docker-build-it) ## Run the JV
 # IT_SHARDS, through `make test-shard`, in the same hardened integration
 # service. CI runs the IT_SHARDS shards as parallel jobs, each under its own
 # IT_PROJECT, so their compose stacks never collide on one host.
-IT_SHARDS ?= 3
-it-jvm-test-shard: $(if $(filter sha256:%,$(IT_IMAGE)),,docker-build-it) ## Run shard IT_SHARD=<i> of IT_SHARDS (default 3) of the JVM unit suite in the hardened integration image (no device)
+IT_SHARDS ?= 6
+it-jvm-test-shard: $(if $(filter sha256:%,$(IT_IMAGE)),,docker-build-it) ## Run shard IT_SHARD=<i> of IT_SHARDS (default 6) of the JVM unit suite in the hardened integration image (no device)
 	@case "$(IT_SHARD)" in ''|*[!0-9]*) echo "usage: make it-jvm-test-shard IT_SHARD=<0..$$(($(IT_SHARDS) - 1))> [IT_SHARDS=$(IT_SHARDS)]"; exit 2;; esac
 	$(COMPOSE) -p $(IT_PROJECT) run --rm integration \
 		sh -c 'cp -R /src /tmp/src && cd /tmp/src && exec make test-shard TEST_SHARD=$(IT_SHARD) TEST_SHARDS=$(IT_SHARDS)'
