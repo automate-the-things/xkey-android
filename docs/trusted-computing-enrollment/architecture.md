@@ -193,9 +193,9 @@ These are the current behaviour, not plans:
 - Enrollment against an xkms server (`CertificateAuthoritySource.XKMS`) is out
   of scope; the phone does not run the ceremony then.
 - The phone side is proven against a software TPM fixture and the pinned wire
-  fixtures; the run against the desktop's handlers is the desktop's
-  integration suite, with its own software TPM. Neither suite runs a
-  hardware TPM.
+  fixtures; the run against the desktop's handlers is to be the desktop's
+  integration suite, with its own software TPM, which is not built yet.
+  Neither the phone's tests nor that planned suite runs a hardware TPM.
 
 ## Tests
 
