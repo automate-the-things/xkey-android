@@ -108,7 +108,11 @@ clean: ## Clean all build artifacts and .class files
 # tests in those packages and their subpackages, one Gradle --tests '<pkg>.*'
 # filter per package on the unit-test task; unset or empty, every target runs
 # as before. The names are checked here, in make, when a recipe that uses them
-# is expanded: before any of its lines reaches a shell or Gradle, under -n too.
+# is expanded: a bad name stops make before any line of that recipe reaches a
+# shell or Gradle, under -n too. it-jvm-test and it-jvm-test-shard expand their
+# recipe only after their prerequisite docker-build-it has run (unless IT_IMAGE
+# names a sha256 digest), so for them the image build runs first and the check
+# then stops make before the integration service starts.
 GO_TEST_PKGS_CHARS := a b c d e f g h i j k l m n o p q r s t u v w x y z \
 	A B C D E F G H I J K L M N O P Q R S T U V W X Y Z 0 1 2 3 4 5 6 7 8 9 _ .
 # $1 with every character in the list $2 removed.
@@ -117,8 +121,11 @@ go_test_pkgs_strip = $(if $2,$(call go_test_pkgs_strip,$(subst $(firstword $2),,
 go_test_pkg_bad = $(or $(call go_test_pkgs_strip,$1,$(GO_TEST_PKGS_CHARS)),$(filter .% %.,$1),$(findstring ..,$1),$(filter 0% 1% 2% 3% 4% 5% 6% 7% 8% 9%,$(subst ., ,$1)))
 GO_TEST_PKGS_BAD = $(strip $(foreach p,$(GO_TEST_PKGS),$(if $(call go_test_pkg_bad,$p),$p)))
 GO_TEST_PKGS_OK = $(if $(GO_TEST_PKGS_BAD),$(error usage: GO_TEST_PKGS="<package> ..." takes dotted Java package names such as com.automatethethings.xkey.protocol; not a package name: $(GO_TEST_PKGS_BAD)),$(strip $(GO_TEST_PKGS)))
-# The filters, with a leading space, appended to the unit-test task.
-GO_TEST_FILTERS = $(if $(GO_TEST_PKGS_OK), $(patsubst %,--tests '%.*',$(GO_TEST_PKGS_OK)))
+# The filters, with a leading space, appended to the unit-test task, and
+# -PgoTestPkgs=true with them: a shard or package with no matching test class
+# then passes empty instead of failing "No tests found for given includes"
+# (app/build.gradle.kts). Unset or empty, neither is added.
+GO_TEST_FILTERS = $(if $(GO_TEST_PKGS_OK), $(patsubst %,--tests '%.*',$(GO_TEST_PKGS_OK)) -PgoTestPkgs=true)
 # The same packages handed to the make that runs inside the integration image.
 GO_TEST_MAKE_ARG = $(if $(GO_TEST_PKGS_OK), GO_TEST_PKGS="$(GO_TEST_PKGS_OK)")
 

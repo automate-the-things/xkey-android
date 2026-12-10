@@ -4,11 +4,12 @@
 # For test, coverage, test-shard, it-jvm-test and it-jvm-test-shard: unset
 # and empty print exactly the commands of the Makefile at TEST_PKGS_BASE_REF
 # (default HEAD, written to a temp file and run with make -f); one package
-# gives one --tests filter, two packages exactly those two; an invalid name
-# fails before any command. The it-jvm targets hand the packages to the make
-# inside the image, so for them the check is the GO_TEST_PKGS argument they
-# pass. Nothing runs: make -n prints, and IT_IMAGE=sha256:0 skips the image
-# build prerequisite.
+# gives one --tests filter, two packages exactly those two, and either passes
+# -PgoTestPkgs=true once (unset and empty never do); an invalid name fails
+# before the target's own recipe prints a command. The it-jvm targets hand the
+# packages to the make inside the image, so for them the check is the
+# GO_TEST_PKGS argument they pass. Nothing runs: make -n prints, and
+# IT_IMAGE=sha256:0 skips the image build prerequisite.
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
@@ -56,15 +57,25 @@ handed() {
 	if [[ $1 =~ ${re} ]]; then printf '%s\n' "${BASH_REMATCH[1]}"; fi
 }
 
-ONE=com.automatethethings.xkey.protocol
-TWO="com.automatethethings.xkey.protocol com.automatethethings.xkey.credential"
-WANT_ONE="${ONE}.*"
-# shellcheck disable=SC2086 # TWO is a space-separated list
-WANT_TWO=$(printf '%s.*\n' ${TWO})
+# How many times -PgoTestPkgs=true appears in $1 (the property that lets an
+# empty filtered run pass; make adds it exactly when it adds filters).
+props() {
+	local s=$1 n=0 p='-PgoTestPkgs=true'
+	while [[ ${s} == *"${p}"* ]]; do
+		n=$((n + 1))
+		s=${s#*"${p}"}
+	done
+	echo "${n}"
+}
 
-while read -r target extra; do
-	# shellcheck disable=SC2086 # extra is a list of make variables
-	set -- ${extra}
+ONE=com.automatethethings.xkey.protocol
+TWO=(com.automatethethings.xkey.protocol com.automatethethings.xkey.credential)
+WANT_ONE="${ONE}.*"
+WANT_TWO=$(printf '%s.*\n' "${TWO[@]}")
+
+while read -r target rest; do
+	read -r -a extra <<< "${rest}"
+	set -- "${extra[@]}"
 	base=$(mk -f "${T}/Makefile.base" "${target}" "$@") || true
 	unset_out=$(mk "${target}" "$@") || true
 	empty_out=$(mk "${target}" "$@" GO_TEST_PKGS=) || true
@@ -72,16 +83,21 @@ while read -r target extra; do
 	check "${target}: empty prints the commands of ${REF}'s Makefile" eq "${empty_out}" "${base}"
 	check "${target}: unset has no --tests filter" eq "$(filters "${unset_out}")" ""
 	one=$(mk "${target}" "$@" GO_TEST_PKGS="${ONE}") || true
-	two=$(mk "${target}" "$@" GO_TEST_PKGS="${TWO}") || true
+	two=$(mk "${target}" "$@" GO_TEST_PKGS="${TWO[*]}") || true
+	check "${target}: unset has no -PgoTestPkgs" eq "$(props "${unset_out}")" 0
+	check "${target}: empty has no -PgoTestPkgs" eq "$(props "${empty_out}")" 0
 	case ${target} in
 	it-jvm-*)
 		check "${target}: one package handed to the image's make" eq "$(handed "${one}")" "${ONE}"
-		check "${target}: two packages handed to the image's make" eq "$(handed "${two}")" "${TWO}"
+		check "${target}: two packages handed to the image's make" eq "$(handed "${two}")" "${TWO[*]}"
 		check "${target}: unset hands no packages" eq "$(handed "${unset_out}")" ""
+		check "${target}: the image's make adds -PgoTestPkgs, not this one" eq "$(props "${one}")" 0
 		;;
 	*)
 		check "${target}: one package gives exactly one --tests filter" eq "$(filters "${one}")" "${WANT_ONE}"
 		check "${target}: two packages give exactly those two filters" eq "$(filters "${two}")" "${WANT_TWO}"
+		check "${target}: one package passes -PgoTestPkgs=true once" eq "$(props "${one}")" 1
+		check "${target}: two packages pass -PgoTestPkgs=true once" eq "$(props "${two}")" 1
 		;;
 	esac
 	rc=0
