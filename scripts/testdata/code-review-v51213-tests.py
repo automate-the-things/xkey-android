@@ -234,15 +234,14 @@ def job_name(text, ctx):
 
 # --- J. Job conditions ----------------------------------------------------
 
-def context(action, draft, labels, label=None, server=GH, agent="", gpu=None):
+def context(action, draft, labels, label=None, server=GH, agent=""):
     pr = {"number": 7, "state": "open", "draft": draft, "labels": [{"name": n} for n in labels],
           "head": {"repo": {"full_name": REPO}, "sha": "a" * 40}, "base": {"ref": "main"}}
     event = {"action": action, "pull_request": pr}
     if label is not None:
         event["label"] = {"name": label}
-    # v5.16.2: vars.REVIEW_GPU, the local-model review switch; None leaves it unset.
-    return {"github": {"server_url": server, "repository": REPO, "event": event},
-            "vars": {} if gpu is None else {"REVIEW_GPU": gpu},
+    # v5.16.2: these cases test the local-model review with its switch on (REVIEW_GPU).
+    return {"github": {"server_url": server, "repository": REPO, "event": event}, "vars": {"REVIEW_GPU": "on"},
             "needs": {"scope": {"outputs": {"skip": "false", "code": "true", "row": "true"}}, "review": {"outputs": {"agent": agent}}}}
 
 
