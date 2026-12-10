@@ -3,14 +3,16 @@
 #
 # For test, coverage, test-shard, it-jvm-test and it-jvm-test-shard: unset
 # and empty print exactly the commands of the Makefile at TEST_PKGS_BASE_REF
-# (default HEAD, written to a temp file and run with make -f); one package
-# gives one --tests filter, two packages exactly those two, and either passes
-# -PgoTestPkgs=true once (unset and empty never do), and test-shard then
-# leaves an empty .exec for a shard with no matching class; an invalid name fails
-# before the target's own recipe prints a command. The it-jvm targets hand the
-# packages to the make inside the image, so for them the check is the
-# GO_TEST_PKGS argument they pass. Nothing runs: make -n prints, and
-# IT_IMAGE=sha256:0 skips the image build prerequisite.
+# (default HEAD, written to a temp file and run with make -f).
+# test and it-jvm-test are narrowed: one package gives one --tests filter, two
+# packages exactly those two, and either passes -PgoTestPkgs=true once (unset
+# and empty never do); an invalid name fails before the target's own recipe
+# prints a command. it-jvm-test hands the packages to the make inside the
+# image, so for it the check is the GO_TEST_PKGS argument it passes.
+# coverage, test-shard and it-jvm-test-shard feed the whole-suite coverage
+# report, so they ignore GO_TEST_PKGS: one package, two packages and an invalid
+# name all print exactly the commands printed with it unset. Nothing runs:
+# make -n prints, and IT_IMAGE=sha256:0 skips the image build prerequisite.
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
@@ -34,8 +36,6 @@ check() {
 }
 eq() { [ "$1" = "$2" ]; }
 not() { ! "$@"; }
-# $1 holds test-shard's line that writes an empty .exec when no test JVM ran.
-empty_exec_fallback() { [[ $1 == *"testDebugUnitTest.exec ] || {"*": > app/build/outputs/unit_test_code_coverage/debugUnitTest/testDebugUnitTest.exec; }"* ]]; }
 # $1 make's exit status, $2 its output.
 refused_with_usage() { [ "$1" != 0 ] && [[ $2 == *"usage: GO_TEST_PKGS="* ]]; }
 no_command() { [[ $1 != *gradlew* && $1 != *"docker compose"* ]]; }
@@ -104,19 +104,37 @@ while read -r target rest; do
 		check "${target}: two packages pass -PgoTestPkgs=true once" eq "$(props "${two}")" 1
 		;;
 	esac
-	if [ "${target}" = test-shard ]; then
-		check "${target}: one package leaves an empty .exec when no class ran" empty_exec_fallback "${one}"
-		check "${target}: unset has no empty .exec fallback" not empty_exec_fallback "${unset_out}"
-	fi
 	rc=0
 	bad=$(mk "${target}" "$@" 'GO_TEST_PKGS=com.x;rm') || rc=$?
 	check "${target}: 'com.x;rm' fails with a usage line" refused_with_usage "${rc}" "${bad}"
 	check "${target}: 'com.x;rm' prints no command" no_command "${bad}"
 done << 'EOF'
 test
+it-jvm-test IT_IMAGE=sha256:0
+EOF
+
+# The targets whose JaCoCo data makes the whole-suite coverage report: set,
+# GO_TEST_PKGS changes nothing they print.
+while read -r target rest; do
+	read -r -a extra <<< "${rest}"
+	set -- "${extra[@]}"
+	base=$(mk -f "${T}/Makefile.base" "${target}" "$@") || true
+	unset_out=$(mk "${target}" "$@") || true
+	empty_out=$(mk "${target}" "$@" GO_TEST_PKGS=) || true
+	one=$(mk "${target}" "$@" GO_TEST_PKGS="${ONE}") || true
+	two=$(mk "${target}" "$@" GO_TEST_PKGS="${TWO[*]}") || true
+	bad=$(mk "${target}" "$@" 'GO_TEST_PKGS=com.x;rm') || true
+	check "${target}: unset prints the commands of ${REF}'s Makefile" eq "${unset_out}" "${base}"
+	check "${target}: empty prints the commands of ${REF}'s Makefile" eq "${empty_out}" "${base}"
+	check "${target}: one package prints the same as unset (not narrowed)" eq "${one}" "${unset_out}"
+	check "${target}: two packages print the same as unset (not narrowed)" eq "${two}" "${unset_out}"
+	check "${target}: 'com.x;rm' is ignored, the same as unset" eq "${bad}" "${unset_out}"
+	check "${target}: one package has no --tests filter" eq "$(filters "${one}")" ""
+	check "${target}: one package has no -PgoTestPkgs" eq "$(props "${one}")" 0
+	check "${target}: one package hands no packages" eq "$(handed "${one}")" ""
+done << 'EOF'
 coverage
 test-shard TEST_SHARD=1
-it-jvm-test IT_IMAGE=sha256:0
 it-jvm-test-shard IT_SHARD=1 IT_IMAGE=sha256:0
 EOF
 
