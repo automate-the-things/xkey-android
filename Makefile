@@ -64,9 +64,13 @@ IMAGE_ID_DIR ?= build/image-ids
 # whichever service it runs.
 COMPOSE := TOOLCHAIN_IMAGE=$$($(IMAGE_TAG) toolchain $(IMAGE_NAMESPACE)) IT_IMAGE=$${IT_IMAGE:-$$($(IMAGE_TAG) it $(IMAGE_NAMESPACE))} \
 	docker compose -f $(DEVCONTAINER)/compose.yaml
-# APT_PROXY comes from the caller's environment.
+# The caller's apt cache, DEVCACHE_APT_PROXY from the environment (unset or
+# empty for none), reaches the build as the apt_proxy BuildKit secret, read by
+# docker from that variable, never as a build argument: a build argument is
+# recorded in the image history, and the address stays off the command line.
 DOCKER_BUILD := DOCKER_BUILDKIT=1 docker build -f $(DEVCONTAINER)/Dockerfile \
-	--build-arg BASE_IMAGE=$(BASE_IMAGE) --build-arg GOLANG_IMAGE=$(GOLANG_IMAGE) --build-arg APT_PROXY=$(DEVCACHE_APT_PROXY)
+	--build-arg BASE_IMAGE=$(BASE_IMAGE) --build-arg GOLANG_IMAGE=$(GOLANG_IMAGE) \
+	--secret id=apt_proxy,env=DEVCACHE_APT_PROXY
 
 help: ## Show this help
 	@echo "xKey Android Build Targets"
@@ -178,7 +182,7 @@ ci-verify-signatures-test: ## Test scripts/ci-verify-signatures.sh (signatures.y
 reaper-test: ## Test reap-stale-ci-stacks.sh's image and lease rules against a stubbed docker (bash)
 	./scripts/reap-stale-ci-stacks-test.sh
 
-build-image-test: ## Test two concurrent cold builds of one image tag (make docker-build-toolchain, docker-build-it) against a stubbed docker (bash)
+build-image-test: ## Test two concurrent cold builds of one image tag (make docker-build-toolchain, docker-build-it), and that DEVCACHE_APT_PROXY reaches them only as the apt_proxy BuildKit secret, against a stubbed docker (bash)
 	./scripts/build-image-test.sh
 
 image-tag-test: ## Test that the package index sums move the integration image tag and never the toolchain's, and scripts/apt-index-sum.sh against a stubbed docker (bash)
