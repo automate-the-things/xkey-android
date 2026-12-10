@@ -36,11 +36,11 @@ results filled in:
 J1-J3 read the workflow: every test job skips on a proof, Soak keeps its
 dispatch rule, and preflight outputs the step's proof.
 
-M1-M4 read the Integration matrix: three shards named `Integration [shard
+M1-M4 read the Integration matrix: five shards named `Integration [shard
 <n>]` (so the proof's `Integration` prefix reads every one), a compose project
 per shard torn down by that shard, and `make it-jvm-test-shard`. With the
 Makefile's path as the second argument, M5 runs `make -n it-jvm-test-shard
-IT_SHARD=1` and wants TEST_SHARD=1 of TEST_SHARDS=3, the matrix's size, and M6
+IT_SHARD=1` and wants TEST_SHARD=1 of TEST_SHARDS=5, the matrix's size, and M6
 runs test-shard-union-tests.py with that count: the shards' union is the
 whole JVM suite, no class in two shards and none lost.
 """
@@ -264,7 +264,7 @@ def main():
           "M1 every Integration shard's name starts `Integration`, so the proof reads each one")
     sh = re.search(r"^      matrix:\n        shard: \[([0-9, ]*)\]", integ, re.M)
     shards = [int(x) for x in sh.group(1).split(",")] if sh else []
-    check(shards == [0, 1, 2], f"M2 the integration matrix is shards 0, 1, 2: {shards}")
+    check(shards == [0, 1, 2, 3, 4], f"M2 the integration matrix is shards 0, 1, 2, 3, 4: {shards}")
     check("IT_SHARD: ${{ matrix.shard }}" in integ
           and re.search(r"^      IT_PROJECT: [^\n]*-\$\{\{ matrix\.shard \}\}$", integ, re.M) is not None,
           "M3 each shard's compose project carries its shard number")
@@ -276,8 +276,8 @@ def main():
         r = subprocess.run(["make", "-n", "-f", mk, "it-jvm-test-shard", "IT_SHARD=1", "IT_IMAGE=sha256:0"],
                            cwd=os.path.dirname(mk), capture_output=True, text=True)
         check(r.returncode == 0 and f"make test-shard TEST_SHARD=1 TEST_SHARDS={len(shards)}" in r.stdout
-              and len(shards) == 3,
-              f"M5 make -n it-jvm-test-shard IT_SHARD=1 runs shard 1 of TEST_SHARDS=3: {r.stdout[-200:]} {r.stderr[-200:]}")
+              and len(shards) == 5,
+              f"M5 make -n it-jvm-test-shard IT_SHARD=1 runs shard 1 of TEST_SHARDS=5: {r.stdout[-200:]} {r.stderr[-200:]}")
         u = subprocess.run([sys.executable, "-I", os.path.join(HERE, "test-shard-union-tests.py"),
                             "--shards", str(len(shards)), "--root", os.path.dirname(mk)],
                            capture_output=True, text=True)
