@@ -2508,7 +2508,10 @@ jobs:
           APK_SUM: ${{ needs.integration-image.outputs.apk_index_sum }}
           APT_SUM: ${{ needs.integration-image.outputs.apt_index_sum }}
         run: |
-          [ -n "$APK_SUM" ] && [ -n "$APT_SUM" ] || { echo "::error::the integration-image job handed over no package index sums"; exit 1; }
+          if [ -z "$APK_SUM" ] || [ -z "$APT_SUM" ]; then
+            echo "::error::the integration-image job handed over no package index sums"
+            exit 1
+          fi
           { echo "APK_INDEX_SUM=$APK_SUM"; echo "APT_INDEX_SUM=$APT_SUM"; } >> "$GITHUB_ENV"
 
       # The content-addressed integration image (as in the integration-image job).
@@ -2640,7 +2643,10 @@ jobs:
           APK_SUM: ${{ needs.integration-image.outputs.apk_index_sum }}
           APT_SUM: ${{ needs.integration-image.outputs.apt_index_sum }}
         run: |
-          [ -n "$APK_SUM" ] && [ -n "$APT_SUM" ] || { echo "::error::the integration-image job handed over no package index sums"; exit 1; }
+          if [ -z "$APK_SUM" ] || [ -z "$APT_SUM" ]; then
+            echo "::error::the integration-image job handed over no package index sums"
+            exit 1
+          fi
           { echo "APK_INDEX_SUM=$APK_SUM"; echo "APT_INDEX_SUM=$APT_SUM"; } >> "$GITHUB_ENV"
 
       # The content-addressed integration image (as in the integration-image job).
