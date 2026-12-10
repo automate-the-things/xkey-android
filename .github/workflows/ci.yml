@@ -36,6 +36,12 @@
 # file's pr- prefix, as in v1.77) and (6) the hosted Go cache (ruling 1906),
 # with the pool runners' Go cache scoping: this repository has no Go job;
 # Gradle reads the image's read-only cache, unchanged.
+# v1.85.1-local (2026-12-10, owner decision: CI under 30 minutes): the
+# Integration matrix runs the JVM suite in six shards (IT_SHARDS 6), so no
+# shard comes near the 20-minute ceiling the 30-minute path leaves it; split
+# by the build's class-name hash as before.
+# scripts/testdata/test-shard-union-tests.py proves the six shards' union
+# is the whole suite. Nothing else changes.
 # v1.84.0 (2026-12-09, Tenant Agent order, ruling 1894: pull request runs
 # held most hosted slots while merge queue runs waited). Two path scopes, on
 # a pull request under the merge queue (CI_MERGE_QUEUE `true`) only; the
@@ -2453,6 +2459,9 @@ jobs:
   # number, so parallel stacks on one host never collide, and each tears its
   # own down. CI Gate reads the matrix's one result: failure when any shard
   # fails.
+  # 2026-12-10: six shards, owner decision: CI under 30 minutes, so no shard
+  # may take 20 minutes; each runs a sixth of the JVM suite, split by the
+  # same class-name hash.
   integration:
     name: Integration [shard ${{ matrix.shard }}]
     # v1.76: a ci:full PR also needs a changed file matching
@@ -2461,11 +2470,11 @@ jobs:
     if: ${{ (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && !github.event.pull_request.draft && needs.preflight.outputs.hold == '' && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.integration_paths != 'false' && needs.preflight.outputs.proof == '' }}
     runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner_docker) || 'bigdisk' }}   # v1.48
     needs: [preflight, integration-image]   # v1.48: reads runner_docker; v1.85.0: the run's one integration image
-    timeout-minutes: 120      # a third of the JVM suite, and on a pool runner a cold integration image build
+    timeout-minutes: 120      # a sixth of the JVM suite, and on a pool runner a cold integration image build
     strategy:
       fail-fast: false        # every shard reports, as the unit shards do
       matrix:
-        shard: [0, 1, 2]      # IT_SHARDS (Makefile) is 3
+        shard: [0, 1, 2, 3, 4, 5]      # IT_SHARDS (Makefile) is 6
     env:
       CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
       IT_SHARD: ${{ matrix.shard }}
@@ -2580,7 +2589,7 @@ jobs:
       # wire-compatibility vectors included) offline in the hardened
       # integration service. It proves the integration image and its
       # posture, not the on-device suites. 2026-12-03: this job's shard of it,
-      # make it-jvm-test-shard (make test-shard TEST_SHARDS=3 in the service).
+      # make it-jvm-test-shard (make test-shard TEST_SHARDS=6 in the service).
       - name: make it-jvm-test-shard (integration image, JVM suite shard)
         run: make it-jvm-test-shard IT_SHARD="$IT_SHARD" IT_PROJECT="$IT_PROJECT" IT_IMAGE="$IT_IMAGE"
 
