@@ -72,7 +72,7 @@ names the enrollee, so the requests are `remote.*`: the desktop is enrolled.
 |------|--------------|---------|
 | 1 | Ask for the enrollment package: the TCG-CSR-IDEVID, the IAK and IDevID public areas, and the EK certificate. | `remote.getTCGCSRIDevID` |
 | 2 | Verify the package: the CSR parses; the IAK and IDevID public areas beside it equal the ones inside it; its self-signature verifies; the EK certificate is present, the copies inside and beside the CSR agree when both are sent, it parses, is in date, and `IDevIDVerifier` returns `Trusted`. | none |
-| 3 | Credential activation: a random secret is wrapped to the RSA endorsement key and bound to the IAK's Name with `TpmMakeCredential.make`; the desktop must return exactly that secret. | `remote.activateCredential` |
+| 3 | Credential activation: a random secret is wrapped to the endorsement key and bound to the IAK's Name with `TpmMakeCredential.make`, under the profile `TpmMakeCredential.ekProfile` takes from the EK certificate's key (RSA 2048 and ECC P-256: SHA-256, AES-128; RSA 3072 and ECC P-384: SHA-384, AES-256; ECC P-521: SHA-512, AES-256), with RSA-OAEP for an RSA EK and ECDH plus KDFe for an ECC EK; the desktop must return exactly that secret. | `remote.activateCredential` |
 | 4 | Quote: a fresh 32-byte random nonce, PCRs 0 to 7, in the PCR bank of the IAK's name algorithm. The quote must echo the nonce, carry every requested PCR and verify under the IAK (`TpmQuoteVerifier`). | `remote.getAttestationQuote` |
 | 5 | The IDevID must be certified by the IAK: the certify structure in the CSR is checked with `TpmCertifyVerifier`. | none |
 | 6 | If the desktop is still paired on its session, issue the IAK certificate and the IDevID certificate with the IDevID profile. | none |
@@ -101,7 +101,7 @@ detail never carries certificate or reply bytes.
 |-------------------|---------------|
 | `MalformedPackage` (`malformed-package`) | Step 1 reply does not parse (for example a missing `csr`); the CSR does not parse; a public area beside the CSR differs from the one inside it; the CSR self-signature fails; an EK certificate copy does not parse or the two copies disagree; the IAK's name algorithm has no PCR bank. |
 | `UntrustedEndorsement` (`untrusted-endorsement`) | No EK certificate; it is not currently valid; no `IDevIDVerifier` is configured; the verifier answers self-signed, untrusted, no certificate or error. |
-| `ActivationUnsupported` (`activation-unsupported`) | The desktop answers an error, or gives no answer, at step 1, 3, 4 or 7; the step 3 or step 7 reply does not parse; the EK is not RSA; the challenge cannot be built. |
+| `ActivationUnsupported` (`activation-unsupported`) | The desktop answers an error, or gives no answer, at step 1, 3, 4 or 7; the step 3 or step 7 reply does not parse; the EK's key is outside the EK templates; the challenge cannot be built. |
 | `ActivationMismatch` (`activation-mismatch`) | The desktop returns a different secret at step 3: it does not hold the endorsement key it presented. |
 | `QuoteInvalid` (`quote-invalid`) | The step 4 reply does not parse; the quote echoes another nonce, carries no PCR values, omits a requested PCR, or fails verification. |
 | `SigningKeyNotCertified` (`signing-key-not-certified`) | Step 5: the IDevID is not certified by the IAK. |
@@ -150,8 +150,9 @@ hardware it claims.
 
 These are the current behaviour, not plans:
 
-- Only RSA endorsement keys can be challenged. An EC EK is refused with
-  `ActivationUnsupported`.
+- An endorsement key outside the TCG EK Credential Profile templates above
+  (for example RSA 1024, or a curve other than P-256, P-384 and P-521) is
+  refused with `ActivationUnsupported` before any challenge is sent.
 - The five `local.*` TPM methods answer `NOT_APPLICABLE` (-32036): the phone
   does not implement them, because it has no TPM.
 - A well-formed `stored = false` at step 7 still enrolls the desktop.
