@@ -9,7 +9,9 @@ FAILED=0
 
 mkdir -p "${T}/bin"
 # docker: state under $S. names/<ref, / as %> = the ID that name points at;
-# ids = every image ID built; log = builds and tags, one line each.
+# ids = every image ID built; log = builds and tags, one line each;
+# argv = each build's whole command line; apt_proxy = what each build's
+# apt_proxy secret holds, read from its source as BuildKit would.
 cat > "${T}/bin/docker" << 'EOF'
 #!/usr/bin/env bash
 S=${STUB_STATE:?}
@@ -17,18 +19,26 @@ f() { printf '%s/names/%s' "${S}" "${1//\//%}"; }
 cmd=$1; shift
 case ${cmd} in
 build)
-	name= iid= target= bargs=
+	name= iid= target= bargs= secrets= argv="$*"
 	while [ $# -gt 0 ]; do
 		case $1 in
 		-t) name=$2; shift 2 ;;
 		--iidfile) iid=$2; shift 2 ;;
 		--target) target=$2; shift 2 ;;
 		--build-arg) bargs+=" $2"; shift 2 ;;
+		--secret) secrets+="$2"$'\n'; shift 2 ;;
 		-f | --label) shift 2 ;;
 		*) shift ;;
 		esac
 	done
 	echo "${target}:${bargs}" >> "${S}/buildargs"
+	echo "${target}:${argv}" >> "${S}/argv"
+	while IFS= read -r sec; do
+		case ${sec} in
+		id=apt_proxy,env=*) e=${sec#id=apt_proxy,env=}; echo "${target}:${!e:-}" >> "${S}/apt_proxy" ;;
+		id=apt_proxy,src=*) echo "${target}:$(cat "${sec#id=apt_proxy,src=}")" >> "${S}/apt_proxy" ;;
+		esac
+	done <<< "${secrets}"
 	[ -z "${STUB_BUILD_FAIL:-}" ] || { echo "ERROR: failed to solve: stub" >&2; exit 1; }
 	if [ -n "${STUB_SAME_ID:-}" ]; then
 		id=sha256:$(printf '%s' "${target}" | sha256sum | cut -c1-64)
@@ -207,6 +217,24 @@ check "apk: the toolchain build does not" eq "$(grep -c '^toolchain:.*APK_INDEX_
 check "apk: the toolchain build ran" grep -q '^toolchain:' "${S}/buildargs"
 check "apt: the integration build takes APT_INDEX_SUM" grep -q '^integration:.* APT_INDEX_SUM=aptsum1' "${S}/buildargs"
 check "apt: the toolchain build does not" eq "$(grep -c '^toolchain:.*APT_INDEX_SUM' "${S}/buildargs" || true)" 0
+
+# The apt cache's address (DEVCACHE_APT_PROXY, from the environment or the
+# make command line) reaches both builds as the apt_proxy BuildKit secret,
+# never as a build argument and never on docker's command line: a build
+# argument is recorded in the image history (the header comment of
+# build/docker/devcontainer/Dockerfile).
+APT_CACHE=http://apt-cache.invalid:3142
+reset
+stub DEVCACHE_APT_PROXY="${APT_CACHE}" make -s -C "${ROOT}" docker-build-it IT_IMAGE="${IT}" > "${T}/out-a" 2>&1 || true
+stub make -s -C "${ROOT}" docker-build-toolchain DEVCACHE_APT_PROXY="${APT_CACHE}" > "${T}/out-b" 2>&1 || true
+check "apt proxy: the integration build's apt_proxy secret holds DEVCACHE_APT_PROXY" grep -qxF "integration:${APT_CACHE}" "${S}/apt_proxy"
+check "apt proxy: the toolchain build's apt_proxy secret holds DEVCACHE_APT_PROXY" grep -qxF "toolchain:${APT_CACHE}" "${S}/apt_proxy"
+check "apt proxy: no build argument names it" eq "$(grep -c 'APT_PROXY' "${S}/buildargs" || true)" 0
+check "apt proxy: no docker argument carries the address" eq "$(grep -cF "${APT_CACHE#http://}" "${S}/argv" || true)" 0
+check "apt proxy: both builds ran" eq "$(wc -l < "${S}/argv")" 2
+reset
+stub env -u DEVCACHE_APT_PROXY make -s -C "${ROOT}" docker-build-toolchain > "${T}/out-a" 2>&1 || true
+check "apt proxy: unset, the secret is empty" grep -qxF "toolchain:" "${S}/apt_proxy"
 
 # retag <fails> <exists|other> [--keep-name]: only `already exists` is retried, up to 5 tries; sets RC, ID and TRIES.
 retag() {
