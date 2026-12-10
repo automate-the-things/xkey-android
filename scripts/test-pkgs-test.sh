@@ -1,0 +1,112 @@
+#!/usr/bin/env bash
+# Tests GO_TEST_PKGS on the unit-test targets with `make -n`. `make test-pkgs-test`.
+#
+# For test, coverage, test-shard, it-jvm-test and it-jvm-test-shard: unset
+# and empty print exactly the commands of the Makefile at TEST_PKGS_BASE_REF
+# (default HEAD, written to a temp file and run with make -f); one package
+# gives one --tests filter, two packages exactly those two; an invalid name
+# fails before any command. The it-jvm targets hand the packages to the make
+# inside the image, so for them the check is the GO_TEST_PKGS argument they
+# pass. Nothing runs: make -n prints, and IT_IMAGE=sha256:0 skips the image
+# build prerequisite.
+set -euo pipefail
+
+ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+REF=${TEST_PKGS_BASE_REF:-HEAD}
+T=$(mktemp -d)
+trap 'rm -rf "${T}"' EXIT
+FAILED=0
+
+cd "${ROOT}"
+git show "${REF}:Makefile" > "${T}/Makefile.base"
+
+check() {
+	local what=$1
+	shift
+	if "$@"; then
+		echo "ok   ${what}"
+	else
+		echo "FAIL ${what}"
+		FAILED=1
+	fi
+}
+eq() { [ "$1" = "$2" ]; }
+# $1 make's exit status, $2 its output.
+refused_with_usage() { [ "$1" != 0 ] && [[ $2 == *"usage: GO_TEST_PKGS="* ]]; }
+no_command() { [[ $1 != *gradlew* && $1 != *"docker compose"* ]]; }
+
+# make -n with a clean make environment: no GO_TEST_PKGS or command-line
+# variables inherited from the caller (a parent make's MAKEFLAGS included).
+mk() {
+	env -u GO_TEST_PKGS -u MAKEFLAGS -u MFLAGS -u MAKELEVEL make --no-print-directory -n "$@" 2>&1
+}
+
+# The --tests filters in $1, one per line, in order.
+filters() {
+	local s=$1 re="--tests '([^']*)'"
+	while [[ ${s} =~ ${re} ]]; do
+		printf '%s\n' "${BASH_REMATCH[1]}"
+		s=${s#*"${BASH_REMATCH[0]}"}
+	done
+}
+
+# The GO_TEST_PKGS argument handed to the make inside the image, or nothing.
+handed() {
+	local re='GO_TEST_PKGS="([^"]*)"'
+	if [[ $1 =~ ${re} ]]; then printf '%s\n' "${BASH_REMATCH[1]}"; fi
+}
+
+ONE=com.automatethethings.xkey.protocol
+TWO="com.automatethethings.xkey.protocol com.automatethethings.xkey.credential"
+WANT_ONE="${ONE}.*"
+# shellcheck disable=SC2086 # TWO is a space-separated list
+WANT_TWO=$(printf '%s.*\n' ${TWO})
+
+while read -r target extra; do
+	# shellcheck disable=SC2086 # extra is a list of make variables
+	set -- ${extra}
+	base=$(mk -f "${T}/Makefile.base" "${target}" "$@") || true
+	unset_out=$(mk "${target}" "$@") || true
+	empty_out=$(mk "${target}" "$@" GO_TEST_PKGS=) || true
+	check "${target}: unset prints the commands of ${REF}'s Makefile" eq "${unset_out}" "${base}"
+	check "${target}: empty prints the commands of ${REF}'s Makefile" eq "${empty_out}" "${base}"
+	check "${target}: unset has no --tests filter" eq "$(filters "${unset_out}")" ""
+	one=$(mk "${target}" "$@" GO_TEST_PKGS="${ONE}") || true
+	two=$(mk "${target}" "$@" GO_TEST_PKGS="${TWO}") || true
+	case ${target} in
+	it-jvm-*)
+		check "${target}: one package handed to the image's make" eq "$(handed "${one}")" "${ONE}"
+		check "${target}: two packages handed to the image's make" eq "$(handed "${two}")" "${TWO}"
+		check "${target}: unset hands no packages" eq "$(handed "${unset_out}")" ""
+		;;
+	*)
+		check "${target}: one package gives exactly one --tests filter" eq "$(filters "${one}")" "${WANT_ONE}"
+		check "${target}: two packages give exactly those two filters" eq "$(filters "${two}")" "${WANT_TWO}"
+		;;
+	esac
+	rc=0
+	bad=$(mk "${target}" "$@" 'GO_TEST_PKGS=com.x;rm') || rc=$?
+	check "${target}: 'com.x;rm' fails with a usage line" refused_with_usage "${rc}" "${bad}"
+	check "${target}: 'com.x;rm' prints no command" no_command "${bad}"
+done << 'EOF'
+test
+coverage
+test-shard TEST_SHARD=1
+it-jvm-test IT_IMAGE=sha256:0
+it-jvm-test-shard IT_SHARD=1 IT_IMAGE=sha256:0
+EOF
+
+# More malformed names, on test alone (one validator serves every target).
+for name in 1com com..x .com com. 'com.x*' "com.x'y" com-x; do
+	rc=0
+	mk test "GO_TEST_PKGS=com.ok ${name}" > /dev/null || rc=$?
+	check "test: '${name}' refused" eq "$([ "${rc}" != 0 ] && echo refused)" refused
+done
+check "test: names with digits and underscores accepted" eq \
+	"$(filters "$(mk test GO_TEST_PKGS='a_1.B2 _x')")" "$(printf '%s\n' 'a_1.B2.*' '_x.*')"
+
+if [ "${FAILED}" != 0 ]; then
+	echo "test-pkgs-test: FAILED"
+	exit 1
+fi
+echo "test-pkgs-test: ok"
