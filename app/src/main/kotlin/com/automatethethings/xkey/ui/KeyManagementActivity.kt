@@ -53,8 +53,10 @@ import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.ListAdapter
 import androidx.recyclerview.widget.RecyclerView
 import com.automatethethings.xkey.R
+import com.automatethethings.xkey.crypto.KeySecurityLevel
 import com.automatethethings.xkey.crypto.KeystoreManager
 import com.automatethethings.xkey.crypto.MlDsaParameterSet
+import com.automatethethings.xkey.enterprise.EnterprisePolicyGate
 import com.automatethethings.xkey.crypto.PqcBacking
 import com.automatethethings.xkey.crypto.PqcHardware
 import com.automatethethings.xkey.crypto.createKeyAndCommit
@@ -1187,6 +1189,7 @@ class KeyManagementActivity : AppCompatActivity() {
                         createMlDsaKeyRow(
                             keystoreManager,
                             keyPolicyStore,
+                            policyGate,
                             held,
                             keyId,
                             mlDsaSet,
@@ -1235,9 +1238,10 @@ class KeyManagementActivity : AppCompatActivity() {
                         commit = {
                             // A key the Keystore placed outside StrongBox is refused
                             // here, before its row, so the material is discarded.
-                            val inStrongBox = runCatching { keystoreManager.generalKeySecurityLevel(keyId) }.getOrNull() ==
-                                com.automatethethings.xkey.crypto.KeySecurityLevel.STRONGBOX
-                            if (!inStrongBox) policyGate.checkKeyCreation(algorithm, strongBox = false, exportable = false)
+                            policyGate.refuseOutsideStrongBox(
+                                algorithm,
+                                runCatching { keystoreManager.generalKeySecurityLevel(keyId) }.getOrNull()
+                            )
                             keyPolicyStore.insertKey(entity(publicKeyDer, keySizeBits))
                         },
                         audit = {
@@ -1894,13 +1898,18 @@ internal val UserKeyDelete.refusal: Int?
  * [row] builds from its public key with its policy row ([KeyPolicyStore.insertKey]),
  * as one unit closing the screen cannot interrupt; a key whose row is not
  * stored is removed. The caller holds the id's key material
- * ([KeyPolicyStore.withKeyMaterial]).
+ * ([KeyPolicyStore.withKeyMaterial]) and has run
+ * [EnterprisePolicyGate.checkKeyCreation]; before the row is stored the
+ * StrongBox backstop ([EnterprisePolicyGate.refuseOutsideStrongBox]) refuses
+ * a key outside StrongBox when the policy requires it (a software key never
+ * is in StrongBox), and the key is removed.
  *
  * @return the SubjectPublicKeyInfo DER.
  */
 internal suspend fun createMlDsaKeyRow(
     keystoreManager: KeystoreManager,
     store: KeyPolicyStore,
+    policyGate: EnterprisePolicyGate,
     held: KeyPolicyStore.KeyMaterialHeld,
     keyId: String,
     set: MlDsaParameterSet,
@@ -1909,6 +1918,12 @@ internal suspend fun createMlDsaKeyRow(
     row: (ByteArray) -> KeyEntity
 ): ByteArray =
     keystoreManager.generateMlDsaKeyAndCommit(held, keyId, set, backing, authDurationSeconds) { publicKeyDer ->
+        val level = if (backing == PqcBacking.SOFTWARE) {
+            KeySecurityLevel.SOFTWARE
+        } else {
+            runCatching { keystoreManager.generalKeySecurityLevel(keyId) }.getOrNull()
+        }
+        policyGate.refuseOutsideStrongBox(set.wireName, level)
         store.insertKey(row(publicKeyDer))
         publicKeyDer
     }
