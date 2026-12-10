@@ -384,6 +384,8 @@ class GattServerReconnectTest {
         assertEquals(false, getField<Boolean>("pairingConfirmed"))
         assertFalse(repo.isDeviceKnown(keyHex))
         coVerify(exactly = 0) { requestHandler.handleRawRequest(any<ByteArray>()) }
+        // The declined prompt schedules a disconnect; let it run while Log is still mocked.
+        eventually("the declined desktop is disconnected") { getField<BluetoothDevice?>("connectedDevice") == null }
     }
 
     /**
@@ -433,6 +435,8 @@ class GattServerReconnectTest {
             verify(exactly = 0) {
                 AuditLogger.logPairingDenied(any(), any(), TrustedComputingPolicy.REASON_NEW_DEVICES_NOT_TRUSTED)
             }
+            // The declined prompt schedules a disconnect; let it run while Log is still mocked.
+            eventually("the declined desktop is disconnected") { getField<BluetoothDevice?>("connectedDevice") == null }
             clearMocks(callback)
         }
     }
