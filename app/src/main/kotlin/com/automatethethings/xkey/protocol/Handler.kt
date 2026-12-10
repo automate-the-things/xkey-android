@@ -79,6 +79,7 @@ import com.automatethethings.xkey.settings.AttestationBiometricPolicy
 import com.automatethethings.xkey.settings.BiometricAuthMode
 import com.automatethethings.xkey.settings.BiometricSettingsData
 import com.automatethethings.xkey.settings.DeviceLookup
+import com.automatethethings.xkey.settings.PairedDeviceData
 import com.automatethethings.xkey.settings.TrustedComputingPolicy
 import com.automatethethings.xkey.settings.TrustedComputingSettingsData
 import com.automatethethings.xkey.settings.PairedDeviceRepository
@@ -1650,16 +1651,18 @@ class RequestHandler private constructor(
      *   trusted computing requires an enrollment the peer has not completed.
      */
     private suspend fun isDeviceAttestationCurrent(forKeyUse: Boolean): Boolean {
-        if (!isOnboardedUnderTrustedComputing()) return false
-        val publicKeyHex = attestingPeerPublicKeyHex() ?: run {
+        val peer = attestingPeerPublicKeyHex()
+        val repo = pairedDeviceRepository
+        val found = if (peer != null && repo != null) repo.lookupDevice(peer) else null
+        if (!isOnboardedUnderTrustedComputing((found as? DeviceLookup.Paired)?.device)) return false
+        if (peer == null) {
             if (forKeyUse) Log.w(TAG, "Key use with no authenticated peer; refusing")
             return !forKeyUse
         }
-        val repo = pairedDeviceRepository ?: run {
+        if (found == null) {
             if (forKeyUse) Log.w(TAG, "Key use with no paired-device store; refusing")
             return !forKeyUse
         }
-        val found = repo.lookupDevice(publicKeyHex)
         if (found is DeviceLookup.Unreadable) {
             Log.w(TAG, "Paired-device store unreadable; refusing until attestation can be checked", found.cause)
             return false
@@ -1691,39 +1694,42 @@ class RequestHandler private constructor(
      * audit row naming the setting. With trusted computing disabled, or with
      * no settings source, nothing is refused here.
      *
+     * [device] is the caller session's paired record as
+     * [isDeviceAttestationCurrent] read it (null when there is no peer, it is
+     * not paired or the store cannot be read); this function reads no store
+     * itself, and its audit row names the peer through [auditCaller].
+     *
      * Settings that cannot be read refuse (fail closed): the policy cannot be
      * checked.
      */
-    private suspend fun isOnboardedUnderTrustedComputing(): Boolean {
+    private suspend fun isOnboardedUnderTrustedComputing(device: PairedDeviceData?): Boolean {
         val source = trustedComputingSettings ?: return true
-        val publicKeyHex = attestingPeerPublicKeyHex()
         val settings = try {
             source()
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
             Log.e(TAG, "Trusted computing settings unreadable; refusing until the policy can be checked", e)
-            AuditLogger.logDeviceEnrollmentRefused(
-                deviceId = publicKeyHex ?: UNKNOWN_PEER,
-                deviceName = "",
-                refusalCase = TRUSTED_COMPUTING_SETTINGS_UNREADABLE,
-                detail = "trusted computing settings could not be read"
-            )
+            auditOnboardingRefusal(TRUSTED_COMPUTING_SETTINGS_UNREADABLE, "trusted computing settings could not be read")
             return false
         }
         if (!TrustedComputingPolicy.requiresOnboarding(settings)) return true
-        val device = publicKeyHex
-            ?.let { pairedDeviceRepository?.lookupDevice(it) as? DeviceLookup.Paired }
-            ?.device
         val setting = TrustedComputingPolicy.onboardingRefusal(settings, device) ?: return true
         Log.w(TAG, "Desktop has not completed TCG enrollment; $setting refuses it")
-        AuditLogger.logDeviceEnrollmentRefused(
-            deviceId = publicKeyHex ?: UNKNOWN_PEER,
-            deviceName = device?.deviceName ?: "",
-            refusalCase = setting,
-            detail = "$setting: the desktop has not completed TCG enrollment with EK verification"
-        )
+        auditOnboardingRefusal(setting, "$setting: the desktop has not completed TCG enrollment with EK verification")
         return false
+    }
+
+    /** The one audit row of an [isOnboardedUnderTrustedComputing] refusal. */
+    private suspend fun auditOnboardingRefusal(refusalCase: String, detail: String) {
+        val caller = auditCaller()
+        val peerName = auditPeerName(caller.peerPublicKeyHex).orEmpty()
+        AuditLogger.logDeviceEnrollmentRefused(
+            deviceId = caller.peerPublicKeyHex ?: UNKNOWN_PEER,
+            deviceName = peerName,
+            refusalCase = refusalCase,
+            detail = detail
+        )
     }
 
     /**
