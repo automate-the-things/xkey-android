@@ -40,6 +40,9 @@ import com.automatethethings.xkey.protocol.RpcId
 import com.automatethethings.xkey.protocol.readGeneration
 import com.automatethethings.xkey.protocol.SessionBinding
 import com.automatethethings.xkey.protocol.SessionBindingProvider
+import com.automatethethings.xkey.settings.DeviceLookup
+import com.automatethethings.xkey.settings.PairedDeviceRepository
+import com.automatethethings.xkey.settings.TrustedComputingSettingsRepository
 import com.automatethethings.xkey.util.getStringOrNull
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -105,7 +108,21 @@ class BleClient(
      */
     private val pairingConfirmation: PairingConfirmationCallback? = null,
     /** Runs the client's own work (inbound consumer, request workers, teardowns); tests pass one they can watch. */
-    dispatcher: CoroutineDispatcher = Dispatchers.Default
+    dispatcher: CoroutineDispatcher = Dispatchers.Default,
+    /**
+     * The trustNewDevices check the incoming transports ask too: with trusted
+     * computing on and the setting off, a first-time pairing is refused.
+     */
+    private val newDevicePairingGate: NewDevicePairingGate =
+        NewDevicePairingGate { TrustedComputingSettingsRepository(context).getSettings() },
+    /**
+     * Whether the desktop with this Noise static key (lowercase hex) is in
+     * the paired-device store. An unreadable store is not an answer: the
+     * desktop is then treated as not paired.
+     */
+    private val isPairedDesktop: (String) -> Boolean = { publicKeyHex ->
+        PairedDeviceRepository(context).lookupDevice(publicKeyHex) is DeviceLookup.Paired
+    }
 ) {
     companion object {
         private const val TAG = "BleClient"
@@ -404,7 +421,9 @@ class BleClient(
      * @param localStaticKey Local Noise static key (32 bytes)
      * @param expectedRemoteKey Expected remote static key for verification (optional)
      * @return true if connection and handshake succeeded
-     * @throws BleClientException if connection fails
+     * @throws BleClientException if connection fails, or before anything is
+     *   sent when trusted computing refuses a first-time pairing (a desktop
+     *   not in the paired-device store) because trustNewDevices is off
      */
     @SuppressLint("MissingPermission")
     suspend fun connect(
@@ -426,7 +445,12 @@ class BleClient(
             throw BleClientException("Invalid device address: $address", e)
         }
 
-        Log.i(TAG, "Connecting to ${device.name ?: "Unknown"} ($address)")
+        val deviceName = device.name ?: "Unknown"
+        if (refusesFirstTimePairing(expectedRemoteKey, address, deviceName)) {
+            throw BleClientException("First-time pairing with $deviceName refused: new devices are not trusted")
+        }
+
+        Log.i(TAG, "Connecting to $deviceName ($address)")
         _connectionState.value = ClientConnectionState.Connecting(address)
 
         val established = stateMutex.withLock {
@@ -460,7 +484,6 @@ class BleClient(
 
         // Trusted only once the user confirms the SAS (#137). Outside
         // stateMutex: a disconnect or destroy() must not wait for the user.
-        val deviceName = device.name ?: "Unknown"
         val trusted = try {
             confirmShortAuthString(established, deviceName, address)
         } catch (e: CancellationException) {
@@ -476,6 +499,30 @@ class BleClient(
             abandon(established)
         }
         return trusted
+    }
+
+    /**
+     * Whether [newDevicePairingGate] refuses this connection as a first-time
+     * pairing. A connection to a desktop whose key ([expectedRemoteKey]) is
+     * in the paired-device store is not one and is never asked about; any
+     * other is, and the gate writes the one pairing-denied audit row of a
+     * refusal. [connect] asks before anything is written: the identity
+     * message already carries this phone's static key.
+     */
+    private suspend fun refusesFirstTimePairing(
+        expectedRemoteKey: ByteArray?,
+        address: String,
+        deviceName: String
+    ): Boolean {
+        val peerKeyHex = expectedRemoteKey?.joinToString("") { "%02x".format(it) }
+        val paired = peerKeyHex != null && try {
+            isPairedDesktop(peerKeyHex)
+        } catch (e: Exception) {
+            Log.e(TAG, "Paired-device store unreadable; treating $deviceName as not paired", e)
+            false
+        }
+        if (paired) return false
+        return newDevicePairingGate.refuses(peerKeyHex?.take(16) ?: address, deviceName)
     }
 
     /**

@@ -86,6 +86,8 @@ read refuse: a first-time pairing with reason
 `trusted_computing_settings_unreadable`, and a request with case
 `trustedComputingSettingsUnreadable`.
 
+The connection this phone opens to a desktop is gated the same way: `BleClient.connect` asks `NewDevicePairingGate.refuses` (through `refusesFirstTimePairing`) before it dials or writes anything when the desktop's pinned key is absent or not in the paired-device store, and a refusal throws `BleClientException` with one `logPairingDenied` row.
+
 ## The ceremony
 
 The phone sends four requests to the desktop. In this protocol the namespace
@@ -185,8 +187,6 @@ These are the current behaviour, not plans:
   refused until it has completed the ceremony.
 - With `caSource` = `XKMS` and a requirement on (the `STRICT` preset), the
   phone cannot onboard any desktop: each is refused and unpaired after pairing.
-- Connections the phone opens to a desktop (`BleClient`) are not gated by
-  `trustNewDevices`.
 - Event logs are not checked: `initialEventLog` is recorded as null.
 - Enrollment against an xkms server (`CertificateAuthoritySource.XKMS`) is out
   of scope; the phone does not run the ceremony then.
@@ -204,6 +204,10 @@ Unit tests (JVM, `app/src/test`), run in CI:
 - `settings.TrustedComputingPolicyTest`: what each policy setting refuses and
   allows, and that trusted computing off ignores them.
 - `ble.NewDevicePairingGateTest`: `trustNewDevices` before the pairing prompt.
+- `ble.BleClientNewDevicePairingTest`: `trustNewDevices` on the connection the
+  phone opens.
+- `ble.GattServerReconnectTest`: the BLE first-time pairing refusal and the
+  refusal and unpairing of a desktop that cannot be onboarded.
 - `protocol.KeyUseHandlerTest`: the request gate for `requireTrustedIDevID`
   and `requireFullAttestation`.
 - `protocol.TcgEnrollmentWireContractTest`: the four requests and results and
