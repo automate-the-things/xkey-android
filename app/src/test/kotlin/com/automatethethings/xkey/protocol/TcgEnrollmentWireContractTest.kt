@@ -34,34 +34,61 @@ import org.robolectric.annotation.Config
  * reads, against the JSON the desktop (go-xkms `xkey/pkg/pairing`,
  * `xkey/v0.66.0-alpha`) writes and reads.
  *
+ * The JSON lives in fixture files under `app/src/test/resources/tcg-enrollment/`,
+ * one file per message, which the desktop's integration suite reads too; the
+ * README there names the desktop release they are pinned to, and
+ * [DESKTOP_RELEASE] must name the same one.
+ *
  * Go's encoding/json writes every `[]byte` as standard base64 with padding,
  * a `map[int][]byte` as an object with decimal string keys, and leaves an
- * `omitempty` field out when it is empty. The desktop's JSON below is written
- * by hand in that form, not produced by the phone's own encoder, so a drift on
- * either side shows here. Robolectric runs Android's own `Base64` and
- * `org.json`, the ones the phone ships with.
+ * `omitempty` field out when it is empty. The desktop's JSON is written in
+ * that form, not produced by the phone's own encoder, so a drift on either
+ * side shows here. Robolectric runs Android's own `Base64` and `org.json`, the
+ * ones the phone ships with.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], application = Application::class)
 class TcgEnrollmentWireContractTest {
 
     private companion object {
+        /** The desktop release the fixtures are pinned to; the fixtures' README names it too. */
+        const val DESKTOP_RELEASE = "xkey/v0.66.0-alpha"
+        const val FIXTURES = "tcg-enrollment"
+
         // Bytes whose standard base64 needs both '+' and '/' and padding, so a
         // URL-safe or unpadded encoder would not produce the same text.
         val PLUS_SLASH = byteArrayOf(0xfb.toByte(), 0xff.toByte())
         const val PLUS_SLASH_B64 = "+/8="
         val FOUR = byteArrayOf(1, 2, 3, 4)
-        const val FOUR_B64 = "AQIDBA=="
         val FIVE_SIX = byteArrayOf(5, 6)
-        const val FIVE_SIX_B64 = "BQY="
         val SEVEN_EIGHT = byteArrayOf(7, 8)
-        const val SEVEN_EIGHT_B64 = "Bwg="
 
         /** What Go's base64.StdEncoding writes for [bytes]. */
         fun goBase64(bytes: ByteArray): String = java.util.Base64.getEncoder().encodeToString(bytes)
     }
 
     private fun JSONObject.keySet(): Set<String> = keys().asSequence().toSet()
+
+    /** The text of the fixture file [name] under `tcg-enrollment/`. */
+    private fun fixtureText(name: String): String {
+        val stream = javaClass.classLoader!!.getResourceAsStream("$FIXTURES/$name")
+        requireNotNull(stream) { "missing fixture $FIXTURES/$name" }
+        return stream.use { it.readBytes().toString(Charsets.UTF_8) }
+    }
+
+    private fun fixture(name: String): JSONObject = JSONObject(fixtureText(name))
+
+    /**
+     * The phone's request [actual] is exactly the fixture [name]: the same
+     * keys, and each value the same JSON text.
+     */
+    private fun assertMatchesFixture(name: String, actual: JSONObject) {
+        val expected = fixture(name)
+        assertEquals(name, expected.keySet(), actual.keySet())
+        expected.keySet().forEach { key ->
+            assertEquals("$name $key", expected.get(key).toString(), actual.get(key).toString())
+        }
+    }
 
     /**
      * [field] is a string Go's base64.StdEncoding would decode to [expected]:
@@ -74,18 +101,26 @@ class TcgEnrollmentWireContractTest {
     }
 
     // ---------------------------------------------------------------
+    // The pinned desktop release
+    // ---------------------------------------------------------------
+
+    @Test
+    fun `the fixtures are pinned to the desktop release this test names`() {
+        val pinned = Regex("^Pinned desktop release: `([^`]+)`\$", RegexOption.MULTILINE)
+            .find(fixtureText("README.md"))
+        assertTrue("the fixtures' README.md names no pinned desktop release", pinned != null)
+        assertEquals(DESKTOP_RELEASE, pinned!!.groupValues[1])
+    }
+
+    // ---------------------------------------------------------------
     // Desktop results, parsed by the phone
     // ---------------------------------------------------------------
 
     @Test
     fun `the desktop's enrollment package parses`() {
-        val result = RemoteGetTCGCSRIDevIDResult.fromJson(
-            JSONObject(
-                """{"csr":"$FOUR_B64","ekCert":"$PLUS_SLASH_B64","iakPublicKey":"$FIVE_SIX_B64",""" +
-                    """"idevidPublicKey":"$SEVEN_EIGHT_B64","platformManufacturer":"Example TPM",""" +
-                    """"platformModel":"Model 1","platformSerial":""}"""
-            )
-        )
+        val json = fixture("remote.getTCGCSRIDevID.result.json")
+        assertEquals(PLUS_SLASH_B64, json.getString("ekCert"))
+        val result = RemoteGetTCGCSRIDevIDResult.fromJson(json)
         assertArrayEquals(FOUR, result.csr)
         assertArrayEquals(PLUS_SLASH, result.ekCert)
         assertArrayEquals(FIVE_SIX, result.iakPublicKey)
@@ -99,34 +134,27 @@ class TcgEnrollmentWireContractTest {
     fun `an enrollment package without an EK certificate parses`() {
         // ekCert is omitempty on the desktop: a TPM with no EK certificate
         // leaves the key out altogether.
-        val result = RemoteGetTCGCSRIDevIDResult.fromJson(
-            JSONObject(
-                """{"csr":"$FOUR_B64","iakPublicKey":"$FIVE_SIX_B64","idevidPublicKey":"$SEVEN_EIGHT_B64",""" +
-                    """"platformManufacturer":"","platformModel":"","platformSerial":""}"""
-            )
-        )
+        val json = fixture("remote.getTCGCSRIDevID.result.without-ekCert.json")
+        assertTrue(json.toString(), !json.has("ekCert"))
+        val result = RemoteGetTCGCSRIDevIDResult.fromJson(json)
         assertNull(result.ekCert)
         assertArrayEquals(FOUR, result.csr)
     }
 
     @Test
     fun `the desktop's activation result parses`() {
-        val result = RemoteActivateCredentialResult.fromJson(
-            JSONObject("""{"decryptedSecret":"$PLUS_SLASH_B64"}""")
-        )
+        val result = RemoteActivateCredentialResult.fromJson(fixture("remote.activateCredential.result.json"))
         assertArrayEquals(PLUS_SLASH, result.decryptedSecret)
     }
 
     @Test
     fun `the desktop's quote result parses`() {
         val pcrs = (0..7).associateWith { index -> ByteArray(32) { (index * 16 + it).toByte() } }
-        val pcrValues = pcrs.entries.joinToString(",") { (index, value) -> "\"$index\":\"${goBase64(value)}\"" }
-        val result = RemoteGetAttestationQuoteResult.fromJson(
-            JSONObject(
-                """{"quoted":"$FOUR_B64","signature":"$PLUS_SLASH_B64","pcrValues":{$pcrValues},""" +
-                    """"pcrBank":"sha256","nonce":"$SEVEN_EIGHT_B64"}"""
-            )
-        )
+        val json = fixture("remote.getAttestationQuote.result.json")
+        val pcrValues = json.getJSONObject("pcrValues")
+        assertEquals(pcrs.keys.map { it.toString() }.toSet(), pcrValues.keySet())
+        pcrs.forEach { (index, value) -> assertGoBytes("pcrValues.$index", value, pcrValues.get(index.toString())) }
+        val result = RemoteGetAttestationQuoteResult.fromJson(json)
         assertArrayEquals(FOUR, result.quoted)
         assertArrayEquals(PLUS_SLASH, result.signature)
         assertArrayEquals(SEVEN_EIGHT, result.nonce)
@@ -139,12 +167,7 @@ class TcgEnrollmentWireContractTest {
     fun `the desktop's store result parses`() {
         val iakFingerprint = "ab".repeat(32)
         val idevidFingerprint = "cd".repeat(32)
-        val result = RemoteStoreEnrollmentCertsResult.fromJson(
-            JSONObject(
-                """{"stored":true,"iakCertFingerprint":"$iakFingerprint",""" +
-                    """"idevidCertFingerprint":"$idevidFingerprint"}"""
-            )
-        )
+        val result = RemoteStoreEnrollmentCertsResult.fromJson(fixture("remote.storeEnrollmentCerts.result.json"))
         assertTrue(result.stored)
         assertEquals(iakFingerprint, result.iakCertFingerprint)
         assertEquals(idevidFingerprint, result.idevidCertFingerprint)
@@ -153,7 +176,9 @@ class TcgEnrollmentWireContractTest {
     @Test
     fun `a store result without fingerprints parses`() {
         // Both fingerprints are omitempty on the desktop.
-        val result = RemoteStoreEnrollmentCertsResult.fromJson(JSONObject("""{"stored":false}"""))
+        val json = fixture("remote.storeEnrollmentCerts.result.not-stored.json")
+        assertEquals(setOf("stored"), json.keySet())
+        val result = RemoteStoreEnrollmentCertsResult.fromJson(json)
         assertEquals(false, result.stored)
         assertNull(result.iakCertFingerprint)
         assertNull(result.idevidCertFingerprint)
@@ -166,7 +191,9 @@ class TcgEnrollmentWireContractTest {
     @Test
     fun `the package request carries no parameter`() {
         // The desktop's only field is backend (omitempty, default tpm2).
-        assertEquals(emptySet<String>(), RemoteGetTCGCSRIDevIDParams().toJson().keySet())
+        val json = RemoteGetTCGCSRIDevIDParams().toJson()
+        assertEquals(emptySet<String>(), json.keySet())
+        assertMatchesFixture("remote.getTCGCSRIDevID.request.json", json)
     }
 
     @Test
@@ -178,6 +205,7 @@ class TcgEnrollmentWireContractTest {
         assertEquals(setOf("credentialBlob", "encryptedSecret"), json.keySet())
         assertGoBytes("credentialBlob", PLUS_SLASH, json.get("credentialBlob"))
         assertGoBytes("encryptedSecret", FOUR, json.get("encryptedSecret"))
+        assertMatchesFixture("remote.activateCredential.request.json", json)
     }
 
     @Test
@@ -202,6 +230,7 @@ class TcgEnrollmentWireContractTest {
         assertEquals("sha256", json.getString("pcrBank"))
         // The JSON text itself is what the desktop reads: an array of numbers.
         assertTrue(json.toString(), json.toString().contains("\"pcrIndices\":[0,1,2,3,4,5,6,7]"))
+        assertMatchesFixture("remote.getAttestationQuote.request.json", json)
     }
 
     @Test
@@ -219,6 +248,7 @@ class TcgEnrollmentWireContractTest {
         chain as JSONArray
         assertEquals(1, chain.length())
         assertGoBytes("chain[0]", FIVE_SIX, chain.get(0))
+        assertMatchesFixture("remote.storeEnrollmentCerts.request.json", json)
     }
 
     // ---------------------------------------------------------------
@@ -232,5 +262,16 @@ class TcgEnrollmentWireContractTest {
         assertEquals(-32008, ErrorCodes.BACKEND_DENIED)
         assertEquals(-32004, ErrorCodes.INVALID_ALGORITHM)
         assertEquals(-32602, ErrorCodes.INVALID_PARAMS)
+
+        val codes = fixture("error-codes.json")
+        val phone = mapOf(
+            "ATTESTATION_UNSUPPORTED" to ErrorCodes.ATTESTATION_UNSUPPORTED,
+            "ATTESTATION_FAILED" to ErrorCodes.ATTESTATION_FAILED,
+            "BACKEND_DENIED" to ErrorCodes.BACKEND_DENIED,
+            "INVALID_ALGORITHM" to ErrorCodes.INVALID_ALGORITHM,
+            "INVALID_PARAMS" to ErrorCodes.INVALID_PARAMS
+        )
+        assertEquals(phone.keys, codes.keySet())
+        phone.forEach { (name, code) -> assertEquals(name, code, codes.getInt(name)) }
     }
 }
