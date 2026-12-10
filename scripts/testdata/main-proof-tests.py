@@ -40,7 +40,9 @@ M1-M4 read the Integration matrix: three shards named `Integration [shard
 <n>]` (so the proof's `Integration` prefix reads every one), a compose project
 per shard torn down by that shard, and `make it-jvm-test-shard`. With the
 Makefile's path as the second argument, M5 runs `make -n it-jvm-test-shard
-IT_SHARD=1` and wants TEST_SHARD=1 of TEST_SHARDS=3, the matrix's size.
+IT_SHARD=1` and wants TEST_SHARD=1 of TEST_SHARDS=3, the matrix's size, and M6
+runs test-shard-union-tests.py with that count: the shards' union is the
+whole JVM suite, no class in two shards and none lost.
 """
 import json
 import os
@@ -276,6 +278,12 @@ def main():
         check(r.returncode == 0 and f"make test-shard TEST_SHARD=1 TEST_SHARDS={len(shards)}" in r.stdout
               and len(shards) == 3,
               f"M5 make -n it-jvm-test-shard IT_SHARD=1 runs shard 1 of TEST_SHARDS=3: {r.stdout[-200:]} {r.stderr[-200:]}")
+        u = subprocess.run([sys.executable, "-I", os.path.join(HERE, "test-shard-union-tests.py"),
+                            "--shards", str(len(shards)), "--root", os.path.dirname(mk)],
+                           capture_output=True, text=True)
+        check(u.returncode == 0 and len(shards) > 0,
+              f"M6 the {len(shards)} shards' union is the whole JVM suite (test-shard-union-tests.py): "
+              f"{u.stdout[-300:]} {u.stderr[-200:]}")
 
     print(f"\n{len(failures)} failure(s)")
     sys.exit(1 if failures else 0)
