@@ -406,6 +406,32 @@ class BackupStoreIdTest {
             .array()
     }
 
+    @Test
+    fun `a store built as the request handler builds it refuses a backup the policy forbids`() = runTest {
+        io.mockk.mockkObject(com.automatethethings.xkey.audit.AuditLogger)
+        every {
+            com.automatethethings.xkey.audit.AuditLogger.logPolicyDenied(any(), any(), any(), any(), any(), any())
+        } returns Unit
+        val forbidden = com.automatethethings.xkey.enterprise.policyOf(
+            com.automatethethings.xkey.enterprise.appliedPolicy(
+                com.automatethethings.xkey.policy.PhonePolicy(phoneAllowDesktopBackup = false)
+            )
+        )
+        // The handler's construction: the dispatch writes the audit row.
+        val s = BackupStore(context, forbidden, auditRefusals = false)
+
+        val refused = runCatching { s.store("", byteArrayOf(1)) }
+
+        assertTrue(
+            "got $refused",
+            refused.exceptionOrNull() is com.automatethethings.xkey.enterprise.PolicyLockedException
+        )
+        assertTrue("nothing is written", backupDir().listFiles().isNullOrEmpty())
+        io.mockk.verify(exactly = 0) {
+            com.automatethethings.xkey.audit.AuditLogger.logPolicyDenied(any(), any(), any(), any(), any(), any())
+        }
+    }
+
     private fun xkb1(id: String, blob: ByteArray): ByteArray {
         val idBytes = id.toByteArray(Charsets.UTF_8)
         return ByteBuffer.allocate(4 + 4 + idBytes.size + blob.size)
