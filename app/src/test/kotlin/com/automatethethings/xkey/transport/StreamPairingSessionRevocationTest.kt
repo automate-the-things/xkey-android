@@ -27,6 +27,7 @@ import com.automatethethings.xkey.ble.PairingConfirmationCallback
 import com.automatethethings.xkey.crypto.KeySecurityLevel
 import com.automatethethings.xkey.crypto.KeystoreManager
 import com.automatethethings.xkey.crypto.SoftwareKeyStore
+import com.automatethethings.xkey.enterprise.withNoEnterprisePolicy
 import com.automatethethings.xkey.piv.PivAlgorithm
 import com.automatethethings.xkey.piv.PivKeyManager
 import com.automatethethings.xkey.piv.PivSlot
@@ -1151,7 +1152,10 @@ class StreamPairingSessionRevocationTest {
         every { context.filesDir } returns Files.createTempDirectory("xkey-files").toFile().apply { deleteOnExit() }
         every { context.getSystemService(NotificationManager::class.java) } returns
             mockk<NotificationManager>(relaxed = true)
+        // No enterprise policy installed: under the mock context the policy
+        // store reads as unreadable, and the key-creation gate fails closed.
         return RequestHandler(context, keystore, biometricLauncher = null, sessionAuthManager = null)
+            .withNoEnterprisePolicy()
     }
 
     private suspend fun assertRevokedAtAdmission(revoke: suspend (SharedKeyStore) -> Unit) =
