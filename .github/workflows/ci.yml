@@ -28,9 +28,10 @@
 # request), as it reads INTEGRATION_SEL; Integration skips through
 # integration_paths, which is false whenever code_paths is.
 # v1.84.0-local (2026-12-10, owner decision: CI under 30 minutes): the
-# Integration matrix runs the JVM suite in five shards (IT_SHARDS 5), split
-# by the build's class-name hash as before;
-# scripts/testdata/test-shard-union-tests.py proves the five shards' union
+# Integration matrix runs the JVM suite in six shards (IT_SHARDS 6), so no
+# shard comes near the 20-minute ceiling the 30-minute path leaves it; split
+# by the build's class-name hash as before.
+# scripts/testdata/test-shard-union-tests.py proves the six shards' union
 # is the whole suite. Nothing else changes.
 # v1.83.0 (2026-12-09, Tenant Agent order 05:35Z: runner capacity limits
 # every merge; a pull request with a change request at its head runs
@@ -2059,8 +2060,9 @@ jobs:
   # number, so parallel stacks on one host never collide, and each tears its
   # own down. CI Gate reads the matrix's one result: failure when any shard
   # fails.
-  # 2026-12-10: five shards, owner decision: CI under 30 minutes; each runs
-  # a fifth of the JVM suite, split by the same class-name hash.
+  # 2026-12-10: six shards, owner decision: CI under 30 minutes, so no shard
+  # may take 20 minutes; each runs a sixth of the JVM suite, split by the
+  # same class-name hash.
   integration:
     name: Integration [shard ${{ matrix.shard }}]
     # v1.76: a ci:full PR also needs a changed file matching
@@ -2069,11 +2071,11 @@ jobs:
     if: ${{ (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && !github.event.pull_request.draft && needs.preflight.outputs.hold == '' && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.integration_paths != 'false' && needs.preflight.outputs.proof == '' }}
     runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner_docker) || 'bigdisk' }}   # v1.48
     needs: preflight   # v1.48: reads runner_docker
-    timeout-minutes: 120      # a cold integration image build and a fifth of the JVM suite
+    timeout-minutes: 120      # a cold integration image build and a sixth of the JVM suite
     strategy:
       fail-fast: false        # every shard reports, as the unit shards do
       matrix:
-        shard: [0, 1, 2, 3, 4]      # IT_SHARDS (Makefile) is 5
+        shard: [0, 1, 2, 3, 4, 5]      # IT_SHARDS (Makefile) is 6
     env:
       CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
       IT_SHARD: ${{ matrix.shard }}
@@ -2156,7 +2158,7 @@ jobs:
       # wire-compatibility vectors included) offline in the hardened
       # integration service. It proves the integration image and its
       # posture, not the on-device suites. 2026-12-03: this job's shard of it,
-      # make it-jvm-test-shard (make test-shard TEST_SHARDS=5 in the service).
+      # make it-jvm-test-shard (make test-shard TEST_SHARDS=6 in the service).
       - name: make it-jvm-test-shard (integration image, JVM suite shard)
         run: make it-jvm-test-shard IT_SHARD="$IT_SHARD" IT_PROJECT="$IT_PROJECT" IT_IMAGE="$IT_IMAGE"
 
