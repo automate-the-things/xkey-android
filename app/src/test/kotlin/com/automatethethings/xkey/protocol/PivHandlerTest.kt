@@ -14,6 +14,8 @@
  */
 package com.automatethethings.xkey.protocol
 
+import com.automatethethings.xkey.enterprise.withNoEnterprisePolicy
+
 import android.app.KeyguardManager
 import android.app.NotificationManager
 import android.content.Context
@@ -415,7 +417,7 @@ class PivHandlerTest {
             biometricLauncher = null,
             sessionAuthManager = null,
             pivKeyManager = manager
-        )
+        ).withNoEnterprisePolicy()
         val request = JSONObject().put("id", 1).put("method", method).put("params", params)
         return JSONObject(String(handler.handleRawRequest(request.toString().toByteArray(Charsets.UTF_8)), Charsets.UTF_8))
     }
