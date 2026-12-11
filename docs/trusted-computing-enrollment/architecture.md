@@ -107,10 +107,36 @@ current state now. Certification (step 5) is what ties the IDevID to the same
 TPM; the CSR's self-signature alone only shows that someone holds the IDevID
 private key, which a software key satisfies.
 
-The shapes of the four requests and results, and the enrollment error codes,
-are those of the desktop's handlers in go-xkms `xkey/v0.66.0-alpha`
-(`xkey/pkg/pairing/bridge_attestation.go`). `TcgEnrollmentWireContractTest`
-pins them on the phone side.
+## The desktop counterpart and interoperability
+
+The desktop side of the ceremony is go-xkms release `xkey/v0.66.0-alpha`: its
+handlers in `xkey/pkg/pairing/bridge_attestation.go` answer the four
+`remote.*` requests from the desktop's TPM. The shapes of the four requests
+and results, and the enrollment error codes, are those of that release.
+
+They are kept as fixture files in this repository, under
+`app/src/test/resources/tcg-enrollment/`: one file per message, named for its
+method and direction (for example `remote.activateCredential.request.json`
+and `remote.activateCredential.result.json`), two result variants for the
+desktop's `omitempty` cases (`remote.getTCGCSRIDevID.result.without-ekCert.json`,
+`remote.storeEnrollmentCerts.result.not-stored.json`), and `error-codes.json`.
+The `README.md` beside them names the desktop release they are pinned to.
+
+One suite reads the files today:
+
+- this repository's `protocol.TcgEnrollmentWireContractTest` (JVM, in CI): the
+  phone parses every result file, builds every request file exactly, its
+  `ErrorCodes` match `error-codes.json`, and the release the README names
+  equals the release the test is pinned to. It pins the phone's messages to
+  the files; it does not run the desktop.
+
+The proof that the phone and the desktop interoperate is planned and not
+built yet: the desktop's integration suite is to pair over TCP with a
+software TPM and drive the desktop's enrollment handlers with these
+fixtures. The desktop repository has no reader for them today, and the row
+does not ship until that suite runs green against the release the README
+names. A desktop release that changes the wire changes the README's release
+line, the test's constant and the fixtures together.
 
 ## Refusals
 
@@ -160,6 +186,9 @@ these end the ceremony with no refusal record and no audit refusal event:
 
 ## The `local.*` refusal
 
+Refusal is the decided outcome for these methods: the phone does not
+implement them, now or later.
+
 The mirror methods, in which the phone would be the TPM-holding enrollee, are
 `local.getTCGCSRIDevID`, `local.activateCredential`,
 `local.getAttestationQuote`, `local.getIAKPublicKey` and
@@ -179,7 +208,8 @@ These are the current behaviour, not plans:
   (for example RSA 1024, or a curve other than P-256, P-384 and P-521) is
   refused with `ActivationUnsupported` before any challenge is sent.
 - The five `local.*` TPM methods answer `NOT_APPLICABLE` (-32036): the phone
-  does not implement them, because it has no TPM.
+  does not implement them, because it has no TPM. This is the decided
+  outcome, not a gap.
 - The ceremony runs only for BLE pairings. With a requirement on, a desktop
   paired over TCP or USB stays paired, but it is served only the exempt
   methods (the liveness check, capabilities, device attestation and the
@@ -193,7 +223,9 @@ These are the current behaviour, not plans:
 - Enrollment against an xkms server (`CertificateAuthoritySource.XKMS`) is out
   of scope; the phone does not run the ceremony then.
 - The phone side is proven against a software TPM fixture and the pinned wire
-  shapes; this repository has no test against a real desktop TPM.
+  fixtures; the run against the desktop's handlers is to be the desktop's
+  integration suite, with its own software TPM, which is not built yet.
+  Neither the phone's tests nor that planned suite runs a hardware TPM.
 
 ## Tests
 
@@ -218,7 +250,9 @@ Unit tests (JVM, `app/src/test`), run in CI:
   before its handler, an unpaired or unauthenticated peer, an unreadable
   store and unreadable settings.
 - `protocol.TcgEnrollmentWireContractTest`: the four requests and results and
-  the enrollment error codes against the desktop's JSON shapes.
+  the enrollment error codes against the fixture files in
+  `app/src/test/resources/tcg-enrollment/`, and the fixtures' pinned desktop
+  release against the test's `DESKTOP_RELEASE`.
 - `crypto.SoftwareTpmTest`: the test TPM fixture itself.
 - `crypto.TpmMakeCredentialTest`: the credential challenge, recovered by
   `SoftwareTpm.activateCredential`.
