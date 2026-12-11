@@ -129,7 +129,7 @@ class LocalGenerateKeyCommitTest {
         mockkObject(XKeyDatabase.Companion)
         every { XKeyDatabase.getInstance(any()) } returns database
         mockkObject(KeyPolicyStore.Companion)
-        every { KeyPolicyStore.of(any(), any()) } answers {
+        every { KeyPolicyStore.of(any(), any(), any()) } answers {
             KeyPolicyStore(
                 policies,
                 object : KeyPolicyStore.Transactor {

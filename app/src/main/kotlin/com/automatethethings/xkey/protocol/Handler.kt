@@ -89,6 +89,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.first
 import org.json.JSONObject
 import kotlinx.coroutines.CoroutineScope
@@ -344,7 +345,13 @@ class RequestHandler private constructor(
     private val keySharingPolicyDao: KeySharingPolicyDao = XKeyDatabase.getInstance(context).keySharingPolicyDao()
 
     // A key's policy state, grant rows and key row, written together (#193)
-    private val keyPolicyStore: KeyPolicyStore by lazy { KeyPolicyStore.of(XKeyDatabase.getInstance(context), keystoreManager) }
+    private val keyPolicyStore: KeyPolicyStore by lazy {
+        // The policy is read through [enterprisePolicy] when a write is
+        // checked, so a test that replaces it reaches the store too.
+        KeyPolicyStore.of(XKeyDatabase.getInstance(context), keystoreManager).also {
+            it.enterprisePolicy = kotlinx.coroutines.flow.flow { emitAll(enterprisePolicy) }
+        }
+    }
 
     /**
      * Where biometric prompts are raised: the app-wide record of the resumed
@@ -430,6 +437,16 @@ class RequestHandler private constructor(
      */
     @VisibleForTesting
     internal var enterprisePolicy: Flow<EffectivePolicy> = enterprisePolicyFlow(context)
+
+    /**
+     * The enterprise policy's key locks over [enterprisePolicy]: key creation,
+     * sharing, private key export, store sync and desktop backup. A refusal
+     * throws [com.automatethethings.xkey.enterprise.PolicyLockedException],
+     * which [dispatch] answers [ErrorCodes.OPERATION_DENIED] and audits once,
+     * so the gate itself writes no row.
+     */
+    private val policyGate: com.automatethethings.xkey.enterprise.EnterprisePolicyGate
+        get() = com.automatethethings.xkey.enterprise.EnterprisePolicyGate(enterprisePolicy, auditRefusals = false)
 
     /**
      * The key `local.verifyUser` signs with, never the DAK. Lazy
@@ -847,6 +864,11 @@ class RequestHandler private constructor(
         } catch (e: AppLockedException) {
             Log.w(TAG, "Refused while the app is locked: ${request.method}")
             Response.error(request.id, ErrorCodes.OPERATION_DENIED, APP_LOCKED_MESSAGE)
+        } catch (e: com.automatethethings.xkey.enterprise.PolicyLockedException) {
+            // The enterprise policy forbids it; audited once below, as every
+            // OPERATION_DENIED answer is.
+            Log.w(TAG, "Refused by the enterprise policy (${e.policyField}): ${request.method}")
+            Response.error(request.id, ErrorCodes.OPERATION_DENIED, e.message ?: "Refused by the enterprise policy")
         } catch (e: KeyPolicyStore.KeyDeletedException) {
             Log.w(TAG, "Deleted key refused: ${e.message}")
             Response.error(request.id, ErrorCodes.KEY_NOT_FOUND, e.message ?: "Key was deleted")
@@ -1001,6 +1023,9 @@ class RequestHandler private constructor(
                 errorCode = ErrorCodes.INVALID_ALGORITHM
             )
         }
+        // The enterprise policy's creation locks, before any prompt or key;
+        // the credential's StrongBox placement is checked again once made.
+        policyGate.checkKeyCreation("ES256", strongBox = hasStrongBox(), exportable = false)
 
         // As in local.generateKey: the reservation holds the id from this check
         // until the creation ends, and the creation rechecks after the approval.
@@ -1102,6 +1127,16 @@ class RequestHandler private constructor(
             read = { keystoreManager.credentialSecurityLevel(generateParams.credentialId) },
             discard = { keystoreManager.discardGeneratedKey(com.automatethethings.xkey.crypto.KeystoreManager.userKeyAlias(generateParams.credentialId, com.automatethethings.xkey.crypto.UserKeyKind.CREDENTIAL)) }
         )
+        // A credential the Keystore placed outside StrongBox when the policy
+        // requires it is removed before anything is answered.
+        refuseOutsideStrongBox("ES256", level) {
+            keystoreManager.discardGeneratedKey(
+                com.automatethethings.xkey.crypto.KeystoreManager.userKeyAlias(
+                    generateParams.credentialId,
+                    com.automatethethings.xkey.crypto.UserKeyKind.CREDENTIAL
+                )
+            )
+        }
 
         // The leaf of the Keystore chain is the key attestation certificate; the
         // issuing chain is served by local.attestKey. Devices without hardware
@@ -1797,6 +1832,18 @@ class RequestHandler private constructor(
             )
         }
 
+        // The enterprise policy's creation locks, before any prompt, key or
+        // row: the algorithm, StrongBox (asked for, not a software key, and on
+        // a phone that has it; refuseOutsideStrongBox catches a fallback) and
+        // an exportable key, then the sharing a shareable key is created with.
+        policyGate.checkKeyCreation(
+            algorithmName,
+            strongBox = genParams.preferStrongBox && !genParams.exportable &&
+                genParams.keyBacking != PqcBacking.SOFTWARE && hasStrongBox(),
+            exportable = genParams.exportable
+        )
+        if (genParams.shareable) policyGate.checkSharingPolicy(SharingPolicyType.ALL_PEERS.name)
+
         // Every id is the key it names: the resolver never reads an id as a
         // raw Keystore alias, so `xkey_key_a` is key `xkey_key_a`, never key
         // `a` (#255 review r6).
@@ -2036,6 +2083,7 @@ class RequestHandler private constructor(
                 read = { keystoreManager.generalKeySecurityLevel(genParams.keyId) },
                 discard = { keystoreManager.discardGeneratedKey(com.automatethethings.xkey.crypto.KeystoreManager.userKeyAlias(genParams.keyId, com.automatethethings.xkey.crypto.UserKeyKind.GENERAL)) }
             )
+            refuseOutsideStrongBox(algorithmName, level)
 
             // Store in unified key store
             keyPolicyStore.insertKey(
@@ -2093,6 +2141,7 @@ class RequestHandler private constructor(
             discard = { keystoreManager.discardGeneratedKey(com.automatethethings.xkey.crypto.KeystoreManager.userKeyAlias(genParams.keyId, com.automatethethings.xkey.crypto.UserKeyKind.GENERAL)) }
         )
         val isStrongBoxBacked = level == KeySecurityLevel.STRONGBOX
+        refuseOutsideStrongBox(algorithmName, level)
 
         // Get COSE-encoded public key for FIDO2 keys
         val publicKeyCose = if (genParams.keyType == KeyTypes.FIDO2 && algorithmName.startsWith("ES")) {
@@ -2145,6 +2194,18 @@ class RequestHandler private constructor(
             level = level
         )
     }
+
+    /**
+     * The `phone_require_strongbox` backstop: a key the Keystore made outside
+     * StrongBox though StrongBox was asked for (its fallback when StrongBox
+     * cannot make the algorithm) is refused before its row is stored, so the
+     * creation step removes the material and nothing is left behind.
+     */
+    private suspend fun refuseOutsideStrongBox(
+        algorithmName: String,
+        level: KeySecurityLevel?,
+        discard: suspend () -> Unit = {}
+    ) = policyGate.refuseOutsideStrongBox(algorithmName, level, discard)
 
     /**
      * Where an ML-DSA key of [set] for [genParams] goes: the requested
@@ -2209,6 +2270,7 @@ class RequestHandler private constructor(
                         read = { keystoreManager.generalKeySecurityLevel(genParams.keyId) },
                         discard = { keystoreManager.discardGeneratedMlDsaKey(genParams.keyId) }
                     )
+                    refuseOutsideStrongBox(set.wireName, level)
                     // With its policy row, as every key row is stored (#193).
                     keyPolicyStore.insertKey(
                         KeyEntity(
@@ -3872,6 +3934,9 @@ class RequestHandler private constructor(
 
         if (policyParams.shareable != null) {
             val policy = if (policyParams.shareable) SharingPolicyType.ALL_PEERS else SharingPolicyType.PRIVATE
+            // The enterprise policy's sharing lock, before any prompt; the
+            // store's write checks it again in its transaction's turn.
+            policyGate.checkSharingPolicy(policy.name)
             // What the key enforces now: a denial left by a failed narrowing
             // (#193) counts, so lifting it is a widening like any other.
             // Whether the key is already at [policy] is decided in the edit's
@@ -5468,6 +5533,8 @@ class RequestHandler private constructor(
      * certificate body. The reply keeps its `added`/`skipped`/`remote` shape.
      */
     private suspend fun handleSyncTrustStore(request: Request): Response {
+        // Outside the try: a refusal reaches dispatch, which answers it.
+        policyGate.checkStoreSync()
         val peerId = currentPeerPublicKeyHex()
         val peerName = auditPeerName(peerId)
         return try {
@@ -5538,6 +5605,9 @@ class RequestHandler private constructor(
         sync: suspend (com.automatethethings.xkey.sync.SyncEngine, org.json.JSONArray) ->
             Pair<com.automatethethings.xkey.sync.SyncEngine.ItemCounts, org.json.JSONArray>
     ): Response {
+        // The enterprise policy's store-sync lock, before anything is merged;
+        // outside the try, so dispatch answers the refusal and records it.
+        policyGate.checkStoreSync()
         val peerId = currentPeerPublicKeyHex()
         val peerName = auditPeerName(peerId)
         fun failed(why: String) =
@@ -5623,10 +5693,15 @@ class RequestHandler private constructor(
         if (dataB64.isEmpty()) {
             return Response.error(request.id, ErrorCodes.INVALID_PARAMS, "Missing backup_data")
         }
+        // Outside the try: a refusal reaches dispatch, which answers it.
+        policyGate.checkDesktopBackup()
         return try {
             val bytes = decodeBase64Strict("backup_data", dataB64)
             val label = params.optString("label", "")
-            val id = com.automatethethings.xkey.backup.BackupStore(context).store("", bytes)
+            // The store refuses on its own as well; the dispatch writes the
+            // one POLICY_DENIED row, so the store writes none.
+            val id = com.automatethethings.xkey.backup.BackupStore(context, enterprisePolicy, auditRefusals = false)
+                .store("", bytes)
             val peer = backupAuditPeer()
             AuditLogger.logBackupCreated(
                 backupId = id,
@@ -6194,6 +6269,25 @@ class RequestHandler private constructor(
                         software.exportable && software.shareable
                     format = if (exportMaterial) "raw" else "metadata"
                     if (exportMaterial) {
+                        // The one path that releases secret material: the
+                        // enterprise policy's export lock. A refused export
+                        // keeps its failed KEY_EXPORTED record; dispatch
+                        // writes the one POLICY_DENIED row.
+                        try {
+                            policyGate.checkExport()
+                        } catch (e: com.automatethethings.xkey.enterprise.PolicyLockedException) {
+                            AuditLogger.logKeyExported(
+                                keyId = keyId,
+                                keyLabel = entity.label,
+                                keyType = keyType,
+                                format = format,
+                                deviceId = peerPublicKeyHex,
+                                deviceName = peerName,
+                                success = false,
+                                errorMessage = e.message
+                            )
+                            return Response.error(request.id, ErrorCodes.OPERATION_DENIED, e.message ?: "Refused by the enterprise policy")
+                        }
                         result.put("wrapped_key", android.util.Base64.encodeToString(software.material, android.util.Base64.NO_WRAP))
                         result.put("key_size", software.keySize)
                         result.put("exportable", true)
@@ -6730,6 +6824,12 @@ class RequestHandler private constructor(
         val slot = PivSlot.fromHexId(slotId) ?: return Response.error(request.id, ErrorCodes.PIV_INVALID_SLOT, "Invalid slot: $slotId")
         val algorithm = pivAlgorithmOf(algorithmName)
             ?: return Response.error(request.id, ErrorCodes.INVALID_ALGORITHM, "Invalid algorithm: $algorithmName")
+        // The enterprise policy's creation locks, before the slot is touched.
+        // A PIV slot key is never asked for in StrongBox (the slot keys are
+        // TEE keys), so a policy that requires StrongBox refuses every one.
+        // The policy names the slot algorithm by its enum name (ES256,
+        // RS2048, Ed25519, ML-DSA-65), whatever spelling the request used.
+        policyGate.checkKeyCreation(algorithm.name, strongBox = false, exportable = false)
         val backing = when (val choice = pivKeyBacking(request, params, algorithm)) {
             is Response -> return choice
             else -> choice as PqcBacking?
