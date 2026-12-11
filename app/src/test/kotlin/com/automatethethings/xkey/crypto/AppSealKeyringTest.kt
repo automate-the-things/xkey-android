@@ -18,6 +18,7 @@ import android.app.Application
 import android.content.Context
 import android.security.keystore.KeyProperties
 import androidx.test.core.app.ApplicationProvider
+import com.automatethethings.xkey.lock.AppSeal
 import com.automatethethings.xkey.ui.FakeAndroidKeyStore
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
@@ -48,8 +49,19 @@ class AppSealKeyringTest {
     private var boots = 3
     private var lockSet = true
 
+    /**
+     * Seal on reboot is pinned off here, not read from the process-wide
+     * [AppSeal.sealOnReboot] that the default reads: another class in the same
+     * test JVM can leave that on, and then no resume copy is written.
+     */
     private fun keyring(sdkInt: Int = 34) =
-        AppSealKeyring(dir, bootCount = { boots }, sdkInt = sdkInt, screenLockSet = { lockSet })
+        AppSealKeyring(
+            dir,
+            bootCount = { boots },
+            sdkInt = sdkInt,
+            screenLockSet = { lockSet },
+            sealOnReboot = { false }
+        )
 
     /** What Android does when the user removes the screen lock: the credential key is gone. */
     private fun removeScreenLock() {
@@ -137,6 +149,8 @@ class AppSealKeyringTest {
 
     @Before
     fun setUp() {
+        AppSeal.resetForTest()
+        AppSealKeyring.uninstallForTest()
         FakeAndroidKeyStore.install()
         FakeAndroidKeyStore.clear()
         dir = File(context.noBackupFilesDir, "app_seal_test").apply { deleteRecursively() }
@@ -146,6 +160,8 @@ class AppSealKeyringTest {
     fun tearDown() {
         dir.deleteRecursively()
         FakeAndroidKeyStore.clear()
+        AppSealKeyring.uninstallForTest()
+        AppSeal.resetForTest()
     }
 
     @Test
@@ -159,6 +175,17 @@ class AppSealKeyringTest {
         assertNotNull(resumed)
         assertArrayEquals(created.copyBytes(), resumed!!.copyBytes())
         assertEquals(boots, keyring().recordedBootCount())
+    }
+
+    @Test
+    fun `a seal on reboot left on in the process does not change this class's keyring`() {
+        AppSeal.sealOnReboot = true
+
+        val created = keyring().create()
+
+        val resumed = keyring().resumeAtStart(boots, sealOnReboot = false)
+        assertNotNull("the resume copy is written", resumed)
+        assertArrayEquals(created.copyBytes(), resumed!!.copyBytes())
     }
 
     @Test
