@@ -15,6 +15,9 @@
 
 package com.automatethethings.xkey.protocol
 
+import com.automatethethings.xkey.enterprise.readEnterprisePolicyInline
+import com.automatethethings.xkey.enterprise.withNoEnterprisePolicy
+
 import android.app.KeyguardManager
 import android.app.NotificationManager
 import android.content.Context
@@ -1548,7 +1551,7 @@ class KeyShareAuditTest {
         // The store on in-memory tables: a relaxed database's transaction never ends.
         val tables = com.automatethethings.xkey.storage.FakeKeyPolicyTables()
         mockkObject(com.automatethethings.xkey.storage.KeyPolicyStore.Companion)
-        every { com.automatethethings.xkey.storage.KeyPolicyStore.of(any(), any()) } returns
+        every { com.automatethethings.xkey.storage.KeyPolicyStore.of(any(), any(), any()) } returns
             tables.store(com.automatethethings.xkey.storage.KeyPolicyStore.KeyResolver { id, kind -> keystore.resolveKey(id, kind) })
         handler = RequestHandler(
             context = context,
@@ -1556,7 +1559,10 @@ class KeyShareAuditTest {
             biometricLauncher = null,
             sessionAuthManager = null,
             pairedDeviceRepository = pairedDevices
-        )
+        ).withNoEnterprisePolicy()
+        // The first creation reaches its held generation before the second
+        // arrives: the policy checks run on the test thread.
+        readEnterprisePolicyInline()
         handler.setConnectedDevicePublicKeyHex(PEER)
         val legacy = Request(
             id = 9,
