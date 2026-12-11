@@ -60,6 +60,13 @@ IMAGE_NAMESPACE ?= trusted
 # make leaves IMAGE_FRESH false and reuses tags as before.
 IMAGE_FRESH ?= false
 IMAGE_ID_DIR ?= build/image-ids
+# The run's trust class, read as scripts/ci-image-cache.sh reads it:
+# CI_CACHE_CLASS, else main for a push or schedule, mq for a merge queue run,
+# pr for the rest (a developer's make included). A main or mq run never keeps
+# a tag the daemon already holds (a pull request's job may have written it);
+# it builds, and its build points the tag at its own image. Nothing here
+# removes a tag: another job on the same daemon may be about to run it.
+IMAGE_TRUST_CLASS = $(or $(CI_CACHE_CLASS),$(if $(filter push schedule,$(GITHUB_EVENT_NAME)),main,$(if $(filter merge_group,$(GITHUB_EVENT_NAME)),mq,pr)))
 # Compose interpolates the whole file, so every call sets both image tags,
 # whichever service it runs.
 COMPOSE := TOOLCHAIN_IMAGE=$$($(IMAGE_TAG) toolchain $(IMAGE_NAMESPACE)) IT_IMAGE=$${IT_IMAGE:-$$($(IMAGE_TAG) it $(IMAGE_NAMESPACE))} \
@@ -286,9 +293,13 @@ deps-check-test: ## Test deps-check's release-age rule against fixtures (offline
 docker-build: docker-build-toolchain docker-build-it ## Build the toolchain and integration images (skips a tag the daemon holds)
 
 # reuse_or_build <image-tag.sh kind>,<Dockerfile target>: with IMAGE_FRESH=true,
-# build $$tag fresh (above) and write its ID to IMAGE_ID_DIR/<kind>.iid. Else
-# keep $$tag when the daemon holds it; in the pr namespace, else take the
-# trusted image of the same content under $$tag; else build it. Taking an image
+# build $$tag fresh (above). Else keep $$tag when the daemon holds it, in a
+# pr-class run only (IMAGE_TRUST_CLASS); in the pr namespace, else take the
+# trusted image of the same content under $$tag; else build it. Each path
+# writes the ID it took to IMAGE_ID_DIR/<kind>.iid and $$tag to <kind>.tag, so
+# image_id hands that ID to the run without looking the tag up again: on a
+# daemon other jobs share, another job may point the tag elsewhere at any
+# moment (its own build of the same content does). Taking an image
 # re-tags it, which moves its .Metadata.LastTagTime: the last-used mark
 # scripts/reap-stale-ci-stacks.sh ages an image by. Also the fresh build, and
 # the ci.image.repository label on every build, by which the reaper finds this
@@ -304,22 +315,27 @@ docker-build: docker-build-toolchain docker-build-it ## Build the toolchain and 
 # `apt-get upgrade`, so a new sum rebuilds with the fixed packages.
 DOCKER_BUILD_IMAGE = env $(DOCKER_BUILD) --label "ci.image.repository=$${tag%%:*}" --target $(2) \
 	$(if $(filter integration,$(2)),--build-arg "APK_INDEX_SUM=$${APK_INDEX_SUM:-}" --build-arg "APT_INDEX_SUM=$${APT_INDEX_SUM:-}")
-reuse_or_build = if [ "$(IMAGE_FRESH)" = true ]; then \
+reuse_or_build = iid="$(IMAGE_ID_DIR)/$(1).iid" id=; mkdir -p "$(IMAGE_ID_DIR)" && rm -f "$$iid" "$(IMAGE_ID_DIR)/$(1).tag" || exit; \
+	if [ "$(IMAGE_FRESH)" = true ]; then \
 		case "$(BASE_IMAGE)" in *@sha256:*) ;; *) echo "BASE_IMAGE=$(BASE_IMAGE) is not pinned by digest (scripts/tool-pins.sh)"; exit 1 ;; esac; \
 		case "$(GOLANG_IMAGE)" in *@sha256:*) ;; *) echo "GOLANG_IMAGE=$(GOLANG_IMAGE) is not pinned by digest (scripts/tool-pins.sh)"; exit 1 ;; esac; \
-		iid="$(IMAGE_ID_DIR)/$(1).iid"; mkdir -p "$(IMAGE_ID_DIR)" && rm -f "$$iid" \
-			&& ./scripts/build-image.sh --keep-name "$$tag" "$$iid" $(DOCKER_BUILD_IMAGE) --pull --no-cache; \
+		./scripts/build-image.sh --keep-name "$$tag" "$$iid" $(DOCKER_BUILD_IMAGE) --pull --no-cache; \
 	else \
-		{ docker image inspect "$$tag" > /dev/null 2>&1 && docker tag "$$tag" "$$tag"; } \
+		{ [ "$(IMAGE_TRUST_CLASS)" = pr ] && id=$$(docker image inspect -f '{{.Id}}' "$$tag" 2> /dev/null) \
+			&& docker tag "$$id" "$$tag"; } \
 		|| { [ "$(IMAGE_NAMESPACE)" = pr ] && trusted=$$($(IMAGE_TAG) $(1)) \
-			&& docker image inspect "$$trusted" > /dev/null 2>&1 && docker tag "$$trusted" "$$tag"; } \
-		|| ./scripts/build-image.sh "$$tag" - $(DOCKER_BUILD_IMAGE); \
-	fi
+			&& id=$$(docker image inspect -f '{{.Id}}' "$$trusted" 2> /dev/null) && docker tag "$$id" "$$tag"; } \
+		|| { id=; ./scripts/build-image.sh "$$tag" "$$iid" $(DOCKER_BUILD_IMAGE); }; \
+	fi && { [ -z "$$id" ] || printf '%s' "$$id" > "$$iid"; } && printf '%s\n' "$$tag" > "$(IMAGE_ID_DIR)/$(1).tag"
 
 # image_id <image-tag.sh kind>,<tag>: the ID the run's stages use. With
-# IMAGE_FRESH=true, the one the fresh build wrote, never a tag lookup; else
-# the image the tag names now.
-image_id = if [ "$(IMAGE_FRESH)" = true ]; then id=$$(cat "$(IMAGE_ID_DIR)/$(1).iid"); \
+# IMAGE_FRESH=true, the one the fresh build wrote, never a tag lookup. Else,
+# when IMAGE_ID_DIR/<kind>.tag names <tag>, the ID docker-build-<kind> (or
+# scripts/ci-image-cache.sh) took for it, IMAGE_ID_DIR/<kind>.iid, again with
+# no tag lookup: on a daemon other jobs share, another job can move or remove
+# the tag between the build and this read. Else the image the tag names now.
+image_id = f="$(IMAGE_ID_DIR)/$(1)"; if [ "$(IMAGE_FRESH)" = true ]; then id=$$(cat "$$f.iid"); \
+		elif [ -s "$$f.iid" ] && [ "$$(cat "$$f.tag" 2> /dev/null)" = "$(2)" ]; then id=$$(cat "$$f.iid"); \
 		else id=$$(docker image inspect -f '{{.Id}}' "$(2)"); fi || exit; \
 	printf '%s\n' "$$id" | grep -Eqx 'sha256:[0-9a-f]{64}' || { echo "$(1) image: '$$id' is not an image ID" >&2; exit 1; }; \
 	echo "$$id"
