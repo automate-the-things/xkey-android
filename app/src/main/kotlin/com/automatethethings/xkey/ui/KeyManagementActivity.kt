@@ -43,7 +43,6 @@ import android.widget.Spinner
 import android.widget.TextView
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
-import androidx.appcompat.widget.Toolbar
 import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.lifecycle.Lifecycle
@@ -54,8 +53,10 @@ import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.ListAdapter
 import androidx.recyclerview.widget.RecyclerView
 import com.automatethethings.xkey.R
+import com.automatethethings.xkey.crypto.KeySecurityLevel
 import com.automatethethings.xkey.crypto.KeystoreManager
 import com.automatethethings.xkey.crypto.MlDsaParameterSet
+import com.automatethethings.xkey.enterprise.EnterprisePolicyGate
 import com.automatethethings.xkey.crypto.PqcBacking
 import com.automatethethings.xkey.crypto.PqcHardware
 import com.automatethethings.xkey.crypto.createKeyAndCommit
@@ -122,7 +123,9 @@ class KeyManagementActivity : AppCompatActivity() {
     // -------------------------------------------------------------------------
 
     private val keyDao by lazy { XKeyDatabase.getInstance(this).keyDao() }
-    private val keyPolicyStore by lazy { KeyPolicyStore.of(XKeyDatabase.getInstance(this), keystoreManager) }
+    private val enterprisePolicy by lazy { com.automatethethings.xkey.enterprise.enterprisePolicyFlow(this) }
+    private val keyPolicyStore by lazy { KeyPolicyStore.of(XKeyDatabase.getInstance(this), keystoreManager, enterprisePolicy) }
+    private val policyGate by lazy { com.automatethethings.xkey.enterprise.EnterprisePolicyGate(enterprisePolicy) }
     private val credentialDao by lazy { XKeyDatabase.getInstance(this).credentialMetadataDao() }
     private val keystoreManager by lazy { KeystoreManager(this) }
     private val syncManager by lazy {
@@ -220,62 +223,12 @@ class KeyManagementActivity : AppCompatActivity() {
      * Creates the premium toolbar with gradient background.
      */
     private fun buildPremiumToolbar() {
-        val toolbarContainer = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            )
-        }
-
-        // Apply gradient background
-        val gradientStart = ContextCompat.getColor(this, R.color.gradient_primary_start)
-        val gradientEnd = ContextCompat.getColor(this, R.color.gradient_primary_end)
-        val gradient = GradientDrawable(
-            GradientDrawable.Orientation.LEFT_RIGHT,
-            intArrayOf(gradientStart, gradientEnd)
+        PremiumToolbar.install(
+            activity = this,
+            parent = contentLayout,
+            titleRes = R.string.key_vault_title,
+            subtitleRes = R.string.key_vault_subtitle
         )
-        toolbarContainer.background = gradient
-
-        // Toolbar
-        val toolbar = Toolbar(this).apply {
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                UIHelpers.resolveActionBarSize(this@KeyManagementActivity)
-            )
-            setBackgroundColor(android.graphics.Color.TRANSPARENT)
-            title = getString(R.string.key_vault_title)
-            setTitleTextColor(ContextCompat.getColor(this@KeyManagementActivity, R.color.on_primary))
-            elevation = 0f
-        }
-
-        // Subtitle
-        val subtitle = TextView(this).apply {
-            text = getString(R.string.key_vault_subtitle)
-            setTextColor(ContextCompat.getColor(
-                this@KeyManagementActivity,
-                R.color.on_primary
-            ).let { UIHelpers.applyAlpha(it, 0.85f) })
-            textSize = 14f
-            setPadding(
-                UIHelpers.dpToPxInt(this@KeyManagementActivity, 72),
-                0,
-                UIHelpers.dpToPxInt(this@KeyManagementActivity, 16),
-                UIHelpers.dpToPxInt(this@KeyManagementActivity, 12)
-            )
-        }
-
-        toolbarContainer.addView(toolbar)
-        toolbarContainer.addView(subtitle)
-        contentLayout.addView(toolbarContainer)
-
-        setSupportActionBar(toolbar)
-        supportActionBar?.apply {
-            setDisplayHomeAsUpEnabled(true)
-            setDisplayShowHomeEnabled(true)
-            setHomeAsUpIndicator(R.drawable.ic_chevron_right)
-        }
-        toolbar.navigationIcon?.setTint(ContextCompat.getColor(this, R.color.on_primary))
     }
 
     /**
@@ -1013,9 +966,14 @@ class KeyManagementActivity : AppCompatActivity() {
     private fun buildSshAlgorithms(): List<AlgorithmOption> = buildTlsAlgorithms()
 
     /**
-     * Shows the create key dialog.
+     * Shows the create key dialog, listing only the algorithms the enterprise
+     * policy allows.
      */
     private fun showCreateKeyDialog() {
+        lifecycleScope.launch { showCreateKeyDialog(policyGate.current()) }
+    }
+
+    private fun showCreateKeyDialog(policy: com.automatethethings.xkey.enterprise.EffectivePolicy) {
         val dialogLayout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(
@@ -1055,7 +1013,15 @@ class KeyManagementActivity : AppCompatActivity() {
                 KeyCreationAlgorithms.secret().asOptions()),
             PurposeOption(getString(R.string.key_create_purpose_hmac), "hmac",
                 KeyCreationAlgorithms.hmac().asOptions())
-        )
+        ).map { purpose ->
+            purpose.copy(algorithms = purpose.algorithms.filter {
+                com.automatethethings.xkey.enterprise.EnterprisePolicyGate.allowsAlgorithm(policy, it.internal)
+            })
+        }.filter { it.algorithms.isNotEmpty() }
+        if (purposes.isEmpty()) {
+            Snackbar.make(rootLayout, "Your organisation's policy allows no key algorithm here", Snackbar.LENGTH_LONG).show()
+            return
+        }
 
         val purposeSpinner = Spinner(this)
         val purposeAdapter = ArrayAdapter(
@@ -1208,6 +1174,13 @@ class KeyManagementActivity : AppCompatActivity() {
                 )
 
                 val mlDsaSet = KeyCreationAlgorithms.mlDsaSet(algorithm)
+                // The enterprise policy decides before any key material is made.
+                policyGate.checkKeyCreation(
+                    algorithm,
+                    strongBox = keystoreManager.isStrongBoxAvailable() &&
+                        (mlDsaSet == null || (backing ?: PqcBacking.SOFTWARE) != PqcBacking.SOFTWARE),
+                    exportable = false
+                )
                 // The material write and its row insert in the store's one
                 // serialisation of this id's key material (#193 r8).
                 keyPolicyStore.withKeyMaterial(keyId, com.automatethethings.xkey.storage.keyMaterialDeleter(this@KeyManagementActivity, keystoreManager)) { held ->
@@ -1216,6 +1189,7 @@ class KeyManagementActivity : AppCompatActivity() {
                         createMlDsaKeyRow(
                             keystoreManager,
                             keyPolicyStore,
+                            policyGate,
                             held,
                             keyId,
                             mlDsaSet,
@@ -1261,7 +1235,15 @@ class KeyManagementActivity : AppCompatActivity() {
                             Unit
                         },
                         discard = { keystoreManager.discardGeneratedKey(KeystoreManager.generalKeyAlias(keyId)) },
-                        commit = { keyPolicyStore.insertKey(entity(publicKeyDer, keySizeBits)) },
+                        commit = {
+                            // A key the Keystore placed outside StrongBox is refused
+                            // here, before its row, so the material is discarded.
+                            policyGate.refuseOutsideStrongBox(
+                                algorithm,
+                                runCatching { keystoreManager.generalKeySecurityLevel(keyId) }.getOrNull()
+                            )
+                            keyPolicyStore.insertKey(entity(publicKeyDer, keySizeBits))
+                        },
                         audit = {
                             com.automatethethings.xkey.audit.AuditLogger.logKeyCreated(
                                 keyId = keyId,
@@ -1275,6 +1257,8 @@ class KeyManagementActivity : AppCompatActivity() {
                     )
                 }
                 Snackbar.make(rootLayout, getString(R.string.key_create_success), Snackbar.LENGTH_SHORT).show()
+            } catch (e: com.automatethethings.xkey.enterprise.PolicyLockedException) {
+                Snackbar.make(rootLayout, e.message ?: getString(R.string.key_create_error), Snackbar.LENGTH_LONG).show()
             } catch (e: Exception) {
                 android.util.Log.e("KeyManagement", "Key creation failed", e)
                 Snackbar.make(rootLayout, getString(R.string.key_create_error), Snackbar.LENGTH_SHORT).show()
@@ -1914,13 +1898,18 @@ internal val UserKeyDelete.refusal: Int?
  * [row] builds from its public key with its policy row ([KeyPolicyStore.insertKey]),
  * as one unit closing the screen cannot interrupt; a key whose row is not
  * stored is removed. The caller holds the id's key material
- * ([KeyPolicyStore.withKeyMaterial]).
+ * ([KeyPolicyStore.withKeyMaterial]) and has run
+ * [EnterprisePolicyGate.checkKeyCreation]; before the row is stored the
+ * StrongBox backstop ([EnterprisePolicyGate.refuseOutsideStrongBox]) refuses
+ * a key outside StrongBox when the policy requires it (a software key never
+ * is in StrongBox), and the key is removed.
  *
  * @return the SubjectPublicKeyInfo DER.
  */
 internal suspend fun createMlDsaKeyRow(
     keystoreManager: KeystoreManager,
     store: KeyPolicyStore,
+    policyGate: EnterprisePolicyGate,
     held: KeyPolicyStore.KeyMaterialHeld,
     keyId: String,
     set: MlDsaParameterSet,
@@ -1929,6 +1918,12 @@ internal suspend fun createMlDsaKeyRow(
     row: (ByteArray) -> KeyEntity
 ): ByteArray =
     keystoreManager.generateMlDsaKeyAndCommit(held, keyId, set, backing, authDurationSeconds) { publicKeyDer ->
+        val level = if (backing == PqcBacking.SOFTWARE) {
+            KeySecurityLevel.SOFTWARE
+        } else {
+            runCatching { keystoreManager.generalKeySecurityLevel(keyId) }.getOrNull()
+        }
+        policyGate.refuseOutsideStrongBox(set.wireName, level)
         store.insertKey(row(publicKeyDer))
         publicKeyDer
     }

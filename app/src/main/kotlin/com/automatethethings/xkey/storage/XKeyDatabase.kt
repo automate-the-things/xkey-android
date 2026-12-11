@@ -15,6 +15,7 @@
 package com.automatethethings.xkey.storage
 
 import android.content.Context
+import androidx.annotation.VisibleForTesting
 import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
@@ -767,6 +768,17 @@ abstract class XKeyDatabase : RoomDatabase() {
          */
         fun closeAndClear() {
             instanceRef.getAndSet(null)?.close()
+        }
+
+
+        /**
+         * Install [database] (an in-memory one, in tests) as the singleton
+         * [getInstance] returns, closing the one it replaces. Tests clear it
+         * with [closeAndClear].
+         */
+        @VisibleForTesting
+        internal fun installForTest(database: XKeyDatabase) {
+            instanceRef.getAndSet(database)?.takeIf { it !== database }?.close()
         }
     }
 }

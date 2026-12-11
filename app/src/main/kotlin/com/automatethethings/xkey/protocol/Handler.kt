@@ -36,6 +36,9 @@ import com.automatethethings.xkey.crypto.BiometricLockoutException
 import com.automatethethings.xkey.crypto.BiometricRequiredException
 import com.automatethethings.xkey.crypto.DecryptionException
 import com.automatethethings.xkey.crypto.DeviceAttestationKey
+import com.automatethethings.xkey.enterprise.BootStateGate
+import com.automatethethings.xkey.enterprise.EffectivePolicy
+import com.automatethethings.xkey.enterprise.enterprisePolicyFlow
 import com.automatethethings.xkey.crypto.ECDHException
 import com.automatethethings.xkey.crypto.KeystoreCapabilities
 import com.automatethethings.xkey.crypto.EncryptionException
@@ -65,6 +68,8 @@ import com.automatethethings.xkey.crypto.publicKeySizeBits
 import com.automatethethings.xkey.crypto.generateMlDsaKeyAndCommit
 import com.automatethethings.xkey.crypto.createKeyAndCommit
 import com.automatethethings.xkey.crypto.signApprovedOnTurn
+import com.automatethethings.xkey.enterprise.DesktopPushPolicySource
+import com.automatethethings.xkey.enterprise.PushResult
 import com.automatethethings.xkey.remote.SharePermissionLedger
 import com.automatethethings.xkey.storage.KeyPolicyStore
 import com.automatethethings.xkey.storage.XKeyDatabase
@@ -74,6 +79,8 @@ import com.automatethethings.xkey.settings.AttestationBiometricPolicy
 import com.automatethethings.xkey.settings.BiometricAuthMode
 import com.automatethethings.xkey.settings.BiometricSettingsData
 import com.automatethethings.xkey.settings.DeviceLookup
+import com.automatethethings.xkey.settings.TrustedComputingPolicy
+import com.automatethethings.xkey.settings.TrustedComputingSettingsData
 import com.automatethethings.xkey.settings.PairedDeviceRepository
 import com.automatethethings.xkey.storage.dao.KeySharingPolicyDao
 import com.automatethethings.xkey.storage.entity.SharingPolicyType
@@ -83,6 +90,9 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.first
 import org.json.JSONObject
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
@@ -171,7 +181,14 @@ class RequestHandler private constructor(
     private val pivKeyManager: PivKeyManager?,
     userVerificationKey: UserVerificationKey?,
     private val userVerificationPrompt: UserVerificationPrompt?,
-    stubHandlers: Map<String, suspend (Request) -> Response>
+    stubHandlers: Map<String, suspend (Request) -> Response>,
+    private val desktopPushPolicySource: DesktopPushPolicySource? = null,
+    /**
+     * Reads the trusted computing settings whose requireTrustedIDevID and
+     * requireFullAttestation [isDeviceAttestationCurrent] enforces. Null:
+     * no trusted computing policy applies (a handler without the settings).
+     */
+    private val trustedComputingSettings: (suspend () -> TrustedComputingSettingsData)? = null
 ) {
     constructor(
         context: Context,
@@ -182,7 +199,9 @@ class RequestHandler private constructor(
         pinManager: PinManager? = null,
         pivKeyManager: PivKeyManager? = null,
         userVerificationKey: UserVerificationKey? = null,
-        userVerificationPrompt: UserVerificationPrompt? = null
+        userVerificationPrompt: UserVerificationPrompt? = null,
+        desktopPushPolicySource: DesktopPushPolicySource? = null,
+        trustedComputingSettings: (suspend () -> TrustedComputingSettingsData)? = null
     ) : this(
         context = context,
         keystoreManager = keystoreManager,
@@ -193,7 +212,9 @@ class RequestHandler private constructor(
         pivKeyManager = pivKeyManager,
         userVerificationKey = userVerificationKey,
         userVerificationPrompt = userVerificationPrompt,
-        stubHandlers = emptyMap()
+        stubHandlers = emptyMap(),
+        desktopPushPolicySource = desktopPushPolicySource,
+        trustedComputingSettings = trustedComputingSettings
     )
 
     companion object {
@@ -201,6 +222,34 @@ class RequestHandler private constructor(
 
         /** The refusal message of every request a sealed app is sent. */
         const val APP_SEALED_MESSAGE = "App is sealed"
+
+        /** Audit device id of a trusted computing refusal with no authenticated peer. */
+        internal const val UNKNOWN_PEER = "unknown"
+
+        /** Audit case of a trusted computing refusal whose settings could not be read. */
+        internal const val TRUSTED_COMPUTING_SETTINGS_UNREADABLE = "trustedComputingSettingsUnreadable"
+
+        /** The refusal message of a request from a desktop trusted computing has not onboarded. */
+        internal const val NOT_ONBOARDED_MESSAGE = "Desktop has not completed trusted computing enrollment"
+
+        /**
+         * The methods a desktop is served before trusted computing has
+         * onboarded it (requireTrustedIDevID, requireFullAttestation): the
+         * liveness check, this phone's capabilities and its device
+         * attestation, which pairing and the enrollment ceremony may need,
+         * and the TPM-only methods, which are refused anyway. None reads,
+         * uses or changes a key, a credential or a stored secret.
+         */
+        internal val ONBOARDING_EXEMPT_METHODS: Set<String> = setOf(
+            METHOD_PING,
+            MethodNames.LOCAL_GET_CAPABILITIES,
+            MethodNames.LOCAL_ATTEST_DEVICE,
+            MethodNames.LOCAL_GET_TCG_CSR_IDEVID,
+            MethodNames.LOCAL_ACTIVATE_CREDENTIAL,
+            MethodNames.LOCAL_GET_ATTESTATION_QUOTE,
+            MethodNames.LOCAL_GET_IAK_PUBLIC_KEY,
+            MethodNames.LOCAL_STORE_ENROLLMENT_CERTS
+        )
 
         /**
          * Tests only: a handler whose [stubHandlers] answer their methods in
@@ -221,7 +270,9 @@ class RequestHandler private constructor(
             pivKeyManager: PivKeyManager? = null,
             userVerificationKey: UserVerificationKey? = null,
             userVerificationPrompt: UserVerificationPrompt? = null,
-            stubHandlers: Map<String, suspend (Request) -> Response>
+            stubHandlers: Map<String, suspend (Request) -> Response>,
+            desktopPushPolicySource: DesktopPushPolicySource? = null,
+            trustedComputingSettings: (suspend () -> TrustedComputingSettingsData)? = null
         ): RequestHandler = RequestHandler(
             context = context,
             keystoreManager = keystoreManager,
@@ -232,7 +283,9 @@ class RequestHandler private constructor(
             pivKeyManager = pivKeyManager,
             userVerificationKey = userVerificationKey,
             userVerificationPrompt = userVerificationPrompt,
-            stubHandlers = stubHandlers
+            stubHandlers = stubHandlers,
+            desktopPushPolicySource = desktopPushPolicySource,
+            trustedComputingSettings = trustedComputingSettings
         )
 
         /** keyType of a key-use audit entry whose key has no stored metadata. */
@@ -332,7 +385,13 @@ class RequestHandler private constructor(
     private val keySharingPolicyDao: KeySharingPolicyDao = XKeyDatabase.getInstance(context).keySharingPolicyDao()
 
     // A key's policy state, grant rows and key row, written together (#193)
-    private val keyPolicyStore: KeyPolicyStore by lazy { KeyPolicyStore.of(XKeyDatabase.getInstance(context), keystoreManager) }
+    private val keyPolicyStore: KeyPolicyStore by lazy {
+        // The policy is read through [enterprisePolicy] when a write is
+        // checked, so a test that replaces it reaches the store too.
+        KeyPolicyStore.of(XKeyDatabase.getInstance(context), keystoreManager).also {
+            it.enterprisePolicy = kotlinx.coroutines.flow.flow { emitAll(enterprisePolicy) }
+        }
+    }
 
     /**
      * Where biometric prompts are raised: the app-wide record of the resumed
@@ -399,7 +458,35 @@ class RequestHandler private constructor(
      * [deviceIdentity]. Lazy because minting the key is a hardware operation
      * that must not run until an attestation is actually asked for.
      */
-    private val deviceAttestationKey by lazy { DeviceAttestationKey() }
+    private val defaultDeviceAttestationKey by lazy { DeviceAttestationKey() }
+
+    /**
+     * The attestation key tests pin in place of [defaultDeviceAttestationKey];
+     * null (production) keeps the lazily built Keystore key.
+     */
+    @VisibleForTesting
+    internal var pinnedDeviceAttestationKey: DeviceAttestationKey? = null
+
+    private val deviceAttestationKey: DeviceAttestationKey
+        get() = pinnedDeviceAttestationKey ?: defaultDeviceAttestationKey
+
+    /**
+     * The security officer policy in force, read where a request is gated
+     * (the boot-state gate in [handleLocalAttestDevice]). Cold: nothing is
+     * built until it is collected. Tests may replace it.
+     */
+    @VisibleForTesting
+    internal var enterprisePolicy: Flow<EffectivePolicy> = enterprisePolicyFlow(context)
+
+    /**
+     * The enterprise policy's key locks over [enterprisePolicy]: key creation,
+     * sharing, private key export, store sync and desktop backup. A refusal
+     * throws [com.automatethethings.xkey.enterprise.PolicyLockedException],
+     * which [dispatch] answers [ErrorCodes.OPERATION_DENIED] and audits once,
+     * so the gate itself writes no row.
+     */
+    private val policyGate: com.automatethethings.xkey.enterprise.EnterprisePolicyGate
+        get() = com.automatethethings.xkey.enterprise.EnterprisePolicyGate(enterprisePolicy, auditRefusals = false)
 
     /**
      * The key `local.verifyUser` signs with, never the DAK. Lazy
@@ -447,6 +534,7 @@ class RequestHandler private constructor(
         MethodNames.LOCAL_GET_KEY_INFO to ::handleLocalGetKeyInfo,
         MethodNames.LOCAL_DELETE_KEY to ::handleLocalDeleteKey,
         MethodNames.LOCAL_SET_KEY_POLICY to ::handleLocalSetKeyPolicy,
+        MethodNames.LOCAL_SET_POLICY to ::handleLocalSetPolicy,
         MethodNames.LOCAL_ATTEST_KEY to ::handleLocalAttestKey,
         MethodNames.LOCAL_ATTEST_DEVICE to ::handleLocalAttestDevice,
         MethodNames.LOCAL_VERIFY_USER to ::handleLocalVerifyUser,
@@ -497,6 +585,11 @@ class RequestHandler private constructor(
         MethodNames.LOCAL_SHARE_SYMMETRIC to ::handleShareSymmetric,
         MethodNames.LOCAL_IMPORT_SHARED_KEY to ::handleImportSharedKey
     ) + stubHandlers
+
+    /** Tests only: every method name the handler table answers. */
+    @VisibleForTesting
+    internal val methodNames: Set<String>
+        get() = handlers.keys
 
     /**
      * Updates the biometric settings used for authentication decisions.
@@ -805,6 +898,9 @@ class RequestHandler private constructor(
             if (appSealed()) throw AppSealedException()
             // A locked but unsealed app refuses the lock-gated methods as locked.
             val allowedWhileLocked = requireAppUnlocked(request)
+            // Trusted computing refuses a desktop it has not onboarded, for
+            // every method but the exempt ones, before any key is resolved.
+            requireOnboarded(request)
             requireKeysUsable(request)
             // Audited only once no gate refuses it, just before its handler.
             if (allowedWhileLocked) AuditLogger.logLockedRequestAllowed(request.method)
@@ -816,6 +912,13 @@ class RequestHandler private constructor(
         } catch (e: AppLockedException) {
             Log.w(TAG, "Refused while the app is locked: ${request.method}")
             Response.error(request.id, ErrorCodes.OPERATION_DENIED, APP_LOCKED_MESSAGE)
+        } catch (e: NotOnboardedException) {
+            Response.error(request.id, ErrorCodes.DEVICE_ATTESTATION_REQUIRED, NOT_ONBOARDED_MESSAGE)
+        } catch (e: com.automatethethings.xkey.enterprise.PolicyLockedException) {
+            // The enterprise policy forbids it; audited once below, as every
+            // OPERATION_DENIED answer is.
+            Log.w(TAG, "Refused by the enterprise policy (${e.policyField}): ${request.method}")
+            Response.error(request.id, ErrorCodes.OPERATION_DENIED, e.message ?: "Refused by the enterprise policy")
         } catch (e: KeyPolicyStore.KeyDeletedException) {
             Log.w(TAG, "Deleted key refused: ${e.message}")
             Response.error(request.id, ErrorCodes.KEY_NOT_FOUND, e.message ?: "Key was deleted")
@@ -912,7 +1015,10 @@ class RequestHandler private constructor(
      * keeps its failed KEY_EXPORTED record, written where it is refused.) The row carries the requesting peer, the
      * request method and the refusal message, which names at most a key or
      * credential id, never key material or request data. Recording never
-     * changes the response.
+     * changes the response. One refusal is recorded where it is refused
+     * instead: the boot-state refusal in [handleLocalAttestDevice] answers
+     * [ErrorCodes.ATTESTATION_FAILED], which [dispatch] does not audit, so it
+     * writes its own single row.
      *
      * A refusal on a served connection (one with a [CallerSession]) that
      * authenticated no peer writes no row: every row names the caller's
@@ -967,6 +1073,9 @@ class RequestHandler private constructor(
                 errorCode = ErrorCodes.INVALID_ALGORITHM
             )
         }
+        // The enterprise policy's creation locks, before any prompt or key;
+        // the credential's StrongBox placement is checked again once made.
+        policyGate.checkKeyCreation("ES256", strongBox = hasStrongBox(), exportable = false)
 
         // As in local.generateKey: the reservation holds the id from this check
         // until the creation ends, and the creation rechecks after the approval.
@@ -1068,6 +1177,16 @@ class RequestHandler private constructor(
             read = { keystoreManager.credentialSecurityLevel(generateParams.credentialId) },
             discard = { keystoreManager.discardGeneratedKey(com.automatethethings.xkey.crypto.KeystoreManager.userKeyAlias(generateParams.credentialId, com.automatethethings.xkey.crypto.UserKeyKind.CREDENTIAL)) }
         )
+        // A credential the Keystore placed outside StrongBox when the policy
+        // requires it is removed before anything is answered.
+        refuseOutsideStrongBox("ES256", level) {
+            keystoreManager.discardGeneratedKey(
+                com.automatethethings.xkey.crypto.KeystoreManager.userKeyAlias(
+                    generateParams.credentialId,
+                    com.automatethethings.xkey.crypto.UserKeyKind.CREDENTIAL
+                )
+            )
+        }
 
         // The leaf of the Keystore chain is the key attestation certificate; the
         // issuing chain is served by local.attestKey. Devices without hardware
@@ -1588,6 +1707,10 @@ class RequestHandler private constructor(
      * record or a handler with no paired-device store is refused: no device
      * policy can be checked for it. Key attestation still allows them.
      *
+     * The trusted computing policy (requireTrustedIDevID,
+     * requireFullAttestation) is not checked here: [requireOnboarded] checks
+     * it in [dispatch], before any handler runs.
+     *
      * @return True if attestation is current or not required, false if attestation is required but expired,
      *   the peer's record cannot be read, or (for key use) the peer is unknown or not paired.
      */
@@ -1621,6 +1744,61 @@ class RequestHandler private constructor(
         val lastAttest = device.lastAttestationTime ?: return false  // Never attested
         val graceMs = device.attestationGracePeriodMinutes * 60 * 1000L
         return System.currentTimeMillis() - lastAttest <= graceMs
+    }
+
+    /** A request refused by [requireOnboarded]. */
+    private class NotOnboardedException : Exception(NOT_ONBOARDED_MESSAGE)
+
+    /**
+     * The trusted computing gate, in [dispatch] before any handler runs:
+     * enforces requireTrustedIDevID and requireFullAttestation. With trusted
+     * computing enabled and either on, a desktop is onboarded only once the
+     * TCG enrollment ceremony has completed for it, EK verification included
+     * ([TrustedComputingPolicy.isOnboarded]). Until then every method outside
+     * [ONBOARDING_EXEMPT_METHODS] is refused, with one audit row naming the
+     * setting: so is a request with no authenticated peer, from a peer that is
+     * not paired, or when the paired-device store cannot be read. A TCP- or
+     * USB-paired desktop never runs the ceremony, so under a requirement it
+     * is served only the exempt methods. With trusted computing disabled, or
+     * with no settings source, nothing is refused here.
+     *
+     * Settings that cannot be read refuse (fail closed): the policy cannot be
+     * checked.
+     */
+    private suspend fun requireOnboarded(request: Request) {
+        if (request.method in ONBOARDING_EXEMPT_METHODS) return
+        val source = trustedComputingSettings ?: return
+        val settings = try {
+            source()
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "Trusted computing settings unreadable; refusing until the policy can be checked", e)
+            auditOnboardingRefusal(TRUSTED_COMPUTING_SETTINGS_UNREADABLE, "trusted computing settings could not be read")
+            throw NotOnboardedException()
+        }
+        if (!TrustedComputingPolicy.requiresOnboarding(settings)) return
+        val peer = attestingPeerPublicKeyHex()
+        val found = if (peer != null) pairedDeviceRepository?.lookupDevice(peer) else null
+        if (found is DeviceLookup.Unreadable) {
+            Log.w(TAG, "Paired-device store unreadable; trusted computing refuses until enrollment can be checked", found.cause)
+        }
+        val setting = TrustedComputingPolicy.onboardingRefusal(settings, (found as? DeviceLookup.Paired)?.device) ?: return
+        Log.w(TAG, "Desktop has not completed TCG enrollment; $setting refuses ${request.method}")
+        auditOnboardingRefusal(setting, "$setting: the desktop has not completed TCG enrollment with EK verification")
+        throw NotOnboardedException()
+    }
+
+    /** The one audit row of a [requireOnboarded] refusal. */
+    private suspend fun auditOnboardingRefusal(refusalCase: String, detail: String) {
+        val caller = auditCaller()
+        val peerName = auditPeerName(caller.peerPublicKeyHex).orEmpty()
+        AuditLogger.logDeviceEnrollmentRefused(
+            deviceId = caller.peerPublicKeyHex ?: UNKNOWN_PEER,
+            deviceName = peerName,
+            refusalCase = refusalCase,
+            detail = detail
+        )
     }
 
     /**
@@ -1762,6 +1940,18 @@ class RequestHandler private constructor(
                 errorCode = ErrorCodes.INVALID_PARAMS
             )
         }
+
+        // The enterprise policy's creation locks, before any prompt, key or
+        // row: the algorithm, StrongBox (asked for, not a software key, and on
+        // a phone that has it; refuseOutsideStrongBox catches a fallback) and
+        // an exportable key, then the sharing a shareable key is created with.
+        policyGate.checkKeyCreation(
+            algorithmName,
+            strongBox = genParams.preferStrongBox && !genParams.exportable &&
+                genParams.keyBacking != PqcBacking.SOFTWARE && hasStrongBox(),
+            exportable = genParams.exportable
+        )
+        if (genParams.shareable) policyGate.checkSharingPolicy(SharingPolicyType.ALL_PEERS.name)
 
         // Every id is the key it names: the resolver never reads an id as a
         // raw Keystore alias, so `xkey_key_a` is key `xkey_key_a`, never key
@@ -2002,6 +2192,7 @@ class RequestHandler private constructor(
                 read = { keystoreManager.generalKeySecurityLevel(genParams.keyId) },
                 discard = { keystoreManager.discardGeneratedKey(com.automatethethings.xkey.crypto.KeystoreManager.userKeyAlias(genParams.keyId, com.automatethethings.xkey.crypto.UserKeyKind.GENERAL)) }
             )
+            refuseOutsideStrongBox(algorithmName, level)
 
             // Store in unified key store
             keyPolicyStore.insertKey(
@@ -2059,6 +2250,7 @@ class RequestHandler private constructor(
             discard = { keystoreManager.discardGeneratedKey(com.automatethethings.xkey.crypto.KeystoreManager.userKeyAlias(genParams.keyId, com.automatethethings.xkey.crypto.UserKeyKind.GENERAL)) }
         )
         val isStrongBoxBacked = level == KeySecurityLevel.STRONGBOX
+        refuseOutsideStrongBox(algorithmName, level)
 
         // Get COSE-encoded public key for FIDO2 keys
         val publicKeyCose = if (genParams.keyType == KeyTypes.FIDO2 && algorithmName.startsWith("ES")) {
@@ -2111,6 +2303,18 @@ class RequestHandler private constructor(
             level = level
         )
     }
+
+    /**
+     * The `phone_require_strongbox` backstop: a key the Keystore made outside
+     * StrongBox though StrongBox was asked for (its fallback when StrongBox
+     * cannot make the algorithm) is refused before its row is stored, so the
+     * creation step removes the material and nothing is left behind.
+     */
+    private suspend fun refuseOutsideStrongBox(
+        algorithmName: String,
+        level: KeySecurityLevel?,
+        discard: suspend () -> Unit = {}
+    ) = policyGate.refuseOutsideStrongBox(algorithmName, level, discard)
 
     /**
      * Where an ML-DSA key of [set] for [genParams] goes: the requested
@@ -2175,6 +2379,7 @@ class RequestHandler private constructor(
                         read = { keystoreManager.generalKeySecurityLevel(genParams.keyId) },
                         discard = { keystoreManager.discardGeneratedMlDsaKey(genParams.keyId) }
                     )
+                    refuseOutsideStrongBox(set.wireName, level)
                     // With its policy row, as every key row is stored (#193).
                     keyPolicyStore.insertKey(
                         KeyEntity(
@@ -3838,6 +4043,9 @@ class RequestHandler private constructor(
 
         if (policyParams.shareable != null) {
             val policy = if (policyParams.shareable) SharingPolicyType.ALL_PEERS else SharingPolicyType.PRIVATE
+            // The enterprise policy's sharing lock, before any prompt; the
+            // store's write checks it again in its transaction's turn.
+            policyGate.checkSharingPolicy(policy.name)
             // What the key enforces now: a denial left by a failed narrowing
             // (#193) counts, so lifting it is a widening like any other.
             // Whether the key is already at [policy] is decided in the edit's
@@ -4306,6 +4514,17 @@ class RequestHandler private constructor(
             )
         }
         val leafCert = certChain.first()
+        val (securityLevel, rootOfTrust) = parseAttestationExtension(leafCert)
+
+        // The enterprise policy's trusted boot states (phone_trusted_boot_keys):
+        // refused before anything is signed or bound, and audited here, since
+        // dispatch audits only OPERATION_DENIED.
+        val policy = withContext(Dispatchers.IO) { enterprisePolicy.first() }
+        BootStateGate.refusalReason(policy, rootOfTrust)?.let { reason ->
+            auditPolicyDenied(request.method, reason)
+            throw ProtocolException(reason, errorCode = ErrorCodes.ATTESTATION_FAILED)
+        }
+
         val fingerprint = AttestedKeyFingerprint.of(leafCert.encoded)
 
         val signature = try {
@@ -4323,8 +4542,6 @@ class RequestHandler private constructor(
                 errorCode = ErrorCodes.ATTESTATION_FAILED
             )
         }
-
-        val (securityLevel, rootOfTrust) = parseAttestationExtension(leafCert)
 
         bindFingerprintAtPairing(attestParams.purpose, fingerprint)
 
@@ -5425,6 +5642,8 @@ class RequestHandler private constructor(
      * certificate body. The reply keeps its `added`/`skipped`/`remote` shape.
      */
     private suspend fun handleSyncTrustStore(request: Request): Response {
+        // Outside the try: a refusal reaches dispatch, which answers it.
+        policyGate.checkStoreSync()
         val peerId = currentPeerPublicKeyHex()
         val peerName = auditPeerName(peerId)
         return try {
@@ -5495,6 +5714,9 @@ class RequestHandler private constructor(
         sync: suspend (com.automatethethings.xkey.sync.SyncEngine, org.json.JSONArray) ->
             Pair<com.automatethethings.xkey.sync.SyncEngine.ItemCounts, org.json.JSONArray>
     ): Response {
+        // The enterprise policy's store-sync lock, before anything is merged;
+        // outside the try, so dispatch answers the refusal and records it.
+        policyGate.checkStoreSync()
         val peerId = currentPeerPublicKeyHex()
         val peerName = auditPeerName(peerId)
         fun failed(why: String) =
@@ -5580,10 +5802,15 @@ class RequestHandler private constructor(
         if (dataB64.isEmpty()) {
             return Response.error(request.id, ErrorCodes.INVALID_PARAMS, "Missing backup_data")
         }
+        // Outside the try: a refusal reaches dispatch, which answers it.
+        policyGate.checkDesktopBackup()
         return try {
             val bytes = decodeBase64Strict("backup_data", dataB64)
             val label = params.optString("label", "")
-            val id = com.automatethethings.xkey.backup.BackupStore(context).store("", bytes)
+            // The store refuses on its own as well; the dispatch writes the
+            // one POLICY_DENIED row, so the store writes none.
+            val id = com.automatethethings.xkey.backup.BackupStore(context, enterprisePolicy, auditRefusals = false)
+                .store("", bytes)
             val peer = backupAuditPeer()
             AuditLogger.logBackupCreated(
                 backupId = id,
@@ -5697,6 +5924,51 @@ class RequestHandler private constructor(
             "$operation requires a confirmed peer identity",
             errorCode = ErrorCodes.OPERATION_DENIED
         )
+    }
+
+    /**
+     * Handle local.setPolicy: a paired desktop pushes a signed security
+     * officer policy.
+     *
+     * The desktop is a carrier only: the envelope's exact bytes go to the
+     * policy store, which verifies them against the pinned key and serial as
+     * for every carrier and alone decides whether they apply. A bad request is
+     * refused before the store is reached. A refusal names the reason only,
+     * never the pinned key or the serial in force, and is audited by the
+     * store (with the pushing desktop), not again here.
+     */
+    private suspend fun handleLocalSetPolicy(request: Request): Response {
+        val params = request.params
+            ?: throw ProtocolException("Missing parameters", errorCode = ErrorCodes.INVALID_PARAMS)
+        val policyParams = LocalSetPolicyParams.fromJson(params)
+        val peer = requirePairedPeer("Setting the enterprise policy")
+        val source = desktopPushPolicySource ?: throw ProtocolException(
+            "Enterprise policy is not available on this transport",
+            errorCode = ErrorCodes.FEATURE_UNAVAILABLE
+        )
+        val result = when (
+            val outcome = source.applyPushedPolicy(
+                policyParams.envelope.toByteArray(Charsets.UTF_8),
+                peer,
+                policyParams.soKeySpki
+            )
+        ) {
+            is PushResult.Applied -> JSONObject().apply {
+                put("applied", true)
+                put("policySerial", outcome.serial)
+                put("keyRotated", outcome.rotated)
+            }
+            is PushResult.Unchanged -> JSONObject().apply {
+                put("applied", false)
+                put("unchanged", true)
+                outcome.serial?.let { put("policySerial", it) }
+            }
+            is PushResult.Refused -> throw ProtocolException(
+                "Policy refused: ${outcome.reason.name}",
+                errorCode = ErrorCodes.OPERATION_DENIED
+            )
+        }
+        return Response.success(request.id, result)
     }
 
     /**
@@ -6106,6 +6378,25 @@ class RequestHandler private constructor(
                         software.exportable && software.shareable
                     format = if (exportMaterial) "raw" else "metadata"
                     if (exportMaterial) {
+                        // The one path that releases secret material: the
+                        // enterprise policy's export lock. A refused export
+                        // keeps its failed KEY_EXPORTED record; dispatch
+                        // writes the one POLICY_DENIED row.
+                        try {
+                            policyGate.checkExport()
+                        } catch (e: com.automatethethings.xkey.enterprise.PolicyLockedException) {
+                            AuditLogger.logKeyExported(
+                                keyId = keyId,
+                                keyLabel = entity.label,
+                                keyType = keyType,
+                                format = format,
+                                deviceId = peerPublicKeyHex,
+                                deviceName = peerName,
+                                success = false,
+                                errorMessage = e.message
+                            )
+                            return Response.error(request.id, ErrorCodes.OPERATION_DENIED, e.message ?: "Refused by the enterprise policy")
+                        }
                         result.put("wrapped_key", android.util.Base64.encodeToString(software.material, android.util.Base64.NO_WRAP))
                         result.put("key_size", software.keySize)
                         result.put("exportable", true)
@@ -6642,6 +6933,12 @@ class RequestHandler private constructor(
         val slot = PivSlot.fromHexId(slotId) ?: return Response.error(request.id, ErrorCodes.PIV_INVALID_SLOT, "Invalid slot: $slotId")
         val algorithm = pivAlgorithmOf(algorithmName)
             ?: return Response.error(request.id, ErrorCodes.INVALID_ALGORITHM, "Invalid algorithm: $algorithmName")
+        // The enterprise policy's creation locks, before the slot is touched.
+        // A PIV slot key is never asked for in StrongBox (the slot keys are
+        // TEE keys), so a policy that requires StrongBox refuses every one.
+        // The policy names the slot algorithm by its enum name (ES256,
+        // RS2048, Ed25519, ML-DSA-65), whatever spelling the request used.
+        policyGate.checkKeyCreation(algorithm.name, strongBox = false, exportable = false)
         val backing = when (val choice = pivKeyBacking(request, params, algorithm)) {
             is Response -> return choice
             else -> choice as PqcBacking?

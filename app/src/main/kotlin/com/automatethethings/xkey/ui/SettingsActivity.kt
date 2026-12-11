@@ -55,6 +55,9 @@ import com.automatethethings.xkey.bootstrap.BootstrapFailedException
 import com.automatethethings.xkey.bootstrap.NoMethodsConfiguredException
 import com.automatethethings.xkey.credential.CredentialProviderSettingsRepository
 import com.automatethethings.xkey.databinding.ActivitySettingsBinding
+import com.automatethethings.xkey.enterprise.EffectivePolicy
+import com.automatethethings.xkey.enterprise.PolicyLockedException
+import com.automatethethings.xkey.policy.PhonePolicy
 import com.automatethethings.xkey.lock.AppLockMachine
 import com.automatethethings.xkey.settings.AppLockSettingsData
 import com.automatethethings.xkey.settings.AppLockSettingsRepository
@@ -68,6 +71,7 @@ import com.automatethethings.xkey.settings.BootstrapSettingsRepository
 import com.automatethethings.xkey.settings.BootstrapTimeout
 import com.automatethethings.xkey.settings.TrustedComputingSettingsRepository
 import com.automatethethings.xkey.settings.UserVerificationPolicy
+import com.automatethethings.xkey.settings.forcesAttestation
 import com.automatethethings.xkey.truststore.TrustStoreRepository
 import com.automatethethings.xkey.media.MediaSigningService
 import com.automatethethings.xkey.settings.MediaSigningSettingsRepository
@@ -203,6 +207,13 @@ class SettingsActivity : AppCompatActivity() {
     private var switchUsbNative: MaterialSwitch? = null
     private var switchTcpHsm: MaterialSwitch? = null
 
+    /** The column every settings card is added to; the policy banner goes first. */
+    private var settingsRoot: LinearLayout? = null
+    /** Shown while the enterprise policy cannot be read. */
+    private var policyUnreadableBanner: View? = null
+    /** The "Set by your organisation" line under each locked control. */
+    private val policyLockSummaries = mutableMapOf<View, TextView>()
+
     // Bootstrap Configuration UI elements
     private var bootstrapMethodsContainer: LinearLayout? = null
     private var switchAutoBootstrap: MaterialSwitch? = null
@@ -274,6 +285,7 @@ class SettingsActivity : AppCompatActivity() {
         val scrollView = binding.root.getChildAt(2) as? androidx.core.widget.NestedScrollView
             ?: return
         val rootLinearLayout = scrollView.getChildAt(0) as? LinearLayout ?: return
+        settingsRoot = rootLinearLayout
 
         // The XML layout still declares an older, superseded copy of the
         // authentication cards. They are detached rather than merely hidden: a
@@ -297,6 +309,7 @@ class SettingsActivity : AppCompatActivity() {
         buildConnectivitySection(rootLinearLayout)
         buildPinManagementSection(rootLinearLayout)
         buildAppLockSection(rootLinearLayout)
+        buildEnterprisePolicySection(rootLinearLayout)
     }
 
     /** Removes [view] from its parent, if it still has one. */
@@ -356,7 +369,11 @@ class SettingsActivity : AppCompatActivity() {
                     } else {
                         UserVerificationPolicy.DISABLED
                     }
-                    settingsRepository.updateUserVerificationPolicy(policy)
+                    try {
+                        settingsRepository.updateUserVerificationPolicy(policy)
+                    } catch (e: PolicyLockedException) {
+                        showEnforcedBiometricSettings()
+                    }
                 }
             }
         }.first)
@@ -452,7 +469,11 @@ class SettingsActivity : AppCompatActivity() {
                 if (isInitializing) return
                 val selectedTimeWindow = timeWindowValues.getOrNull(position) ?: AuthTimeWindow.MINUTES_2
                 lifecycleScope.launch {
-                    settingsRepository.updateTimeWindow(selectedTimeWindow)
+                    try {
+                        settingsRepository.updateTimeWindow(selectedTimeWindow)
+                    } catch (e: PolicyLockedException) {
+                        showEnforcedBiometricSettings()
+                    }
                 }
             }
             override fun onNothingSelected(parent: AdapterView<*>?) {}
@@ -508,7 +529,11 @@ class SettingsActivity : AppCompatActivity() {
                 else -> AttestationBiometricPolicy.ALWAYS
             }
             lifecycleScope.launch {
-                settingsRepository.updateAttestationBiometricPolicy(policy)
+                try {
+                    settingsRepository.updateAttestationBiometricPolicy(policy)
+                } catch (e: PolicyLockedException) {
+                    showEnforcedBiometricSettings()
+                }
             }
         }
 
@@ -1243,7 +1268,12 @@ class SettingsActivity : AppCompatActivity() {
             switch.setOnCheckedChangeListener { _, isChecked ->
                 if (isInitializing) return@setOnCheckedChangeListener
                 lifecycleScope.launch {
-                    trustedComputingSettingsRepository.updateRequireTrustedIDevID(isChecked)
+                    try {
+                        trustedComputingSettingsRepository.updateRequireTrustedIDevID(isChecked)
+                    } catch (e: PolicyLockedException) {
+                        // Refused and audited: only turning it off is refused.
+                        populateUi { switch.isChecked = true }
+                    }
                 }
             }
         }.first)
@@ -1258,7 +1288,12 @@ class SettingsActivity : AppCompatActivity() {
             switch.setOnCheckedChangeListener { _, isChecked ->
                 if (isInitializing) return@setOnCheckedChangeListener
                 lifecycleScope.launch {
-                    trustedComputingSettingsRepository.updateRequireFullAttestation(isChecked)
+                    try {
+                        trustedComputingSettingsRepository.updateRequireFullAttestation(isChecked)
+                    } catch (e: PolicyLockedException) {
+                        // Refused and audited: only turning it off is refused.
+                        populateUi { switch.isChecked = true }
+                    }
                 }
             }
         }.first)
@@ -1273,7 +1308,12 @@ class SettingsActivity : AppCompatActivity() {
             switch.setOnCheckedChangeListener { _, isChecked ->
                 if (isInitializing) return@setOnCheckedChangeListener
                 lifecycleScope.launch {
-                    trustedComputingSettingsRepository.updateTrustNewDevices(isChecked)
+                    try {
+                        trustedComputingSettingsRepository.updateTrustNewDevices(isChecked)
+                    } catch (e: PolicyLockedException) {
+                        // Refused and audited: only turning it on is refused.
+                        populateUi { switch.isChecked = false }
+                    }
                 }
             }
         }.first)
@@ -1610,7 +1650,13 @@ class SettingsActivity : AppCompatActivity() {
             switch.setOnCheckedChangeListener { _, isChecked ->
                 if (isInitializing) return@setOnCheckedChangeListener
                 lifecycleScope.launch {
-                    usbHsmSettingsRepository.setNativeUsbEnabled(isChecked)
+                    try {
+                        usbHsmSettingsRepository.setNativeUsbEnabled(isChecked)
+                    } catch (e: PolicyLockedException) {
+                        // Refused and audited; show the enforced value again
+                        // without writing it over the user's stored choice.
+                        populateUi { switch.isChecked = false }
+                    }
                 }
             }
         }.first)
@@ -1632,7 +1678,13 @@ class SettingsActivity : AppCompatActivity() {
             switch.setOnCheckedChangeListener { _, isChecked ->
                 if (isInitializing) return@setOnCheckedChangeListener
                 lifecycleScope.launch {
-                    usbHsmSettingsRepository.setTcpHsmEnabled(isChecked)
+                    try {
+                        usbHsmSettingsRepository.setTcpHsmEnabled(isChecked)
+                    } catch (e: PolicyLockedException) {
+                        // Refused and audited; show the enforced value again
+                        // without writing it over the user's stored choice.
+                        populateUi { switch.isChecked = false }
+                    }
                 }
             }
         }.first)
@@ -1744,7 +1796,10 @@ class SettingsActivity : AppCompatActivity() {
      * Builds the App lock section: the idle timeout (1 to 60 minutes, picked
      * in a dialog) and the lock-on-screen-off switch. Both write through
      * [AppLockSettingsRepository], which audits each change; the running lock
-     * machine follows the stored values (`XKeyApplication`).
+     * machine follows the stored values (`XKeyApplication`). The controls show
+     * the values in force: an organization's idle cap is the picker's maximum,
+     * a forced screen-off lock shows on and cannot be changed, and either shows
+     * the "set by your organization" line.
      */
     private fun buildAppLockSection(parent: LinearLayout) {
         val repository = AppLockSettingsRepository(this)
@@ -1774,12 +1829,13 @@ class SettingsActivity : AppCompatActivity() {
         contentPadding.addView(createExplanationText(getString(R.string.app_lock_settings_explain)))
 
         var current = AppLockSettingsData()
+        var controls = appLockControls(current.effective(null))
         val timeoutButton = com.google.android.material.button.MaterialButton(
             this, null, com.google.android.material.R.attr.materialButtonOutlinedStyle
         ).apply {
             text = timeoutLabel(current.idleTimeoutMinutes)
             isEnabled = false
-            setOnClickListener { pickIdleTimeout(current.idleTimeoutMinutes, repository) }
+            setOnClickListener { pickIdleTimeout(controls.idleMinutes, controls.idleMax, repository) }
         }
         val timeoutRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -1805,6 +1861,10 @@ class SettingsActivity : AppCompatActivity() {
             lifecycleScope.launch { repository.updateLockOnScreenOff(isChecked) }
         }
         contentPadding.addView(screenOffRow)
+        val setByOrganizationText = createExplanationText(getString(R.string.app_lock_set_by_organization)).apply {
+            visibility = View.GONE
+        }
+        contentPadding.addView(setByOrganizationText)
 
         val sealTimeoutButton = com.google.android.material.button.MaterialButton(
             this, null, com.google.android.material.R.attr.materialButtonOutlinedStyle
@@ -1841,15 +1901,18 @@ class SettingsActivity : AppCompatActivity() {
         parent.addView(card)
 
         lifecycleScope.launch {
-            repository.settingsFlow.collect { settings ->
+            repository.effectiveSettingsFlow.collect { effective ->
+                val settings = effective.user
                 current = settings
-                timeoutButton.text = timeoutLabel(settings.idleTimeoutMinutes)
+                controls = appLockControls(effective)
+                timeoutButton.text = timeoutLabel(controls.idleMinutes)
                 timeoutButton.isEnabled = true
                 showing = true
-                screenOffSwitch.isChecked = settings.lockOnScreenOff
+                screenOffSwitch.isChecked = controls.screenOffChecked
                 sealOnRebootSwitch.isChecked = settings.sealOnReboot
                 showing = false
-                screenOffSwitch.isEnabled = true
+                screenOffSwitch.isEnabled = controls.screenOffEnabled
+                setByOrganizationText.visibility = if (controls.setByOrganization) View.VISIBLE else View.GONE
                 sealTimeoutButton.text = sealTimeoutLabel(settings.sealTimeoutHours)
                 sealTimeoutButton.isEnabled = true
                 sealOnRebootSwitch.isEnabled = true
@@ -1886,12 +1949,15 @@ class SettingsActivity : AppCompatActivity() {
             .show()
     }
 
-    /** Asks for an idle timeout of 1 to 60 minutes and stores the choice. */
-    private fun pickIdleTimeout(currentMinutes: Int, repository: AppLockSettingsRepository) {
+    /**
+     * Asks for an idle timeout of 1 to [maxMinutes] minutes (60, or the
+     * organization's cap) and stores the choice.
+     */
+    private fun pickIdleTimeout(currentMinutes: Int, maxMinutes: Int, repository: AppLockSettingsRepository) {
         val picker = android.widget.NumberPicker(this).apply {
             minValue = AppLockMachine.MIN_IDLE_TIMEOUT_MINUTES
-            maxValue = AppLockMachine.MAX_IDLE_TIMEOUT_MINUTES
-            value = currentMinutes
+            maxValue = maxMinutes
+            value = currentMinutes.coerceAtMost(maxMinutes)
             wrapSelectorWheel = false
         }
         MaterialAlertDialogBuilder(this)
@@ -2522,6 +2588,12 @@ class SettingsActivity : AppCompatActivity() {
         }
         lifecycleScope.launch {
             lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                com.automatethethings.xkey.enterprise.enterprisePolicyFlow(this@SettingsActivity)
+                    .collect { applyPolicyLocks(it) }
+            }
+        }
+        lifecycleScope.launch {
+            lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
                 settingsRepository.settingsFlow.collect { settings ->
                     populateUi {
                         updateUIWithBiometricSettings(settings)
@@ -2530,6 +2602,73 @@ class SettingsActivity : AppCompatActivity() {
                 }
             }
         }
+    }
+
+    /**
+     * Shows which settings the enterprise [policy] decides: each control in
+     * [policyLockedControls] is disabled and carries a "Set by your
+     * organisation" line (the repositories already show the enforced value),
+     * and an unreadable policy adds a banner saying the app must be cleared.
+     * A control the policy stops locking is enabled again.
+     */
+    internal fun applyPolicyLocks(policy: EffectivePolicy) {
+        val locked = policyLockedControls(policy)
+        fun control(c: PolicyLockedControl): View? = when (c) {
+            PolicyLockedControl.BIOMETRIC_REQUIRED -> switchBiometricAuth
+            PolicyLockedControl.ATTESTATION_BIOMETRIC -> attestationPolicyRadioGroup
+            PolicyLockedControl.REQUIRE_IDEVID -> switchRequireIDevID
+            PolicyLockedControl.FULL_ATTESTATION -> switchFullAttestation
+            PolicyLockedControl.TRUST_NEW_DEVICES -> switchTrustNewDevices
+            PolicyLockedControl.NATIVE_USB -> switchUsbNative
+            PolicyLockedControl.TCP_HSM -> switchTcpHsm
+        }
+        for (c in PolicyLockedControl.entries) {
+            control(c)?.let { showPolicyLock(it, c in locked) }
+        }
+
+        val root = settingsRoot ?: return
+        if (policy == EffectivePolicy.Unreadable) {
+            if (policyUnreadableBanner == null) {
+                policyUnreadableBanner = createSecurityInfoBanner(POLICY_UNREADABLE_MESSAGE).also {
+                    root.addView(it, 0)
+                }
+            }
+        } else {
+            policyUnreadableBanner?.let { root.removeView(it) }
+            policyUnreadableBanner = null
+        }
+    }
+
+    /**
+     * Enables or disables [control] and adds or removes its "Set by your
+     * organisation" line: in the text column of a switch row, or under any
+     * other control.
+     */
+    private fun showPolicyLock(control: View, locked: Boolean) {
+        control.isEnabled = !locked
+        if (control is ViewGroup) {
+            for (i in 0 until control.childCount) control.getChildAt(i).isEnabled = !locked
+        }
+        val existing = policyLockSummaries[control]
+        if (!locked) {
+            existing?.let { (it.parent as? ViewGroup)?.removeView(it) }
+            policyLockSummaries.remove(control)
+            return
+        }
+        if (existing != null) return
+        val summary = TextView(this).apply {
+            text = POLICY_LOCK_SUMMARY
+            setTextAppearance(com.google.android.material.R.style.TextAppearance_Material3_BodySmall)
+            setTextColor(UIHelpers.resolveThemeColor(this@SettingsActivity, androidx.appcompat.R.attr.colorPrimary))
+        }
+        val parent = control.parent as? ViewGroup ?: return
+        val textColumn = if (control is MaterialSwitch) parent.getChildAt(0) as? LinearLayout else null
+        if (textColumn != null) {
+            textColumn.addView(summary)
+        } else {
+            parent.addView(summary, parent.indexOfChild(control) + 1)
+        }
+        policyLockSummaries[control] = summary
     }
 
     /**
@@ -2646,6 +2785,16 @@ class SettingsActivity : AppCompatActivity() {
     }
 
     /**
+     * Shows the biometric settings the enterprise policy enforces again after
+     * a refused write: the refusal stored nothing, so the settings flow does
+     * not emit, and the control the user changed must be put back.
+     */
+    private suspend fun showEnforcedBiometricSettings() {
+        val enforced = settingsRepository.getSettings()
+        populateUi { updateUIWithBiometricSettings(enforced) }
+    }
+
+    /**
      * Updates UI with biometric settings.
      */
     private fun updateUIWithBiometricSettings(settings: BiometricSettingsData) {
@@ -2707,4 +2856,48 @@ class SettingsActivity : AppCompatActivity() {
 /** The keys the media-signing picker offers: signing and FIDO2 keys MediaSigningService signs with and SignatureVerifier verifies. */
 internal fun mediaSigningKeys(keys: List<KeyEntity>): List<KeyEntity> = keys.filter {
     (it.keyType == "signing" || it.keyType == "fido2") && com.automatethethings.xkey.media.SignatureVerifier.offersSigning(it.algorithm)
+}
+
+/** The line under a setting the enterprise policy decides. */
+internal const val POLICY_LOCK_SUMMARY = "Set by your organisation"
+
+/** The banner shown while the enterprise policy cannot be read. */
+internal const val POLICY_UNREADABLE_MESSAGE =
+    "Your organisation's policy cannot be read, so its settings are at their strictest. " +
+        "Clear this app's storage to remove the policy, then enrol again."
+
+/** The Settings controls an enterprise policy can lock. */
+internal enum class PolicyLockedControl {
+    BIOMETRIC_REQUIRED,
+    ATTESTATION_BIOMETRIC,
+    REQUIRE_IDEVID,
+    FULL_ATTESTATION,
+    TRUST_NEW_DEVICES,
+    NATIVE_USB,
+    TCP_HSM,
+}
+
+/**
+ * The controls [policy] locks, by the same rules the settings repositories
+ * use to refuse a write: `fido2_always_uv`, `phone_attestation_biometric_policy`,
+ * a forcing `attestation_mode`, `pairing_allow_unattestable_devices = false`
+ * and the transport fields set false. An unreadable policy locks them all;
+ * no policy locks none. The time-window cap only bounds the choice, so it
+ * locks nothing here.
+ */
+internal fun policyLockedControls(policy: EffectivePolicy): Set<PolicyLockedControl> = when (policy) {
+    EffectivePolicy.None -> emptySet()
+    EffectivePolicy.Unreadable -> PolicyLockedControl.entries.toSet()
+    is EffectivePolicy.Applied -> buildSet {
+        val phone = policy.policy.phone
+        if (phone.fido2AlwaysUv == true) add(PolicyLockedControl.BIOMETRIC_REQUIRED)
+        if (phone.phoneAttestationBiometricPolicy != null) add(PolicyLockedControl.ATTESTATION_BIOMETRIC)
+        if (phone.attestationMode?.let(::forcesAttestation) == true) {
+            add(PolicyLockedControl.REQUIRE_IDEVID)
+            add(PolicyLockedControl.FULL_ATTESTATION)
+        }
+        if (phone.pairingAllowUnattestableDevices == false) add(PolicyLockedControl.TRUST_NEW_DEVICES)
+        if (phone.phoneAllowNativeUsb == false) add(PolicyLockedControl.NATIVE_USB)
+        if (phone.phoneAllowTcpTransport == false) add(PolicyLockedControl.TCP_HSM)
+    }
 }

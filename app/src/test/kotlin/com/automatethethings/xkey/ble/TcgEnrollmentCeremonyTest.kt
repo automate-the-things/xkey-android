@@ -24,7 +24,9 @@ import com.automatethethings.xkey.ca.EnrolledDeviceRepository
 import com.automatethethings.xkey.ca.EnrollmentRefusal
 import com.automatethethings.xkey.ca.IssuedCertificate
 import com.automatethethings.xkey.crypto.SoftwareTpm
+import com.automatethethings.xkey.protocol.ErrorCodes
 import com.automatethethings.xkey.protocol.MethodNames
+import com.automatethethings.xkey.protocol.ProtocolException
 import com.automatethethings.xkey.protocol.RemoteActivateCredentialParams
 import com.automatethethings.xkey.protocol.RemoteActivateCredentialResult
 import com.automatethethings.xkey.protocol.RemoteGetAttestationQuoteParams
@@ -47,9 +49,11 @@ import io.mockk.verify
 import kotlinx.coroutines.runBlocking
 import org.bouncycastle.asn1.x500.X500Name
 import org.bouncycastle.jce.provider.BouncyCastleProvider
+import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
@@ -138,11 +142,17 @@ class TcgEnrollmentCeremonyTest {
     private fun ceremony(
         tpm: SoftwareTpm,
         stored: Boolean = true,
-        isCurrent: () -> Boolean = { true }
+        isCurrent: () -> Boolean = { true },
+        // A request whose method is a key here throws that instead of answering.
+        failOn: Map<String, Throwable> = emptyMap(),
+        // A request whose method is a key here is answered with that reply.
+        reply: Map<String, String> = emptyMap(),
+        onboardingRequired: Boolean = false
     ) = TcgEnrollmentCeremony(
         requester = { method, params ->
             methods += method
-            when (method) {
+            failOn[method]?.let { throw it }
+            reply[method]?.let { JSONObject(it) } ?: when (method) {
                 MethodNames.REMOTE_GET_TCG_CSR_IDEVID -> tpm.enrollmentPackage().toJson()
                 MethodNames.REMOTE_ACTIVATE_CREDENTIAL ->
                     RemoteActivateCredentialParams.fromJson(params).let {
@@ -165,7 +175,8 @@ class TcgEnrollmentCeremonyTest {
         enrolledRepo = enrolledRepo,
         pairedRepo = pairedRepo,
         idevidVerifier = verifier,
-        isCurrent = isCurrent
+        isCurrent = isCurrent,
+        onboardingRequired = onboardingRequired
     )
 
     // ---------------------------------------------------------------
@@ -233,12 +244,137 @@ class TcgEnrollmentCeremonyTest {
     }
 
     @Test
-    fun `a desktop that does not store the certificates is still enrolled`() {
-        runBlocking { ceremony(SoftwareTpm(), stored = false).run(DEVICE_KEY, DEVICE_NAME) }
+    fun `a desktop that does not store the certificates is refused and not enrolled`() {
+        val refusal = try {
+            runBlocking { ceremony(SoftwareTpm(), stored = false).run(DEVICE_KEY, DEVICE_NAME) }
+            fail("expected a refusal")
+            error("unreachable")
+        } catch (e: EnrollmentRefusedException) {
+            e.refusal
+        }
 
+        assertTrue(refusal is EnrollmentRefusal.ActivationUnsupported)
+        assertTrue(refusal.detail, refusal.detail.contains(MethodNames.REMOTE_STORE_ENROLLMENT_CERTS))
+        assertTrue(refusal.detail, refusal.detail.contains("did not store"))
+        // Both certificates were signed and handed back before the answer.
         assertEquals(2, issued.size)
+        assertNotNull(storeParams)
+        verify(exactly = 0) { enrolledRepo.enroll(any()) }
+        verify(exactly = 0) { pairedRepo.updateDeviceIDevID(any(), any(), any(), any(), any(), any()) }
+        verify(exactly = 0) { AuditLogger.logDeviceAttested(any(), any(), any(), any()) }
+        verify(exactly = 1) {
+            AuditLogger.logDeviceEnrollmentRefused(
+                deviceId = DEVICE_KEY, deviceName = DEVICE_NAME, refusalCase = any(), detail = any()
+            )
+        }
+        verify(exactly = 1) { enrolledRepo.recordRefusal(match { it.deviceId == DEVICE_KEY }) }
+        // Without a trusted computing requirement the pairing itself stands.
+        verify(exactly = 0) { pairedRepo.removeDevice(any()) }
+    }
+
+    @Test
+    fun `with onboarding required a refused desktop is unpaired`() {
+        try {
+            runBlocking {
+                ceremony(SoftwareTpm(), stored = false, onboardingRequired = true).run(DEVICE_KEY, DEVICE_NAME)
+            }
+            fail("expected a refusal")
+        } catch (_: EnrollmentRefusedException) {
+        }
+
+        verify(exactly = 1) { pairedRepo.removeDevice(DEVICE_KEY) }
+        // Nothing was enrolled, so there is no enrolled record to remove.
+        verify(exactly = 0) { enrolledRepo.enroll(any()) }
+        verify(exactly = 0) { enrolledRepo.removeDevice(any()) }
+        verify(exactly = 1) {
+            AuditLogger.logDeviceEnrollmentRefused(
+                deviceId = DEVICE_KEY, deviceName = DEVICE_NAME, refusalCase = any(), detail = any()
+            )
+        }
+    }
+
+    @Test
+    fun `with onboarding required a ceremony that fails after enrolling leaves no record`() {
+        every {
+            pairedRepo.updateDeviceIDevID(any(), any(), any(), any(), any(), any())
+        } throws IllegalStateException("store unavailable")
+
+        try {
+            runBlocking { ceremony(SoftwareTpm(), onboardingRequired = true).run(DEVICE_KEY, DEVICE_NAME) }
+            fail("expected the failure to propagate")
+        } catch (e: IllegalStateException) {
+            assertEquals("store unavailable", e.message)
+        }
+
         verify(exactly = 1) { enrolledRepo.enroll(any()) }
+        verify(exactly = 1) { enrolledRepo.removeDevice(DEVICE_KEY) }
+        verify(exactly = 1) { pairedRepo.removeDevice(DEVICE_KEY) }
+        verify(exactly = 0) { AuditLogger.logDeviceAttested(any(), any(), any(), any()) }
+        verify(exactly = 1) {
+            AuditLogger.logDeviceEnrollmentRefused(
+                deviceId = DEVICE_KEY,
+                deviceName = DEVICE_NAME,
+                refusalCase = any(),
+                detail = match { it.contains("did not complete") && it.contains("store unavailable") }
+            )
+        }
+        verify(exactly = 1) { enrolledRepo.recordRefusal(match { it.deviceId == DEVICE_KEY }) }
+    }
+
+    @Test
+    fun `without onboarding required a ceremony that fails is not turned into a refusal`() {
+        every {
+            pairedRepo.updateDeviceIDevID(any(), any(), any(), any(), any(), any())
+        } throws IllegalStateException("store unavailable")
+
+        try {
+            runBlocking { ceremony(SoftwareTpm()).run(DEVICE_KEY, DEVICE_NAME) }
+            fail("expected the failure to propagate")
+        } catch (_: IllegalStateException) {
+        }
+
+        verify(exactly = 0) { enrolledRepo.removeDevice(any()) }
+        verify(exactly = 0) { pairedRepo.removeDevice(any()) }
+        verify(exactly = 0) {
+            AuditLogger.logDeviceEnrollmentRefused(
+                deviceId = any(), deviceName = any(), refusalCase = any(), detail = any()
+            )
+        }
+    }
+
+    @Test
+    fun `a TPM with an ECC P-256 endorsement key is challenged and enrolled`() =
+        assertEnrolled(SoftwareTpm(ecEndorsementKey = true, ecCurve = "secp256r1"))
+
+    @Test
+    fun `a TPM with an ECC P-384 endorsement key is challenged and enrolled`() =
+        assertEnrolled(SoftwareTpm(ecEndorsementKey = true, ecCurve = "secp384r1"))
+
+    @Test
+    fun `a TPM with an RSA 3072 endorsement key is challenged and enrolled`() =
+        assertEnrolled(SoftwareTpm(ekRsaBits = 3072))
+
+    /** Runs the ceremony against [tpm] and checks it activated and was enrolled. */
+    private fun assertEnrolled(tpm: SoftwareTpm) {
+        val enrolled = slot<EnrolledDevice>()
+        every { enrolledRepo.enroll(capture(enrolled)) } just Runs
+
+        runBlocking { ceremony(tpm).run(DEVICE_KEY, DEVICE_NAME) }
+
+        assertEquals(
+            listOf(
+                MethodNames.REMOTE_GET_TCG_CSR_IDEVID,
+                MethodNames.REMOTE_ACTIVATE_CREDENTIAL,
+                MethodNames.REMOTE_GET_ATTESTATION_QUOTE,
+                MethodNames.REMOTE_STORE_ENROLLMENT_CERTS
+            ),
+            methods
+        )
+        assertEquals(2, issued.size)
+        assertArrayEquals(tpm.ekCertificate.encoded, enrolled.captured.ekCertificateDER)
+        assertEquals(TcgEnrollmentCeremony.TRUST_LEVEL_FULL_ATTESTATION, enrolled.captured.trustLevel)
         verify(exactly = 1) { AuditLogger.logDeviceAttested(DEVICE_KEY, DEVICE_NAME, any(), any()) }
+        verify(exactly = 0) { enrolledRepo.recordRefusal(any()) }
     }
 
     // ---------------------------------------------------------------
@@ -250,8 +386,15 @@ class TcgEnrollmentCeremonyTest {
         assertRefused(SoftwareTpm(wrongActivationSecret = true), EnrollmentRefusal.ActivationMismatch::class.java)
 
     @Test
-    fun `an EC endorsement key cannot be challenged and is refused`() =
-        assertRefused(SoftwareTpm(ecEndorsementKey = true), EnrollmentRefusal.ActivationUnsupported::class.java)
+    fun `an RSA 1024 endorsement key is outside the EK templates and is refused`() {
+        assertRefused(
+            SoftwareTpm(ekRsaBits = 1024),
+            EnrollmentRefusal.ActivationUnsupported::class.java,
+            detail = "endorsement key size 1024"
+        )
+        // Refused before any challenge was put to the device.
+        assertEquals(listOf(MethodNames.REMOTE_GET_TCG_CSR_IDEVID), methods)
+    }
 
     @Test
     fun `a quote echoing another nonce is refused`() =
@@ -299,22 +442,268 @@ class TcgEnrollmentCeremonyTest {
         verify(exactly = 0) { pairedRepo.updateDeviceIDevID(any(), any(), any(), any(), any(), any()) }
     }
 
+    @Test
+    fun `with onboarding required a ceremony cancelled before enroll refuses and unpairs the desktop`() {
+        try {
+            runBlocking {
+                ceremony(
+                    SoftwareTpm(),
+                    failOn = mapOf(
+                        MethodNames.REMOTE_ACTIVATE_CREDENTIAL to kotlinx.coroutines.CancellationException("unpaired")
+                    ),
+                    onboardingRequired = true
+                ).run(DEVICE_KEY, DEVICE_NAME)
+            }
+            fail("the cancellation must propagate")
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            assertEquals("unpaired", e.message)
+        }
+
+        assertEquals(0, issued.size)
+        verify(exactly = 0) { enrolledRepo.enroll(any()) }
+        verify(exactly = 0) { enrolledRepo.removeDevice(any()) }
+        verify(exactly = 1) { pairedRepo.removeDevice(DEVICE_KEY) }
+        verify(exactly = 1) {
+            AuditLogger.logDeviceEnrollmentRefused(
+                deviceId = DEVICE_KEY,
+                deviceName = DEVICE_NAME,
+                refusalCase = any(),
+                detail = match { it.contains("did not complete") && it.contains("unpaired") }
+            )
+        }
+        verify(exactly = 1) { enrolledRepo.recordRefusal(match { it.deviceId == DEVICE_KEY }) }
+    }
+
+    @Test
+    fun `with onboarding required a desktop unpaired before enroll is refused and issued nothing`() {
+        try {
+            runBlocking {
+                ceremony(SoftwareTpm(), isCurrent = { false }, onboardingRequired = true).run(DEVICE_KEY, DEVICE_NAME)
+            }
+            fail("an unpaired desktop must not be enrolled")
+        } catch (e: PeerNotPairedException) {
+            // expected
+        }
+
+        assertEquals(0, issued.size)
+        assertNull(storeParams)
+        verify(exactly = 0) { enrolledRepo.enroll(any()) }
+        verify(exactly = 0) { enrolledRepo.removeDevice(any()) }
+        verify(exactly = 1) { pairedRepo.removeDevice(DEVICE_KEY) }
+        verify(exactly = 1) {
+            AuditLogger.logDeviceEnrollmentRefused(
+                deviceId = DEVICE_KEY,
+                deviceName = DEVICE_NAME,
+                refusalCase = any(),
+                detail = match { it.contains("did not complete") }
+            )
+        }
+        verify(exactly = 1) { enrolledRepo.recordRefusal(match { it.deviceId == DEVICE_KEY }) }
+    }
+
+    // ---------------------------------------------------------------
+    // Desktop error answers and unusable replies
+    // ---------------------------------------------------------------
+
+    private fun remoteError(code: Int, message: String) =
+        ProtocolException("Remote error: $message", errorCode = code)
+
+    @Test
+    fun `a desktop with no TPM is refused as activation not completed`() {
+        val refusal = assertRefusedWith(
+            SoftwareTpm(),
+            EnrollmentRefusal.ActivationUnsupported::class.java,
+            failOn = mapOf(
+                MethodNames.REMOTE_GET_TCG_CSR_IDEVID to
+                    remoteError(ErrorCodes.ATTESTATION_UNSUPPORTED, "no TPM is configured on this host")
+            )
+        )
+        assertEquals(
+            "remote.getTCGCSRIDevID: desktop answered -32010: no TPM is configured on this host",
+            refusal.detail
+        )
+        assertEquals(listOf(MethodNames.REMOTE_GET_TCG_CSR_IDEVID), methods)
+        verify(exactly = 1) {
+            AuditLogger.logDeviceEnrollmentRefused(
+                deviceId = DEVICE_KEY,
+                deviceName = DEVICE_NAME,
+                refusalCase = refusal.auditName,
+                detail = refusal.detail
+            )
+        }
+    }
+
+    @Test
+    fun `an activation the desktop refuses is recorded`() {
+        val refusal = assertRefusedWith(
+            SoftwareTpm(),
+            EnrollmentRefusal.ActivationUnsupported::class.java,
+            failOn = mapOf(
+                MethodNames.REMOTE_ACTIVATE_CREDENTIAL to
+                    remoteError(ErrorCodes.ATTESTATION_FAILED, "TPM operation failed")
+            )
+        )
+        assertTrue(refusal.detail, refusal.detail.contains(MethodNames.REMOTE_ACTIVATE_CREDENTIAL))
+        assertTrue(refusal.detail, refusal.detail.contains("-32009"))
+    }
+
+    @Test
+    fun `a quote the desktop refuses is recorded`() {
+        val refusal = assertRefusedWith(
+            SoftwareTpm(),
+            EnrollmentRefusal.ActivationUnsupported::class.java,
+            failOn = mapOf(
+                MethodNames.REMOTE_GET_ATTESTATION_QUOTE to
+                    remoteError(ErrorCodes.INVALID_ALGORITHM, "PCR bank sha1 does not match the IAK")
+            )
+        )
+        assertTrue(refusal.detail, refusal.detail.contains(MethodNames.REMOTE_GET_ATTESTATION_QUOTE))
+        assertTrue(refusal.detail, refusal.detail.contains("-32004"))
+    }
+
+    @Test
+    fun `a desktop that never answers is recorded`() {
+        val refusal = assertRefusedWith(
+            SoftwareTpm(),
+            EnrollmentRefusal.ActivationUnsupported::class.java,
+            failOn = mapOf(
+                MethodNames.REMOTE_GET_TCG_CSR_IDEVID to ProtocolException(
+                    "Request timed out: ${MethodNames.REMOTE_GET_TCG_CSR_IDEVID}",
+                    errorCode = ErrorCodes.INTERNAL_ERROR
+                )
+            )
+        )
+        assertTrue(refusal.detail, refusal.detail.contains("no answer from the desktop"))
+        assertTrue(refusal.detail, refusal.detail.contains("Request timed out"))
+    }
+
+    @Test
+    fun `a package reply missing its csr is malformed`() {
+        val refusal = assertRefusedWith(
+            SoftwareTpm(),
+            EnrollmentRefusal.MalformedPackage::class.java,
+            reply = mapOf(MethodNames.REMOTE_GET_TCG_CSR_IDEVID to "{}")
+        )
+        assertTrue(refusal.detail, refusal.detail.contains(MethodNames.REMOTE_GET_TCG_CSR_IDEVID))
+        assertTrue(refusal.detail, refusal.detail.contains("'csr'"))
+    }
+
+    @Test
+    fun `a quote reply that does not parse is an invalid quote`() {
+        val refusal = assertRefusedWith(
+            SoftwareTpm(),
+            EnrollmentRefusal.QuoteInvalid::class.java,
+            reply = mapOf(MethodNames.REMOTE_GET_ATTESTATION_QUOTE to """{"quoted":"!!"}""")
+        )
+        assertTrue(refusal.detail, refusal.detail.contains(MethodNames.REMOTE_GET_ATTESTATION_QUOTE))
+        // The reply's own text is never copied into the detail.
+        assertTrue(refusal.detail, !refusal.detail.contains("!!"))
+    }
+
+    @Test
+    fun `a desktop that errors on storing the certificates is refused`() {
+        val refusal = assertRefusedWith(
+            SoftwareTpm(),
+            EnrollmentRefusal.ActivationUnsupported::class.java,
+            failOn = mapOf(
+                MethodNames.REMOTE_STORE_ENROLLMENT_CERTS to
+                    remoteError(ErrorCodes.ATTESTATION_FAILED, "TPM operation failed")
+            ),
+            // Step 6 has already issued both certificates.
+            issuedBeforeRefusal = 2
+        )
+        assertTrue(refusal.detail, refusal.detail.contains(MethodNames.REMOTE_STORE_ENROLLMENT_CERTS))
+        assertTrue(refusal.detail, refusal.detail.contains("-32009"))
+    }
+
+    @Test
+    fun `a store reply that does not parse is refused`() {
+        val refusal = assertRefusedWith(
+            SoftwareTpm(),
+            EnrollmentRefusal.ActivationUnsupported::class.java,
+            reply = mapOf(MethodNames.REMOTE_STORE_ENROLLMENT_CERTS to """{"stored":"!!"}"""),
+            issuedBeforeRefusal = 2
+        )
+        assertTrue(refusal.detail, refusal.detail.contains(MethodNames.REMOTE_STORE_ENROLLMENT_CERTS))
+        // The reply's own text is never copied into the detail.
+        assertTrue(refusal.detail, !refusal.detail.contains("!!"))
+    }
+
+    @Test
+    fun `a store reply without stored is refused`() {
+        val refusal = assertRefusedWith(
+            SoftwareTpm(),
+            EnrollmentRefusal.ActivationUnsupported::class.java,
+            reply = mapOf(MethodNames.REMOTE_STORE_ENROLLMENT_CERTS to "{}"),
+            issuedBeforeRefusal = 2
+        )
+        assertTrue(refusal.detail, refusal.detail.contains(MethodNames.REMOTE_STORE_ENROLLMENT_CERTS))
+    }
+
+    @Test
+    fun `a desktop unpaired mid-request is not recorded`() {
+        try {
+            runBlocking {
+                ceremony(
+                    SoftwareTpm(),
+                    failOn = mapOf(MethodNames.REMOTE_ACTIVATE_CREDENTIAL to PeerNotPairedException(DEVICE_KEY))
+                ).run(DEVICE_KEY, DEVICE_NAME)
+            }
+            fail("an unpaired desktop must not be enrolled")
+        } catch (e: PeerNotPairedException) {
+            // expected
+        }
+        assertEquals(0, issued.size)
+        verify(exactly = 0) { enrolledRepo.recordRefusal(any()) }
+        verify(exactly = 0) { AuditLogger.logDeviceEnrollmentRefused(any(), any(), any(), any()) }
+        verify(exactly = 0) { enrolledRepo.enroll(any()) }
+    }
+
+    @Test
+    fun `a long desktop message is cut in the detail`() {
+        val message = "x".repeat(1000)
+        val refusal = assertRefusedWith(
+            SoftwareTpm(),
+            EnrollmentRefusal.ActivationUnsupported::class.java,
+            failOn = mapOf(
+                MethodNames.REMOTE_GET_TCG_CSR_IDEVID to remoteError(ErrorCodes.ATTESTATION_FAILED, message)
+            )
+        )
+        val prefix = "remote.getTCGCSRIDevID: desktop answered -32009: "
+        assertEquals(prefix + "x".repeat(TcgEnrollmentCeremony.DESKTOP_MESSAGE_LIMIT), refusal.detail)
+    }
+
     private fun assertRefused(
         tpm: SoftwareTpm,
         expected: Class<out EnrollmentRefusal>,
         detail: String? = null
     ) {
-        try {
-            runBlocking { ceremony(tpm).run(DEVICE_KEY, DEVICE_NAME) }
+        assertRefusedWith(tpm, expected, detail)
+    }
+
+    /** Runs the ceremony, checks it was refused as [expected], and returns the refusal. */
+    private fun assertRefusedWith(
+        tpm: SoftwareTpm,
+        expected: Class<out EnrollmentRefusal>,
+        detail: String? = null,
+        failOn: Map<String, Throwable> = emptyMap(),
+        reply: Map<String, String> = emptyMap(),
+        // Certificates issued before the refusal: only a step 7 refusal has any.
+        issuedBeforeRefusal: Int = 0
+    ): EnrollmentRefusal {
+        val refusal = try {
+            runBlocking { ceremony(tpm, failOn = failOn, reply = reply).run(DEVICE_KEY, DEVICE_NAME) }
             fail("expected a ${expected.simpleName} refusal")
+            error("unreachable")
         } catch (e: EnrollmentRefusedException) {
             assertTrue(
                 "expected ${expected.simpleName}, got ${e.refusal::class.java.simpleName}: ${e.refusal.detail}",
                 expected.isInstance(e.refusal)
             )
             detail?.let { assertTrue("detail: ${e.refusal.detail}", e.refusal.detail.contains(it)) }
+            e.refusal
         }
-        assertEquals(0, issued.size)
+        assertEquals(issuedBeforeRefusal, issued.size)
         assertNull(storeParams)
         verify(exactly = 0) { enrolledRepo.enroll(any()) }
         verify(exactly = 0) { pairedRepo.updateDeviceIDevID(any(), any(), any(), any(), any(), any()) }
@@ -325,5 +714,6 @@ class TcgEnrollmentCeremonyTest {
             )
         }
         verify(exactly = 1) { enrolledRepo.recordRefusal(match { it.deviceId == DEVICE_KEY }) }
+        return refusal
     }
 }

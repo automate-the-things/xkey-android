@@ -35,6 +35,10 @@ import tempfile
 
 HERE = pathlib.Path(__file__).resolve().parent
 WORKFLOW = pathlib.Path(sys.argv[1]) if len(sys.argv) > 1 else HERE.parent / "code-review.yml"
+# v5.20.0: the version history ships beside the workflow (CHANGELOG-code-review.md);
+# the header checks read the header and it, in that order.
+_CL = WORKFLOW.parent / "CHANGELOG-code-review.md"
+CHANGELOG = _CL.read_text().split("```text\n", 1)[-1].rsplit("```", 1)[0] if _CL.is_file() else ""
 SECURITY_REVIEW = HERE.parent.parent.parent / "conventions" / "security-review.md"
 FAILS = []
 DEEP = "gpt-6.2-astra"
@@ -93,7 +97,7 @@ def guard_tier_block(src):
 def section_v(src):
     m = re.match(r"# code-review-template: v5\.(14\.(\d+)|(1[5-9]|[2-9]\d)\.\d+) ", src)
     check(m is not None and (m.group(2) is None or int(m.group(2)) >= 6), "V1 line 1 is v5.14.6 or later")
-    head = src.split("\njobs:\n", 1)[0]
+    head = src.split("\njobs:\n", 1)[0] + "\n" + CHANGELOG
     check("\n# v5.14.6 (" in head and "code-review-v5146-tests.py" in head, "V2 the header has the v5.14.6 changelog entry")
     # v5.14.8: v5.14.7 shipped first, so this change ships as v5.14.8, never
     # under a version another file already carries.
@@ -161,10 +165,13 @@ def section_t(env):
     t = tier(env, [], files("pkg/acme/issuance/x.go"))
     check(t.get("tier") == "deep" and "pkg/acme/issuance/x.go" in t["rule"] and "go-xkms pkg/acme/" in t["rule"],
           f"T1 a security path is deep, and the rule names it and its entry ({t})")
+    # v5.20.0 (#232): no label outranks a security path or an unread file list.
     t = tier(env, ["effort:medium"], files("pkg/acme/x.go"))
-    check(t.get("tier") == "labelled", f"T2 an effort: label beats the automatic tier ({t})")
+    check(t.get("tier") == "deep" and "pkg/acme/x.go" in t["rule"], f"T2 a security path stays deep under an effort: label ({t})")
     t = tier(env, [f"model:{SOL}"], None)
-    check(t.get("tier") == "labelled", f"T3 a model: label beats an unread file list ({t})")
+    check(t.get("tier") == "deep" and "fails closed" in t["rule"], f"T3 an unread file list stays deep under a model: label ({t})")
+    t = tier(env, ["effort:low"], files("cmd/main.go"))
+    check(t.get("tier") == "labelled", f"T3b off a security path an effort: label decides ({t})")
     t = tier(env, [f"model:{DEEP}"], files("README.go"))
     check(t.get("tier") == "deep" and "high" in t["rule"], f"T4 model:{DEEP} with no effort: label is deep ({t})")
     t = tier(env, [f"model:{DEEP}", "effort:medium"], files("README.go"))
@@ -263,9 +270,10 @@ def run_guard(env, block, labels, names, mode="ok", agent="codex", model=SOL, ef
 
 def section_g(env, src):
     block = guard_tier_block(src)
+    # v5.20.0 (#232): the file list is always read, and a security path stays deep under any label.
     r = run_guard(env, block, ["effort:low"], ["pkg/seal/x.go"])
-    check(r["rc"] == 0 and (r["model"], r["effort"]) == (SOL, "medium") and r["calls"] == [] and r["out"].get("tier") == "labelled",
-          f"G1 a label beats the automatic tier, and no file list is read ({r['model']} {r['effort']} {r['out']})")
+    check(r["rc"] == 0 and (r["model"], r["effort"]) == (DEEP, "high") and r["calls"] != [] and r["out"].get("tier") == "deep",
+          f"G1 effort:low on a security path still runs {DEEP} at high, the file list read ({r['model']} {r['effort']} {r['out']})")
     r = run_guard(env, block, ["code-review", "task:ready"], ["cmd/a.go", "pkg/acme/b.go"])
     check(r["rc"] == 0 and (r["model"], r["effort"]) == (DEEP, "high") and r["out"].get("tier") == "deep"
           and "pkg/acme/b.go" in r["out"].get("tier_rule", ""),

@@ -23,9 +23,15 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.automatethethings.xkey.audit.AuditLogger
+import com.automatethethings.xkey.enterprise.EffectivePolicy
+import com.automatethethings.xkey.enterprise.PolicyLockedException
+import com.automatethethings.xkey.enterprise.enterprisePolicyFlow
+import com.automatethethings.xkey.enterprise.refusePolicyWrite
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.flowOf
 
 /**
  * Names the authority that signs device identity (IDevID) certificates.
@@ -74,9 +80,15 @@ enum class CertificateAuthoritySource {
  *                                 a trusted Initial Device Identifier (IDevID) certificate.
  * @property requireFullAttestation When true, require TCG_CSR_IDEVID enrollment with
  *                                   Endorsement Key (EK) verification for device onboarding.
- * @property trustNewDevices When true, allow first-time pairing with devices that
- *                           have not been previously trusted. When false, devices must
- *                           be pre-provisioned in the trust store.
+ * @property trustNewDevices When true, allow first-time pairing with desktops that
+ *                           have not paired before. When false, only desktops already
+ *                           paired may connect: a first-time pairing is refused before
+ *                           the prompt, on every transport and on connections the
+ *                           phone opens. The trust store holds CA certificates only,
+ *                           so a new desktop cannot be pre-provisioned there.
+ *
+ * The last three are enforced only while [enabled]; [TrustedComputingPolicy]
+ * decides what each refuses.
  * @property importToSystemStore When true, import CA certificates to the Android
  *                                system trust store for system-wide trust.
  */
@@ -195,24 +207,41 @@ private val Context.trustedComputingDataStore: DataStore<Preferences> by prefere
  * )
  * ```
  *
+ * The enterprise policy overlays what the repository reports
+ * (`attestation_mode`, `pairing_allow_unattestable_devices`) and refuses a
+ * single-field write that asks for a value the policy forbids. The stored
+ * user values are never changed by the policy, so lifting it brings the
+ * user's choices back.
+ *
  * @param dataStore The DataStore holding the settings.
+ * @param policy The enterprise policy in force.
  */
 class TrustedComputingSettingsRepository internal constructor(
-    private val dataStore: DataStore<Preferences>
+    private val dataStore: DataStore<Preferences>,
+    policy: Flow<EffectivePolicy> = flowOf(EffectivePolicy.None)
 ) {
     /**
-     * @param context The Android context used to access DataStore.
+     * @param context The Android context used to access DataStore and the
+     *   process's enterprise policy store.
      */
-    constructor(context: Context) : this(context.trustedComputingDataStore)
+    constructor(context: Context) : this(context.trustedComputingDataStore, enterprisePolicyFlow(context))
+
+    /** The enterprise policy in force, as given to the constructor. */
+    private val policyFlow: Flow<EffectivePolicy> = policy.distinctUntilChanged()
 
     /**
-     * Flow of Trusted Computing settings that emits whenever settings change.
+     * Flow of Trusted Computing settings that emits whenever settings or the
+     * enterprise policy change.
+     *
+     * The values are the user's stored choices with the enterprise policy
+     * applied (see [applyPolicy]); the stored choices themselves are left as
+     * they are.
      *
      * Collectors will receive the current settings immediately upon subscription
      * and subsequent updates as they occur.
      */
-    val settingsFlow: Flow<TrustedComputingSettingsData> = dataStore.data.map { preferences ->
-        mapPreferencesToSettings(preferences)
+    val settingsFlow: Flow<TrustedComputingSettingsData> = combine(dataStore.data, policyFlow) { preferences, current ->
+        applyPolicy(mapPreferencesToSettings(preferences), current)
     }
 
     /**
@@ -226,6 +255,9 @@ class TrustedComputingSettingsRepository internal constructor(
 
     /**
      * Update all Trusted Computing settings at once.
+     *
+     * The enterprise policy does not refuse this write: it stores the user's
+     * values, and [settingsFlow] still applies the policy when they are read.
      *
      * @param settings The new settings to persist.
      */
@@ -303,9 +335,13 @@ class TrustedComputingSettingsRepository internal constructor(
      * Set whether trusted IDevID is required for connections.
      *
      * @param required True to require trusted IDevID, false otherwise.
+     * @throws PolicyLockedException when [required] is false and the
+     *   enterprise policy's `attestation_mode` forces it on, or the policy
+     *   cannot be read; nothing is stored.
      */
     suspend fun updateRequireTrustedIDevID(required: Boolean) {
-        setAudited("requireTrustedIDevID", { it.requireTrustedIDevID.toString() }, required.toString()) {
+        if (!required) refuseIfAttestationForced(AUDIT_REQUIRE_TRUSTED_IDEVID)
+        setAudited(AUDIT_REQUIRE_TRUSTED_IDEVID, { it.requireTrustedIDevID.toString() }, required.toString()) {
             it[KEY_REQUIRE_TRUSTED_IDEVID] = required
         }
     }
@@ -314,9 +350,13 @@ class TrustedComputingSettingsRepository internal constructor(
      * Set whether full TCG_CSR_IDEVID attestation is required.
      *
      * @param required True to require full attestation, false otherwise.
+     * @throws PolicyLockedException when [required] is false and the
+     *   enterprise policy's `attestation_mode` forces it on, or the policy
+     *   cannot be read; nothing is stored.
      */
     suspend fun updateRequireFullAttestation(required: Boolean) {
-        setAudited("requireFullAttestation", { it.requireFullAttestation.toString() }, required.toString()) {
+        if (!required) refuseIfAttestationForced(AUDIT_REQUIRE_FULL_ATTESTATION)
+        setAudited(AUDIT_REQUIRE_FULL_ATTESTATION, { it.requireFullAttestation.toString() }, required.toString()) {
             it[KEY_REQUIRE_FULL_ATTESTATION] = required
         }
     }
@@ -325,9 +365,21 @@ class TrustedComputingSettingsRepository internal constructor(
      * Set whether new devices should be automatically trusted on first pairing.
      *
      * @param trust True to trust new devices, false to require pre-provisioning.
+     * @throws PolicyLockedException when [trust] is true and the enterprise
+     *   policy sets `pairing_allow_unattestable_devices` to false, or cannot
+     *   be read; nothing is stored.
      */
     suspend fun updateTrustNewDevices(trust: Boolean) {
-        setAudited("trustNewDevices", { it.trustNewDevices.toString() }, trust.toString()) {
+        if (trust) {
+            when (val current = policyFlow.first()) {
+                EffectivePolicy.None -> Unit
+                EffectivePolicy.Unreadable -> refuseUnreadable(FIELD_PAIRING_UNATTESTABLE, AUDIT_TRUST_NEW_DEVICES)
+                is EffectivePolicy.Applied -> if (current.policy.phone.pairingAllowUnattestableDevices == false) {
+                    refuseSet(FIELD_PAIRING_UNATTESTABLE, "false", AUDIT_TRUST_NEW_DEVICES)
+                }
+            }
+        }
+        setAudited(AUDIT_TRUST_NEW_DEVICES, { it.trustNewDevices.toString() }, trust.toString()) {
             it[KEY_TRUST_NEW_DEVICES] = trust
         }
     }
@@ -340,6 +392,21 @@ class TrustedComputingSettingsRepository internal constructor(
     suspend fun updateImportToSystemStore(importToStore: Boolean) {
         setAudited("importToSystemStore", { it.importToSystemStore.toString() }, importToStore.toString()) {
             it[KEY_IMPORT_TO_SYSTEM_STORE] = importToStore
+        }
+    }
+
+    /**
+     * Throws [PolicyLockedException], after logging the denial as
+     * [operation], when the enterprise policy's `attestation_mode` forces the
+     * attestation requirements on or the policy cannot be read.
+     */
+    private suspend fun refuseIfAttestationForced(operation: String) {
+        when (val current = policyFlow.first()) {
+            EffectivePolicy.None -> Unit
+            EffectivePolicy.Unreadable -> refuseUnreadable(FIELD_ATTESTATION_MODE, operation)
+            is EffectivePolicy.Applied -> current.policy.phone.attestationMode?.let { mode ->
+                if (forcesAttestation(mode)) refuseSet(FIELD_ATTESTATION_MODE, mode, operation)
+            }
         }
     }
 
@@ -482,5 +549,59 @@ class TrustedComputingSettingsRepository internal constructor(
         val KEY_CA_SUBJECT_COUNTRY = stringPreferencesKey("ca_subject_country")
         val KEY_CA_SUBJECT_CN = stringPreferencesKey("ca_subject_cn")
         val KEY_PLATFORM_CA_ALIAS = stringPreferencesKey("platform_ca_alias")
+        const val AUDIT_REQUIRE_TRUSTED_IDEVID = "requireTrustedIDevID"
+        const val AUDIT_REQUIRE_FULL_ATTESTATION = "requireFullAttestation"
+        const val AUDIT_TRUST_NEW_DEVICES = "trustNewDevices"
+        const val FIELD_ATTESTATION_MODE = "attestation_mode"
+        const val FIELD_PAIRING_UNATTESTABLE = "pairing_allow_unattestable_devices"
+
+        /**
+         * [settings] as the enterprise [policy] lets the phone use them:
+         * `attestation_mode` (see [forcesAttestation]) forces both attestation
+         * requirements on, `pairing_allow_unattestable_devices = false` forces
+         * [TrustedComputingSettingsData.trustNewDevices] off, and a policy that
+         * cannot be read gives all three their strictest values.
+         */
+        fun applyPolicy(settings: TrustedComputingSettingsData, policy: EffectivePolicy): TrustedComputingSettingsData =
+            when (policy) {
+                EffectivePolicy.None -> settings
+                EffectivePolicy.Unreadable -> settings.copy(
+                    requireFullAttestation = true,
+                    requireTrustedIDevID = true,
+                    trustNewDevices = false
+                )
+                is EffectivePolicy.Applied -> {
+                    val phone = policy.policy.phone
+                    var result = settings
+                    if (phone.attestationMode?.let(::forcesAttestation) == true) {
+                        result = result.copy(requireFullAttestation = true, requireTrustedIDevID = true)
+                    }
+                    if (phone.pairingAllowUnattestableDevices == false) {
+                        result = result.copy(trustNewDevices = false)
+                    }
+                    result
+                }
+            }
+
+        fun refuseSet(field: String, value: String, operation: String): Nothing =
+            refusePolicyWrite(field, "enterprise policy sets $field to $value", operation)
+
+        fun refuseUnreadable(field: String, operation: String): Nothing =
+            refusePolicyWrite(field, "enterprise policy unreadable: $field treated as strictest", operation)
     }
 }
+
+/**
+ * The `attestation_mode` values that leave the attestation switches to the
+ * user: the desktop attestor modes `auto` and `software`, and the empty string.
+ */
+private val USER_CHOICE_ATTESTATION_MODES = setOf("", "auto", "software")
+
+/**
+ * Whether `attestation_mode` [mode] forces [TrustedComputingSettingsData.requireFullAttestation]
+ * and [TrustedComputingSettingsData.requireTrustedIDevID] on: `tpm2` and
+ * `strict` do, and so does any value the phone does not know (fail closed).
+ * The repository refuses those writes and Settings locks those controls by
+ * this one rule.
+ */
+internal fun forcesAttestation(mode: String): Boolean = mode !in USER_CHOICE_ATTESTATION_MODES

@@ -1,0 +1,49 @@
+package com.automatethethings.xkey.ui
+
+import android.app.Application
+import android.content.res.Resources
+import androidx.test.core.app.ApplicationProvider
+import com.automatethethings.xkey.enterprise.EffectivePolicy
+import com.automatethethings.xkey.enterprise.PolicyTestSigner.payload
+import com.automatethethings.xkey.policy.CanonicalJson
+import com.automatethethings.xkey.policy.JsonObject
+import com.automatethethings.xkey.policy.PolicyPayload
+import org.junit.Assert.assertEquals
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], application = Application::class)
+class EnterprisePolicySectionTest {
+
+    private val res: Resources = ApplicationProvider.getApplicationContext<Application>().resources
+
+    private fun applied(json: String) =
+        EffectivePolicy.Applied(PolicyPayload.from(CanonicalJson.parse(json.toByteArray(Charsets.UTF_8)) as JsonObject))
+
+    @Test
+    fun `no policy says so`() {
+        assertEquals("No organization policy", enterprisePolicyStatus(EffectivePolicy.None, res))
+    }
+
+    @Test
+    fun `an applied policy shows its organization name, id and serial`() {
+        val policy = applied(payload(7, extra = "\"organization_name\":\"Example Org\""))
+        assertEquals("Example Org (example.org)\nSerial 7", enterprisePolicyStatus(policy, res))
+    }
+
+    @Test
+    fun `an applied policy without a name shows its id`() {
+        assertEquals("example.org (example.org)\nSerial 3", enterprisePolicyStatus(applied(payload(3)), res))
+    }
+
+    @Test
+    fun `an unreadable store is shown as in force, not absent`() {
+        assertEquals(
+            "The stored organization policy cannot be read. It is treated as in force, not as absent.",
+            enterprisePolicyStatus(EffectivePolicy.Unreadable, res),
+        )
+    }
+}

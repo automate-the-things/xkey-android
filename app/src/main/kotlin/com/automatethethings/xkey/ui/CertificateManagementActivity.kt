@@ -41,7 +41,6 @@ import android.widget.ScrollView
 import android.widget.Spinner
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
-import androidx.appcompat.widget.Toolbar
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
@@ -56,7 +55,6 @@ import com.automatethethings.xkey.ca.AndroidCA
 import com.automatethethings.xkey.ca.CertificateEntity
 import com.automatethethings.xkey.ca.CertificateProfile
 import com.automatethethings.xkey.crypto.KeystoreManager
-import com.automatethethings.xkey.crypto.createKeyAndCommit
 import com.automatethethings.xkey.storage.KeyPolicyStore
 import com.automatethethings.xkey.storage.dao.deleteKeyAndMaterial
 import com.automatethethings.xkey.storage.XKeyDatabase
@@ -145,6 +143,13 @@ class CertificateManagementActivity : AppCompatActivity() {
     private val keystoreManager by lazy { KeystoreManager(this) }
     private val keyDao by lazy { XKeyDatabase.getInstance(this).keyDao() }
     private val keyPolicyStore by lazy { KeyPolicyStore.of(XKeyDatabase.getInstance(this), keystoreManager) }
+
+    /** The enterprise policy's key creation locks over the signing key an issuance makes. */
+    private val policyGate by lazy {
+        com.automatethethings.xkey.enterprise.EnterprisePolicyGate(
+            com.automatethethings.xkey.enterprise.enterprisePolicyFlow(this)
+        )
+    }
 
     // -------------------------------------------------------------------------
     // UI Components
@@ -240,62 +245,12 @@ class CertificateManagementActivity : AppCompatActivity() {
      * Creates the toolbar with gradient background and back navigation.
      */
     private fun buildToolbar() {
-        val toolbarContainer = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            )
-        }
-
-        val gradientStart = ContextCompat.getColor(this, R.color.gradient_primary_start)
-        val gradientEnd = ContextCompat.getColor(this, R.color.gradient_primary_end)
-        val gradient = GradientDrawable(
-            GradientDrawable.Orientation.LEFT_RIGHT,
-            intArrayOf(gradientStart, gradientEnd)
+        PremiumToolbar.install(
+            activity = this,
+            parent = contentLayout,
+            titleRes = R.string.certificate_management_title,
+            subtitleRes = R.string.certificate_management_subtitle
         )
-        toolbarContainer.background = gradient
-
-        val toolbar = Toolbar(this).apply {
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                UIHelpers.resolveActionBarSize(this@CertificateManagementActivity)
-            )
-            setBackgroundColor(android.graphics.Color.TRANSPARENT)
-            title = getString(R.string.certificate_management_title)
-            setTitleTextColor(ContextCompat.getColor(
-                this@CertificateManagementActivity,
-                R.color.on_primary
-            ))
-            elevation = 0f
-        }
-
-        val subtitle = TextView(this).apply {
-            text = getString(R.string.certificate_management_subtitle)
-            setTextColor(ContextCompat.getColor(
-                this@CertificateManagementActivity,
-                R.color.on_primary
-            ).let { UIHelpers.applyAlpha(it, 0.85f) })
-            textSize = 14f
-            setPadding(
-                UIHelpers.dpToPxInt(this@CertificateManagementActivity, 72),
-                0,
-                UIHelpers.dpToPxInt(this@CertificateManagementActivity, 16),
-                UIHelpers.dpToPxInt(this@CertificateManagementActivity, 12)
-            )
-        }
-
-        toolbarContainer.addView(toolbar)
-        toolbarContainer.addView(subtitle)
-        contentLayout.addView(toolbarContainer)
-
-        setSupportActionBar(toolbar)
-        supportActionBar?.apply {
-            setDisplayHomeAsUpEnabled(true)
-            setDisplayShowHomeEnabled(true)
-            setHomeAsUpIndicator(R.drawable.ic_chevron_right)
-        }
-        toolbar.navigationIcon?.setTint(ContextCompat.getColor(this, R.color.on_primary))
     }
 
     /**
@@ -1221,38 +1176,37 @@ class CertificateManagementActivity : AppCompatActivity() {
                 val keystoreAlias = KeystoreManager.generalKeyAlias(keyId)
                 // In the store's one serialisation of this id's key material
                 // (#193 r8): the key, its row and its audit entry as one step,
-                // so a key whose row is not stored is not left behind.
+                // so a key whose row is not stored is not left behind. The
+                // enterprise policy's creation locks run before the key is
+                // made and before its row is stored; a refusal shows below as
+                // any other issuance error.
                 val publicKeyDer = keyPolicyStore.withKeyMaterial(keyId, com.automatethethings.xkey.storage.keyMaterialDeleter(this@CertificateManagementActivity, keystoreManager)) { held ->
-                    createKeyAndCommit(
+                    createCertificateSigningKey(
+                        policyGate,
+                        keystoreManager,
+                        keyId,
                         held,
-                        generate = {
+                        insertRow = { publicKeyDer ->
+                            val keyEntity = KeyEntity(
+                                keyId = keyId,
+                                keyType = "signing",
+                                algorithm = CERTIFICATE_KEY_ALGORITHM,
+                                label = "$cn (${profile.display})",
+                                publicKeyDer = publicKeyDer,
+                                keySizeBits = 256,
+                                biometricRequired = false,
+                                source = "local"
+                            )
                             withContext(Dispatchers.IO) {
-                                keystoreManager.generateKeyForAlgorithm(keyId, "ES256", -1)
+                                keyDao.insert(keyEntity)
                             }
                         },
-                        discard = { keystoreManager.discardGeneratedKey(keystoreAlias) },
-                        commit = { publicKeyDer ->
-                    val keyEntity = KeyEntity(
-                        keyId = keyId,
-                        keyType = "signing",
-                        algorithm = "ES256",
-                        label = "$cn (${profile.display})",
-                        publicKeyDer = publicKeyDer,
-                        keySizeBits = 256,
-                        biometricRequired = false,
-                        source = "local"
-                    )
-                    withContext(Dispatchers.IO) {
-                        keyDao.insert(keyEntity)
-                    }
-                            publicKeyDer
-                        },
-                        audit = {
+                        auditKeyCreated = {
                             com.automatethethings.xkey.audit.AuditLogger.logKeyCreated(
                                 keyId = keyId,
                                 keyLabel = "$cn (${profile.display})",
                                 keyType = "signing",
-                                algorithm = "ES256",
+                                algorithm = CERTIFICATE_KEY_ALGORITHM,
                                 strongBox = runCatching { keystoreManager.generalKeySecurityLevel(keyId) }.getOrNull() ==
                                     com.automatethethings.xkey.crypto.KeySecurityLevel.STRONGBOX
                             )

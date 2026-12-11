@@ -1,6 +1,12 @@
 # syntax=docker/dockerfile:1@sha256:4edf897a3ffa55b89f906fc8cc78afdb3f1834cc9c7083565e611a8a7d5fe99e
 # The project devcontainer: base, toolchain and integration stages; versions from scripts/tool-pins.sh.
-# Cache addresses are optional BuildKit secrets (apt_proxy, goproxy), never build args, so they stay out of image history and the cache key.
+# The caller's cache addresses (DEVCACHE_APT_PROXY, DEVCACHE_GOPROXY,
+# DEVCACHE_NPM_REGISTRY; each optional) reach the build as the BuildKit secrets
+# apt_proxy, goproxy and npm_registry, never as build arguments: BuildKit records
+# a build argument in the history entry of every RUN in its scope, and the
+# addresses stay out of every layer and history entry. An apt RUN writes
+# apt_proxy to 01proxy and deletes the file in the same layer;
+# scripts/image-history-check.sh fails a build whose image holds either.
 
 ARG BASE_IMAGE
 ARG GOLANG_IMAGE

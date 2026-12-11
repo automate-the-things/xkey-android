@@ -30,7 +30,9 @@ import com.automatethethings.xkey.crypto.TpmCertifyVerifier
 import com.automatethethings.xkey.crypto.TpmMakeCredential
 import com.automatethethings.xkey.crypto.TpmQuoteException
 import com.automatethethings.xkey.crypto.TpmQuoteVerifier
+import com.automatethethings.xkey.crypto.TpmStructureException
 import com.automatethethings.xkey.protocol.MethodNames
+import com.automatethethings.xkey.protocol.ProtocolException
 import com.automatethethings.xkey.protocol.RemoteActivateCredentialParams
 import com.automatethethings.xkey.protocol.RemoteActivateCredentialResult
 import com.automatethethings.xkey.protocol.RemoteGetAttestationQuoteParams
@@ -41,18 +43,23 @@ import com.automatethethings.xkey.protocol.RemoteStoreEnrollmentCertsParams
 import com.automatethethings.xkey.protocol.RemoteStoreEnrollmentCertsResult
 import com.automatethethings.xkey.settings.PairedDeviceRepository
 import com.automatethethings.xkey.settings.PeerNotPairedException
+import com.automatethethings.xkey.settings.TrustedComputingPolicy
 import com.automatethethings.xkey.truststore.IDevIDVerificationResult
 import com.automatethethings.xkey.truststore.IDevIDVerifier
 import org.bouncycastle.asn1.x500.X500Name
 import org.bouncycastle.asn1.x500.X500NameBuilder
 import org.bouncycastle.asn1.x500.style.BCStyle
+import kotlinx.coroutines.CancellationException
+import org.json.JSONException
 import org.json.JSONObject
 import java.security.MessageDigest
+import java.security.interfaces.ECPublicKey
 import java.security.interfaces.RSAPublicKey
 
 /**
  * Sends one enrollment request to the desktop being enrolled and returns the
- * result object of its reply. A remote error or a missing reply throws.
+ * result object of its reply. A remote error or a missing reply throws
+ * [ProtocolException], which the ceremony records as a refusal.
  */
 fun interface EnrollmentRequester {
     suspend fun request(method: String, params: JSONObject): JSONObject
@@ -67,6 +74,12 @@ fun interface EnrollmentRequester {
  * the paired session as against a test double. [isCurrent] answers whether the
  * session the desktop was paired on is still live and its peer still paired;
  * nothing is issued or recorded once it answers false.
+ *
+ * [onboardingRequired] is set when trusted computing requires a trusted IDevID
+ * or full attestation: the desktop is then trusted only once the ceremony has
+ * completed, so any failure of it refuses the desktop. Its paired record (and
+ * an enrolled record, if one was written) is removed, and a failure that is
+ * not already a refusal is audited and recorded as one.
  */
 class TcgEnrollmentCeremony(
     private val requester: EnrollmentRequester,
@@ -74,7 +87,8 @@ class TcgEnrollmentCeremony(
     private val enrolledRepo: EnrolledDeviceRepository,
     private val pairedRepo: PairedDeviceRepository?,
     private val idevidVerifier: IDevIDVerifier?,
-    private val isCurrent: () -> Boolean
+    private val isCurrent: () -> Boolean,
+    private val onboardingRequired: Boolean = false
 ) {
     private fun ByteArray.toHexString(): String = joinToString("") { "%02x".format(it) }
 
@@ -93,7 +107,30 @@ class TcgEnrollmentCeremony(
 
         // Recorded only after credential activation and a verified quote have
         // both passed, which is what separates it from a bare CA signature.
-        internal const val TRUST_LEVEL_FULL_ATTESTATION = "full-attestation"
+        // Trusted computing's policy treats a desktop as onboarded by it.
+        internal const val TRUST_LEVEL_FULL_ATTESTATION = TrustedComputingPolicy.ONBOARDED_TRUST_LEVEL
+
+        // The desktop's error message is its own text, shown on the device
+        // screen and written to the audit log, so only this much of it is kept.
+        internal const val DESKTOP_MESSAGE_LIMIT = 200
+
+        // GattServer prefixes a desktop's error reply with this.
+        private const val REMOTE_ERROR_PREFIX = "Remote error: "
+
+        /**
+         * What a failed request says about itself: the method, the desktop's
+         * code, and at most [DESKTOP_MESSAGE_LIMIT] characters of its message.
+         */
+        internal fun describeFailedRequest(method: String, e: ProtocolException): String {
+            val message = e.message.orEmpty()
+            return if (message.startsWith(REMOTE_ERROR_PREFIX)) {
+                "$method: desktop answered ${e.errorCode}: " +
+                    message.removePrefix(REMOTE_ERROR_PREFIX).take(DESKTOP_MESSAGE_LIMIT)
+            } else {
+                "$method: no answer from the desktop (${e.errorCode}): " +
+                    message.take(DESKTOP_MESSAGE_LIMIT)
+            }
+        }
 
         /**
          * Ends enrollment with [refusal]. Returns [Nothing] so it can stand in an
@@ -111,6 +148,17 @@ class TcgEnrollmentCeremony(
             deviceName: String,
             refusal: EnrollmentRefusal
         ): Nothing {
+            recordRefusal(enrolledRepo, deviceId, deviceName, refusal)
+            throw EnrollmentRefusedException(refusal)
+        }
+
+        /** The two writes of [refuseEnrollment], without ending anything. */
+        private fun recordRefusal(
+            enrolledRepo: EnrolledDeviceRepository?,
+            deviceId: String,
+            deviceName: String,
+            refusal: EnrollmentRefusal
+        ) {
             AuditLogger.logDeviceEnrollmentRefused(
                 deviceId = deviceId,
                 deviceName = deviceName,
@@ -125,7 +173,6 @@ class TcgEnrollmentCeremony(
                     refusedAt = System.currentTimeMillis()
                 )
             )
-            throw EnrollmentRefusedException(refusal)
         }
     }
 
@@ -136,15 +183,24 @@ class TcgEnrollmentCeremony(
      * @throws PeerNotPairedException when the desktop is unpaired before issue
      */
     suspend fun run(publicKeyHex: String, deviceName: String) {
+        var enrolled = false
         try {
             // Step 1: the enrollment package. Both public keys and the EK
             // certificate arrive here, which is why the ceremony needs no
             // separate key-fetch round trips.
-            val packageResult = RemoteGetTCGCSRIDevIDResult.fromJson(
-                requester.request(
-                    MethodNames.REMOTE_GET_TCG_CSR_IDEVID,
-                    RemoteGetTCGCSRIDevIDParams().toJson()
-                )
+            // A desktop that cannot answer (no TPM, no EK certificate, no
+            // reply) was never challenged: that is an interoperability
+            // problem, recorded so the device screen says why.
+            val packageResult = ask(
+                MethodNames.REMOTE_GET_TCG_CSR_IDEVID,
+                RemoteGetTCGCSRIDevIDParams().toJson(),
+                parse = RemoteGetTCGCSRIDevIDResult::fromJson,
+                onError = {
+                    refuseEnrollment(publicKeyHex, deviceName, EnrollmentRefusal.ActivationUnsupported(it))
+                },
+                onUnparseable = {
+                    refuseEnrollment(publicKeyHex, deviceName, EnrollmentRefusal.MalformedPackage(it))
+                }
             )
             Log.d(
                 TAG,
@@ -206,19 +262,22 @@ class TcgEnrollmentCeremony(
 
             // Step 3: credential activation. Only a TPM holding both this
             // endorsement key and this attestation key can recover the secret.
-            // An EK this side cannot wrap a secret to is an interoperability
-            // problem, not a device that failed to prove anything: no challenge
-            // was ever put to it.
-            val ekPublicKey = ekCertificate.publicKey as? RSAPublicKey
-                ?: refuseEnrollment(
-                    publicKeyHex, deviceName,
-                    EnrollmentRefusal.ActivationUnsupported(
-                        "EK certificate carries a ${ekCertificate.publicKey.algorithm} key; " +
-                            "credential activation needs an RSA endorsement key"
-                    )
-                )
+            // The secret is wrapped by RSA-OAEP to an RSA EK and by ECDH with
+            // KDFe to an ECC EK, under the name algorithm and symmetric key
+            // size of the EK's TCG template (TpmMakeCredential.ekProfile). An
+            // EK this side cannot wrap a secret to (an algorithm, key size or
+            // curve outside those templates) is an interoperability problem,
+            // not a device that failed to prove anything: no challenge was
+            // ever put to it.
             val challenge = try {
-                TpmMakeCredential.make(ekPublicKey, iak.name())
+                when (val ekPublicKey = ekCertificate.publicKey) {
+                    is RSAPublicKey -> TpmMakeCredential.make(ekPublicKey, iak.name())
+                    is ECPublicKey -> TpmMakeCredential.make(ekPublicKey, iak.name())
+                    else -> throw TpmStructureException(
+                        "EK certificate carries a ${ekPublicKey.algorithm} key; " +
+                            "credential activation needs an RSA or ECC endorsement key"
+                    )
+                }
             } catch (e: Exception) {
                 refuseEnrollment(
                     publicKeyHex, deviceName,
@@ -228,14 +287,19 @@ class TcgEnrollmentCeremony(
                 )
             }
 
-            val activated = RemoteActivateCredentialResult.fromJson(
-                requester.request(
-                    MethodNames.REMOTE_ACTIVATE_CREDENTIAL,
-                    RemoteActivateCredentialParams(
-                        credentialBlob = challenge.credentialBlob,
-                        encryptedSecret = challenge.encryptedSecret
-                    ).toJson()
-                )
+            val activated = ask(
+                MethodNames.REMOTE_ACTIVATE_CREDENTIAL,
+                RemoteActivateCredentialParams(
+                    credentialBlob = challenge.credentialBlob,
+                    encryptedSecret = challenge.encryptedSecret
+                ).toJson(),
+                parse = RemoteActivateCredentialResult::fromJson,
+                onError = {
+                    refuseEnrollment(publicKeyHex, deviceName, EnrollmentRefusal.ActivationUnsupported(it))
+                },
+                onUnparseable = {
+                    refuseEnrollment(publicKeyHex, deviceName, EnrollmentRefusal.ActivationUnsupported(it))
+                }
             )
             // The device answered, and answered wrongly. This is the one
             // refusal that means the device does not hold what it claims.
@@ -263,18 +327,23 @@ class TcgEnrollmentCeremony(
                         "IAK names itself with hash 0x%04x, which has no PCR bank".format(iak.nameAlg)
                     )
                 )
-            val quote = RemoteGetAttestationQuoteResult.fromJson(
-                requester.request(
-                    MethodNames.REMOTE_GET_ATTESTATION_QUOTE,
-                    RemoteGetAttestationQuoteParams(
-                        nonce = nonce,
-                        pcrIndices = ENROLLMENT_PCR_INDICES,
-                        // The desktop quotes in the attestation key's own bank and
-                        // rejects any other, because PCR values from a different
-                        // bank cannot hash to the digest inside the signed quote.
-                        pcrBank = pcrBank
-                    ).toJson()
-                )
+            val quote = ask(
+                MethodNames.REMOTE_GET_ATTESTATION_QUOTE,
+                RemoteGetAttestationQuoteParams(
+                    nonce = nonce,
+                    pcrIndices = ENROLLMENT_PCR_INDICES,
+                    // The desktop quotes in the attestation key's own bank and
+                    // rejects any other, because PCR values from a different
+                    // bank cannot hash to the digest inside the signed quote.
+                    pcrBank = pcrBank
+                ).toJson(),
+                parse = RemoteGetAttestationQuoteResult::fromJson,
+                onError = {
+                    refuseEnrollment(publicKeyHex, deviceName, EnrollmentRefusal.ActivationUnsupported(it))
+                },
+                onUnparseable = {
+                    refuseEnrollment(publicKeyHex, deviceName, EnrollmentRefusal.QuoteInvalid(it))
+                }
             )
 
             if (!MessageDigest.isEqual(quote.nonce, nonce)) {
@@ -362,20 +431,41 @@ class TcgEnrollmentCeremony(
             Log.i(TAG, "Issued IAK and IDevID certificates for $deviceName")
 
             // Step 7: hand both back, then record what was verified.
-            val stored = RemoteStoreEnrollmentCertsResult.fromJson(
-                requester.request(
-                    MethodNames.REMOTE_STORE_ENROLLMENT_CERTS,
-                    RemoteStoreEnrollmentCertsParams(
-                        iakCert = iakCertificate.certificate,
-                        idevidCert = idevidCertificate.certificate,
-                        chain = ca.getCABundle()
-                    ).toJson()
-                )
+            // An error answer, or a reply that does not parse, says nothing
+            // about whether the desktop stored the certificates: it is
+            // refused and recorded like a fault at steps 1, 3 and 4, and
+            // nothing is enrolled. A well-formed reply carrying stored = false
+            // is refused the same way: a desktop that has not provisioned its
+            // certificates is not enrolled.
+            val stored = ask(
+                MethodNames.REMOTE_STORE_ENROLLMENT_CERTS,
+                RemoteStoreEnrollmentCertsParams(
+                    iakCert = iakCertificate.certificate,
+                    idevidCert = idevidCertificate.certificate,
+                    chain = ca.getCABundle()
+                ).toJson(),
+                parse = {
+                    // fromJson reads a missing or non-boolean stored as false;
+                    // that is not a well-formed answer.
+                    require(it.opt("stored") is Boolean) { "stored is not a boolean" }
+                    RemoteStoreEnrollmentCertsResult.fromJson(it).stored
+                },
+                onError = {
+                    refuseEnrollment(publicKeyHex, deviceName, EnrollmentRefusal.ActivationUnsupported(it))
+                },
+                onUnparseable = {
+                    refuseEnrollment(publicKeyHex, deviceName, EnrollmentRefusal.ActivationUnsupported(it))
+                }
             )
-            if (!stored.stored) {
-                // The certificates are already signed and are recorded locally
-                // regardless; the desktop simply has not provisioned them.
-                Log.w(TAG, "Desktop did not store the enrollment certificates for $deviceName")
+            if (!stored) {
+                // The certificates are signed but the desktop has not
+                // provisioned them, so it holds no IDevID: nothing is enrolled.
+                refuseEnrollment(
+                    publicKeyHex, deviceName,
+                    EnrollmentRefusal.ActivationUnsupported(
+                        "${MethodNames.REMOTE_STORE_ENROLLMENT_CERTS}: the desktop did not store the certificates"
+                    )
+                )
             }
 
             val enrolledDevice = EnrolledDevice(
@@ -396,6 +486,7 @@ class TcgEnrollmentCeremony(
             )
             if (!isCurrent()) throw PeerNotPairedException(publicKeyHex)
             enrolledRepo.enroll(enrolledDevice)
+            enrolled = true
 
             pairedRepo?.updateDeviceIDevID(
                 publicKeyHex = publicKeyHex,
@@ -410,11 +501,36 @@ class TcgEnrollmentCeremony(
             Log.i(TAG, "Enrollment completed for $deviceName")
         } catch (e: EnrollmentRefusedException) {
             Log.e(TAG, "Enrollment refused for $deviceName: ${e.message}")
+            // Every refusal precedes the enrolled write, and is already audited.
+            if (onboardingRequired) refuseDesktop(publicKeyHex, deviceName, enrolled)
             throw e
         } catch (e: Exception) {
+            // Cancellation included: a ceremony that never completes refuses
+            // the desktop all the same. The original exception is rethrown.
             Log.e(TAG, "Enrollment failed for $deviceName", e)
+            if (onboardingRequired) {
+                refuseDesktop(publicKeyHex, deviceName, enrolled)
+                recordRefusal(
+                    enrolledRepo, publicKeyHex, deviceName,
+                    EnrollmentRefusal.ActivationUnsupported(
+                        "the enrollment ceremony did not complete: " +
+                            (e.message ?: e.javaClass.simpleName).take(DESKTOP_MESSAGE_LIMIT)
+                    )
+                )
+            }
             throw e
         }
+    }
+
+    /**
+     * Leaves no record of a desktop that trusted computing refuses because
+     * its ceremony did not complete: the enrolled record, if [enrolled], and
+     * the paired record, whose removal also ends the desktop's live session.
+     */
+    private fun refuseDesktop(publicKeyHex: String, deviceName: String, enrolled: Boolean) {
+        Log.w(TAG, "Trusted computing requires a completed enrollment; unpairing $deviceName")
+        if (enrolled) enrolledRepo.removeDevice(publicKeyHex)
+        pairedRepo?.removeDevice(publicKeyHex)
     }
 
     /** Ends enrollment with [refusal], recorded beside this ceremony's enrollment list. */
@@ -423,6 +539,49 @@ class TcgEnrollmentCeremony(
         deviceName: String,
         refusal: EnrollmentRefusal
     ): Nothing = refuseEnrollment(enrolledRepo, deviceId, deviceName, refusal)
+
+    /**
+     * Sends [method] with [params] and parses the reply with [parse]. Every
+     * request of the ceremony goes through here.
+     *
+     * A desktop error answer or a missing reply ([ProtocolException]) goes to
+     * [onError], and a reply [parse] cannot read goes to [onUnparseable]; each
+     * gets a detail naming the method and what went wrong, never the reply's
+     * bytes. Anything else the requester throws (an unpaired peer, a closed
+     * transport, cancellation) escapes unrecorded, as before.
+     */
+    private suspend fun <T> ask(
+        method: String,
+        params: JSONObject,
+        parse: (JSONObject) -> T,
+        onError: (detail: String) -> T,
+        onUnparseable: (detail: String) -> T
+    ): T {
+        val reply = try {
+            requester.request(method, params)
+        } catch (e: ProtocolException) {
+            return onError(describeFailedRequest(method, e))
+        }
+        return try {
+            parse(reply)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: ProtocolException) {
+            // The phone's own parsers name the missing field; that text is
+            // theirs, not the desktop's.
+            onUnparseable("$method: the desktop's reply does not parse: ${e.message}")
+        } catch (e: JSONException) {
+            // On Android org.json's exception is checked, not a RuntimeException.
+            onUnparseable(unparseable(method, e))
+        } catch (e: RuntimeException) {
+            // IllegalArgumentException (base64), IllegalStateException and the like.
+            onUnparseable(unparseable(method, e))
+        }
+    }
+
+    // The exception's message can quote the reply, so only its type is kept.
+    private fun unparseable(method: String, e: Exception): String =
+        "$method: the desktop's reply does not parse (${e.javaClass.simpleName})"
 
     /**
      * Resolves and checks the endorsement key certificate for [csr].

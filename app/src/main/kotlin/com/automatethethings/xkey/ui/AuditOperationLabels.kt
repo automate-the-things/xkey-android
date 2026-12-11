@@ -99,13 +99,18 @@ object AuditOperationLabels {
         AuditOperationType.APP_SEALED -> R.string.audit_log_op_app_sealed
         AuditOperationType.APP_UNSEALED -> R.string.audit_log_op_app_unsealed
         AuditOperationType.APP_SEAL_MOVE_INCOMPLETE -> R.string.audit_log_op_app_seal_move_incomplete
+        AuditOperationType.POLICY_APPLIED -> R.string.audit_log_op_policy_applied
+        AuditOperationType.POLICY_REFUSED -> R.string.audit_log_op_policy_refused
+        AuditOperationType.POLICY_KEY_ROTATED -> R.string.audit_log_op_policy_key_rotated
+        AuditOperationType.POLICY_PIN_REPLACED -> R.string.audit_log_op_policy_pin_replaced
     }
 
     /** The refusals the audit screen colors as a warning. */
     val refusalTypes: Set<AuditOperationType> = setOf(
         AuditOperationType.PAIRING_DENIED,
         AuditOperationType.POLICY_DENIED,
-        AuditOperationType.BIOMETRIC_FAILURE
+        AuditOperationType.BIOMETRIC_FAILURE,
+        AuditOperationType.POLICY_REFUSED
     )
 
     /** The operation types the audit screen offers as filter chips, in order. */
@@ -118,7 +123,8 @@ object AuditOperationLabels {
         AuditOperationType.CONNECTION_ESTABLISHED,
         AuditOperationType.PAIRING_DENIED,
         AuditOperationType.POLICY_DENIED,
-        AuditOperationType.BIOMETRIC_FAILURE
+        AuditOperationType.BIOMETRIC_FAILURE,
+        AuditOperationType.POLICY_REFUSED
     )
 
     /** The operation types with no filter chip; a new type goes here or in [filterTypes]. */
@@ -185,7 +191,10 @@ object AuditOperationLabels {
         AuditOperationType.APP_LOCKED_REQUEST_ALLOWED,
         AuditOperationType.APP_SEALED,
         AuditOperationType.APP_UNSEALED,
-        AuditOperationType.APP_SEAL_MOVE_INCOMPLETE
+        AuditOperationType.APP_SEAL_MOVE_INCOMPLETE,
+        AuditOperationType.POLICY_APPLIED,
+        AuditOperationType.POLICY_KEY_ROTATED,
+        AuditOperationType.POLICY_PIN_REPLACED
     )
 
     /** The entries of one operation type, or every entry when [type] is null. */
