@@ -52,6 +52,9 @@ Wire-coupled to go-xkms through the pairing contract (Noise-XX + JSON-RPC), not 
 - **app-lock-memory-wipe** — L2: nothing secret shown while locked, in-memory secrets wiped on lock, `FLAG_SECURE` on secret screens, desktop reads of stored secrets refused while locked — [docs/app-lock/](docs/app-lock/), [#456](../../issues/456), PR #486 — done
 - **policy-carriers** — E4: managed configuration and user import — [docs/enterprise-policy/](docs/enterprise-policy/), [#449](../../issues/449), PR #553 — done
 - **policy-desktop-push** — E5: signed policy pushed from a paired desktop — [docs/enterprise-policy/](docs/enterprise-policy/), [#450](../../issues/450), PR #552 — done
+- **tcp-adb-gate** — T1: TCP pairing server stopped while USB debugging is off; default stays off — [docs/enterprise-policy/](docs/enterprise-policy/), [#441](../../issues/441), PR #495 — done
+- **app-seal** — L3: seal state and unseal with the device credential — [docs/app-lock/](docs/app-lock/), [#457](../../issues/457), PR #496 — done
+- **app-lock-policy** — L4: lock and seal policy fields — [docs/app-lock/](docs/app-lock/), [#458](../../issues/458), PR #532, PR #545, PR #569 — done
 
 Release-readiness checklist for [Dev complete](../../milestone/23), done; none of these is a SPEC.md feature:
 
@@ -82,7 +85,6 @@ None.
 
 Designed, not started: work begins only after the testing of the current work above is complete. In order; no issue yet.
 
-- **tcp-adb-gate** — T1: TCP pairing server stopped while USB debugging is off; default stays off — [docs/enterprise-policy/](docs/enterprise-policy/) — planned
 - **desktop-tcp-opt-in** — T2: desktop relay and TCP transport explicitly opt-in, with a policy lock — [docs/enterprise-policy/](docs/enterprise-policy/) — planned: desktop side
 - **usb-host-probe** — U1: USB mode of the desktop conformance probe and a udev rule for the AOA IDs — [docs/enterprise-policy/](docs/enterprise-policy/) — planned: desktop side
 - **usb-live-run** — U2: live AOA run on a dedicated test phone — [docs/enterprise-policy/](docs/enterprise-policy/) — planned: needs U1
@@ -94,8 +96,6 @@ Designed, not started: work begins only after the testing of the current work ab
 - **oidc-dpop-signer** — O2: DPoP proofs through a generic signer, TPM DPoP key on the desktop — [docs/oidc/](docs/oidc/) — planned: depends on the desktop project's DPoP signer change
 - **oidc-phone-dpop-key** — O3: StrongBox DPoP key on the phone for refresh-time proofs — [docs/oidc/](docs/oidc/) — planned: depends on the desktop project's DPoP signer change (O2)
 - **oidc-phone-gated-refresh** — O4: optional refresh token wrapped to a phone key — [docs/oidc/](docs/oidc/) — planned: on demand only
-- **app-seal** — L3: seal state and unseal with the device credential — [docs/app-lock/](docs/app-lock/), [#457](../../issues/457), PR #496 — done
-- **app-lock-policy** — L4: lock and seal policy fields — [docs/app-lock/](docs/app-lock/) — planned: needs E1
 
 ## Later
 
