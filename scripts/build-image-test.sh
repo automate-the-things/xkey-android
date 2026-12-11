@@ -10,8 +10,9 @@ FAILED=0
 mkdir -p "${T}/bin"
 # docker: state under $S. names/<ref, / as %> = the ID that name points at;
 # ids = every image ID built; log = builds and tags, one line each;
-# argv = each build's whole command line; apt_proxy = what each build's
-# apt_proxy secret holds, read from its source as BuildKit would.
+# argv = each build's whole command line; apt_proxy, goproxy, npm_registry =
+# what each build's secret of that id holds, read from its source as BuildKit
+# would.
 cat > "${T}/bin/docker" << 'EOF'
 #!/usr/bin/env bash
 S=${STUB_STATE:?}
@@ -34,9 +35,10 @@ build)
 	echo "${target}:${bargs}" >> "${S}/buildargs"
 	echo "${target}:${argv}" >> "${S}/argv"
 	while IFS= read -r sec; do
+		sid=${sec%%,*} sid=${sid#id=}
 		case ${sec} in
-		id=apt_proxy,env=*) e=${sec#id=apt_proxy,env=}; echo "${target}:${!e:-}" >> "${S}/apt_proxy" ;;
-		id=apt_proxy,src=*) echo "${target}:$(cat "${sec#id=apt_proxy,src=}")" >> "${S}/apt_proxy" ;;
+		*,env=*) e=${sec#*,env=}; echo "${target}:${!e:-}" >> "${S}/${sid}" ;;
+		*,src=*) echo "${target}:$(cat "${sec#*,src=}")" >> "${S}/${sid}" ;;
 		esac
 	done <<< "${secrets}"
 	[ -z "${STUB_BUILD_FAIL:-}" ] || { echo "ERROR: failed to solve: stub" >&2; exit 1; }
@@ -67,7 +69,7 @@ build)
 tag)
 	src=$1 dst=$2
 	case ${src} in
-	sha256:*) grep -qxF "${src}" "${S}/ids" || exit 1; id=${src} ;;
+	sha256:*) grep -qxF "${src}" "${S}/ids" && ! grep -qxF "${src}" "${S}/gone" || exit 1; id=${src} ;;
 	*) [ -e "$(f "${src}")" ] || exit 1; id=$(cat "$(f "${src}")") ;;
 	esac
 	# The first STUB_TAG_FAILS tries fail: STUB_TAG_ERR=exists as a concurrent
@@ -93,12 +95,18 @@ image)
 		[ "$1" != -f ] || { fmt=$2; shift 2; }
 		ref=$1
 		case ${ref} in
-		sha256:*) grep -qxF "${ref}" "${S}/ids" || exit 1; id=${ref} ;;
-		*) [ -e "$(f "${ref}")" ] || exit 1; id=$(cat "$(f "${ref}")") ;;
+		sha256:*) grep -qxF "${ref}" "${S}/ids" && ! grep -qxF "${ref}" "${S}/gone" || exit 1; id=${ref} ;;
+		*) [ -e "$(f "${ref}")" ] || { echo "Error response from daemon: No such image: ${ref}" >&2; exit 1; }; id=$(cat "$(f "${ref}")") ;;
 		esac
 		[ -z "${fmt}" ] || echo "${id}"
 		;;
-	rm) rm "$(f "$1")" ;;
+	# Removing an image's last name deletes the image (no container here).
+	rm)
+		[ -e "$(f "$1")" ] || { echo "Error response from daemon: No such image: $1" >&2; exit 1; }
+		id=$(cat "$(f "$1")")
+		rm "$(f "$1")"
+		grep -rqxF "${id}" "${S}/names" || echo "${id}" >> "${S}/gone"
+		;;
 	*) echo "stub docker: unexpected image ${sub}" >&2; exit 99 ;;
 	esac
 	;;
@@ -108,12 +116,16 @@ EOF
 chmod +x "${T}/bin/docker"
 
 S="${T}/state"
+# A make with no IMAGE_ID_DIR of its own records here, not in the checkout's
+# build/image-ids, so no recorded ID outlives this run (reset clears it).
+export IMAGE_ID_DIR="${T}/ids-default"
 reset() {
 	rm -rf "${S}" "${T}"/ids-* "${T}"/out-*
 	mkdir -p "${S}/names"
 	: > "${S}/ids"
 	: > "${S}/log"
 	: > "${S}/tagtries"
+	: > "${S}/gone"
 }
 
 # stub <command...>: the command against the stub docker.
@@ -144,6 +156,7 @@ eq() { [ "$1" = "$2" ]; }
 ne() { [ "$1" != "$2" ]; }
 is_id() { [[ $1 =~ ^sha256:[0-9a-f]{64}$ ]]; }
 built() { grep -qxF "$1" "${S}/ids"; }
+alive() { built "$1" && ! grep -qxF "$1" "${S}/gone"; }
 names_of() { ls "${S}/names" | tr '%' '/' | sort | tr '\n' ' '; }
 present() { grep -rqxF "$1" "${S}/names"; }
 tag_id() { cat "${S}/names/${1//\//%}" 2> /dev/null || true; }
@@ -218,23 +231,90 @@ check "apk: the toolchain build ran" grep -q '^toolchain:' "${S}/buildargs"
 check "apt: the integration build takes APT_INDEX_SUM" grep -q '^integration:.* APT_INDEX_SUM=aptsum1' "${S}/buildargs"
 check "apt: the toolchain build does not" eq "$(grep -c '^toolchain:.*APT_INDEX_SUM' "${S}/buildargs" || true)" 0
 
-# The apt cache's address (DEVCACHE_APT_PROXY, from the environment or the
-# make command line) reaches both builds as the apt_proxy BuildKit secret,
-# never as a build argument and never on docker's command line: a build
-# argument is recorded in the image history (the header comment of
+# The cache addresses (DEVCACHE_APT_PROXY, DEVCACHE_GOPROXY and
+# DEVCACHE_NPM_REGISTRY, from the environment or the make command line) reach
+# both builds as the apt_proxy, goproxy and npm_registry BuildKit secrets, never
+# as build arguments and never on docker's command line: a build argument is
+# recorded in the image history (the header comment of
 # build/docker/devcontainer/Dockerfile).
-APT_CACHE=http://apt-cache.invalid:3142
+APT_CACHE=http://apt-cache.example.invalid:3142
+GO_CACHE=http://go-cache.example.invalid
+NPM_CACHE=http://npm-cache.example.invalid
 reset
-stub DEVCACHE_APT_PROXY="${APT_CACHE}" make -s -C "${ROOT}" docker-build-it IT_IMAGE="${IT}" > "${T}/out-a" 2>&1 || true
-stub make -s -C "${ROOT}" docker-build-toolchain DEVCACHE_APT_PROXY="${APT_CACHE}" > "${T}/out-b" 2>&1 || true
+stub DEVCACHE_APT_PROXY="${APT_CACHE}" DEVCACHE_GOPROXY="${GO_CACHE}" DEVCACHE_NPM_REGISTRY="${NPM_CACHE}" \
+	make -s -C "${ROOT}" docker-build-it IT_IMAGE="${IT}" > "${T}/out-a" 2>&1 || true
+stub make -s -C "${ROOT}" docker-build-toolchain DEVCACHE_APT_PROXY="${APT_CACHE}" \
+	DEVCACHE_GOPROXY="${GO_CACHE}" DEVCACHE_NPM_REGISTRY="${NPM_CACHE}" > "${T}/out-b" 2>&1 || true
 check "apt proxy: the integration build's apt_proxy secret holds DEVCACHE_APT_PROXY" grep -qxF "integration:${APT_CACHE}" "${S}/apt_proxy"
 check "apt proxy: the toolchain build's apt_proxy secret holds DEVCACHE_APT_PROXY" grep -qxF "toolchain:${APT_CACHE}" "${S}/apt_proxy"
-check "apt proxy: no build argument names it" eq "$(grep -c 'APT_PROXY' "${S}/buildargs" || true)" 0
-check "apt proxy: no docker argument carries the address" eq "$(grep -cF "${APT_CACHE#http://}" "${S}/argv" || true)" 0
-check "apt proxy: both builds ran" eq "$(wc -l < "${S}/argv")" 2
+check "goproxy: the integration build's goproxy secret holds DEVCACHE_GOPROXY" grep -qxF "integration:${GO_CACHE}" "${S}/goproxy"
+check "goproxy: the toolchain build's goproxy secret holds DEVCACHE_GOPROXY" grep -qxF "toolchain:${GO_CACHE}" "${S}/goproxy"
+check "npm registry: the integration build's npm_registry secret holds DEVCACHE_NPM_REGISTRY" \
+	grep -qxF "integration:${NPM_CACHE}" "${S}/npm_registry"
+check "npm registry: the toolchain build's npm_registry secret holds DEVCACHE_NPM_REGISTRY" \
+	grep -qxF "toolchain:${NPM_CACHE}" "${S}/npm_registry"
+check "cache: no build argument names a cache" eq "$(grep -cE 'PROXY|REGISTRY' "${S}/buildargs" || true)" 0
+check "cache: no docker argument carries an address" eq "$(grep -c 'example\.invalid' "${S}/argv" || true)" 0
+check "cache: both builds ran" eq "$(wc -l < "${S}/argv")" 2
 reset
-stub env -u DEVCACHE_APT_PROXY make -s -C "${ROOT}" docker-build-toolchain > "${T}/out-a" 2>&1 || true
+stub env -u DEVCACHE_APT_PROXY -u DEVCACHE_GOPROXY -u DEVCACHE_NPM_REGISTRY \
+	make -s -C "${ROOT}" docker-build-toolchain > "${T}/out-a" 2>&1 || true
+check "cache: the build runs with none set" grep -q '^toolchain:' "${S}/buildargs"
 check "apt proxy: unset, the secret is empty" grep -qxF "toolchain:" "${S}/apt_proxy"
+check "goproxy: unset, the secret is empty" grep -qxF "toolchain:" "${S}/goproxy"
+check "npm registry: unset, the secret is empty" grep -qxF "toolchain:" "${S}/npm_registry"
+reset
+stub env -u DEVCACHE_NPM_REGISTRY DEVCACHE_APT_PROXY="${APT_CACHE}" DEVCACHE_GOPROXY="${GO_CACHE}" \
+	make -s -C "${ROOT}" docker-build-toolchain > "${T}/out-a" 2>&1 || true
+check "npm registry: DEVCACHE_NPM_REGISTRY unset, its secret is empty" grep -qxF "toolchain:" "${S}/npm_registry"
+check "cache: the other secrets still hold theirs without it" grep -qxF "toolchain:${APT_CACHE}" "${S}/apt_proxy"
+check "cache: goproxy still holds its own without it" grep -qxF "toolchain:${GO_CACHE}" "${S}/goproxy"
+
+# A daemon other jobs share (self-hosted runners). Job a, of a merge queue run
+# (class mq, the pr namespace), builds the integration image; before it reads
+# the image's ID, another job on the daemon removes or moves the tag. Job a
+# still gets the ID its own build wrote, and that image is still there.
+ITQ=$(IMAGE_NAMESPACE=pr make -s -C "${ROOT}" it-image)
+# shared <what> <command...>: job a's build, the command (another job, run
+# from the checkout), then a's `make -s it-image-id`; sets ID_A, a's build.
+shared() {
+	local what=$1 rc=0 got
+	shift
+	reset
+	stub IMAGE_NAMESPACE=pr CI_CACHE_CLASS=mq make -s -C "${ROOT}" docker-build-it IT_IMAGE="${ITQ}" \
+		IMAGE_ID_DIR="${T}/ids-a" > "${T}/out-a" 2>&1 || rc=$?
+	ID_A=$(tail -n 1 "${S}/ids")
+	check "shared daemon, ${what}: job a's build succeeds" eq "${rc}" 0
+	check "shared daemon, ${what}: the tag names job a's build" eq "$(tag_id "${ITQ}")" "${ID_A}"
+	(cd "${ROOT}" && stub "$@") > "${T}/out-b" 2>&1 || true
+	got=$(stub IMAGE_NAMESPACE=pr CI_CACHE_CLASS=mq make -s -C "${ROOT}" it-image-id IT_IMAGE="${ITQ}" \
+		IMAGE_ID_DIR="${T}/ids-a" 2>&1 || true)
+	check "shared daemon, ${what}: job a gets its own build's ID (got: ${got})" eq "${got}" "${ID_A}"
+}
+# The failure seen in a merge queue run: a sibling job's take step
+# (ci-image-cache.sh pull it, class mq) found the tag held and removed it.
+shared "a merge queue job's take step finds the tag held" \
+	env IMAGE_NAMESPACE=pr CI_CACHE_CLASS=mq GITHUB_SERVER_URL=https://github.com GITHUB_REPOSITORY=org/repo \
+	IMAGE_ID_DIR="${T}/ids-b" scripts/ci-image-cache.sh pull it
+check "shared daemon, take step: job a's image is still on the daemon" alive "${ID_A}"
+check "shared daemon, take step: the tag still names job a's build" eq "$(tag_id "${ITQ}")" "${ID_A}"
+check "shared daemon, take step: it removes nothing" eq "$(grep -c '' "${S}/gone")" 0
+# A merge queue job builds the same tag and points it at its own build.
+shared "another job builds the same tag" \
+	env IMAGE_NAMESPACE=pr CI_CACHE_CLASS=mq make -s docker-build-it IT_IMAGE="${ITQ}" IMAGE_ID_DIR="${T}/ids-b"
+check "shared daemon, another build: it does not keep the held tag in a merge queue run" ne "$(tag_id "${ITQ}")" "${ID_A}"
+check "shared daemon, another build: job a's image is still on the daemon" alive "${ID_A}"
+check "shared daemon, another build: job b's ID is its own build's" eq "$(cat "${T}/ids-b/it.iid")" "$(tag_id "${ITQ}")"
+# Anything removes the tag outright: job a still gets its own ID, not an error.
+shared "the tag is removed" docker image rm "${ITQ}"
+
+# A pull request job keeps the tag its daemon holds and records that ID.
+reset
+echo sha256:held > "${S}/names/${ITQ//\//%}"
+echo sha256:held >> "${S}/ids"
+stub IMAGE_NAMESPACE=pr CI_CACHE_CLASS=pr make -s -C "${ROOT}" docker-build-it IT_IMAGE="${ITQ}" IMAGE_ID_DIR="${T}/ids-a" > "${T}/out-a" 2>&1 || true
+check "pr class: keeps the held tag (no build)" eq "$(grep -c '' "${S}/log")" 1
+check "pr class: records the held ID" eq "$(cat "${T}/ids-a/it.iid" 2> /dev/null)" sha256:held
 
 # retag <fails> <exists|other> [--keep-name]: only `already exists` is retried, up to 5 tries; sets RC, ID and TRIES.
 retag() {
@@ -267,6 +347,45 @@ for keep in "" --keep-name; do
 	check "retag: ${k}another error: one try" eq "${TRIES}" 1
 	check "retag: ${k}another error: the build's own name stays only with --keep-name" eq "$(ls "${S}/names" | wc -l)" "${kept}"
 done
+
+# image-history-check.sh against a stub docker whose history and inspect print
+# STUB_HISTORY and STUB_INSPECT.
+mkdir -p "${T}/hist-bin"
+cat > "${T}/hist-bin/docker" << 'EOF'
+#!/usr/bin/env bash
+case $1 in
+history) printf '%s\n' "${STUB_HISTORY:-}" ;;
+inspect) printf '%s\n' "${STUB_INSPECT:-[{}]}" ;;
+*) echo "stub docker: unexpected $1" >&2; exit 99 ;;
+esac
+EOF
+chmod +x "${T}/hist-bin/docker"
+unsets=()
+for n in $(compgen -v DEVCACHE_ || true); do unsets+=(-u "${n}"); done
+# hcheck <VAR=value...>: the check on one image with only the given DEVCACHE_* set; sets RC.
+hcheck() {
+	RC=0
+	env "${unsets[@]}" PATH="${T}/hist-bin:${PATH}" "$@" "${ROOT}/scripts/image-history-check.sh" img:1 > "${T}/hout" 2>&1 || RC=$?
+}
+apt_run="RUN /bin/bash -euo pipefail -c if [ -s /run/secrets/apt_proxy ]; then printf 'Acquire::http::Proxy \"%s\";\\n' \"\$(cat /run/secrets/apt_proxy)\" > /etc/apt/apt.conf.d/01proxy; fi"
+addr=http://cache.example.invalid:3142
+hcheck STUB_HISTORY="${apt_run}"
+check "history: an apt step reading a secret mount passes" eq "${RC}" 0
+hcheck STUB_HISTORY="${apt_run}" DEVCACHE_APT_PROXY="${addr}" DEVCACHE_NPM_REGISTRY=http://npm.example.invalid
+check "history: set cache addresses absent from the image pass" eq "${RC}" 0
+hcheck STUB_HISTORY="|1 APT_PROXY=${addr} /bin/sh -c apt-get update" DEVCACHE_APT_PROXY="${addr}"
+check "history: a proxy build arg fails" eq "${RC}" 1
+check "history: names the marker" grep -q 'history holds APT_PROXY' "${T}/hout"
+check "history: names the variable whose value it found" grep -q 'history holds the value of DEVCACHE_APT_PROXY' "${T}/hout"
+check "history: never prints the address" eq "$(grep -c 'example.invalid' "${T}/hout" || true)" 0
+hcheck STUB_HISTORY="RUN echo 'Acquire::http::Proxy \"${addr}\";' > /etc/apt/apt.conf.d/01proxy"
+check "history: a literal apt proxy line fails" eq "${RC}" 1
+hcheck STUB_HISTORY="${apt_run}" STUB_INSPECT='[{"Config":{"Env":["GOPROXY=http://go.example.invalid"]}}]'
+check "config: a GOPROXY in ENV fails" eq "${RC}" 1
+hcheck STUB_HISTORY="${apt_run}" STUB_INSPECT='[{"Config":{"Env":["NPM=http://npm.example.invalid"]}}]' DEVCACHE_NPM_REGISTRY=http://npm.example.invalid
+check "config: a cache address under another name fails" eq "${RC}" 1
+hcheck STUB_HISTORY="${apt_run}" STUB_INSPECT='[{"Config":{"Labels":{"apt":"/etc/apt/apt.conf.d/01proxy"}}}]'
+check "config: 01proxy fails" eq "${RC}" 1
 
 if [ "${FAILED}" != 0 ]; then
 	echo "build-image-test: FAILED"

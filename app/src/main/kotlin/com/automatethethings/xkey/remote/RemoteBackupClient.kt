@@ -15,11 +15,15 @@
 package com.automatethethings.xkey.remote
 
 import android.util.Log
+import com.automatethethings.xkey.enterprise.EffectivePolicy
+import com.automatethethings.xkey.enterprise.EnterprisePolicyGate
 import com.automatethethings.xkey.protocol.MethodNames
 import com.automatethethings.xkey.protocol.Request
 import com.automatethethings.xkey.protocol.Response
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.withTimeout
 import org.json.JSONArray
 import org.json.JSONException
@@ -54,14 +58,28 @@ import java.util.concurrent.atomic.AtomicLong
  *
  * Requires an active paired connection: [messageSender] and [messageRouter]
  * are the live transport's, the same send path [RemoteSyncClient] uses.
+ *
+ * ## Enterprise policy
+ *
+ * [createBackup] obeys the enterprise policy in [enterprisePolicy] through
+ * [EnterprisePolicyGate], the gate the inbound handlers use: when
+ * `phone_allow_desktop_backup` is false, or the policy cannot be read, it is
+ * refused with [com.automatethethings.xkey.enterprise.PolicyLockedException]
+ * and one POLICY_DENIED audit row before any request is sent. A caller that
+ * passes no policy gets an unreadable one, so a backup it starts fails
+ * closed. [restoreBackup] and [listBackups] make no backup and are not gated.
  */
 class RemoteBackupClient(
     desktop: ConnectedDesktop,
-    private val requestTimeoutMs: Long = 60_000L
+    private val requestTimeoutMs: Long = 60_000L,
+    enterprisePolicy: Flow<EffectivePolicy> = flowOf(EffectivePolicy.Unreadable)
 ) {
     /** Bound to [desktop]'s connection: a reply-awaiting call never reaches another desktop. */
     private val messageSender: MessageSender = desktop.sender
     private val messageRouter: BidirectionalMessageRouter = desktop.router
+
+    /** Refuses a backup the policy forbids, writing the one POLICY_DENIED row itself. */
+    private val policyGate = EnterprisePolicyGate(enterprisePolicy)
 
     /** Which stores a backup carries. At least one must be true. */
     data class Include(
@@ -122,6 +140,9 @@ class RemoteBackupClient(
      *
      * [password] is zeroed before this returns, whatever the outcome.
      *
+     * @throws com.automatethethings.xkey.enterprise.PolicyLockedException
+     *   before any request is sent when the enterprise policy forbids desktop
+     *   backups or cannot be read; one POLICY_DENIED row is written.
      * @throws RemoteBackupException.EmptyPassword before any request is sent
      *   when [password] is empty.
      * @throws RemoteBackupException.NothingSelected before any request is
@@ -131,6 +152,7 @@ class RemoteBackupClient(
      */
     suspend fun createBackup(password: CharArray, include: Include, label: String): CreateResult {
         try {
+            policyGate.checkDesktopBackup()
             if (password.isEmpty()) throw RemoteBackupException.EmptyPassword()
             if (!include.any) throw RemoteBackupException.NothingSelected()
             val params = JSONObject()

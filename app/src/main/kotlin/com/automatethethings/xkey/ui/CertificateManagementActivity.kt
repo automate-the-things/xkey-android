@@ -55,7 +55,6 @@ import com.automatethethings.xkey.ca.AndroidCA
 import com.automatethethings.xkey.ca.CertificateEntity
 import com.automatethethings.xkey.ca.CertificateProfile
 import com.automatethethings.xkey.crypto.KeystoreManager
-import com.automatethethings.xkey.crypto.createKeyAndCommit
 import com.automatethethings.xkey.storage.KeyPolicyStore
 import com.automatethethings.xkey.storage.dao.deleteKeyAndMaterial
 import com.automatethethings.xkey.storage.XKeyDatabase
@@ -144,6 +143,13 @@ class CertificateManagementActivity : AppCompatActivity() {
     private val keystoreManager by lazy { KeystoreManager(this) }
     private val keyDao by lazy { XKeyDatabase.getInstance(this).keyDao() }
     private val keyPolicyStore by lazy { KeyPolicyStore.of(XKeyDatabase.getInstance(this), keystoreManager) }
+
+    /** The enterprise policy's key creation locks over the signing key an issuance makes. */
+    private val policyGate by lazy {
+        com.automatethethings.xkey.enterprise.EnterprisePolicyGate(
+            com.automatethethings.xkey.enterprise.enterprisePolicyFlow(this)
+        )
+    }
 
     // -------------------------------------------------------------------------
     // UI Components
@@ -1170,38 +1176,37 @@ class CertificateManagementActivity : AppCompatActivity() {
                 val keystoreAlias = KeystoreManager.generalKeyAlias(keyId)
                 // In the store's one serialisation of this id's key material
                 // (#193 r8): the key, its row and its audit entry as one step,
-                // so a key whose row is not stored is not left behind.
+                // so a key whose row is not stored is not left behind. The
+                // enterprise policy's creation locks run before the key is
+                // made and before its row is stored; a refusal shows below as
+                // any other issuance error.
                 val publicKeyDer = keyPolicyStore.withKeyMaterial(keyId, com.automatethethings.xkey.storage.keyMaterialDeleter(this@CertificateManagementActivity, keystoreManager)) { held ->
-                    createKeyAndCommit(
+                    createCertificateSigningKey(
+                        policyGate,
+                        keystoreManager,
+                        keyId,
                         held,
-                        generate = {
+                        insertRow = { publicKeyDer ->
+                            val keyEntity = KeyEntity(
+                                keyId = keyId,
+                                keyType = "signing",
+                                algorithm = CERTIFICATE_KEY_ALGORITHM,
+                                label = "$cn (${profile.display})",
+                                publicKeyDer = publicKeyDer,
+                                keySizeBits = 256,
+                                biometricRequired = false,
+                                source = "local"
+                            )
                             withContext(Dispatchers.IO) {
-                                keystoreManager.generateKeyForAlgorithm(keyId, "ES256", -1)
+                                keyDao.insert(keyEntity)
                             }
                         },
-                        discard = { keystoreManager.discardGeneratedKey(keystoreAlias) },
-                        commit = { publicKeyDer ->
-                    val keyEntity = KeyEntity(
-                        keyId = keyId,
-                        keyType = "signing",
-                        algorithm = "ES256",
-                        label = "$cn (${profile.display})",
-                        publicKeyDer = publicKeyDer,
-                        keySizeBits = 256,
-                        biometricRequired = false,
-                        source = "local"
-                    )
-                    withContext(Dispatchers.IO) {
-                        keyDao.insert(keyEntity)
-                    }
-                            publicKeyDer
-                        },
-                        audit = {
+                        auditKeyCreated = {
                             com.automatethethings.xkey.audit.AuditLogger.logKeyCreated(
                                 keyId = keyId,
                                 keyLabel = "$cn (${profile.display})",
                                 keyType = "signing",
-                                algorithm = "ES256",
+                                algorithm = CERTIFICATE_KEY_ALGORITHM,
                                 strongBox = runCatching { keystoreManager.generalKeySecurityLevel(keyId) }.getOrNull() ==
                                     com.automatethethings.xkey.crypto.KeySecurityLevel.STRONGBOX
                             )

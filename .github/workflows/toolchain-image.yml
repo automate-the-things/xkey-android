@@ -73,6 +73,9 @@ jobs:
         env:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           IMAGE_ID_DIR: ${{ runner.temp }}/image-ids
+          DEVCACHE_APT_PROXY: ${{ runner.environment == 'self-hosted' && secrets.DEVCACHE_APT_PROXY || '' }}
+          DEVCACHE_GOPROXY: ${{ runner.environment == 'self-hosted' && secrets.DEVCACHE_GOPROXY || '' }}
+          DEVCACHE_NPM_REGISTRY: ${{ runner.environment == 'self-hosted' && secrets.DEVCACHE_NPM_REGISTRY || '' }}
         run: scripts/ci-image-cache.sh publish
 
       - name: Tear down

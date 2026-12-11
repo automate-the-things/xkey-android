@@ -21,7 +21,9 @@ import android.util.Log
 import com.automatethethings.xkey.protocol.RequestHandler
 import com.automatethethings.xkey.settings.InMemorySharedPreferences
 import com.automatethethings.xkey.settings.PairedDeviceRepository
+import com.automatethethings.xkey.ble.NoiseInitiatorSession
 import com.automatethethings.xkey.transport.DesktopPeer
+import com.automatethethings.xkey.transport.StreamMessageFraming
 import io.mockk.clearMocks
 import io.mockk.coEvery
 import io.mockk.every
@@ -29,11 +31,13 @@ import io.mockk.mockk
 import io.mockk.mockkStatic
 import com.automatethethings.xkey.testing.releaseMocks
 import io.mockk.verify
+import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.SocketTimeoutException
+import java.security.SecureRandom
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
@@ -49,6 +53,7 @@ import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
 import org.junit.After
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
@@ -155,17 +160,35 @@ class TcpHsmServerHandshakeTimeoutTest {
         // desktop waits in the backlog and can be accepted the moment the
         // silent peer is cut.
         queueDeadlines(DEADLINE_MS, PAIRING_DEADLINE_MS)
-        val silentSocket = Socket(InetAddress.getLoopbackAddress(), port)
+        // Everything the silent peer sends, built before it connects: its
+        // identity frame, then a frame header promising 48 bytes of msg1 and
+        // one of them. It goes out in one write as the socket connects, so
+        // none of the peer's own steps has to fit inside the deadline.
+        val identityKey = NoiseInitiatorSession(ByteArray(32).also { SecureRandom().nextBytes(it) })
+            .getLocalStaticPublicKey()
+        val quietBytes = ByteArrayOutputStream().apply {
+            StreamMessageFraming.writeMessage(this, byteArrayOf(0x01) + identityKey)
+            write(byteArrayOf(0x00, 0x30, 0x01))
+        }.toByteArray()
+        // Read before the connect, as the server starts the deadline only
+        // after it accepts: read after it, a test thread preempted between
+        // the connect and this read sees the cut early.
         val started = System.nanoTime()
-        val silent = DesktopPeer(silentSocket)
-        silent.exchangeIdentity()
-        // A frame header promising 48 bytes, and one of them.
-        silentSocket.getOutputStream().apply { write(byteArrayOf(0x00, 0x30, 0x01)); flush() }
+        val silentSocket = Socket(InetAddress.getLoopbackAddress(), port)
+        silentSocket.getOutputStream().apply { write(quietBytes); flush() }
 
         // Connected now, so it waits in the backlog behind the silent peer.
         val next = DesktopPeer(Socket(InetAddress.getLoopbackAddress(), port))
         repo.addDevice(next.publicKeyHex, "desktop")
 
+        // The phone acks the identity, unless its deadline ran out first.
+        silentSocket.soTimeout = TIMEOUT_MS.toInt()
+        val ack = try {
+            StreamMessageFraming.readMessage(silentSocket.getInputStream())
+        } catch (e: IOException) {
+            null
+        }
+        if (ack != null) assertArrayEquals("identity ack", byteArrayOf(0x00), ack)
         assertClosedByThePhone(silentSocket)
         val elapsedMs = (System.nanoTime() - started) / 1_000_000
         assertTrue("cut after ${elapsedMs} ms, before the deadline", elapsedMs >= DEADLINE_MS)
@@ -176,7 +199,7 @@ class TcpHsmServerHandshakeTimeoutTest {
         withTimeout(TIMEOUT_MS) { server.state.first { it is TcpHsmState.Connected } }
         assertTrue(next.request("system.ping").getJSONObject("result").getBoolean("ok"))
         assertTrue("a queued deadline was not taken", server.handshakeDeadlinesForTest.isEmpty())
-        silent.close()
+        silentSocket.close()
         server.closeAndAwaitListening(next)
     }
 
