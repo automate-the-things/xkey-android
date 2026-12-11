@@ -55,6 +55,9 @@ Wire-coupled to go-xkms through the pairing contract (Noise-XX + JSON-RPC), not 
 - **tcp-adb-gate** — T1: TCP pairing server stopped while USB debugging is off; default stays off — [docs/enterprise-policy/](docs/enterprise-policy/), [#441](../../issues/441), PR #495 — done
 - **app-seal** — L3: seal state and unseal with the device credential — [docs/app-lock/](docs/app-lock/), [#457](../../issues/457), PR #496 — done
 - **app-lock-policy** — L4: lock and seal policy fields — [docs/app-lock/](docs/app-lock/), [#458](../../issues/458), PR #532, PR #545, PR #569 — done
+- **key-algorithm-parity** — PIV RSA 3072/4096, `keySizeBits` on `local.generateKey`, P-521, RSA 3072, AES-192 and HMAC-SHA384 in Key Management, and the matching capabilities list; post-quantum keys are the pqc-keys row — [#333](../../issues/333), PR #336, PR #436 — done
+- **pqc-keys** — post-quantum ML-DSA-44/65/87 signing keys, software-held (wrapped by a Keystore key) or Android Keystore hardware-backed, over `local.generateKey`, `local.sign`, `local.getPublicKey`, `local.deleteKey`, `local.getCapabilities`, `local.piv*` and the Key Management and PIV dialogs; ML-KEM out of scope — [#338](../../issues/338), PR #339, PR #387, PR #420 — done
+- **ed25519-keys** — Ed25519 general keys in Android Keystore from API 33 (`EdDSA`); legacy software Ed25519 keys listed, refused for signing and deletable — [#390](../../issues/390), PR #400, PR #411 — done
 
 Release-readiness checklist for [Dev complete](../../milestone/23), done; none of these is a SPEC.md feature:
 
@@ -74,8 +77,7 @@ Release-readiness checklist for [Dev complete](../../milestone/23), done; none o
 
 - **fido2-phone-backend** — CTAP2 over BLE for `xkey fido2 --backend phone`; `local.listFido2Credentials` and `local.signFido2Assertion` over the paired Noise session ship today — [#281](../../issues/281) — in progress: CTAP2 over BLE built and unit tested, device verification left
 - **maintenance** — standing row for dependency updates and CI configuration; never gates a release (owner decision 1234) — [#317](../../issues/317)
-- **key-algorithm-parity** — PIV RSA 3072/4096, `keySizeBits` on `local.generateKey`, P-521, RSA 3072, AES-192 and HMAC-SHA384 in Key Management, and the matching capabilities list; post-quantum keys are the pqc-keys row — [#333](../../issues/333) — in progress: built and unit tested, device verification left
-- **pqc-keys** — post-quantum ML-DSA-44/65/87 signing keys, software-held (wrapped by a Keystore key) or Android Keystore hardware-backed, over `local.generateKey`, `local.sign`, `local.getPublicKey`, `local.deleteKey`, `local.getCapabilities`, `local.piv*` and the Key Management and PIV dialogs; ML-KEM out of scope — [#338](../../issues/338) — in progress: built and unit tested, device verification left
+- **trusted-computing-enrollment** — Android initiators for the TCG IDevID, credential-activation and quote methods of the go-xkms pairing wire contract — [#459](../../issues/459), PR #595 — in progress
 
 ## Next
 
@@ -104,7 +106,7 @@ Designed, not started: work begins only after the testing of the current work ab
 
 ## Future
 
-- **trusted-computing-enrollment** — Android initiators for the TCG IDevID, credential-activation and quote methods of the go-xkms pairing wire contract — no issue — blocked: not scheduled, dormant on both sides
+None.
 
 ## Dependencies
 
