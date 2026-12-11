@@ -1,8 +1,10 @@
 # Seconds each top-level JVM unit test class took in one full testDebugUnitTest
 # run, or in one run of every shard (nested classes summed into their top-level
-# class). app/build.gradle.kts
-# assigns the unit test shards from it; a class missing here keeps the hash
-# assignment. Regenerate after a full `make test` with `make unit-shard-weights`.
+# class). app/build.gradle.kts assigns the unit test shards from it; a class
+# missing here keeps the hash assignment. Regenerate after a full `make test`
+# with `make unit-shard-weights`. A class whose time swings with machine load
+# is weighed at its time on a busy machine, so its shard is not the slow one
+# there: PostPromptKeyUseRecheckTest is (about 300s idle, 620s busy).
 com.automatethethings.xkey.ApprovedSignerCallersTest	2.665
 com.automatethethings.xkey.StartupKeyDeletionReplayTest	8.006
 com.automatethethings.xkey.applock.LockWipeRegistryTest	13.263
@@ -349,7 +351,7 @@ com.automatethethings.xkey.protocol.PinOathHandlerErrorsTest	117.682
 com.automatethethings.xkey.protocol.PivHandlerTest	86.296
 com.automatethethings.xkey.protocol.PolicyDeniedAuditTest	49.522
 com.automatethethings.xkey.protocol.PostPromptChokePointTest	9.102
-com.automatethethings.xkey.protocol.PostPromptKeyUseRecheckTest	291.929
+com.automatethethings.xkey.protocol.PostPromptKeyUseRecheckTest	620.200
 com.automatethethings.xkey.protocol.PostPromptReplyAdmissionTest	33.796
 com.automatethethings.xkey.protocol.PostPromptSharingRecheckTest	141.236
 com.automatethethings.xkey.protocol.PromptKeyUseOrderTest	3.387

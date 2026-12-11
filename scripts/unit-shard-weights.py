@@ -36,9 +36,11 @@ WEIGHTS = os.path.join(ROOT, "scripts/testdata/unit-shard-weights.tsv")
 HEADER = """\
 # Seconds each top-level JVM unit test class took in one full testDebugUnitTest
 # run, or in one run of every shard (nested classes summed into their top-level
-# class). app/build.gradle.kts
-# assigns the unit test shards from it; a class missing here keeps the hash
-# assignment. Regenerate after a full `make test` with `make unit-shard-weights`.
+# class). app/build.gradle.kts assigns the unit test shards from it; a class
+# missing here keeps the hash assignment. Regenerate after a full `make test`
+# with `make unit-shard-weights`. A class whose time swings with machine load
+# is weighed at its time on a busy machine, so its shard is not the slow one
+# there: check those by hand after regenerating.
 """
 
 
