@@ -442,6 +442,65 @@ class TcgEnrollmentCeremonyTest {
         verify(exactly = 0) { pairedRepo.updateDeviceIDevID(any(), any(), any(), any(), any(), any()) }
     }
 
+    @Test
+    fun `with onboarding required a ceremony cancelled before enroll refuses and unpairs the desktop`() {
+        try {
+            runBlocking {
+                ceremony(
+                    SoftwareTpm(),
+                    failOn = mapOf(
+                        MethodNames.REMOTE_ACTIVATE_CREDENTIAL to kotlinx.coroutines.CancellationException("unpaired")
+                    ),
+                    onboardingRequired = true
+                ).run(DEVICE_KEY, DEVICE_NAME)
+            }
+            fail("the cancellation must propagate")
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            assertEquals("unpaired", e.message)
+        }
+
+        assertEquals(0, issued.size)
+        verify(exactly = 0) { enrolledRepo.enroll(any()) }
+        verify(exactly = 0) { enrolledRepo.removeDevice(any()) }
+        verify(exactly = 1) { pairedRepo.removeDevice(DEVICE_KEY) }
+        verify(exactly = 1) {
+            AuditLogger.logDeviceEnrollmentRefused(
+                deviceId = DEVICE_KEY,
+                deviceName = DEVICE_NAME,
+                refusalCase = any(),
+                detail = match { it.contains("did not complete") && it.contains("unpaired") }
+            )
+        }
+        verify(exactly = 1) { enrolledRepo.recordRefusal(match { it.deviceId == DEVICE_KEY }) }
+    }
+
+    @Test
+    fun `with onboarding required a desktop unpaired before enroll is refused and issued nothing`() {
+        try {
+            runBlocking {
+                ceremony(SoftwareTpm(), isCurrent = { false }, onboardingRequired = true).run(DEVICE_KEY, DEVICE_NAME)
+            }
+            fail("an unpaired desktop must not be enrolled")
+        } catch (e: PeerNotPairedException) {
+            // expected
+        }
+
+        assertEquals(0, issued.size)
+        assertNull(storeParams)
+        verify(exactly = 0) { enrolledRepo.enroll(any()) }
+        verify(exactly = 0) { enrolledRepo.removeDevice(any()) }
+        verify(exactly = 1) { pairedRepo.removeDevice(DEVICE_KEY) }
+        verify(exactly = 1) {
+            AuditLogger.logDeviceEnrollmentRefused(
+                deviceId = DEVICE_KEY,
+                deviceName = DEVICE_NAME,
+                refusalCase = any(),
+                detail = match { it.contains("did not complete") }
+            )
+        }
+        verify(exactly = 1) { enrolledRepo.recordRefusal(match { it.deviceId == DEVICE_KEY }) }
+    }
+
     // ---------------------------------------------------------------
     // Desktop error answers and unusable replies
     // ---------------------------------------------------------------

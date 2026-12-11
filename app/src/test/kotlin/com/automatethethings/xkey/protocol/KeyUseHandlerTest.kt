@@ -45,6 +45,7 @@ import io.mockk.mockkConstructor
 import io.mockk.mockkObject
 import io.mockk.mockkStatic
 import com.automatethethings.xkey.testing.releaseMocks
+import com.automatethethings.xkey.testing.unlockAppLockForTest
 import java.security.KeyStore
 import java.util.Base64
 import java.util.concurrent.atomic.AtomicReference
@@ -86,6 +87,7 @@ class KeyUseHandlerTest {
     val tmp = TemporaryFolder()
 
     private lateinit var handler: RequestHandler
+    private lateinit var context: Context
     private lateinit var keystore: KeystoreManager
     private lateinit var pairedDevices: PairedDeviceRepository
     private val inserted = mutableListOf<AuditLogEntity>()
@@ -213,7 +215,7 @@ class KeyUseHandlerTest {
             }
         }
 
-        val context = mockk<Context>(relaxed = true)
+        context = mockk<Context>(relaxed = true)
         every { context.filesDir } returns tmp.root
         every { context.applicationContext } returns context
         every { context.getSystemService(Context.KEYGUARD_SERVICE) } returns
@@ -701,6 +703,9 @@ class KeyUseHandlerTest {
 
     @Test
     fun `under a requirement every method but the exempt ones is refused before its handler runs`() = runTest {
+        // The table includes the stored-secret reads the app lock gates first;
+        // unlocked, each of them reaches the onboarding gate.
+        unlockAppLockForTest()
         trustedComputing = TrustedComputingSettingsData(enabled = true, requireTrustedIDevID = true)
         val methods = handler.methodNames
         val exempt = RequestHandler.ONBOARDING_EXEMPT_METHODS
@@ -709,7 +714,7 @@ class KeyUseHandlerTest {
         // method the gate lets through shows here whatever its params.
         val ran = mutableListOf<String>()
         handler = RequestHandler.withStandIns(
-            context = mockk(relaxed = true),
+            context = context,
             keystoreManager = keystore,
             biometricLauncher = null,
             sessionAuthManager = null,

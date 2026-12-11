@@ -80,9 +80,12 @@ enum class CertificateAuthoritySource {
  *                                 a trusted Initial Device Identifier (IDevID) certificate.
  * @property requireFullAttestation When true, require TCG_CSR_IDEVID enrollment with
  *                                   Endorsement Key (EK) verification for device onboarding.
- * @property trustNewDevices When true, allow first-time pairing with devices that
- *                           have not been previously trusted. When false, devices must
- *                           be pre-provisioned in the trust store.
+ * @property trustNewDevices When true, allow first-time pairing with desktops that
+ *                           have not paired before. When false, only desktops already
+ *                           paired may connect: a first-time pairing is refused before
+ *                           the prompt, on every transport and on connections the
+ *                           phone opens. The trust store holds CA certificates only,
+ *                           so a new desktop cannot be pre-provisioned there.
  *
  * The last three are enforced only while [enabled]; [TrustedComputingPolicy]
  * decides what each refuses.
