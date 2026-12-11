@@ -495,8 +495,18 @@
 # which build an image, free the disk the runner's preinstalled toolchains
 # hold only when less than 30 GiB is free, and Gradle
 # runs at most 4 workers (gradle.properties). Every job fits one runner, so
-# none is sharded. Each run gets fresh runners whose Docker daemon no other
-# job shares, so no job leases, locks or reaps images.
+# none is sharded. A GitHub-hosted runner's Docker daemon is its job's alone.
+# A self-hosted runner's is not: on the self-hosted pool (when runner
+# selection places a run there) the jobs of this run and of other
+# runs, pull requests included, share one long-lived daemon, its tags and its
+# build cache. So no job removes an image tag (another job may be about to
+# run it; ci-image-cache.sh only declines a held tag it does not trust), a
+# main or merge queue job never keeps a held tag (Makefile IMAGE_TRUST_CLASS),
+# and every job runs its images by the ID its own build or take step recorded
+# (IMAGE_ID_DIR, Makefile image_id), never by a second look at a tag another
+# job can move. No job leases, locks or reaps images; the stale-stack reaper
+# (scripts/reap-stale-ci-stacks.sh) is for a host's operator and removes only
+# images no container uses whose tag is hours old.
 #
 # Tiers. A pull request runs the fast tier: lint, build and the unit suite
 # with coverage (their own jobs), the repository's own gates (lint-gates) and
@@ -2531,8 +2541,8 @@ jobs:
       # build (an artifact, GitHub-hosted only: ruling 862), loaded and
       # refused unless its id is the builder's, then run by that id. A pool
       # job gets none: a pr job may use the tag its host holds; a main or mq
-      # job untags a held tag and builds the image below (ci-image-cache.sh
-      # v6). A handover that cannot be taken fails the build step below.
+      # job leaves a held tag alone and builds the image below, run by the ID
+      # its build wrote (ci-image-cache.sh v6). A handover that cannot be taken fails the build step below.
       - name: Download the run's integration image (v1.85.0)
         if: ${{ needs.integration-image.outputs.artifact != '' && runner.environment == 'github-hosted' }}
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
@@ -2666,8 +2676,8 @@ jobs:
       # build (an artifact, GitHub-hosted only: ruling 862), loaded and
       # refused unless its id is the builder's, then run by that id. A pool
       # job gets none: a pr job may use the tag its host holds; a main or mq
-      # job untags a held tag and builds the image below (ci-image-cache.sh
-      # v6). A handover that cannot be taken fails the build step below.
+      # job leaves a held tag alone and builds the image below, run by the ID
+      # its build wrote (ci-image-cache.sh v6). A handover that cannot be taken fails the build step below.
       - name: Download the run's integration image (v1.85.0)
         if: ${{ needs.integration-image.outputs.artifact != '' && runner.environment == 'github-hosted' }}
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0

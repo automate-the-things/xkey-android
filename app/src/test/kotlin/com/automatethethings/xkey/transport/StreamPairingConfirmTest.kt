@@ -18,6 +18,7 @@ package com.automatethethings.xkey.transport
 import android.content.Context
 import android.util.Log
 import com.automatethethings.xkey.audit.AuditLogger
+import com.automatethethings.xkey.ble.NewDevicePairingGate
 import com.automatethethings.xkey.ble.NoiseSession
 import com.automatethethings.xkey.ble.NoiseTestKeyStore
 import com.automatethethings.xkey.ble.PairingConfirmationCallback
@@ -26,8 +27,11 @@ import com.automatethethings.xkey.protocol.AttestTranscript
 import com.automatethethings.xkey.protocol.ErrorCodes
 import com.automatethethings.xkey.protocol.RequestHandler
 import com.automatethethings.xkey.protocol.TransportMethods
+import com.automatethethings.xkey.settings.CertificateAuthoritySource
 import com.automatethethings.xkey.settings.InMemorySharedPreferences
 import com.automatethethings.xkey.settings.PairedDeviceRepository
+import com.automatethethings.xkey.settings.TrustedComputingPolicy
+import com.automatethethings.xkey.settings.TrustedComputingSettingsData
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
@@ -44,6 +48,7 @@ import java.net.Socket
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.coroutines.EmptyCoroutineContext
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -68,7 +73,8 @@ import org.junit.Test
  * loopback socket against [DesktopPeer]: the user's decision table, the key
  * a desktop CLAIMS in its params against the key its handshake
  * AUTHENTICATES, and the PAIRING_REQUIRED answer every other request gets
- * before pairing, with its `id` and `generation` echoed.
+ * before pairing, with its `id` and `generation` echoed; and the new-device
+ * gate the TCP and USB transports put in front of the prompt.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class StreamPairingConfirmTest {
@@ -76,6 +82,10 @@ class StreamPairingConfirmTest {
     private companion object {
         const val TIMEOUT_MS = 10_000L
         const val DEVICE_NAME = "build-desktop"
+        val TC_ENABLED = TrustedComputingSettingsData(
+            enabled = true,
+            caSource = CertificateAuthoritySource.THIS_DEVICE,
+        )
     }
 
     private lateinit var context: Context
@@ -102,6 +112,7 @@ class StreamPairingConfirmTest {
         every { Log.e(any(), any<String>(), any()) } returns 0
         mockkObject(AuditLogger)
         every { AuditLogger.logDeviceUnpaired(any(), any()) } just runs
+        every { AuditLogger.logPairingDenied(any(), any(), any()) } just runs
         mainThread = Executors.newSingleThreadExecutor()
         Dispatchers.setMain(mainThread.asCoroutineDispatcher())
 
@@ -376,6 +387,83 @@ class StreamPairingConfirmTest {
         coVerify(exactly = 0) { requestHandler.handleRawRequest(any<ByteArray>()) }
         val reply = desktop.raw("""{"jsonrpc":"2.0","id":45,"generation":450,"method":"local.getCapabilities"}""")
         assertError(reply, id = 45, generation = 450, code = ErrorCodes.PAIRING_REQUIRED)
+    }
+
+    // ---------------------------------------------------------------------
+    // The new-device gate (trustNewDevices), built the way the TCP and USB
+    // transports build their callback: NewDevicePairingGate.guarding(prompt)
+    // ---------------------------------------------------------------------
+
+    /**
+     * With trusted computing on and trustNewDevices off, a first-time
+     * pairing.confirm is refused before the prompt: PAIRING_REJECTED, one
+     * pairing-denied audit row, nothing stored, and the connection ends.
+     */
+    @Test
+    fun aFirstTimeConfirmTheGateRefusesIsRejectedWithoutAPrompt() = runBlocking {
+        val prompt = RecordingCallback(approve = true)
+        val gate = NewDevicePairingGate { TC_ENABLED.copy(trustNewDevices = false) }
+        val desktop = pairedOver(gate.guarding(prompt))
+
+        val reply = desktop.raw(confirmText(id = 51, generation = 510, key = desktop.publicKeyHex))
+
+        assertError(reply, id = 51, generation = 510, code = ErrorCodes.PAIRING_REJECTED)
+        assertTrue(prompt.prompts.isEmpty())
+        assertFalse(repo.isDeviceKnown(desktop.publicKeyHex))
+        assertNull(pairing.confirmedConnection())
+        verify(exactly = 1) {
+            AuditLogger.logPairingDenied(
+                desktop.publicKeyHex.take(16),
+                DEVICE_NAME,
+                TrustedComputingPolicy.REASON_NEW_DEVICES_NOT_TRUSTED,
+            )
+        }
+        desktop.assertClosedByPhone()
+    }
+
+    /** With trustNewDevices on, the gate leaves a first-time pairing to the user's prompt. */
+    @Test
+    fun aFirstTimeConfirmTheGateAllowsReachesThePrompt() = runBlocking {
+        val prompt = RecordingCallback(approve = true)
+        val gate = NewDevicePairingGate { TC_ENABLED.copy(trustNewDevices = true) }
+        val desktop = pairedOver(gate.guarding(prompt))
+
+        val reply = desktop.raw(confirmText(id = 52, generation = 520, key = desktop.publicKeyHex))
+
+        assertTrue(reply.getJSONObject("result").getBoolean("confirmed"))
+        assertEquals(1, prompt.prompts.size)
+        assertTrue(repo.isDeviceKnown(desktop.publicKeyHex))
+        verify(exactly = 0) { AuditLogger.logPairingDenied(any(), any(), any()) }
+    }
+
+    /**
+     * A desktop already paired is confirmed at its handshake and never put to
+     * the gate, even with trustNewDevices off: the settings are not read and
+     * its pairing.confirm is answered confirmed.
+     */
+    @Test
+    fun aKnownDesktopIsNeverPutToTheGate() = runBlocking {
+        val prompt = RecordingCallback(approve = false)
+        val settingsReads = AtomicInteger()
+        val gate = NewDevicePairingGate {
+            settingsReads.incrementAndGet()
+            TC_ENABLED.copy(trustNewDevices = false)
+        }
+        val desktop = newDesktop()
+        repo.addDevice(desktop.publicKeyHex, "known")
+        val phone = serve(gate.guarding(prompt))
+        desktop.handshake()
+        withTimeout(TIMEOUT_MS) { phone.await() }
+        assertEquals(desktop.publicKeyHex, pairing.confirmedPeerKeyHex())
+
+        val reply = desktop.raw(confirmText(id = 53, generation = 530, key = desktop.publicKeyHex))
+
+        assertTrue(reply.getJSONObject("result").getBoolean("confirmed"))
+        assertEquals(0, settingsReads.get())
+        assertTrue(prompt.prompts.isEmpty())
+        verify(exactly = 0) { AuditLogger.logPairingDenied(any(), any(), any()) }
+        val after = desktop.request("local.getCapabilities", id = 54)
+        assertTrue(after.getJSONObject("result").getBoolean("ok"))
     }
 
     // ---------------------------------------------------------------------

@@ -67,7 +67,7 @@ build)
 tag)
 	src=$1 dst=$2
 	case ${src} in
-	sha256:*) grep -qxF "${src}" "${S}/ids" || exit 1; id=${src} ;;
+	sha256:*) grep -qxF "${src}" "${S}/ids" && ! grep -qxF "${src}" "${S}/gone" || exit 1; id=${src} ;;
 	*) [ -e "$(f "${src}")" ] || exit 1; id=$(cat "$(f "${src}")") ;;
 	esac
 	# The first STUB_TAG_FAILS tries fail: STUB_TAG_ERR=exists as a concurrent
@@ -93,12 +93,18 @@ image)
 		[ "$1" != -f ] || { fmt=$2; shift 2; }
 		ref=$1
 		case ${ref} in
-		sha256:*) grep -qxF "${ref}" "${S}/ids" || exit 1; id=${ref} ;;
-		*) [ -e "$(f "${ref}")" ] || exit 1; id=$(cat "$(f "${ref}")") ;;
+		sha256:*) grep -qxF "${ref}" "${S}/ids" && ! grep -qxF "${ref}" "${S}/gone" || exit 1; id=${ref} ;;
+		*) [ -e "$(f "${ref}")" ] || { echo "Error response from daemon: No such image: ${ref}" >&2; exit 1; }; id=$(cat "$(f "${ref}")") ;;
 		esac
 		[ -z "${fmt}" ] || echo "${id}"
 		;;
-	rm) rm "$(f "$1")" ;;
+	# Removing an image's last name deletes the image (no container here).
+	rm)
+		[ -e "$(f "$1")" ] || { echo "Error response from daemon: No such image: $1" >&2; exit 1; }
+		id=$(cat "$(f "$1")")
+		rm "$(f "$1")"
+		grep -rqxF "${id}" "${S}/names" || echo "${id}" >> "${S}/gone"
+		;;
 	*) echo "stub docker: unexpected image ${sub}" >&2; exit 99 ;;
 	esac
 	;;
@@ -108,12 +114,16 @@ EOF
 chmod +x "${T}/bin/docker"
 
 S="${T}/state"
+# A make with no IMAGE_ID_DIR of its own records here, not in the checkout's
+# build/image-ids, so no recorded ID outlives this run (reset clears it).
+export IMAGE_ID_DIR="${T}/ids-default"
 reset() {
 	rm -rf "${S}" "${T}"/ids-* "${T}"/out-*
 	mkdir -p "${S}/names"
 	: > "${S}/ids"
 	: > "${S}/log"
 	: > "${S}/tagtries"
+	: > "${S}/gone"
 }
 
 # stub <command...>: the command against the stub docker.
@@ -144,6 +154,7 @@ eq() { [ "$1" = "$2" ]; }
 ne() { [ "$1" != "$2" ]; }
 is_id() { [[ $1 =~ ^sha256:[0-9a-f]{64}$ ]]; }
 built() { grep -qxF "$1" "${S}/ids"; }
+alive() { built "$1" && ! grep -qxF "$1" "${S}/gone"; }
 names_of() { ls "${S}/names" | tr '%' '/' | sort | tr '\n' ' '; }
 present() { grep -rqxF "$1" "${S}/names"; }
 tag_id() { cat "${S}/names/${1//\//%}" 2> /dev/null || true; }
@@ -235,6 +246,52 @@ check "apt proxy: both builds ran" eq "$(wc -l < "${S}/argv")" 2
 reset
 stub env -u DEVCACHE_APT_PROXY make -s -C "${ROOT}" docker-build-toolchain > "${T}/out-a" 2>&1 || true
 check "apt proxy: unset, the secret is empty" grep -qxF "toolchain:" "${S}/apt_proxy"
+
+# A daemon other jobs share (self-hosted runners). Job a, of a merge queue run
+# (class mq, the pr namespace), builds the integration image; before it reads
+# the image's ID, another job on the daemon removes or moves the tag. Job a
+# still gets the ID its own build wrote, and that image is still there.
+ITQ=$(IMAGE_NAMESPACE=pr make -s -C "${ROOT}" it-image)
+# shared <what> <command...>: job a's build, the command (another job, run
+# from the checkout), then a's `make -s it-image-id`; sets ID_A, a's build.
+shared() {
+	local what=$1 rc=0 got
+	shift
+	reset
+	stub IMAGE_NAMESPACE=pr CI_CACHE_CLASS=mq make -s -C "${ROOT}" docker-build-it IT_IMAGE="${ITQ}" \
+		IMAGE_ID_DIR="${T}/ids-a" > "${T}/out-a" 2>&1 || rc=$?
+	ID_A=$(tail -n 1 "${S}/ids")
+	check "shared daemon, ${what}: job a's build succeeds" eq "${rc}" 0
+	check "shared daemon, ${what}: the tag names job a's build" eq "$(tag_id "${ITQ}")" "${ID_A}"
+	(cd "${ROOT}" && stub "$@") > "${T}/out-b" 2>&1 || true
+	got=$(stub IMAGE_NAMESPACE=pr CI_CACHE_CLASS=mq make -s -C "${ROOT}" it-image-id IT_IMAGE="${ITQ}" \
+		IMAGE_ID_DIR="${T}/ids-a" 2>&1 || true)
+	check "shared daemon, ${what}: job a gets its own build's ID (got: ${got})" eq "${got}" "${ID_A}"
+}
+# The failure seen in a merge queue run: a sibling job's take step
+# (ci-image-cache.sh pull it, class mq) found the tag held and removed it.
+shared "a merge queue job's take step finds the tag held" \
+	env IMAGE_NAMESPACE=pr CI_CACHE_CLASS=mq GITHUB_SERVER_URL=https://github.com GITHUB_REPOSITORY=org/repo \
+	IMAGE_ID_DIR="${T}/ids-b" scripts/ci-image-cache.sh pull it
+check "shared daemon, take step: job a's image is still on the daemon" alive "${ID_A}"
+check "shared daemon, take step: the tag still names job a's build" eq "$(tag_id "${ITQ}")" "${ID_A}"
+check "shared daemon, take step: it removes nothing" eq "$(grep -c '' "${S}/gone")" 0
+# A merge queue job builds the same tag and points it at its own build.
+shared "another job builds the same tag" \
+	env IMAGE_NAMESPACE=pr CI_CACHE_CLASS=mq make -s docker-build-it IT_IMAGE="${ITQ}" IMAGE_ID_DIR="${T}/ids-b"
+check "shared daemon, another build: it does not keep the held tag in a merge queue run" ne "$(tag_id "${ITQ}")" "${ID_A}"
+check "shared daemon, another build: job a's image is still on the daemon" alive "${ID_A}"
+check "shared daemon, another build: job b's ID is its own build's" eq "$(cat "${T}/ids-b/it.iid")" "$(tag_id "${ITQ}")"
+# Anything removes the tag outright: job a still gets its own ID, not an error.
+shared "the tag is removed" docker image rm "${ITQ}"
+
+# A pull request job keeps the tag its daemon holds and records that ID.
+reset
+echo sha256:held > "${S}/names/${ITQ//\//%}"
+echo sha256:held >> "${S}/ids"
+stub IMAGE_NAMESPACE=pr CI_CACHE_CLASS=pr make -s -C "${ROOT}" docker-build-it IT_IMAGE="${ITQ}" IMAGE_ID_DIR="${T}/ids-a" > "${T}/out-a" 2>&1 || true
+check "pr class: keeps the held tag (no build)" eq "$(grep -c '' "${S}/log")" 1
+check "pr class: records the held ID" eq "$(cat "${T}/ids-a/it.iid" 2> /dev/null)" sha256:held
 
 # retag <fails> <exists|other> [--keep-name]: only `already exists` is retried, up to 5 tries; sets RC, ID and TRIES.
 retag() {
