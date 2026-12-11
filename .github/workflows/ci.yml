@@ -1873,9 +1873,13 @@ jobs:
       - name: Build the toolchain image once
         env:
           IMAGE_ID_DIR: ${{ runner.temp }}/image-ids
+          DEVCACHE_APT_PROXY: ${{ runner.environment == 'self-hosted' && secrets.DEVCACHE_APT_PROXY || '' }}
+          DEVCACHE_GOPROXY: ${{ runner.environment == 'self-hosted' && secrets.DEVCACHE_GOPROXY || '' }}
+          DEVCACHE_NPM_REGISTRY: ${{ runner.environment == 'self-hosted' && secrets.DEVCACHE_NPM_REGISTRY || '' }}
         run: |
           make docker-build-toolchain
           tc=$(make -s toolchain-image-id)
+          make -s image-history-check IMAGES="$tc"
           echo "toolchain image $(make -s toolchain-image) = $tc"
 
       - name: Hand the toolchain image to the run's jobs
@@ -2006,6 +2010,9 @@ jobs:
         env:
           IMAGE_ID_DIR: ${{ runner.temp }}/image-ids
           HANDED_OVER: ${{ needs.preflight.outputs.toolchain_ref || needs.toolchain.outputs.artifact }}   # v1.85.0
+          DEVCACHE_APT_PROXY: ${{ runner.environment == 'self-hosted' && secrets.DEVCACHE_APT_PROXY || '' }}
+          DEVCACHE_GOPROXY: ${{ runner.environment == 'self-hosted' && secrets.DEVCACHE_GOPROXY || '' }}
+          DEVCACHE_NPM_REGISTRY: ${{ runner.environment == 'self-hosted' && secrets.DEVCACHE_NPM_REGISTRY || '' }}
         run: |
           # v1.85.0: the run resolved or built its one toolchain image; on a
           # GitHub-hosted runner a job that could not take it fails and never
@@ -2017,6 +2024,7 @@ jobs:
           fi
           make docker-build-toolchain
           tc=$(make -s toolchain-image-id)
+          make -s image-history-check IMAGES="$tc"
           echo "toolchain image $(make -s toolchain-image) = $tc"
           echo "TOOLCHAIN_IMAGE=$tc" >> "$GITHUB_ENV"
 
@@ -2101,6 +2109,9 @@ jobs:
         env:
           IMAGE_ID_DIR: ${{ runner.temp }}/image-ids
           HANDED_OVER: ${{ needs.preflight.outputs.toolchain_ref || needs.toolchain.outputs.artifact }}   # v1.85.0
+          DEVCACHE_APT_PROXY: ${{ runner.environment == 'self-hosted' && secrets.DEVCACHE_APT_PROXY || '' }}
+          DEVCACHE_GOPROXY: ${{ runner.environment == 'self-hosted' && secrets.DEVCACHE_GOPROXY || '' }}
+          DEVCACHE_NPM_REGISTRY: ${{ runner.environment == 'self-hosted' && secrets.DEVCACHE_NPM_REGISTRY || '' }}
         run: |
           # v1.85.0: the run resolved or built its one toolchain image; on a
           # GitHub-hosted runner a job that could not take it fails and never
@@ -2112,6 +2123,7 @@ jobs:
           fi
           make docker-build-toolchain
           tc=$(make -s toolchain-image-id)
+          make -s image-history-check IMAGES="$tc"
           echo "toolchain image $(make -s toolchain-image) = $tc"
           echo "TOOLCHAIN_IMAGE=$tc" >> "$GITHUB_ENV"
 
@@ -2204,6 +2216,9 @@ jobs:
         env:
           IMAGE_ID_DIR: ${{ runner.temp }}/image-ids
           HANDED_OVER: ${{ needs.preflight.outputs.toolchain_ref || needs.toolchain.outputs.artifact }}   # v1.85.0
+          DEVCACHE_APT_PROXY: ${{ runner.environment == 'self-hosted' && secrets.DEVCACHE_APT_PROXY || '' }}
+          DEVCACHE_GOPROXY: ${{ runner.environment == 'self-hosted' && secrets.DEVCACHE_GOPROXY || '' }}
+          DEVCACHE_NPM_REGISTRY: ${{ runner.environment == 'self-hosted' && secrets.DEVCACHE_NPM_REGISTRY || '' }}
         run: |
           # v1.85.0: the run resolved or built its one toolchain image; on a
           # GitHub-hosted runner a job that could not take it fails and never
@@ -2215,6 +2230,7 @@ jobs:
           fi
           make docker-build-toolchain
           tc=$(make -s toolchain-image-id)
+          make -s image-history-check IMAGES="$tc"
           echo "toolchain image $(make -s toolchain-image) = $tc"
           echo "TOOLCHAIN_IMAGE=$tc" >> "$GITHUB_ENV"
 
@@ -2332,6 +2348,9 @@ jobs:
         env:
           IMAGE_ID_DIR: ${{ runner.temp }}/image-ids
           HANDED_OVER: ${{ needs.preflight.outputs.toolchain_ref || needs.toolchain.outputs.artifact }}   # v1.85.0
+          DEVCACHE_APT_PROXY: ${{ runner.environment == 'self-hosted' && secrets.DEVCACHE_APT_PROXY || '' }}
+          DEVCACHE_GOPROXY: ${{ runner.environment == 'self-hosted' && secrets.DEVCACHE_GOPROXY || '' }}
+          DEVCACHE_NPM_REGISTRY: ${{ runner.environment == 'self-hosted' && secrets.DEVCACHE_NPM_REGISTRY || '' }}
         run: |
           # v1.85.0: the run resolved or built its one toolchain image; on a
           # GitHub-hosted runner a job that could not take it fails and never
@@ -2343,6 +2362,7 @@ jobs:
           fi
           make docker-build-toolchain
           tc=$(make -s toolchain-image-id)
+          make -s image-history-check IMAGES="$tc"
           echo "toolchain image $(make -s toolchain-image) = $tc"
           echo "TOOLCHAIN_IMAGE=$tc" >> "$GITHUB_ENV"
 
@@ -2473,6 +2493,9 @@ jobs:
         env:
           IMAGE_ID_DIR: ${{ runner.temp }}/image-ids
           HANDED_OVER: ${{ needs.preflight.outputs.toolchain_ref || needs.toolchain.outputs.artifact }}   # v1.85.0
+          DEVCACHE_APT_PROXY: ${{ runner.environment == 'self-hosted' && secrets.DEVCACHE_APT_PROXY || '' }}
+          DEVCACHE_GOPROXY: ${{ runner.environment == 'self-hosted' && secrets.DEVCACHE_GOPROXY || '' }}
+          DEVCACHE_NPM_REGISTRY: ${{ runner.environment == 'self-hosted' && secrets.DEVCACHE_NPM_REGISTRY || '' }}
         run: |
           # v1.85.0: the run resolved or built its one toolchain image; on a
           # GitHub-hosted runner a job that could not take it fails and never
@@ -2484,6 +2507,7 @@ jobs:
           fi
           make docker-build-toolchain
           tc=$(make -s toolchain-image-id)
+          make -s image-history-check IMAGES="$tc"
           echo "toolchain image $(make -s toolchain-image) = $tc"
           echo "TOOLCHAIN_IMAGE=$tc" >> "$GITHUB_ENV"
 
@@ -2667,9 +2691,13 @@ jobs:
       - name: Build the integration image once
         env:
           IMAGE_ID_DIR: ${{ runner.temp }}/image-ids
+          DEVCACHE_APT_PROXY: ${{ runner.environment == 'self-hosted' && secrets.DEVCACHE_APT_PROXY || '' }}
+          DEVCACHE_GOPROXY: ${{ runner.environment == 'self-hosted' && secrets.DEVCACHE_GOPROXY || '' }}
+          DEVCACHE_NPM_REGISTRY: ${{ runner.environment == 'self-hosted' && secrets.DEVCACHE_NPM_REGISTRY || '' }}
         run: |
           make docker-build-it IT_IMAGE="$IT_IMAGE"
           it=$(make -s it-image-id IT_IMAGE="$IT_IMAGE")
+          make -s image-history-check IMAGES="$it"
           echo "integration image $IT_IMAGE = $it"
 
       - name: Hand the integration image to the run's jobs
@@ -2814,6 +2842,9 @@ jobs:
         env:
           IMAGE_ID_DIR: ${{ runner.temp }}/image-ids
           HANDED_OVER: ${{ needs.integration-image.outputs.artifact }}   # v1.85.0
+          DEVCACHE_APT_PROXY: ${{ runner.environment == 'self-hosted' && secrets.DEVCACHE_APT_PROXY || '' }}
+          DEVCACHE_GOPROXY: ${{ runner.environment == 'self-hosted' && secrets.DEVCACHE_GOPROXY || '' }}
+          DEVCACHE_NPM_REGISTRY: ${{ runner.environment == 'self-hosted' && secrets.DEVCACHE_NPM_REGISTRY || '' }}
         run: |
           # v1.85.0: the run built its one integration image; on a
           # GitHub-hosted runner a job that could not take it fails and never
@@ -2824,6 +2855,7 @@ jobs:
           fi
           make docker-build-it IT_IMAGE="$IT_IMAGE"
           it=$(make -s it-image-id IT_IMAGE="$IT_IMAGE")
+          make -s image-history-check IMAGES="$it"
           echo "integration image $IT_IMAGE = $it"
           echo "IT_IMAGE=$it" >> "$GITHUB_ENV"
           rm -rf "$IMAGE_ID_DIR"
@@ -2952,6 +2984,9 @@ jobs:
         env:
           IMAGE_ID_DIR: ${{ runner.temp }}/image-ids
           HANDED_OVER: ${{ needs.integration-image.outputs.artifact }}   # v1.85.0
+          DEVCACHE_APT_PROXY: ${{ runner.environment == 'self-hosted' && secrets.DEVCACHE_APT_PROXY || '' }}
+          DEVCACHE_GOPROXY: ${{ runner.environment == 'self-hosted' && secrets.DEVCACHE_GOPROXY || '' }}
+          DEVCACHE_NPM_REGISTRY: ${{ runner.environment == 'self-hosted' && secrets.DEVCACHE_NPM_REGISTRY || '' }}
         run: |
           # v1.85.0: the run built its one integration image; on a
           # GitHub-hosted runner a job that could not take it fails and never
@@ -2962,6 +2997,7 @@ jobs:
           fi
           make docker-build-it IT_IMAGE="$IT_IMAGE"
           it=$(make -s it-image-id IT_IMAGE="$IT_IMAGE")
+          make -s image-history-check IMAGES="$it"
           echo "integration image $IT_IMAGE = $it"
           echo "IT_IMAGE=$it" >> "$GITHUB_ENV"
           rm -rf "$IMAGE_ID_DIR"

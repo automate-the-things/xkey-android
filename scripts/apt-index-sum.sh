@@ -25,10 +25,13 @@ set -- *_Packages*
 [ -f "$1" ] || exit 4
 sha256sum "$@" | sort -k2'
 
+# The proxy goes to the container by name only, so its value is never on the docker command line.
+APT_PROXY="${DEVCACHE_APT_PROXY:-}"
+export APT_PROXY
 out=$(docker run --rm --pull missing --network bridge --user 0 \
         --cap-drop ALL --cap-add CHOWN --cap-add DAC_OVERRIDE --cap-add FOWNER \
         --cap-add SETUID --cap-add SETGID \
-        --security-opt no-new-privileges -e "APT_PROXY=${DEVCACHE_APT_PROXY:-}" \
+        --security-opt no-new-privileges -e APT_PROXY \
         --entrypoint /bin/sh "$img" -c "$probe") ||
   fail "reading the Debian package index of $img failed (exit $?)"
 

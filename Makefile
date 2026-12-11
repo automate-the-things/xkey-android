@@ -4,7 +4,7 @@
 	lint lint-gates android-lint actionlint closing-links-test security trivy-fs ci ci-fast install-tools \
 	tools-check tools-check-trivy tools-check-actionlint tools-check-gradle \
 	deps-check deps-check-test docker-build docker-build-toolchain docker-build-it \
-	docker-run toolchain-image it-image toolchain-image-id it-image-id device-check coverage it-jvm-test it-jvm-test-shard \
+	docker-run toolchain-image it-image toolchain-image-id it-image-id image-history-check device-check coverage it-jvm-test it-jvm-test-shard \
 	reaper-test revert-red-main-test code-review-test runner-select-test ci-tier-test build-image-test image-build-args-test image-tag-test fetch-test e2eprobe-args-test apt-retry-test in-toolchain-image-test gradle-retry-test ci-verify-signatures-test release-check test-pkgs-test
 
 .DEFAULT_GOAL := help
@@ -71,13 +71,18 @@ IMAGE_TRUST_CLASS = $(or $(CI_CACHE_CLASS),$(if $(filter push schedule,$(GITHUB_
 # whichever service it runs.
 COMPOSE := TOOLCHAIN_IMAGE=$$($(IMAGE_TAG) toolchain $(IMAGE_NAMESPACE)) IT_IMAGE=$${IT_IMAGE:-$$($(IMAGE_TAG) it $(IMAGE_NAMESPACE))} \
 	docker compose -f $(DEVCONTAINER)/compose.yaml
-# The caller's apt cache, DEVCACHE_APT_PROXY from the environment (unset or
-# empty for none), reaches the build as the apt_proxy BuildKit secret, read by
-# docker from that variable, never as a build argument: a build argument is
-# recorded in the image history, and the address stays off the command line.
+# The caller's cache addresses, DEVCACHE_APT_PROXY, DEVCACHE_GOPROXY and
+# DEVCACHE_NPM_REGISTRY from the environment (unset or empty for none), reach
+# the build as the apt_proxy, goproxy and npm_registry BuildKit secrets, read
+# by docker from those variables (env=), never as build arguments: a build
+# argument is recorded in the image history, and the addresses stay off the
+# command line. An unset variable gives an empty secret, which the Dockerfile
+# skips.
 DOCKER_BUILD := DOCKER_BUILDKIT=1 docker build -f $(DEVCONTAINER)/Dockerfile \
 	--build-arg BASE_IMAGE=$(BASE_IMAGE) --build-arg GOLANG_IMAGE=$(GOLANG_IMAGE) \
-	--secret id=apt_proxy,env=DEVCACHE_APT_PROXY
+	--secret id=apt_proxy,env=DEVCACHE_APT_PROXY \
+	--secret id=goproxy,env=DEVCACHE_GOPROXY \
+	--secret id=npm_registry,env=DEVCACHE_NPM_REGISTRY
 
 help: ## Show this help
 	@echo "xKey Android Build Targets"
@@ -367,6 +372,14 @@ toolchain-image-id: ## Print the toolchain image's ID (IMAGE_FRESH=true: the one
 it-image-id: ## Print the integration image's ID (IMAGE_FRESH=true: the one its build wrote)
 	@tag=$${IT_IMAGE:-$$($(IMAGE_TAG) it $(IMAGE_NAMESPACE))} || exit; \
 		$(call image_id,it,$$tag)
+
+# IMAGES: the images to check, by tag or ID; empty checks the toolchain and
+# integration tags. The DEVCACHE_* values to look for come from the environment.
+IMAGES ?=
+image-history-check: ## Fail when an image's history or config holds a cache address or proxy setting (IMAGES, default the toolchain and integration tags)
+	@if [ -n "$(IMAGES)" ]; then set -- $(IMAGES); \
+		else set -- "$$($(IMAGE_TAG) toolchain $(IMAGE_NAMESPACE))" "$${IT_IMAGE:-$$($(IMAGE_TAG) it $(IMAGE_NAMESPACE))}" || exit; fi; \
+		./scripts/image-history-check.sh "$$@"
 
 # CI's integration and soak jobs: the instrumented suites need a device, which
 # the runners lack, so CI proves the hardened integration image with the JVM
