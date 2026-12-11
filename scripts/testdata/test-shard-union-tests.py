@@ -6,7 +6,8 @@ app/build.gradle.kts splits testDebugUnitTest with -PtestShards=<n>
 (Gradle's relativePath, pkg/with/slashes/ClassName, cut at the first `$`, so a
 nested class goes with its top-level class) is assigned to shard i. The
 classes scripts/testdata/unit-shard-weights.tsv weighs are assigned heaviest
-first to the lightest shard so far; any other class goes to
+first to the shard whose predicted seconds (its heaviest class plus the rest
+over the build's testForks JVMs) with them are least; any other class goes to
 Math.floorMod(<top-level class path>.hashCode(), n). This script lists the
 test classes, applies the same assignment (scripts/unit-shard-weights.py, with
 Java's 32-bit String.hashCode and floorMod), and checks, for the Integration
@@ -45,7 +46,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 FILTER_LINES = (
     "val weightFile = rootProject.layout.projectDirectory.file(\"scripts/testdata/unit-shard-weights.tsv\")",
     "weights.sortedWith(compareByDescending<Pair<String, Double>> { it.second }.thenBy { it.first })",
-    "val lightest = loads.indices.minWith(compareBy<Int> { loads[it] }.thenBy { it })",
+    "return top + (total[i] + seconds - top) / testForks",
+    "val lightest = total.indices.minWith(compareBy<Int> { predicted(it, seconds) }.thenBy { it })",
+    "maxParallelForks = testForks",
     "val path = element.relativePath.pathString",
     "val owner = path.substringBefore('$').removeSuffix(\".class\")",
     "(assigned[owner] ?: Math.floorMod(owner.hashCode(), shards)) != shard",
@@ -136,22 +139,23 @@ def classes_from_dirs(dirs):
     return found
 
 
-def prove(classes, n, label, show, weights):
+def prove(classes, n, label, show, weights, forks):
     classes = classes | {UNWEIGHTED}
-    assigned = usw.assign(weights, n)
+    assigned = usw.assign(weights, n, forks)
     print(f"\n== {label}: {n} shards over {len(classes)} classes "
           f"({len(classes - weights.keys())} not in the weight file, {UNWEIGHTED} among them) ==")
     shards = [set() for _ in range(n)]
     for c in classes:
         shards[shard_of(c, n, assigned)].add(c)
     counts = [len(s) for s in shards]
-    seconds = [sum(weights.get(c, 0.0) for c in s) for s in shards]
+    weighed = [[weights[c] for c in s if c in weights] for s in shards]
+    seconds = [usw.predicted(max(w), sum(w), forks) if w else 0.0 for w in weighed]
     for i, s in enumerate(shards):
-        print(f"shard {i}: {len(s)} classes, {seconds[i]:.1f}s weighed")
+        print(f"shard {i}: {len(s)} classes, {sum(weighed[i]):.1f}s weighed, {seconds[i]:.1f}s predicted")
         if show:
             for c in sorted(s):
                 print(f"    {c}")
-    unsharded = {c for c in classes if shard_of(c, 1, usw.assign(weights, 1)) == 0}
+    unsharded = {c for c in classes if shard_of(c, 1, usw.assign(weights, 1, forks)) == 0}
     union = set().union(*shards)
     in_two = [c for c in classes if sum(c in s for s in shards) != 1]
     check(sum(counts) == len(classes) and not in_two,
@@ -163,10 +167,10 @@ def prove(classes, n, label, show, weights):
           f"{label}: a class the weight file does not name runs once, in its hash shard: shard {home}")
     check(all(counts), f"{label}: no shard is empty: {counts}")
     spread = (max(seconds) - min(seconds)) / min(seconds) * 100 if min(seconds) else float("inf")
-    print(f"{label}: classes per shard {min(counts)}..{max(counts)}; weighed seconds "
+    print(f"{label}: classes per shard {min(counts)}..{max(counts)}; predicted seconds "
           f"{min(seconds):.1f}..{max(seconds):.1f} (slowest {spread:.1f}% over fastest)")
     if weights and spread > 20:
-        warnings.append(f"{label}: the slowest shard is {spread:.1f}% over the fastest by weight")
+        warnings.append(f"{label}: the slowest shard's predicted seconds are {spread:.1f}% over the fastest's")
     return counts
 
 
@@ -185,13 +189,18 @@ def main():
           and floor_mod(-2147483648, 5) == 2 and floor_mod(-7, 3) == 2,
           "String.hashCode and Math.floorMod match Java's on known values")
 
-    # The weighted assignment: heaviest first (ties by name) to the lightest
-    # shard so far (ties to the lowest shard).
-    fixture = {"p/A": 5.0, "p/B": 4.0, "p/D": 3.0, "p/C": 3.0, "p/E": 2.0}
-    check(usw.assign(fixture, 2) == {"p/A": 0, "p/B": 1, "p/C": 1, "p/D": 0, "p/E": 1}
-          and usw.assign(fixture, 1) == dict.fromkeys(fixture, 0)
-          and usw.shard_of("p/Z", usw.assign(fixture, 2), 2) == usw.hash_shard("p/Z", 2),
-          "the weighted assignment is longest-first to the lightest shard, unweighted classes by hash")
+    # The weighted assignment: heaviest first (ties by name) to the shard
+    # whose predicted seconds (heaviest class + the rest over the forks) with
+    # it are least (ties to the lowest shard). With 4 forks the 8s class runs
+    # alone: the six 2s classes spread over the other shard's forks take 4.5s.
+    fixture = {"p/A": 8.0, "p/B": 2.0, "p/C": 2.0, "p/D": 2.0, "p/E": 2.0, "p/F": 2.0, "p/G": 2.0}
+    want = {"p/A": 0, "p/B": 1, "p/C": 1, "p/D": 1, "p/E": 1, "p/F": 1, "p/G": 1}
+    ties = {"p/A": 5.0, "p/B": 4.0, "p/D": 3.0, "p/C": 3.0, "p/E": 2.0}
+    check(usw.assign(fixture, 2, 4) == want
+          and usw.assign(ties, 2, 2) == {"p/A": 0, "p/B": 1, "p/C": 1, "p/D": 0, "p/E": 1}
+          and usw.assign(fixture, 1, 4) == dict.fromkeys(fixture, 0)
+          and usw.shard_of("p/Z", usw.assign(fixture, 2, 4), 2) == usw.hash_shard("p/Z", 2),
+          "the weighted assignment is heaviest first to the least predicted shard, unweighted classes by hash")
 
     # The build still splits with the assignment modelled here.
     with open(os.path.join(args.root, "app/build.gradle.kts"), encoding="utf-8") as f:
@@ -230,9 +239,15 @@ def main():
     if stale and not args.classes_dir:
         warnings.append(f"{len(stale)} weighed class(es) not in the suite, e.g. {stale[:3]}: run make unit-shard-weights")
 
+    try:
+        forks = usw.build_forks(args.root)
+        check(forks >= 1, f"app/build.gradle.kts runs each shard in {forks} test JVMs")
+    except (OSError, ValueError) as e:
+        check(False, f"app/build.gradle.kts names its test JVMs: {e}")
+
     if classes and failures == []:
-        prove(classes, it_shards, "Integration (IT_SHARDS)", args.list, weights)
-        prove(classes, unit_shards, "Unit tests (TEST_SHARDS)", args.list, weights)
+        prove(classes, it_shards, "Integration (IT_SHARDS)", args.list, weights, forks)
+        prove(classes, unit_shards, "Unit tests (TEST_SHARDS)", args.list, weights, forks)
 
     for w in warnings:
         print(f"WARNING: {w}")

@@ -5,16 +5,20 @@ app/build.gradle.kts splits testDebugUnitTest with -PtestShards=<n>
 -PtestShard=<i>. It reads scripts/testdata/unit-shard-weights.tsv (one line per
 top-level test class: the class name, a tab, the seconds it took), sorts the
 classes by weight, heaviest first (ties by name), and gives each to the shard
-with the least weight so far (ties to the lowest shard number). A class the
-file does not name keeps the hash assignment: Math.floorMod(<top-level class
-path>.hashCode(), n), so a new test still runs in exactly one shard.
+whose predicted seconds with it are least (ties to the lowest shard number).
+A shard's predicted seconds are its heaviest class's plus the rest of its
+classes' spread over the testForks JVMs that run it: Gradle deals a shard's
+classes to its JVMs in turn, so the heaviest class's JVM gets its share of the
+rest too. A class the file does not name keeps the hash assignment:
+Math.floorMod(<top-level class path>.hashCode(), n), so a new test still runs
+in exactly one shard.
 
 With --results, this script writes the weight file from the JUnit XML a full
 `make test` leaves in app/build/test-results/testDebugUnitTest, summing each
 nested class into its top-level class (`make unit-shard-weights`). Either way
 it then prints, for the Makefile's TEST_SHARDS (or --shards), each shard's
-predicted seconds under the weights and under the hash alone, and the slowest
-shard's distance from the fastest.
+summed and predicted seconds under the weights and under the hash alone, and
+the slowest shard's predicted seconds over the fastest's.
 
 Usage: python3 -I scripts/unit-shard-weights.py [--results DIR] [--weights FILE]
        [--shards N] [--list]
@@ -51,6 +55,15 @@ def hash_shard(path, n):
     return java_hash(path) % n  # Python's % on ints is a floor modulus, as Math.floorMod is.
 
 
+def build_forks(root=ROOT):
+    """testForks from app/build.gradle.kts: the test JVMs per shard."""
+    with open(os.path.join(root, "app/build.gradle.kts"), encoding="utf-8") as f:
+        m = re.search(r"^val testForks = ([0-9]+)$", f.read(), re.M)
+    if not m:
+        raise ValueError("no `val testForks = <n>` in app/build.gradle.kts")
+    return int(m.group(1))
+
+
 def read_weights(path):
     """{top-level class path (slashes): seconds} from the weight file; raises ValueError on a bad line."""
     weights = {}
@@ -60,25 +73,35 @@ def read_weights(path):
             if not line or line.startswith("#"):
                 continue
             parts = line.split("\t")
-            if len(parts) != 2 or not re.fullmatch(r"[A-Za-z_][\w.]*", parts[0]):
+            if len(parts) != 2 or not re.fullmatch(r"[A-Za-z_][\w.]*", parts[0]) \
+                    or not re.fullmatch(r"[0-9]+(\.[0-9]+)?", parts[1]):
                 raise ValueError(f"{path}:{no}: want <class name><TAB><seconds>: {line!r}")
-            seconds = float(parts[1])
-            if not seconds >= 0:
-                raise ValueError(f"{path}:{no}: negative seconds: {line!r}")
             key = parts[0].replace(".", "/")
             if key in weights:
                 raise ValueError(f"{path}:{no}: {parts[0]} is named twice")
-            weights[key] = seconds
+            weights[key] = float(parts[1])
     return weights
 
 
-def assign(weights, n):
-    """The build's assignment: {class path: shard} for every weighted class (LPT)."""
-    loads = [0.0] * n
+def predicted(heaviest, total, forks):
+    """A shard's predicted seconds: its heaviest class plus the rest over its forks."""
+    return heaviest + (total - heaviest) / forks
+
+
+def assign(weights, n, forks):
+    """The build's assignment: {class path: shard} for every weighted class."""
+    heaviest = [0.0] * n
+    total = [0.0] * n
+    count = [0] * n
     out = {}
     for name, seconds in sorted(weights.items(), key=lambda kv: (-kv[1], kv[0])):
-        lightest = min(range(n), key=lambda i: (loads[i], i))
-        loads[lightest] += seconds
+        def cost(i):
+            return predicted(seconds if count[i] == 0 else heaviest[i], total[i] + seconds, forks)
+        lightest = min(range(n), key=lambda i: (cost(i), i))
+        if count[lightest] == 0:
+            heaviest[lightest] = seconds
+        total[lightest] += seconds
+        count[lightest] += 1
         out[name] = lightest
     return out
 
@@ -115,11 +138,21 @@ def make_var(name):
     return int(m.group(1)) if m else None
 
 
-def report(label, sums):
-    fastest, slowest = min(sums), max(sums)
+def shard_seconds(weights, shard_fn, n, forks):
+    """Per shard: (summed seconds, predicted seconds)."""
+    members = [[] for _ in range(n)]
+    for name, seconds in weights.items():
+        members[shard_fn(name)].append(seconds)
+    return [(sum(m), predicted(max(m), sum(m), forks) if m else 0.0) for m in members]
+
+
+def report(label, rows):
+    for i, (summed, pred) in enumerate(rows):
+        print(f"{label}: shard {i}: {summed:8.1f}s summed, {pred:7.1f}s predicted")
+    preds = [p for _, p in rows]
+    fastest, slowest = min(preds), max(preds)
     spread = (slowest - fastest) / fastest * 100 if fastest else float("inf")
-    print(f"{label}: " + ", ".join(f"shard {i} {s:.1f}s" for i, s in enumerate(sums)))
-    print(f"{label}: slowest {slowest:.1f}s, fastest {fastest:.1f}s, slowest {spread:.1f}% over fastest")
+    print(f"{label}: predicted slowest {slowest:.1f}s, fastest {fastest:.1f}s, slowest {spread:.1f}% over fastest")
     return spread
 
 
@@ -142,19 +175,17 @@ def main():
     if not isinstance(n, int) or n < 1:
         sys.exit(f"bad shard count: {n}")
     try:
+        forks = build_forks()
         weights = read_weights(args.weights)
-    except ValueError as e:
+    except (OSError, ValueError) as e:
         sys.exit(str(e))
-    assigned = assign(weights, n)
-    by_weight = [0.0] * n
-    by_hash = [0.0] * n
-    for name, seconds in weights.items():
-        by_weight[shard_of(name, assigned, n)] += seconds
-        by_hash[hash_shard(name, n)] += seconds
-    print(f"{len(weights)} classes, {sum(weights.values()):.1f}s over {n} shards; heaviest class "
-          f"{max(weights.values(), default=0.0):.1f}s")
-    report("hash", by_hash)
-    report("weights", by_weight)
+    if not weights:
+        sys.exit(f"{args.weights} weighs no class")
+    assigned = assign(weights, n, forks)
+    print(f"{len(weights)} classes, {sum(weights.values()):.1f}s over {n} shards of {forks} test JVMs; "
+          f"heaviest class {max(weights.values()):.1f}s")
+    report("hash", shard_seconds(weights, lambda c: hash_shard(c, n), n, forks))
+    report("weights", shard_seconds(weights, lambda c: shard_of(c, assigned, n), n, forks))
     if args.list:
         for i in range(n):
             print(f"shard {i}:")

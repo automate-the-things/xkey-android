@@ -259,11 +259,14 @@ val syncRobolectricAndroidAll = tasks.register<Sync>("syncRobolectricAndroidAll"
     into(robolectricDependencyDir)
 }
 
+/** Test JVMs per test task; the shard assignment below plans for this many. */
+val testForks = 4
+
 tasks.withType<Test>().configureEach {
     dependsOn(syncRobolectricAndroidAll)
     systemProperty("robolectric.offline", "true")
     systemProperty("robolectric.dependency.dir", robolectricDependencyDir.get().asFile.absolutePath)
-    maxParallelForks = 4
+    maxParallelForks = testForks
 }
 
 // Test sharding: -PtestShards=<n> -PtestShard=<i> (0 <= i < n) runs only the
@@ -271,8 +274,8 @@ tasks.withType<Test>().configureEach {
 // every class in exactly one of them. Nested classes go with their top-level
 // class. The classes scripts/testdata/unit-shard-weights.tsv weighs (seconds
 // per top-level class, from a full run: `make unit-shard-weights`) are given,
-// heaviest first (ties by name), to the shard with the least weight so far
-// (ties to the lowest shard); any other class goes to the shard its top-level
+// heaviest first (ties by name), to the shard whose predicted seconds with it
+// are least (ties to the lowest shard); any other class goes to the shard its top-level
 // class name hashes to. scripts/unit-shard-weights.py and
 // scripts/testdata/test-shard-union-tests.py model this assignment. Without the
 // properties every class runs.
@@ -298,11 +301,22 @@ val testShardAssignment: Map<String, Int> = if (testShards <= 1) emptyMap() else
         }
         .toList()
     require(weights.map { it.first }.toSet().size == weights.size) { "unit-shard-weights.tsv names a class twice" }
-    val loads = DoubleArray(testShards)
+    // A shard's predicted seconds: its heaviest class, plus the rest of its
+    // classes spread over its testForks JVMs (Gradle deals a shard's classes
+    // to its forks in turn, so the heaviest class's JVM gets a share of them).
+    val heaviest = DoubleArray(testShards)
+    val total = DoubleArray(testShards)
+    val count = IntArray(testShards)
+    fun predicted(i: Int, seconds: Double): Double {
+        val top = if (count[i] == 0) seconds else heaviest[i]
+        return top + (total[i] + seconds - top) / testForks
+    }
     weights.sortedWith(compareByDescending<Pair<String, Double>> { it.second }.thenBy { it.first })
         .associate { (name, seconds) ->
-            val lightest = loads.indices.minWith(compareBy<Int> { loads[it] }.thenBy { it })
-            loads[lightest] += seconds
+            val lightest = total.indices.minWith(compareBy<Int> { predicted(it, seconds) }.thenBy { it })
+            if (count[lightest] == 0) heaviest[lightest] = seconds
+            total[lightest] += seconds
+            count[lightest] += 1
             name to lightest
         }
 }
