@@ -47,9 +47,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 FILTER_LINES = (
     "val weightFile = rootProject.layout.projectDirectory.file(\"scripts/testdata/unit-shard-weights.tsv\")",
     "weights.sortedWith(compareByDescending<Pair<String, Double>> { it.second }.thenBy { it.first })",
-    "val members = List(testShards) { java.util.TreeMap<String, Double>() }",
+    "val members = List(testShards) { sortedMapOf<String, Double>() }",
     "shard.values.forEachIndexed { k, seconds -> loads[k % testForks] += seconds }",
-    "val withIt = members.map { java.util.TreeMap(it).apply { put(name, seconds) } }",
+    "val withIt = members.map { it.toSortedMap().apply { put(name, seconds) } }",
     "val lightest = members.indices.minWith(compareBy<Int> { predicted(withIt[it]) }.thenBy { it })",
     "maxParallelForks = testForks",
     "val path = element.relativePath.pathString",

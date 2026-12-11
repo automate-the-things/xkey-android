@@ -305,7 +305,7 @@ val testShardAssignment: Map<String, Int> = if (testShards <= 1) emptyMap() else
     require(weights.map { it.first }.toSet().size == weights.size) { "unit-shard-weights.tsv names a class twice" }
     // A shard's predicted seconds are its slowest test JVM's: Gradle deals a
     // shard's test classes, in name order, to its testForks JVMs in turn.
-    val members = List(testShards) { java.util.TreeMap<String, Double>() }
+    val members = List(testShards) { sortedMapOf<String, Double>() }
     fun predicted(shard: Map<String, Double>): Double {
         val loads = DoubleArray(testForks)
         shard.values.forEachIndexed { k, seconds -> loads[k % testForks] += seconds }
@@ -313,7 +313,7 @@ val testShardAssignment: Map<String, Int> = if (testShards <= 1) emptyMap() else
     }
     weights.sortedWith(compareByDescending<Pair<String, Double>> { it.second }.thenBy { it.first })
         .associate { (name, seconds) ->
-            val withIt = members.map { java.util.TreeMap(it).apply { put(name, seconds) } }
+            val withIt = members.map { it.toSortedMap().apply { put(name, seconds) } }
             val lightest = members.indices.minWith(compareBy<Int> { predicted(withIt[it]) }.thenBy { it })
             members[lightest][name] = seconds
             name to lightest
