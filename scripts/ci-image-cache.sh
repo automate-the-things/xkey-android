@@ -243,6 +243,9 @@ ghcr() {
       make docker-build-toolchain "$@"
       local id tar=$cfg/toolchain-image.tar
       id=$(make -s toolchain-image-id "$@") || die "make -s toolchain-image-id failed"
+      # A cache address (any DEVCACHE_* value) or proxy setting in the history or config never leaves the host.
+      make -s image-history-check IMAGES="$id" \
+        || die "$local_tag carries a cache address or proxy setting in its history or config; refusing the push"
       docker tag "$id" "$ref"
       docker save -o "$tar" "$ref"
       mkdir -p "$cfg/trivy"
