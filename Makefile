@@ -123,8 +123,8 @@ coverage: ## Unit tests plus the JaCoCo report (no threshold is enforced)
 # TEST_SHARD (0-based) of TEST_SHARDS (by measured weight, see
 # unit-shard-weights, else by name hash), with their JaCoCo data copied to
 # app/build/outputs/unit_test_code_coverage/shards/shard-<TEST_SHARD>.exec.
-TEST_SHARDS ?= 7
-test-shard: ## Run one shard of the unit tests, TEST_SHARD=<i> of TEST_SHARDS (default 7), and keep its coverage data
+TEST_SHARDS ?= 6
+test-shard: ## Run one shard of the unit tests, TEST_SHARD=<i> of TEST_SHARDS (default 6), and keep its coverage data
 	@[ -n "$(TEST_SHARD)" ] || { echo "usage: make test-shard TEST_SHARD=<0..$$(($(TEST_SHARDS) - 1))> [TEST_SHARDS=$(TEST_SHARDS)]"; exit 2; }
 	$(GRADLE) testDebugUnitTest -PtestShard=$(TEST_SHARD) -PtestShards=$(TEST_SHARDS)
 	mkdir -p app/build/outputs/unit_test_code_coverage/shards

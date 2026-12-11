@@ -1587,7 +1587,7 @@ jobs:
   # never takes a published image) this job builds the image once and hands
   # it to the run's jobs as an artifact, kept for a day, with its image id;
   # each job loads it and refuses any other id. Before, each of lint, build,
-  # the seven unit-test shards, coverage and lint-gates built its own copy on
+  # the six unit-test shards, coverage and lint-gates built its own copy on
   # a miss. Only a push or dispatch on main writes `<hash>-main`
   # (toolchain-image.yml); this workflow writes no toolchain tag, and this
   # job has no packages permission. It runs GitHub-hosted only: when
@@ -1890,11 +1890,11 @@ jobs:
     # (adapted: only with Coverage, which needs this job, proven too.)
     # v1.85.0: it waits for the toolchain job, which skips on a hit.
     if: ${{ !github.event.pull_request.draft && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.code_paths != 'false' && !(contains(needs.preflight.outputs.mq_skip, ',unit-tests,') && contains(needs.preflight.outputs.mq_skip, ',coverage,')) && needs.preflight.outputs.proof == '' && !cancelled() && needs.preflight.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.toolchain.result) }}
-    timeout-minutes: 75       # a cold toolchain image build, then a seventh of the suite
+    timeout-minutes: 75       # a cold toolchain image build, then a sixth of the suite
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3, 4, 5, 6]
+        shard: [0, 1, 2, 3, 4, 5]
     env:
       CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
       CI_CACHE_CLASS: ${{ github.event_name == 'push' && 'main' || github.event_name == 'merge_group' && 'mq' || 'pr' }}   # v1.85.0: merge_group is `mq`
@@ -1980,7 +1980,7 @@ jobs:
           IN_IMAGE_COPY_OUT: >-
             app/build/outputs/unit_test_code_coverage/shards
             ${{ matrix.shard == 0 && 'app/build/tmp/kotlin-classes/debug app/build/intermediates/javac/debug' || '' }}
-        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make test-shard TEST_SHARD=$TEST_SHARD TEST_SHARDS=7"
+        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make test-shard TEST_SHARD=$TEST_SHARD TEST_SHARDS=6"
 
       # Upload only after a passing test step: a failed one leaves no data,
       # and the failure is the test step's, not the upload's. A passing shard
@@ -2111,7 +2111,7 @@ jobs:
           name: unit-classes
           path: app/build/
 
-      # Seven shards, seven .exec files; fewer is a lost shard's data.
+      # Six shards, six .exec files; fewer is a lost shard's data.
       - name: make coverage-merge
         if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' }}
         env:
@@ -2119,7 +2119,7 @@ jobs:
         run: |
           n=$(find app/build/outputs/unit_test_code_coverage/shards -name 'shard-*.exec' | wc -l)
           echo "shard coverage files: $n"
-          [ "$n" -eq 7 ] || { echo "::error::expected 7 shard .exec files, found $n"; exit 1; }
+          [ "$n" -eq 6 ] || { echo "::error::expected 6 shard .exec files, found $n"; exit 1; }
           scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make coverage-merge COVERAGE_THRESHOLD=$COVERAGE_THRESHOLD"
 
       - name: Upload the coverage report

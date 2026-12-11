@@ -13,7 +13,9 @@ in exactly one shard.
 
 With --results, this script writes the weight file from the JUnit XML a full
 `make test` leaves in app/build/test-results/testDebugUnitTest, summing each
-nested class into its top-level class (`make unit-shard-weights`). Either way
+nested class into its top-level class (`make unit-shard-weights`). Repeat
+--results to combine copies of that directory from one run of every shard:
+times taken inside the shards' own test JVMs predict the shards best. Either way
 it then prints, for the Makefile's TEST_SHARDS (or --shards), each shard's
 summed and predicted seconds under the weights and under the hash alone, and
 the slowest shard's predicted seconds over the fastest's.
@@ -33,7 +35,8 @@ ROOT = os.path.dirname(HERE)
 WEIGHTS = os.path.join(ROOT, "scripts/testdata/unit-shard-weights.tsv")
 HEADER = """\
 # Seconds each top-level JVM unit test class took in one full testDebugUnitTest
-# run (nested classes summed into their top-level class). app/build.gradle.kts
+# run, or in one run of every shard (nested classes summed into their top-level
+# class). app/build.gradle.kts
 # assigns the unit test shards from it; a class missing here keeps the hash
 # assignment. Regenerate after a full `make test` with `make unit-shard-weights`.
 """
@@ -106,10 +109,10 @@ def shard_of(path, assigned, n):
     return assigned.get(path, hash_shard(path, n)) if n > 1 else 0
 
 
-def weights_from_results(results):
-    """{top-level class name (dots): seconds} summed over the testsuites in results/*.xml."""
+def weights_from_results(dirs):
+    """{top-level class name (dots): seconds} summed over the testsuites in each dir's *.xml."""
     totals = {}
-    files = sorted(glob.glob(os.path.join(results, "*.xml")))
+    files = sorted(f for d in dirs for f in glob.glob(os.path.join(d, "*.xml")))
     for path in files:
         root = ET.parse(path).getroot()
         suites = [root] if root.tag == "testsuite" else root.findall("testsuite")
@@ -153,7 +156,9 @@ def report(label, rows):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
-    ap.add_argument("--results", help="write the weight file from this directory's JUnit XML first")
+    ap.add_argument("--results", action="append",
+                    help="write the weight file from this directory's JUnit XML first; repeat it to "
+                         "combine one run of each shard")
     ap.add_argument("--weights", default=WEIGHTS, help="the weight file (default: %(default)s)")
     ap.add_argument("--shards", type=int, help="shard count to predict (default: TEST_SHARDS in the Makefile)")
     ap.add_argument("--list", action="store_true", help="print each shard's classes and seconds")
@@ -162,7 +167,7 @@ def main():
     if args.results:
         files, totals = weights_from_results(args.results)
         if not totals:
-            sys.exit(f"no testsuite in {args.results}/*.xml: run a full `make test` first")
+            sys.exit(f"no testsuite in {', '.join(args.results)}: run a full `make test` first")
         write_weights(args.weights, totals)
         print(f"wrote {len(totals)} classes, {sum(totals.values()):.1f}s, from {len(files)} reports to {args.weights}")
 
