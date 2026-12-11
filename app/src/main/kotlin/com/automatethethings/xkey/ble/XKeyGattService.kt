@@ -168,6 +168,17 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
     private var usbHsmSettingsRepository: UsbHsmSettingsRepository? = null
     private var tcpHsmServer: TcpHsmServer? = null
 
+    /** The trusted computing settings every transport's policy checks read. */
+    private val trustedComputingSettingsRepository by lazy { TrustedComputingSettingsRepository(this) }
+
+    /**
+     * Refuses first-time pairings when trustNewDevices is off. GattServer asks
+     * its own; the TCP and USB transports prompt through [NewDevicePairingGate.guarding].
+     */
+    private val newDevicePairingGate by lazy {
+        NewDevicePairingGate { trustedComputingSettingsRepository.getSettings() }
+    }
+
     /**
      * USB debugging, which gates the TCP pairing server. Set in
      * [initializeComponents] unless a test set a fake first; while null,
@@ -410,7 +421,8 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
             pivKeyManager = PivKeyManager(XKeyDatabase.getInstance(this).pivSlotDao()),
             desktopPushPolicySource = com.automatethethings.xkey.enterprise.DesktopPushPolicySource(
                 com.automatethethings.xkey.enterprise.EnterprisePolicyStoreHolder.get(this)
-            )
+            ),
+            trustedComputingSettings = { trustedComputingSettingsRepository.getSettings() }
         )
 
         // Initialize bidirectional message router for remote.* requests
@@ -427,7 +439,7 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
             messageRouter = bleMessageRouter,
             pairingCallback = this,
             pairedDeviceRepository = pairedDeviceRepository,
-            trustedComputingSettingsRepository = TrustedComputingSettingsRepository(this),
+            trustedComputingSettingsRepository = trustedComputingSettingsRepository,
             androidCA = enrollmentCA,
             enrolledDeviceRepository = EnrolledDeviceRepository(this),
             idevidVerifier = IDevIDVerifier(TrustStoreRepository(this))
@@ -454,7 +466,10 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
                     keystoreManager = keystoreManager!!,
                     userPrompt = BiometricFidoUserPrompt(this) { biometricLauncher },
                     settings = { currentSettings },
-                    pendingKeyDeletions = FilePendingKeyDeletions(java.io.File(noBackupFilesDir, "fido_pending_key_deletions"))
+                    pendingKeyDeletions = FilePendingKeyDeletions(java.io.File(noBackupFilesDir, "fido_pending_key_deletions")),
+                    policyGate = com.automatethethings.xkey.enterprise.EnterprisePolicyGate(
+                        com.automatethethings.xkey.enterprise.enterprisePolicyFlow(applicationContext)
+                    )
                 )
             )
         )
@@ -905,7 +920,7 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
                         accessory = accessory,
                         requestHandler = handler,
                         router = usbRouter,
-                        pairingCallback = this@XKeyGattService,
+                        pairingCallback = newDevicePairingGate.guarding(this@XKeyGattService),
                         pairedDeviceRepository = pairedDeviceRepository,
                         storeMethods = storeMethods,
                     )
@@ -955,7 +970,7 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
         val tcpRouter = BidirectionalMessageRouter(handler)
         tcpMessageRouter = tcpRouter
         tcpHsmServer = TcpHsmServer(
-            handler, tcpRouter, this, pairedDeviceRepository
+            handler, tcpRouter, newDevicePairingGate.guarding(this), pairedDeviceRepository
         ).also { server ->
             server.start(this)
             // A TCP desktop connecting or dropping changes the desktop session.
@@ -1220,12 +1235,16 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
             val desktop = connectedDesktop()
                 ?: throw IllegalStateException("No desktop connected; pair and connect before a backup")
             Log.i(TAG, "Starting phone-initiated backup")
-            val result = RemoteBackupClient(desktop)
+            val policy = com.automatethethings.xkey.enterprise.enterprisePolicyFlow(applicationContext)
+            val result = RemoteBackupClient(desktop, enterprisePolicy = policy)
                 .createBackup(password, include, "phone-${System.currentTimeMillis()}")
             // A reply with no backup_id is stored under a generated id: hand
             // back that id, the one a restore can find.
+            // The store checks the policy again: one that forbids backups
+            // since createBackup's check refuses here and writes that row
+            // (createBackup wrote none, it passed).
             val storedId = withContext(Dispatchers.IO) {
-                BackupStore(applicationContext).store(result.backupId, result.backupData)
+                BackupStore(applicationContext, policy).store(result.backupId, result.backupData)
             }
             if (storedId == result.backupId) return result
             return RemoteBackupClient.CreateResult(result.backupData, storedId, result.itemCount)

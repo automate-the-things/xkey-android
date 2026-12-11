@@ -9,6 +9,9 @@ package com.automatethethings.xkey.remote
 import android.content.Context
 import android.util.Log
 import com.automatethethings.xkey.audit.AuditLogger
+import com.automatethethings.xkey.enterprise.EffectivePolicy
+import com.automatethethings.xkey.enterprise.EnterprisePolicyGate
+import com.automatethethings.xkey.enterprise.enterprisePolicyFlow
 import com.automatethethings.xkey.password.PasswordStoreLockedException
 import com.automatethethings.xkey.protocol.ErrorCodes
 import com.automatethethings.xkey.protocol.MethodNames
@@ -19,6 +22,7 @@ import com.automatethethings.xkey.sync.SyncEngine
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withTimeout
 import org.json.JSONArray
 import org.json.JSONObject
@@ -46,18 +50,29 @@ import java.util.concurrent.atomic.AtomicLong
  * come from the [ConnectedDesktop] (BLE / USB-AOA / TCP), bound to its connection.
  * [peerDeviceId] and [peerDeviceName] name that desktop in the audit entry
  * each OATH and password sync records.
+ *
+ * Every sync obeys the enterprise policy in [enterprisePolicy] through
+ * [EnterprisePolicyGate], the gate the inbound handlers use: when
+ * `phone_allow_store_sync` is false, or the policy cannot be read, a sync is
+ * refused with [com.automatethethings.xkey.enterprise.PolicyLockedException]
+ * and one POLICY_DENIED audit row before anything is gathered, sent or
+ * merged. [syncStatus] reads and writes no store, so it is not gated.
  */
 class RemoteSyncClient(
     context: Context,
     desktop: ConnectedDesktop,
     private val requestTimeoutMs: Long = 30_000L,
     private val peerDeviceId: String? = null,
-    private val peerDeviceName: String? = null
+    private val peerDeviceName: String? = null,
+    enterprisePolicy: Flow<EffectivePolicy> = enterprisePolicyFlow(context)
 ) {
     /** Bound to [desktop]'s connection: a reply-awaiting call never reaches another desktop. */
     private val messageSender: MessageSender = desktop.sender
     private val messageRouter: BidirectionalMessageRouter = desktop.router
     private val engine = SyncEngine(context.applicationContext)
+
+    /** Refuses a sync the policy forbids, writing the one POLICY_DENIED row itself. */
+    private val policyGate = EnterprisePolicyGate(enterprisePolicy)
 
     /** Aggregate result of a sync run (items pushed to / pulled from the laptop). */
     data class SyncResult(
@@ -86,6 +101,9 @@ class RemoteSyncClient(
 
     /** Runs a full bidirectional sync of all stores and records the sync time. */
     suspend fun syncAll(): SyncResult {
+        // Checked once for the whole run, so a refusal is one row and is not
+        // swallowed by the trust-store leg's catch below.
+        policyGate.checkStoreSync()
         // A trust-store failure is audited and does not stop the OATH and password legs.
         val certs = try {
             syncTrustStore()
@@ -161,12 +179,16 @@ class RemoteSyncClient(
      * never copies an exception message: a peer's error text could quote a
      * password, OATH secret, site or user name, so it holds a local
      * description, the protocol error code or the exception class.
+     *
+     * A sync the enterprise policy forbids is refused first, outside the
+     * try: its one row is the gate's POLICY_DENIED, not a failed sync entry.
      */
     private suspend fun audited(
         record: (String?, String?, Int, String, Int, Int, Int, Boolean, String?) -> Unit,
         send: suspend () -> Response,
         merge: suspend (JSONArray) -> SyncEngine.ItemCounts
     ): Pair<Int, Int> {
+        policyGate.checkStoreSync()
         var pushed = 0
         val merged = try {
             val resp = send()

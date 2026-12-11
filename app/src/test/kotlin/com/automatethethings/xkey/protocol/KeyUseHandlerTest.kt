@@ -33,6 +33,8 @@ import com.automatethethings.xkey.crypto.SoftwareKeyStore
 import com.automatethethings.xkey.settings.DeviceLookup
 import com.automatethethings.xkey.settings.PairedDeviceData
 import com.automatethethings.xkey.settings.PairedDeviceRepository
+import com.automatethethings.xkey.settings.TrustedComputingPolicy
+import com.automatethethings.xkey.settings.TrustedComputingSettingsData
 import com.automatethethings.xkey.storage.XKeyDatabase
 import com.automatethethings.xkey.storage.dao.KeyDao
 import com.automatethethings.xkey.storage.entity.KeyEntity
@@ -43,6 +45,7 @@ import io.mockk.mockkConstructor
 import io.mockk.mockkObject
 import io.mockk.mockkStatic
 import com.automatethethings.xkey.testing.releaseMocks
+import com.automatethethings.xkey.testing.unlockAppLockForTest
 import java.security.KeyStore
 import java.util.Base64
 import java.util.concurrent.atomic.AtomicReference
@@ -84,8 +87,22 @@ class KeyUseHandlerTest {
     val tmp = TemporaryFolder()
 
     private lateinit var handler: RequestHandler
+    private lateinit var context: Context
     private lateinit var keystore: KeystoreManager
+    private lateinit var pairedDevices: PairedDeviceRepository
     private val inserted = mutableListOf<AuditLogEntity>()
+
+    /** The trusted computing settings the handler reads; disabled unless a test sets them. */
+    private var trustedComputing = TrustedComputingSettingsData()
+
+    /** When set, reading the trusted computing settings throws it. */
+    private var trustedComputingFailure: Exception? = null
+
+    /** The settings source every handler of this class reads. */
+    private val trustedComputingSource: suspend () -> TrustedComputingSettingsData = {
+        trustedComputingFailure?.let { throw it }
+        trustedComputing
+    }
 
     /** Every material array the mocked SoftwareKeyStore.get handed out. */
     private val handedMaterial = mutableListOf<ByteArray>()
@@ -198,7 +215,7 @@ class KeyUseHandlerTest {
             }
         }
 
-        val context = mockk<Context>(relaxed = true)
+        context = mockk<Context>(relaxed = true)
         every { context.filesDir } returns tmp.root
         every { context.applicationContext } returns context
         every { context.getSystemService(Context.KEYGUARD_SERVICE) } returns
@@ -206,7 +223,7 @@ class KeyUseHandlerTest {
         every { context.getSystemService(NotificationManager::class.java) } returns
             mockk<NotificationManager>(relaxed = true)
 
-        val pairedDevices = mockk<PairedDeviceRepository>()
+        pairedDevices = mockk<PairedDeviceRepository>()
         every { pairedDevices.lookupDevice(any()) } returns DeviceLookup.NotPaired
         every { pairedDevices.lookupDevice(PEER_OK) } returns
             DeviceLookup.Paired(device("Desktop A", requireAttestation = false, lastAttested = null))
@@ -216,6 +233,13 @@ class KeyUseHandlerTest {
         )
         every { pairedDevices.lookupDevice(PEER_UNREADABLE) } returns
             DeviceLookup.Unreadable(IllegalStateException("store locked"))
+        // Completed the TCG enrollment ceremony.
+        every { pairedDevices.lookupDevice(PEER_ONBOARDED) } returns DeviceLookup.Paired(
+            device("Desktop E", requireAttestation = false, lastAttested = null).also {
+                every { it.idevidCertificateDER } returns byteArrayOf(1)
+                every { it.idevidTrustLevel } returns TrustedComputingPolicy.ONBOARDED_TRUST_LEVEL
+            }
+        )
 
         // The Keystore answers KeyNotFoundException for a key it does not
         // hold, or one of another type (KeystoreManager casts the entry to
@@ -251,7 +275,8 @@ class KeyUseHandlerTest {
             biometricLauncher = null,
             sessionAuthManager = null,
             pairedDeviceRepository = pairedDevices,
-            pinManager = mockk(relaxed = true)
+            pinManager = mockk(relaxed = true),
+            trustedComputingSettings = trustedComputingSource
         )
     }
 
@@ -608,6 +633,185 @@ class KeyUseHandlerTest {
         assertNoKeyOperation()
     }
 
+    // Trusted computing policy: requireTrustedIDevID and requireFullAttestation
+
+    @Test
+    fun `requireTrustedIDevID refuses a desktop without a trusted IDevID`() = runTest {
+        trustedComputing = TrustedComputingSettingsData(enabled = true, requireTrustedIDevID = true)
+        assertRefusedByPolicy(TrustedComputingPolicy.SETTING_REQUIRE_TRUSTED_IDEVID)
+    }
+
+    @Test
+    fun `requireTrustedIDevID allows a desktop whose ceremony completed`() = runTest {
+        trustedComputing = TrustedComputingSettingsData(enabled = true, requireTrustedIDevID = true)
+        allRequests().forEach { (method, params) -> servedBy(PEER_ONBOARDED) { result(call(method, params)) } }
+        assertTrue("no policy refusal: $inserted", policyRefusals().isEmpty())
+    }
+
+    @Test
+    fun `requireFullAttestation refuses a desktop not yet onboarded`() = runTest {
+        trustedComputing = TrustedComputingSettingsData(enabled = true, requireFullAttestation = true)
+        assertRefusedByPolicy(TrustedComputingPolicy.SETTING_REQUIRE_FULL_ATTESTATION)
+    }
+
+    @Test
+    fun `requireFullAttestation allows a desktop whose ceremony completed`() = runTest {
+        trustedComputing = TrustedComputingSettingsData(enabled = true, requireFullAttestation = true)
+        allRequests().forEach { (method, params) -> servedBy(PEER_ONBOARDED) { result(call(method, params)) } }
+        assertTrue("no policy refusal: $inserted", policyRefusals().isEmpty())
+    }
+
+    @Test
+    fun `with trusted computing disabled both requirements are ignored`() = runTest {
+        trustedComputing = TrustedComputingSettingsData(
+            enabled = false,
+            requireTrustedIDevID = true,
+            requireFullAttestation = true,
+            trustNewDevices = false
+        )
+        allRequests().forEach { (method, params) -> servedBy(PEER_OK) { result(call(method, params)) } }
+        assertTrue("no policy refusal: $inserted", policyRefusals().isEmpty())
+    }
+
+    /**
+     * [PEER_OK], paired but never enrolled, is refused every request before
+     * any key operation, each refusal audited once under [setting].
+     */
+    private suspend fun assertRefusedByPolicy(setting: String) {
+        val requests = allRequests()
+        requests.forEach { (method, params) ->
+            val response = servedBy(PEER_OK) { call(method, params) }
+            assertCleanError(method, ErrorCodes.DEVICE_ATTESTATION_REQUIRED, response)
+        }
+        assertNoKeyOperation()
+        val refusals = policyRefusals()
+        assertEquals("$inserted", requests.size, refusals.size)
+        refusals.forEach {
+            assertEquals(PEER_OK, it.deviceId)
+            assertTrue(it.details, JSONObject(it.details!!).getString("refusalCase") == setting)
+        }
+    }
+
+    /** The audit rows of enrollment refusals, which a policy refusal writes. */
+    private fun policyRefusals(): List<AuditLogEntity> =
+        inserted.filter { it.operationType == AuditOperationType.DEVICE_ATTESTED && !it.success }
+
+    /** The refusal case an enrollment refusal's audit row names. */
+    private fun refusalCase(entry: AuditLogEntity): String = JSONObject(entry.details!!).getString("refusalCase")
+
+    // The dispatch gate: the whole handler table
+
+    @Test
+    fun `under a requirement every method but the exempt ones is refused before its handler runs`() = runTest {
+        // The table includes the stored-secret reads the app lock gates first;
+        // unlocked, each of them reaches the onboarding gate.
+        unlockAppLockForTest()
+        trustedComputing = TrustedComputingSettingsData(enabled = true, requireTrustedIDevID = true)
+        val methods = handler.methodNames
+        val exempt = RequestHandler.ONBOARDING_EXEMPT_METHODS
+        assertTrue("every exempt method is in the table: $exempt", methods.containsAll(exempt))
+        // Every method answered by a stand-in that records it ran, so a
+        // method the gate lets through shows here whatever its params.
+        val ran = mutableListOf<String>()
+        handler = RequestHandler.withStandIns(
+            context = context,
+            keystoreManager = keystore,
+            biometricLauncher = null,
+            sessionAuthManager = null,
+            pairedDeviceRepository = pairedDevices,
+            pinManager = mockk(relaxed = true),
+            stubHandlers = methods.associateWith<String, suspend (Request) -> Response> { method ->
+                { request ->
+                    ran += method
+                    Response.success(request.id, JSONObject())
+                }
+            },
+            trustedComputingSettings = trustedComputingSource
+        )
+        assertEquals(methods, handler.methodNames)
+
+        methods.forEach { method ->
+            val response = call(method, "{}")
+            if (method in exempt) {
+                result(response)
+            } else {
+                assertCleanError(method, ErrorCodes.DEVICE_ATTESTATION_REQUIRED, response)
+            }
+        }
+
+        assertEquals("only the exempt methods reach a handler", exempt.sorted(), ran.sorted())
+        val refusals = policyRefusals()
+        assertEquals("$inserted", methods.size - exempt.size, refusals.size)
+        refusals.forEach {
+            assertEquals(PEER_OK, it.deviceId)
+            assertEquals(TrustedComputingPolicy.SETTING_REQUIRE_TRUSTED_IDEVID, refusalCase(it))
+        }
+    }
+
+    @Test
+    fun `the methods the review names are in the gated table`() {
+        val named = listOf(
+            "sign", "generateKey", "deleteKey", "getInfo",
+            MethodNames.LOCAL_PIV_SIGN, MethodNames.COSIGN_REQUEST, MethodNames.LOCAL_GENERATE_KEY,
+            MethodNames.LOCAL_PIV_GENERATE_KEY, MethodNames.LOCAL_DELETE_KEY, MethodNames.LOCAL_SHARE_PUBLIC_KEY,
+            MethodNames.LOCAL_SHARE_SYMMETRIC, MethodNames.LOCAL_IMPORT_SHARED_KEY, MethodNames.LOCAL_CREATE_BACKUP,
+            MethodNames.LOCAL_RESTORE_BACKUP, MethodNames.LOCAL_SYNC_TRUST_STORE, MethodNames.LOCAL_SYNC_PASSWORDS,
+            MethodNames.LOCAL_SET_POLICY
+        )
+        named.forEach { method ->
+            assertTrue("$method is in the table", method in handler.methodNames)
+            assertFalse("$method is not exempt", method in RequestHandler.ONBOARDING_EXEMPT_METHODS)
+        }
+    }
+
+    @Test
+    fun `under a requirement an unreadable paired-device store is refused`() = runTest {
+        trustedComputing = TrustedComputingSettingsData(enabled = true, requireFullAttestation = true)
+        val response = servedBy(PEER_UNREADABLE) { call(MethodNames.LOCAL_GET_PUBLIC_KEY, GET_PUBLIC_KEY_PARAMS) }
+        assertCleanError("unreadable store", ErrorCodes.DEVICE_ATTESTATION_REQUIRED, response)
+        assertNoKeyOperation()
+        val refusal = policyRefusals().single()
+        assertEquals(PEER_UNREADABLE, refusal.deviceId)
+        assertEquals(TrustedComputingPolicy.SETTING_REQUIRE_FULL_ATTESTATION, refusalCase(refusal))
+    }
+
+    @Test
+    fun `under a requirement a request with no authenticated peer is refused`() = runTest {
+        trustedComputing = TrustedComputingSettingsData(enabled = true, requireTrustedIDevID = true)
+        val response = rawCall(MethodNames.LOCAL_GET_PUBLIC_KEY, GET_PUBLIC_KEY_PARAMS)
+        assertCleanError("no peer", ErrorCodes.DEVICE_ATTESTATION_REQUIRED, response)
+        assertNoKeyOperation()
+        val refusal = policyRefusals().single()
+        assertEquals(RequestHandler.UNKNOWN_PEER, refusal.deviceId)
+        assertEquals(TrustedComputingPolicy.SETTING_REQUIRE_TRUSTED_IDEVID, refusalCase(refusal))
+    }
+
+    @Test
+    fun `under a requirement a peer that is not paired is refused`() = runTest {
+        trustedComputing = TrustedComputingSettingsData(enabled = true, requireTrustedIDevID = true)
+        val response = servedBy(PEER_UNPAIRED) { call(MethodNames.LOCAL_GET_PUBLIC_KEY, GET_PUBLIC_KEY_PARAMS) }
+        assertCleanError("unpaired", ErrorCodes.DEVICE_ATTESTATION_REQUIRED, response)
+        assertEquals(PEER_UNPAIRED, policyRefusals().single().deviceId)
+    }
+
+    @Test
+    fun `settings that cannot be read refuse every gated method and are audited`() = runTest {
+        trustedComputingFailure = IllegalStateException("settings store locked")
+        val response = servedBy(PEER_ONBOARDED) { call(MethodNames.LOCAL_GET_PUBLIC_KEY, GET_PUBLIC_KEY_PARAMS) }
+        assertCleanError("unreadable settings", ErrorCodes.DEVICE_ATTESTATION_REQUIRED, response)
+        assertNoKeyOperation()
+        val refusal = policyRefusals().single()
+        assertEquals(PEER_ONBOARDED, refusal.deviceId)
+        assertEquals(RequestHandler.TRUSTED_COMPUTING_SETTINGS_UNREADABLE, refusalCase(refusal))
+    }
+
+    @Test
+    fun `settings that cannot be read still let an exempt method through`() = runTest {
+        trustedComputingFailure = IllegalStateException("settings store locked")
+        result(call("ping", "{}"))
+        assertTrue("no policy refusal: $inserted", policyRefusals().isEmpty())
+    }
+
     @Test
     fun `a paired desktop with current attestation is served`() = runTest {
         allRequests().forEach { (method, params) ->
@@ -899,6 +1103,10 @@ class KeyUseHandlerTest {
         const val PEER_STALE = "cc03"
         const val PEER_UNREADABLE = "dd04"
         const val PEER_UNPAIRED = "ee05"
+        const val PEER_ONBOARDED = "ab07"
+
+        /** A local.getPublicKey request for the hardware EC key. */
+        const val GET_PUBLIC_KEY_PARAMS = """{"keyId":"$HW_EC","format":"der"}"""
 
         // RFC 4231 test case 2.
         val RFC4231_KEY = "Jefe".toByteArray(Charsets.US_ASCII)

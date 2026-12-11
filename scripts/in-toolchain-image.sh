@@ -7,6 +7,9 @@
 # whole host and crowd out the other CI containers in ci.slice.
 set -euo pipefail
 
+# v8: the size under which a pr or mq cache volume counts as nearly empty.
+SEED_MIN_KIB=524288
+
 if [ "$#" -lt 2 ]; then
   echo "usage: $0 <image> <command...>" >&2
   exit 2
@@ -37,10 +40,20 @@ case $cache in
   on | off) ;;
   *) echo "CI_CACHE must be on or off: $cache" >&2; exit 2 ;;
 esac
+# CI_CACHE_CLASS (in-toolchain-template v7, ci-template v1.85.0): `main` (a
+# push or schedule on main), `mq` (merge_group) or `pr` (everything else). A
+# merge group is about to become main, so it never shares the `pr` volumes a
+# pull request writes. A `pr` or `mq` volume that is still empty is seeded
+# once from main's, mounted read-only: no class but main writes main's.
+# in-toolchain-template v8 (ci-template v1.85.3): a `pr` or `mq` volume that
+# is nearly empty is seeded too, not only an empty one: each kind (gobuild,
+# golangci, gomod) is copied from main's when the class's holds less than
+# SEED_MIN_KIB (512 MiB) and less than a quarter of main's, so a volume a
+# cancelled or failed first run left with a few files no longer runs cold.
 class=${CI_CACHE_CLASS:-pr}
 case $class in
-  pr | main) ;;
-  *) echo "CI_CACHE_CLASS must be pr or main: $class" >&2; exit 2 ;;
+  pr | mq | main) ;;
+  *) echo "CI_CACHE_CLASS must be pr, mq or main: $class" >&2; exit 2 ;;
 esac
 cpus=${IN_IMAGE_CPUS:-}
 if [ -z "$cpus" ]; then
@@ -97,10 +110,20 @@ args=(
 modcache=/tmp/gomodcache
 if [ "$cache" = on ]; then
   vols="${prefix}cache-${class}"
+  main="${prefix}cache-main"
+  # v8: a pr or mq volume that is empty or nearly empty (under SEED_MIN_KIB
+  # and under a quarter of main's, by du -sk) starts from main's (read-only
+  # here); main's is never mounted writable by another class.
+  seed=
+  margs=()
+  if [ "$class" != main ]; then
+    seed="for k in gobuild golangci gomod; do [ -d /m/\$k ] || continue; c=\$(du -sk /c/\$k 2>/dev/null | cut -f1); m=\$(du -sk /m/\$k 2>/dev/null | cut -f1); c=\${c:-0}; m=\${m:-0}; if [ -n \"\$(ls -A /c/\$k 2>/dev/null)\" ]; then [ \"\$c\" -lt $SEED_MIN_KIB ] && [ \$((c * 4)) -lt \"\$m\" ] || continue; fi; cp -a /m/\$k/. /c/\$k/ 2>/dev/null || true; done; "
+    margs=(-v "$main-gobuild:/m/gobuild:ro" -v "$main-golangci:/m/golangci:ro" -v "$main-gomod:/m/gomod:ro")
+  fi
   docker run --rm "${cgroup_args[@]}" --cpus 1 --network none --cap-drop ALL --cap-add CHOWN \
     --security-opt no-new-privileges:true --user 0:0 \
-    -v "$vols-gobuild:/c/gobuild" -v "$vols-golangci:/c/golangci" -v "$vols-gomod:/c/gomod" \
-    "$image" sh -c "for d in /c/*; do [ \"\$(stat -c %u:%g \"\$d\")\" = $uid:$uid ] || chown $uid:$uid \"\$d\"; done" >/dev/null
+    -v "$vols-gobuild:/c/gobuild" -v "$vols-golangci:/c/golangci" -v "$vols-gomod:/c/gomod" "${margs[@]}" \
+    "$image" sh -c "${seed}for d in /c/*; do [ \"\$(stat -c %u:%g \"\$d\")\" = $uid:$uid ] || chown -R $uid:$uid \"\$d\"; done" >/dev/null
   args+=(
     -v "$vols-gobuild:/cache/gobuild" --env GOCACHE=/cache/gobuild
     -v "$vols-golangci:/cache/golangci" --env GOLANGCI_LINT_CACHE=/cache/golangci
