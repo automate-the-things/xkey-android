@@ -105,7 +105,15 @@ class BleClient(
      */
     private val pairingConfirmation: PairingConfirmationCallback? = null,
     /** Runs the client's own work (inbound consumer, request workers, teardowns); tests pass one they can watch. */
-    dispatcher: CoroutineDispatcher = Dispatchers.Default
+    dispatcher: CoroutineDispatcher = Dispatchers.Default,
+    /**
+     * Enforces trustNewDevices on the sessions this phone opens. A [connect]
+     * with no expected remote key is a first-time pairing with a desktop the
+     * phone has not pinned; the gate is asked before the SAS prompt and a
+     * refusal fails the connection. A pinned connection (a desktop already
+     * paired) is not asked. Null: no trusted computing policy applies.
+     */
+    private val newDevicePairingGate: NewDevicePairingGate? = null
 ) {
     companion object {
         private const val TAG = "BleClient"
@@ -462,7 +470,7 @@ class BleClient(
         // stateMutex: a disconnect or destroy() must not wait for the user.
         val deviceName = device.name ?: "Unknown"
         val trusted = try {
-            confirmShortAuthString(established, deviceName, address)
+            confirmShortAuthString(established, deviceName, address, firstTime = expectedRemoteKey == null)
         } catch (e: CancellationException) {
             withContext(NonCancellable) { abandon(established) }
             throw e
@@ -939,17 +947,24 @@ class BleClient(
      * prompt too, and nothing here holds [stateMutex] while the user looks.
      * An answer that arrives once the connection has ended, or one given to
      * a connection that is no longer the client's, trusts nothing: false.
+     *
+     * A [firstTime] session (no pinned desktop key) is first put to
+     * [newDevicePairingGate]; a refusal throws before the user is asked.
      */
     private suspend fun confirmShortAuthString(
         current: Connection,
         deviceName: String,
-        address: String
+        address: String,
+        firstTime: Boolean
     ): Boolean {
         val prompt = CoroutineScope(current.requests).async {
             val binding = current.session.sessionBinding()
                 ?: throw BleClientException("No session binding to derive the SAS from")
             val sas = shortAuthStringFor(binding)
             val peerKeyHex = binding.responderStaticPublicKey.joinToString("") { "%02x".format(it) }
+            if (firstTime && newDevicePairingGate?.refuses(peerKeyHex.take(16), deviceName) == true) {
+                throw BleClientException("First-time pairing refused: new devices are not trusted")
+            }
             val callback = pairingConfirmation
             if (callback == null) {
                 Log.w(TAG, "No one to confirm the SAS, refusing the session")

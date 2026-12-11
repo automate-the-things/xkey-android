@@ -79,7 +79,6 @@ import com.automatethethings.xkey.settings.AttestationBiometricPolicy
 import com.automatethethings.xkey.settings.BiometricAuthMode
 import com.automatethethings.xkey.settings.BiometricSettingsData
 import com.automatethethings.xkey.settings.DeviceLookup
-import com.automatethethings.xkey.settings.PairedDeviceData
 import com.automatethethings.xkey.settings.TrustedComputingPolicy
 import com.automatethethings.xkey.settings.TrustedComputingSettingsData
 import com.automatethethings.xkey.settings.PairedDeviceRepository
@@ -228,6 +227,28 @@ class RequestHandler private constructor(
 
         /** Audit case of a trusted computing refusal whose settings could not be read. */
         internal const val TRUSTED_COMPUTING_SETTINGS_UNREADABLE = "trustedComputingSettingsUnreadable"
+
+        /** The refusal message of a request from a desktop trusted computing has not onboarded. */
+        internal const val NOT_ONBOARDED_MESSAGE = "Desktop has not completed trusted computing enrollment"
+
+        /**
+         * The methods a desktop is served before trusted computing has
+         * onboarded it (requireTrustedIDevID, requireFullAttestation): the
+         * liveness check, this phone's capabilities and its device
+         * attestation, which pairing and the enrollment ceremony may need,
+         * and the TPM-only methods, which are refused anyway. None reads,
+         * uses or changes a key, a credential or a stored secret.
+         */
+        internal val ONBOARDING_EXEMPT_METHODS: Set<String> = setOf(
+            METHOD_PING,
+            MethodNames.LOCAL_GET_CAPABILITIES,
+            MethodNames.LOCAL_ATTEST_DEVICE,
+            MethodNames.LOCAL_GET_TCG_CSR_IDEVID,
+            MethodNames.LOCAL_ACTIVATE_CREDENTIAL,
+            MethodNames.LOCAL_GET_ATTESTATION_QUOTE,
+            MethodNames.LOCAL_GET_IAK_PUBLIC_KEY,
+            MethodNames.LOCAL_STORE_ENROLLMENT_CERTS
+        )
 
         /**
          * Tests only: a handler whose [stubHandlers] answer their methods in
@@ -548,6 +569,11 @@ class RequestHandler private constructor(
         MethodNames.LOCAL_IMPORT_SHARED_KEY to ::handleImportSharedKey
     ) + stubHandlers
 
+    /** Tests only: every method name the handler table answers. */
+    @VisibleForTesting
+    internal val methodNames: Set<String>
+        get() = handlers.keys
+
     /**
      * Updates the biometric settings used for authentication decisions.
      *
@@ -855,6 +881,9 @@ class RequestHandler private constructor(
             if (appSealed()) throw AppSealedException()
             // A locked but unsealed app refuses the lock-gated methods as locked.
             val allowedWhileLocked = requireAppUnlocked(request)
+            // Trusted computing refuses a desktop it has not onboarded, for
+            // every method but the exempt ones, before any key is resolved.
+            requireOnboarded(request)
             requireKeysUsable(request)
             // Audited only once no gate refuses it, just before its handler.
             if (allowedWhileLocked) AuditLogger.logLockedRequestAllowed(request.method)
@@ -866,6 +895,8 @@ class RequestHandler private constructor(
         } catch (e: AppLockedException) {
             Log.w(TAG, "Refused while the app is locked: ${request.method}")
             Response.error(request.id, ErrorCodes.OPERATION_DENIED, APP_LOCKED_MESSAGE)
+        } catch (e: NotOnboardedException) {
+            Response.error(request.id, ErrorCodes.DEVICE_ATTESTATION_REQUIRED, NOT_ONBOARDED_MESSAGE)
         } catch (e: KeyPolicyStore.KeyDeletedException) {
             Log.w(TAG, "Deleted key refused: ${e.message}")
             Response.error(request.id, ErrorCodes.KEY_NOT_FOUND, e.message ?: "Key was deleted")
@@ -1641,28 +1672,23 @@ class RequestHandler private constructor(
      * record or a handler with no paired-device store is refused: no device
      * policy can be checked for it. Key attestation still allows them.
      *
-     * With trusted computing enabled and requireTrustedIDevID or
-     * requireFullAttestation on, the peer must also be onboarded first
-     * ([isOnboardedUnderTrustedComputing]), for key use and key attestation
-     * alike.
+     * The trusted computing policy (requireTrustedIDevID,
+     * requireFullAttestation) is not checked here: [requireOnboarded] checks
+     * it in [dispatch], before any handler runs.
      *
      * @return True if attestation is current or not required, false if attestation is required but expired,
-     *   the peer's record cannot be read, (for key use) the peer is unknown or not paired, or
-     *   trusted computing requires an enrollment the peer has not completed.
+     *   the peer's record cannot be read, or (for key use) the peer is unknown or not paired.
      */
     private suspend fun isDeviceAttestationCurrent(forKeyUse: Boolean): Boolean {
-        val peer = attestingPeerPublicKeyHex()
-        val repo = pairedDeviceRepository
-        val found = if (peer != null && repo != null) repo.lookupDevice(peer) else null
-        if (!isOnboardedUnderTrustedComputing((found as? DeviceLookup.Paired)?.device)) return false
-        if (peer == null) {
+        val publicKeyHex = attestingPeerPublicKeyHex() ?: run {
             if (forKeyUse) Log.w(TAG, "Key use with no authenticated peer; refusing")
             return !forKeyUse
         }
-        if (found == null) {
+        val repo = pairedDeviceRepository ?: run {
             if (forKeyUse) Log.w(TAG, "Key use with no paired-device store; refusing")
             return !forKeyUse
         }
+        val found = repo.lookupDevice(publicKeyHex)
         if (found is DeviceLookup.Unreadable) {
             Log.w(TAG, "Paired-device store unreadable; refusing until attestation can be checked", found.cause)
             return false
@@ -1685,25 +1711,28 @@ class RequestHandler private constructor(
         return System.currentTimeMillis() - lastAttest <= graceMs
     }
 
+    /** A request refused by [requireOnboarded]. */
+    private class NotOnboardedException : Exception(NOT_ONBOARDED_MESSAGE)
+
     /**
-     * Enforces requireTrustedIDevID and requireFullAttestation: with trusted
+     * The trusted computing gate, in [dispatch] before any handler runs:
+     * enforces requireTrustedIDevID and requireFullAttestation. With trusted
      * computing enabled and either on, a desktop is onboarded only once the
      * TCG enrollment ceremony has completed for it, EK verification included
-     * ([TrustedComputingPolicy.isOnboarded]). Until then, and for a request
-     * with no paired peer, key use and key attestation are refused, with one
-     * audit row naming the setting. With trusted computing disabled, or with
-     * no settings source, nothing is refused here.
-     *
-     * [device] is the caller session's paired record as
-     * [isDeviceAttestationCurrent] read it (null when there is no peer, it is
-     * not paired or the store cannot be read); this function reads no store
-     * itself, and its audit row names the peer through [auditCaller].
+     * ([TrustedComputingPolicy.isOnboarded]). Until then every method outside
+     * [ONBOARDING_EXEMPT_METHODS] is refused, with one audit row naming the
+     * setting: so is a request with no authenticated peer, from a peer that is
+     * not paired, or when the paired-device store cannot be read. A TCP- or
+     * USB-paired desktop never runs the ceremony, so under a requirement it
+     * is served only the exempt methods. With trusted computing disabled, or
+     * with no settings source, nothing is refused here.
      *
      * Settings that cannot be read refuse (fail closed): the policy cannot be
      * checked.
      */
-    private suspend fun isOnboardedUnderTrustedComputing(device: PairedDeviceData?): Boolean {
-        val source = trustedComputingSettings ?: return true
+    private suspend fun requireOnboarded(request: Request) {
+        if (request.method in ONBOARDING_EXEMPT_METHODS) return
+        val source = trustedComputingSettings ?: return
         val settings = try {
             source()
         } catch (e: kotlinx.coroutines.CancellationException) {
@@ -1711,16 +1740,21 @@ class RequestHandler private constructor(
         } catch (e: Exception) {
             Log.e(TAG, "Trusted computing settings unreadable; refusing until the policy can be checked", e)
             auditOnboardingRefusal(TRUSTED_COMPUTING_SETTINGS_UNREADABLE, "trusted computing settings could not be read")
-            return false
+            throw NotOnboardedException()
         }
-        if (!TrustedComputingPolicy.requiresOnboarding(settings)) return true
-        val setting = TrustedComputingPolicy.onboardingRefusal(settings, device) ?: return true
-        Log.w(TAG, "Desktop has not completed TCG enrollment; $setting refuses it")
+        if (!TrustedComputingPolicy.requiresOnboarding(settings)) return
+        val peer = attestingPeerPublicKeyHex()
+        val found = if (peer != null) pairedDeviceRepository?.lookupDevice(peer) else null
+        if (found is DeviceLookup.Unreadable) {
+            Log.w(TAG, "Paired-device store unreadable; trusted computing refuses until enrollment can be checked", found.cause)
+        }
+        val setting = TrustedComputingPolicy.onboardingRefusal(settings, (found as? DeviceLookup.Paired)?.device) ?: return
+        Log.w(TAG, "Desktop has not completed TCG enrollment; $setting refuses ${request.method}")
         auditOnboardingRefusal(setting, "$setting: the desktop has not completed TCG enrollment with EK verification")
-        return false
+        throw NotOnboardedException()
     }
 
-    /** The one audit row of an [isOnboardedUnderTrustedComputing] refusal. */
+    /** The one audit row of a [requireOnboarded] refusal. */
     private suspend fun auditOnboardingRefusal(refusalCase: String, detail: String) {
         val caller = auditCaller()
         val peerName = auditPeerName(caller.peerPublicKeyHex).orEmpty()
