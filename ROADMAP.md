@@ -52,6 +52,12 @@ Wire-coupled to go-xkms through the pairing contract (Noise-XX + JSON-RPC), not 
 - **app-lock-memory-wipe** — L2: nothing secret shown while locked, in-memory secrets wiped on lock, `FLAG_SECURE` on secret screens, desktop reads of stored secrets refused while locked — [docs/app-lock/](docs/app-lock/), [#456](../../issues/456), PR #486 — done
 - **policy-carriers** — E4: managed configuration and user import — [docs/enterprise-policy/](docs/enterprise-policy/), [#449](../../issues/449), PR #553 — done
 - **policy-desktop-push** — E5: signed policy pushed from a paired desktop — [docs/enterprise-policy/](docs/enterprise-policy/), [#450](../../issues/450), PR #552 — done
+- **tcp-adb-gate** — T1: TCP pairing server stopped while USB debugging is off; default stays off — [docs/enterprise-policy/](docs/enterprise-policy/), [#441](../../issues/441), PR #495 — done
+- **app-seal** — L3: seal state and unseal with the device credential — [docs/app-lock/](docs/app-lock/), [#457](../../issues/457), PR #496 — done
+- **app-lock-policy** — L4: lock and seal policy fields — [docs/app-lock/](docs/app-lock/), [#458](../../issues/458), PR #532, PR #545, PR #569 — done
+- **key-algorithm-parity** — PIV RSA 3072/4096, `keySizeBits` on `local.generateKey`, P-521, RSA 3072, AES-192 and HMAC-SHA384 in Key Management, and the matching capabilities list; post-quantum keys are the pqc-keys row — [#333](../../issues/333), PR #336, PR #436 — done
+- **pqc-keys** — post-quantum ML-DSA-44/65/87 signing keys, software-held (wrapped by a Keystore key) or Android Keystore hardware-backed, over `local.generateKey`, `local.sign`, `local.getPublicKey`, `local.deleteKey`, `local.getCapabilities`, `local.piv*` and the Key Management and PIV dialogs; ML-KEM out of scope — [#338](../../issues/338), PR #339, PR #387, PR #420 — done
+- **ed25519-keys** — Ed25519 general keys in Android Keystore from API 33 (`EdDSA`); legacy software Ed25519 keys listed, refused for signing and deletable — [#390](../../issues/390), PR #400, PR #411 — done
 
 Release-readiness checklist for [Dev complete](../../milestone/23), done; none of these is a SPEC.md feature:
 
@@ -71,8 +77,8 @@ Release-readiness checklist for [Dev complete](../../milestone/23), done; none o
 
 - **fido2-phone-backend** — CTAP2 over BLE for `xkey fido2 --backend phone`; `local.listFido2Credentials` and `local.signFido2Assertion` over the paired Noise session ship today — [#281](../../issues/281) — in progress: CTAP2 over BLE built and unit tested, device verification left
 - **maintenance** — standing row for dependency updates and CI configuration; never gates a release (owner decision 1234) — [#317](../../issues/317)
-- **key-algorithm-parity** — PIV RSA 3072/4096, `keySizeBits` on `local.generateKey`, P-521, RSA 3072, AES-192 and HMAC-SHA384 in Key Management, and the matching capabilities list; post-quantum keys are the pqc-keys row — [#333](../../issues/333) — in progress: built and unit tested, device verification left
-- **pqc-keys** — post-quantum ML-DSA-44/65/87 signing keys, software-held (wrapped by a Keystore key) or Android Keystore hardware-backed, over `local.generateKey`, `local.sign`, `local.getPublicKey`, `local.deleteKey`, `local.getCapabilities`, `local.piv*` and the Key Management and PIV dialogs; ML-KEM out of scope — [#338](../../issues/338) — in progress: built and unit tested, device verification left
+- **trusted-computing-enrollment** — Android initiators for the TCG IDevID, credential-activation and quote methods of the go-xkms pairing wire contract — [#459](../../issues/459), PR #595 — in progress
+- **password-vault-rpcs** — password store and seal store RPCs handled; the desktop-sent `Password*`/`SealStore*` handlers shipped in PR #42 (#12); the USB PasswordVault verbs wait on go-xkms serving them — [#55](../../issues/55), PR #574, PR #575 — in progress
 
 ## Next
 
@@ -82,7 +88,6 @@ None.
 
 Designed, not started: work begins only after the testing of the current work above is complete. In order; no issue yet.
 
-- **tcp-adb-gate** — T1: TCP pairing server stopped while USB debugging is off; default stays off — [docs/enterprise-policy/](docs/enterprise-policy/) — planned
 - **desktop-tcp-opt-in** — T2: desktop relay and TCP transport explicitly opt-in, with a policy lock — [docs/enterprise-policy/](docs/enterprise-policy/) — planned: desktop side
 - **usb-host-probe** — U1: USB mode of the desktop conformance probe and a udev rule for the AOA IDs — [docs/enterprise-policy/](docs/enterprise-policy/) — planned: desktop side
 - **usb-live-run** — U2: live AOA run on a dedicated test phone — [docs/enterprise-policy/](docs/enterprise-policy/) — planned: needs U1
@@ -94,17 +99,14 @@ Designed, not started: work begins only after the testing of the current work ab
 - **oidc-dpop-signer** — O2: DPoP proofs through a generic signer, TPM DPoP key on the desktop — [docs/oidc/](docs/oidc/) — planned: depends on the desktop project's DPoP signer change
 - **oidc-phone-dpop-key** — O3: StrongBox DPoP key on the phone for refresh-time proofs — [docs/oidc/](docs/oidc/) — planned: depends on the desktop project's DPoP signer change (O2)
 - **oidc-phone-gated-refresh** — O4: optional refresh token wrapped to a phone key — [docs/oidc/](docs/oidc/) — planned: on demand only
-- **app-seal** — L3: seal state and unseal with the device credential — [docs/app-lock/](docs/app-lock/), [#457](../../issues/457), PR #496 — done
-- **app-lock-policy** — L4: lock and seal policy fields — [docs/app-lock/](docs/app-lock/) — planned: needs E1
 
 ## Later
 
-- **password-vault-rpcs** — password store and seal store RPCs handled — [#55](../../issues/55) — blocked: the USB PasswordVault verbs are not yet served by go-xkms; the desktop-sent `Password*`/`SealStore*` handlers shipped in PR #42 (#12)
 - nightly CI run — [#91](../../issues/91) — suspended; not a SPEC.md feature
 
 ## Future
 
-- **trusted-computing-enrollment** — Android initiators for the TCG IDevID, credential-activation and quote methods of the go-xkms pairing wire contract — no issue — blocked: not scheduled, dormant on both sides
+None.
 
 ## Dependencies
 
