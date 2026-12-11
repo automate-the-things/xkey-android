@@ -206,8 +206,17 @@ Unit tests (JVM, `app/src/test`), run in CI:
 - `settings.TrustedComputingPolicyTest`: what each policy setting refuses and
   allows, and that trusted computing off ignores them.
 - `ble.NewDevicePairingGateTest`: `trustNewDevices` before the pairing prompt.
+- `ble.BleClientNewDeviceGateTest`: the gate on the phone's outgoing BLE
+  pairing; a pinned desktop is never put to it.
+- `ble.GattServerTrustedComputingTest`: the gate on a first-time BLE
+  `pairing.confirm`, and a desktop that cannot be onboarded under a
+  requirement refused and unpaired.
+- `transport.StreamPairingConfirmTest`: the gate in front of the TCP and USB
+  pairing prompt; a desktop already paired is never put to it.
 - `protocol.KeyUseHandlerTest`: the request gate for `requireTrustedIDevID`
-  and `requireFullAttestation`.
+  and `requireFullAttestation`: every method but the exempt ones refused
+  before its handler, an unpaired or unauthenticated peer, an unreadable
+  store and unreadable settings.
 - `protocol.TcgEnrollmentWireContractTest`: the four requests and results and
   the enrollment error codes against the desktop's JSON shapes.
 - `crypto.SoftwareTpmTest`: the test TPM fixture itself.
