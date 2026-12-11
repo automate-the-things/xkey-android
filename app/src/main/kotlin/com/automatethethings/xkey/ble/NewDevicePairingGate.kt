@@ -30,7 +30,9 @@ import kotlinx.coroutines.CancellationException
  * desktop it does not know, so a prompt is always a first-time pairing:
  * [guarding] puts [refuses] in front of the prompt for the TCP and USB
  * transports, and `GattServer` asks [refuses] itself before its prompt so its
- * own refusal answer and audit row are not doubled.
+ * own refusal answer and audit row are not doubled. `BleClient`, the
+ * connection this phone opens, asks [refuses] before it writes anything to a
+ * desktop that is not in the paired-device store.
  *
  * @param settings Reads the current trusted computing settings; a read that
  *   fails refuses (fail closed), since the setting cannot be checked.

@@ -119,7 +119,13 @@ shift
 envs=() img= probe=
 while [ $# -gt 0 ]; do
 	case $1 in
-	-e) envs+=("$2"); shift 2 ;;
+	# -e NAME takes NAME's value from docker's own environment, as docker does.
+	-e) echo "-e $2" >> "${S}/eargs"
+		case $2 in
+		*=*) envs+=("$2") ;;
+		*) [ -z "${!2+set}" ] || envs+=("$2=${!2}") ;;
+		esac
+		shift 2 ;;
 	--pull | --network | --user | --cap-drop | --cap-add | --security-opt | --entrypoint)
 		echo "$1 $2" >> "${S}/flags"; shift 2 ;;
 	--rm) echo "$1" >> "${S}/flags"; shift ;;
@@ -188,6 +194,8 @@ sum DEVCACHE_APT_PROXY=http://devcache:3142
 check "apt: the sum is the same through the proxy" eq "${OUT}" "${first}"
 check "apt: DEVCACHE_APT_PROXY is apt's proxy" \
 	grep -qF 'Acquire::http::Proxy "http://devcache:3142";' "${S}/etc/apt.conf.d/01proxy"
+check "apt: the proxy goes to docker by name" grep -qx -- '-e APT_PROXY' "${S}/eargs"
+check "apt: no proxy address on the docker command line" eq "$(grep -c 'devcache' "${S}/eargs" || true)" 0
 
 lists deb.debian.org_debian_dists_trixie_InRelease
 sum

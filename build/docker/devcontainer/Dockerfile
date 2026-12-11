@@ -1,10 +1,12 @@
 # syntax=docker/dockerfile:1@sha256:4edf897a3ffa55b89f906fc8cc78afdb3f1834cc9c7083565e611a8a7d5fe99e
 # The project devcontainer: base, toolchain and integration stages; versions from scripts/tool-pins.sh.
-# The caller's apt cache (DEVCACHE_APT_PROXY, optional) reaches each apt-get RUN
-# as the `apt_proxy` BuildKit secret, never as a build argument: BuildKit records
+# The caller's cache addresses (DEVCACHE_APT_PROXY, DEVCACHE_GOPROXY,
+# DEVCACHE_NPM_REGISTRY; each optional) reach the build as the BuildKit secrets
+# apt_proxy, goproxy and npm_registry, never as build arguments: BuildKit records
 # a build argument in the history entry of every RUN in its scope, and the
-# cache's address stays out of every layer and history entry. The RUN writes it
-# to 01proxy and deletes the file in the same layer.
+# addresses stay out of every layer and history entry. An apt RUN writes
+# apt_proxy to 01proxy and deletes the file in the same layer;
+# scripts/image-history-check.sh fails a build whose image holds either.
 
 ARG BASE_IMAGE
 ARG GOLANG_IMAGE
@@ -16,8 +18,11 @@ ARG GOLANG_IMAGE
 FROM ${GOLANG_IMAGE} AS actionlint
 SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
 COPY scripts/tool-pins.sh /tmp/tool-pins.sh
-RUN . /tmp/tool-pins.sh; \
-    CGO_ENABLED=0 GOTOOLCHAIN=local GOFLAGS="-trimpath -modcacherw" \
+RUN --mount=type=secret,id=goproxy,required=false \
+    . /tmp/tool-pins.sh; \
+    goproxy=https://proxy.golang.org,direct; \
+    if [ -s /run/secrets/goproxy ]; then goproxy=$(cat /run/secrets/goproxy); fi; \
+    GOPROXY="${goproxy}" CGO_ENABLED=0 GOTOOLCHAIN=local GOFLAGS="-trimpath -modcacherw" \
       go install -ldflags "-X github.com/rhysd/actionlint.version=${ACTIONLINT_VERSION}" \
       "github.com/rhysd/actionlint/cmd/actionlint@v${ACTIONLINT_VERSION}"
 
@@ -27,9 +32,8 @@ ARG TARGETARCH
 SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
 # apt-get retries transient mirror errors (apt-retries.conf, checked by scripts/apt-retry-test.sh).
 COPY build/docker/devcontainer/apt-retries.conf /etc/apt/apt.conf.d/80retries
-RUN --mount=type=secret,id=apt_proxy \
-    APT_PROXY="$(cat /run/secrets/apt_proxy 2>/dev/null || :)"; \
-    if [ -n "${APT_PROXY}" ]; then echo "Acquire::http::Proxy \"${APT_PROXY}\";" > /etc/apt/apt.conf.d/01proxy; fi \
+RUN --mount=type=secret,id=apt_proxy,required=false \
+    if [ -s /run/secrets/apt_proxy ]; then printf 'Acquire::http::Proxy "%s";\n' "$(cat /run/secrets/apt_proxy)" > /etc/apt/apt.conf.d/01proxy; fi \
  && apt-get update && apt-get install -y --no-install-recommends ca-certificates curl unzip \
  && rm -rf /var/lib/apt/lists/* /etc/apt/apt.conf.d/01proxy
 COPY scripts/tool-pins.sh /tmp/tool-pins.sh
@@ -232,9 +236,8 @@ FROM ${BASE_IMAGE} AS base
 # stage and of toolchain and integration (FROM base) all retry transient
 # mirror errors.
 COPY build/docker/devcontainer/apt-retries.conf /etc/apt/apt.conf.d/80retries
-RUN --mount=type=secret,id=apt_proxy \
-    APT_PROXY="$(cat /run/secrets/apt_proxy 2>/dev/null || :)"; \
-    if [ -n "${APT_PROXY}" ]; then echo "Acquire::http::Proxy \"${APT_PROXY}\";" > /etc/apt/apt.conf.d/01proxy; fi \
+RUN --mount=type=secret,id=apt_proxy,required=false \
+    if [ -s /run/secrets/apt_proxy ]; then printf 'Acquire::http::Proxy "%s";\n' "$(cat /run/secrets/apt_proxy)" > /etc/apt/apt.conf.d/01proxy; fi \
  && apt-get update && apt-get upgrade -y && apt-get install -y --no-install-recommends ca-certificates \
  && rm -rf /var/lib/apt/lists/* /etc/apt/apt.conf.d/01proxy \
  && useradd --uid 1000 --create-home --shell /bin/bash builder \
@@ -258,9 +261,8 @@ WORKDIR /src
 # ---- toolchain: base plus every tool the Makefile uses ----
 FROM base AS toolchain
 USER root
-RUN --mount=type=secret,id=apt_proxy \
-    APT_PROXY="$(cat /run/secrets/apt_proxy 2>/dev/null || :)"; \
-    if [ -n "${APT_PROXY}" ]; then echo "Acquire::http::Proxy \"${APT_PROXY}\";" > /etc/apt/apt.conf.d/01proxy; fi \
+RUN --mount=type=secret,id=apt_proxy,required=false \
+    if [ -s /run/secrets/apt_proxy ]; then printf 'Acquire::http::Proxy "%s";\n' "$(cat /run/secrets/apt_proxy)" > /etc/apt/apt.conf.d/01proxy; fi \
  && apt-get update && apt-get install -y --no-install-recommends bash curl git jq make openssh-client shellcheck \
  && rm -rf /var/lib/apt/lists/* /etc/apt/apt.conf.d/01proxy
 COPY --from=fetch /opt/tools/trivy /usr/local/bin/
@@ -273,9 +275,8 @@ FROM base AS integration
 # APT_INDEX_SUM (scripts/apt-index-sum.sh) busts the cache so apt-get upgrade takes fixed packages; a failed index refresh fails the build.
 ARG APT_INDEX_SUM=
 USER root
-RUN --mount=type=secret,id=apt_proxy \
-    APT_PROXY="$(cat /run/secrets/apt_proxy 2>/dev/null || :)"; \
-    if [ -n "${APT_PROXY}" ]; then echo "Acquire::http::Proxy \"${APT_PROXY}\";" > /etc/apt/apt.conf.d/01proxy; fi \
+RUN --mount=type=secret,id=apt_proxy,required=false \
+    if [ -s /run/secrets/apt_proxy ]; then printf 'Acquire::http::Proxy "%s";\n' "$(cat /run/secrets/apt_proxy)" > /etc/apt/apt.conf.d/01proxy; fi \
  && apt-get -o APT::Update::Error-Mode=any update && apt-get upgrade -y && apt-get install -y --no-install-recommends make \
  && rm -rf /var/lib/apt/lists/* /etc/apt/apt.conf.d/01proxy
 USER 1000

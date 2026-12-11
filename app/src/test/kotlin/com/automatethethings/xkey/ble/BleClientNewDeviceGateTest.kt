@@ -40,9 +40,10 @@ import org.junit.Test
 
 /**
  * trustNewDevices on a session the *phone* opens: [BleClient] puts a
- * connection with no pinned desktop key to its [NewDevicePairingGate] before
- * the SAS prompt. A refusal fails the connection with no prompt shown; a
- * connection to a desktop already paired (its key pinned) never asks the gate.
+ * connection to a desktop not in the paired-device store to its
+ * [NewDevicePairingGate] before anything is sent. A refusal fails the
+ * connection with no prompt shown; a connection to a desktop already paired
+ * (its key pinned and in the store) never asks the gate.
  */
 class BleClientNewDeviceGateTest {
 
@@ -114,8 +115,10 @@ class BleClientNewDeviceGateTest {
     fun aPinnedConnectionNeverAsksTheGate(): Unit = runBlocking {
         val confirmation = CountingConfirmation()
         val h = harness(confirmation)
+        val desktopKey = h.responder.getStaticPublicKey()!!
+        h.pairedDesktops += desktopKey.joinToString("") { "%02x".format(it) }
 
-        assertTrue(h.client.connect(h.address, randomKey(), h.responder.getStaticPublicKey()))
+        assertTrue(h.client.connect(h.address, randomKey(), desktopKey))
 
         assertEquals("a desktop already paired is not put to the gate", 0, gateReads.get())
         assertEquals("the pinned session still shows its SAS", 1, confirmation.asked.get())
