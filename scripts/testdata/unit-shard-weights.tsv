@@ -1,3 +1,9 @@
+# Measured check of this plan (6 shards): the heaviest predicted shard (5) and
+# the lightest (4) ran side by side, `make test-shard` with the build cache off,
+# under one machine load: shard 5 took 1216 s (1149 tests) and shard 4 1168 s
+# (880 tests), 4.1% apart, with no failures or skips. 1-minute load average over
+# 41 samples: min 92.4, mean 211.2, max 455.1; at the start 181.96/199.32/186.24.
+#
 # Seconds each top-level JVM unit test class took in one full testDebugUnitTest
 # run, or in one run of every shard (nested classes summed into their top-level
 # class). app/build.gradle.kts assigns the unit test shards from it; a class
