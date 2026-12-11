@@ -44,6 +44,18 @@ and run under bash with their inputs set.
       when main's published digest is that image, and otherwise untags it
       and pulls or builds.
   C4  not applicable: no Go job here, so no pool Go cache to scope.
+  S1  v1.85.2: a job whose if: uses the status function or always() names
+      every job in its needs as `needs.<job>.result == 'success'` (or the
+      handover form for toolchain); only CI Gate and failure-issue are
+      exempt. integration and soak carry the terms.
+  S2  v1.85.2: no job without a status function has the toolchain job up
+      its needs chain.
+  T8  v1.85.2: CI Gate fails a job the selected tier requires that reports
+      `skipped` (integration on the full tier, the toolchain job on a hosted
+      registry miss); a toolchain skip passes on a hit, a pool run, off
+      github.com, or a queue run that proved every consumer.
+  (v1.86.0: queue-sweep is not in CI Gate's needs; ci-image-cache.sh v8's
+  save runs scripts/ci-image-history.sh, a stub here.)
 
 Run: python3 -I scripts/testdata/ci-v185-tests.py [ci.yml ci-image-cache.sh in-toolchain-image.sh]
 """
@@ -172,7 +184,7 @@ def sandbox(d):
         with open(p, "w") as f:
             f.write(body)
         os.chmod(p, 0o755)
-    for name in ("install-trivy.sh",):
+    for name in ("install-trivy.sh", "ci-image-history.sh"):
         p = os.path.join(repo, "scripts", name)
         with open(p, "w") as f:
             f.write('#!/bin/sh\necho "%s $*" >> "$STUB_DIR/log"\n' % name)
@@ -348,7 +360,12 @@ check(ii.count("make docker-build-it ") == 1 and "scripts/ci-image-cache.sh save
       "T6 integration-image builds once and hands the image, its id and its package index sums over")
 check(job_needs("integration-image") == ["preflight"], "T6 integration-image needs only preflight (FROM base, not the toolchain)")
 iif = job_if("integration-image")
+# v1.85.2: integration's if: ends with its status terms (S1), which
+# integration-image, needing only preflight, does not carry.
+STATUS_TERMS = " && !can" + "celled() && needs.preflight.result == 'success' && needs.integration-image.result == 'success'"
 integ_if = job_if("integration").strip()
+check(integ_if.endswith(STATUS_TERMS), "T6 integration carries the v1.85.2 status terms")
+integ_if = integ_if[:-len(STATUS_TERMS)] if integ_if.endswith(STATUS_TERMS) else integ_if
 check(integ_if != "" and ("(" + integ_if + ")") in iif and "github.event_name == 'workflow_dispatch'" in iif,
       "T6 integration-image runs wherever Integration runs, and on a dispatch (Soak)")
 for name in ("integration", "soak"):
@@ -384,7 +401,7 @@ check(rc == 1 and not [l for l in log if l.startswith("curl") or l.startswith("d
 # ---- T7 CI Gate requires every job ------------------------------------------
 gate = job_block("ci-gate")
 gneeds = job_needs("ci-gate")
-want = [j for j in jobs() if j not in ("ci-gate", "failure-issue")]
+want = [j for j in jobs() if j not in ("ci-gate", "failure-issue", "queue-sweep")]   # v1.86.0: the queue sweep judges no tree
 check(sorted(gneeds) == sorted(want), f"T7 CI Gate needs every job: {sorted(set(want) ^ set(gneeds))}")
 for n in gneeds:
     check(re.search(r'\n          check ' + re.escape(n) + r' +"\$\{\{ needs\.' + re.escape(n) + r'\.result \}\}"', gate) is not None,
@@ -399,7 +416,9 @@ def run_gate(results, event="pull_request", **kw):
     env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "FULL_TIER": "true", "DISPATCH": "false",
            "DRAFT": "false", "PROOF": "", "DOCS_ONLY": "false", "INTEGRATION_SEL": "true", "CODE_SEL": "true",
            "PUSH_MAIN": "false", "DIFF_EVENT": "true" if event in ("pull_request", "merge_group") else "false",
-           "QUEUE": "true" if event == "merge_group" else "false", "MQ_SKIP": "", "MQ_PROOF": ""}
+           "QUEUE": "true" if event == "merge_group" else "false", "MQ_SKIP": "", "MQ_PROOF": "",
+           "GO_SEL": "true",
+           "TOOLCHAIN_HIT": "true", "RUNNER_DOCKER": '"ubuntu-latest"', "SERVER_URL": "https://github.com"}
     env.update(kw)
     r = subprocess.run(["bash", "-e", "-c", s], env=env, capture_output=True, text=True)
     return r.returncode, r.stdout + r.stderr
@@ -417,6 +436,61 @@ check(rc != 0 and "FAIL integration-image (failure)" in log and "FAIL integratio
       "T7 a failed integration-image job fails the gate, and so do the shards it skipped")
 rc, log = run_gate(dict(base, **{"integration-image": "skipped", "integration": "skipped"}), FULL_TIER="false")
 check(rc == 0 and "SKIP integration-image (full tier not selected)" in log, "T7 a pull request off the full tier skips it and passes")
+
+# ---- T8 a required job that skipped fails CI Gate (v1.85.2) -----------------
+for event, kw in (("merge_group", {}), ("pull_request", {}), ("push", {"DIFF_EVENT": "false"})):
+    rc, log = run_gate(dict(base, integration="skipped"), event, **kw)
+    check(rc != 0 and "FAIL integration (skipped)" in log, f"T8 a skipped integration job fails a full-tier {event} run")
+rc, log = run_gate(dict(base, integration="skipped"), "pull_request", FULL_TIER="false")
+check(rc == 0 and "SKIP integration (full tier not selected)" in log, "T8 integration may skip where the full tier is not selected")
+MISS = {"TOOLCHAIN_HIT": "false"}
+rc, log = run_gate(dict(base, toolchain="skipped"), "pull_request", **MISS)
+check(rc != 0 and "FAIL toolchain (skipped)" in log, "T8 a toolchain job skipped on a hosted registry miss fails")
+rc, log = run_gate(dict(base, toolchain="skipped"), "pull_request", RUNNER_DOCKER='["self-hosted","bigdisk-docker"]', **MISS)
+check(rc == 0 and "SKIP toolchain" in log, "T8 a toolchain skip on a pool run passes")
+rc, log = run_gate(dict(base, toolchain="skipped"), "pull_request", SERVER_URL="https://forge.example", **MISS)
+check(rc == 0 and "SKIP toolchain" in log, "T8 a toolchain skip off github.com passes")
+PROVEN = {j: "skipped" for j in CONSUMERS}
+rc, log = run_gate(dict(base, toolchain="skipped", **PROVEN), "merge_group",
+                   MQ_SKIP="," + ",".join(CONSUMERS) + ",", MQ_PROOF="42", **MISS)
+check(rc == 0 and "SKIP toolchain" in log, "T8 a toolchain skip on a queue run that proved every consumer passes")
+rc, log = run_gate(dict(base, toolchain="skipped", lint="skipped"), "merge_group", MQ_SKIP=",lint,", MQ_PROOF="42", **MISS)
+check(rc != 0 and "FAIL toolchain (skipped)" in log, "T8 a toolchain skip on a queue run with an unproven consumer fails")
+for k, v in (("TOOLCHAIN_HIT", "needs.preflight.outputs.toolchain_hit"), ("RUNNER_DOCKER", "needs.preflight.outputs.runner_docker"),
+             ("SERVER_URL", "github.server_url")):
+    check(f"\n          {k}: ${{{{ {v} }}}}\n" in gate, f"T8 CI Gate's step reads {k} from {v}")
+check("for j in " + " ".join(CONSUMERS) + "; do" in gate, "T8 the once rule lists every consumer, as the toolchain job's if: does")
+
+# ---- S1 a status function names every need (v1.85.2) -----------------------
+AGGREGATORS = ("ci-gate", "failure-issue")
+for name in jobs():
+    i = job_if(name)
+    if name in AGGREGATORS or not ("!can" + "celled()" in i or "always()" in i):
+        continue
+    needs = job_needs(name)
+    needs = needs if isinstance(needs, list) else [needs] if needs else []
+    for n in needs:
+        ok = f"needs.{n}.result == 'success'" in i or (n == "toolchain" and "contains(fromJSON('[\"success\",\"skipped\"]'), needs.toolchain.result)" in i)
+        check(ok, f"S1 {name}: its status function needs an explicit result term for {n}")
+
+# S2: Actions' implicit success() reads every job up the needs chain.
+STATUS_FN = re.compile(r"\b(always|success|failure|can" + r"celled)\(\)")
+
+
+def ancestors(name, seen=None):
+    seen = set() if seen is None else seen
+    needs = job_needs(name)
+    for n in (needs if isinstance(needs, list) else [needs] if needs else []):
+        if n not in seen:
+            seen.add(n)
+            ancestors(n, seen)
+    return seen
+
+
+for name in jobs():
+    if name in AGGREGATORS or name == "toolchain" or STATUS_FN.search(job_if(name)):
+        continue
+    check("toolchain" not in ancestors(name), f"S2 {name} has the toolchain job up its needs chain and no status function")
 
 # ---- C1 not applicable --------------------------------------------------------
 check("actions/cache" not in TEXT and "GO_CACHE_JOB" not in TEXT,
