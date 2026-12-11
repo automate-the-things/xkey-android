@@ -6,11 +6,9 @@ app/build.gradle.kts splits testDebugUnitTest with -PtestShards=<n>
 top-level test class: the class name, a tab, the seconds it took), sorts the
 classes by weight, heaviest first (ties by name), and gives each to the shard
 whose predicted seconds with it are least (ties to the lowest shard number).
-A shard's predicted seconds are its heaviest class's plus the rest of its
-classes' spread over the testForks JVMs that run it: Gradle deals a shard's
-classes to its JVMs in turn, so the heaviest class's JVM gets its share of the
-rest too. A class the file does not name keeps the hash assignment:
-Math.floorMod(<top-level class path>.hashCode(), n), so a new test still runs
+A shard's predicted seconds are its slowest test JVM's: Gradle deals a
+shard's classes, in name order, to the build's testForks JVMs in turn. A
+class the file does not name keeps the hash assignment: Math.floorMod(<top-level class path>.hashCode(), n), so a new test still runs
 in exactly one shard.
 
 With --results, this script writes the weight file from the JUnit XML a full
@@ -73,7 +71,7 @@ def read_weights(path):
             if not line or line.startswith("#"):
                 continue
             parts = line.split("\t")
-            if len(parts) != 2 or not re.fullmatch(r"[A-Za-z_][\w.]*", parts[0]) \
+            if len(parts) != 2 or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.]*", parts[0]) \
                     or not re.fullmatch(r"[0-9]+(\.[0-9]+)?", parts[1]):
                 raise ValueError(f"{path}:{no}: want <class name><TAB><seconds>: {line!r}")
             key = parts[0].replace(".", "/")
@@ -83,25 +81,22 @@ def read_weights(path):
     return weights
 
 
-def predicted(heaviest, total, forks):
-    """A shard's predicted seconds: its heaviest class plus the rest over its forks."""
-    return heaviest + (total - heaviest) / forks
+def predicted(members, forks):
+    """A shard's predicted seconds: its slowest test JVM's, with its classes
+    ({class path: seconds}) dealt to the forks in name order, as Gradle deals them."""
+    loads = [0.0] * forks
+    for k, (_, seconds) in enumerate(sorted(members.items())):
+        loads[k % forks] += seconds
+    return max(loads)
 
 
 def assign(weights, n, forks):
     """The build's assignment: {class path: shard} for every weighted class."""
-    heaviest = [0.0] * n
-    total = [0.0] * n
-    count = [0] * n
+    members = [{} for _ in range(n)]
     out = {}
     for name, seconds in sorted(weights.items(), key=lambda kv: (-kv[1], kv[0])):
-        def cost(i):
-            return predicted(seconds if count[i] == 0 else heaviest[i], total[i] + seconds, forks)
-        lightest = min(range(n), key=lambda i: (cost(i), i))
-        if count[lightest] == 0:
-            heaviest[lightest] = seconds
-        total[lightest] += seconds
-        count[lightest] += 1
+        lightest = min(range(n), key=lambda i: (predicted({**members[i], name: seconds}, forks), i))
+        members[lightest][name] = seconds
         out[name] = lightest
     return out
 
@@ -140,10 +135,10 @@ def make_var(name):
 
 def shard_seconds(weights, shard_fn, n, forks):
     """Per shard: (summed seconds, predicted seconds)."""
-    members = [[] for _ in range(n)]
+    members = [{} for _ in range(n)]
     for name, seconds in weights.items():
-        members[shard_fn(name)].append(seconds)
-    return [(sum(m), predicted(max(m), sum(m), forks) if m else 0.0) for m in members]
+        members[shard_fn(name)][name] = seconds
+    return [(sum(m.values()), predicted(m, forks)) for m in members]
 
 
 def report(label, rows):

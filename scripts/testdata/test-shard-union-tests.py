@@ -6,8 +6,9 @@ app/build.gradle.kts splits testDebugUnitTest with -PtestShards=<n>
 (Gradle's relativePath, pkg/with/slashes/ClassName, cut at the first `$`, so a
 nested class goes with its top-level class) is assigned to shard i. The
 classes scripts/testdata/unit-shard-weights.tsv weighs are assigned heaviest
-first to the shard whose predicted seconds (its heaviest class plus the rest
-over the build's testForks JVMs) with them are least; any other class goes to
+first to the shard whose predicted seconds (its slowest JVM's, its classes
+dealt in name order to the build's testForks JVMs) with them are least; any
+other class goes to
 Math.floorMod(<top-level class path>.hashCode(), n). This script lists the
 test classes, applies the same assignment (scripts/unit-shard-weights.py, with
 Java's 32-bit String.hashCode and floorMod), and checks, for the Integration
@@ -46,8 +47,10 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 FILTER_LINES = (
     "val weightFile = rootProject.layout.projectDirectory.file(\"scripts/testdata/unit-shard-weights.tsv\")",
     "weights.sortedWith(compareByDescending<Pair<String, Double>> { it.second }.thenBy { it.first })",
-    "return top + (total[i] + seconds - top) / testForks",
-    "val lightest = total.indices.minWith(compareBy<Int> { predicted(it, seconds) }.thenBy { it })",
+    "val members = List(testShards) { java.util.TreeMap<String, Double>() }",
+    "shard.values.forEachIndexed { k, seconds -> loads[k % testForks] += seconds }",
+    "val withIt = members.map { java.util.TreeMap(it).apply { put(name, seconds) } }",
+    "val lightest = members.indices.minWith(compareBy<Int> { predicted(withIt[it]) }.thenBy { it })",
     "maxParallelForks = testForks",
     "val path = element.relativePath.pathString",
     "val owner = path.substringBefore('$').removeSuffix(\".class\")",
@@ -149,7 +152,7 @@ def prove(classes, n, label, show, weights, forks):
         shards[shard_of(c, n, assigned)].add(c)
     counts = [len(s) for s in shards]
     weighed = [[weights[c] for c in s if c in weights] for s in shards]
-    seconds = [usw.predicted(max(w), sum(w), forks) if w else 0.0 for w in weighed]
+    seconds = [usw.predicted({c: weights[c] for c in s if c in weights}, forks) for s in shards]
     for i, s in enumerate(shards):
         print(f"shard {i}: {len(s)} classes, {sum(weighed[i]):.1f}s weighed, {seconds[i]:.1f}s predicted")
         if show:
@@ -189,10 +192,14 @@ def main():
           and floor_mod(-2147483648, 5) == 2 and floor_mod(-7, 3) == 2,
           "String.hashCode and Math.floorMod match Java's on known values")
 
-    # The weighted assignment: heaviest first (ties by name) to the shard
-    # whose predicted seconds (heaviest class + the rest over the forks) with
-    # it are least (ties to the lowest shard). With 4 forks the 8s class runs
-    # alone: the six 2s classes spread over the other shard's forks take 4.5s.
+    # A shard's predicted seconds are its slowest JVM's, its classes dealt to
+    # the JVMs in name order. The weighted assignment: heaviest first (ties by
+    # name) to the shard whose predicted seconds with it are least (ties to
+    # the lowest shard). With 4 JVMs the 8s class runs alone: the six 2s
+    # classes dealt over the other shard's JVMs take 4s.
+    check(usw.predicted({"p/A": 1.0, "p/B": 5.0, "p/C": 1.0}, 2) == 5.0
+          and usw.predicted({"p/A": 5.0, "p/B": 1.0, "p/C": 1.0}, 2) == 6.0,
+          "a shard's predicted seconds are its slowest JVM's, its classes dealt in name order")
     fixture = {"p/A": 8.0, "p/B": 2.0, "p/C": 2.0, "p/D": 2.0, "p/E": 2.0, "p/F": 2.0, "p/G": 2.0}
     want = {"p/A": 0, "p/B": 1, "p/C": 1, "p/D": 1, "p/E": 1, "p/F": 1, "p/G": 1}
     ties = {"p/A": 5.0, "p/B": 4.0, "p/D": 3.0, "p/C": 3.0, "p/E": 2.0}

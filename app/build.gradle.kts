@@ -275,7 +275,9 @@ tasks.withType<Test>().configureEach {
 // class. The classes scripts/testdata/unit-shard-weights.tsv weighs (seconds
 // per top-level class, from a full run: `make unit-shard-weights`) are given,
 // heaviest first (ties by name), to the shard whose predicted seconds with it
-// are least (ties to the lowest shard); any other class goes to the shard its top-level
+// are least (ties to the lowest shard): the seconds of its slowest test JVM,
+// with its classes dealt to them in name order, as Gradle deals them. Any
+// other class goes to the shard its top-level
 // class name hashes to. scripts/unit-shard-weights.py and
 // scripts/testdata/test-shard-union-tests.py model this assignment. Without the
 // properties every class runs.
@@ -301,22 +303,19 @@ val testShardAssignment: Map<String, Int> = if (testShards <= 1) emptyMap() else
         }
         .toList()
     require(weights.map { it.first }.toSet().size == weights.size) { "unit-shard-weights.tsv names a class twice" }
-    // A shard's predicted seconds: its heaviest class, plus the rest of its
-    // classes spread over its testForks JVMs (Gradle deals a shard's classes
-    // to its forks in turn, so the heaviest class's JVM gets a share of them).
-    val heaviest = DoubleArray(testShards)
-    val total = DoubleArray(testShards)
-    val count = IntArray(testShards)
-    fun predicted(i: Int, seconds: Double): Double {
-        val top = if (count[i] == 0) seconds else heaviest[i]
-        return top + (total[i] + seconds - top) / testForks
+    // A shard's predicted seconds are its slowest test JVM's: Gradle deals a
+    // shard's test classes, in name order, to its testForks JVMs in turn.
+    val members = List(testShards) { java.util.TreeMap<String, Double>() }
+    fun predicted(shard: Map<String, Double>): Double {
+        val loads = DoubleArray(testForks)
+        shard.values.forEachIndexed { k, seconds -> loads[k % testForks] += seconds }
+        return loads.max()
     }
     weights.sortedWith(compareByDescending<Pair<String, Double>> { it.second }.thenBy { it.first })
         .associate { (name, seconds) ->
-            val lightest = total.indices.minWith(compareBy<Int> { predicted(it, seconds) }.thenBy { it })
-            if (count[lightest] == 0) heaviest[lightest] = seconds
-            total[lightest] += seconds
-            count[lightest] += 1
+            val withIt = members.map { java.util.TreeMap(it).apply { put(name, seconds) } }
+            val lightest = members.indices.minWith(compareBy<Int> { predicted(withIt[it]) }.thenBy { it })
+            members[lightest][name] = seconds
             name to lightest
         }
 }
