@@ -14,6 +14,8 @@
  */
 package com.automatethethings.xkey.remote
 
+import com.automatethethings.xkey.enterprise.noEnterprisePolicy
+import com.automatethethings.xkey.enterprise.readEnterprisePolicyInline
 import android.content.Context
 import android.net.Uri
 import com.automatethethings.xkey.audit.AuditLogDao
@@ -99,7 +101,7 @@ class RemoteSyncClientTest {
 
         router = BidirectionalMessageRouter(mockk<RequestHandler>())
         sender = ScriptedMessageSender(router)
-        client = RemoteSyncClient(context, desktopOf(sender, router), requestTimeoutMs = 5_000L)
+        client = RemoteSyncClient(context, desktopOf(sender, router), requestTimeoutMs = 5_000L, enterprisePolicy = noEnterprisePolicy())
     }
 
     @After
@@ -300,7 +302,7 @@ class RemoteSyncClientTest {
     // --- Audit (issue #221) -------------------------------------------------
 
     private fun auditedClient() =
-        RemoteSyncClient(context, desktopOf(sender, router), requestTimeoutMs = 5_000L, peerDeviceId = DESK_PEER, peerDeviceName = DESK_NAME)
+        RemoteSyncClient(context, desktopOf(sender, router), requestTimeoutMs = 5_000L, peerDeviceId = DESK_PEER, peerDeviceName = DESK_NAME, enterprisePolicy = noEnterprisePolicy())
 
     @Test
     fun `syncOath records one outbound entry`() = runTest {
@@ -726,11 +728,14 @@ class RemoteSyncClientTest {
 
     @Test
     fun `a status request beside a sync from another client on one router gets its own id and reply`() = runTest {
+        // The sync's policy check runs on the test thread, so runCurrent()
+        // has sent the store request before the status request is made.
+        readEnterprisePolicyInline()
         stubIdleEngine()
         sender.neverReply()
         // XKeyGattService builds a fresh client for desktopSyncStatus while
         // syncNow's client may still be waiting on a store leg.
-        val other = RemoteSyncClient(context, desktopOf(sender, router), requestTimeoutMs = 5_000L)
+        val other = RemoteSyncClient(context, desktopOf(sender, router), requestTimeoutMs = 5_000L, enterprisePolicy = noEnterprisePolicy())
 
         val store = async { client.syncTrustStore() }
         runCurrent()
