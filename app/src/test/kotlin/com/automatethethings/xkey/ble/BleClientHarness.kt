@@ -26,6 +26,7 @@ import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothProfile
 import android.bluetooth.le.BluetoothLeScanner
 import android.content.Context
+import com.automatethethings.xkey.settings.TrustedComputingSettingsData
 import io.mockk.every
 import io.mockk.mockk
 import java.security.MessageDigest
@@ -85,13 +86,23 @@ class BleClientHarness(
     pairingConfirmation: PairingConfirmationCallback? = CONFIRMS,
     /** Where the client runs its own work. */
     dispatcher: CoroutineDispatcher = Dispatchers.Default,
-    /** Asked before the SAS prompt on a connection with no pinned desktop key; null: none. */
+    /**
+     * Asked before anything is sent to a desktop not in [pairedDesktops];
+     * null: a gate that reads [trustedComputing].
+     */
     newDevicePairingGate: NewDevicePairingGate? = null
 ) {
 
     // -----------------------------------------------------------------
     // Knobs
     // -----------------------------------------------------------------
+
+    /** The trusted computing settings the client's first-time pairing check reads; off by default. */
+    @Volatile
+    var trustedComputing: TrustedComputingSettingsData = TrustedComputingSettingsData()
+
+    /** The Noise static keys (lowercase hex) of the desktops in the paired-device store. */
+    val pairedDesktops: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
     /** `false` makes `initializeBluetooth` report a disabled radio. */
     var bluetoothEnabled: Boolean = true
@@ -267,8 +278,12 @@ class BleClientHarness(
     val cccd: BluetoothGattDescriptor = mockk(relaxed = true)
 
     val client = BleClient(
-        context, inboundRequests, pairingConfirmation, dispatcher,
-        newDevicePairingGate = newDevicePairingGate
+        context,
+        inboundRequests,
+        pairingConfirmation,
+        dispatcher,
+        newDevicePairingGate ?: NewDevicePairingGate { trustedComputing },
+        { publicKeyHex -> publicKeyHex in pairedDesktops }
     )
     val probe = BleClientProbe(client)
 

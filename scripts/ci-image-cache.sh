@@ -1,4 +1,15 @@
 #!/usr/bin/env bash
+# ci-image-cache.sh v8 (ci-template v1.85.3, adapted to this Android
+# repository): `save` runs scripts/ci-image-history.sh (v2) on the image
+# before it writes the hand-off file, as publish does before every push: a
+# workflow artifact of a public repository is a publication. Every image
+# the script lets leave the runner, by push or by artifact, is checked on
+# every runner kind.
+# ci-image-cache.sh v7 (ci-template v1.85.2): adds `hash`; a ghcr.io
+# publish retries a refused push (4 tries, 30 s apart: CI_PUBLISH_TRIES,
+# CI_PUBLISH_WAIT) and then fails naming the package; every failure path
+# exits with its own message (cfg is not a function local the EXIT trap
+# outlives).
 # ci-image-cache.sh v6 (ci-template v1.85.0, adapted to this Android
 # repository): an image is built at most once per run. On github.com:
 #   resolve [toolchain]     read-only: prints the digest reference of main's
@@ -17,6 +28,9 @@
 #                           in v5. A handover that cannot be taken fails,
 #                           never builds.
 #   save toolchain|it <f>   writes the daemon's image to <f>, prints its id
+#   hash [toolchain|it]     v7 (ci-template v1.85.2): prints the content hash
+#                           alone (without this repository's pr- prefix);
+#                           no daemon, no network
 #   publish [make args]     toolchain-image.yml only, on main: build, scan and
 #                           push the toolchain image when ghcr.io lacks its hash
 # The ghcr.io tag is the CONTENT hash and the class `main`: `<hash>-main`,
@@ -44,7 +58,8 @@
 # docker and curl on stdin only, never a command line. Before the push,
 # publish scans the image with the pinned trivy (scripts/install-trivy.sh; a
 # fixed CRITICAL or HIGH finding refuses the push) and refuses an image whose
-# history or config carries a private address. Off github.com there is no
+# history or config carries a private address, a runner-provided address or
+# a credential (scripts/ci-image-history.sh v2, v8). Off github.com there is no
 # registry cache here: resolve and pull miss and publish refuses.
 set -euo pipefail
 
@@ -58,14 +73,6 @@ record_id() {
   mkdir -p "$IMAGE_ID_DIR"
   printf '%s\n' "$1" > "$IMAGE_ID_DIR/$fam.iid"
   printf '%s\n' "$local_tag" > "$IMAGE_ID_DIR/$fam.tag"
-}
-
-# A private (RFC 1918) address in the image's history or config.
-private_address() {
-  local img=$1
-  { docker image history --no-trunc --format '{{.CreatedBy}}' "$img"
-    docker image inspect --format '{{json .Config}}' "$img"
-  } | grep -Eq '(^|[^0-9.])(10\.[0-9]{1,3}|172\.(1[6-9]|2[0-9]|3[01])|192\.168)\.[0-9]{1,3}\.[0-9]{1,3}([^0-9]|$)'
 }
 
 # The digest of ghcr.io/$path:$tag, read-only, with the job token on stdin.
@@ -111,6 +118,10 @@ ghcr() {
   cfg=$(mktemp -d)
   trap 'rm -f "${cfg:-/nonexistent}/config.json"; rm -rf "${cfg:-/nonexistent}/trivy"; rm -f "${cfg:-/nonexistent}/toolchain-image.tar"; rmdir "${cfg:-/nonexistent}" 2>/dev/null || true' EXIT
   case $cmd in
+    hash)
+      printf '%s\n' "$hash"
+      exit 0
+      ;;
     resolve)
       # v6: read-only. Prints ghcr.io/<path>@<digest> of main's tag for this
       # content hash and exits 0, or exits 1 on a miss (or no token, or an
@@ -225,6 +236,10 @@ ghcr() {
       # $local_tag to <file> for the run's other jobs and prints its id.
       [ -n "${1:-}" ] || die "usage: ci-image-cache.sh save toolchain|it <file>"
       got=$(docker image inspect -f '{{.Id}}' "$local_tag" 2>/dev/null) || die "the daemon holds no $local_tag to save"
+      # v8: a hand-off is a workflow artifact, which anyone who can read a
+      # public repository's runs can download: the image is checked first.
+      scripts/ci-image-history.sh "$local_tag" \
+        || die "$local_tag carries a private address, a runner-provided address or a credential in its history or config; refusing to save it"
       docker save -o "$1" "$local_tag" || die "docker save of $local_tag failed"
       printf '%s\n' "$got"
       exit 0
@@ -243,6 +258,9 @@ ghcr() {
       make docker-build-toolchain "$@"
       local id tar=$cfg/toolchain-image.tar
       id=$(make -s toolchain-image-id "$@") || die "make -s toolchain-image-id failed"
+      # A cache address (any DEVCACHE_* value) or proxy setting in the history or config never leaves the host.
+      make -s image-history-check IMAGES="$id" \
+        || die "$local_tag carries a cache address or proxy setting in its history or config; refusing the push"
       docker tag "$id" "$ref"
       docker save -o "$tar" "$ref"
       mkdir -p "$cfg/trivy"
@@ -252,9 +270,9 @@ ghcr() {
         die "trivy image found a fixed CRITICAL or HIGH vulnerability in $local_tag; refusing the push"
       fi
       rm -f "$tar"
-      if private_address "$ref"; then
+      if ! scripts/ci-image-history.sh "$ref"; then
         docker image rm "$ref" >/dev/null 2>&1 || true
-        die "$local_tag carries a private address in its history or config; refusing the push"
+        die "$local_tag carries a private address, a runner-provided address or a credential in its history or config; refusing the push"
       fi
       # v7: ghcr.io at times denies the push that creates a new package and
       # takes the same push a minute later: a bounded retry, then a failure
