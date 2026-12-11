@@ -7,6 +7,9 @@
 # whole host and crowd out the other CI containers in ci.slice.
 set -euo pipefail
 
+# v8: the size under which a pr or mq cache volume counts as nearly empty.
+SEED_MIN_KIB=524288
+
 if [ "$#" -lt 2 ]; then
   echo "usage: $0 <image> <command...>" >&2
   exit 2
@@ -42,6 +45,11 @@ esac
 # merge group is about to become main, so it never shares the `pr` volumes a
 # pull request writes. A `pr` or `mq` volume that is still empty is seeded
 # once from main's, mounted read-only: no class but main writes main's.
+# in-toolchain-template v8 (ci-template v1.85.3): a `pr` or `mq` volume that
+# is nearly empty is seeded too, not only an empty one: each kind (gobuild,
+# golangci, gomod) is copied from main's when the class's holds less than
+# SEED_MIN_KIB (512 MiB) and less than a quarter of main's, so a volume a
+# cancelled or failed first run left with a few files no longer runs cold.
 class=${CI_CACHE_CLASS:-pr}
 case $class in
   pr | mq | main) ;;
@@ -103,10 +111,13 @@ modcache=/tmp/gomodcache
 if [ "$cache" = on ]; then
   vols="${prefix}cache-${class}"
   main="${prefix}cache-main"
+  # v8: a pr or mq volume that is empty or nearly empty (under SEED_MIN_KIB
+  # and under a quarter of main's, by du -sk) starts from main's (read-only
+  # here); main's is never mounted writable by another class.
   seed=
   margs=()
   if [ "$class" != main ]; then
-    seed="for k in gobuild golangci gomod; do [ -n \"\$(ls -A /c/\$k 2>/dev/null)\" ] || [ ! -d /m/\$k ] || cp -a /m/\$k/. /c/\$k/ 2>/dev/null || true; done; "
+    seed="for k in gobuild golangci gomod; do [ -d /m/\$k ] || continue; c=\$(du -sk /c/\$k 2>/dev/null | cut -f1); m=\$(du -sk /m/\$k 2>/dev/null | cut -f1); c=\${c:-0}; m=\${m:-0}; if [ -n \"\$(ls -A /c/\$k 2>/dev/null)\" ]; then [ \"\$c\" -lt $SEED_MIN_KIB ] && [ \$((c * 4)) -lt \"\$m\" ] || continue; fi; cp -a /m/\$k/. /c/\$k/ 2>/dev/null || true; done; "
     margs=(-v "$main-gobuild:/m/gobuild:ro" -v "$main-golangci:/m/golangci:ro" -v "$main-gomod:/m/gomod:ro")
   fi
   docker run --rm "${cgroup_args[@]}" --cpus 1 --network none --cap-drop ALL --cap-add CHOWN \
