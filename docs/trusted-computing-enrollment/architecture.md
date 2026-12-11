@@ -76,7 +76,7 @@ trusted computing disabled all three are ignored, whatever their values.
 
 | Setting | Enforced in | Refusal |
 |---------|-------------|---------|
-| `trustNewDevices` = false | Before the pairing prompt, for a desktop the paired-device store does not know: `GattServer.handlePairingConfirm` (BLE) asks `NewDevicePairingGate.refuses`; the TCP and USB transports get the prompt wrapped by `NewDevicePairingGate.guarding` in `XKeyGattService`; a connection the phone opens (`BleClient`) with no pinned desktop key asks the gate before its SAS prompt. Only desktops already paired may connect: the trust store holds CA certificates only, and a desktop pairing for the first time presents none, so a new desktop cannot be pre-provisioned. | The pairing is answered `PAIRING_REJECTED` (BLE) or refused like a declined prompt (TCP, USB); a connection the phone opens fails. No prompt, no key material, no paired record, no ceremony. One `logPairingDenied` row with reason `new_devices_not_trusted`. |
+| `trustNewDevices` = false | Before the pairing prompt, for a desktop the paired-device store does not know: `GattServer.handlePairingConfirm` (BLE) asks `NewDevicePairingGate.refuses`; the TCP and USB transports get the prompt wrapped by `NewDevicePairingGate.guarding` in `XKeyGattService`; a connection the phone opens (`BleClient`) to a desktop the paired-device store does not know asks the gate before it dials or writes anything. Only desktops already paired may connect: the trust store holds CA certificates only, and a desktop pairing for the first time presents none, so a new desktop cannot be pre-provisioned. | The pairing is answered `PAIRING_REJECTED` (BLE) or refused like a declined prompt (TCP, USB); a connection the phone opens fails. No prompt, no key material, no paired record, no ceremony. One `logPairingDenied` row with reason `new_devices_not_trusted`. |
 | `requireTrustedIDevID` = true | `RequestHandler` dispatch, once per request, after the app lock and before the key gate, for every method except `RequestHandler.ONBOARDING_EXEMPT_METHODS` (the liveness check, capabilities, device attestation and the `local.*` TPM family, which pairing and the ceremony need). | Until the ceremony has completed for the desktop (its paired record holds the IDevID the ceremony issued, at trust level `full-attestation`), each such request is answered `DEVICE_ATTESTATION_REQUIRED`, with one `logDeviceEnrollmentRefused` row, case `requireTrustedIDevID`. |
 | `requireFullAttestation` = true | The same gate, and the ceremony (`TcgEnrollmentCeremony` with `onboardingRequired`, set by `performPostPairingEnrollment`). | As above, with case `requireFullAttestation`. Any failure of the ceremony also refuses the desktop: its paired record (and an enrolled record, if one was written) is removed, which ends its session. A failure that is not already a refusal is audited and recorded once as `ActivationUnsupported` ("the enrollment ceremony did not complete"). When the ceremony cannot run at all (`caSource` is not `THIS_DEVICE`, or no CA is configured), the desktop is refused and unpaired the same way. |
 
@@ -85,6 +85,8 @@ gate names `requireTrustedIDevID` when both are on. Settings that cannot be
 read refuse: a first-time pairing with reason
 `trusted_computing_settings_unreadable`, and a request with case
 `trustedComputingSettingsUnreadable`.
+
+The connection this phone opens to a desktop is gated the same way: `BleClient.connect` asks `NewDevicePairingGate.refuses` (through `refusesFirstTimePairing`) before it dials or writes anything when the desktop's pinned key is absent or not in the paired-device store, and a refusal throws `BleClientException` with one `logPairingDenied` row.
 
 ## The ceremony
 
@@ -239,7 +241,11 @@ Unit tests (JVM, `app/src/test`), run in CI:
   allows, and that trusted computing off ignores them.
 - `ble.NewDevicePairingGateTest`: `trustNewDevices` before the pairing prompt.
 - `ble.BleClientNewDeviceGateTest`: the gate on the phone's outgoing BLE
-  pairing; a pinned desktop is never put to it.
+  pairing; a pinned desktop in the paired-device store is never put to it.
+- `ble.BleClientNewDevicePairingTest`: `trustNewDevices` on the connection the
+  phone opens.
+- `ble.GattServerReconnectTest`: the BLE first-time pairing refusal and the
+  refusal and unpairing of a desktop that cannot be onboarded.
 - `ble.GattServerTrustedComputingTest`: the gate on a first-time BLE
   `pairing.confirm`, and a desktop that cannot be onboarded under a
   requirement refused and unpaired.
