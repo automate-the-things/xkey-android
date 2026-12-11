@@ -9,7 +9,9 @@ FAILED=0
 
 mkdir -p "${T}/bin"
 # docker: state under $S. names/<ref, / as %> = the ID that name points at;
-# ids = every image ID built; log = builds and tags, one line each.
+# ids = every image ID built; log = builds and tags, one line each;
+# argv = each build's whole command line; apt_proxy = what each build's
+# apt_proxy secret holds, read from its source as BuildKit would.
 cat > "${T}/bin/docker" << 'EOF'
 #!/usr/bin/env bash
 S=${STUB_STATE:?}
@@ -17,18 +19,26 @@ f() { printf '%s/names/%s' "${S}" "${1//\//%}"; }
 cmd=$1; shift
 case ${cmd} in
 build)
-	name= iid= target= bargs=
+	name= iid= target= bargs= secrets= argv="$*"
 	while [ $# -gt 0 ]; do
 		case $1 in
 		-t) name=$2; shift 2 ;;
 		--iidfile) iid=$2; shift 2 ;;
 		--target) target=$2; shift 2 ;;
 		--build-arg) bargs+=" $2"; shift 2 ;;
+		--secret) secrets+="$2"$'\n'; shift 2 ;;
 		-f | --label) shift 2 ;;
 		*) shift ;;
 		esac
 	done
 	echo "${target}:${bargs}" >> "${S}/buildargs"
+	echo "${target}:${argv}" >> "${S}/argv"
+	while IFS= read -r sec; do
+		case ${sec} in
+		id=apt_proxy,env=*) e=${sec#id=apt_proxy,env=}; echo "${target}:${!e:-}" >> "${S}/apt_proxy" ;;
+		id=apt_proxy,src=*) echo "${target}:$(cat "${sec#id=apt_proxy,src=}")" >> "${S}/apt_proxy" ;;
+		esac
+	done <<< "${secrets}"
 	[ -z "${STUB_BUILD_FAIL:-}" ] || { echo "ERROR: failed to solve: stub" >&2; exit 1; }
 	if [ -n "${STUB_SAME_ID:-}" ]; then
 		id=sha256:$(printf '%s' "${target}" | sha256sum | cut -c1-64)
@@ -57,7 +67,7 @@ build)
 tag)
 	src=$1 dst=$2
 	case ${src} in
-	sha256:*) grep -qxF "${src}" "${S}/ids" || exit 1; id=${src} ;;
+	sha256:*) grep -qxF "${src}" "${S}/ids" && ! grep -qxF "${src}" "${S}/gone" || exit 1; id=${src} ;;
 	*) [ -e "$(f "${src}")" ] || exit 1; id=$(cat "$(f "${src}")") ;;
 	esac
 	# The first STUB_TAG_FAILS tries fail: STUB_TAG_ERR=exists as a concurrent
@@ -83,12 +93,18 @@ image)
 		[ "$1" != -f ] || { fmt=$2; shift 2; }
 		ref=$1
 		case ${ref} in
-		sha256:*) grep -qxF "${ref}" "${S}/ids" || exit 1; id=${ref} ;;
-		*) [ -e "$(f "${ref}")" ] || exit 1; id=$(cat "$(f "${ref}")") ;;
+		sha256:*) grep -qxF "${ref}" "${S}/ids" && ! grep -qxF "${ref}" "${S}/gone" || exit 1; id=${ref} ;;
+		*) [ -e "$(f "${ref}")" ] || { echo "Error response from daemon: No such image: ${ref}" >&2; exit 1; }; id=$(cat "$(f "${ref}")") ;;
 		esac
 		[ -z "${fmt}" ] || echo "${id}"
 		;;
-	rm) rm "$(f "$1")" ;;
+	# Removing an image's last name deletes the image (no container here).
+	rm)
+		[ -e "$(f "$1")" ] || { echo "Error response from daemon: No such image: $1" >&2; exit 1; }
+		id=$(cat "$(f "$1")")
+		rm "$(f "$1")"
+		grep -rqxF "${id}" "${S}/names" || echo "${id}" >> "${S}/gone"
+		;;
 	*) echo "stub docker: unexpected image ${sub}" >&2; exit 99 ;;
 	esac
 	;;
@@ -98,12 +114,16 @@ EOF
 chmod +x "${T}/bin/docker"
 
 S="${T}/state"
+# A make with no IMAGE_ID_DIR of its own records here, not in the checkout's
+# build/image-ids, so no recorded ID outlives this run (reset clears it).
+export IMAGE_ID_DIR="${T}/ids-default"
 reset() {
 	rm -rf "${S}" "${T}"/ids-* "${T}"/out-*
 	mkdir -p "${S}/names"
 	: > "${S}/ids"
 	: > "${S}/log"
 	: > "${S}/tagtries"
+	: > "${S}/gone"
 }
 
 # stub <command...>: the command against the stub docker.
@@ -134,6 +154,7 @@ eq() { [ "$1" = "$2" ]; }
 ne() { [ "$1" != "$2" ]; }
 is_id() { [[ $1 =~ ^sha256:[0-9a-f]{64}$ ]]; }
 built() { grep -qxF "$1" "${S}/ids"; }
+alive() { built "$1" && ! grep -qxF "$1" "${S}/gone"; }
 names_of() { ls "${S}/names" | tr '%' '/' | sort | tr '\n' ' '; }
 present() { grep -rqxF "$1" "${S}/names"; }
 tag_id() { cat "${S}/names/${1//\//%}" 2> /dev/null || true; }
@@ -207,6 +228,70 @@ check "apk: the toolchain build does not" eq "$(grep -c '^toolchain:.*APK_INDEX_
 check "apk: the toolchain build ran" grep -q '^toolchain:' "${S}/buildargs"
 check "apt: the integration build takes APT_INDEX_SUM" grep -q '^integration:.* APT_INDEX_SUM=aptsum1' "${S}/buildargs"
 check "apt: the toolchain build does not" eq "$(grep -c '^toolchain:.*APT_INDEX_SUM' "${S}/buildargs" || true)" 0
+
+# The apt cache's address (DEVCACHE_APT_PROXY, from the environment or the
+# make command line) reaches both builds as the apt_proxy BuildKit secret,
+# never as a build argument and never on docker's command line: a build
+# argument is recorded in the image history (the header comment of
+# build/docker/devcontainer/Dockerfile).
+APT_CACHE=http://apt-cache.invalid:3142
+reset
+stub DEVCACHE_APT_PROXY="${APT_CACHE}" make -s -C "${ROOT}" docker-build-it IT_IMAGE="${IT}" > "${T}/out-a" 2>&1 || true
+stub make -s -C "${ROOT}" docker-build-toolchain DEVCACHE_APT_PROXY="${APT_CACHE}" > "${T}/out-b" 2>&1 || true
+check "apt proxy: the integration build's apt_proxy secret holds DEVCACHE_APT_PROXY" grep -qxF "integration:${APT_CACHE}" "${S}/apt_proxy"
+check "apt proxy: the toolchain build's apt_proxy secret holds DEVCACHE_APT_PROXY" grep -qxF "toolchain:${APT_CACHE}" "${S}/apt_proxy"
+check "apt proxy: no build argument names it" eq "$(grep -c 'APT_PROXY' "${S}/buildargs" || true)" 0
+check "apt proxy: no docker argument carries the address" eq "$(grep -cF "${APT_CACHE#http://}" "${S}/argv" || true)" 0
+check "apt proxy: both builds ran" eq "$(wc -l < "${S}/argv")" 2
+reset
+stub env -u DEVCACHE_APT_PROXY make -s -C "${ROOT}" docker-build-toolchain > "${T}/out-a" 2>&1 || true
+check "apt proxy: unset, the secret is empty" grep -qxF "toolchain:" "${S}/apt_proxy"
+
+# A daemon other jobs share (self-hosted runners). Job a, of a merge queue run
+# (class mq, the pr namespace), builds the integration image; before it reads
+# the image's ID, another job on the daemon removes or moves the tag. Job a
+# still gets the ID its own build wrote, and that image is still there.
+ITQ=$(IMAGE_NAMESPACE=pr make -s -C "${ROOT}" it-image)
+# shared <what> <command...>: job a's build, the command (another job, run
+# from the checkout), then a's `make -s it-image-id`; sets ID_A, a's build.
+shared() {
+	local what=$1 rc=0 got
+	shift
+	reset
+	stub IMAGE_NAMESPACE=pr CI_CACHE_CLASS=mq make -s -C "${ROOT}" docker-build-it IT_IMAGE="${ITQ}" \
+		IMAGE_ID_DIR="${T}/ids-a" > "${T}/out-a" 2>&1 || rc=$?
+	ID_A=$(tail -n 1 "${S}/ids")
+	check "shared daemon, ${what}: job a's build succeeds" eq "${rc}" 0
+	check "shared daemon, ${what}: the tag names job a's build" eq "$(tag_id "${ITQ}")" "${ID_A}"
+	(cd "${ROOT}" && stub "$@") > "${T}/out-b" 2>&1 || true
+	got=$(stub IMAGE_NAMESPACE=pr CI_CACHE_CLASS=mq make -s -C "${ROOT}" it-image-id IT_IMAGE="${ITQ}" \
+		IMAGE_ID_DIR="${T}/ids-a" 2>&1 || true)
+	check "shared daemon, ${what}: job a gets its own build's ID (got: ${got})" eq "${got}" "${ID_A}"
+}
+# The failure seen in a merge queue run: a sibling job's take step
+# (ci-image-cache.sh pull it, class mq) found the tag held and removed it.
+shared "a merge queue job's take step finds the tag held" \
+	env IMAGE_NAMESPACE=pr CI_CACHE_CLASS=mq GITHUB_SERVER_URL=https://github.com GITHUB_REPOSITORY=org/repo \
+	IMAGE_ID_DIR="${T}/ids-b" scripts/ci-image-cache.sh pull it
+check "shared daemon, take step: job a's image is still on the daemon" alive "${ID_A}"
+check "shared daemon, take step: the tag still names job a's build" eq "$(tag_id "${ITQ}")" "${ID_A}"
+check "shared daemon, take step: it removes nothing" eq "$(grep -c '' "${S}/gone")" 0
+# A merge queue job builds the same tag and points it at its own build.
+shared "another job builds the same tag" \
+	env IMAGE_NAMESPACE=pr CI_CACHE_CLASS=mq make -s docker-build-it IT_IMAGE="${ITQ}" IMAGE_ID_DIR="${T}/ids-b"
+check "shared daemon, another build: it does not keep the held tag in a merge queue run" ne "$(tag_id "${ITQ}")" "${ID_A}"
+check "shared daemon, another build: job a's image is still on the daemon" alive "${ID_A}"
+check "shared daemon, another build: job b's ID is its own build's" eq "$(cat "${T}/ids-b/it.iid")" "$(tag_id "${ITQ}")"
+# Anything removes the tag outright: job a still gets its own ID, not an error.
+shared "the tag is removed" docker image rm "${ITQ}"
+
+# A pull request job keeps the tag its daemon holds and records that ID.
+reset
+echo sha256:held > "${S}/names/${ITQ//\//%}"
+echo sha256:held >> "${S}/ids"
+stub IMAGE_NAMESPACE=pr CI_CACHE_CLASS=pr make -s -C "${ROOT}" docker-build-it IT_IMAGE="${ITQ}" IMAGE_ID_DIR="${T}/ids-a" > "${T}/out-a" 2>&1 || true
+check "pr class: keeps the held tag (no build)" eq "$(grep -c '' "${S}/log")" 1
+check "pr class: records the held ID" eq "$(cat "${T}/ids-a/it.iid" 2> /dev/null)" sha256:held
 
 # retag <fails> <exists|other> [--keep-name]: only `already exists` is retried, up to 5 tries; sets RC, ID and TRIES.
 retag() {

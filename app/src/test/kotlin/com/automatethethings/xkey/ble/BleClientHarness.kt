@@ -85,7 +85,12 @@ class BleClientHarness(
      */
     pairingConfirmation: PairingConfirmationCallback? = CONFIRMS,
     /** Where the client runs its own work. */
-    dispatcher: CoroutineDispatcher = Dispatchers.Default
+    dispatcher: CoroutineDispatcher = Dispatchers.Default,
+    /**
+     * Asked before anything is sent to a desktop not in [pairedDesktops];
+     * null: a gate that reads [trustedComputing].
+     */
+    newDevicePairingGate: NewDevicePairingGate? = null
 ) {
 
     // -----------------------------------------------------------------
@@ -277,7 +282,7 @@ class BleClientHarness(
         inboundRequests,
         pairingConfirmation,
         dispatcher,
-        NewDevicePairingGate { trustedComputing },
+        newDevicePairingGate ?: NewDevicePairingGate { trustedComputing },
         { publicKeyHex -> publicKeyHex in pairedDesktops }
     )
     val probe = BleClientProbe(client)

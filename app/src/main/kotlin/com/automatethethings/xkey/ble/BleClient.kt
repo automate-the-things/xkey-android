@@ -110,8 +110,14 @@ class BleClient(
     /** Runs the client's own work (inbound consumer, request workers, teardowns); tests pass one they can watch. */
     dispatcher: CoroutineDispatcher = Dispatchers.Default,
     /**
-     * The trustNewDevices check the incoming transports ask too: with trusted
-     * computing on and the setting off, a first-time pairing is refused.
+     * Enforces trustNewDevices on the sessions this phone opens, the check
+     * the incoming transports ask too. A [connect] to a desktop that is not
+     * in the paired-device store (no expected remote key, or one
+     * [isPairedDesktop] does not know) is a first-time pairing: the gate is
+     * asked before anything is sent, and a refusal fails the connection with
+     * one pairing-denied audit row. A paired desktop is never asked. The
+     * default reads this phone's own settings, so the rule is enforced
+     * unless a caller supplies another gate.
      */
     private val newDevicePairingGate: NewDevicePairingGate =
         NewDevicePairingGate { TrustedComputingSettingsRepository(context).getSettings() },
@@ -447,7 +453,7 @@ class BleClient(
 
         val deviceName = device.name ?: "Unknown"
         if (refusesFirstTimePairing(expectedRemoteKey, address, deviceName)) {
-            throw BleClientException("First-time pairing with $deviceName refused: new devices are not trusted")
+            throw BleClientException("First-time pairing refused for $deviceName: new devices are not trusted")
         }
 
         Log.i(TAG, "Connecting to $deviceName ($address)")
