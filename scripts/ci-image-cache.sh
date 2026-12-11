@@ -64,6 +64,16 @@
 set -euo pipefail
 
 die() { echo "ci-image-cache: $*" >&2; exit 1; }
+# record_id <id>: with IMAGE_ID_DIR set, write the image ID this job takes to
+# IMAGE_ID_DIR/<family>.iid and its tag to <family>.tag, which the Makefile's
+# image_id prints with no second look at the tag (another job on a shared
+# daemon can move the tag in between).
+record_id() {
+  [ -n "${IMAGE_ID_DIR:-}" ] || return 0
+  mkdir -p "$IMAGE_ID_DIR"
+  printf '%s\n' "$1" > "$IMAGE_ID_DIR/$fam.iid"
+  printf '%s\n' "$local_tag" > "$IMAGE_ID_DIR/$fam.tag"
+}
 
 # The digest of ghcr.io/$path:$tag, read-only, with the job token on stdin.
 # Prints sha256:<64 hex> and returns 0, or prints nothing and returns 1.
@@ -141,9 +151,7 @@ ghcr() {
         got=$(docker image inspect -f '{{.Id}}' "$local_tag" 2>/dev/null) || die "$IMAGE_TAR does not hold $local_tag"
         want=${IMAGE_ID:-}
         [ -n "$want" ] && [ "$got" = "$want" ] || die "$local_tag loaded as $got, not the builder's ${want:-<no id>}"
-        if [ -n "${IMAGE_ID_DIR:-}" ]; then
-          mkdir -p "$IMAGE_ID_DIR" && printf '%s\n' "$got" > "$IMAGE_ID_DIR/$fam.iid"
-        fi
+        record_id "$got"
         echo "ci-image-cache: loaded $local_tag ($got), built once in this run"
         exit 0
       fi
@@ -156,7 +164,11 @@ ghcr() {
       # shared daemon a pull request job can leave any image under any tag,
       # so a `main` or `mq` job never uses a tag the daemon already holds
       # unless it is the very image main published for this hash; a held tag
-      # that is not is untagged and the job takes or builds the right one.
+      # that is not is left alone and the job takes or builds the right one
+      # (the Makefile keeps no held tag in a main or mq run, IMAGE_TRUST_CLASS).
+      # Never untag it. On a shared daemon the tag can be the image
+      # another job, of this run or another, has just built and is about to
+      # run: `docker image rm` of its only name deleted it under that job.
       class=${CI_CACHE_CLASS:-}
       if [ -z "$class" ]; then
         case ${GITHUB_EVENT_NAME:-} in
@@ -169,12 +181,11 @@ ghcr() {
       held=$(docker image inspect -f '{{.Id}}' "$local_tag" 2>/dev/null) || held=''
       distrust() {
         [ -n "$held" ] || return 0
-        docker image rm "$local_tag" >/dev/null 2>&1 \
-          || die "the daemon's $local_tag ($held) is not main's build and is in use; a $class job refuses it"
-        echo "ci-image-cache: the daemon's $local_tag ($held) is not main's published build; a $class job does not use it"
+        echo "ci-image-cache: the daemon's $local_tag ($held) is not main's published build; a $class job does not use it (and leaves the tag to whoever holds it)"
         held=''
       }
       if [ -n "$held" ] && [ "$class" = pr ]; then
+        record_id "$held"
         echo "ci-image-cache: the daemon holds $local_tag; no pull (a pr job)"
         exit 0
       fi
@@ -216,6 +227,7 @@ ghcr() {
       fi
       docker tag "ghcr.io/$path@$digest" "$local_tag"
       docker image rm "ghcr.io/$path@$digest" >/dev/null 2>&1 || true   # untags only
+      [ -z "$got" ] || record_id "$got"
       echo "ci-image-cache: pulled ghcr.io/$path@$digest ($tag) as $local_tag"
       exit 0
       ;;

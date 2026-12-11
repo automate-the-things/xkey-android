@@ -84,7 +84,9 @@ class BleClientHarness(
      */
     pairingConfirmation: PairingConfirmationCallback? = CONFIRMS,
     /** Where the client runs its own work. */
-    dispatcher: CoroutineDispatcher = Dispatchers.Default
+    dispatcher: CoroutineDispatcher = Dispatchers.Default,
+    /** Asked before the SAS prompt on a connection with no pinned desktop key; null: none. */
+    newDevicePairingGate: NewDevicePairingGate? = null
 ) {
 
     // -----------------------------------------------------------------
@@ -264,7 +266,10 @@ class BleClientHarness(
     val statusCharacteristic: BluetoothGattCharacteristic = mockk(relaxed = true)
     val cccd: BluetoothGattDescriptor = mockk(relaxed = true)
 
-    val client = BleClient(context, inboundRequests, pairingConfirmation, dispatcher)
+    val client = BleClient(
+        context, inboundRequests, pairingConfirmation, dispatcher,
+        newDevicePairingGate = newDevicePairingGate
+    )
     val probe = BleClientProbe(client)
 
     /** The desktop's Noise responder, so tests can assert on its identity. */

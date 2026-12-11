@@ -179,15 +179,14 @@ LABELS = ("code-review", "task:ready", "dept:software", "ci:full", "agent:openco
 
 
 def context(action, draft, labels, label=None, server=GH, fork=False, state="open", skip="false",
-            code="true", row="true", trusted="true", gpu=None):
+            code="true", row="true", trusted="true"):
     pr = {"number": 7, "state": state, "draft": draft, "labels": [{"name": n} for n in labels],
           "head": {"repo": {"full_name": "x/r" if fork else REPO}, "sha": "a" * 40}, "base": {"ref": "main"}}
     event = {"action": action, "pull_request": pr}
     if label is not None:
         event["label"] = {"name": label}
-    # v5.16.2: vars.REVIEW_GPU, the local-model review switch; None leaves it unset.
-    return {"github": {"server_url": server, "repository": REPO, "event": event},
-            "vars": {} if gpu is None else {"REVIEW_GPU": gpu},
+    # v5.16.2: these cases test the local-model review with its switch on (REVIEW_GPU).
+    return {"github": {"server_url": server, "repository": REPO, "event": event}, "vars": {"REVIEW_GPU": "on"},
             "needs": {"scope": {"outputs": {"skip": skip, "code": code, "row": row, "trusted": trusted}},
                       "review": {"outputs": {"agent": "opencode" if label == "agent:opencode" else ""}}}}
 
@@ -293,7 +292,9 @@ def main():
     # V
     check(re.match(r"# code-review-template: v5\.(1[3-9]|[2-9]\d)\.\d+ ", src) is not None, "V1 line 1 is v5.13.0 or later")
     head = src.split("\njobs:\n", 1)[0]
-    check("\n# v5.13.0 (2026-11-30, Tenant Agent order 21:20Z" in head, "V2 the header has the v5.13.0 entry")
+    # v5.20.0: the entry is in CHANGELOG-code-review.md, beside the workflow.
+    cl = workflow.parent / "CHANGELOG-code-review.md"
+    check("\n# v5.13.0 (2026-11-30, Tenant Agent order 21:20Z" in head + (cl.read_text() if cl.is_file() else ""), "V2 the header has the v5.13.0 entry")
 
     # L
     bad, n = layout_problems(ev, src)
@@ -323,9 +324,9 @@ def main():
     check(job_key(review, "if").startswith("!cancelled() && github.event.pull_request.draft != true "
                                            "&& github.event.pull_request.head.repo.full_name == github.repository "),
           "L9 the codex job's if: never a draft, never a fork head, never in a cancelled run")
-    ctx = context("labeled", False, ("code-review", "task:ready", "agent:opencode"), "agent:opencode", GITEA, gpu="on")
+    ctx = context("labeled", False, ("code-review", "task:ready", "agent:opencode"), "agent:opencode", GITEA)
     ran = simulate(ev, jobs_of(src), ctx)
-    check(ran["review"] and ran["review-opencode"], "L10 agent:opencode on Gitea still runs review-opencode")
+    check(ran["review"] and not ran["review-opencode"], "L10 agent:opencode on Gitea runs the review, and no GPU job (ruling 1900)")
 
     # F
     for j, s in FOLDED:

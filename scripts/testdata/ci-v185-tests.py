@@ -550,14 +550,15 @@ rc, out, err, log, _ = run_cache(["pull"], held=HELD, CI_CACHE_CLASS="pr")
 check(rc == 0 and not [l for l in log if l.startswith("docker pull") or l.startswith("curl")], "C3 a pr job uses a held tag")
 for klass in ("mq", "main"):
     rc, out, err, log, _ = run_cache(["pull"], held=HELD, CI_CACHE_CLASS=klass)
-    check(rc == 1 and "docker image rm repo-toolchain:pr-abc" in log, f"C3 a {klass} job untags a held tag main did not publish, and builds ({rc}, {log})")
+    check(rc == 1 and "does not use it" in out and not [l for l in log if l.startswith("docker image rm")],
+          f"C3 a {klass} job does not use a held tag main did not publish, never untags it (another job may run it), and builds ({rc}, {log})")
     rc, out, err, log, _ = run_cache(["pull"], held=HELD, CI_CACHE_CLASS=klass, STUB_HAVE="abc-main")
     check(rc == 0 and f"docker pull -q ghcr.io/org/repo/toolchain@{DIGEST}" in log and "not main's build" in out,
           f"C3 a {klass} job replaces a held tag with main's digest ({rc}, {out})")
 rc, out, err, log, _ = run_cache(["pull"], held=HELD, GITHUB_EVENT_NAME="merge_group")
-check(rc == 1 and "docker image rm repo-toolchain:pr-abc" in log, "C3 with no class set, a merge_group run is mq")
+check(rc == 1 and "a mq job does not use it" in out and "docker image rm repo-toolchain:pr-abc" not in log, "C3 with no class set, a merge_group run is mq")
 rc, out, err, log, _ = run_cache(["pull", "it"], held=[("repo-ci-it:pr-def", "sha256:pr-built")], CI_CACHE_CLASS="mq")
-check(rc == 1 and "docker image rm repo-ci-it:pr-def" in log, "C3 the integration family follows the same rule")
+check(rc == 1 and "does not use it" in out and "docker image rm repo-ci-it:pr-def" not in log, "C3 the integration family follows the same rule")
 rc, out, err, log, _ = run_cache(["pull", "it"], held=[("repo-ci-it:pr-def", "sha256:pr-built")], CI_CACHE_CLASS="pr")
 check(rc == 0 and "docker image rm repo-ci-it:pr-def" not in log, "C3 a pr job uses a held integration tag")
 

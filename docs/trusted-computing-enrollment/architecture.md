@@ -1,6 +1,6 @@
 # Trusted computing enrollment architecture
 
-> **Status: REFERENCE** · Last verified: 2026-12-09
+> **Status: REFERENCE** · Last verified: 2026-12-10
 > How the phone, acting as the certificate authority of a freshly paired desktop, runs TCG IAK and IDevID enrollment against the desktop's TPM, how it refuses, and why the phone's own `local.*` TCG methods answer `NOT_APPLICABLE`.
 
 ## Summary
@@ -34,7 +34,8 @@ All paths are under `app/src/main/kotlin/com/automatethethings/xkey/`.
   `sendRequestAndWaitForResponse(session, …)` as the requester and
   `isCurrent(session)` as the check that the desktop is still paired on the
   session it paired on. It runs as a request of that session after pairing is
-  accepted; a failure is logged and does not break pairing.
+  accepted; a failure is logged and does not break pairing unless the policy
+  requires onboarding.
 - `ca/EnrolledDeviceRepository.kt`: `enroll`, `recordRefusal` and the
   `EnrollmentRefusal` cases.
 - `ca/AndroidCA.kt`: `issueForPublicKey` with `CertificateProfile.IDevID()`,
@@ -47,8 +48,11 @@ All paths are under `app/src/main/kotlin/com/automatethethings/xkey/`.
   `crypto/TpmPublicArea.kt`: the TPM2 structures and checks.
 - `protocol/Messages.kt`: the four `remote.*` request and result types,
   `MethodNames` and `ErrorCodes`.
-- `protocol/Handler.kt`: `refuseTpmOnlyMethod`, the `local.*` refusal.
+- `protocol/Handler.kt`: `refuseTpmOnlyMethod`, the `local.*` refusal, and
+  `isOnboardedUnderTrustedComputing`, the policy's request gate.
 - `settings/TrustedComputingSettings.kt`: `TrustedComputingSettingsData`.
+- `settings/TrustedComputingPolicy.kt`: what each policy setting refuses.
+- `ble/NewDevicePairingGate.kt`: `trustNewDevices` before the pairing prompt.
 
 ## The settings gate
 
@@ -61,7 +65,26 @@ All paths are under `app/src/main/kotlin/com/automatethethings/xkey/`.
   there is nothing to issue;
 - an `AndroidCA` and an `EnrolledDeviceRepository` are configured.
 
-Otherwise it logs and returns: nothing is asked, refused or recorded.
+Otherwise it logs and returns: nothing is asked, refused or recorded, unless
+the policy below requires onboarding, in which case the desktop is refused.
+
+## Policy
+
+Three settings of `TrustedComputingSettingsData` are enforced while `enabled`
+is true. `settings/TrustedComputingPolicy.kt` decides what each refuses. With
+trusted computing disabled all three are ignored, whatever their values.
+
+| Setting | Enforced in | Refusal |
+|---------|-------------|---------|
+| `trustNewDevices` = false | Before the pairing prompt, for a desktop the paired-device store does not know: `GattServer.handlePairingConfirm` (BLE) asks `NewDevicePairingGate.refuses`; the TCP and USB transports get the prompt wrapped by `NewDevicePairingGate.guarding` in `XKeyGattService`; a connection the phone opens (`BleClient`) with no pinned desktop key asks the gate before its SAS prompt. Only desktops already paired may connect: the trust store holds CA certificates only, and a desktop pairing for the first time presents none, so a new desktop cannot be pre-provisioned. | The pairing is answered `PAIRING_REJECTED` (BLE) or refused like a declined prompt (TCP, USB); a connection the phone opens fails. No prompt, no key material, no paired record, no ceremony. One `logPairingDenied` row with reason `new_devices_not_trusted`. |
+| `requireTrustedIDevID` = true | `RequestHandler` dispatch, once per request, after the app lock and before the key gate, for every method except `RequestHandler.ONBOARDING_EXEMPT_METHODS` (the liveness check, capabilities, device attestation and the `local.*` TPM family, which pairing and the ceremony need). | Until the ceremony has completed for the desktop (its paired record holds the IDevID the ceremony issued, at trust level `full-attestation`), each such request is answered `DEVICE_ATTESTATION_REQUIRED`, with one `logDeviceEnrollmentRefused` row, case `requireTrustedIDevID`. |
+| `requireFullAttestation` = true | The same gate, and the ceremony (`TcgEnrollmentCeremony` with `onboardingRequired`, set by `performPostPairingEnrollment`). | As above, with case `requireFullAttestation`. Any failure of the ceremony also refuses the desktop: its paired record (and an enrolled record, if one was written) is removed, which ends its session. A failure that is not already a refusal is audited and recorded once as `ActivationUnsupported` ("the enrollment ceremony did not complete"). When the ceremony cannot run at all (`caSource` is not `THIS_DEVICE`, or no CA is configured), the desktop is refused and unpaired the same way. |
+
+Either requirement makes the ceremony's failure handling apply; the request
+gate names `requireTrustedIDevID` when both are on. Settings that cannot be
+read refuse: a first-time pairing with reason
+`trusted_computing_settings_unreadable`, and a request with case
+`trustedComputingSettingsUnreadable`.
 
 ## The ceremony
 
@@ -101,7 +124,7 @@ detail never carries certificate or reply bytes.
 |-------------------|---------------|
 | `MalformedPackage` (`malformed-package`) | Step 1 reply does not parse (for example a missing `csr`); the CSR does not parse; a public area beside the CSR differs from the one inside it; the CSR self-signature fails; an EK certificate copy does not parse or the two copies disagree; the IAK's name algorithm has no PCR bank. |
 | `UntrustedEndorsement` (`untrusted-endorsement`) | No EK certificate; it is not currently valid; no `IDevIDVerifier` is configured; the verifier answers self-signed, untrusted, no certificate or error. |
-| `ActivationUnsupported` (`activation-unsupported`) | The desktop answers an error, or gives no answer, at step 1, 3, 4 or 7; the step 3 or step 7 reply does not parse; the EK's key is outside the EK templates; the challenge cannot be built. |
+| `ActivationUnsupported` (`activation-unsupported`) | The desktop answers an error, or gives no answer, at step 1, 3, 4 or 7; the step 3 or step 7 reply does not parse; the desktop answers `stored = false` at step 7; the EK's key is outside the EK templates; the challenge cannot be built; with onboarding required, the ceremony fails any other way or cannot run (see Policy). |
 | `ActivationMismatch` (`activation-mismatch`) | The desktop returns a different secret at step 3: it does not hold the endorsement key it presented. |
 | `QuoteInvalid` (`quote-invalid`) | The step 4 reply does not parse; the quote echoes another nonce, carries no PCR values, omits a requested PCR, or fails verification. |
 | `SigningKeyNotCertified` (`signing-key-not-certified`) | Step 5: the IDevID is not certified by the IAK. |
@@ -116,12 +139,14 @@ the desktop's reason.
 At step 7 the certificates have already been issued. An error answer or an
 unparseable reply there (including a missing or non-boolean `stored`) is a
 fault, not an answer: it is refused with `ActivationUnsupported`, and nothing
-is enrolled. Only a well-formed reply carrying `stored = false` is a negative
-answer; the desktop is then still enrolled, with a warning in the log.
+is enrolled. A well-formed reply carrying `stored = false` is refused the same
+way: the desktop has not provisioned the certificates, so it is not enrolled
+and its paired record gets no IDevID.
 
 ### What escapes unrecorded
 
-These end the ceremony with no refusal record and no audit refusal event:
+Unless the policy requires onboarding (then each is a refusal, see Policy),
+these end the ceremony with no refusal record and no audit refusal event:
 
 - `PeerNotPairedException`: the desktop was unpaired or its session replaced
   before issue (step 6), before recording (step 7), or during a request.
@@ -155,10 +180,15 @@ These are the current behaviour, not plans:
   refused with `ActivationUnsupported` before any challenge is sent.
 - The five `local.*` TPM methods answer `NOT_APPLICABLE` (-32036): the phone
   does not implement them, because it has no TPM.
-- A well-formed `stored = false` at step 7 still enrolls the desktop.
-- `requireTrustedIDevID`, `requireFullAttestation` and `trustNewDevices` in
-  `TrustedComputingSettingsData` are stored and shown in the settings screen,
-  but nothing reads them to refuse a connection: they are not enforced.
+- The ceremony runs only for BLE pairings. With a requirement on, a desktop
+  paired over TCP or USB stays paired, but it is served only the exempt
+  methods (the liveness check, capabilities, device attestation and the
+  `local.*` TPM family) until it has completed the ceremony.
+- `trustNewDevices` = false means only desktops already paired may connect.
+  There is no way to admit a new desktop with the setting off: the trust
+  store holds CA certificates only, and a first-time desktop presents none.
+- With `caSource` = `XKMS` and a requirement on (the `STRICT` preset), the
+  phone cannot onboard any desktop: each is refused and unpaired after pairing.
 - Event logs are not checked: `initialEventLog` is recorded as null.
 - Enrollment against an xkms server (`CertificateAuthoritySource.XKMS`) is out
   of scope; the phone does not run the ceremony then.
@@ -171,7 +201,22 @@ Unit tests (JVM, `app/src/test`), run in CI:
 
 - `ble.TcgEnrollmentCeremonyTest`: the whole ceremony against `SoftwareTpm`,
   every refusal above, desktop error answers and missing replies, the step 7
-  cases, and unpairing during the ceremony.
+  cases, unpairing during the ceremony, and a failed ceremony with onboarding
+  required.
+- `settings.TrustedComputingPolicyTest`: what each policy setting refuses and
+  allows, and that trusted computing off ignores them.
+- `ble.NewDevicePairingGateTest`: `trustNewDevices` before the pairing prompt.
+- `ble.BleClientNewDeviceGateTest`: the gate on the phone's outgoing BLE
+  pairing; a pinned desktop is never put to it.
+- `ble.GattServerTrustedComputingTest`: the gate on a first-time BLE
+  `pairing.confirm`, and a desktop that cannot be onboarded under a
+  requirement refused and unpaired.
+- `transport.StreamPairingConfirmTest`: the gate in front of the TCP and USB
+  pairing prompt; a desktop already paired is never put to it.
+- `protocol.KeyUseHandlerTest`: the request gate for `requireTrustedIDevID`
+  and `requireFullAttestation`: every method but the exempt ones refused
+  before its handler, an unpaired or unauthenticated peer, an unreadable
+  store and unreadable settings.
 - `protocol.TcgEnrollmentWireContractTest`: the four requests and results and
   the enrollment error codes against the desktop's JSON shapes.
 - `crypto.SoftwareTpmTest`: the test TPM fixture itself.

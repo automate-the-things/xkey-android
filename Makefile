@@ -5,7 +5,7 @@
 	tools-check tools-check-trivy tools-check-actionlint tools-check-gradle \
 	deps-check deps-check-test docker-build docker-build-toolchain docker-build-it \
 	docker-run toolchain-image it-image toolchain-image-id it-image-id device-check coverage it-jvm-test it-jvm-test-shard \
-	reaper-test revert-red-main-test code-review-test runner-select-test ci-tier-test build-image-test image-build-args-test image-tag-test fetch-test e2eprobe-args-test apt-retry-test in-toolchain-image-test gradle-retry-test ci-verify-signatures-test release-check
+	reaper-test revert-red-main-test code-review-test runner-select-test ci-tier-test build-image-test image-build-args-test image-tag-test fetch-test e2eprobe-args-test apt-retry-test in-toolchain-image-test gradle-retry-test ci-verify-signatures-test release-check test-pkgs-test
 
 .DEFAULT_GOAL := help
 
@@ -60,6 +60,13 @@ IMAGE_NAMESPACE ?= trusted
 # make leaves IMAGE_FRESH false and reuses tags as before.
 IMAGE_FRESH ?= false
 IMAGE_ID_DIR ?= build/image-ids
+# The run's trust class, read as scripts/ci-image-cache.sh reads it:
+# CI_CACHE_CLASS, else main for a push or schedule, mq for a merge queue run,
+# pr for the rest (a developer's make included). A main or mq run never keeps
+# a tag the daemon already holds (a pull request's job may have written it);
+# it builds, and its build points the tag at its own image. Nothing here
+# removes a tag: another job on the same daemon may be about to run it.
+IMAGE_TRUST_CLASS = $(or $(CI_CACHE_CLASS),$(if $(filter push schedule,$(GITHUB_EVENT_NAME)),main,$(if $(filter merge_group,$(GITHUB_EVENT_NAME)),mq,pr)))
 # Compose interpolates the whole file, so every call sets both image tags,
 # whichever service it runs.
 COMPOSE := TOOLCHAIN_IMAGE=$$($(IMAGE_TAG) toolchain $(IMAGE_NAMESPACE)) IT_IMAGE=$${IT_IMAGE:-$$($(IMAGE_TAG) it $(IMAGE_NAMESPACE))} \
@@ -105,15 +112,45 @@ clean: ## Clean all build artifacts and .class files
 	rm -rf app/build .gradle/build-cache
 	[ ! -d build ] || find build -mindepth 1 -maxdepth 1 ! -name docker -exec rm -rf {} +
 
-test: ## Run unit tests (JVM, no device)
-	$(GRADLE) testDebugUnitTest
+# GO_TEST_PKGS (the CI template's name for the packages a change touched):
+# space-separated Kotlin/Java package names such as
+# com.automatethethings.xkey.protocol. Set, it narrows test (and through it
+# it-jvm-test) to the unit tests in those packages and their subpackages, one
+# Gradle --tests '<pkg>.*' filter per package on the unit-test task; unset or
+# empty, every target runs as before. coverage, test-shard and
+# it-jvm-test-shard ignore it: their JaCoCo data makes the coverage report over
+# the whole unit suite, so they always run the whole suite. The names are
+# checked here, in make, when a recipe that uses them is expanded: a bad name
+# stops make before any line of that recipe reaches a shell or Gradle, under -n
+# too. it-jvm-test expands its recipe only after its prerequisite
+# docker-build-it has run (unless IT_IMAGE names a sha256 digest), so for it
+# the image build runs first and the check then stops make before the
+# integration service starts.
+GO_TEST_PKGS_CHARS := a b c d e f g h i j k l m n o p q r s t u v w x y z \
+	A B C D E F G H I J K L M N O P Q R S T U V W X Y Z 0 1 2 3 4 5 6 7 8 9 _ .
+# $1 with every character in the list $2 removed.
+go_test_pkgs_strip = $(if $2,$(call go_test_pkgs_strip,$(subst $(firstword $2),,$1),$(wordlist 2,$(words $2),$2)),$1)
+# Non-empty when $1 is not a dotted sequence of Java identifiers.
+go_test_pkg_bad = $(or $(call go_test_pkgs_strip,$1,$(GO_TEST_PKGS_CHARS)),$(filter .% %.,$1),$(findstring ..,$1),$(filter 0% 1% 2% 3% 4% 5% 6% 7% 8% 9%,$(subst ., ,$1)))
+GO_TEST_PKGS_BAD = $(strip $(foreach p,$(GO_TEST_PKGS),$(if $(call go_test_pkg_bad,$p),$p)))
+GO_TEST_PKGS_OK = $(if $(GO_TEST_PKGS_BAD),$(error usage: GO_TEST_PKGS="<package> ..." takes dotted Java package names such as com.automatethethings.xkey.protocol; not a package name: $(GO_TEST_PKGS_BAD)),$(strip $(GO_TEST_PKGS)))
+# The filters, with a leading space, appended to the unit-test task, and
+# -PgoTestPkgs=true with them: a package with no matching test class then
+# passes empty instead of failing "No tests found for given includes"
+# (app/build.gradle.kts). Unset or empty, neither is added.
+GO_TEST_FILTERS = $(if $(GO_TEST_PKGS_OK), $(patsubst %,--tests '%.*',$(GO_TEST_PKGS_OK)) -PgoTestPkgs=true)
+# The same packages handed to the make that runs inside the integration image.
+GO_TEST_MAKE_ARG = $(if $(GO_TEST_PKGS_OK), GO_TEST_PKGS="$(GO_TEST_PKGS_OK)")
+
+test: ## Run unit tests (JVM, no device); GO_TEST_PKGS="<pkg> ..." runs only those packages' tests (and subpackages')
+	$(GRADLE) testDebugUnitTest$(GO_TEST_FILTERS)
 	@echo ""
 	@echo "Reports: app/build/reports/tests/testDebugUnitTest/"
 
 # The name CI's coverage stage calls. No coverage threshold is
 # ratified for this app, so none is enforced, and a value is refused rather
 # than silently ignored.
-coverage: ## Unit tests plus the JaCoCo report (no threshold is enforced)
+coverage: ## Unit tests plus the JaCoCo report (no threshold is enforced); always the whole suite, GO_TEST_PKGS is ignored
 	@[ -z "$(COVERAGE_THRESHOLD)" ] || { echo "COVERAGE_THRESHOLD=$(COVERAGE_THRESHOLD): no coverage threshold is ratified for this app, so none is enforced; leave it empty"; exit 1; }
 	$(GRADLE) coverageReport
 	@echo ""
@@ -123,7 +160,7 @@ coverage: ## Unit tests plus the JaCoCo report (no threshold is enforced)
 # TEST_SHARD (0-based) of TEST_SHARDS, with their JaCoCo data copied to
 # app/build/outputs/unit_test_code_coverage/shards/shard-<TEST_SHARD>.exec.
 TEST_SHARDS ?= 6
-test-shard: ## Run one shard of the unit tests, TEST_SHARD=<i> of TEST_SHARDS (default 6), and keep its coverage data
+test-shard: ## Run one shard of the unit tests, TEST_SHARD=<i> of TEST_SHARDS (default 6), and keep its coverage data; GO_TEST_PKGS is ignored
 	@[ -n "$(TEST_SHARD)" ] || { echo "usage: make test-shard TEST_SHARD=<0..$$(($(TEST_SHARDS) - 1))> [TEST_SHARDS=$(TEST_SHARDS)]"; exit 2; }
 	$(GRADLE) testDebugUnitTest -PtestShard=$(TEST_SHARD) -PtestShards=$(TEST_SHARDS)
 	mkdir -p app/build/outputs/unit_test_code_coverage/shards
@@ -140,13 +177,14 @@ coverage-merge: ## JaCoCo report from the unit-test shards' coverage data (runs 
 	@echo ""
 	@echo "Report: app/build/reports/jacoco/coverageReportFromExisting/html/index.html"
 
+# Android lint cannot be narrowed by package: GO_TEST_PKGS leaves it on the whole variant.
 lint: android-lint ## Android lint on the debug variant (the repository's own gates run as lint-gates)
 
 # The repository's own gates (scripts, workflows, their tests) are not part
 # of lint: CI's lint-gates job runs `make lint-gates` in parallel with the
 # image job's `make lint`, so nothing runs twice there. It runs without -k,
 # so the first failing gate ends the run.
-lint-gates: actionlint closing-links-test revert-red-main-test runner-select-test ci-tier-test reaper-test build-image-test image-build-args-test image-tag-test fetch-test apt-retry-test in-toolchain-image-test gradle-retry-test deps-check-test code-review-test ci-verify-signatures-test e2eprobe-args-test ## actionlint over .github/workflows + the signature check's fixtures + the revert workflow's closing-link and resume fixtures + the review workflow's fixtures + the reaper's fixtures + the concurrent image build fixtures + the image build-argument guard + the image tag's index sums + deps-check's fixtures (offline) + the image download helper's fixtures + the image builds' apt retries + the toolchain image's Gradle download retry + the toolchain launcher's cgroup parent and CPU cap + the desktop probe's arguments in the developer scripts
+lint-gates: actionlint closing-links-test revert-red-main-test runner-select-test ci-tier-test reaper-test build-image-test image-build-args-test image-tag-test fetch-test apt-retry-test in-toolchain-image-test gradle-retry-test deps-check-test code-review-test ci-verify-signatures-test e2eprobe-args-test test-pkgs-test ## actionlint over .github/workflows + GO_TEST_PKGS's narrowing of test and it-jvm-test + the signature check's fixtures + the revert workflow's closing-link and resume fixtures + the review workflow's fixtures + the reaper's fixtures + the concurrent image build fixtures + the image build-argument guard + the image tag's index sums + deps-check's fixtures (offline) + the image download helper's fixtures + the image builds' apt retries + the toolchain image's Gradle download retry + the toolchain launcher's cgroup parent and CPU cap + the desktop probe's arguments in the developer scripts
 
 android-lint: ## Android lint on the debug variant (abortOnError, see app/build.gradle.kts)
 	$(GRADLE) lintDebug
@@ -181,6 +219,9 @@ ci-verify-signatures-test: ## Test scripts/ci-verify-signatures.sh (signatures.y
 
 reaper-test: ## Test reap-stale-ci-stacks.sh's image and lease rules against a stubbed docker (bash)
 	./scripts/reap-stale-ci-stacks-test.sh
+
+test-pkgs-test: ## Test GO_TEST_PKGS: test and it-jvm-test narrowed (one --tests filter per package, a bad name refused); coverage, test-shard and it-jvm-test-shard unchanged by it; unset or empty as today (make -n, offline)
+	./scripts/test-pkgs-test.sh
 
 build-image-test: ## Test two concurrent cold builds of one image tag (make docker-build-toolchain, docker-build-it), and that DEVCACHE_APT_PROXY reaches them only as the apt_proxy BuildKit secret, against a stubbed docker (bash)
 	./scripts/build-image-test.sh
@@ -252,9 +293,13 @@ deps-check-test: ## Test deps-check's release-age rule against fixtures (offline
 docker-build: docker-build-toolchain docker-build-it ## Build the toolchain and integration images (skips a tag the daemon holds)
 
 # reuse_or_build <image-tag.sh kind>,<Dockerfile target>: with IMAGE_FRESH=true,
-# build $$tag fresh (above) and write its ID to IMAGE_ID_DIR/<kind>.iid. Else
-# keep $$tag when the daemon holds it; in the pr namespace, else take the
-# trusted image of the same content under $$tag; else build it. Taking an image
+# build $$tag fresh (above). Else keep $$tag when the daemon holds it, in a
+# pr-class run only (IMAGE_TRUST_CLASS); in the pr namespace, else take the
+# trusted image of the same content under $$tag; else build it. Each path
+# writes the ID it took to IMAGE_ID_DIR/<kind>.iid and $$tag to <kind>.tag, so
+# image_id hands that ID to the run without looking the tag up again: on a
+# daemon other jobs share, another job may point the tag elsewhere at any
+# moment (its own build of the same content does). Taking an image
 # re-tags it, which moves its .Metadata.LastTagTime: the last-used mark
 # scripts/reap-stale-ci-stacks.sh ages an image by. Also the fresh build, and
 # the ci.image.repository label on every build, by which the reaper finds this
@@ -270,22 +315,27 @@ docker-build: docker-build-toolchain docker-build-it ## Build the toolchain and 
 # `apt-get upgrade`, so a new sum rebuilds with the fixed packages.
 DOCKER_BUILD_IMAGE = env $(DOCKER_BUILD) --label "ci.image.repository=$${tag%%:*}" --target $(2) \
 	$(if $(filter integration,$(2)),--build-arg "APK_INDEX_SUM=$${APK_INDEX_SUM:-}" --build-arg "APT_INDEX_SUM=$${APT_INDEX_SUM:-}")
-reuse_or_build = if [ "$(IMAGE_FRESH)" = true ]; then \
+reuse_or_build = iid="$(IMAGE_ID_DIR)/$(1).iid" id=; mkdir -p "$(IMAGE_ID_DIR)" && rm -f "$$iid" "$(IMAGE_ID_DIR)/$(1).tag" || exit; \
+	if [ "$(IMAGE_FRESH)" = true ]; then \
 		case "$(BASE_IMAGE)" in *@sha256:*) ;; *) echo "BASE_IMAGE=$(BASE_IMAGE) is not pinned by digest (scripts/tool-pins.sh)"; exit 1 ;; esac; \
 		case "$(GOLANG_IMAGE)" in *@sha256:*) ;; *) echo "GOLANG_IMAGE=$(GOLANG_IMAGE) is not pinned by digest (scripts/tool-pins.sh)"; exit 1 ;; esac; \
-		iid="$(IMAGE_ID_DIR)/$(1).iid"; mkdir -p "$(IMAGE_ID_DIR)" && rm -f "$$iid" \
-			&& ./scripts/build-image.sh --keep-name "$$tag" "$$iid" $(DOCKER_BUILD_IMAGE) --pull --no-cache; \
+		./scripts/build-image.sh --keep-name "$$tag" "$$iid" $(DOCKER_BUILD_IMAGE) --pull --no-cache; \
 	else \
-		{ docker image inspect "$$tag" > /dev/null 2>&1 && docker tag "$$tag" "$$tag"; } \
+		{ [ "$(IMAGE_TRUST_CLASS)" = pr ] && id=$$(docker image inspect -f '{{.Id}}' "$$tag" 2> /dev/null) \
+			&& docker tag "$$id" "$$tag"; } \
 		|| { [ "$(IMAGE_NAMESPACE)" = pr ] && trusted=$$($(IMAGE_TAG) $(1)) \
-			&& docker image inspect "$$trusted" > /dev/null 2>&1 && docker tag "$$trusted" "$$tag"; } \
-		|| ./scripts/build-image.sh "$$tag" - $(DOCKER_BUILD_IMAGE); \
-	fi
+			&& id=$$(docker image inspect -f '{{.Id}}' "$$trusted" 2> /dev/null) && docker tag "$$id" "$$tag"; } \
+		|| { id=; ./scripts/build-image.sh "$$tag" "$$iid" $(DOCKER_BUILD_IMAGE); }; \
+	fi && { [ -z "$$id" ] || printf '%s' "$$id" > "$$iid"; } && printf '%s\n' "$$tag" > "$(IMAGE_ID_DIR)/$(1).tag"
 
 # image_id <image-tag.sh kind>,<tag>: the ID the run's stages use. With
-# IMAGE_FRESH=true, the one the fresh build wrote, never a tag lookup; else
-# the image the tag names now.
-image_id = if [ "$(IMAGE_FRESH)" = true ]; then id=$$(cat "$(IMAGE_ID_DIR)/$(1).iid"); \
+# IMAGE_FRESH=true, the one the fresh build wrote, never a tag lookup. Else,
+# when IMAGE_ID_DIR/<kind>.tag names <tag>, the ID docker-build-<kind> (or
+# scripts/ci-image-cache.sh) took for it, IMAGE_ID_DIR/<kind>.iid, again with
+# no tag lookup: on a daemon other jobs share, another job can move or remove
+# the tag between the build and this read. Else the image the tag names now.
+image_id = f="$(IMAGE_ID_DIR)/$(1)"; if [ "$(IMAGE_FRESH)" = true ]; then id=$$(cat "$$f.iid"); \
+		elif [ -s "$$f.iid" ] && [ "$$(cat "$$f.tag" 2> /dev/null)" = "$(2)" ]; then id=$$(cat "$$f.iid"); \
 		else id=$$(docker image inspect -f '{{.Id}}' "$(2)"); fi || exit; \
 	printf '%s\n' "$$id" | grep -Eqx 'sha256:[0-9a-f]{64}' || { echo "$(1) image: '$$id' is not an image ID" >&2; exit 1; }; \
 	echo "$$id"
@@ -331,14 +381,14 @@ IT_PROJECT ?= xkey-android-it
 # The copy is exactly the image's source, and nothing the image holds is written.
 it-jvm-test: $(if $(filter sha256:%,$(IT_IMAGE)),,docker-build-it) ## Run the JVM unit suite in the hardened integration image (no device)
 	$(COMPOSE) -p $(IT_PROJECT) run --rm integration \
-		sh -c 'cp -R /src /tmp/src && cd /tmp/src && exec make test'
+		sh -c 'cp -R /src /tmp/src && cd /tmp/src && exec make test$(GO_TEST_MAKE_ARG)'
 
 # One CI shard of it-jvm-test: the JVM unit suite's shard IT_SHARD (0-based) of
 # IT_SHARDS, through `make test-shard`, in the same hardened integration
 # service. CI runs the IT_SHARDS shards as parallel jobs, each under its own
 # IT_PROJECT, so their compose stacks never collide on one host.
 IT_SHARDS ?= 6
-it-jvm-test-shard: $(if $(filter sha256:%,$(IT_IMAGE)),,docker-build-it) ## Run shard IT_SHARD=<i> of IT_SHARDS (default 6) of the JVM unit suite in the hardened integration image (no device)
+it-jvm-test-shard: $(if $(filter sha256:%,$(IT_IMAGE)),,docker-build-it) ## Run shard IT_SHARD=<i> of IT_SHARDS (default 6) of the JVM unit suite in the hardened integration image (no device); GO_TEST_PKGS is ignored
 	@case "$(IT_SHARD)" in ''|*[!0-9]*) echo "usage: make it-jvm-test-shard IT_SHARD=<0..$$(($(IT_SHARDS) - 1))> [IT_SHARDS=$(IT_SHARDS)]"; exit 2;; esac
 	$(COMPOSE) -p $(IT_PROJECT) run --rm integration \
 		sh -c 'cp -R /src /tmp/src && cd /tmp/src && exec make test-shard TEST_SHARD=$(IT_SHARD) TEST_SHARDS=$(IT_SHARDS)'
