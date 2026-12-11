@@ -267,23 +267,56 @@ tasks.withType<Test>().configureEach {
 }
 
 // Test sharding: -PtestShards=<n> -PtestShard=<i> (0 <= i < n) runs only the
-// test classes whose top-level class name hashes to shard i, so n CI jobs
-// split testDebugUnitTest with every class in exactly one of them. Nested
-// classes go with their top-level class. Without the properties every class runs.
+// test classes assigned to shard i, so n CI jobs split testDebugUnitTest with
+// every class in exactly one of them. Nested classes go with their top-level
+// class. The classes scripts/testdata/unit-shard-weights.tsv weighs (seconds
+// per top-level class, from a full run: `make unit-shard-weights`) are given,
+// heaviest first (ties by name), to the shard with the least weight so far
+// (ties to the lowest shard); any other class goes to the shard its top-level
+// class name hashes to. scripts/unit-shard-weights.py and
+// scripts/testdata/test-shard-union-tests.py model this assignment. Without the
+// properties every class runs.
 val testShards = providers.gradleProperty("testShards").orNull?.toInt() ?: 1
 val testShard = providers.gradleProperty("testShard").orNull?.toInt() ?: 0
 require(testShards >= 1 && testShard in 0 until testShards) {
     "testShard must be in 0 until testShards: testShard=$testShard testShards=$testShards"
 }
 
+/** Weighted top-level class path (pkg/with/slashes/Name) to its shard; empty when unsharded. */
+val testShardAssignment: Map<String, Int> = if (testShards <= 1) emptyMap() else {
+    val weightFile = rootProject.layout.projectDirectory.file("scripts/testdata/unit-shard-weights.tsv")
+    val weights = providers.fileContents(weightFile).asText.orNull.orEmpty().lineSequence()
+        .map { it.trim() }
+        .filter { it.isNotEmpty() && !it.startsWith("#") }
+        .map { line ->
+            val parts = line.split('\t')
+            val seconds = parts.getOrNull(1)?.toDoubleOrNull()
+            require(parts.size == 2 && seconds != null && seconds >= 0.0) {
+                "unit-shard-weights.tsv: want <class name><TAB><seconds>: '$line'"
+            }
+            parts[0].replace('.', '/') to seconds
+        }
+        .toList()
+    require(weights.map { it.first }.toSet().size == weights.size) { "unit-shard-weights.tsv names a class twice" }
+    val loads = DoubleArray(testShards)
+    weights.sortedWith(compareByDescending<Pair<String, Double>> { it.second }.thenBy { it.first })
+        .associate { (name, seconds) ->
+            val lightest = loads.indices.minWith(compareBy<Int> { loads[it] }.thenBy { it })
+            loads[lightest] += seconds
+            name to lightest
+        }
+}
+
 tasks.withType<Test>().matching { it.name == "testDebugUnitTest" }.configureEach {
     if (testShards > 1) {
         val shards = testShards
         val shard = testShard
+        val assigned = testShardAssignment
         exclude { element ->
             val path = element.relativePath.pathString
+            val owner = path.substringBefore('$').removeSuffix(".class")
             !element.isDirectory && path.endsWith(".class") &&
-                Math.floorMod(path.substringBefore('$').removeSuffix(".class").hashCode(), shards) != shard
+                (assigned[owner] ?: Math.floorMod(owner.hashCode(), shards)) != shard
         }
     }
 }

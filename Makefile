@@ -1,6 +1,6 @@
 # xKey Android Makefile
 
-.PHONY: help build clean test test-shard coverage-merge integration-test install \
+.PHONY: help build clean test test-shard unit-shard-weights coverage-merge integration-test install \
 	lint lint-gates android-lint actionlint closing-links-test security trivy-fs ci ci-fast install-tools \
 	tools-check tools-check-trivy tools-check-actionlint tools-check-gradle \
 	deps-check deps-check-test docker-build docker-build-toolchain docker-build-it \
@@ -119,8 +119,9 @@ coverage: ## Unit tests plus the JaCoCo report (no threshold is enforced)
 	@echo ""
 	@echo "Report: app/build/reports/jacoco/coverageReport/html/index.html"
 
-# One CI shard of the unit suite: the classes whose name hashes to
-# TEST_SHARD (0-based) of TEST_SHARDS, with their JaCoCo data copied to
+# One CI shard of the unit suite: the classes app/build.gradle.kts assigns to
+# TEST_SHARD (0-based) of TEST_SHARDS (by measured weight, see
+# unit-shard-weights, else by name hash), with their JaCoCo data copied to
 # app/build/outputs/unit_test_code_coverage/shards/shard-<TEST_SHARD>.exec.
 TEST_SHARDS ?= 6
 test-shard: ## Run one shard of the unit tests, TEST_SHARD=<i> of TEST_SHARDS (default 6), and keep its coverage data
@@ -129,6 +130,13 @@ test-shard: ## Run one shard of the unit tests, TEST_SHARD=<i> of TEST_SHARDS (d
 	mkdir -p app/build/outputs/unit_test_code_coverage/shards
 	cp app/build/outputs/unit_test_code_coverage/debugUnitTest/testDebugUnitTest.exec \
 		app/build/outputs/unit_test_code_coverage/shards/shard-$(TEST_SHARD).exec
+
+# test-shard's per-class weights: scripts/testdata/unit-shard-weights.tsv, the
+# seconds each top-level test class took, from the JUnit XML of a full,
+# unsharded run (Gradle skips it when the last run was one); then each shard's
+# predicted seconds. Commit the file when the shards drift apart.
+unit-shard-weights: test ## Rewrite the unit test shards' per-class weights from a full unit run and print each shard's predicted seconds
+	python3 -I scripts/unit-shard-weights.py --results app/build/test-results/testDebugUnitTest
 
 # The JaCoCo report over every shard's .exec in
 # app/build/outputs/unit_test_code_coverage/shards, against the class trees

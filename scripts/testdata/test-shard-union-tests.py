@@ -2,25 +2,30 @@
 """Prove that the JVM unit suite's shards cover the whole suite.
 
 app/build.gradle.kts splits testDebugUnitTest with -PtestShards=<n>
--PtestShard=<i>: a class file runs in shard i only when
-Math.floorMod(<top-level class path>.hashCode(), n) == i, where the path is
-Gradle's relativePath (pkg/with/slashes/ClassName) cut at the first `$`, so a
-nested class goes with its top-level class. This script lists the test
-classes, applies the same function (Java's 32-bit String.hashCode and
-floorMod), and checks, for the Integration matrix's count (--shards, default
-IT_SHARDS from the Makefile) and for the Unit tests job's count (TEST_SHARDS
-from the Makefile):
+-PtestShard=<i>: a class file runs in shard i only when its top-level class
+(Gradle's relativePath, pkg/with/slashes/ClassName, cut at the first `$`, so a
+nested class goes with its top-level class) is assigned to shard i. The
+classes scripts/testdata/unit-shard-weights.tsv weighs are assigned heaviest
+first to the lightest shard so far; any other class goes to
+Math.floorMod(<top-level class path>.hashCode(), n). This script lists the
+test classes, applies the same assignment (scripts/unit-shard-weights.py, with
+Java's 32-bit String.hashCode and floorMod), and checks, for the Integration
+matrix's count (--shards, default IT_SHARDS from the Makefile) and for the
+Unit tests job's count (TEST_SHARDS from the Makefile), with one more class
+the weight file does not name added to the suite:
 
   - every class is in exactly one shard, and the shards' counts sum to the
     unsharded total;
   - the union of the n shards equals the unsharded set (n = 1);
+  - the class the weight file does not name runs in its hash shard;
   - no shard is empty;
-  - the largest shard's distance from the mean is printed (a warning, not a
-    failure, over 10%).
+  - the slowest shard's predicted seconds over the fastest's is printed (a
+    warning, not a failure, over 20%).
 
-It also checks that the build's filter line is still the one this script
-models, so the two cannot drift apart, and that the hash matches Java's on
-known values.
+It also checks that the build's filter lines are still the ones this script
+models, so the two cannot drift apart, that the hash matches Java's on known
+values, and that the weighted assignment gives a known answer on a fixture.
+Weight file entries for classes the suite no longer has are a warning.
 
 Classes come from the sources under app/src/test (the `package` line and each
 top-level `class` / `object` declared at column 0 whose body holds `@Test`),
@@ -28,15 +33,30 @@ or with --classes-dir <dir>... from compiled .class files (cut at the first
 `$`, deduplicated). --list prints each shard's classes.
 
 Usage: python3 -I scripts/testdata/test-shard-union-tests.py [--shards N]
-       [--list] [--root DIR] [--classes-dir DIR ...]
+       [--list] [--root DIR] [--weights FILE] [--classes-dir DIR ...]
 """
 import argparse
+import importlib.util
 import os
 import re
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-FILTER_LINE = ("Math.floorMod(path.substringBefore('$').removeSuffix(\".class\").hashCode(), shards) != shard")
+FILTER_LINES = (
+    "val weightFile = rootProject.layout.projectDirectory.file(\"scripts/testdata/unit-shard-weights.tsv\")",
+    "weights.sortedWith(compareByDescending<Pair<String, Double>> { it.second }.thenBy { it.first })",
+    "val lightest = loads.indices.minWith(compareBy<Int> { loads[it] }.thenBy { it })",
+    "val path = element.relativePath.pathString",
+    "val owner = path.substringBefore('$').removeSuffix(\".class\")",
+    "(assigned[owner] ?: Math.floorMod(owner.hashCode(), shards)) != shard",
+)
+# A top-level class the weight file never names: it must run, in its hash shard.
+UNWEIGHTED = "com/automatethethings/xkey/shardcheck/NotInTheWeightFileTest"
+sys.dont_write_bytecode = True  # no __pycache__ in the tree
+_spec = importlib.util.spec_from_file_location(
+    "unit_shard_weights", os.path.join(os.path.dirname(HERE), "unit-shard-weights.py"))
+usw = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(usw)
 TEST_SOURCE_SETS = ("app/src/test", "app/src/testDebug")
 failures = []
 warnings = []
@@ -71,8 +91,8 @@ def floor_mod(x, n):
     return x % n
 
 
-def shard_of(path, n):
-    return floor_mod(java_hash(path.split("$", 1)[0].removesuffix(".class")), n)
+def shard_of(path, n, assigned):
+    return usw.shard_of(path.split("$", 1)[0].removesuffix(".class"), assigned, n)
 
 
 def make_var(makefile, name):
@@ -116,30 +136,37 @@ def classes_from_dirs(dirs):
     return found
 
 
-def prove(classes, n, label, show):
-    print(f"\n== {label}: {n} shards over {len(classes)} classes ==")
+def prove(classes, n, label, show, weights):
+    classes = classes | {UNWEIGHTED}
+    assigned = usw.assign(weights, n)
+    print(f"\n== {label}: {n} shards over {len(classes)} classes "
+          f"({len(classes - weights.keys())} not in the weight file, {UNWEIGHTED} among them) ==")
     shards = [set() for _ in range(n)]
     for c in classes:
-        shards[shard_of(c, n)].add(c)
+        shards[shard_of(c, n, assigned)].add(c)
     counts = [len(s) for s in shards]
+    seconds = [sum(weights.get(c, 0.0) for c in s) for s in shards]
     for i, s in enumerate(shards):
-        print(f"shard {i}: {len(s)} classes")
+        print(f"shard {i}: {len(s)} classes, {seconds[i]:.1f}s weighed")
         if show:
             for c in sorted(s):
                 print(f"    {c}")
-    unsharded = {c for c in classes if shard_of(c, 1) == 0}
+    unsharded = {c for c in classes if shard_of(c, 1, usw.assign(weights, 1)) == 0}
     union = set().union(*shards)
     in_two = [c for c in classes if sum(c in s for s in shards) != 1]
     check(sum(counts) == len(classes) and not in_two,
           f"{label}: every class is in exactly one of the {n} shards (sum {sum(counts)}, total {len(classes)}, misplaced {in_two[:5]})")
     check(union == unsharded == classes,
           f"{label}: the union of the {n} shards is the unsharded set (lost {sorted(unsharded - union)[:5]}, extra {sorted(union - unsharded)[:5]})")
+    home = [i for i, s in enumerate(shards) if UNWEIGHTED in s]
+    check(UNWEIGHTED not in weights and home == [usw.hash_shard(UNWEIGHTED, n) if n > 1 else 0],
+          f"{label}: a class the weight file does not name runs once, in its hash shard: shard {home}")
     check(all(counts), f"{label}: no shard is empty: {counts}")
-    mean = len(classes) / n
-    over = (max(counts) - mean) / mean * 100 if mean else 0.0
-    print(f"{label}: mean {mean:.1f}, largest {max(counts)} ({over:+.1f}% from the mean), smallest {min(counts)}")
-    if over > 10:
-        warnings.append(f"{label}: the largest shard is {over:.1f}% over the mean")
+    spread = (max(seconds) - min(seconds)) / min(seconds) * 100 if min(seconds) else float("inf")
+    print(f"{label}: classes per shard {min(counts)}..{max(counts)}; weighed seconds "
+          f"{min(seconds):.1f}..{max(seconds):.1f} (slowest {spread:.1f}% over fastest)")
+    if weights and spread > 20:
+        warnings.append(f"{label}: the slowest shard is {spread:.1f}% over the fastest by weight")
     return counts
 
 
@@ -149,6 +176,7 @@ def main():
     ap.add_argument("--list", action="store_true", help="print each shard's classes")
     ap.add_argument("--root", default=os.path.dirname(os.path.dirname(HERE)), help="the repository root")
     ap.add_argument("--classes-dir", nargs="+", default=[], help="read compiled .class files instead of the sources")
+    ap.add_argument("--weights", help="the weight file (default: scripts/testdata/unit-shard-weights.tsv under --root)")
     args = ap.parse_args()
 
     # The hash is Java's.
@@ -157,11 +185,32 @@ def main():
           and floor_mod(-2147483648, 5) == 2 and floor_mod(-7, 3) == 2,
           "String.hashCode and Math.floorMod match Java's on known values")
 
-    # The build still splits with the function modelled here.
+    # The weighted assignment: heaviest first (ties by name) to the lightest
+    # shard so far (ties to the lowest shard).
+    fixture = {"p/A": 5.0, "p/B": 4.0, "p/D": 3.0, "p/C": 3.0, "p/E": 2.0}
+    check(usw.assign(fixture, 2) == {"p/A": 0, "p/B": 1, "p/C": 1, "p/D": 0, "p/E": 1}
+          and usw.assign(fixture, 1) == dict.fromkeys(fixture, 0)
+          and usw.shard_of("p/Z", usw.assign(fixture, 2), 2) == usw.hash_shard("p/Z", 2),
+          "the weighted assignment is longest-first to the lightest shard, unweighted classes by hash")
+
+    # The build still splits with the assignment modelled here.
     with open(os.path.join(args.root, "app/build.gradle.kts"), encoding="utf-8") as f:
         build = f.read()
-    check(FILTER_LINE in build and "val path = element.relativePath.pathString" in build,
-          "app/build.gradle.kts filters each class by floorMod(top-level class path hashCode, testShards)")
+    missing = [line for line in FILTER_LINES if line not in build]
+    check(not missing, f"app/build.gradle.kts assigns each class by weight, else by floorMod(top-level class path hashCode, testShards) (missing {missing})")
+
+    weights_file = args.weights or os.path.join(args.root, "scripts/testdata/unit-shard-weights.tsv")
+    if not os.path.exists(weights_file):
+        # The build reads a missing weight file as empty: every class by hash.
+        weights = {}
+        warnings.append(f"no {weights_file}: every class is assigned by hash")
+    else:
+        try:
+            weights = usw.read_weights(weights_file)
+            check(len(weights) > 0, f"{weights_file} weighs {len(weights)} classes")
+        except (OSError, ValueError) as e:
+            weights = {}
+            check(False, f"{weights_file} reads: {e}")
 
     makefile = os.path.join(args.root, "Makefile")
     it_shards = args.shards if args.shards is not None else make_var(makefile, "IT_SHARDS")
@@ -177,10 +226,13 @@ def main():
         source = "test sources under " + ", ".join(TEST_SOURCE_SETS)
     print(f"{len(classes)} test classes from {source}")
     check(len(classes) > 0, "the suite has test classes")
+    stale = sorted(weights.keys() - classes)
+    if stale and not args.classes_dir:
+        warnings.append(f"{len(stale)} weighed class(es) not in the suite, e.g. {stale[:3]}: run make unit-shard-weights")
 
     if classes and failures == []:
-        prove(classes, it_shards, "Integration (IT_SHARDS)", args.list)
-        prove(classes, unit_shards, "Unit tests (TEST_SHARDS)", args.list)
+        prove(classes, it_shards, "Integration (IT_SHARDS)", args.list, weights)
+        prove(classes, unit_shards, "Unit tests (TEST_SHARDS)", args.list, weights)
 
     for w in warnings:
         print(f"WARNING: {w}")
