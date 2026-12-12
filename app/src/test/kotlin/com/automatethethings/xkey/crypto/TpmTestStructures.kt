@@ -297,6 +297,36 @@ object TpmTestStructures {
         }.sign()
 
     /**
+     * A TPMT_SIGNATURE over an RSA signature, as TPM2_Quote, TPM2_Certify and
+     * TPM2_Sign return it (Part 2, Table 217): sigAlg, hash, then the
+     * signature as a TPM2B_PUBLIC_KEY_RSA.
+     */
+    fun tpmtRsaSignature(sigAlg: Int, hashAlg: Int, signature: ByteArray): ByteArray {
+        val out = ByteArrayOutputStream()
+        out.writeU16(sigAlg)
+        out.writeU16(hashAlg)
+        out.write2B(signature)
+        return out.toByteArray()
+    }
+
+    /**
+     * A TPMT_SIGNATURE over an ECDSA signature: [der], the DER
+     * ECDSA-Sig-Value the JDK signs, split into r and s and written as two
+     * TPM2B_ECC_PARAMETERs of [coordinateSize] bytes, as a TPM writes them.
+     */
+    fun tpmtEcdsaSignature(hashAlg: Int, der: ByteArray, coordinateSize: Int): ByteArray {
+        val sequence = org.bouncycastle.asn1.ASN1Sequence.getInstance(der)
+        val r = org.bouncycastle.asn1.ASN1Integer.getInstance(sequence.getObjectAt(0)).value
+        val s = org.bouncycastle.asn1.ASN1Integer.getInstance(sequence.getObjectAt(1)).value
+        val out = ByteArrayOutputStream()
+        out.writeU16(TpmAlg.ECDSA)
+        out.writeU16(hashAlg)
+        out.write2B(fixed(r, coordinateSize))
+        out.write2B(fixed(s, coordinateSize))
+        return out.toByteArray()
+    }
+
+    /**
      * Builds the TPMS_ATTEST a TPM2_Certify produces.
      *
      * Shares the header with [quoteAttest] and differs only in the trailing
