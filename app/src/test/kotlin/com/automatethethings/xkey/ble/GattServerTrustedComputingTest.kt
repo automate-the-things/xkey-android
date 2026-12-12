@@ -1,0 +1,334 @@
+/*
+ * Copyright (c) 2026 Jeremy Hahn
+ * Copyright (c) 2026 Automate The Things, LLC
+ *
+ * This file is part of xKey.
+ *
+ * xKey is dual-licensed:
+ *
+ * 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+ *    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+ *
+ * 2. Commercial License
+ *    Contact licensing@automatethethings.com for commercial licensing options.
+ */
+
+package com.automatethethings.xkey.ble
+
+import android.bluetooth.BluetoothDevice
+import android.bluetooth.BluetoothGattCharacteristic
+import android.bluetooth.BluetoothGattServer
+import android.content.Context
+import android.util.Log
+import com.automatethethings.xkey.audit.AuditLogger
+import com.automatethethings.xkey.protocol.ErrorCodes
+import com.automatethethings.xkey.protocol.RequestHandler
+import com.automatethethings.xkey.remote.BidirectionalMessageRouter
+import com.automatethethings.xkey.settings.CertificateAuthoritySource
+import com.automatethethings.xkey.settings.InMemorySharedPreferences
+import com.automatethethings.xkey.settings.PairedDeviceRepository
+import com.automatethethings.xkey.settings.TrustedComputingPolicy
+import com.automatethethings.xkey.settings.TrustedComputingSettingsData
+import com.automatethethings.xkey.settings.TrustedComputingSettingsRepository
+import com.automatethethings.xkey.testing.ThreadWait
+import com.automatethethings.xkey.testing.releaseMocks
+import io.mockk.coEvery
+import io.mockk.coVerify
+import io.mockk.every
+import io.mockk.just
+import io.mockk.mockk
+import io.mockk.mockkObject
+import io.mockk.mockkStatic
+import io.mockk.runs
+import io.mockk.verify
+import java.lang.reflect.InvocationTargetException
+import java.security.SecureRandom
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
+import kotlin.coroutines.intrinsics.suspendCoroutineUninterceptedOrReturn
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.runBlocking
+import org.json.JSONObject
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
+import org.junit.Before
+import org.junit.Test
+
+/**
+ * Trusted computing in [GattServer]:
+ *
+ * - `handlePairingConfirmIfNeeded` with trustNewDevices off: a first-time
+ *   `pairing.confirm` is answered `PAIRING_REJECTED` before the prompt,
+ *   nothing is stored, one pairing-denied row is written, and the session is
+ *   dropped.
+ * - `performPostPairingEnrollment` with a requirement on and the ceremony
+ *   unable to run (`refuseUnonboardable`): the certificate authority is not
+ *   this phone, or this phone's authority is not configured. Either refuses
+ *   the desktop with one refusal row and unpairs it.
+ *
+ * Drives the server's private message path by reflection, as
+ * [GattServerIdEchoTest] does.
+ */
+class GattServerTrustedComputingTest {
+
+    private companion object {
+        const val ADDRESS = "AA:BB:CC:DD:EE:FF"
+        const val NAME = "desktop"
+
+        fun randomKey(): ByteArray = ByteArray(32).also { SecureRandom().nextBytes(it) }
+
+        fun ByteArray.hex(): String = joinToString("") { "%02x".format(it) }
+
+        fun pairingConfirm(keyHex: String): ByteArray =
+            ("""{"jsonrpc":"2.0","id":1,"method":"pairing.confirm",""" +
+                """"params":{"deviceName":"$NAME","publicKeyHex":"$keyHex"}}""").toByteArray()
+    }
+
+    private lateinit var context: Context
+    private lateinit var repo: PairedDeviceRepository
+    private lateinit var requestHandler: RequestHandler
+    private lateinit var callback: PairingConfirmationCallback
+    private lateinit var tcSettings: TrustedComputingSettingsRepository
+    private lateinit var gatt: BluetoothGattServer
+    private lateinit var device: BluetoothDevice
+    private lateinit var server: GattServer
+
+    @Before
+    fun setUp() {
+        NoiseTestKeyStore.install()
+        mockkStatic(Log::class)
+        every { Log.v(any(), any<String>()) } returns 0
+        every { Log.d(any(), any<String>()) } returns 0
+        every { Log.i(any(), any<String>()) } returns 0
+        every { Log.w(any(), any<String>()) } returns 0
+        every { Log.e(any(), any<String>()) } returns 0
+        every { Log.d(any(), any<String>(), any()) } returns 0
+        every { Log.i(any(), any<String>(), any()) } returns 0
+        every { Log.w(any(), any<String>(), any()) } returns 0
+        every { Log.e(any(), any<String>(), any()) } returns 0
+        mockkObject(AuditLogger)
+        every { AuditLogger.logDeviceUnpaired(any(), any()) } just runs
+        every { AuditLogger.logPairingApproved(any(), any(), any()) } just runs
+        every { AuditLogger.logPairingDenied(any(), any(), any()) } just runs
+        every { AuditLogger.logDeviceEnrollmentRefused(any(), any(), any(), any()) } just runs
+
+        context = mockk(relaxed = true)
+        repo = PairedDeviceRepository(InMemorySharedPreferences())
+        requestHandler = mockk(relaxed = true)
+        callback = mockk()
+        coEvery { callback.onPairingConfirmationRequired(any(), any(), any()) } returns true
+        tcSettings = mockk()
+        gatt = mockk(relaxed = true)
+        every { gatt.notifyCharacteristicChanged(any(), any(), any()) } returns true
+        every { gatt.notifyCharacteristicChanged(any(), any(), any(), any<ByteArray>()) } returns 0
+        device = mockk(relaxed = true)
+        every { device.address } returns ADDRESS
+        every { device.name } returns NAME
+        server = GattServer(
+            context,
+            requestHandler,
+            messageRouter = BidirectionalMessageRouter(requestHandler),
+            pairingCallback = callback,
+            pairedDeviceRepository = repo,
+            trustedComputingSettingsRepository = tcSettings
+        )
+        setField("gattServer", gatt)
+        setField("responseCharacteristic", mockk<BluetoothGattCharacteristic>(relaxed = true))
+    }
+
+    @After
+    fun tearDown() {
+        server.destroy()
+        awaitScopeFinished(server)
+        releaseMocks()
+    }
+
+    // handlePairingConfirmIfNeeded
+
+    @Test
+    fun trustNewDevicesOffRejectsAFirstTimePairingConfirmAndDropsTheSession() = runBlocking<Unit> {
+        coEvery { tcSettings.getSettings() } returns TrustedComputingSettingsData(
+            enabled = true,
+            caSource = CertificateAuthoritySource.THIS_DEVICE,
+            trustNewDevices = false
+        )
+        val desktop = connect()
+        val keyHex = desktop.getLocalStaticPublicKey().hex()
+
+        val answer = ask(desktop, pairingConfirm(keyHex))
+
+        assertEquals(ErrorCodes.PAIRING_REJECTED, errorCode(answer))
+        coVerify(exactly = 0) { callback.onPairingConfirmationRequired(any(), any(), any()) }
+        assertFalse("nothing is stored", repo.isDeviceKnown(keyHex))
+        verify(exactly = 1) {
+            AuditLogger.logPairingDenied(keyHex, NAME, TrustedComputingPolicy.REASON_NEW_DEVICES_NOT_TRUSTED)
+        }
+        verify(exactly = 0) { AuditLogger.logPairingApproved(any(), any(), any()) }
+        ThreadWait.until("the refused session is dropped") {
+            getField<MutableStateFlow<ConnectionState>>("_connectionState").value == ConnectionState.Disconnected
+        }
+        assertEquals(null, getField<BluetoothDevice?>("connectedDevice"))
+        assertFalse(server.isSessionEstablished())
+    }
+
+    @Test
+    fun trustNewDevicesOnLeavesAFirstTimePairingConfirmToThePrompt() = runBlocking<Unit> {
+        coEvery { tcSettings.getSettings() } returns TrustedComputingSettingsData(
+            enabled = true,
+            caSource = CertificateAuthoritySource.NONE,
+            trustNewDevices = true
+        )
+        val desktop = connect()
+        val keyHex = desktop.getLocalStaticPublicKey().hex()
+
+        val answer = ask(desktop, pairingConfirm(keyHex))
+
+        assertTrue(answer, JSONObject(answer).getJSONObject("result").getBoolean("confirmed"))
+        coVerify(exactly = 1) { callback.onPairingConfirmationRequired(NAME, keyHex.take(16), any()) }
+        assertTrue(repo.isDeviceKnown(keyHex))
+        verify(exactly = 0) { AuditLogger.logPairingDenied(any(), any(), any()) }
+    }
+
+    // performPostPairingEnrollment: refuseUnonboardable
+
+    @Test
+    fun withARequirementAnotherAuthorityRefusesAndUnpairsTheDesktop() = runBlocking<Unit> {
+        coEvery { tcSettings.getSettings() } returns TrustedComputingSettingsData(
+            enabled = true,
+            caSource = CertificateAuthoritySource.XKMS,
+            requireTrustedIDevID = true
+        )
+
+        assertUnonboardableRefused(TrustedComputingPolicy.SETTING_REQUIRE_TRUSTED_IDEVID, "XKMS")
+    }
+
+    @Test
+    fun withARequirementAnUnconfiguredAuthorityRefusesAndUnpairsTheDesktop() = runBlocking<Unit> {
+        // This phone is the authority, but the server was given no CA and no
+        // enrolled-device store.
+        coEvery { tcSettings.getSettings() } returns TrustedComputingSettingsData(
+            enabled = true,
+            caSource = CertificateAuthoritySource.THIS_DEVICE,
+            requireFullAttestation = true
+        )
+
+        assertUnonboardableRefused(TrustedComputingPolicy.SETTING_REQUIRE_FULL_ATTESTATION, "not configured")
+    }
+
+    @Test
+    fun withoutARequirementAnUnconfiguredAuthorityLeavesTheDesktopPaired() = runBlocking<Unit> {
+        coEvery { tcSettings.getSettings() } returns TrustedComputingSettingsData(
+            enabled = true,
+            caSource = CertificateAuthoritySource.THIS_DEVICE
+        )
+        val keyHex = randomKey().hex()
+        repo.addDevice(keyHex, NAME)
+
+        call("performPostPairingEnrollment", keyHex, NAME, NoiseSession())
+
+        assertTrue(repo.isDeviceKnown(keyHex))
+        verify(exactly = 0) { AuditLogger.logDeviceEnrollmentRefused(any(), any(), any(), any()) }
+    }
+
+    /**
+     * A paired desktop's post-pairing enrollment is refused with one refusal
+     * row naming [setting] and a detail containing [why], and the desktop is
+     * no longer paired.
+     */
+    private suspend fun assertUnonboardableRefused(setting: String, why: String) {
+        val keyHex = randomKey().hex()
+        repo.addDevice(keyHex, NAME)
+
+        try {
+            call("performPostPairingEnrollment", keyHex, NAME, NoiseSession())
+            fail("a desktop the ceremony cannot run for must be refused")
+        } catch (e: EnrollmentRefusedException) {
+            assertTrue("${e.message}", e.message!!.contains(why))
+        }
+
+        assertFalse("the refused desktop is unpaired", repo.isDeviceKnown(keyHex))
+        verify(exactly = 1) {
+            AuditLogger.logDeviceEnrollmentRefused(
+                deviceId = keyHex,
+                deviceName = NAME,
+                refusalCase = any(),
+                detail = match { it.startsWith(setting) && it.contains(why) }
+            )
+        }
+    }
+
+    // -----------------------------------------------------------------
+    // Helpers
+    // -----------------------------------------------------------------
+
+    /** Handshakes a new, unpaired desktop. */
+    private suspend fun connect(): NoiseInitiatorSession {
+        val desktop = NoiseInitiatorSession(randomKey())
+        val keyHex = desktop.getLocalStaticPublicKey().hex()
+        val session = NoiseSession().also { it.loadStaticKey(context) }
+        val msg2 = session.processHandshakeMessage(desktop.createHandshakeMessage1())
+            ?: throw AssertionError("the responder produced no msg2")
+        desktop.processHandshakeMessage2(msg2)
+        setField("connectedDevice", device)
+        setField("noiseSession", session)
+        setField("remotePublicKeyHex", keyHex)
+        setField("authenticatedPeerKeyHex", null)
+        setField("identityExchangeComplete", true)
+        setField("pairingConfirmed", false)
+        getField<ConcurrentHashMap<String, Int>>("deviceMtu")[ADDRESS] = 247
+        getField<ConcurrentHashMap<String, Boolean>>("notificationEnabled")[ADDRESS] = true
+        getField<ConcurrentHashMap<String, CompletableDeferred<Unit>>>("notificationReady")[ADDRESS] =
+            CompletableDeferred(Unit)
+        getField<MutableStateFlow<ConnectionState>>("_connectionState").value = ConnectionState.Connecting
+        call("handleHandshakeMessage", device, desktop.createHandshakeMessage3())
+        desktop.finalizeHandshake()
+        assertTrue("the handshake completed", server.isSessionEstablished())
+        return desktop
+    }
+
+    /** Sends [request] on the desktop's session and returns the one decrypted answer. */
+    private suspend fun ask(desktop: NoiseInitiatorSession, request: ByteArray): String {
+        val fragments = CopyOnWriteArrayList<ByteArray>()
+        val characteristic = mockk<BluetoothGattCharacteristic>(relaxed = true)
+        every { characteristic.setValue(any<ByteArray>()) } answers {
+            fragments.add(firstArg<ByteArray>().copyOf())
+            true
+        }
+        setField("responseCharacteristic", characteristic)
+
+        call("handleApplicationMessage", device, desktop.encrypt(request))
+
+        val reassembler = FragmentReassembler()
+        val frame = fragments.mapNotNull { reassembler.addFragment(it) }.single()
+        return String(desktop.decrypt(frame), Charsets.UTF_8)
+    }
+
+    private fun errorCode(answer: String): Int =
+        JSONObject(answer).optJSONObject("error")?.getInt("code")
+            ?: throw AssertionError("expected an error, got $answer")
+
+    /** Calls the private suspend member [name] of the server, as its GATT callbacks do. */
+    private suspend fun call(name: String, vararg args: Any?): Any? =
+        suspendCoroutineUninterceptedOrReturn { continuation ->
+            val method = GattServer::class.java.declaredMethods
+                .single { it.name == name && it.parameterCount == args.size + 1 }
+                .apply { isAccessible = true }
+            try {
+                method.invoke(server, *args, continuation)
+            } catch (e: InvocationTargetException) {
+                throw e.targetException
+            }
+        }
+
+    private fun setField(name: String, value: Any?) {
+        GattServer::class.java.getDeclaredField(name).apply { isAccessible = true }.set(server, value)
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun <T> getField(name: String): T =
+        GattServer::class.java.getDeclaredField(name).apply { isAccessible = true }.get(server) as T
+}

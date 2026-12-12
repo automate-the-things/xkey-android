@@ -1,0 +1,50 @@
+{
+  "version": 1,
+  "comment": "xkey-android's jobs for the template tests (ci-template v1.86.0, testdata/ci_data.py). No Go job here: Gradle stages (lint, build, unit-tests, coverage, lint-gates) take the toolchain image; no hosted Go cache and no pool Go cache scoping; no job runs the Go affected-package selector. ci.yml has no schedule trigger, so there is no nightly selection audit; the six JVM integration shards split by class-name hash, not CI_IT_SHARDS.",
+  "consumers": [
+    "lint",
+    "build",
+    "unit-tests",
+    "coverage",
+    "lint-gates"
+  ],
+  "go_cache_saves": 0,
+  "class_jobs": [
+    "lint",
+    "build",
+    "unit-tests",
+    "coverage",
+    "lint-gates"
+  ],
+  "pool_jobs": [],
+  "it_needs": {
+    "integration": [
+      "preflight",
+      "integration-image"
+    ],
+    "soak": [
+      "preflight",
+      "integration-image"
+    ]
+  },
+  "aggregators": [
+    "ci-gate",
+    "failure-issue"
+  ],
+  "audit_exempt": [
+    "queue-sweep"
+  ],
+  "selector_jobs": [],
+  "go_scoped_jobs": [],
+  "unit_job": "unit-tests",
+  "unit_selection": false,
+  "soak": true,
+  "it_family": true,
+  "cache_classes": {},
+  "it_shards": false,
+  "schedule": false,
+  "build_step_jobs": [
+    "lint",
+    "lint-gates"
+  ]
+}
