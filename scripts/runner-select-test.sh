@@ -9,8 +9,9 @@
 # and every event but a push to main or a pull request stay hosted with no
 # call, and that preflight's runs-on and the review scope job never send an
 # event the self-hosted runners refuse to them. The balancing cases run with
-# CI_RUNNER_POOL=balanced; with it unset, empty or any other value every event
-# is hosted with no call (ci-template v1.64). On a merge_group run every
+# CI_RUNNER_POOL=balanced; `hosted` runs every job hosted and `self-hosted`
+# every job on the pools, with no call; unset, empty or any other value
+# fails the step with an ::error:: and no output (ci-template v1.86.1). On a merge_group run every
 # self-hosted list is replaced by CI_QUEUE_RUNNER_LABEL when it is a valid
 # label (<label>-docker for the host-Docker list); a push to main never takes
 # it (ci-template v1.68, replacing v1.67's append). In a public repository a
@@ -117,6 +118,25 @@ pick() {
 	fi
 }
 
+# refuse <name> <want message> <event> <ref> <head repo>: v1.86.1, the step
+# exits non-zero with an ::error:: naming the value, writes no output and
+# makes no call.
+refuse() {
+	local name=$1 msg=$2
+	fixture "" ""
+	: > "${T}/out"
+	local log rc=0
+	log=$(env -i PATH="${T}/bin:${PATH}" FAKE="${T}/fake" RUNNER_TEMP="${T}" GITHUB_OUTPUT="${T}/out" \
+		SERVER=https://github.com EVENT="$3" REF="$4" HEAD_REPO="$5" REPO=o/r API="${API}" RUN_ID=1000 \
+		JOB_TOKEN=t HS=12 C1=4 C2=4 ML= MLD= ${extra[@]+"${extra[@]}"} bash -eo pipefail "${T}/run.sh" 2>&1) || rc=$?
+	if [ "${rc}" = 0 ] || [ -s "${T}/out" ] || [ -s "${T}/fake/calls.log" ] ||
+		! printf '%s\n' "${log}" | grep -q '^::error::' || ! printf '%s\n' "${log}" | grep -qF -- "${msg}"; then
+		fail "${name}: want a failed step with an ::error:: naming ${msg}, no output, no call (exit ${rc}): ${log}"
+	else
+		pass "${name}"
+	fi
+}
+
 M=refs/heads/main
 # FULLH: this repository's hosted jobs at CI_HOSTED_SHARE (12), so a run
 # that may go self-hosted does (v1.85.2: hosted first below the share).
@@ -156,44 +176,73 @@ pick "balanced: a main label with a quote is refused, the push balances" self ye
 # v1.79 two-way overflow (public repositories): a queued job older than OW
 # (90 s) is a backlog. Self-hosted backlogged and hosted not goes hosted
 # whatever the share says; hosted backlogged (counted only at the hosted
-# share, v1.85.2) and self-hosted not stays hosted (v1.86.0: the hosted
-# limit ramps only while hosted jobs wait; v1.79 sent it self-hosted);
+# share, v1.85.2) and self-hosted not goes self-hosted when the pools are
+# under their caps (v1.86.1, owner order 12-11; v1.86.0 kept it hosted);
 # otherwise the pool choice stands. v1.85.2: the v1.62
 # WAIT_LIMIT branch is gone; any queued self-hosted job marks the Dells full.
 extra=(POOL=balanced PRIVATE=false)
 pick "two-way overflow: self-hosted backlogged: hosted" hosted yes push "${M}" "" "s1@200" "h h h h"
 pick "two-way overflow: self-hosted backlogged, hosted full: hosted" hosted yes push "${M}" "" "s2@200" "h h h h h h h h h h h h"
 pick "two-way overflow: hosted backlogged below its share is no backlog: hosted first (v1.85.2)" hosted yes push "${M}" "" "h@200" "s1"
-pick "two-way overflow: hosted backlogged at its share: hosted, never self-hosted (v1.86.0)" hosted yes push "${M}" "" "h@200" "h h h h h h h h h h h s1"
+pick "two-way overflow: hosted backlogged at its share, the pools under their caps: self-hosted (v1.86.1)" self yes push "${M}" "" "h@200" "h h h h h h h h h h h s1"
 pick "two-way overflow: both backlogged below the hosted share: hosted" hosted yes push "${M}" "" "h@200 s1@200" "h h h h h"
 pick "two-way overflow: neither backlogged, a self-hosted job queued: hosted" hosted yes push "${M}" "" "h@30 s1@30" "h h h h"
 pick "two-way overflow: hosted backlogged, self-hosted full: hosted" hosted yes push "${M}" "" "h@200" "s1 s1 s1 s1"
 pick "two-way overflow: a long self-hosted wait goes hosted" hosted yes push "${M}" "" "s1@700" "h h h h"
-# v1.86.0: CI_HOSTED_SHARE unset is 150, so twelve hosted jobs no longer
-# fill the hosted pool.
+# v1.86.1: under balanced CI_HOSTED_SHARE, CI_SELF_HOSTED_BIGDISK and
+# CI_SELF_HOSTED_BIGDISK_DOCKER are required: unset, 0 or not a whole number
+# fails the step (v1.86.0 read an unset share as 150).
 extra=(POOL=balanced PRIVATE=false HS=)
-pick "CI_HOSTED_SHARE unset: twelve hosted jobs are below the share of 150: hosted" hosted yes push "${M}" "" "" "${FULLH}"
+refuse "CI_HOSTED_SHARE unset under balanced: the step fails" "needs CI_HOSTED_SHARE, a whole number above 0; it is ''" push "${M}" ""
+extra=(POOL=balanced PRIVATE=false C1=0)
+refuse "CI_SELF_HOSTED_BIGDISK 0 under balanced: the step fails" "needs CI_SELF_HOSTED_BIGDISK, a whole number above 0; it is '0'" push "${M}" ""
+extra=(POOL=balanced PRIVATE=false C2=ten)
+refuse "CI_SELF_HOSTED_BIGDISK_DOCKER not a number under balanced: the step fails" "needs CI_SELF_HOSTED_BIGDISK_DOCKER, a whole number above 0; it is 'ten'" push "${M}" ""
 extra=(POOL=balanced PRIVATE=false OW=x)
 pick "two-way overflow: an invalid OW counts as 90 s" hosted yes push "${M}" "" "s1@200" "h h h h"
 extra=(POOL=balanced PRIVATE=true)
 pick "two-way overflow: a private repository, self-hosted backlogged: hosted (the Dells are full)" hosted yes push "${M}" "" "s1@200" "h h h h"
 pick "two-way overflow: a private repository, hosted backlogged: hosted first" hosted yes push "${M}" "" "h@200" "s1"
-# v1.64: without CI_RUNNER_POOL=balanced every event is hosted with no call,
-# even where the balance would pick self-hosted, and the main-only labels
-# are not read.
+# v1.86.1 (owner order 12-11, ruling 1959): CI_RUNNER_POOL is hosted,
+# self-hosted or balanced. Unset, empty or any other value fails the step
+# with an ::error:: naming it, no output and no call, on every event (v1.64
+# ran such a run hosted).
+POOLERR="is not hosted, self-hosted or balanced"
 extra=()
-pick "CI_RUNNER_POOL unset: an idle repository's push to main stays hosted" hosted no push "${M}" "" "" ""
-pick "CI_RUNNER_POOL unset: a same-repository pull request stays hosted" hosted no pull_request refs/pull/1/merge o/r "" ""
-pick "CI_RUNNER_POOL unset: a merge_group run stays hosted" hosted no merge_group "${Q}" "" "" ""
-pick "CI_RUNNER_POOL unset: a push to main with hosted busier stays hosted" hosted no push "${M}" "" "" "h h h"
+refuse "CI_RUNNER_POOL unset: a push to main fails" "CI_RUNNER_POOL='' ${POOLERR}" push "${M}" ""
+refuse "CI_RUNNER_POOL unset: a same-repository pull request fails" "CI_RUNNER_POOL='' ${POOLERR}" pull_request refs/pull/1/merge o/r
+refuse "CI_RUNNER_POOL unset: a merge_group run fails" "CI_RUNNER_POOL='' ${POOLERR}" merge_group "${Q}" ""
+refuse "CI_RUNNER_POOL unset: a fork's pull request fails too" "CI_RUNNER_POOL='' ${POOLERR}" pull_request refs/pull/1/merge someone/r
 extra=(ML=main-a MLD=main-b)
-pick "CI_RUNNER_POOL unset: a push to main with the main labels set stays hosted" hosted no push "${M}" "" "" ""
+refuse "CI_RUNNER_POOL unset: a push to main with the main labels set fails" "CI_RUNNER_POOL='' ${POOLERR}" push "${M}" ""
 extra=(POOL=)
-pick "CI_RUNNER_POOL empty: a push to main stays hosted" hosted no push "${M}" "" "" ""
+refuse "CI_RUNNER_POOL empty: a push to main fails" "CI_RUNNER_POOL='' ${POOLERR}" push "${M}" ""
 extra=(POOL=Balanced)
-pick "CI_RUNNER_POOL Balanced (not the exact word): a push to main stays hosted" hosted no push "${M}" "" "" ""
+refuse "CI_RUNNER_POOL Balanced (not the exact word): fails" "CI_RUNNER_POOL='Balanced' ${POOLERR}" push "${M}" ""
+extra=(POOL=selfhosted)
+refuse "CI_RUNNER_POOL selfhosted: fails" "CI_RUNNER_POOL='selfhosted' ${POOLERR}" push "${M}" ""
+extra=('POOL=hosted ')
+refuse "CI_RUNNER_POOL with a trailing space: fails" "CI_RUNNER_POOL='hosted?' ${POOLERR}" push "${M}" ""
+# hosted: every job hosted with no call, even where the balance would pick
+# self-hosted; the caps and the main-only labels are not read.
 extra=(POOL=hosted)
 pick "CI_RUNNER_POOL hosted: a same-repository pull request stays hosted" hosted no pull_request refs/pull/1/merge o/r "" ""
+pick "CI_RUNNER_POOL hosted: a push to main with hosted at its share stays hosted" hosted no push "${M}" "" "" "${FULLH}"
+pick "CI_RUNNER_POOL hosted: a merge_group run with hosted at its share stays hosted" hosted no merge_group "${Q}" "" "" "${FULLH}"
+extra=(POOL=hosted HS= C1= C2= ML=main-a MLD=main-b QL=mq)
+pick "CI_RUNNER_POOL hosted: the caps, main labels and queue label are not read" hosted no push "${M}" "" "" ""
+# self-hosted: every job on the pools with no call, even where the balance
+# would pick hosted; the caps are not read; a fork and a refused event stay
+# hosted; the main-only and queue labels still apply.
+extra=(POOL=self-hosted HS= C1= C2=)
+pick "CI_RUNNER_POOL self-hosted: an idle repository's push to main runs self-hosted" self no push "${M}" "" "" ""
+pick "CI_RUNNER_POOL self-hosted: a same-repository pull request with the pools busy runs self-hosted" self no pull_request refs/pull/1/merge o/r "" "s1 s1 s1 s1 s2 s2 s2 s2"
+pick "CI_RUNNER_POOL self-hosted: a fork's pull request stays hosted" hosted no pull_request refs/pull/1/merge someone/r "" ""
+pick "CI_RUNNER_POOL self-hosted: a schedule run stays hosted" hosted no schedule "${M}" "" "" ""
+extra=(POOL=self-hosted QL=mq)
+pick "CI_RUNNER_POOL self-hosted: a merge_group run takes the pool lists and the queue label" queue no merge_group "${Q}" "" "" ""
+extra=(POOL=self-hosted ML=main-a MLD=main-b)
+pick "CI_RUNNER_POOL self-hosted: a push to main with the main labels set takes main-a" main no push "${M}" "" "" ""
 # v1.82: CI_QUEUE_RUNNER_LABEL is appended to every self-hosted list of a
 # merge_group run, beside its pool label (v1.68 replaced the pool label);
 # a push to main, a pull request, a hosted pick, an unset, empty or invalid
@@ -213,8 +262,10 @@ extra=(POOL=balanced QL=)
 pick "queue label empty: a merge_group run is unchanged" self yes merge_group "${Q}" "" "" "${FULLH}"
 extra=(POOL=balanced 'QL=m"q')
 pick "queue label with a quote: refused, a merge_group run is unchanged" self yes merge_group "${Q}" "" "" "${FULLH}"
+extra=(POOL=hosted QL=mq)
+pick "queue label under CI_RUNNER_POOL=hosted: a merge_group run stays hosted" hosted no merge_group "${Q}" "" "" ""
 extra=(QL=mq)
-pick "queue label without CI_RUNNER_POOL=balanced: a merge_group run stays hosted" hosted no merge_group "${Q}" "" "" ""
+refuse "queue label without CI_RUNNER_POOL: a merge_group run fails" "CI_RUNNER_POOL='' is not hosted, self-hosted or balanced" merge_group "${Q}" ""
 extra=()
 
 # v1.76: preflight runs on ubuntu-latest on every event; it never reads
