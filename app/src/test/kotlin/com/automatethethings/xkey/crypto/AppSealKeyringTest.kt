@@ -149,6 +149,8 @@ class AppSealKeyringTest {
 
     @Before
     fun setUp() {
+        // Start AppSeal and the installed keyring from their defaults,
+        // whatever an earlier test in this JVM left there.
         AppSeal.resetForTest()
         AppSealKeyring.uninstallForTest()
         FakeAndroidKeyStore.install()
