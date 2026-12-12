@@ -21,8 +21,6 @@ import java.security.Signature
 import java.security.SignatureException
 import java.security.cert.CertificateFactory
 import java.security.cert.X509Certificate
-import java.security.spec.MGF1ParameterSpec
-import java.security.spec.PSSParameterSpec
 
 /** Raised when a TCG-CSR-IDEVID is malformed or fails verification. */
 class TcgCsrException(message: String, cause: Throwable? = null) : Exception(message, cause)
@@ -134,32 +132,28 @@ class TcgCsrIDevID private constructor(
             )
         }
 
-        val verifier = when (idevidPub.type) {
-            TpmAlg.ECC -> Signature.getInstance("${jcaHash}withECDSA")
+        val jcaSignature = declared?.jcaSignature ?: signature
+        val verified = if (idevidPub.type == TpmAlg.RSA && sigAlg == TpmAlg.RSAPSS) {
+            // Either salt length a TPM signs with (see TpmSignature.verifiesRsaPss).
+            TpmSignature.verifiesRsaPss(idevidPub.publicKey, digestName, contents, jcaSignature)
+        } else {
+            val verifier = when (idevidPub.type) {
+                TpmAlg.ECC -> Signature.getInstance("${jcaHash}withECDSA")
 
-            TpmAlg.RSA -> if (sigAlg == TpmAlg.RSAPSS) {
-                Signature.getInstance("${jcaHash}withRSA/PSS").apply {
-                    val saltLength = java.security.MessageDigest.getInstance(digestName).digestLength
-                    setParameter(
-                        PSSParameterSpec(digestName, "MGF1", MGF1ParameterSpec(digestName), saltLength, 1)
-                    )
-                }
-            } else {
                 // TPMT_RSA_SCHEME of RSASSA, or TPM_ALG_NULL where the signing
                 // scheme is chosen at use time; PKCS#1 v1.5 is the default the
                 // desktop signs with in either case.
-                Signature.getInstance("${jcaHash}withRSA")
+                TpmAlg.RSA -> Signature.getInstance("${jcaHash}withRSA")
+
+                else -> throw TcgCsrException("IDevID key type 0x%04x cannot sign".format(idevidPub.type))
             }
-
-            else -> throw TcgCsrException("IDevID key type 0x%04x cannot sign".format(idevidPub.type))
-        }
-
-        verifier.initVerify(idevidPub.publicKey)
-        verifier.update(contents)
-        val verified = try {
-            verifier.verify(declared?.jcaSignature ?: signature)
-        } catch (e: SignatureException) {
-            false
+            verifier.initVerify(idevidPub.publicKey)
+            verifier.update(contents)
+            try {
+                verifier.verify(jcaSignature)
+            } catch (e: SignatureException) {
+                false
+            }
         }
         if (!verified) {
             throw TcgCsrException("CSR signature does not verify under the IDevID public key")

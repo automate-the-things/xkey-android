@@ -86,16 +86,15 @@ class TpmQuoteBindingTest {
     }
 
     @Test
-    fun `a PSS signature with the maximum salt length is refused (recorded)`() {
-        // Salt = modulus bytes - hash length - 2. The verifier fixes the salt
-        // at the hash length, so a TPM that signs with the maximum salt fails.
+    fun `a PSS signature with the maximum salt length verifies`() {
+        // Salt = modulus bytes - hash length - 2, the salt some TPMs sign
+        // with; the verifier accepts it beside the digest-length salt.
         val keys = TpmTestStructures.generateRsaKeyPair()
         val iak = TpmTestStructures.rsaPssIak(keys)
         val quoted = TpmTestStructures.quoteAttest(iak.name(), nonce)
         val signature = TpmTestStructures.signRsaPss(keys.private, quoted, saltLength = 256 - 32 - 2)
 
-        val e = refused { TpmQuoteVerifier.verify(iak, quoted, signature, nonce) }
-        assertTrue(e.message!!.contains("does not verify"))
+        TpmQuoteVerifier.verify(iak, quoted, signature, nonce)
     }
 
     @Test

@@ -297,6 +297,14 @@ object TpmTestStructures {
         }.sign()
 
     /**
+     * The largest RSASSA-PSS salt [key]'s modulus allows with [digestName]
+     * (RFC 8017 section 9.1.1: emLen - hLen - 2, where emLen holds the
+     * modulus length less one bit), the salt some TPMs sign with.
+     */
+    fun maxPssSalt(key: RSAPublicKey, digestName: String = "SHA-256"): Int =
+        (key.modulus.bitLength() - 1 + 7) / 8 - MessageDigest.getInstance(digestName).digestLength - 2
+
+    /**
      * A TPMT_SIGNATURE over an RSA signature, as TPM2_Quote, TPM2_Certify and
      * TPM2_Sign return it (Part 2, Table 217): sigAlg, hash, then the
      * signature as a TPM2B_PUBLIC_KEY_RSA.
