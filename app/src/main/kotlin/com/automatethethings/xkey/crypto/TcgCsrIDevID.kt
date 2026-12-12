@@ -18,10 +18,9 @@ import java.io.ByteArrayInputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.security.Signature
+import java.security.SignatureException
 import java.security.cert.CertificateFactory
 import java.security.cert.X509Certificate
-import java.security.spec.MGF1ParameterSpec
-import java.security.spec.PSSParameterSpec
 
 /** Raised when a TCG-CSR-IDEVID is malformed or fails verification. */
 class TcgCsrException(message: String, cause: Throwable? = null) : Exception(message, cause)
@@ -113,29 +112,50 @@ class TcgCsrIDevID private constructor(
             ?: throw TcgCsrException("CSR names unsupported hash algorithm 0x%04x".format(hashAlgId))
         val jcaHash = digestName.replace("-", "")
 
-        val verifier = when (idevidPub.type) {
-            TpmAlg.ECC -> Signature.getInstance("${jcaHash}withECDSA")
+        // The signature may arrive as the TPMT_SIGNATURE TPM2_Sign returned or
+        // in its bare form (see TpmSignature). A TPMT_SIGNATURE must declare
+        // the CSR's hash and the scheme the IDevID signs with; only a key with
+        // no scheme of its own (TPM_ALG_NULL, chosen at use time) takes the
+        // RSA scheme it declares.
+        val declared = TpmSignature.readTpmt(idevidPub.publicKey, signature)
+        val sigAlg = when {
+            idevidPub.type == TpmAlg.ECC -> TpmAlg.ECDSA
+            idevidPub.type != TpmAlg.RSA -> TpmAlg.NULL
+            idevidPub.scheme == TpmAlg.RSAPSS || idevidPub.scheme == TpmAlg.RSASSA -> idevidPub.scheme
+            idevidPub.scheme == TpmAlg.NULL && declared != null -> declared.sigAlg
+            else -> TpmAlg.RSASSA
+        }
+        if (declared != null && (declared.sigAlg != sigAlg || declared.hashAlg != hashAlgId)) {
+            throw TcgCsrException(
+                "CSR signature is declared as ${TpmSignature.describe(declared.sigAlg, declared.hashAlg)}, " +
+                    "but the IDevID signs this CSR with ${TpmSignature.describe(sigAlg, hashAlgId)}"
+            )
+        }
 
-            TpmAlg.RSA -> if (idevidPub.scheme == TpmAlg.RSAPSS) {
-                Signature.getInstance("${jcaHash}withRSA/PSS").apply {
-                    val saltLength = java.security.MessageDigest.getInstance(digestName).digestLength
-                    setParameter(
-                        PSSParameterSpec(digestName, "MGF1", MGF1ParameterSpec(digestName), saltLength, 1)
-                    )
-                }
-            } else {
+        val jcaSignature = declared?.jcaSignature ?: signature
+        val verified = if (idevidPub.type == TpmAlg.RSA && sigAlg == TpmAlg.RSAPSS) {
+            // Either salt length a TPM signs with (see TpmSignature.verifiesRsaPss).
+            TpmSignature.verifiesRsaPss(idevidPub.publicKey, digestName, contents, jcaSignature)
+        } else {
+            val verifier = when (idevidPub.type) {
+                TpmAlg.ECC -> Signature.getInstance("${jcaHash}withECDSA")
+
                 // TPMT_RSA_SCHEME of RSASSA, or TPM_ALG_NULL where the signing
                 // scheme is chosen at use time; PKCS#1 v1.5 is the default the
                 // desktop signs with in either case.
-                Signature.getInstance("${jcaHash}withRSA")
+                TpmAlg.RSA -> Signature.getInstance("${jcaHash}withRSA")
+
+                else -> throw TcgCsrException("IDevID key type 0x%04x cannot sign".format(idevidPub.type))
             }
-
-            else -> throw TcgCsrException("IDevID key type 0x%04x cannot sign".format(idevidPub.type))
+            verifier.initVerify(idevidPub.publicKey)
+            verifier.update(contents)
+            try {
+                verifier.verify(jcaSignature)
+            } catch (e: SignatureException) {
+                false
+            }
         }
-
-        verifier.initVerify(idevidPub.publicKey)
-        verifier.update(contents)
-        if (!verifier.verify(signature)) {
+        if (!verified) {
             throw TcgCsrException("CSR signature does not verify under the IDevID public key")
         }
     }
