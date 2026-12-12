@@ -259,21 +259,65 @@ val syncRobolectricAndroidAll = tasks.register<Sync>("syncRobolectricAndroidAll"
     into(robolectricDependencyDir)
 }
 
+/** Test JVMs per test task; the shard assignment below plans for this many. */
+val testForks = 4
+
 tasks.withType<Test>().configureEach {
     dependsOn(syncRobolectricAndroidAll)
     systemProperty("robolectric.offline", "true")
     systemProperty("robolectric.dependency.dir", robolectricDependencyDir.get().asFile.absolutePath)
-    maxParallelForks = 4
+    maxParallelForks = testForks
 }
 
 // Test sharding: -PtestShards=<n> -PtestShard=<i> (0 <= i < n) runs only the
-// test classes whose top-level class name hashes to shard i, so n CI jobs
-// split testDebugUnitTest with every class in exactly one of them. Nested
-// classes go with their top-level class. Without the properties every class runs.
+// test classes assigned to shard i, so n CI jobs split testDebugUnitTest with
+// every class in exactly one of them. Nested classes go with their top-level
+// class. The classes scripts/testdata/unit-shard-weights.tsv weighs (seconds
+// per top-level class, from a full run: `make unit-shard-weights`) are given,
+// heaviest first (ties by name), to the shard whose predicted seconds with it
+// are least (ties to the lowest shard): the seconds of its slowest test JVM,
+// with its classes dealt to them in name order, as Gradle deals them. Any
+// other class goes to the shard its top-level
+// class name hashes to. scripts/unit-shard-weights.py and
+// scripts/testdata/test-shard-union-tests.py model this assignment. Without the
+// properties every class runs.
 val testShards = providers.gradleProperty("testShards").orNull?.toInt() ?: 1
 val testShard = providers.gradleProperty("testShard").orNull?.toInt() ?: 0
 require(testShards >= 1 && testShard in 0 until testShards) {
     "testShard must be in 0 until testShards: testShard=$testShard testShards=$testShards"
+}
+
+/** Weighted top-level class path (pkg/with/slashes/Name) to its shard; empty when unsharded. */
+val testShardAssignment: Map<String, Int> = if (testShards <= 1) emptyMap() else {
+    val weightFile = rootProject.layout.projectDirectory.file("scripts/testdata/unit-shard-weights.tsv")
+    val weights = providers.fileContents(weightFile).asText.orNull.orEmpty().lineSequence()
+        .map { it.trim() }
+        .filter { it.isNotEmpty() && !it.startsWith("#") }
+        .map { line ->
+            val parts = line.split('\t')
+            val seconds = parts.getOrNull(1)?.toDoubleOrNull()
+            require(parts.size == 2 && seconds != null && seconds >= 0.0) {
+                "unit-shard-weights.tsv: want <class name><TAB><seconds>: '$line'"
+            }
+            parts[0].replace('.', '/') to seconds
+        }
+        .toList()
+    require(weights.map { it.first }.toSet().size == weights.size) { "unit-shard-weights.tsv names a class twice" }
+    // A shard's predicted seconds are its slowest test JVM's: Gradle deals a
+    // shard's test classes, in name order, to its testForks JVMs in turn.
+    val members = List(testShards) { sortedMapOf<String, Double>() }
+    fun predicted(shard: Map<String, Double>): Double {
+        val loads = DoubleArray(testForks)
+        shard.values.forEachIndexed { k, seconds -> loads[k % testForks] += seconds }
+        return loads.max()
+    }
+    weights.sortedWith(compareByDescending<Pair<String, Double>> { it.second }.thenBy { it.first })
+        .associate { (name, seconds) ->
+            val withIt = members.map { it.toSortedMap().apply { put(name, seconds) } }
+            val lightest = members.indices.minWith(compareBy<Int> { predicted(withIt[it]) }.thenBy { it })
+            members[lightest][name] = seconds
+            name to lightest
+        }
 }
 
 // make's GO_TEST_PKGS narrows `make test`'s testDebugUnitTest with --tests
@@ -290,10 +334,12 @@ tasks.withType<Test>().matching { it.name == "testDebugUnitTest" }.configureEach
     if (testShards > 1) {
         val shards = testShards
         val shard = testShard
+        val assigned = testShardAssignment
         exclude { element ->
             val path = element.relativePath.pathString
+            val owner = path.substringBefore('$').removeSuffix(".class")
             !element.isDirectory && path.endsWith(".class") &&
-                Math.floorMod(path.substringBefore('$').removeSuffix(".class").hashCode(), shards) != shard
+                (assigned[owner] ?: Math.floorMod(owner.hashCode(), shards)) != shard
         }
     }
 }

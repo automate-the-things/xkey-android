@@ -18,6 +18,7 @@ import android.app.Application
 import android.content.Context
 import android.security.keystore.KeyProperties
 import androidx.test.core.app.ApplicationProvider
+import com.automatethethings.xkey.lock.AppSeal
 import com.automatethethings.xkey.ui.FakeAndroidKeyStore
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
@@ -137,6 +138,9 @@ class AppSealKeyringTest {
 
     @Before
     fun setUp() {
+        // The keyrings here take seal on reboot from AppSeal: start from its
+        // defaults, whatever an earlier test in this JVM left there.
+        AppSeal.resetForTest()
         FakeAndroidKeyStore.install()
         FakeAndroidKeyStore.clear()
         dir = File(context.noBackupFilesDir, "app_seal_test").apply { deleteRecursively() }
@@ -146,6 +150,7 @@ class AppSealKeyringTest {
     fun tearDown() {
         dir.deleteRecursively()
         FakeAndroidKeyStore.clear()
+        AppSeal.resetForTest()
     }
 
     @Test
