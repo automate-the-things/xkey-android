@@ -78,6 +78,18 @@ class StreamPairingSessionGateTest {
         coVerify(exactly = 0) { handler.handleRawRequest(any()) }
     }
 
+
+    @Test
+    fun aPolicyPushBeforePairingConfirmIsRefused() = runTest {
+        val answer = pairing.interceptOrRoute(
+            """{"jsonrpc":"2.0","id":9,"method":"local.setPolicy","params":{"envelope":"{}"}}""".toByteArray()
+        )
+
+        val error = errorOf(answer)
+        assertEquals(ErrorCodes.PAIRING_REQUIRED, error.getInt("code"))
+        coVerify(exactly = 0) { handler.handleRawRequest(any()) }
+    }
+
     @Test
     fun pairingConfirmIsRefusedWithoutARepository() = runTest {
         val key = "ab".repeat(32)

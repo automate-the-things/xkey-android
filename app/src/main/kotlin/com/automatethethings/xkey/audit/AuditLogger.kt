@@ -1070,6 +1070,26 @@ object AuditLogger {
         )
     }
 
+    /**
+     * Log a paired desktop's stored-secret read that went through while the
+     * app was locked, because the security officer policy allows it.
+     *
+     * @param method The request method let through.
+     */
+    fun logLockedRequestAllowed(method: String) {
+        val details = JSONObject().apply {
+            put("method", method)
+            put("reason", "allowed while locked by policy")
+        }
+        log(
+            AuditLogEntity(
+                operationType = AuditOperationType.APP_LOCKED_REQUEST_ALLOWED,
+                success = true,
+                details = details.toString()
+            )
+        )
+    }
+
     /** Log that the user unlocked the app. Called on a real unlock only. */
     fun logAppUnlocked() {
         log(
@@ -1179,6 +1199,113 @@ object AuditLogger {
                 deviceId = deviceId,
                 deviceName = deviceName,
                 success = false,
+                details = details.toString()
+            )
+        )
+    }
+
+    /**
+     * Log a security officer policy that was applied.
+     *
+     * @param serial The policy's `policy_serial`.
+     * @param orgId The policy's `org_id`.
+     * @param source The carrier it arrived through.
+     * @param keyId The key id (hex SHA-256 of the SPKI) of the key that signed it.
+     * @param origin Who delivered it (a pushing desktop's public key hex), written as `peer` when known.
+     */
+    fun logPolicyApplied(
+        serial: Long,
+        orgId: String,
+        source: String,
+        keyId: String,
+        origin: String? = null,
+    ) {
+        val details = JSONObject().apply {
+            put("serial", serial)
+            put("orgId", orgId)
+            put("source", source)
+            put("keyId", keyId)
+            origin?.let { put("peer", it) }
+        }
+        log(
+            AuditLogEntity(
+                operationType = AuditOperationType.POLICY_APPLIED,
+                success = true,
+                details = details.toString()
+            )
+        )
+    }
+
+    /**
+     * Log a delivered security officer policy that was refused.
+     *
+     * @param reason Why it was refused.
+     * @param source The carrier it arrived through.
+     * @param serial The policy's `policy_serial`, when it was read that far.
+     * @param origin Who delivered it (a pushing desktop's public key hex), written as `peer` when known.
+     */
+    fun logPolicyRefused(
+        reason: String,
+        source: String,
+        serial: Long? = null,
+        origin: String? = null,
+    ) {
+        val details = JSONObject().apply {
+            put("reason", reason)
+            put("source", source)
+            serial?.let { put("serial", it) }
+            origin?.let { put("peer", it) }
+        }
+        log(
+            AuditLogEntity(
+                operationType = AuditOperationType.POLICY_REFUSED,
+                success = false,
+                details = details.toString()
+            )
+        )
+    }
+
+    /**
+     * Log an applied policy that moved the pinned signing key.
+     *
+     * @param fromKeyId The key id of the key pinned before.
+     * @param toKeyId The key id of the key pinned now.
+     * @param serial The `policy_serial` of the policy that moved it.
+     */
+    fun logPolicyKeyRotated(fromKeyId: String, toKeyId: String, serial: Long) {
+        val details = JSONObject().apply {
+            put("fromKeyId", fromKeyId)
+            put("toKeyId", toKeyId)
+            put("serial", serial)
+        }
+        log(
+            AuditLogEntity(
+                operationType = AuditOperationType.POLICY_KEY_ROTATED,
+                success = true,
+                details = details.toString()
+            )
+        )
+    }
+
+    /**
+     * Log an applied policy whose managed pin replaced a differing stored pin.
+     *
+     * @param fromKeyId The key id of the key pinned before.
+     * @param toKeyId The key id of the key the managed pin names.
+     * @param serial The `policy_serial` of the policy applied.
+     * @param source The carrier the policy arrived through.
+     */
+    fun logPolicyPinReplaced(fromKeyId: String, toKeyId: String, serial: Long, source: String) {
+        val details = JSONObject().apply {
+            put("fromKeyId", fromKeyId)
+            put("toKeyId", toKeyId)
+            put("serial", serial)
+            put("source", source)
+        }
+        log(
+            AuditLogEntity(
+                operationType = AuditOperationType.POLICY_PIN_REPLACED,
+                success = true,
                 details = details.toString()
             )
         )

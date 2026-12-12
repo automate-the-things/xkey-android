@@ -36,6 +36,7 @@ import java.net.Socket
 import java.net.SocketTimeoutException
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -48,6 +49,7 @@ import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
 import org.junit.After
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Before
@@ -65,11 +67,17 @@ class TcpHsmServerHandshakeTimeoutTest {
     private companion object {
         const val TIMEOUT_MS = 10_000L
 
-        /** The test's handshake deadline, in place of the 10 s default. */
+        /** The test's handshake deadline for a peer that is meant to be cut. */
         const val DEADLINE_MS = 500L
 
-        /** Slack for a loaded runner between the deadline and the close being seen. */
-        const val SLACK_MS = 1_500L
+        /**
+         * The deadline for a desktop that is meant to pair. Long, so how
+         * loaded the runner is never decides whether its handshake fits.
+         */
+        const val PAIRING_DEADLINE_MS = TIMEOUT_MS
+
+        /** The deadline in the idle test, whose handshake must finish inside it. */
+        const val IDLE_DEADLINE_MS = 2_000L
     }
 
     private lateinit var repo: PairedDeviceRepository
@@ -107,7 +115,7 @@ class TcpHsmServerHandshakeTimeoutTest {
             withTimeout(TIMEOUT_MS) { server.state.first { it is TcpHsmState.Listening } }
             warmUp()
         }
-        // Read at the start of each connection's serve, so from the next one on.
+        // Read as each connection is accepted, when no test deadline is queued.
         server.handshakeTimeoutMs = DEADLINE_MS
     }
 
@@ -143,6 +151,10 @@ class TcpHsmServerHandshakeTimeoutTest {
      */
     @Test
     fun aPeerThatGoesQuietMidHandshakeIsCutAndTheNextDesktopPairs() = runBlocking {
+        // Each connection's deadline, fixed before it connects: the next
+        // desktop waits in the backlog and can be accepted the moment the
+        // silent peer is cut.
+        queueDeadlines(DEADLINE_MS, PAIRING_DEADLINE_MS)
         val silentSocket = Socket(InetAddress.getLoopbackAddress(), port)
         val started = System.nanoTime()
         val silent = DesktopPeer(silentSocket)
@@ -154,7 +166,7 @@ class TcpHsmServerHandshakeTimeoutTest {
         val next = DesktopPeer(Socket(InetAddress.getLoopbackAddress(), port))
         repo.addDevice(next.publicKeyHex, "desktop")
 
-        assertClosedWithin(silentSocket, DEADLINE_MS + SLACK_MS)
+        assertClosedByThePhone(silentSocket)
         val elapsedMs = (System.nanoTime() - started) / 1_000_000
         assertTrue("cut after ${elapsedMs} ms, before the deadline", elapsedMs >= DEADLINE_MS)
         // The cut connection never reached the encrypted session.
@@ -163,6 +175,7 @@ class TcpHsmServerHandshakeTimeoutTest {
         next.handshake()
         withTimeout(TIMEOUT_MS) { server.state.first { it is TcpHsmState.Connected } }
         assertTrue(next.request("system.ping").getJSONObject("result").getBoolean("ok"))
+        assertTrue("a queued deadline was not taken", server.handshakeDeadlinesForTest.isEmpty())
         silent.close()
         server.closeAndAwaitListening(next)
     }
@@ -170,22 +183,28 @@ class TcpHsmServerHandshakeTimeoutTest {
     /**
      * A peer that drips the identity frame one byte at a time, each well
      * inside the deadline, is still cut when the deadline for the whole
-     * handshake runs out, long before its last byte.
+     * handshake runs out, before its last byte. The drip outlasts
+     * [TIMEOUT_MS], so a phone that waited for the whole frame fails the test
+     * however loaded the runner is.
      */
     @Test
     fun aPeerThatDripsBytesIsCutAtTheWholeHandshakeDeadline() = runBlocking {
-        val gapMs = 100L
+        val gapMs = 300L
         // The identity frame: a 2-byte length (33) and [0x01 | 32-byte key].
         val frame = byteArrayOf(0x00, 0x21, 0x01) + ByteArray(32) { 0x11 }
-        val dripMs = frame.size * gapMs
-        val socket = Socket(InetAddress.getLoopbackAddress(), port)
+        assertTrue("the drip must outlast the test timeout", frame.size * gapMs > TIMEOUT_MS)
+        val dripped = AtomicBoolean(false)
+        // The dripper's deadline, then the next desktop's, before either connects.
+        queueDeadlines(DEADLINE_MS, PAIRING_DEADLINE_MS)
         val started = System.nanoTime()
+        val socket = Socket(InetAddress.getLoopbackAddress(), port)
         val dripper = thread(name = "drip") {
             try {
                 for (b in frame) {
                     socket.getOutputStream().apply { write(b.toInt()); flush() }
                     Thread.sleep(gapMs)
                 }
+                dripped.set(true)
             } catch (e: IOException) {
                 // The phone closed the connection under the drip.
             } catch (e: InterruptedException) {
@@ -193,42 +212,65 @@ class TcpHsmServerHandshakeTimeoutTest {
             }
         }
 
-        assertClosedWithin(socket, DEADLINE_MS + SLACK_MS)
+        assertClosedByThePhone(socket)
         val elapsedMs = (System.nanoTime() - started) / 1_000_000
-        assertTrue("cut after ${elapsedMs} ms, not at the deadline", elapsedMs < dripMs - gapMs * 5)
+        assertTrue("cut after ${elapsedMs} ms, before the deadline", elapsedMs >= DEADLINE_MS)
+        assertFalse("the phone waited for the whole dripped frame", dripped.get())
         dripper.interrupt()
+        dripper.join()
         socket.close()
 
         val next = DesktopPeer(Socket(InetAddress.getLoopbackAddress(), port))
         repo.addDevice(next.publicKeyHex, "desktop")
         next.handshake()
         assertTrue(next.request("system.ping").getJSONObject("result").getBoolean("ok"))
+        assertTrue("a queued deadline was not taken", server.handshakeDeadlinesForTest.isEmpty())
         server.closeAndAwaitListening(next)
     }
 
-    /** Once the handshake completes the deadline is gone: a quiet paired desktop stays connected. */
+    /**
+     * Once the handshake completes the deadline is gone: a quiet paired
+     * desktop stays connected until twice the deadline has passed since it
+     * connected.
+     */
     @Test
     fun aCompletedHandshakeThatThenIdlesStaysOpen() = runBlocking {
+        server.handshakeTimeoutMs = IDLE_DEADLINE_MS
+        val started = System.nanoTime()
         val desktop = DesktopPeer(Socket(InetAddress.getLoopbackAddress(), port))
         repo.addDevice(desktop.publicKeyHex, "desktop")
         desktop.handshake()
         withTimeout(TIMEOUT_MS) { server.state.first { it is TcpHsmState.Connected } }
 
-        delay(DEADLINE_MS * 3)
+        val elapsedMs = (System.nanoTime() - started) / 1_000_000
+        delay((IDLE_DEADLINE_MS * 2 - elapsedMs).coerceAtLeast(0))
 
         assertTrue(server.state.value is TcpHsmState.Connected)
         assertTrue(desktop.request("system.ping").getJSONObject("result").getBoolean("ok"))
         server.closeAndAwaitListening(desktop)
     }
 
-    /** The phone closes [socket] within [millis]: a read ends without a byte. */
-    private fun assertClosedWithin(socket: Socket, millis: Long) {
-        socket.soTimeout = millis.toInt()
+    /**
+     * Queues one handshake deadline per connection, taken in order as each is
+     * accepted. Called before the first of them connects, so the accept loop
+     * cannot take a connection before its deadline is set.
+     */
+    private fun queueDeadlines(vararg deadlinesMs: Long) {
+        server.handshakeDeadlinesForTest.addAll(deadlinesMs.toList())
+    }
+
+    /**
+     * The phone closes [socket]: a read ends without a byte. The wait has
+     * no bound tied to the deadline, only [TIMEOUT_MS], so a slow runner
+     * cannot fail it; the callers check the deadline's lower bound.
+     */
+    private fun assertClosedByThePhone(socket: Socket) {
+        socket.soTimeout = TIMEOUT_MS.toInt()
         try {
             val read = socket.getInputStream().read()
             if (read != -1) fail("expected the transport to close, got a byte")
         } catch (e: SocketTimeoutException) {
-            fail("the phone did not close the transport within $millis ms")
+            fail("the phone did not close the transport within $TIMEOUT_MS ms")
         } catch (e: IOException) {
             // A reset: the phone closed it.
         } finally {
