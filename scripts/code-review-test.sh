@@ -1111,6 +1111,7 @@ gh2jq() { # expression text on stdin -> jq program
 	jq -Rrs '
 		gsub("\\$\\{\\{|\\}\\}"; "")
 		| gsub("!cancelled\\(\\)"; "true")
+		| gsub("!\\("; "false == (")  # v5.20.5: a negated group of comparisons
 		| gsub("(?<![\\w./])(?<p>(github|needs|vars)\\.)"; ".\(.p)")
 		| gsub("!contains\\((?<p>[a-z_.]+)\\.\\*\\.name, (?<v>\\x27[^\\x27]*\\x27)\\)"; "(any(\(.p)[]?; .name == \(.v)) | not)")
 		| gsub("contains\\((?<p>[a-z_.]+)\\.\\*\\.name, (?<v>\\x27[^\\x27]*\\x27)\\)"; "any(\(.p)[]?; .name == \(.v))")
@@ -1147,8 +1148,8 @@ IF_OPEN=$(job_if review-opencode) IF_GATE=$(job_if gate)
 # v5.14.7 (3) keeps it on every unlabeled event (no unlabeled clause): an
 # unrelated removal still posts the required context.
 # v5.20.0 (B2): and the Claude route, where the hosted gate carries the required check.
-check "I the gate's if: is the draft clause, the merge_group clause, the unfolded heads and the Claude route alone" \
-	"$(jq -Rrs --arg s $'\n    if: >-\n      always() && github.event_name != \'merge_group\'\n      && github.event.pull_request.draft != true\n      && (github.server_url != \'https://github.com\'\n      || github.event.pull_request.head.repo.full_name != github.repository\n      || needs.runner.outputs.route == \'claude\')\n    # v5.12.2' 'split($s) | length - 1' "${WORKFLOW}")" 1
+check "I the gate's if: is the draft clause, the merge_group clause, the unfolded heads, the Claude route and the non-round events (v5.20.5) alone" \
+	"$(jq -Rrs --arg s $'\n    if: >-\n      always() && github.event_name != \'merge_group\'\n      && github.event.pull_request.draft != true\n      && (github.server_url != \'https://github.com\'\n      || github.event.pull_request.head.repo.full_name != github.repository\n      || needs.runner.outputs.route == \'claude\'\n      || !(github.event.action == \'ready_for_review\' || github.event.action == \'synchronize\'\n      || (github.event.action == \'labeled\' && github.event.label.name == \'code-review\')\n      || (github.event.action == \'unlabeled\' && github.event.label.name == \'needs-owner\')))\n    # v5.12.2' 'split($s) | length - 1' "${WORKFLOW}")" 1
 # ctx SERVER ACTION LABEL DRAFT [HEAD]: a pull_request_target event on PR 12
 # (labels code-review and task:ready, plus LABEL when it is added, less LABEL
 # when it is removed, v5.14.7), its head in HEAD (this repository by default),
@@ -1184,33 +1185,36 @@ CX="Code Review (codex)" NR="Code Review (not requested)" RV="Codex review"
 dsfx() { if [ "$1" = true ]; then echo " (draft)"; fi; }
 # event (action/label/draft) -> want on github.com, a head in this repository:
 # the folded review job runs on every non-draft event as the required context
-# (v5.13.0); scope, supersede and the gate stay off.
+# (v5.13.0); scope, supersede and the gate stay off. v5.20.5: only a round or
+# carry event (ready_for_review, synchronize, labeled code-review, unlabeled
+# needs-owner) runs the codex job; every other event runs the hosted scope job
+# and the gate alone, the gate as the required context.
 while IFS='|' read -r ev want; do
 	IFS=/ read -r a l d <<<"${ev}"
 	check "I github.com ${a}${l:+ ${l}}$(dsfx "${d}")" "$(jobs_for "${GH}" "${a}" "${l}" "${d}")" "${want}"
 done <<EOF
-opened//false|0 1 0 0 0:${NR}:${CX}
+opened//false|1 0 0 0 1:${CX}:${RV}
 opened//true|0 0 0 0 0:${NR}:${RV}
 ready_for_review//false|0 1 0 0 0:${NR}:${CX}
 synchronize//false|0 1 0 0 0:${NR}:${CX}
 synchronize//true|0 0 0 0 0:${NR}:${RV}
-reopened//false|0 1 0 0 0:${NR}:${CX}
+reopened//false|1 0 0 0 1:${CX}:${RV}
 reopened//true|0 0 0 0 0:${NR}:${RV}
 labeled/code-review/false|0 1 0 0 0:${NR}:${CX}
-labeled/task:ready/false|0 1 0 0 0:${NR}:${CX}
-labeled/agent:opencode/false|0 1 0 0 0:${NR}:${CX}
-labeled/model:gpt-x/false|0 1 0 0 0:${NR}:${CX}
-labeled/effort:high/false|0 1 0 0 0:${NR}:${CX}
-labeled/dept:software/false|0 1 0 0 0:${NR}:${CX}
-labeled/ci:full/false|0 1 0 0 0:${NR}:${CX}
-labeled/task:in-progress/false|0 1 0 0 0:${NR}:${CX}
-labeled/needs-owner/false|0 1 0 0 0:${NR}:${CX}
-labeled/needs-coordinator/false|0 1 0 0 0:${NR}:${CX}
+labeled/task:ready/false|1 0 0 0 1:${CX}:${RV}
+labeled/agent:opencode/false|1 0 0 0 1:${CX}:${RV}
+labeled/model:gpt-x/false|1 0 0 0 1:${CX}:${RV}
+labeled/effort:high/false|1 0 0 0 1:${CX}:${RV}
+labeled/dept:software/false|1 0 0 0 1:${CX}:${RV}
+labeled/ci:full/false|1 0 0 0 1:${CX}:${RV}
+labeled/task:in-progress/false|1 0 0 0 1:${CX}:${RV}
+labeled/needs-owner/false|1 0 0 0 1:${CX}:${RV}
+labeled/needs-coordinator/false|1 0 0 0 1:${CX}:${RV}
 labeled/code-review/true|0 0 0 0 0:${NR}:${RV}
 labeled/dept:software/true|0 0 0 0 0:${NR}:${RV}
 unlabeled/needs-owner/false|0 1 0 0 0:${NR}:${CX}
-unlabeled/task:in-progress/false|0 1 0 0 0:${NR}:${CX}
-unlabeled/code-review/false|0 1 0 0 0:${NR}:${CX}
+unlabeled/task:in-progress/false|1 0 0 0 1:${CX}:${RV}
+unlabeled/code-review/false|1 0 0 0 1:${CX}:${RV}
 unlabeled/needs-owner/true|0 0 0 0 0:${NR}:${RV}
 EOF
 # A fork's head on github.com is not folded (v5.13.0): scope, supersede (on a
@@ -1299,8 +1303,8 @@ check "I the review job carries the guard step and the gate step, each once" \
 # v5.13.0 adds the clause for a head the review job does not fold; v5.14.7 (3)
 # runs it on every unlabeled event (no unlabeled clause), as the gate reads it.
 # v5.20.0: !cancelled() first (scope needs the runner job), and the Claude route.
-check "I scope's if: is the draft clause, the open state, the unfolded heads and the Claude route alone" \
-	"$(jq -Rrs --arg s $'\n  scope:\n' 'split($s) | .[1] // ""' "${WORKFLOW}" | jq -Rrs --arg s $'\n    if: >-\n      !cancelled()\n      && github.event.pull_request.draft != true\n      && github.event.pull_request.state == \'open\'\n      && (github.server_url != \'https://github.com\'\n      || github.event.pull_request.head.repo.full_name != github.repository\n      || needs.runner.outputs.route == \'claude\')\n    runs-on:' 'split($s) | length - 1')" 1
+check "I scope's if: is the draft clause, the open state, the unfolded heads, the Claude route and the non-round events (v5.20.5) alone" \
+	"$(jq -Rrs --arg s $'\n  scope:\n' 'split($s) | .[1] // ""' "${WORKFLOW}" | jq -Rrs --arg s $'\n    if: >-\n      !cancelled()\n      && github.event.pull_request.draft != true\n      && github.event.pull_request.state == \'open\'\n      && (github.server_url != \'https://github.com\'\n      || github.event.pull_request.head.repo.full_name != github.repository\n      || needs.runner.outputs.route == \'claude\'\n      || !(github.event.action == \'ready_for_review\' || github.event.action == \'synchronize\'\n      || (github.event.action == \'labeled\' && github.event.label.name == \'code-review\')\n      || (github.event.action == \'unlabeled\' && github.event.label.name == \'needs-owner\')))\n    runs-on:' 'split($s) | length - 1')" 1
 closed_ctx=$(ctx "${GH}" labeled dept:software false fork/r | jq -c '.github.event.pull_request.state = "closed"')
 check "I scope skips a closed PR" "$(b01 "$(jq -n --argjson x "${closed_ctx}" "\$x | (${IF_SCOPE})")")" 0
 check "I review and review-opencode keep the shared condition (an unrelated label starts neither)" \
