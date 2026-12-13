@@ -1,4 +1,13 @@
-# ci-template: v1.86.0 — canonical CI for all first-party Go repos.
+# ci-template: v1.86.1 — canonical CI for all first-party Go repos.
+# v1.86.1: one repository variable,
+# CI_RUNNER_POOL, chooses where every movable job runs, with no workflow
+# change: `hosted`, `self-hosted` or `balanced` (overflow both ways; a
+# hosted backlog at CI_HOSTED_SHARE with the self-hosted pools under
+# CI_SELF_HOSTED_BIGDISK and CI_SELF_HOSTED_BIGDISK_DOCKER now goes
+# self-hosted, which v1.86.0 forbade). Any other value fails preflight, and
+# under `balanced` so does a cap or share that is unset, 0 or not a whole
+# number (no default of 150, no silent hosted run). Only `Balanced runner
+# pool` changes. testdata/runner-select-tests.py T, V, C, W.
 # v1.86.0 (owner ruling 1926: ONE template update with every optimisation,
 # rolled out once; rulings 1906, 1910, 1914). Scoped pull-request CI, safe by
 # construction, under the merge queue only: the merge_group run, a push to
@@ -1105,12 +1114,14 @@ jobs:
       # v1.86.0: a hosted backlog (a hosted job of this
       # repository queued past OW at its share) with no self-hosted backlog
       # keeps the run hosted: GitHub raises the hosted limit only while
-      # hosted jobs wait. Only a self-hosted backlog moves a run between
-      # pools, and only to hosted. Every self-hosted pool carries the
+      # hosted jobs wait (v1.86.1 replaces this: under `balanced` a backlog
+      # moves a run both ways). Every self-hosted pool carries the
       # merge-queue label, so the queue
       # label appended below always names a pair some runner has.
-      # CI_HOSTED_SHARE unset, 0 or not a whole number gives a ::warning
-      # and HS=150 (v1.86.0; 12 before).
+      # CI_HOSTED_SHARE, CI_SELF_HOSTED_BIGDISK or
+      # CI_SELF_HOSTED_BIGDISK_DOCKER unset, 0 or not a whole number fails
+      # preflight under `balanced` (v1.86.1; v1.86.0 gave a ::warning and
+      # HS=150, or hosted for a cap).
       # v1.86.1 (owner order 12-11, ruling 1959): the repository variable
       # CI_RUNNER_POOL picks the pool with no workflow change: `hosted`
       # (every job that can run hosted runs hosted, no count), `self-hosted`
@@ -1122,7 +1133,7 @@ jobs:
       # unset included, fails preflight with an ::error::; under `balanced`
       # so does a cap or share that is unset, 0 or not a whole number. A
       # fork's pull request and an event the self-hosted runners refuse run
-      # hosted under every value; a job pinned in its runs-on keeps its pin.
+      # hosted under every valid value; a job pinned in its runs-on keeps its pin.
       - name: Balanced runner pool
         id: runner
         if: ${{ steps.hold.outputs.reason == '' }}   # v1.67
