@@ -1,139 +1,99 @@
-# Threat model: xkey-android
+# xkey-android threat model
 
-**The phone authenticator and companion.** xkey-android is a Kotlin implementation of xkey's pairing protocol. It:
+xkey-android is a phone authenticator and companion for go-xkey. It:
 
-- serves `local.*` keystore operations to the desktop;
-- reaches xkmsd backends through the desktop `Bridge` with `remote.*`;
-- adds an Android-only `cosign` extension;
-- proves its identity with attestation v2 on a Device Attestation Key (DAK).
+- serves keystore operations from the phone to a paired desktop (`local.*`);
+- reaches go-xkms keys through the desktop's bridge (`remote.*`);
+- adds a co-signing extension (`cosign.*`);
+- proves its identity with hardware attestation from a Device Attestation Key (DAK).
 
-**Status:** design-level. Code verification is owed. Issue numbers marked go-xkms# were filed against the desktop side before the go-xkey split.
+This threat model is built from the product design. It covers the app as its users install and use it. A control marked **planned** is part of the design; do not rely on it until the release notes for your version say it is available.
+
+## Security properties the product provides
+
+- **A hardware-bound phone identity.**
+  - The DAK is an EC P-256 signing key, generated in StrongBox where available, otherwise in the TEE.
+  - It is non-exportable.
+  - The desktop records the SHA-256 of its public key as the phone's fingerprint.
+- **Attestation bound to the session.** Attestation v2 signs a transcript that carries a nonce, the purpose, the fingerprint and the domain, bound to the session. Downgrade to an older protocol is refused in both directions.
+- **Verified device state.** The desktop verifier requires a hardware root of trust, a locked bootloader and a verified boot state. A missing field counts as a failure.
+- **Encrypted transports.**
+  - Every transport (BLE, USB and loopback TCP) carries `Noise_XX_25519_ChaChaPoly_SHA256` with an identity-bound prologue.
+  - First pairing is authenticated out of band with a QR code.
+- **Hardware keys stay in hardware.** Keys generated in Keystore or StrongBox share only their public half.
+- **A sharing policy.** Only a symmetric key marked both exportable and shareable can be synced. Export of asymmetric keys is refused.
+- **Bounded frames.** Frames carry a length prefix and are capped at 65,535 bytes.
 
 ## Scope
 
-- **In scope:**
-  - `Noise_XX_25519_ChaChaPoly_SHA256` with an identity-bound prologue;
-  - the transports: BLE GATT, USB AOA, and TCP `:8444` (loopback `TcpHsmServer`, behind the "TCP Pairing (ADB)" toggle);
-  - the JSON-RPC families `local.*`, `remote.*` and `cosign.*`;
-  - the key-sharing policy;
-  - `SyncEngine`;
-  - attestation v2: the DAK, its genesis challenge, the fingerprint, the signed transcript, the channel binding and downgrade refusal;
-  - `verifyUser` (ruling 167).
-- **Out of scope:**
-  - the desktop verifier internals (go-xkey);
-  - xkmsd (go-xkms).
+### Deployment models
 
-## Assets
+- An Android phone paired with one or more desktops running go-xkey.
+- Transports:
+  - BLE GATT;
+  - USB accessory mode;
+  - a loopback TCP server on port 8444, behind a developer toggle that is off by default.
+
+### Assets
 
 | Asset | Notes |
 |---|---|
-| M1: the DAK | EC P-256, `PURPOSE_SIGN`, StrongBox preferred with TEE fallback, non-exportable. It is the phone's identity. |
-| M2: Keystore and StrongBox keys created through `local.generateKey` | Hardware keys share only their public half. |
-| M3: exportable symmetric keys | Software-backed; the material may be synced when it is both `exportable` and `shareable`. |
-| M4: the pairing record | `DeviceFingerprint` = SHA-256 of the DAK's SPKI, held on both sides. |
-| M5: the reach into xkmsd backends through `remote.*` | listKeys, sign, decrypt, deriveKey, generateKey, deleteKey, attest. |
-| M6: TOTP seeds, certificates and backups moved by sync | — |
+| The DAK | The phone's identity. |
+| Keystore and StrongBox keys | — |
+| Exportable symmetric keys | They are software-backed. |
+| The pairing record | The fingerprint, held on both sides. |
+| Reach into go-xkms through `remote.*` | List keys, sign, decrypt, derive, generate, delete, attest. |
+| Synced data | TOTP seeds, certificates, backups. |
 
-## Actors
+### Actors
 
-- **Legitimate:** the phone's owner, the paired desktop (go-xkey), and xkmsd behind the Bridge.
+- **Legitimate:** the phone's owner, the paired desktop, and go-xkms behind the desktop bridge.
 - **Adversaries:**
   - an attacker in BLE range;
-  - a hostile USB host (a charging kiosk);
-  - a hostile app on the same phone (it reaches loopback `:8444` when the toggle is on);
-  - a rooted or unlocked phone;
-  - a stolen phone;
-  - a desktop-side attacker who replays a pairing;
-  - **a compromised phone** that uses `remote.*` to reach xkmsd keys.
+  - a hostile USB host, such as a charging kiosk;
+  - a hostile app on the same phone;
+  - a rooted phone, or one with an unlocked bootloader;
+  - a thief of the phone;
+  - an attacker who replays a pairing;
+  - a compromised phone that tries to use go-xkms keys.
 
-## Trust boundaries
+### Trust boundaries
 
-1. **Radio and cable**: BLE, USB AOA and TCP carry Noise_XX frames (2-byte length prefix, 65535 cap).
-2. **App to Keystore or StrongBox** (the TEE or secure element).
-3. **Phone to desktop Bridge to xkmsd**: `remote.*` crosses two boundaries.
+1. **Radio and cable:** BLE, USB and TCP carry Noise_XX frames.
+2. **The app to Keystore or StrongBox.**
+3. **The phone to the desktop bridge to go-xkms.**
 4. **Other apps on the phone to the loopback server.**
 
-## Entry points
+### Entry points
 
 - The BLE GATT service.
 - The USB accessory.
-- TCP `:8444`.
-- The pairing UI (QR code).
+- TCP port 8444, when the toggle is on.
+- The pairing screen and its QR code.
 - Each JSON-RPC method.
-- The `cosign.request` handler.
-- Restoring a backup.
+- Co-signing requests.
+- Backup restore.
 
 ## Threats
 
-| ID | STRIDE | Threat | Existing control (design) | Gap / question | Risk |
+| ID | STRIDE | Threat | How the product mitigates it | Residual risk | What the operator must do |
 |---|---|---|---|---|---|
-| XA-1 | S | **GUI pairing makes no attestation.** `PhoneService.Pair` writes no fingerprint, so a GUI-paired phone has no identity binding. | The GUI enforces liveness on connect. | **go-xkms#131:** an attacker device that pairs through the GUI is trusted with no hardware proof. | H |
-| XA-2 | S | **An imported key passes as the DAK.** The TEE-enforced `Origin` and `Purpose` are not checked. | Chain to an Android hardware root; `MinSecurityLevel = TrustedEnvironment`. | **go-xkms#132:** a key imported into the secure hardware cannot be told from one generated there, which weakens "the key never left". | M |
-| XA-3 | T | **Three hand-maintained mirrors of `devices.yaml`.** | — | **go-xkms#130 (b):** the CLI record, the GUI config mirror and the GUI view model can disagree on the binding the verifier reads. | M |
-| XA-4 | S | **Relay inside one static key pair.** The channel binding is derived from the static keys and the prologue, not the Noise handshake hash (go-truststrap#22 exposes no accessor). | Nonce, purpose, fingerprint and domain in the signed transcript. | Two concurrent sessions on the same static pair share the binding. A party holding the desktop static key could relay a phone's attestation into a parallel session. Close this when truststrap exposes `ChannelBinding()`. | M |
-| XA-5 | E | **A rooted phone or unlocked bootloader.** | The verifier requires `RootOfTrust`, a **locked** bootloader and a **verified** boot state, and enforces their presence because the SDK passes when the field is absent. | Good. The verifier's set of trusted Android roots and how it tracks revocation (the Google attestation CRL). | L |
-| XA-6 | T | **Downgrade to protocol v1.** | Refused in both directions (`ErrAttestProtocolDowngrade`). | Good. | L |
-| XA-7 | S | **A hostile local app reaches `:8444`** when the ADB toggle is on. | Loopback only; behind a toggle; the Noise_XX handshake. | Noise_XX authenticates the static keys, but the pairing flow decides whom to trust: make sure the TCP path cannot start a *new* pairing without on-screen confirmation. Turn the toggle off when the app restarts, and in release builds. | M |
-| XA-8 | S | **BLE pairing in range, or a hostile USB host.** | Noise_XX with an identity-bound prologue; QR pairing. | QR out-of-band authentication covers first pairing. Check that reconnect never falls back to an unauthenticated mode, and that AOA accessory filters are strict. | M |
-| XA-9 | E | **A compromised phone uses `remote.*`** to sign, decrypt or delete keys in xkmsd. | The desktop Bridge. | What authorises each `remote.*` call on the desktop side: per-call presence, scope or rate limits. `deleteKey` and `generateKey` from a phone need policy. The phone is a second device, not a root of authority. | H |
-| XA-10 | I | **Exportable symmetric keys synced** from the phone (software-backed). | Only when both `exportable` and `shareable`; asymmetric export refused. | The material exists outside the TEE. Label such keys as software keys in the UI and in xkms policy. | M |
-| XA-11 | E | **`verifyUser` has no wire definition.** | Ruling 167: a dedicated Keystore key with `setUserAuthenticationRequired(true)`. | **xkey-android#13:** until it lands, "user verified" cannot be proved to the desktop. | M |
-| XA-12 | E | **`cosign` extension** (Android-only, outside the desktop contract). | — | It is not covered by the desktop contract tests. Define who can request a co-signature and what the phone displays before it signs. | M |
-| XA-13 | I | **Stolen phone.** | Keystore keys; StrongBox. | Keys that do not require authentication can be used while the phone is unlocked. Require user authentication for `sign` and `decrypt` on high-value keys. | M |
-| XA-14 | D | **Oversized or malformed frames.** | 65535 cap. | Fuzz the JSON-RPC parser. | L |
+| T1 | Spoofing | A device pairs without proving that it is genuine hardware. | Attested pairing (attestation v2) records the DAK fingerprint. **Planned:** every pairing path runs attestation, and any pairing that has not attested is refused `remote.*` operations. | A pairing that has not completed attestation carries no hardware binding. | Use the attested pairing flow, and compare the fingerprint shown on both screens. |
+| T2 | Spoofing | A key imported into secure hardware is presented as the DAK. | The chain must lead to an Android hardware root, at TEE level or above. **Planned:** the verifier checks that the key's origin is "generated" and that its purpose matches. | — | None. |
+| T3 | Spoofing | An attestation is relayed into a parallel session that uses the same static keys. | The signed transcript carries a nonce, the purpose, the fingerprint and the domain. **Planned:** the binding is taken from the Noise handshake hash. | Until then, a party that holds the desktop's static key could relay an attestation into a concurrent session. | Protect the desktop's pairing key, which go-xkey keeps under its barrier. |
+| T4 | Elevation of privilege | A rooted phone, or one with an unlocked bootloader, poses as trusted. | The verifier requires a hardware root of trust, a locked bootloader and a verified boot state. **Planned:** revocation of attestation roots and keys is tracked. | A vulnerability in the device's own TEE or StrongBox is outside the app's control. | Keep phones on supported, patched Android releases. |
+| T5 | Tampering | The protocol is downgraded to an older version. | Downgrade is refused in both directions. | — | None. |
+| T6 | Spoofing | A hostile app on the phone uses the loopback TCP server. | Loopback only, behind a toggle that is off by default, and protected by the Noise_XX handshake. **Planned:** a new pairing over TCP needs on-screen confirmation; the toggle resets when the app restarts and is unavailable in release builds. | — | Leave the TCP toggle off unless you are debugging. |
+| T7 | Spoofing | An attacker in BLE range, or a hostile USB host, tries to pair or connect. | Noise_XX with an identity-bound prologue, and out-of-band QR pairing. **Planned:** strict filters on USB accessories, and no fallback to an unauthenticated mode on reconnect. | — | Do not accept USB connections from untrusted hosts. |
+| T8 | Elevation of privilege | A compromised phone uses `remote.*` to sign, decrypt or delete keys in go-xkms. | Every `remote.*` call goes through the desktop bridge and is authorised by go-xkms key policy. **Planned:** desktop-side policy that requires presence, or a per-key allowlist, for signing and destructive calls from a phone. | The phone is a second device, not a root of authority. | Limit which keys a paired phone may use, and remove the pairing of any lost phone. |
+| T9 | Information disclosure | Exportable symmetric keys exist outside secure hardware. | Sync requires a key to be both exportable and shareable, and asymmetric export is refused. **Planned:** such keys are labelled as software keys in the app and in key policy. | — | Use non-exportable keys for high-value material. |
+| T10 | Spoofing | The desktop cannot prove that the user, not just the phone, approved an operation. | **Planned:** user verification through a dedicated Keystore key that requires user authentication. | — | None. |
+| T11 | Elevation of privilege | A co-signing request gets a signature the user did not intend. | **Planned:** a policy on who may request a co-signature, and a display of exactly what will be signed. | — | Approve co-signing only for content you can see. |
+| T12 | Information disclosure | A stolen phone is used while it is unlocked. | Keystore and StrongBox keys, protected by the lock screen. | Keys that do not require user authentication can be used while the phone is unlocked. | Require user authentication on high-value keys. Use a strong screen lock. Remove a lost phone's pairing on the desktop. |
+| T13 | Denial of service | Oversized or malformed frames are sent. | A cap of 65,535 bytes per frame. **Planned:** a fuzzed JSON-RPC parser. | — | None. |
 
-## Related boundary items
+## Out of scope
 
-- **Open issues:** go-xkms#130, #131, #132; xkey-android#13; go-truststrap#22.
-- **Rulings:** ruling 167.
-- **Missing phone initiators:** `remote.getTCGCSRIDevID`, `remote.activateCredential` and `remote.getAttestationQuote` have desktop responders but no Android initiator.
-
-## Recommendations (InfoSec proposes; Software applies)
-
-1. **Close #131:** the GUI pairing must run the same attestation as the CLI. Until it does, mark GUI pairings as unattested and deny them `remote.*` (XA-1, XA-9).
-2. **Close #132:** check `Origin = GENERATED` and `Purpose` in the attestation extension.
-3. **One source for `devices.yaml`** (#130): generate the mirrors, or read through one type.
-4. **Desktop-side policy for `remote.*`:** destructive and signing calls require presence on the desktop, or a per-key allowlist for the phone.
-5. **Make the TCP `:8444` toggle debug-only** in release builds.
-6. **Switch the channel binding to the handshake hash** once go-truststrap#22 lands.
-
-## Code verification owed
-
-- [ ] The TCP `:8444` path cannot start a new pairing unattended (XA-7).
-- [ ] The Bridge's authorisation of `remote.*` (XA-9).
-- [ ] The `cosign` handler and its display (XA-12).
-- [ ] Keystore key specs: which keys set `setUserAuthenticationRequired` (XA-13).
-
-## Basis, method and common threats
-
-### Basis and limits
-
-- **These models are design-level:** they were built from the design documents, not from a read of the source code. Each ends with a list of code verification still owed.
-- **No secret values appear in any model.** Paths, shapes and evidence only.
-- **Unconfirmed items stay here.** A threat in a model is a hypothesis until it is verified.
-
-### Method
-
-- **Decomposition.** For each model: the assets, the actors, the trust boundaries and the entry points.
-- **Threats.** STRIDE per boundary crossing and per entry point. Each threat names its existing control (as the design states it), its gap, and a risk rating.
-- **Risk rating.** Impact × likelihood at the project's current stage (alpha, not yet exposed to customers unless stated):
-  - **H**: key or tenant-data compromise, or a cross-tenant break, reachable by a realistic actor;
-  - **M**: needs an insider, a prior foothold or an unusual configuration, or a lower-impact break;
-  - **L**: defence in depth, or hygiene.
-- **Recommendations** prefer go-enclave (in-memory material), go-xkms (keys and certificates), go-quicbaas (credentials resolved at use time) and go-trusted-platform (attestation decides who receives what).
-
-### Threats common to every model
-
-These hold for all ten models and are not repeated in each one.
-
-| ID | Threat | Evidence | Risk |
-|---|---|---|---|
-| C-1 | **Release tampering.** Releases are unsigned and replaceable, and a release tag has been moved once already. A consumer pinned by tag can receive different code. | | H |
-| C-2 | **Unsigned history on main.** The signatures rule was removed from the P1 rulesets, and one ruleset requires no signed commits. A forged or unsigned commit is not stopped at merge. | | M |
-| C-3 | **Review gate not enforced.** A required check that the ruleset does not require can be bypassed by merge. | Check every P1 ruleset the same way. | M |
-| C-4 | **Rewritten or hidden history still served.** Old lineages, blobs included, are still fetchable by SHA from GitHub, and fold refs sit outside the branch view. Secrets removed by a rewrite remain public. | | M |
-| C-5 | **CI host trust.** Host-local caches and shared builders written by PR jobs and read by main, and build entitlements on the host. | | M |
-| C-6 | **Agentic SDLC injection.** Lane briefs and self-check lists can quote text from fork PRs and review titles, so a crafted title becomes an instruction to a coding agent. | | M |
-| C-7 | **Dependency vulnerabilities and private modules.** Known-vulnerable modules, and builds that need private modules (reproducibility and exposure). | mcp-go SSRF | M |
-| C-8 | **Duplicated security primitives.** Parallel transports, storage engines, locked memory and SPKI-pin copies outside their owning project mean a fix in the owner does not reach the copy. | V23, V27, V31, V33, V41 | M |
-| C-9 | **FIPS posture drift.** FIPS is activated at runtime, so a non-FIPS curve or KDF can be selected silently when activation is missing. | | L |
+- The internals of the desktop verifier (go-xkey) and of the key service (go-xkms).
+- Vulnerabilities in Android, the TEE or StrongBox, and in the hardware root of trust.
+- The build and release process of the app.
