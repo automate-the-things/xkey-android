@@ -5,7 +5,7 @@
 	tools-check tools-check-trivy tools-check-actionlint tools-check-gradle \
 	deps-check deps-check-test docker-build docker-build-toolchain docker-build-it \
 	docker-run toolchain-image it-image toolchain-image-id it-image-id image-history-check device-check coverage it-jvm-test it-jvm-test-shard \
-	reaper-test revert-red-main-test code-review-test runner-select-test ci-tier-test build-image-test image-build-args-test image-tag-test fetch-test e2eprobe-args-test apt-retry-test in-toolchain-image-test gradle-retry-test ci-verify-signatures-test release-check test-pkgs-test
+	reaper-test revert-red-main-test code-review-test runner-select-test ci-tier-test build-image-test image-build-args-test image-tag-test fetch-test e2eprobe-args-test goxkey-layout apt-retry-test in-toolchain-image-test gradle-retry-test ci-verify-signatures-test release-check test-pkgs-test
 
 .DEFAULT_GOAL := help
 
@@ -250,7 +250,7 @@ image-tag-test: ## Test that the package index sums move the integration image t
 fetch-test: ## Test build/docker/devcontainer/fetch.sh, the image download helper, against a stubbed curl: the primary path, the GitHub API asset fallback among several assets, bad release JSON, API failures, checksum rejection, and redirects to a GitHub release (bash, offline)
 	./scripts/fetch-test.sh
 
-e2eprobe-args-test: ## Test scripts/e2eprobe-args.sh, the desktop probe's arguments, against old and new probe sources, and that dev-interactive.sh and the e2e-setup hint use it (bash, offline)
+e2eprobe-args-test: ## Test scripts/e2eprobe-args.sh, the desktop probe's arguments, against old and new probe sources, scripts/goxkey-layout.sh against fake go-xkey and go-xkms trees, and that dev-interactive.sh and e2e-setup use both (bash, offline)
 	./scripts/e2eprobe-args-test.sh
 
 apt-retry-test: ## Test that every Dockerfile stage running apt-get has build/docker/devcontainer/apt-retries.conf, and that apt-get update with it recovers from HTTP 500s of a loopback stub mirror and still fails on one that always fails (bash, apt-get, java; offline, unprivileged)
@@ -450,7 +450,12 @@ webauthn-test: device-check ## Run the WebAuthn E2E against the go-xkms relying 
 	@echo ""
 	@echo "Stop the backend with: ./scripts/webauthn-backend.sh stop"
 
-e2e-setup: install ## Configure a connected device/emulator for the go-xkey conformance probe
+# goxkey-layout first: the setup is for a probe that builds from $(GOXKMS), so a
+# checkout without the go-xkey layout stops make before the device is touched.
+goxkey-layout:
+	@./scripts/goxkey-layout.sh "$(GOXKMS)"
+
+e2e-setup: goxkey-layout install ## Configure a connected device/emulator for the go-xkey conformance probe
 	$(GRADLE) assembleDebugAndroidTest
 	$(ADB) install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
 	$(ADB) shell am instrument -w \
@@ -462,7 +467,7 @@ e2e-setup: install ## Configure a connected device/emulator for the go-xkey conf
 	@echo "  cd $(GOXKMS) && go run ./cmd/e2eprobe $$(./scripts/e2eprobe-args.sh $(GOXKMS) localhost:8444)"
 	@echo "Approve the pairing dialog on the device when it appears."
 
-e2e-setup-usb: install ## Configure a connected test device for the conformance probe over USB (accessory mode; native USB on, no adb forward)
+e2e-setup-usb: goxkey-layout install ## Configure a connected test device for the conformance probe over USB (accessory mode; native USB on, no adb forward)
 	$(GRADLE) assembleDebugAndroidTest
 	$(ADB) install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
 	$(ADB) shell am instrument -w \
