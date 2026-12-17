@@ -2,8 +2,14 @@
 # The (f) checks match shell source text, so their strings stay unexpanded.
 # shellcheck disable=SC2016
 # Tests scripts/e2eprobe-args.sh, the desktop probe's arguments, offline against
-# fake old and new probe sources, and that dev-interactive.sh and the e2e-setup
-# hint use it. `make e2eprobe-args-test`.
+# fake old and new probe sources, scripts/goxkey-layout.sh against fake go-xkey
+# and go-xkms trees, and that dev-interactive.sh and e2e-setup use both; then
+# runs dev-interactive.sh against a fake adb, gradlew and go, and make's
+# goxkey-layout and e2e-setup, on the default checkout and a GOXKMS override;
+# then (k) the setup targets against a stubbed Gradle and adb: under -j an
+# invalid checkout stops them before either runs, a checkout path holding a
+# quote or $(...) is data, and e2e-device(-usb) need no checkout.
+# `make e2eprobe-args-test`.
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
@@ -11,15 +17,17 @@ HELPER="${ROOT}/scripts/e2eprobe-args.sh"
 T=$(mktemp -d)
 trap 'rm -rf "${T}"' EXIT
 FAILED=0
+CHECKS=0
 
 check() {
 	local what=$1
 	shift
+	CHECKS=$((CHECKS + 1))
 	if "$@"; then
 		echo "ok   ${what}"
 	else
 		echo "FAIL ${what}"
-		FAILED=1
+		FAILED=$((FAILED + 1))
 	fi
 }
 
@@ -118,6 +126,61 @@ bash "${HELPER}" "${T}/new" > /dev/null 2> "${T}/err" || RC=$?
 check "usage: a wrong argument count exits 2" eq "${RC}" 2
 check "usage: says so on stderr" has "$(< "${T}/err")" "usage:"
 
+# ---- (h) scripts/goxkey-layout.sh, the go-xkey layout check ----
+LAYOUT="${ROOT}/scripts/goxkey-layout.sh"
+# layout <dir>: the check; sets RC and ERR.
+layout() {
+	RC=0
+	bash "${LAYOUT}" "$@" > "${T}/out" 2> "${T}/err" || RC=$?
+	ERR=$(< "${T}/err")
+}
+
+# A fake go-xkey checkout: go.mod and the two commands the scripts build.
+mkdir -p "${T}/goxkey/cmd/e2eprobe" "${T}/goxkey/cmd/xkey"
+printf 'module example.com/go-xkey\n' > "${T}/goxkey/go.mod"
+printf 'package main\n\nfunc main() {}\n' > "${T}/goxkey/cmd/e2eprobe/main.go"
+printf 'package main\n\nfunc main() {}\n' > "${T}/goxkey/cmd/xkey/main.go"
+layout "${T}/goxkey"
+check "(h) go-xkey layout: passes" eq "${RC}" 0
+check "(h) go-xkey layout: nothing on stderr" eq "${ERR}" ""
+check "(h) go-xkey layout: nothing on stdout" eq "$(< "${T}/out")" ""
+
+# The old go-xkms shape: the probe under xkey/, nothing at the root.
+mkdir -p "${T}/goxkms/xkey/cmd/e2eprobe"
+printf 'package main\n\nfunc main() {}\n' > "${T}/goxkms/xkey/cmd/e2eprobe/main.go"
+layout "${T}/goxkms"
+check "(h) old go-xkms layout: fails" eq "${RC}" 1
+check "(h) old go-xkms layout: names GOXKMS" has "${ERR}" "GOXKMS=${T}/goxkms "
+check "(h) old go-xkms layout: names the missing path" has "${ERR}" "${T}/goxkms/go.mod is missing"
+check "(h) old go-xkms layout: says to set GOXKMS or clone go-xkey" \
+	has "${ERR}" "set GOXKMS to a go-xkey checkout, or clone go-xkey to ~/sources/go-xkey"
+
+mkdir -p "${T}/emptydir"
+layout "${T}/emptydir"
+check "(h) empty dir: fails" eq "${RC}" 1
+check "(h) empty dir: names the missing path" has "${ERR}" "${T}/emptydir/go.mod is missing"
+check "(h) empty dir: says to set GOXKMS or clone go-xkey" has "${ERR}" "clone go-xkey to ~/sources/go-xkey"
+
+layout "${T}/absent"
+check "(h) missing dir: fails" eq "${RC}" 1
+check "(h) missing dir: names the missing path" has "${ERR}" "${T}/absent/go.mod is missing"
+
+# Each required path on its own: the pairing command's cmd/xkey too.
+mkdir -p "${T}/noxkey/cmd/e2eprobe"
+printf 'module example.com/go-xkey\n' > "${T}/noxkey/go.mod"
+layout "${T}/noxkey"
+check "(h) no cmd/xkey: fails" eq "${RC}" 1
+check "(h) no cmd/xkey: names the missing path" has "${ERR}" "${T}/noxkey/cmd/xkey is missing"
+mkdir -p "${T}/noprobe/cmd/xkey"
+printf 'module example.com/go-xkey\n' > "${T}/noprobe/go.mod"
+layout "${T}/noprobe"
+check "(h) no cmd/e2eprobe: fails" eq "${RC}" 1
+check "(h) no cmd/e2eprobe: names the missing path" has "${ERR}" "${T}/noprobe/cmd/e2eprobe is missing"
+
+layout
+check "(h) usage: no argument exits 2" eq "${RC}" 2
+check "(h) usage: says so on stderr" has "${ERR}" "usage:"
+
 # ---- (f) scripts/dev-interactive.sh runs the probe only with the helper's arguments ----
 DEV=$(< "${ROOT}/scripts/dev-interactive.sh")
 literal_run=0
@@ -132,14 +195,258 @@ check "(f) dev-interactive.sh: the helper is called on \$GOXKMS" \
 check "(f) dev-interactive.sh: the probe runs with the helper's arguments" \
 	has "${DEV}" '/tmp/xkey-e2eprobe "${PROBE_ARGS[@]}"'
 check "(f) dev-interactive.sh: the closing hint uses the helper's arguments" \
-	has "${DEV}" 'Scripted full-flow probe : cd $GOXKMS && go run ./cmd/e2eprobe ${PROBE_ARGS[*]}'
+	has "${DEV}" 'Scripted full-flow probe : cd $GOXKMS_Q && go run ./cmd/e2eprobe ${PROBE_ARGS[*]}'
+
+n=0 layout_at=0 build_at=0 go_cmds='' outside=''
+go_pkg_re='go (build|run) [^.]*(\./[^ )]*)'
+while IFS= read -r line; do
+	n=$((n + 1))
+	[[ ${line} != *'scripts/goxkey-layout.sh" "$GOXKMS"'* || ${layout_at} != 0 ]] || layout_at=${n}
+	[[ ${line} != *'go build -o /tmp/xkey-e2eprobe ./cmd/e2eprobe'* ]] || build_at=${n}
+	# Every Go command run from $GOXKMS: its package path is one the check requires.
+	if [[ ${line} == *'$GOXKMS'* && ${line} =~ ${go_pkg_re} ]]; then
+		go_cmds+="${BASH_REMATCH[2]} "
+		case ${BASH_REMATCH[2]} in
+		./cmd/e2eprobe | ./cmd/xkey) ;;
+		*) outside+="${BASH_REMATCH[2]} " ;;
+		esac
+	fi
+done <<< "${DEV}"
+check "(f) dev-interactive.sh: checks the go-xkey layout of \$GOXKMS" eq "$((layout_at > 0))" 1
+check "(f) dev-interactive.sh: the layout check comes before the probe build" \
+	eq "$((layout_at > 0 && build_at > layout_at))" 1
+check "(f) dev-interactive.sh: the pairing command runs ./cmd/xkey" has "${go_cmds}" "./cmd/xkey "
+check "(f) dev-interactive.sh: every Go command builds a path the check requires" eq "${outside}" ""
+
+# ---- (i) scripts/dev-interactive.sh run offline against fakes ----
+# A copy of the app's scripts with a fake gradlew, a fake SDK adb that reports
+# one device listening on :8444, and fake go and sleep on PATH: the script runs
+# end to end with --no-e2e, and the fake go logs its directory and arguments.
+APP="${T}/app"
+mkdir -p "${APP}/scripts" "${T}/sdk/platform-tools" "${T}/bin"
+cp "${ROOT}/scripts/dev-interactive.sh" "${ROOT}/scripts/goxkey-layout.sh" \
+	"${ROOT}/scripts/e2eprobe-args.sh" "${APP}/scripts/"
+printf '#!/bin/sh\nexit 0\n' > "${APP}/gradlew"
+cat > "${T}/sdk/platform-tools/adb" << 'ADB'
+#!/bin/sh
+case "$*" in
+devices) printf 'List of devices attached\nemulator-5554\tdevice\n' ;;
+"shell wm size") echo 'Physical size: 1080x2400' ;;
+*/proc/net/tcp*) echo '   0: 0100007F:20FC 00000000:0000 0A' ;;
+esac
+exit 0
+ADB
+cat > "${T}/bin/go" << 'GO'
+#!/bin/sh
+printf '%s|%s\n' "${PWD}" "$*" >> "${GOLOG}"
+GO
+printf '#!/bin/sh\nexit 0\n' > "${T}/bin/sleep"
+chmod +x "${APP}/gradlew" "${T}/sdk/platform-tools/adb" "${T}/bin/go" "${T}/bin/sleep"
+export GOLOG="${T}/go.log"
+FAKE_PATH="${T}/bin:${PATH}"
+
+# goxkey_tree <dir>: a fake go-xkey checkout.
+goxkey_tree() {
+	mkdir -p "$1/cmd/e2eprobe" "$1/cmd/xkey"
+	printf 'module example.com/go-xkey\n' > "$1/go.mod"
+	printf 'package main\n\nfunc main() {}\n' > "$1/cmd/e2eprobe/main.go"
+	printf 'package main\n\nfunc main() {}\n' > "$1/cmd/xkey/main.go"
+}
+
+# dev <home> [NAME=VALUE...]: dev-interactive.sh --no-e2e with HOME=<home>,
+# GOXKMS unset unless given; sets RC, OUT, ERR, GOCALLS and the two hints the
+# script prints, PAIR_HINT and PROBE_HINT (the command after the label).
+dev() {
+	local home=$1 line
+	shift
+	RC=0
+	: > "${GOLOG}"
+	env -u GOXKMS -u ANDROID_HOME HOME="${home}" ANDROID_SDK_ROOT="${T}/sdk" \
+		PATH="${FAKE_PATH}" "$@" bash "${APP}/scripts/dev-interactive.sh" --no-e2e \
+		> "${T}/out" 2> "${T}/err" || RC=$?
+	OUT=$(< "${T}/out")
+	ERR=$(< "${T}/err")
+	GOCALLS=$(< "${GOLOG}")
+	PAIR_HINT='' PROBE_HINT=''
+	while IFS= read -r line; do
+		case ${line} in
+		*'Real desktop pairing'*) PAIR_HINT=${line#*: } ;;
+		*'Scripted full-flow probe'*) PROBE_HINT=${line#*: } ;;
+		esac
+	done <<< "${OUT}"
+}
+
+# paste <command>: runs a printed hint as a developer pasting it would, from
+# another directory; prints what the fake go logged.
+paste_hint() {
+	: > "${GOLOG}"
+	(cd "${T}" && PATH="${FAKE_PATH}" bash -c "$1") > /dev/null 2>&1 || true
+	cat "${GOLOG}"
+}
+
+# An exported GOXKMS override whose path holds spaces.
+SPACED="${T}/Work Trees/go-xkey"
+goxkey_tree "${SPACED}"
+mkdir -p "${T}/home-empty"
+dev "${T}/home-empty" GOXKMS="${SPACED}"
+check "(i) dev-interactive.sh, GOXKMS with spaces: runs" eq "${RC}" 0
+check "(i) dev-interactive.sh, GOXKMS with spaces: the probe builds in GOXKMS" \
+	eq "${GOCALLS}" "${SPACED}|build -o /tmp/xkey-e2eprobe ./cmd/e2eprobe"
+check "(i) dev-interactive.sh, GOXKMS with spaces: the pairing hint escapes the path" \
+	eq "${PAIR_HINT}" "cd $(printf '%q' "${SPACED}") && go run ./cmd/xkey device pair"
+check "(i) dev-interactive.sh, GOXKMS with spaces: the pasted pairing hint runs ./cmd/xkey in GOXKMS" \
+	eq "$(paste_hint "${PAIR_HINT}")" "${SPACED}|run ./cmd/xkey device pair"
+check "(i) dev-interactive.sh, GOXKMS with spaces: the pasted probe hint runs the probe in GOXKMS" \
+	eq "$(paste_hint "${PROBE_HINT}")" "${SPACED}|run ./cmd/e2eprobe localhost:8444"
+
+# No GOXKMS: the default checkout, ~/sources/go-xkey.
+DEFAULT="${T}/home/sources/go-xkey"
+goxkey_tree "${DEFAULT}"
+dev "${T}/home"
+check "(i) dev-interactive.sh, default checkout: runs" eq "${RC}" 0
+check "(i) dev-interactive.sh, default checkout: the probe builds in ~/sources/go-xkey" \
+	eq "${GOCALLS}" "${DEFAULT}|build -o /tmp/xkey-e2eprobe ./cmd/e2eprobe"
+check "(i) dev-interactive.sh, default checkout: the pairing hint runs ./cmd/xkey there" \
+	eq "${PAIR_HINT}" "cd ${DEFAULT} && go run ./cmd/xkey device pair"
+check "(i) dev-interactive.sh, default checkout: the pasted pairing hint runs in it" \
+	eq "$(paste_hint "${PAIR_HINT}")" "${DEFAULT}|run ./cmd/xkey device pair"
+
+# No GOXKMS and no default checkout: the layout check stops it before any build.
+dev "${T}/home-empty"
+check "(i) dev-interactive.sh, no default checkout: fails" eq "${RC}" 1
+check "(i) dev-interactive.sh, no default checkout: names the default path" \
+	has "${ERR}" "${T}/home-empty/sources/go-xkey/go.mod is missing"
+check "(i) dev-interactive.sh, no default checkout: builds nothing" eq "${GOCALLS}" ""
+
+# ---- (j) the Makefile's goxkey-layout and e2e-setup hint, run offline ----
+# mk <home> [NAME=VALUE...] -- <make args>: make in ROOT with HOME=<home> and
+# GOXKMS unset unless given; sets RC, OUT and ERR.
+mk() {
+	local home=$1
+	shift
+	local envs=()
+	while [ "$1" != -- ]; do
+		envs+=("$1")
+		shift
+	done
+	shift
+	RC=0
+	env -u GOXKMS -u MAKEFLAGS -u MAKELEVEL HOME="${home}" "${envs[@]}" \
+		make --no-print-directory -s -C "${ROOT}" "$@" > "${T}/out" 2> "${T}/err" || RC=$?
+	OUT=$(< "${T}/out")
+	ERR=$(< "${T}/err")
+}
+mk "${T}/home" -- goxkey-layout
+check "(j) make goxkey-layout, default checkout: passes" eq "${RC}" 0
+mk "${T}/home-empty" -- goxkey-layout
+check "(j) make goxkey-layout, no default checkout: fails" eq "$((RC != 0))" 1
+check "(j) make goxkey-layout, no default checkout: names the default path" \
+	has "${ERR}" "${T}/home-empty/sources/go-xkey/go.mod is missing"
+mk "${T}/home-empty" GOXKMS="${SPACED}" -- goxkey-layout
+check "(j) make goxkey-layout, exported GOXKMS: passes" eq "${RC}" 0
+mk "${T}/home" GOXKMS="${T}/emptydir" -- goxkey-layout
+check "(j) make goxkey-layout, exported GOXKMS: checks it, not the default" \
+	has "${ERR}" "${T}/emptydir/go.mod is missing"
+
+# Stubbed Gradle and adb: each call appends a line to ${CALLS}; adb lists one
+# ready device. A setup target runs for real against them, offline.
+STUB="${T}/stub"
+CALLS="${T}/calls"
+mkdir -p "${STUB}"
+printf '#!/usr/bin/env bash\necho "gradle $*" >> "%s"\n' "${CALLS}" > "${STUB}/gradlew"
+printf '#!/usr/bin/env bash\necho "adb $*" >> "%s"\n[ "$1" != devices ] || printf "List of devices attached\\nemulator-5554\\tdevice\\n"\n' \
+	"${CALLS}" > "${STUB}/adb"
+chmod +x "${STUB}/gradlew" "${STUB}/adb"
+STUBS=(ADB="${STUB}/adb" GRADLEW="${STUB}/gradlew")
+# setup <home> [NAME=VALUE...] -- <make args>: mk with the stubs; sets CALLED.
+setup() {
+	rm -f "${CALLS}"
+	local home=$1
+	shift
+	local envs=()
+	while [ "$1" != -- ]; do
+		envs+=("$1")
+		shift
+	done
+	shift
+	mk "${home}" "${envs[@]}" -- "${STUBS[@]}" "$@"
+	CALLED=''
+	[ ! -f "${CALLS}" ] || CALLED=$(< "${CALLS}")
+}
+
+setup "${T}/home" -- e2e-setup
+check "(j) make e2e-setup, default checkout: runs" eq "${RC}" 0
+check "(j) make e2e-setup, default checkout: the probe hint cds to ~/sources/go-xkey" \
+	has "${OUT}" "cd ${DEFAULT} && go run ./cmd/e2eprobe"
+setup "${T}/home-empty" GOXKMS="${SPACED}" -- e2e-setup
+check "(j) make e2e-setup, exported GOXKMS: runs" eq "${RC}" 0
+check "(j) make e2e-setup, exported GOXKMS: the probe hint cds to it" \
+	has "${OUT}" "cd ${SPACED} && go run ./cmd/e2eprobe"
+check "(j) make e2e-setup, exported GOXKMS: the helper reads it" \
+	has "${OUT}" "go run ./cmd/e2eprobe $("${HELPER}" "${SPACED}" localhost:8444)"
+check "(j) make e2e-setup, exported GOXKMS: sets up the device" \
+	has "${CALLED}" "TcpHsmSettingEnabler"
+
+# ---- (k) setup targets: validation first under -j, paths are data, device-only path ----
+for target in e2e-setup e2e-setup-usb; do
+	setup "${T}/home" GOXKMS="${T}/emptydir" -- -j8 "${target}"
+	check "(k) make -j8 ${target}, invalid checkout: fails" eq "$((RC != 0))" 1
+	check "(k) make -j8 ${target}, invalid checkout: neither Gradle nor adb runs" eq "${CALLED}" ''
+	setup "${T}/home-empty" MAKEFLAGS=-j8 -- "${target}"
+	check "(k) ${target}, MAKEFLAGS=-j8, no default checkout: fails" eq "$((RC != 0))" 1
+	check "(k) ${target}, MAKEFLAGS=-j8, no default checkout: neither Gradle nor adb runs" eq "${CALLED}" ''
+done
+
+# A checkout whose name holds a double quote and shell substitutions: the check
+# gets it as one argument and nothing in it runs.
+ODD="${T}/odd/q\"uote \$(touch ${T}/pwned) \`touch ${T}/pwned2\`/go-xkey"
+goxkey_tree "${ODD}"
+mk "${T}/home-empty" GOXKMS="${ODD}" -- goxkey-layout
+check "(k) make goxkey-layout, quote and \$(...) in GOXKMS: passes" eq "${RC}" 0
+check "(k) make goxkey-layout, quote and \$(...) in GOXKMS: runs nothing" \
+	eq "$([ -e "${T}/pwned" ] || [ -e "${T}/pwned2" ] && echo ran)" ''
+setup "${T}/home-empty" GOXKMS="${ODD}" -- e2e-setup-usb
+check "(k) make e2e-setup-usb, quote and \$(...) in GOXKMS: runs" eq "${RC}" 0
+check "(k) make e2e-setup-usb, quote and \$(...) in GOXKMS: runs nothing" \
+	eq "$([ -e "${T}/pwned" ] || [ -e "${T}/pwned2" ] && echo ran)" ''
+mk "${T}/home-empty" GOXKMS="${T}/odd/q\"uote" -- goxkey-layout
+check "(k) make goxkey-layout, quote in an invalid GOXKMS: names it" \
+	has "${ERR}" "${T}/odd/q\"uote/go.mod is missing"
+
+# The device-only targets set up the phone for a probe run from go-xkms/xkey:
+# no desktop checkout is needed.
+setup "${T}/home-empty" -- e2e-device
+check "(k) make e2e-device, no checkout: runs" eq "${RC}" 0
+# Gradle's flags follow the caller (GRADLE_OFFLINE=true in CI adds --offline),
+# so match the task on a gradle line, not one exact command line.
+built=''
+while read -ra words; do
+	[ "${words[0]:-}" = gradle ] || continue
+	for w in "${words[@]:1}"; do
+		[ "${w}" != assembleDebugAndroidTest ] || built=yes
+	done
+done <<< "${CALLED}"
+check "(k) make e2e-device: builds the test APK" eq "${built}" yes
+check "(k) make e2e-device: installs the test APK" \
+	has "${CALLED}" "adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk"
+check "(k) make e2e-device: turns TCP pairing on" has "${CALLED}" "TcpHsmSettingEnabler"
+check "(k) make e2e-device: forwards :8444" has "${CALLED}" "adb forward tcp:8444 tcp:8444"
+setup "${T}/home-empty" -- e2e-device-usb
+check "(k) make e2e-device-usb, no checkout: runs" eq "${RC}" 0
+check "(k) make e2e-device-usb: turns Native USB on" has "${CALLED}" "NativeUsbSettingEnabler"
+check "(k) make e2e-device-usb: forwards no port" lacks "${CALLED}" "forward"
 
 # ---- (g) the Makefile's e2e-setup hint and lint-gates ----
 MK=$(< "${ROOT}/Makefile")
-recipe='' in=0 gates=''
+recipe='' in=0 gates='' setup_deps='' usb_deps='' layout_recipe='' in_layout=0
 while IFS= read -r line; do
+	if [ "${in_layout}" = 1 ]; then
+		if [[ ${line} == $'\t'* ]]; then layout_recipe+="${line}"$'\n'; else in_layout=0; fi
+	fi
 	case ${line} in
-	e2e-setup:*) in=1; continue ;;
+	goxkey-layout:*) in_layout=1 ;;
+	e2e-setup-usb:*) usb_deps=${line%%##*} ;;
+	e2e-setup:*) setup_deps=${line%%##*} in=1; continue ;;
 	lint-gates:*) gates=${line%%##*} ;;
 	esac
 	if [ "${in}" = 1 ]; then
@@ -156,10 +463,21 @@ while IFS= read -r line; do
 done <<< "${recipe}"
 check "(g) Makefile: e2e-setup prints a probe hint" has "${probe_hint}" "go run ./cmd/e2eprobe"
 check "(g) Makefile: the probe hint calls the helper" has "${probe_hint}" "scripts/e2eprobe-args.sh"
+check "(g) Makefile: e2e-setup checks the go-xkey layout first" \
+	eq "${setup_deps%% }" "e2e-setup: goxkey-layout"
+check "(g) Makefile: e2e-setup sets up the device only after the check" \
+	has "${recipe}" '$(MAKE) --no-print-directory e2e-device'
+check "(g) Makefile: e2e-setup-usb checks the go-xkey layout first" \
+	eq "${usb_deps%% }" "e2e-setup-usb: goxkey-layout"
+check "(g) Makefile: GOXKMS reaches recipes through the environment" has "${MK}" $'\nexport GOXKMS\n'
+check "(g) Makefile: goxkey-layout passes \$GOXKMS as a quoted shell variable" \
+	has "${layout_recipe}" './scripts/goxkey-layout.sh "$$GOXKMS"'
+check "(g) Makefile: the probe hint passes \$GOXKMS as a quoted shell variable" \
+	lacks "${probe_hint}" '$(GOXKMS)'
 check "(g) Makefile: lint-gates lists e2eprobe-args-test" has " ${gates#lint-gates:} " " e2eprobe-args-test "
 
 if [ "${FAILED}" != 0 ]; then
-	echo "e2eprobe-args-test: FAILED"
+	echo "e2eprobe-args-test: FAILED (${FAILED} of ${CHECKS} checks)"
 	exit 1
 fi
-echo "e2eprobe-args-test: ok"
+echo "e2eprobe-args-test: ok (${CHECKS} checks)"

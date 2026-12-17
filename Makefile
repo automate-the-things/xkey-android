@@ -5,7 +5,7 @@
 	tools-check tools-check-trivy tools-check-actionlint tools-check-gradle \
 	deps-check deps-check-test docker-build docker-build-toolchain docker-build-it \
 	docker-run toolchain-image it-image toolchain-image-id it-image-id image-history-check device-check coverage it-jvm-test it-jvm-test-shard \
-	reaper-test revert-red-main-test code-review-test runner-select-test ci-tier-test build-image-test image-build-args-test image-tag-test fetch-test e2eprobe-args-test apt-retry-test in-toolchain-image-test gradle-retry-test ci-verify-signatures-test release-check test-pkgs-test
+	reaper-test revert-red-main-test code-review-test runner-select-test ci-tier-test build-image-test image-build-args-test image-tag-test fetch-test e2eprobe-args-test goxkey-layout e2e-setup e2e-setup-usb e2e-device e2e-device-usb apt-retry-test in-toolchain-image-test gradle-retry-test ci-verify-signatures-test release-check test-pkgs-test
 
 .DEFAULT_GOAL := help
 
@@ -33,8 +33,11 @@ GRADLEW ?= ./gradlew
 # The devcontainer sets GRADLE_OFFLINE=true: every dependency comes from the
 # image's read-only cache, nothing downloads at run time.
 GRADLE := $(GRADLEW)$(if $(filter true,$(GRADLE_OFFLINE)), --offline)
-# The desktop checkout the developer scripts build the conformance probe from.
-GOXKMS ?= $(HOME)/sources/go-xkms/xkey
+# The go-xkey desktop checkout the developer scripts build the conformance probe from.
+GOXKMS ?= $(HOME)/sources/go-xkey
+# Recipes read the checkout path as $$GOXKMS, a quoted shell variable, never as
+# $(GOXKMS) pasted into recipe text: see goxkey-layout.
+export GOXKMS
 TRIVY ?= trivy
 TOOLS_BIN ?= $(HOME)/.local/bin
 
@@ -250,7 +253,7 @@ image-tag-test: ## Test that the package index sums move the integration image t
 fetch-test: ## Test build/docker/devcontainer/fetch.sh, the image download helper, against a stubbed curl: the primary path, the GitHub API asset fallback among several assets, bad release JSON, API failures, checksum rejection, and redirects to a GitHub release (bash, offline)
 	./scripts/fetch-test.sh
 
-e2eprobe-args-test: ## Test scripts/e2eprobe-args.sh, the desktop probe's arguments, against old and new probe sources, and that dev-interactive.sh and the e2e-setup hint use it (bash, offline)
+e2eprobe-args-test: ## Test scripts/e2eprobe-args.sh, the desktop probe's arguments, against old and new probe sources, scripts/goxkey-layout.sh against fake go-xkey and go-xkms trees, and that dev-interactive.sh and e2e-setup use both, running each against the default go-xkey checkout and a GOXKMS override, and the setup targets against a stubbed Gradle and adb under -j, with a GOXKMS holding shell syntax, and without a checkout (bash, offline)
 	./scripts/e2eprobe-args-test.sh
 
 apt-retry-test: ## Test that every Dockerfile stage running apt-get has build/docker/devcontainer/apt-retries.conf, and that apt-get update with it recovers from HTTP 500s of a loopback stub mirror and still fails on one that always fails (bash, apt-get, java; offline, unprivileged)
@@ -450,24 +453,42 @@ webauthn-test: device-check ## Run the WebAuthn E2E against the go-xkms relying 
 	@echo ""
 	@echo "Stop the backend with: ./scripts/webauthn-backend.sh stop"
 
-e2e-setup: install ## Configure a connected device/emulator for the go-xkms conformance probe
+# goxkey-layout reads the checkout path from the environment ($$GOXKMS, exported
+# above) as one quoted shell argument: make never pastes it into recipe text,
+# so a quote, $$(...) or backquote in a directory name stays part of the path.
+goxkey-layout:
+	@./scripts/goxkey-layout.sh "$$GOXKMS"
+
+# e2e-device and e2e-device-usb set up the phone only: they need Gradle and adb,
+# not a desktop checkout, so a probe run from go-xkms/xkey uses them directly.
+e2e-device: install ## Configure a connected device/emulator for a conformance probe built elsewhere (TCP pairing on, adb forward :8444; no desktop checkout)
 	$(GRADLE) assembleDebugAndroidTest
 	$(ADB) install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
 	$(ADB) shell am instrument -w \
 		-e class com.automatethethings.xkey.e2e.TcpHsmSettingEnabler \
 		com.automatethethings.xkey.debug.test/com.automatethethings.xkey.XKeyTestRunner
 	$(ADB) forward tcp:8444 tcp:8444
-	@echo ""
-	@echo "Now launch the app and switch BLE on, then run:"
-	@echo "  cd $(GOXKMS) && go run ./cmd/e2eprobe $$(./scripts/e2eprobe-args.sh $(GOXKMS) localhost:8444)"
-	@echo "Approve the pairing dialog on the device when it appears."
 
-e2e-setup-usb: install ## Configure a connected test device for the conformance probe over USB (accessory mode; native USB on, no adb forward)
+e2e-device-usb: install ## Configure a connected test device for a conformance probe built elsewhere, over USB (native USB on, no adb forward; no desktop checkout)
 	$(GRADLE) assembleDebugAndroidTest
 	$(ADB) install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
 	$(ADB) shell am instrument -w \
 		-e class com.automatethethings.xkey.e2e.NativeUsbSettingEnabler \
 		com.automatethethings.xkey.debug.test/com.automatethethings.xkey.XKeyTestRunner
+
+# e2e-setup and e2e-setup-usb are for the probe that builds from $$GOXKMS: the
+# layout check is their only prerequisite and the device setup runs in a
+# sub-make from the recipe, so even under make -j (or -j in MAKEFLAGS) Gradle
+# and adb start only after the check has passed.
+e2e-setup: goxkey-layout ## Configure a connected device/emulator for the go-xkey conformance probe
+	@$(MAKE) --no-print-directory e2e-device
+	@echo ""
+	@echo "Now launch the app and switch BLE on, then run:"
+	@echo "  cd $$GOXKMS && go run ./cmd/e2eprobe $$(./scripts/e2eprobe-args.sh "$$GOXKMS" localhost:8444)"
+	@echo "Approve the pairing dialog on the device when it appears."
+
+e2e-setup-usb: goxkey-layout ## Configure a connected test device for the conformance probe over USB (accessory mode; native USB on, no adb forward)
+	@$(MAKE) --no-print-directory e2e-device-usb
 	@echo ""
 	@echo "Now launch the app and connect the phone to the desktop by USB."
 	@echo "Accept the USB accessory prompt on the phone when it appears."
