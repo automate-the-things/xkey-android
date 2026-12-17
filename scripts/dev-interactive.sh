@@ -31,6 +31,15 @@ done
 # The probe and the pairing command below build from $GOXKMS's go-xkey layout:
 # fail now, before the emulator boots, when it is not there.
 "$APP_DIR/scripts/goxkey-layout.sh" "$GOXKMS"
+# The check and the argument helper resolve $GOXKMS through the filesystem, so
+# every cd into it is -P (a 'link/..' must not drop 'link' and land in another
+# checkout), from a relative path anchored on this directory, kept whole (a
+# bare $(pwd -P) strips a trailing newline): the printed hints then run in the
+# checked tree from any directory, with no leading '-' or CDPATH lookup.
+case $GOXKMS in
+/*) GOXKMS_DIR=$GOXKMS ;;
+*) GOXKMS_DIR=$(pwd -P && printf x) && GOXKMS_DIR="${GOXKMS_DIR%?x}/$GOXKMS" ;;
+esac
 
 say() { printf '\n\033[1;36m==> %s\033[0m\n' "$*"; }
 
@@ -94,7 +103,7 @@ say "Forwarded localhost:$PORT -> phone:$PORT"
 
 # 7) Backend E2E ----------------------------------------------------------
 say "Building go-xkey e2eprobe"
-( cd "$GOXKMS" && go build -o /tmp/xkey-e2eprobe ./cmd/e2eprobe )
+( cd -P "$GOXKMS_DIR" && go build -o /tmp/xkey-e2eprobe ./cmd/e2eprobe )
 read -r -a PROBE_ARGS < <("$APP_DIR/scripts/e2eprobe-args.sh" "$GOXKMS" "localhost:$PORT")
 if $RUN_E2E; then
   say "Running backend E2E (pair -> getInfo -> generateKey -> encrypt/decrypt -> sync)"
@@ -102,13 +111,13 @@ if $RUN_E2E; then
 fi
 
 # The hints are commands to paste: shell-escape the directory, which may hold spaces.
-GOXKMS_Q="$(printf '%q' "$GOXKMS")"
+GOXKMS_Q="$(printf '%q' "$GOXKMS_DIR")"
 cat <<EOF
 
 ────────────────────────────────────────────────────────────────────────
 Interactive session ready. The phone's pairing server is at localhost:$PORT.
-  • Scripted full-flow probe : cd $GOXKMS_Q && go run ./cmd/e2eprobe ${PROBE_ARGS[*]}
-  • Real desktop pairing     : cd $GOXKMS_Q && go run ./cmd/xkey device pair
+  • Scripted full-flow probe : cd -P $GOXKMS_Q && go run ./cmd/e2eprobe ${PROBE_ARGS[*]}
+  • Real desktop pairing     : cd -P $GOXKMS_Q && go run ./cmd/xkey device pair
   • App logs                 : $ADB logcat | grep -i xkey
   • Stop the emulator        : $ADB emu kill
 ────────────────────────────────────────────────────────────────────────

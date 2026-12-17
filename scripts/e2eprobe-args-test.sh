@@ -195,7 +195,7 @@ check "(f) dev-interactive.sh: the helper is called on \$GOXKMS" \
 check "(f) dev-interactive.sh: the probe runs with the helper's arguments" \
 	has "${DEV}" '/tmp/xkey-e2eprobe "${PROBE_ARGS[@]}"'
 check "(f) dev-interactive.sh: the closing hint uses the helper's arguments" \
-	has "${DEV}" 'Scripted full-flow probe : cd $GOXKMS_Q && go run ./cmd/e2eprobe ${PROBE_ARGS[*]}'
+	has "${DEV}" 'Scripted full-flow probe : cd -P $GOXKMS_Q && go run ./cmd/e2eprobe ${PROBE_ARGS[*]}'
 
 n=0 layout_at=0 build_at=0 go_cmds='' outside=''
 go_pkg_re='go (build|run) [^.]*(\./[^ )]*)'
@@ -293,7 +293,7 @@ check "(i) dev-interactive.sh, GOXKMS with spaces: runs" eq "${RC}" 0
 check "(i) dev-interactive.sh, GOXKMS with spaces: the probe builds in GOXKMS" \
 	eq "${GOCALLS}" "${SPACED}|build -o /tmp/xkey-e2eprobe ./cmd/e2eprobe"
 check "(i) dev-interactive.sh, GOXKMS with spaces: the pairing hint escapes the path" \
-	eq "${PAIR_HINT}" "cd $(printf '%q' "${SPACED}") && go run ./cmd/xkey device pair"
+	eq "${PAIR_HINT}" "cd -P $(printf '%q' "${SPACED}") && go run ./cmd/xkey device pair"
 check "(i) dev-interactive.sh, GOXKMS with spaces: the pasted pairing hint runs ./cmd/xkey in GOXKMS" \
 	eq "$(paste_hint "${PAIR_HINT}")" "${SPACED}|run ./cmd/xkey device pair"
 check "(i) dev-interactive.sh, GOXKMS with spaces: the pasted probe hint runs the probe in GOXKMS" \
@@ -307,7 +307,7 @@ check "(i) dev-interactive.sh, default checkout: runs" eq "${RC}" 0
 check "(i) dev-interactive.sh, default checkout: the probe builds in ~/sources/go-xkey" \
 	eq "${GOCALLS}" "${DEFAULT}|build -o /tmp/xkey-e2eprobe ./cmd/e2eprobe"
 check "(i) dev-interactive.sh, default checkout: the pairing hint runs ./cmd/xkey there" \
-	eq "${PAIR_HINT}" "cd ${DEFAULT} && go run ./cmd/xkey device pair"
+	eq "${PAIR_HINT}" "cd -P ${DEFAULT} && go run ./cmd/xkey device pair"
 check "(i) dev-interactive.sh, default checkout: the pasted pairing hint runs in it" \
 	eq "$(paste_hint "${PAIR_HINT}")" "${DEFAULT}|run ./cmd/xkey device pair"
 
@@ -317,6 +317,27 @@ check "(i) dev-interactive.sh, no default checkout: fails" eq "${RC}" 1
 check "(i) dev-interactive.sh, no default checkout: names the default path" \
 	has "${ERR}" "${T}/home-empty/sources/go-xkey/go.mod is missing"
 check "(i) dev-interactive.sh, no default checkout: builds nothing" eq "${GOCALLS}" ""
+
+# A relative GOXKMS through a symlink followed by '..', run from a work
+# directory: the check and the helper resolve link/.. through the filesystem,
+# so the build and both pasted hints must run in that tree, not in the
+# checkout beside 'link' that a logical cd would reach. All of it is under T.
+DEV_W="${T}/devrel/work"
+goxkey_tree "${DEV_W}/go-xkey"
+goxkey_tree "${T}/devrel/elsewhere/go-xkey"
+mkdir -p "${T}/devrel/elsewhere/sub"
+ln -s "${T}/devrel/elsewhere/sub" "${DEV_W}/link"
+DEV_CHECKED="$(cd -P "${T}" && pwd)/devrel/elsewhere/go-xkey"
+cd "${DEV_W}"
+dev "${T}/home-empty" GOXKMS=link/../go-xkey
+cd - > /dev/null
+check "(i) dev-interactive.sh, GOXKMS link/../go-xkey: runs" eq "${RC}" 0
+check "(i) dev-interactive.sh, GOXKMS link/../go-xkey: the probe builds in the checked tree" \
+	eq "${GOCALLS}" "${DEV_CHECKED}|build -o /tmp/xkey-e2eprobe ./cmd/e2eprobe"
+check "(i) dev-interactive.sh, GOXKMS link/../go-xkey: the pasted pairing hint runs in the checked tree" \
+	eq "$(paste_hint "${PAIR_HINT}")" "${DEV_CHECKED}|run ./cmd/xkey device pair"
+check "(i) dev-interactive.sh, GOXKMS link/../go-xkey: the pasted probe hint runs in the checked tree" \
+	eq "$(paste_hint "${PROBE_HINT}")" "${DEV_CHECKED}|run ./cmd/e2eprobe localhost:8444"
 
 # ---- (j) the Makefile's goxkey-layout and e2e-setup hint, run offline ----
 # mk <home> [NAME=VALUE...] -- <make args>: make in ROOT with HOME=<home> and
