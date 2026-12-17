@@ -312,7 +312,7 @@ check "(i) dev-interactive.sh, default checkout: runs" eq "${RC}" 0
 check "(i) dev-interactive.sh, default checkout: the probe builds in ~/sources/go-xkey" \
 	eq "${GOCALLS}" "${DEFAULT}|build -o /tmp/xkey-e2eprobe ./cmd/e2eprobe"
 check "(i) dev-interactive.sh, default checkout: the pairing hint runs ./cmd/xkey there" \
-	eq "${PAIR_HINT}" "cd -P ${DEFAULT} && go run ./cmd/xkey device pair"
+	eq "${PAIR_HINT}" "cd -P $(printf '%q' "${DEFAULT}") && go run ./cmd/xkey device pair"
 check "(i) dev-interactive.sh, default checkout: the pasted pairing hint runs in it" \
 	eq "$(paste_hint "${PAIR_HINT}")" "${DEFAULT}|run ./cmd/xkey device pair"
 
@@ -383,7 +383,10 @@ printf '#!/usr/bin/env bash\necho "gradle $*" >> "%s"\n' "${CALLS}" > "${STUB}/g
 printf '#!/usr/bin/env bash\necho "adb $*" >> "%s"\n[ "$1" != devices ] || printf "List of devices attached\\nemulator-5554\\tdevice\\n"\n' \
 	"${CALLS}" > "${STUB}/adb"
 chmod +x "${STUB}/gradlew" "${STUB}/adb"
-STUBS=(ADB="${STUB}/adb" GRADLEW="${STUB}/gradlew")
+# Make expands ADB and GRADLEW unquoted in its recipes, so quote the stub paths
+# for the recipe shell: T may hold a space (a symlinked TMPDIR resolved to its
+# physical path).
+STUBS=(ADB="$(printf '%q' "${STUB}/adb")" GRADLEW="$(printf '%q' "${STUB}/gradlew")")
 # setup <home> [NAME=VALUE...] -- <make args>: mk with the stubs; sets CALLED.
 setup() {
 	rm -f "${CALLS}"
@@ -410,7 +413,7 @@ mk_probe_hint() {
 setup "${T}/home" -- e2e-setup
 check "(j) make e2e-setup, default checkout: runs" eq "${RC}" 0
 check "(j) make e2e-setup, default checkout: the probe hint cds to ~/sources/go-xkey" \
-	has "${OUT}" "cd -P ${DEFAULT} && go run ./cmd/e2eprobe"
+	has "${OUT}" "cd -P $(printf '%q' "${DEFAULT}") && go run ./cmd/e2eprobe"
 setup "${T}/home-empty" GOXKMS="${SPACED}" -- e2e-setup
 check "(j) make e2e-setup, exported GOXKMS: runs" eq "${RC}" 0
 check "(j) make e2e-setup, exported GOXKMS: the probe hint cds to it" \
@@ -611,7 +614,9 @@ check "(g) Makefile: lint-gates lists e2eprobe-args-test" has " ${gates#lint-gat
 # link and its target live under T, so the EXIT trap removes them.
 symlink_tmp_run() {
 	local real link line rc=0
-	real=$(mktemp -d "${T}/tmpreal.XXXXXX") || return 1
+	# The link name has no space but its target does: the physical T the
+	# nested run resolves holds a space every path it hands make must survive.
+	real=$(mktemp -d "${T}/tmp real.XXXXXX") || return 1
 	link="${T}/tmplink"
 	ln -s "${real}" "${link}" || return 1
 	E2EPROBE_ARGS_SYMLINK_TMP=1 TMPDIR="${link}" bash "${BASH_SOURCE[0]}" \
