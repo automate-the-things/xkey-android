@@ -16,6 +16,11 @@ ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 HELPER="${ROOT}/scripts/e2eprobe-args.sh"
 T=$(mktemp -d)
 trap 'rm -rf "${T}"' EXIT
+# The scripts under test cd -P and log the physical working directory; a
+# TMPDIR reached through a symlink would leave that link in T and every path
+# assertion would compare two spellings of one directory. Use T's physical
+# path throughout.
+T=$(cd -P "${T}" && pwd)
 FAILED=0
 CHECKS=0
 
@@ -524,7 +529,11 @@ check "(k) make e2e-setup from a directory ending in a newline: the pasted probe
 # not this run's to remove.
 KEEP=$(mktemp -d "${ROOT}/xk-e2e-rel.XXXXXX")
 touch "${KEEP}/work"
+# Save the fixture paths: rm_rel_tops empties REL_TOPS.
+REL_FIXTURES=("${ROOT}/${REL_TOPS[0]}" "${ROOT}/${REL_TOPS[1]}")
 rm_rel_tops
+check "(k) relative GOXKMS fixtures: the cleanup removes both fixture trees" \
+	eq "$([ -e "${REL_FIXTURES[0]}" ] || [ -L "${REL_FIXTURES[0]}" ] || echo 0)|$([ -e "${REL_FIXTURES[1]}" ] || [ -L "${REL_FIXTURES[1]}" ] || echo 1)" "0|1"
 check "(k) relative GOXKMS fixtures: the cleanup leaves other work under a like name" \
 	eq "$([ -e "${KEEP}/work" ] && echo kept)" kept
 rm -rf "${KEEP:?}"
@@ -595,6 +604,28 @@ check "(g) Makefile: goxkey-layout passes \$GOXKMS as a quoted shell variable" \
 check "(g) Makefile: the probe hint passes \$GOXKMS as a quoted shell variable" \
 	lacks "${probe_hint}" '$(GOXKMS)'
 check "(g) Makefile: lint-gates lists e2eprobe-args-test" has " ${gates#lint-gates:} " " e2eprobe-args-test "
+
+# Run every check once more with TMPDIR reached through a symlink: the
+# scripts under test log physical cd -P paths, so the fixture root must be
+# resolved to its physical path for the (i)/(j)/(k) path checks to hold. The
+# link and its target live under T, so the EXIT trap removes them.
+symlink_tmp_run() {
+	local real link line rc=0
+	real=$(mktemp -d "${T}/tmpreal.XXXXXX") || return 1
+	link="${T}/tmplink"
+	ln -s "${real}" "${link}" || return 1
+	E2EPROBE_ARGS_SYMLINK_TMP=1 TMPDIR="${link}" bash "${BASH_SOURCE[0]}" \
+		> "${T}/symlink-run" 2>&1 || rc=$?
+	while IFS= read -r line; do
+		case ${line} in
+		'FAIL '*) echo "  symlinked TMPDIR: ${line}" ;;
+		esac
+	done < "${T}/symlink-run"
+	return "${rc}"
+}
+if [ -z "${E2EPROBE_ARGS_SYMLINK_TMP:-}" ]; then
+	check "(i) TMPDIR through a symlink: every check passes" symlink_tmp_run
+fi
 
 if [ "${FAILED}" != 0 ]; then
 	echo "e2eprobe-args-test: FAILED (${FAILED} of ${CHECKS} checks)"
