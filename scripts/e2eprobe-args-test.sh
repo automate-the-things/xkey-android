@@ -373,6 +373,13 @@ setup() {
 	CALLED=''
 	[ ! -f "${CALLS}" ] || CALLED=$(< "${CALLS}")
 }
+# mk_probe_hint: the probe command e2e-setup printed in OUT, as pasted.
+mk_probe_hint() {
+	local line
+	while IFS= read -r line; do
+		[[ ${line} != *cmd/e2eprobe* ]] || printf '%s' "${line#  }"
+	done <<< "${OUT}"
+}
 
 setup "${T}/home" -- e2e-setup
 check "(j) make e2e-setup, default checkout: runs" eq "${RC}" 0
@@ -381,7 +388,13 @@ check "(j) make e2e-setup, default checkout: the probe hint cds to ~/sources/go-
 setup "${T}/home-empty" GOXKMS="${SPACED}" -- e2e-setup
 check "(j) make e2e-setup, exported GOXKMS: runs" eq "${RC}" 0
 check "(j) make e2e-setup, exported GOXKMS: the probe hint cds to it" \
-	has "${OUT}" "cd ${SPACED} && go run ./cmd/e2eprobe"
+	has "${OUT}" "cd $(printf '%q' "${SPACED}") && go run ./cmd/e2eprobe"
+check "(j) make e2e-setup, exported GOXKMS: the pasted probe hint runs the probe in it" \
+	eq "$(paste_hint "$(mk_probe_hint)")" "${SPACED}|run ./cmd/e2eprobe localhost:8444"
+setup "${T}/home-empty" -- GOXKMS="${SPACED}" e2e-setup
+check "(j) make e2e-setup, command-line GOXKMS: runs" eq "${RC}" 0
+check "(j) make e2e-setup, command-line GOXKMS: the pasted probe hint runs the probe in it" \
+	eq "$(paste_hint "$(mk_probe_hint)")" "${SPACED}|run ./cmd/e2eprobe localhost:8444"
 check "(j) make e2e-setup, exported GOXKMS: the helper reads it" \
 	has "${OUT}" "go run ./cmd/e2eprobe $("${HELPER}" "${SPACED}" localhost:8444)"
 check "(j) make e2e-setup, exported GOXKMS: sets up the device" \
@@ -409,6 +422,26 @@ setup "${T}/home-empty" GOXKMS="${ODD}" -- e2e-setup-usb
 check "(k) make e2e-setup-usb, quote and \$(...) in GOXKMS: runs" eq "${RC}" 0
 check "(k) make e2e-setup-usb, quote and \$(...) in GOXKMS: runs nothing" \
 	eq "$([ -e "${T}/pwned" ] || [ -e "${T}/pwned2" ] && echo ran)" ''
+setup "${T}/home-empty" GOXKMS="${ODD}" -- e2e-setup
+check "(k) make e2e-setup, quote and \$(...) in GOXKMS: runs" eq "${RC}" 0
+check "(k) make e2e-setup, quote and \$(...) in GOXKMS: the pasted probe hint runs the probe in it" \
+	eq "$(paste_hint "$(mk_probe_hint)")" "${ODD}|run ./cmd/e2eprobe localhost:8444"
+check "(k) make e2e-setup, quote and \$(...) in GOXKMS: the hint and its paste run nothing else" \
+	eq "$([ -e "${T}/pwned" ] || [ -e "${T}/pwned2" ] && echo ran)" ''
+# The same path as a make command-line argument: make keeps it literal.
+mk "${T}/home-empty" -- GOXKMS="${ODD}" goxkey-layout
+check "(k) make goxkey-layout GOXKMS=<quote and \$(...)>: passes" eq "${RC}" 0
+check "(k) make goxkey-layout GOXKMS=<quote and \$(...)>: runs nothing" \
+	eq "$([ -e "${T}/pwned" ] || [ -e "${T}/pwned2" ] && echo ran)" ''
+setup "${T}/home-empty" -- GOXKMS="${ODD}" e2e-setup
+check "(k) make e2e-setup GOXKMS=<quote and \$(...)>: runs" eq "${RC}" 0
+check "(k) make e2e-setup GOXKMS=<quote and \$(...)>: the pasted probe hint runs the probe in it" \
+	eq "$(paste_hint "$(mk_probe_hint)")" "${ODD}|run ./cmd/e2eprobe localhost:8444"
+check "(k) make e2e-setup GOXKMS=<quote and \$(...)>: runs nothing" \
+	eq "$([ -e "${T}/pwned" ] || [ -e "${T}/pwned2" ] && echo ran)" ''
+mk "${T}/home-empty" -- GOXKMS="${T}/dollar/\$(HOME)" goxkey-layout
+check "(k) make goxkey-layout GOXKMS=<\$(HOME)>: checks the literal path" \
+	has "${ERR}" "${T}/dollar/\$(HOME)/go.mod is missing"
 mk "${T}/home-empty" GOXKMS="${T}/odd/q\"uote" -- goxkey-layout
 check "(k) make goxkey-layout, quote in an invalid GOXKMS: names it" \
 	has "${ERR}" "${T}/odd/q\"uote/go.mod is missing"

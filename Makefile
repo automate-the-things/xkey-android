@@ -35,6 +35,11 @@ GRADLEW ?= ./gradlew
 GRADLE := $(GRADLEW)$(if $(filter true,$(GRADLE_OFFLINE)), --offline)
 # The go-xkey desktop checkout the developer scripts build the conformance probe from.
 GOXKMS ?= $(HOME)/sources/go-xkey
+# A command-line GOXKMS=... is a recursively expanded variable: make would
+# expand any $(...) or $$ in the path before exporting it. Keep it literal.
+ifeq ($(origin GOXKMS),command line)
+override GOXKMS := $(value GOXKMS)
+endif
 # Recipes read the checkout path as $$GOXKMS, a quoted shell variable, never as
 # $(GOXKMS) pasted into recipe text: see goxkey-layout.
 export GOXKMS
@@ -484,7 +489,7 @@ e2e-setup: goxkey-layout ## Configure a connected device/emulator for the go-xke
 	@$(MAKE) --no-print-directory e2e-device
 	@echo ""
 	@echo "Now launch the app and switch BLE on, then run:"
-	@echo "  cd $$GOXKMS && go run ./cmd/e2eprobe $$(./scripts/e2eprobe-args.sh "$$GOXKMS" localhost:8444)"
+	@printf '  cd %s && go run ./cmd/e2eprobe %s\n' "$$(bash -c 'printf %q "$$1"' goxkms "$$GOXKMS")" "$$(./scripts/e2eprobe-args.sh "$$GOXKMS" localhost:8444)"
 	@echo "Approve the pairing dialog on the device when it appears."
 
 e2e-setup-usb: goxkey-layout ## Configure a connected test device for the conformance probe over USB (accessory mode; native USB on, no adb forward)
