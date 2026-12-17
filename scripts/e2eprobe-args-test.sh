@@ -410,9 +410,10 @@ for target in e2e-setup e2e-setup-usb; do
 	check "(k) ${target}, MAKEFLAGS=-j8, no default checkout: neither Gradle nor adb runs" eq "${CALLED}" ''
 done
 
-# A checkout whose name holds a double quote and shell substitutions: the check
-# gets it as one argument and nothing in it runs.
-ODD="${T}/odd/q\"uote \$(touch ${T}/pwned) \`touch ${T}/pwned2\`/go-xkey"
+# A checkout whose name holds a double quote, a literal $$ and shell
+# substitutions: the check gets it as one argument, nothing in it runs, and
+# make keeps the $$ (a make command-line value too) rather than collapsing it.
+ODD="${T}/odd/q\"uote d\$\$ \$(touch ${T}/pwned) \`touch ${T}/pwned2\`/go-xkey"
 goxkey_tree "${ODD}"
 mk "${T}/home-empty" GOXKMS="${ODD}" -- goxkey-layout
 check "(k) make goxkey-layout, quote and \$(...) in GOXKMS: passes" eq "${RC}" 0
