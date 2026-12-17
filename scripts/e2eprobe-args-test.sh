@@ -5,7 +5,10 @@
 # fake old and new probe sources, scripts/goxkey-layout.sh against fake go-xkey
 # and go-xkms trees, and that dev-interactive.sh and e2e-setup use both; then
 # runs dev-interactive.sh against a fake adb, gradlew and go, and make's
-# goxkey-layout and e2e-setup, on the default checkout and a GOXKMS override.
+# goxkey-layout and e2e-setup, on the default checkout and a GOXKMS override;
+# then (k) the setup targets against a stubbed Gradle and adb: under -j an
+# invalid checkout stops them before either runs, a checkout path holding a
+# quote or $(...) is data, and e2e-device(-usb) need no checkout.
 # `make e2eprobe-args-test`.
 set -euo pipefail
 
@@ -345,14 +348,82 @@ mk "${T}/home" GOXKMS="${T}/emptydir" -- goxkey-layout
 check "(j) make goxkey-layout, exported GOXKMS: checks it, not the default" \
 	has "${ERR}" "${T}/emptydir/go.mod is missing"
 
-mk "${T}/home" -- -n e2e-setup
+# Stubbed Gradle and adb: each call appends a line to ${CALLS}; adb lists one
+# ready device. A setup target runs for real against them, offline.
+STUB="${T}/stub"
+CALLS="${T}/calls"
+mkdir -p "${STUB}"
+printf '#!/usr/bin/env bash\necho "gradle $*" >> "%s"\n' "${CALLS}" > "${STUB}/gradlew"
+printf '#!/usr/bin/env bash\necho "adb $*" >> "%s"\n[ "$1" != devices ] || printf "List of devices attached\\nemulator-5554\\tdevice\\n"\n' \
+	"${CALLS}" > "${STUB}/adb"
+chmod +x "${STUB}/gradlew" "${STUB}/adb"
+STUBS=(ADB="${STUB}/adb" GRADLEW="${STUB}/gradlew")
+# setup <home> [NAME=VALUE...] -- <make args>: mk with the stubs; sets CALLED.
+setup() {
+	rm -f "${CALLS}"
+	local home=$1
+	shift
+	local envs=()
+	while [ "$1" != -- ]; do
+		envs+=("$1")
+		shift
+	done
+	shift
+	mk "${home}" "${envs[@]}" -- "${STUBS[@]}" "$@"
+	CALLED=''
+	[ ! -f "${CALLS}" ] || CALLED=$(< "${CALLS}")
+}
+
+setup "${T}/home" -- e2e-setup
+check "(j) make e2e-setup, default checkout: runs" eq "${RC}" 0
 check "(j) make e2e-setup, default checkout: the probe hint cds to ~/sources/go-xkey" \
 	has "${OUT}" "cd ${DEFAULT} && go run ./cmd/e2eprobe"
-mk "${T}/home" GOXKMS="${T}/goxkey" -- -n e2e-setup
+setup "${T}/home-empty" GOXKMS="${SPACED}" -- e2e-setup
+check "(j) make e2e-setup, exported GOXKMS: runs" eq "${RC}" 0
 check "(j) make e2e-setup, exported GOXKMS: the probe hint cds to it" \
-	has "${OUT}" "cd ${T}/goxkey && go run ./cmd/e2eprobe"
+	has "${OUT}" "cd ${SPACED} && go run ./cmd/e2eprobe"
 check "(j) make e2e-setup, exported GOXKMS: the helper reads it" \
-	has "${OUT}" "scripts/e2eprobe-args.sh ${T}/goxkey localhost:8444"
+	has "${OUT}" "go run ./cmd/e2eprobe $("${HELPER}" "${SPACED}" localhost:8444)"
+check "(j) make e2e-setup, exported GOXKMS: sets up the device" \
+	has "${CALLED}" "TcpHsmSettingEnabler"
+
+# ---- (k) setup targets: validation first under -j, paths are data, device-only path ----
+for target in e2e-setup e2e-setup-usb; do
+	setup "${T}/home" GOXKMS="${T}/emptydir" -- -j8 "${target}"
+	check "(k) make -j8 ${target}, invalid checkout: fails" eq "$((RC != 0))" 1
+	check "(k) make -j8 ${target}, invalid checkout: neither Gradle nor adb runs" eq "${CALLED}" ''
+	setup "${T}/home-empty" MAKEFLAGS=-j8 -- "${target}"
+	check "(k) ${target}, MAKEFLAGS=-j8, no default checkout: fails" eq "$((RC != 0))" 1
+	check "(k) ${target}, MAKEFLAGS=-j8, no default checkout: neither Gradle nor adb runs" eq "${CALLED}" ''
+done
+
+# A checkout whose name holds a double quote and shell substitutions: the check
+# gets it as one argument and nothing in it runs.
+ODD="${T}/odd/q\"uote \$(touch ${T}/pwned) \`touch ${T}/pwned2\`/go-xkey"
+goxkey_tree "${ODD}"
+mk "${T}/home-empty" GOXKMS="${ODD}" -- goxkey-layout
+check "(k) make goxkey-layout, quote and \$(...) in GOXKMS: passes" eq "${RC}" 0
+check "(k) make goxkey-layout, quote and \$(...) in GOXKMS: runs nothing" \
+	eq "$([ -e "${T}/pwned" ] || [ -e "${T}/pwned2" ] && echo ran)" ''
+setup "${T}/home-empty" GOXKMS="${ODD}" -- e2e-setup-usb
+check "(k) make e2e-setup-usb, quote and \$(...) in GOXKMS: runs" eq "${RC}" 0
+check "(k) make e2e-setup-usb, quote and \$(...) in GOXKMS: runs nothing" \
+	eq "$([ -e "${T}/pwned" ] || [ -e "${T}/pwned2" ] && echo ran)" ''
+mk "${T}/home-empty" GOXKMS="${T}/odd/q\"uote" -- goxkey-layout
+check "(k) make goxkey-layout, quote in an invalid GOXKMS: names it" \
+	has "${ERR}" "${T}/odd/q\"uote/go.mod is missing"
+
+# The device-only targets set up the phone for a probe run from go-xkms/xkey:
+# no desktop checkout is needed.
+setup "${T}/home-empty" -- e2e-device
+check "(k) make e2e-device, no checkout: runs" eq "${RC}" 0
+check "(k) make e2e-device: installs the test APK" has "${CALLED}" "gradle assembleDebugAndroidTest"
+check "(k) make e2e-device: turns TCP pairing on" has "${CALLED}" "TcpHsmSettingEnabler"
+check "(k) make e2e-device: forwards :8444" has "${CALLED}" "adb forward tcp:8444 tcp:8444"
+setup "${T}/home-empty" -- e2e-device-usb
+check "(k) make e2e-device-usb, no checkout: runs" eq "${RC}" 0
+check "(k) make e2e-device-usb: turns Native USB on" has "${CALLED}" "NativeUsbSettingEnabler"
+check "(k) make e2e-device-usb: forwards no port" lacks "${CALLED}" "forward"
 
 # ---- (g) the Makefile's e2e-setup hint and lint-gates ----
 MK=$(< "${ROOT}/Makefile")
@@ -381,12 +452,17 @@ while IFS= read -r line; do
 done <<< "${recipe}"
 check "(g) Makefile: e2e-setup prints a probe hint" has "${probe_hint}" "go run ./cmd/e2eprobe"
 check "(g) Makefile: the probe hint calls the helper" has "${probe_hint}" "scripts/e2eprobe-args.sh"
-check "(g) Makefile: e2e-setup checks the go-xkey layout before install" \
-	has "${setup_deps}" "e2e-setup: goxkey-layout install"
-check "(g) Makefile: e2e-setup-usb checks the go-xkey layout before install" \
-	has "${usb_deps}" "e2e-setup-usb: goxkey-layout install"
-check "(g) Makefile: goxkey-layout runs the check on \$(GOXKMS)" \
-	has "${layout_recipe}" './scripts/goxkey-layout.sh "$(GOXKMS)"'
+check "(g) Makefile: e2e-setup checks the go-xkey layout first" \
+	eq "${setup_deps%% }" "e2e-setup: goxkey-layout"
+check "(g) Makefile: e2e-setup sets up the device only after the check" \
+	has "${recipe}" '$(MAKE) --no-print-directory e2e-device'
+check "(g) Makefile: e2e-setup-usb checks the go-xkey layout first" \
+	eq "${usb_deps%% }" "e2e-setup-usb: goxkey-layout"
+check "(g) Makefile: GOXKMS reaches recipes through the environment" has "${MK}" $'\nexport GOXKMS\n'
+check "(g) Makefile: goxkey-layout passes \$GOXKMS as a quoted shell variable" \
+	has "${layout_recipe}" './scripts/goxkey-layout.sh "$$GOXKMS"'
+check "(g) Makefile: the probe hint passes \$GOXKMS as a quoted shell variable" \
+	lacks "${probe_hint}" '$(GOXKMS)'
 check "(g) Makefile: lint-gates lists e2eprobe-args-test" has " ${gates#lint-gates:} " " e2eprobe-args-test "
 
 if [ "${FAILED}" != 0 ]; then
