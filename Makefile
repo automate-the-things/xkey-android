@@ -250,7 +250,7 @@ image-tag-test: ## Test that the package index sums move the integration image t
 fetch-test: ## Test build/docker/devcontainer/fetch.sh, the image download helper, against a stubbed curl: the primary path, the GitHub API asset fallback among several assets, bad release JSON, API failures, checksum rejection, and redirects to a GitHub release (bash, offline)
 	./scripts/fetch-test.sh
 
-e2eprobe-args-test: ## Test scripts/e2eprobe-args.sh, the desktop probe's arguments, against old and new probe sources, scripts/goxkey-layout.sh against fake go-xkey and go-xkms trees, and that dev-interactive.sh and e2e-setup use both (bash, offline)
+e2eprobe-args-test: ## Test scripts/e2eprobe-args.sh, the desktop probe's arguments, against old and new probe sources, scripts/goxkey-layout.sh against fake go-xkey and go-xkms trees, and that dev-interactive.sh and e2e-setup use both, running each against the default go-xkey checkout and a GOXKMS override (bash, offline)
 	./scripts/e2eprobe-args-test.sh
 
 apt-retry-test: ## Test that every Dockerfile stage running apt-get has build/docker/devcontainer/apt-retries.conf, and that apt-get update with it recovers from HTTP 500s of a loopback stub mirror and still fails on one that always fails (bash, apt-get, java; offline, unprivileged)
