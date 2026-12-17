@@ -417,7 +417,18 @@ check "(k) make goxkey-layout, quote in an invalid GOXKMS: names it" \
 # no desktop checkout is needed.
 setup "${T}/home-empty" -- e2e-device
 check "(k) make e2e-device, no checkout: runs" eq "${RC}" 0
-check "(k) make e2e-device: installs the test APK" has "${CALLED}" "gradle assembleDebugAndroidTest"
+# Gradle's flags follow the caller (GRADLE_OFFLINE=true in CI adds --offline),
+# so match the task on a gradle line, not one exact command line.
+built=''
+while read -ra words; do
+	[ "${words[0]:-}" = gradle ] || continue
+	for w in "${words[@]:1}"; do
+		[ "${w}" != assembleDebugAndroidTest ] || built=yes
+	done
+done <<< "${CALLED}"
+check "(k) make e2e-device: builds the test APK" eq "${built}" yes
+check "(k) make e2e-device: installs the test APK" \
+	has "${CALLED}" "adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk"
 check "(k) make e2e-device: turns TCP pairing on" has "${CALLED}" "TcpHsmSettingEnabler"
 check "(k) make e2e-device: forwards :8444" has "${CALLED}" "adb forward tcp:8444 tcp:8444"
 setup "${T}/home-empty" -- e2e-device-usb
