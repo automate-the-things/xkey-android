@@ -28,6 +28,10 @@ while [ $# -gt 0 ]; do
   shift
 done
 
+# The probe and the pairing command below build from $GOXKMS's go-xkey layout:
+# fail now, before the emulator boots, when it is not there.
+"$APP_DIR/scripts/goxkey-layout.sh" "$GOXKMS"
+
 say() { printf '\n\033[1;36m==> %s\033[0m\n' "$*"; }
 
 # 1) Emulator -------------------------------------------------------------
