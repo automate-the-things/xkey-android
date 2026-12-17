@@ -101,12 +101,14 @@ if $RUN_E2E; then
   /tmp/xkey-e2eprobe "${PROBE_ARGS[@]}" || echo "   (E2E reported failures — see above)"
 fi
 
+# The hints are commands to paste: shell-escape the directory, which may hold spaces.
+GOXKMS_Q="$(printf '%q' "$GOXKMS")"
 cat <<EOF
 
 ────────────────────────────────────────────────────────────────────────
 Interactive session ready. The phone's pairing server is at localhost:$PORT.
-  • Scripted full-flow probe : cd $GOXKMS && go run ./cmd/e2eprobe ${PROBE_ARGS[*]}
-  • Real desktop pairing     : cd $GOXKMS && go run ./cmd/xkey device pair
+  • Scripted full-flow probe : cd $GOXKMS_Q && go run ./cmd/e2eprobe ${PROBE_ARGS[*]}
+  • Real desktop pairing     : cd $GOXKMS_Q && go run ./cmd/xkey device pair
   • App logs                 : $ADB logcat | grep -i xkey
   • Stop the emulator        : $ADB emu kill
 ────────────────────────────────────────────────────────────────────────

@@ -190,7 +190,7 @@ check "(f) dev-interactive.sh: the helper is called on \$GOXKMS" \
 check "(f) dev-interactive.sh: the probe runs with the helper's arguments" \
 	has "${DEV}" '/tmp/xkey-e2eprobe "${PROBE_ARGS[@]}"'
 check "(f) dev-interactive.sh: the closing hint uses the helper's arguments" \
-	has "${DEV}" 'Scripted full-flow probe : cd $GOXKMS && go run ./cmd/e2eprobe ${PROBE_ARGS[*]}'
+	has "${DEV}" 'Scripted full-flow probe : cd $GOXKMS_Q && go run ./cmd/e2eprobe ${PROBE_ARGS[*]}'
 
 n=0 layout_at=0 build_at=0 go_cmds='' outside=''
 go_pkg_re='go (build|run) [^.]*(\./[^ )]*)'
@@ -212,6 +212,87 @@ check "(f) dev-interactive.sh: the layout check comes before the probe build" \
 	eq "$((layout_at > 0 && build_at > layout_at))" 1
 check "(f) dev-interactive.sh: the pairing command runs ./cmd/xkey" has "${go_cmds}" "./cmd/xkey "
 check "(f) dev-interactive.sh: every Go command builds a path the check requires" eq "${outside}" ""
+
+# ---- (i) scripts/dev-interactive.sh run offline against fakes ----
+# A copy of the app's scripts with a fake gradlew, a fake SDK adb that reports
+# one device listening on :8444, and fake go and sleep on PATH: the script runs
+# end to end with --no-e2e, and the fake go logs its directory and arguments.
+APP="${T}/app"
+mkdir -p "${APP}/scripts" "${T}/sdk/platform-tools" "${T}/bin"
+cp "${ROOT}/scripts/dev-interactive.sh" "${ROOT}/scripts/goxkey-layout.sh" \
+	"${ROOT}/scripts/e2eprobe-args.sh" "${APP}/scripts/"
+printf '#!/bin/sh\nexit 0\n' > "${APP}/gradlew"
+cat > "${T}/sdk/platform-tools/adb" << 'ADB'
+#!/bin/sh
+case "$*" in
+devices) printf 'List of devices attached\nemulator-5554\tdevice\n' ;;
+"shell wm size") echo 'Physical size: 1080x2400' ;;
+*/proc/net/tcp*) echo '   0: 0100007F:20FC 00000000:0000 0A' ;;
+esac
+exit 0
+ADB
+cat > "${T}/bin/go" << 'GO'
+#!/bin/sh
+printf '%s|%s\n' "${PWD}" "$*" >> "${GOLOG}"
+GO
+printf '#!/bin/sh\nexit 0\n' > "${T}/bin/sleep"
+chmod +x "${APP}/gradlew" "${T}/sdk/platform-tools/adb" "${T}/bin/go" "${T}/bin/sleep"
+export GOLOG="${T}/go.log"
+FAKE_PATH="${T}/bin:${PATH}"
+
+# goxkey_tree <dir>: a fake go-xkey checkout.
+goxkey_tree() {
+	mkdir -p "$1/cmd/e2eprobe" "$1/cmd/xkey"
+	printf 'module example.com/go-xkey\n' > "$1/go.mod"
+	printf 'package main\n\nfunc main() {}\n' > "$1/cmd/e2eprobe/main.go"
+	printf 'package main\n\nfunc main() {}\n' > "$1/cmd/xkey/main.go"
+}
+
+# dev <home> [NAME=VALUE...]: dev-interactive.sh --no-e2e with HOME=<home>,
+# GOXKMS unset unless given; sets RC, OUT, ERR, GOCALLS and the two hints the
+# script prints, PAIR_HINT and PROBE_HINT (the command after the label).
+dev() {
+	local home=$1 line
+	shift
+	RC=0
+	: > "${GOLOG}"
+	env -u GOXKMS -u ANDROID_HOME HOME="${home}" ANDROID_SDK_ROOT="${T}/sdk" \
+		PATH="${FAKE_PATH}" "$@" bash "${APP}/scripts/dev-interactive.sh" --no-e2e \
+		> "${T}/out" 2> "${T}/err" || RC=$?
+	OUT=$(< "${T}/out")
+	ERR=$(< "${T}/err")
+	GOCALLS=$(< "${GOLOG}")
+	PAIR_HINT='' PROBE_HINT=''
+	while IFS= read -r line; do
+		case ${line} in
+		*'Real desktop pairing'*) PAIR_HINT=${line#*: } ;;
+		*'Scripted full-flow probe'*) PROBE_HINT=${line#*: } ;;
+		esac
+	done <<< "${OUT}"
+}
+
+# paste <command>: runs a printed hint as a developer pasting it would, from
+# another directory; prints what the fake go logged.
+paste_hint() {
+	: > "${GOLOG}"
+	(cd "${T}" && PATH="${FAKE_PATH}" bash -c "$1") > /dev/null 2>&1 || true
+	cat "${GOLOG}"
+}
+
+# An exported GOXKMS override whose path holds spaces.
+SPACED="${T}/Work Trees/go-xkey"
+goxkey_tree "${SPACED}"
+mkdir -p "${T}/home-empty"
+dev "${T}/home-empty" GOXKMS="${SPACED}"
+check "(i) dev-interactive.sh, GOXKMS with spaces: runs" eq "${RC}" 0
+check "(i) dev-interactive.sh, GOXKMS with spaces: the probe builds in GOXKMS" \
+	eq "${GOCALLS}" "${SPACED}|build -o /tmp/xkey-e2eprobe ./cmd/e2eprobe"
+check "(i) dev-interactive.sh, GOXKMS with spaces: the pairing hint escapes the path" \
+	eq "${PAIR_HINT}" "cd $(printf '%q' "${SPACED}") && go run ./cmd/xkey device pair"
+check "(i) dev-interactive.sh, GOXKMS with spaces: the pasted pairing hint runs ./cmd/xkey in GOXKMS" \
+	eq "$(paste_hint "${PAIR_HINT}")" "${SPACED}|run ./cmd/xkey device pair"
+check "(i) dev-interactive.sh, GOXKMS with spaces: the pasted probe hint runs the probe in GOXKMS" \
+	eq "$(paste_hint "${PROBE_HINT}")" "${SPACED}|run ./cmd/e2eprobe localhost:8444"
 
 # ---- (g) the Makefile's e2e-setup hint and lint-gates ----
 MK=$(< "${ROOT}/Makefile")
