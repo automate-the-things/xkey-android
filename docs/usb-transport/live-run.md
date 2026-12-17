@@ -55,9 +55,10 @@ difference in the results.
    debugging prompt on the phone.
 2. From this repository's root, at the commit under test:
    ```bash
-   make e2e-setup-usb
+   make e2e-device-usb
    ```
-   It installs both APKs and runs `NativeUsbSettingEnabler`, which turns on
+   It needs no desktop checkout (`make e2e-setup-usb` does the same after
+   checking a go-xkey checkout at `GOXKMS`). It installs both APKs and runs `NativeUsbSettingEnabler`, which turns on
    Native USB Mode through `UsbHsmSettingsRepository.setNativeUsbEnabled` (an
    audited write) and sets user verification to Disabled for the run, as
    `make e2e-setup` does for TCP. It forwards no port.
