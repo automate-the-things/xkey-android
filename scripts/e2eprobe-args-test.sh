@@ -442,6 +442,28 @@ check "(k) make e2e-setup GOXKMS=<quote and \$(...)>: runs nothing" \
 mk "${T}/home-empty" -- GOXKMS="${T}/dollar/\$(HOME)" goxkey-layout
 check "(k) make goxkey-layout GOXKMS=<\$(HOME)>: checks the literal path" \
 	has "${ERR}" "${T}/dollar/\$(HOME)/go.mod is missing"
+# A relative checkout resolves from make's directory (ROOT): the printed probe
+# command anchors it there, so the paste neither reads a leading '-' as a cd
+# option nor follows CDPATH to a decoy checkout of the same relative name.
+REL_TOPS=("-xk-e2e-rel-$$" "xk-e2e-rel-$$")
+rm -rf "${ROOT:?}/${REL_TOPS[0]}" "${ROOT:?}/${REL_TOPS[1]}"
+trap 'rm -rf "${T}" "${ROOT:?}/${REL_TOPS[0]}" "${ROOT:?}/${REL_TOPS[1]}"' EXIT
+ROOT_P=$(cd "${ROOT}" && pwd -P)
+for rel in "${REL_TOPS[0]}/work trees/go-xkey" "${REL_TOPS[1]}/go-xkey"; do
+	goxkey_tree "${ROOT}/${rel}"
+	goxkey_tree "${T}/decoy/${rel}"
+	setup "${T}/home-empty" GOXKMS="${rel}" -- e2e-setup
+	check "(k) make e2e-setup, relative GOXKMS ${rel}: runs" eq "${RC}" 0
+	check "(k) make e2e-setup, relative GOXKMS ${rel}: the probe hint cds to the absolute checkout" \
+		has "${OUT}" "cd $(printf '%q' "${ROOT_P}/${rel}") && go run ./cmd/e2eprobe"
+	check "(k) make e2e-setup, relative GOXKMS ${rel}: the pasted probe hint, CDPATH set, runs the probe in it" \
+		eq "$(CDPATH="${T}/decoy" paste_hint "$(mk_probe_hint)")" "${ROOT_P}/${rel}|run ./cmd/e2eprobe localhost:8444"
+	setup "${T}/home-empty" -- GOXKMS="${rel}" e2e-setup
+	check "(k) make e2e-setup GOXKMS=${rel}: the pasted probe hint runs the probe in it" \
+		eq "$(paste_hint "$(mk_probe_hint)")" "${ROOT_P}/${rel}|run ./cmd/e2eprobe localhost:8444"
+done
+rm -rf "${ROOT:?}/${REL_TOPS[0]}" "${ROOT:?}/${REL_TOPS[1]}"
+
 mk "${T}/home-empty" GOXKMS="${T}/odd/q\"uote" -- goxkey-layout
 check "(k) make goxkey-layout, quote in an invalid GOXKMS: names it" \
 	has "${ERR}" "${T}/odd/q\"uote/go.mod is missing"

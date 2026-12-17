@@ -484,12 +484,15 @@ e2e-device-usb: install ## Configure a connected test device for a conformance p
 # e2e-setup and e2e-setup-usb are for the probe that builds from $$GOXKMS: the
 # layout check is their only prerequisite and the device setup runs in a
 # sub-make from the recipe, so even under make -j (or -j in MAKEFLAGS) Gradle
-# and adb start only after the check has passed.
+# and adb start only after the check has passed. The printed probe command
+# anchors a relative $$GOXKMS to make's working directory, where the check and
+# the argument helper resolved it, so the pasted cd neither reads a leading '-'
+# as an option nor follows CDPATH to another checkout.
 e2e-setup: goxkey-layout ## Configure a connected device/emulator for the go-xkey conformance probe
 	@$(MAKE) --no-print-directory e2e-device
 	@echo ""
 	@echo "Now launch the app and switch BLE on, then run:"
-	@printf '  cd %s && go run ./cmd/e2eprobe %s\n' "$$(bash -c 'printf %q "$$1"' goxkms "$$GOXKMS")" "$$(./scripts/e2eprobe-args.sh "$$GOXKMS" localhost:8444)"
+	@printf '  cd %s && go run ./cmd/e2eprobe %s\n' "$$(bash -c 'case $$1 in /*) ;; *) set -- "$$(pwd -P)/$$1" ;; esac; printf %q "$$1"' goxkms "$$GOXKMS")" "$$(./scripts/e2eprobe-args.sh "$$GOXKMS" localhost:8444)"
 	@echo "Approve the pairing dialog on the device when it appears."
 
 e2e-setup-usb: goxkey-layout ## Configure a connected test device for the conformance probe over USB (accessory mode; native USB on, no adb forward)
