@@ -290,8 +290,6 @@ paste_hint() {
 }
 
 # An exported GOXKMS override whose path holds spaces.
-check "(i) the fixture root is physical, so a TMPDIR through a symlink matches the logged cd -P paths" \
-	eq "${T}" "$(cd -P "${T}" && pwd)"
 SPACED="${T}/Work Trees/go-xkey"
 goxkey_tree "${SPACED}"
 mkdir -p "${T}/home-empty"
@@ -606,6 +604,28 @@ check "(g) Makefile: goxkey-layout passes \$GOXKMS as a quoted shell variable" \
 check "(g) Makefile: the probe hint passes \$GOXKMS as a quoted shell variable" \
 	lacks "${probe_hint}" '$(GOXKMS)'
 check "(g) Makefile: lint-gates lists e2eprobe-args-test" has " ${gates#lint-gates:} " " e2eprobe-args-test "
+
+# Run every check once more with TMPDIR reached through a symlink: the
+# scripts under test log physical cd -P paths, so the fixture root must be
+# resolved to its physical path for the (i)/(j)/(k) path checks to hold. The
+# link and its target live under T, so the EXIT trap removes them.
+symlink_tmp_run() {
+	local real link line rc=0
+	real=$(mktemp -d "${T}/tmpreal.XXXXXX") || return 1
+	link="${T}/tmplink"
+	ln -s "${real}" "${link}" || return 1
+	E2EPROBE_ARGS_SYMLINK_TMP=1 TMPDIR="${link}" bash "${BASH_SOURCE[0]}" \
+		> "${T}/symlink-run" 2>&1 || rc=$?
+	while IFS= read -r line; do
+		case ${line} in
+		'FAIL '*) echo "  symlinked TMPDIR: ${line}" ;;
+		esac
+	done < "${T}/symlink-run"
+	return "${rc}"
+}
+if [ -z "${E2EPROBE_ARGS_SYMLINK_TMP:-}" ]; then
+	check "(i) TMPDIR through a symlink: every check passes" symlink_tmp_run
+fi
 
 if [ "${FAILED}" != 0 ]; then
 	echo "e2eprobe-args-test: FAILED (${FAILED} of ${CHECKS} checks)"
