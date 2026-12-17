@@ -28,6 +28,10 @@ while [ $# -gt 0 ]; do
   shift
 done
 
+# The probe and the pairing command below build from $GOXKMS's go-xkey layout:
+# fail now, before the emulator boots, when it is not there.
+"$APP_DIR/scripts/goxkey-layout.sh" "$GOXKMS"
+
 say() { printf '\n\033[1;36m==> %s\033[0m\n' "$*"; }
 
 # 1) Emulator -------------------------------------------------------------
@@ -97,12 +101,14 @@ if $RUN_E2E; then
   /tmp/xkey-e2eprobe "${PROBE_ARGS[@]}" || echo "   (E2E reported failures — see above)"
 fi
 
+# The hints are commands to paste: shell-escape the directory, which may hold spaces.
+GOXKMS_Q="$(printf '%q' "$GOXKMS")"
 cat <<EOF
 
 ────────────────────────────────────────────────────────────────────────
 Interactive session ready. The phone's pairing server is at localhost:$PORT.
-  • Scripted full-flow probe : cd $GOXKMS && go run ./cmd/e2eprobe ${PROBE_ARGS[*]}
-  • Real desktop pairing     : cd $GOXKMS && go run ./cmd/xkey device pair
+  • Scripted full-flow probe : cd $GOXKMS_Q && go run ./cmd/e2eprobe ${PROBE_ARGS[*]}
+  • Real desktop pairing     : cd $GOXKMS_Q && go run ./cmd/xkey device pair
   • App logs                 : $ADB logcat | grep -i xkey
   • Stop the emulator        : $ADB emu kill
 ────────────────────────────────────────────────────────────────────────
