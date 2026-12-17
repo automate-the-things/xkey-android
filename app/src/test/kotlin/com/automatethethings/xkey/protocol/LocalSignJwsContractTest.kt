@@ -37,6 +37,7 @@ import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkObject
 import io.mockk.mockkStatic
+import io.mockk.verify
 import java.io.ByteArrayOutputStream
 import java.math.BigInteger
 import java.security.AlgorithmParameters
@@ -136,8 +137,13 @@ class LocalSignJwsContractTest {
         every { keystore.soleKind(any()) } returns UserKeyKind.GENERAL
         every { keystore.exportKind(any()) } returns UserKeyKind.GENERAL
         every { keystore.rowKeyKind(any(), any(), any(), any()) } returns UserKeyKind.GENERAL
-        every { keystore.publicKeyDERAt(any(), any()) } returns der
-        every { keystore.getPublicKeyDER(KEY, any(), any()) } returns der
+        // The fixture key answers only for this general key's alias and kind:
+        // a handler that asked for another kind (or alias) gets no key, so the
+        // contract cannot pass on a key the desktop could not verify with.
+        every { keystore.publicKeyDERAt(any(), any()) } returns null
+        every { keystore.publicKeyDERAt(alias, any()) } returns der
+        every { keystore.getPublicKeyDER(any(), any(), any()) } returns null
+        every { keystore.getPublicKeyDER(KEY, UserKeyKind.GENERAL, any()) } returns der
         every { keystore.generalKeyExists(KEY) } returns true
         every { keystore.hasSoftwareEd25519Key(any()) } returns false
         every { keystore.pqcSoftwareKeyRequiresUserAuth(KEY, any()) } returns false
@@ -195,6 +201,11 @@ class LocalSignJwsContractTest {
         // The desktop builds the proof's jwk from it.
         assertEquals(32, coordinate(key.w.affineX).size)
         assertEquals(32, coordinate(key.w.affineY).size)
+        // The export reads the general key, never another kind's key.
+        verify { keystore.getPublicKeyDER(KEY, UserKeyKind.GENERAL, any()) }
+        verify(exactly = 0) {
+            keystore.getPublicKeyDER(any(), match { it != UserKeyKind.GENERAL }, any())
+        }
     }
 
     @Test(timeout = 60_000)
