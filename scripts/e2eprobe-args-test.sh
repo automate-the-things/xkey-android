@@ -195,7 +195,7 @@ check "(f) dev-interactive.sh: the helper is called on \$GOXKMS" \
 check "(f) dev-interactive.sh: the probe runs with the helper's arguments" \
 	has "${DEV}" '/tmp/xkey-e2eprobe "${PROBE_ARGS[@]}"'
 check "(f) dev-interactive.sh: the closing hint uses the helper's arguments" \
-	has "${DEV}" 'Scripted full-flow probe : cd $GOXKMS_Q && go run ./cmd/e2eprobe ${PROBE_ARGS[*]}'
+	has "${DEV}" 'Scripted full-flow probe : cd -P $GOXKMS_Q && go run ./cmd/e2eprobe ${PROBE_ARGS[*]}'
 
 n=0 layout_at=0 build_at=0 go_cmds='' outside=''
 go_pkg_re='go (build|run) [^.]*(\./[^ )]*)'
@@ -293,7 +293,7 @@ check "(i) dev-interactive.sh, GOXKMS with spaces: runs" eq "${RC}" 0
 check "(i) dev-interactive.sh, GOXKMS with spaces: the probe builds in GOXKMS" \
 	eq "${GOCALLS}" "${SPACED}|build -o /tmp/xkey-e2eprobe ./cmd/e2eprobe"
 check "(i) dev-interactive.sh, GOXKMS with spaces: the pairing hint escapes the path" \
-	eq "${PAIR_HINT}" "cd $(printf '%q' "${SPACED}") && go run ./cmd/xkey device pair"
+	eq "${PAIR_HINT}" "cd -P $(printf '%q' "${SPACED}") && go run ./cmd/xkey device pair"
 check "(i) dev-interactive.sh, GOXKMS with spaces: the pasted pairing hint runs ./cmd/xkey in GOXKMS" \
 	eq "$(paste_hint "${PAIR_HINT}")" "${SPACED}|run ./cmd/xkey device pair"
 check "(i) dev-interactive.sh, GOXKMS with spaces: the pasted probe hint runs the probe in GOXKMS" \
@@ -307,7 +307,7 @@ check "(i) dev-interactive.sh, default checkout: runs" eq "${RC}" 0
 check "(i) dev-interactive.sh, default checkout: the probe builds in ~/sources/go-xkey" \
 	eq "${GOCALLS}" "${DEFAULT}|build -o /tmp/xkey-e2eprobe ./cmd/e2eprobe"
 check "(i) dev-interactive.sh, default checkout: the pairing hint runs ./cmd/xkey there" \
-	eq "${PAIR_HINT}" "cd ${DEFAULT} && go run ./cmd/xkey device pair"
+	eq "${PAIR_HINT}" "cd -P ${DEFAULT} && go run ./cmd/xkey device pair"
 check "(i) dev-interactive.sh, default checkout: the pasted pairing hint runs in it" \
 	eq "$(paste_hint "${PAIR_HINT}")" "${DEFAULT}|run ./cmd/xkey device pair"
 
@@ -317,6 +317,27 @@ check "(i) dev-interactive.sh, no default checkout: fails" eq "${RC}" 1
 check "(i) dev-interactive.sh, no default checkout: names the default path" \
 	has "${ERR}" "${T}/home-empty/sources/go-xkey/go.mod is missing"
 check "(i) dev-interactive.sh, no default checkout: builds nothing" eq "${GOCALLS}" ""
+
+# A relative GOXKMS through a symlink followed by '..', run from a work
+# directory: the check and the helper resolve link/.. through the filesystem,
+# so the build and both pasted hints must run in that tree, not in the
+# checkout beside 'link' that a logical cd would reach. All of it is under T.
+DEV_W="${T}/devrel/work"
+goxkey_tree "${DEV_W}/go-xkey"
+goxkey_tree "${T}/devrel/elsewhere/go-xkey"
+mkdir -p "${T}/devrel/elsewhere/sub"
+ln -s "${T}/devrel/elsewhere/sub" "${DEV_W}/link"
+DEV_CHECKED="$(cd -P "${T}" && pwd)/devrel/elsewhere/go-xkey"
+cd "${DEV_W}"
+dev "${T}/home-empty" GOXKMS=link/../go-xkey
+cd - > /dev/null
+check "(i) dev-interactive.sh, GOXKMS link/../go-xkey: runs" eq "${RC}" 0
+check "(i) dev-interactive.sh, GOXKMS link/../go-xkey: the probe builds in the checked tree" \
+	eq "${GOCALLS}" "${DEV_CHECKED}|build -o /tmp/xkey-e2eprobe ./cmd/e2eprobe"
+check "(i) dev-interactive.sh, GOXKMS link/../go-xkey: the pasted pairing hint runs in the checked tree" \
+	eq "$(paste_hint "${PAIR_HINT}")" "${DEV_CHECKED}|run ./cmd/xkey device pair"
+check "(i) dev-interactive.sh, GOXKMS link/../go-xkey: the pasted probe hint runs in the checked tree" \
+	eq "$(paste_hint "${PROBE_HINT}")" "${DEV_CHECKED}|run ./cmd/e2eprobe localhost:8444"
 
 # ---- (j) the Makefile's goxkey-layout and e2e-setup hint, run offline ----
 # mk <home> [NAME=VALUE...] -- <make args>: make in ROOT with HOME=<home> and
@@ -384,11 +405,11 @@ mk_probe_hint() {
 setup "${T}/home" -- e2e-setup
 check "(j) make e2e-setup, default checkout: runs" eq "${RC}" 0
 check "(j) make e2e-setup, default checkout: the probe hint cds to ~/sources/go-xkey" \
-	has "${OUT}" "cd ${DEFAULT} && go run ./cmd/e2eprobe"
+	has "${OUT}" "cd -P ${DEFAULT} && go run ./cmd/e2eprobe"
 setup "${T}/home-empty" GOXKMS="${SPACED}" -- e2e-setup
 check "(j) make e2e-setup, exported GOXKMS: runs" eq "${RC}" 0
 check "(j) make e2e-setup, exported GOXKMS: the probe hint cds to it" \
-	has "${OUT}" "cd $(printf '%q' "${SPACED}") && go run ./cmd/e2eprobe"
+	has "${OUT}" "cd -P $(printf '%q' "${SPACED}") && go run ./cmd/e2eprobe"
 check "(j) make e2e-setup, exported GOXKMS: the pasted probe hint runs the probe in it" \
 	eq "$(paste_hint "$(mk_probe_hint)")" "${SPACED}|run ./cmd/e2eprobe localhost:8444"
 setup "${T}/home-empty" -- GOXKMS="${SPACED}" e2e-setup
@@ -446,9 +467,21 @@ check "(k) make goxkey-layout GOXKMS=<\$(HOME)>: checks the literal path" \
 # A relative checkout resolves from make's directory (ROOT): the printed probe
 # command anchors it there, so the paste neither reads a leading '-' as a cd
 # option nor follows CDPATH to a decoy checkout of the same relative name.
-REL_TOPS=("-xk-e2e-rel-$$" "xk-e2e-rel-$$")
-rm -rf "${ROOT:?}/${REL_TOPS[0]}" "${ROOT:?}/${REL_TOPS[1]}"
-trap 'rm -rf "${T}" "${ROOT:?}/${REL_TOPS[0]}" "${ROOT:?}/${REL_TOPS[1]}"' EXIT
+# mktemp makes each top directory fresh for this run, so the cleanup removes
+# only what this run created, never existing work at a guessed name.
+REL_TOPS=()
+rm_rel_tops() {
+	local top
+	for top in "${REL_TOPS[@]}"; do
+		rm -rf "${ROOT:?}/${top:?}"
+	done
+	REL_TOPS=()
+}
+trap 'rm -rf "${T}"; rm_rel_tops' EXIT
+for prefix in -xk-e2e-rel xk-e2e-rel; do
+	top=$(mktemp -d "${ROOT}/${prefix}.XXXXXX") || exit 1
+	REL_TOPS+=("${top##*/}")
+done
 ROOT_P=$(cd "${ROOT}" && pwd -P)
 for rel in "${REL_TOPS[0]}/work trees/go-xkey" "${REL_TOPS[1]}/go-xkey"; do
 	goxkey_tree "${ROOT}/${rel}"
@@ -456,14 +489,45 @@ for rel in "${REL_TOPS[0]}/work trees/go-xkey" "${REL_TOPS[1]}/go-xkey"; do
 	setup "${T}/home-empty" GOXKMS="${rel}" -- e2e-setup
 	check "(k) make e2e-setup, relative GOXKMS ${rel}: runs" eq "${RC}" 0
 	check "(k) make e2e-setup, relative GOXKMS ${rel}: the probe hint cds to the absolute checkout" \
-		has "${OUT}" "cd $(printf '%q' "${ROOT_P}/${rel}") && go run ./cmd/e2eprobe"
+		has "${OUT}" "cd -P $(printf '%q' "${ROOT_P}/${rel}") && go run ./cmd/e2eprobe"
 	check "(k) make e2e-setup, relative GOXKMS ${rel}: the pasted probe hint, CDPATH set, runs the probe in it" \
 		eq "$(CDPATH="${T}/decoy" paste_hint "$(mk_probe_hint)")" "${ROOT_P}/${rel}|run ./cmd/e2eprobe localhost:8444"
 	setup "${T}/home-empty" -- GOXKMS="${rel}" e2e-setup
 	check "(k) make e2e-setup GOXKMS=${rel}: the pasted probe hint runs the probe in it" \
 		eq "$(paste_hint "$(mk_probe_hint)")" "${ROOT_P}/${rel}|run ./cmd/e2eprobe localhost:8444"
 done
-rm -rf "${ROOT:?}/${REL_TOPS[0]}" "${ROOT:?}/${REL_TOPS[1]}"
+# A symlink followed by '..': the check and the helper resolve link/.. through
+# the filesystem (to the link target's parent), so the pasted cd -P must run
+# the probe there, not drop 'link' and land in the checkout beside it.
+T_P=$(cd -P "${T}" && pwd)
+goxkey_tree "${T}/elsewhere/go-xkey"
+mkdir -p "${T}/elsewhere/sub"
+ln -s "${T}/elsewhere/sub" "${ROOT}/${REL_TOPS[1]}/link"
+rel="${REL_TOPS[1]}/link/../go-xkey"
+setup "${T}/home-empty" GOXKMS="${rel}" -- e2e-setup
+check "(k) make e2e-setup, relative GOXKMS link/../go-xkey: runs" eq "${RC}" 0
+check "(k) make e2e-setup, relative GOXKMS link/../go-xkey: the probe hint cds physically" \
+	has "${OUT}" "cd -P $(printf '%q' "${ROOT_P}/${rel}") && go run ./cmd/e2eprobe"
+check "(k) make e2e-setup, relative GOXKMS link/../go-xkey: the pasted probe hint runs the probe in the checked tree" \
+	eq "$(paste_hint "$(mk_probe_hint)")" "${T_P}/elsewhere/go-xkey|run ./cmd/e2eprobe localhost:8444"
+# make run from a directory whose name ends in a newline: the anchor keeps the
+# whole name (a bare $(pwd -P) would strip the newline and name another path).
+NL_DIR="${T_P}/nl"$'\n'
+mkdir "${NL_DIR}"
+ln -s "${ROOT}/Makefile" "${ROOT}/scripts" "${NL_DIR}/"
+goxkey_tree "${NL_DIR}/sub/go-xkey"
+ROOT="${NL_DIR}" setup "${T}/home-empty" GOXKMS=sub/go-xkey -- e2e-setup
+check "(k) make e2e-setup from a directory ending in a newline: runs" eq "${RC}" 0
+check "(k) make e2e-setup from a directory ending in a newline: the pasted probe hint runs the probe in it" \
+	eq "$(paste_hint "$(mk_probe_hint)")" "${NL_DIR}/sub/go-xkey|run ./cmd/e2eprobe localhost:8444"
+# Work beside the fixtures under a like name (here made for the check) is
+# not this run's to remove.
+KEEP=$(mktemp -d "${ROOT}/xk-e2e-rel.XXXXXX")
+touch "${KEEP}/work"
+rm_rel_tops
+check "(k) relative GOXKMS fixtures: the cleanup leaves other work under a like name" \
+	eq "$([ -e "${KEEP}/work" ] && echo kept)" kept
+rm -rf "${KEEP:?}"
 
 mk "${T}/home-empty" GOXKMS="${T}/odd/q\"uote" -- goxkey-layout
 check "(k) make goxkey-layout, quote in an invalid GOXKMS: names it" \
