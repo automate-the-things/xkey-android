@@ -3,7 +3,9 @@
 # shellcheck disable=SC2016
 # Tests scripts/e2eprobe-args.sh, the desktop probe's arguments, offline against
 # fake old and new probe sources, scripts/goxkey-layout.sh against fake go-xkey
-# and go-xkms trees, and that dev-interactive.sh and e2e-setup use both.
+# and go-xkms trees, and that dev-interactive.sh and e2e-setup use both; then
+# runs dev-interactive.sh against a fake adb, gradlew and go, and make's
+# goxkey-layout and e2e-setup, on the default checkout and a GOXKMS override.
 # `make e2eprobe-args-test`.
 set -euo pipefail
 
@@ -293,6 +295,64 @@ check "(i) dev-interactive.sh, GOXKMS with spaces: the pasted pairing hint runs 
 	eq "$(paste_hint "${PAIR_HINT}")" "${SPACED}|run ./cmd/xkey device pair"
 check "(i) dev-interactive.sh, GOXKMS with spaces: the pasted probe hint runs the probe in GOXKMS" \
 	eq "$(paste_hint "${PROBE_HINT}")" "${SPACED}|run ./cmd/e2eprobe localhost:8444"
+
+# No GOXKMS: the default checkout, ~/sources/go-xkey.
+DEFAULT="${T}/home/sources/go-xkey"
+goxkey_tree "${DEFAULT}"
+dev "${T}/home"
+check "(i) dev-interactive.sh, default checkout: runs" eq "${RC}" 0
+check "(i) dev-interactive.sh, default checkout: the probe builds in ~/sources/go-xkey" \
+	eq "${GOCALLS}" "${DEFAULT}|build -o /tmp/xkey-e2eprobe ./cmd/e2eprobe"
+check "(i) dev-interactive.sh, default checkout: the pairing hint runs ./cmd/xkey there" \
+	eq "${PAIR_HINT}" "cd ${DEFAULT} && go run ./cmd/xkey device pair"
+check "(i) dev-interactive.sh, default checkout: the pasted pairing hint runs in it" \
+	eq "$(paste_hint "${PAIR_HINT}")" "${DEFAULT}|run ./cmd/xkey device pair"
+
+# No GOXKMS and no default checkout: the layout check stops it before any build.
+dev "${T}/home-empty"
+check "(i) dev-interactive.sh, no default checkout: fails" eq "${RC}" 1
+check "(i) dev-interactive.sh, no default checkout: names the default path" \
+	has "${ERR}" "${T}/home-empty/sources/go-xkey/go.mod is missing"
+check "(i) dev-interactive.sh, no default checkout: builds nothing" eq "${GOCALLS}" ""
+
+# ---- (j) the Makefile's goxkey-layout and e2e-setup hint, run offline ----
+# mk <home> [NAME=VALUE...] -- <make args>: make in ROOT with HOME=<home> and
+# GOXKMS unset unless given; sets RC, OUT and ERR.
+mk() {
+	local home=$1
+	shift
+	local envs=()
+	while [ "$1" != -- ]; do
+		envs+=("$1")
+		shift
+	done
+	shift
+	RC=0
+	env -u GOXKMS -u MAKEFLAGS -u MAKELEVEL HOME="${home}" "${envs[@]}" \
+		make --no-print-directory -s -C "${ROOT}" "$@" > "${T}/out" 2> "${T}/err" || RC=$?
+	OUT=$(< "${T}/out")
+	ERR=$(< "${T}/err")
+}
+mk "${T}/home" -- goxkey-layout
+check "(j) make goxkey-layout, default checkout: passes" eq "${RC}" 0
+mk "${T}/home-empty" -- goxkey-layout
+check "(j) make goxkey-layout, no default checkout: fails" eq "$((RC != 0))" 1
+check "(j) make goxkey-layout, no default checkout: names the default path" \
+	has "${ERR}" "${T}/home-empty/sources/go-xkey/go.mod is missing"
+mk "${T}/home-empty" GOXKMS="${SPACED}" -- goxkey-layout
+check "(j) make goxkey-layout, exported GOXKMS: passes" eq "${RC}" 0
+mk "${T}/home" GOXKMS="${T}/emptydir" -- goxkey-layout
+check "(j) make goxkey-layout, exported GOXKMS: checks it, not the default" \
+	has "${ERR}" "${T}/emptydir/go.mod is missing"
+
+mk "${T}/home" -- -n e2e-setup
+check "(j) make e2e-setup, default checkout: the probe hint cds to ~/sources/go-xkey" \
+	has "${OUT}" "cd ${DEFAULT} && go run ./cmd/e2eprobe"
+mk "${T}/home" GOXKMS="${T}/goxkey" -- -n e2e-setup
+check "(j) make e2e-setup, exported GOXKMS: the probe hint cds to it" \
+	has "${OUT}" "cd ${T}/goxkey && go run ./cmd/e2eprobe"
+check "(j) make e2e-setup, exported GOXKMS: the helper reads it" \
+	has "${OUT}" "scripts/e2eprobe-args.sh ${T}/goxkey localhost:8444"
 
 # ---- (g) the Makefile's e2e-setup hint and lint-gates ----
 MK=$(< "${ROOT}/Makefile")
