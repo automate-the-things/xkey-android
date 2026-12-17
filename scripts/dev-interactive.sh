@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Boots an emulator, installs the debug APK, starts the TCP HSM server on :8444, forwards it and runs the go-xkms e2eprobe. Usage: scripts/dev-interactive.sh [--no-emulator] [--no-e2e] [--avd NAME]
+# Boots an emulator, installs the debug APK, starts the TCP HSM server on :8444, forwards it and runs the go-xkey e2eprobe. Usage: scripts/dev-interactive.sh [--no-emulator] [--no-e2e] [--avd NAME]
 # Copyright (c) 2025 Jeremy Hahn / Automate The Things, LLC. AGPL-3.0 or commercial.
 
 set -euo pipefail
@@ -11,7 +11,7 @@ AVD="${AVD:-Medium_Phone_API_36.1}"
 PKG="com.automatethethings.xkey.debug"
 ACTIVITY="$PKG/com.automatethethings.xkey.ui.MainActivity"
 APP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-GOXKMS="${GOXKMS:-$HOME/sources/go-xkms/xkey}"
+GOXKMS="${GOXKMS:-$HOME/sources/go-xkey}"
 PORT=8444
 PORT_HEX="20FC"   # 8444 in hex, as it appears in /proc/net/tcp
 BOOT_EMULATOR=true
@@ -89,7 +89,7 @@ fi
 say "Forwarded localhost:$PORT -> phone:$PORT"
 
 # 7) Backend E2E ----------------------------------------------------------
-say "Building go-xkms e2eprobe"
+say "Building go-xkey e2eprobe"
 ( cd "$GOXKMS" && go build -o /tmp/xkey-e2eprobe ./cmd/e2eprobe )
 read -r -a PROBE_ARGS < <("$APP_DIR/scripts/e2eprobe-args.sh" "$GOXKMS" "localhost:$PORT")
 if $RUN_E2E; then
@@ -102,7 +102,7 @@ cat <<EOF
 ────────────────────────────────────────────────────────────────────────
 Interactive session ready. The phone's pairing server is at localhost:$PORT.
   • Scripted full-flow probe : cd $GOXKMS && go run ./cmd/e2eprobe ${PROBE_ARGS[*]}
-  • Real desktop pairing     : $GOXKMS/xkey device pair
+  • Real desktop pairing     : cd $GOXKMS && go run ./cmd/xkey device pair
   • App logs                 : $ADB logcat | grep -i xkey
   • Stop the emulator        : $ADB emu kill
 ────────────────────────────────────────────────────────────────────────

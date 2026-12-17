@@ -33,8 +33,8 @@ GRADLEW ?= ./gradlew
 # The devcontainer sets GRADLE_OFFLINE=true: every dependency comes from the
 # image's read-only cache, nothing downloads at run time.
 GRADLE := $(GRADLEW)$(if $(filter true,$(GRADLE_OFFLINE)), --offline)
-# The desktop checkout the developer scripts build the conformance probe from.
-GOXKMS ?= $(HOME)/sources/go-xkms/xkey
+# The go-xkey desktop checkout the developer scripts build the conformance probe from.
+GOXKMS ?= $(HOME)/sources/go-xkey
 TRIVY ?= trivy
 TOOLS_BIN ?= $(HOME)/.local/bin
 
@@ -450,7 +450,7 @@ webauthn-test: device-check ## Run the WebAuthn E2E against the go-xkms relying 
 	@echo ""
 	@echo "Stop the backend with: ./scripts/webauthn-backend.sh stop"
 
-e2e-setup: install ## Configure a connected device/emulator for the go-xkms conformance probe
+e2e-setup: install ## Configure a connected device/emulator for the go-xkey conformance probe
 	$(GRADLE) assembleDebugAndroidTest
 	$(ADB) install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
 	$(ADB) shell am instrument -w \
