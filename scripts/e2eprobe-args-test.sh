@@ -531,7 +531,11 @@ check "(k) make e2e-setup from a directory ending in a newline: the pasted probe
 # not this run's to remove.
 KEEP=$(mktemp -d "${ROOT}/xk-e2e-rel.XXXXXX")
 touch "${KEEP}/work"
+# Save the fixture paths: rm_rel_tops empties REL_TOPS.
+REL_FIXTURES=("${ROOT}/${REL_TOPS[0]}" "${ROOT}/${REL_TOPS[1]}")
 rm_rel_tops
+check "(k) relative GOXKMS fixtures: the cleanup removes both fixture trees" \
+	eq "$([ -e "${REL_FIXTURES[0]}" ] || [ -L "${REL_FIXTURES[0]}" ] || echo 0)|$([ -e "${REL_FIXTURES[1]}" ] || [ -L "${REL_FIXTURES[1]}" ] || echo 1)" "0|1"
 check "(k) relative GOXKMS fixtures: the cleanup leaves other work under a like name" \
 	eq "$([ -e "${KEEP}/work" ] && echo kept)" kept
 rm -rf "${KEEP:?}"
