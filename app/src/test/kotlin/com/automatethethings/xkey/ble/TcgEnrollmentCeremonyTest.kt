@@ -24,14 +24,17 @@ import com.automatethethings.xkey.ca.EnrolledDeviceRepository
 import com.automatethethings.xkey.ca.EnrollmentRefusal
 import com.automatethethings.xkey.ca.IssuedCertificate
 import com.automatethethings.xkey.crypto.SoftwareTpm
+import com.automatethethings.xkey.crypto.TpmTestStructures
 import com.automatethethings.xkey.protocol.ErrorCodes
 import com.automatethethings.xkey.protocol.MethodNames
 import com.automatethethings.xkey.protocol.ProtocolException
 import com.automatethethings.xkey.protocol.RemoteActivateCredentialParams
 import com.automatethethings.xkey.protocol.RemoteActivateCredentialResult
 import com.automatethethings.xkey.protocol.RemoteGetAttestationQuoteParams
+import com.automatethethings.xkey.protocol.RemoteGetTCGCSRIDevIDResult
 import com.automatethethings.xkey.protocol.RemoteStoreEnrollmentCertsParams
 import com.automatethethings.xkey.protocol.RemoteStoreEnrollmentCertsResult
+import com.automatethethings.xkey.protocol.Response
 import com.automatethethings.xkey.settings.PairedDeviceRepository
 import com.automatethethings.xkey.settings.PeerNotPairedException
 import com.automatethethings.xkey.testing.releaseMocks
@@ -62,6 +65,7 @@ import org.junit.Test
 import java.security.MessageDigest
 import java.security.PublicKey
 import java.security.Security
+import java.security.Signature
 
 /**
  * The whole TCG enrollment ceremony, run against [SoftwareTpm] answering each
@@ -531,7 +535,8 @@ class TcgEnrollmentCeremonyTest {
             )
         )
         assertEquals(
-            "remote.getTCGCSRIDevID: desktop answered -32010: no TPM is configured on this host",
+            "remote.getTCGCSRIDevID: desktop answered -32010 (attestation unsupported): " +
+                "no TPM is configured on this host",
             refusal.detail
         )
         assertEquals(listOf(MethodNames.REMOTE_GET_TCG_CSR_IDEVID), methods)
@@ -543,6 +548,75 @@ class TcgEnrollmentCeremonyTest {
                 detail = refusal.detail
             )
         }
+    }
+
+    @Test
+    fun `a TPM without an EK certificate answered attestation unsupported stops enrollment`() {
+        // The desktop's reply, read from the wire fixture as the phone reads
+        // any reply, and thrown the way the phone's request path throws it.
+        val text = javaClass.classLoader!!
+            .getResourceAsStream("tcg-enrollment/remote.getTCGCSRIDevID.error.attestation-unsupported.json")
+            .let { requireNotNull(it) { "missing error fixture" } }
+            .use { it.readBytes().toString(Charsets.UTF_8) }
+        val error = requireNotNull(Response.fromJson(text).error)
+        assertEquals(ErrorCodes.ATTESTATION_UNSUPPORTED, error.code)
+
+        val tpm = SoftwareTpm()
+        val refusal = assertRefusedWith(
+            tpm,
+            EnrollmentRefusal.ActivationUnsupported::class.java,
+            failOn = mapOf(
+                MethodNames.REMOTE_GET_TCG_CSR_IDEVID to remoteError(error.code, error.message)
+            )
+        )
+        // The recorded detail is the text the device screen shows under the
+        // refusal: it says attestation is unsupported, with the desktop's code
+        // and its reason.
+        assertEquals(
+            "remote.getTCGCSRIDevID: desktop answered -32010 (attestation unsupported): " +
+                "TPM has no EK certificate",
+            refusal.detail
+        )
+        // Nothing after the first request: no challenge, no quote, no store.
+        assertEquals(listOf(MethodNames.REMOTE_GET_TCG_CSR_IDEVID), methods)
+        assertEquals(emptyList<String>(), tpm.calls)
+        verify(exactly = 1) { enrolledRepo.recordRefusal(match { it.refusal == refusal }) }
+    }
+
+    @Test
+    fun `a package without an EK certificate is refused before any challenge`() {
+        // A success without ekCert, as the desktop must not send it: a CSR
+        // that verifies but carries no EK certificate, and no ekCert alongside.
+        val tpm = SoftwareTpm()
+        val (certifyInfo, certifySig) = tpm.certify()
+        val contents = TpmTestStructures.csrContents(
+            attestPub = tpm.iakPublicArea,
+            signingPub = tpm.idevidPublicArea,
+            sgnCertifyInfo = certifyInfo,
+            sgnCertifyInfoSig = certifySig
+        )
+        val selfSignature = Signature.getInstance("SHA256withRSA").apply {
+            initSign(tpm.idevidKeys.private)
+            update(contents)
+        }.sign()
+        val noEkCert = RemoteGetTCGCSRIDevIDResult(
+            csr = TpmTestStructures.packCsr(contents, selfSignature),
+            ekCert = null,
+            iakPublicKey = tpm.iakPublicArea,
+            idevidPublicKey = tpm.idevidPublicArea,
+            platformManufacturer = "",
+            platformModel = "",
+            platformSerial = ""
+        ).toJson()
+        assertTrue(noEkCert.toString(), !noEkCert.has("ekCert"))
+
+        assertRefusedWith(
+            tpm,
+            EnrollmentRefusal.UntrustedEndorsement::class.java,
+            detail = "carries no EK certificate",
+            reply = mapOf(MethodNames.REMOTE_GET_TCG_CSR_IDEVID to noEkCert.toString())
+        )
+        assertEquals(listOf(MethodNames.REMOTE_GET_TCG_CSR_IDEVID), methods)
     }
 
     @Test

@@ -135,13 +135,41 @@ class TcgEnrollmentWireContractTest {
 
     @Test
     fun `an enrollment package without an EK certificate parses`() {
-        // ekCert is omitempty on the desktop: a TPM with no EK certificate
-        // leaves the key out altogether.
+        // ekCert is omitempty on the desktop. The desktop never sends this
+        // success for a TPM with no EK certificate (it answers -32010, below);
+        // the phone still parses it, and the ceremony then refuses it
+        // (TcgEnrollmentCeremonyTest: a package without an EK certificate is
+        // refused before any challenge).
         val json = fixture("remote.getTCGCSRIDevID.result.without-ekCert.json")
         assertTrue(json.toString(), !json.has("ekCert"))
         val result = RemoteGetTCGCSRIDevIDResult.fromJson(json)
         assertNull(result.ekCert)
         assertArrayEquals(FOUR, result.csr)
+    }
+
+    @Test
+    fun `a TPM without an EK certificate is answered attestation unsupported`() {
+        // The desktop's answer to remote.getTCGCSRIDevID for a TPM with no EK
+        // certificate: JSON-RPC error -32010, never a success without ekCert.
+        val text = fixtureText("remote.getTCGCSRIDevID.error.attestation-unsupported.json")
+        val json = JSONObject(text)
+        assertEquals(setOf("jsonrpc", "id", "error"), json.keySet())
+        assertEquals(setOf("code", "message"), json.getJSONObject("error").keySet())
+
+        val response = Response.fromJson(text)
+        assertNull(response.result)
+        val error = requireNotNull(response.error)
+        assertEquals(ErrorCodes.ATTESTATION_UNSUPPORTED, error.code)
+        assertEquals("TPM has no EK certificate", error.message)
+
+        // What the phone's request path throws for that reply, and the detail
+        // the refusal records and the device screen shows.
+        val thrown = ProtocolException("Remote error: ${error.message}", errorCode = error.code)
+        assertEquals(
+            "remote.getTCGCSRIDevID: desktop answered -32010 (attestation unsupported): " +
+                "TPM has no EK certificate",
+            TcgEnrollmentCeremony.describeFailedRequest(MethodNames.REMOTE_GET_TCG_CSR_IDEVID, thrown)
+        )
     }
 
     @Test

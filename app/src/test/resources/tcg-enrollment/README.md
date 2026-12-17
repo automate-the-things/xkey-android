@@ -11,7 +11,8 @@ file is one message, named for its method and direction:
 |------|------------|---------|
 | `remote.getTCGCSRIDevID.request.json` | phone | desktop |
 | `remote.getTCGCSRIDevID.result.json` | desktop | phone |
-| `remote.getTCGCSRIDevID.result.without-ekCert.json` | desktop (a TPM with no EK certificate) | phone |
+| `remote.getTCGCSRIDevID.error.attestation-unsupported.json` | desktop (a TPM with no EK certificate) | phone |
+| `remote.getTCGCSRIDevID.result.without-ekCert.json` | none: a reply the phone refuses | phone |
 | `remote.activateCredential.request.json` | phone | desktop |
 | `remote.activateCredential.result.json` | desktop | phone |
 | `remote.getAttestationQuote.request.json` | phone | desktop |
@@ -27,10 +28,23 @@ writes a `map[int][]byte`; an `omitempty` field the desktop leaves out is
 absent. `error-codes.json` maps the phone's `ErrorCodes` names to their
 JSON-RPC codes.
 
+A TPM with no EK certificate cannot be challenged, so it cannot be enrolled.
+For such a TPM the desktop answers `remote.getTCGCSRIDevID` with the JSON-RPC
+error `-32010` (`ATTESTATION_UNSUPPORTED`), as
+`remote.getTCGCSRIDevID.error.attestation-unsupported.json` shows (the whole
+response, since an error has no `result`), and never with a success that
+leaves `ekCert` out. That error reply is the contract from the desktop release
+after the one pinned above. The phone stops enrollment at that reply, sends no
+further request, and records the refusal with the desktop's code and message,
+which the device screen shows. `remote.getTCGCSRIDevID.result.without-ekCert.json`
+stays as the shape of a success without `ekCert`: the phone parses it and then
+refuses the package, because it carries no EK certificate.
+
 One suite reads these files today:
 
 - this repository's `protocol.TcgEnrollmentWireContractTest` (JVM): the phone
-  parses every result file, builds every request file exactly from the inputs
+  parses every result file and the error file (to `ATTESTATION_UNSUPPORTED`,
+  described with the desktop's code), builds every request file exactly from the inputs
   the test names, and its `ErrorCodes` match `error-codes.json`. The test also
   checks that the release named above equals the release it is pinned to.
   It pins the phone's messages to these files; it does not run the desktop.
