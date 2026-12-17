@@ -384,11 +384,11 @@ mk_probe_hint() {
 setup "${T}/home" -- e2e-setup
 check "(j) make e2e-setup, default checkout: runs" eq "${RC}" 0
 check "(j) make e2e-setup, default checkout: the probe hint cds to ~/sources/go-xkey" \
-	has "${OUT}" "cd ${DEFAULT} && go run ./cmd/e2eprobe"
+	has "${OUT}" "cd -P ${DEFAULT} && go run ./cmd/e2eprobe"
 setup "${T}/home-empty" GOXKMS="${SPACED}" -- e2e-setup
 check "(j) make e2e-setup, exported GOXKMS: runs" eq "${RC}" 0
 check "(j) make e2e-setup, exported GOXKMS: the probe hint cds to it" \
-	has "${OUT}" "cd $(printf '%q' "${SPACED}") && go run ./cmd/e2eprobe"
+	has "${OUT}" "cd -P $(printf '%q' "${SPACED}") && go run ./cmd/e2eprobe"
 check "(j) make e2e-setup, exported GOXKMS: the pasted probe hint runs the probe in it" \
 	eq "$(paste_hint "$(mk_probe_hint)")" "${SPACED}|run ./cmd/e2eprobe localhost:8444"
 setup "${T}/home-empty" -- GOXKMS="${SPACED}" e2e-setup
@@ -468,13 +468,37 @@ for rel in "${REL_TOPS[0]}/work trees/go-xkey" "${REL_TOPS[1]}/go-xkey"; do
 	setup "${T}/home-empty" GOXKMS="${rel}" -- e2e-setup
 	check "(k) make e2e-setup, relative GOXKMS ${rel}: runs" eq "${RC}" 0
 	check "(k) make e2e-setup, relative GOXKMS ${rel}: the probe hint cds to the absolute checkout" \
-		has "${OUT}" "cd $(printf '%q' "${ROOT_P}/${rel}") && go run ./cmd/e2eprobe"
+		has "${OUT}" "cd -P $(printf '%q' "${ROOT_P}/${rel}") && go run ./cmd/e2eprobe"
 	check "(k) make e2e-setup, relative GOXKMS ${rel}: the pasted probe hint, CDPATH set, runs the probe in it" \
 		eq "$(CDPATH="${T}/decoy" paste_hint "$(mk_probe_hint)")" "${ROOT_P}/${rel}|run ./cmd/e2eprobe localhost:8444"
 	setup "${T}/home-empty" -- GOXKMS="${rel}" e2e-setup
 	check "(k) make e2e-setup GOXKMS=${rel}: the pasted probe hint runs the probe in it" \
 		eq "$(paste_hint "$(mk_probe_hint)")" "${ROOT_P}/${rel}|run ./cmd/e2eprobe localhost:8444"
 done
+# A symlink followed by '..': the check and the helper resolve link/.. through
+# the filesystem (to the link target's parent), so the pasted cd -P must run
+# the probe there, not drop 'link' and land in the checkout beside it.
+T_P=$(cd -P "${T}" && pwd)
+goxkey_tree "${T}/elsewhere/go-xkey"
+mkdir -p "${T}/elsewhere/sub"
+ln -s "${T}/elsewhere/sub" "${ROOT}/${REL_TOPS[1]}/link"
+rel="${REL_TOPS[1]}/link/../go-xkey"
+setup "${T}/home-empty" GOXKMS="${rel}" -- e2e-setup
+check "(k) make e2e-setup, relative GOXKMS link/../go-xkey: runs" eq "${RC}" 0
+check "(k) make e2e-setup, relative GOXKMS link/../go-xkey: the probe hint cds physically" \
+	has "${OUT}" "cd -P $(printf '%q' "${ROOT_P}/${rel}") && go run ./cmd/e2eprobe"
+check "(k) make e2e-setup, relative GOXKMS link/../go-xkey: the pasted probe hint runs the probe in the checked tree" \
+	eq "$(paste_hint "$(mk_probe_hint)")" "${T_P}/elsewhere/go-xkey|run ./cmd/e2eprobe localhost:8444"
+# make run from a directory whose name ends in a newline: the anchor keeps the
+# whole name (a bare $(pwd -P) would strip the newline and name another path).
+NL_DIR="${T_P}/nl"$'\n'
+mkdir "${NL_DIR}"
+ln -s "${ROOT}/Makefile" "${ROOT}/scripts" "${NL_DIR}/"
+goxkey_tree "${NL_DIR}/sub/go-xkey"
+ROOT="${NL_DIR}" setup "${T}/home-empty" GOXKMS=sub/go-xkey -- e2e-setup
+check "(k) make e2e-setup from a directory ending in a newline: runs" eq "${RC}" 0
+check "(k) make e2e-setup from a directory ending in a newline: the pasted probe hint runs the probe in it" \
+	eq "$(paste_hint "$(mk_probe_hint)")" "${NL_DIR}/sub/go-xkey|run ./cmd/e2eprobe localhost:8444"
 # Work beside the fixtures under a like name (here made for the check) is
 # not this run's to remove.
 KEEP=$(mktemp -d "${ROOT}/xk-e2e-rel.XXXXXX")
