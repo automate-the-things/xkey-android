@@ -16,6 +16,11 @@ ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 HELPER="${ROOT}/scripts/e2eprobe-args.sh"
 T=$(mktemp -d)
 trap 'rm -rf "${T}"' EXIT
+# The scripts under test cd -P and log the physical working directory; a
+# TMPDIR reached through a symlink would leave that link in T and every path
+# assertion would compare two spellings of one directory. Use T's physical
+# path throughout.
+T=$(cd -P "${T}" && pwd)
 FAILED=0
 CHECKS=0
 
@@ -285,6 +290,8 @@ paste_hint() {
 }
 
 # An exported GOXKMS override whose path holds spaces.
+check "(i) the fixture root is physical, so a TMPDIR through a symlink matches the logged cd -P paths" \
+	eq "${T}" "$(cd -P "${T}" && pwd)"
 SPACED="${T}/Work Trees/go-xkey"
 goxkey_tree "${SPACED}"
 mkdir -p "${T}/home-empty"
