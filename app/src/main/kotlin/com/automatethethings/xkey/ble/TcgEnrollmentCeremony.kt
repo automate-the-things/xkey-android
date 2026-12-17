@@ -31,6 +31,7 @@ import com.automatethethings.xkey.crypto.TpmMakeCredential
 import com.automatethethings.xkey.crypto.TpmQuoteException
 import com.automatethethings.xkey.crypto.TpmQuoteVerifier
 import com.automatethethings.xkey.crypto.TpmStructureException
+import com.automatethethings.xkey.protocol.ErrorCodes
 import com.automatethethings.xkey.protocol.MethodNames
 import com.automatethethings.xkey.protocol.ProtocolException
 import com.automatethethings.xkey.protocol.RemoteActivateCredentialParams
@@ -117,14 +118,18 @@ class TcgEnrollmentCeremony(
         // GattServer prefixes a desktop's error reply with this.
         private const val REMOTE_ERROR_PREFIX = "Remote error: "
 
-        /**
-         * What a failed request says about itself: the method, the desktop's
-         * code, and at most [DESKTOP_MESSAGE_LIMIT] characters of its message.
-         */
         internal fun describeFailedRequest(method: String, e: ProtocolException): String {
             val message = e.message.orEmpty()
             return if (message.startsWith(REMOTE_ERROR_PREFIX)) {
-                "$method: desktop answered ${e.errorCode}: " +
+                // -32010 is how the desktop says its TPM cannot be attested
+                // (no TPM, or no EK certificate): the device screen says so
+                // whatever the desktop's own message is.
+                val code = if (e.errorCode == ErrorCodes.ATTESTATION_UNSUPPORTED) {
+                    "${e.errorCode} (attestation unsupported)"
+                } else {
+                    "${e.errorCode}"
+                }
+                "$method: desktop answered $code: " +
                     message.removePrefix(REMOTE_ERROR_PREFIX).take(DESKTOP_MESSAGE_LIMIT)
             } else {
                 "$method: no answer from the desktop (${e.errorCode}): " +
