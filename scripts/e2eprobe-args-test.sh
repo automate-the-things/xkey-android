@@ -446,9 +446,21 @@ check "(k) make goxkey-layout GOXKMS=<\$(HOME)>: checks the literal path" \
 # A relative checkout resolves from make's directory (ROOT): the printed probe
 # command anchors it there, so the paste neither reads a leading '-' as a cd
 # option nor follows CDPATH to a decoy checkout of the same relative name.
-REL_TOPS=("-xk-e2e-rel-$$" "xk-e2e-rel-$$")
-rm -rf "${ROOT:?}/${REL_TOPS[0]}" "${ROOT:?}/${REL_TOPS[1]}"
-trap 'rm -rf "${T}" "${ROOT:?}/${REL_TOPS[0]}" "${ROOT:?}/${REL_TOPS[1]}"' EXIT
+# mktemp makes each top directory fresh for this run, so the cleanup removes
+# only what this run created, never existing work at a guessed name.
+REL_TOPS=()
+rm_rel_tops() {
+	local top
+	for top in "${REL_TOPS[@]}"; do
+		rm -rf "${ROOT:?}/${top:?}"
+	done
+	REL_TOPS=()
+}
+trap 'rm -rf "${T}"; rm_rel_tops' EXIT
+for prefix in -xk-e2e-rel xk-e2e-rel; do
+	top=$(mktemp -d "${ROOT}/${prefix}.XXXXXX") || exit 1
+	REL_TOPS+=("${top##*/}")
+done
 ROOT_P=$(cd "${ROOT}" && pwd -P)
 for rel in "${REL_TOPS[0]}/work trees/go-xkey" "${REL_TOPS[1]}/go-xkey"; do
 	goxkey_tree "${ROOT}/${rel}"
@@ -463,7 +475,14 @@ for rel in "${REL_TOPS[0]}/work trees/go-xkey" "${REL_TOPS[1]}/go-xkey"; do
 	check "(k) make e2e-setup GOXKMS=${rel}: the pasted probe hint runs the probe in it" \
 		eq "$(paste_hint "$(mk_probe_hint)")" "${ROOT_P}/${rel}|run ./cmd/e2eprobe localhost:8444"
 done
-rm -rf "${ROOT:?}/${REL_TOPS[0]}" "${ROOT:?}/${REL_TOPS[1]}"
+# Work beside the fixtures under a like name (here made for the check) is
+# not this run's to remove.
+KEEP=$(mktemp -d "${ROOT}/xk-e2e-rel.XXXXXX")
+touch "${KEEP}/work"
+rm_rel_tops
+check "(k) relative GOXKMS fixtures: the cleanup leaves other work under a like name" \
+	eq "$([ -e "${KEEP}/work" ] && echo kept)" kept
+rm -rf "${KEEP:?}"
 
 mk "${T}/home-empty" GOXKMS="${T}/odd/q\"uote" -- goxkey-layout
 check "(k) make goxkey-layout, quote in an invalid GOXKMS: names it" \
