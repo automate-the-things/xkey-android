@@ -35,6 +35,11 @@ GRADLEW ?= ./gradlew
 GRADLE := $(GRADLEW)$(if $(filter true,$(GRADLE_OFFLINE)), --offline)
 # The go-xkey desktop checkout the developer scripts build the conformance probe from.
 GOXKMS ?= $(HOME)/sources/go-xkey
+# A command-line GOXKMS=... is a recursively expanded variable: make would
+# expand any $(...) or $$ in the path before exporting it. Keep it literal.
+ifeq ($(origin GOXKMS),command line)
+override GOXKMS := $(value GOXKMS)
+endif
 # Recipes read the checkout path as $$GOXKMS, a quoted shell variable, never as
 # $(GOXKMS) pasted into recipe text: see goxkey-layout.
 export GOXKMS
