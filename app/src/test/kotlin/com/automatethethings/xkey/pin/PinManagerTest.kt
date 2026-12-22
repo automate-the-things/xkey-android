@@ -28,6 +28,8 @@ import io.mockk.mockkObject
 import io.mockk.mockkStatic
 import io.mockk.slot
 import com.automatethethings.xkey.testing.releaseMocks
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -35,6 +37,8 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import java.util.Collections
+import java.util.concurrent.Executors
 
 /**
  * Unit tests for [PinManager].
@@ -117,6 +121,39 @@ class PinManagerTest {
     @After
     fun tearDown() {
         releaseMocks()
+    }
+
+    // -------------------------------------------------------------------------
+    // Derivation thread
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun `PIN hashing and verification run off the calling thread`() {
+        // Stands in for the main thread: the PIN screen calls PinManager from it.
+        val callerName = "pin-screen-main"
+        val caller = Executors.newSingleThreadExecutor { Thread(it, callerName) }
+        val derivedOn = Collections.synchronizedList(mutableListOf<String>())
+        every { PinHasher.hashPin(any(), any()) } answers {
+            derivedOn += Thread.currentThread().name
+            fixedHash
+        }
+        every { PinHasher.verifyPin(any(), any(), any()) } answers {
+            derivedOn += Thread.currentThread().name
+            true
+        }
+
+        try {
+            runBlocking(caller.asCoroutineDispatcher()) {
+                pinManager.setSOPIN(currentSOPIN = null, newSOPIN = "correct-so-pin")
+                pinManager.changeSOPIN(currentSOPIN = "correct-so-pin", newSOPIN = "another-so-pin")
+            }
+        } finally {
+            caller.shutdownNow()
+        }
+
+        // setSOPIN hashes; changeSOPIN verifies, then hashes.
+        assertEquals(derivedOn.toString(), 3, derivedOn.size)
+        assertFalse("a derivation ran on the caller's thread: $derivedOn", derivedOn.contains(callerName))
     }
 
     // -------------------------------------------------------------------------

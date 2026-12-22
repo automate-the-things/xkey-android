@@ -100,10 +100,22 @@ object PinHasher {
      * hold one, the [OutOfMemoryError] is wrapped in an
      * [Argon2MemoryException] naming [what], and nothing is derived.
      *
+     * Callers block on the lock while another derivation runs, so they call
+     * this off the main thread: [PinManager] moves PIN derivations to a
+     * worker dispatcher.
+     *
      * @param what Names the derivation in the error, e.g. "PIN hash".
      */
-    fun derive(input: ByteArray, salt: ByteArray, what: String): ByteArray =
-        derive(input, salt, what, ::generate)
+    internal fun derive(input: ByteArray, salt: ByteArray, what: String): ByteArray =
+        derive(input, salt, what, generator)
+
+    /**
+     * The generator every [derive] without an explicit one calls, inside the
+     * lock: the PIN hash and the vault passphrase verifier alike. Tests swap
+     * it to hold a derivation open and restore it afterwards.
+     */
+    @Volatile
+    internal var generator: (Argon2Parameters, ByteArray, ByteArray) -> Unit = ::generate
 
     /** [derive] with the generator call injectable, for tests. */
     internal fun derive(
@@ -177,4 +189,4 @@ object PinHasher {
  * An Argon2id derivation could not get its memory matrix from the heap.
  * Nothing was derived; [cause] is the [OutOfMemoryError].
  */
-class Argon2MemoryException(message: String, cause: Throwable) : IllegalStateException(message, cause)
+internal class Argon2MemoryException(message: String, cause: Throwable) : IllegalStateException(message, cause)
