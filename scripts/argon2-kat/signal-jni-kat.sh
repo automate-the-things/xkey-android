@@ -33,7 +33,9 @@ gcc -std=gnu11 -O1 -fPIC -shared -fno-builtin -Wl,-soname,libc.so \
 for lib in libm.so libdl.so libstdc++.so; do
     : | gcc -x c -shared -fPIC -Wl,-soname,$lib - -o "$work/shim/$lib"
 done
-javac -d "$work/classes" -cp "$work/aar/classes.jar" "$here/SignalKat.java"
+# The fixture decoder refuses malformed hex before any record is checked.
+"$here/kat-hex-test.sh" "$work"
+javac -d "$work/classes" -cp "$work/aar/classes.jar" "$here/SignalKat.java" "$here/KatHex.java"
 
 kat() {
     LD_LIBRARY_PATH="$work/shim" java -Djava.library.path="$work/native" \
@@ -60,7 +62,12 @@ while IFS=$'\t' read -r name input salt want iterations memory lanes length; do
         fail=1
         continue
     fi
-    got=$(kat "$input" "$salt" </dev/null)
+    # SignalKat refuses an input or salt that is not whole hex bytes.
+    if ! got=$(kat "$input" "$salt" </dev/null); then
+        echo "FAIL $name: SignalKat refused the record (see above)"
+        fail=1
+        continue
+    fi
     if [ "$got" = "$want" ]; then
         echo "ok   $name"
     else
