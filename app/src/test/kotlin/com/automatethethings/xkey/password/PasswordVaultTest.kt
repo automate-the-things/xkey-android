@@ -34,8 +34,9 @@ import java.security.MessageDigest
 /**
  * Unit tests for [PasswordVault].
  *
- * Argon2 is native (JNI) and unavailable on the JVM, so the vault is built with
- * a SHA-256 stand-in hasher; what is under test is the gate, not the KDF.
+ * Argon2id at 64 MiB is slow, so most tests build the vault with a SHA-256
+ * stand-in hasher; what is under test is the gate, not the KDF. One test
+ * unlocks with the real [Argon2PassphraseHasher] against a known-answer vector.
  */
 class PasswordVaultTest {
 

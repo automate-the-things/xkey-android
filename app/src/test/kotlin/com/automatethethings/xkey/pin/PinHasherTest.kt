@@ -21,8 +21,8 @@ import org.junit.Test
 /**
  * Unit tests for [PinHasher].
  *
- * PIN length validation and salt generation run purely in the JVM. Hashing
- * needs the Signal Argon2 native library (JNI), which unit tests cannot load.
+ * PIN length validation and salt generation. Hashing and verification are
+ * checked against committed known-answer vectors in [Argon2KnownAnswerTest].
  */
 class PinHasherTest {
 
