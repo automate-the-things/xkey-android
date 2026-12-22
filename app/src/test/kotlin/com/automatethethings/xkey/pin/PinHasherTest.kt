@@ -14,6 +14,7 @@
  */
 package com.automatethethings.xkey.pin
 
+import com.automatethethings.xkey.password.Argon2PassphraseHasher
 import org.bouncycastle.crypto.params.Argon2Parameters
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -25,6 +26,7 @@ import org.junit.Test
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
@@ -132,30 +134,59 @@ class PinHasherTest {
     }
 
     @Test
-    fun `derivations run one at a time so only one matrix is on the heap`() {
+    fun `a vault unlock waits while a PIN hash holds the matrix`() {
+        val pinEntered = CountDownLatch(1)
+        val releasePin = CountDownLatch(1)
+        val calls = AtomicInteger()
         val running = AtomicInteger()
         val most = AtomicInteger()
-        val threads = 4
-        val start = CountDownLatch(1)
-        val pool = Executors.newFixedThreadPool(threads)
-        try {
-            val futures = (1..threads).map {
-                pool.submit {
-                    start.await(10, TimeUnit.SECONDS)
-                    PinHasher.derive("123456".toByteArray(), ByteArray(16), "PIN hash") { _, _, _ ->
-                        most.accumulateAndGet(running.incrementAndGet(), ::maxOf)
-                        Thread.sleep(50)
-                        running.decrementAndGet()
-                    }
+        val saved = PinHasher.generator
+        // The first call (the PIN hash) holds the generator until released;
+        // each call writes its call number so the test sees whose output is whose.
+        PinHasher.generator = { _, _, out ->
+            val n = calls.incrementAndGet()
+            most.accumulateAndGet(running.incrementAndGet(), ::maxOf)
+            try {
+                if (n == 1) {
+                    pinEntered.countDown()
+                    check(releasePin.await(10, TimeUnit.SECONDS)) { "the PIN hash was never released" }
                 }
+                out.fill(n.toByte())
+            } finally {
+                running.decrementAndGet()
             }
-            start.countDown()
-            futures.forEach { it.get(10, TimeUnit.SECONDS) }
+        }
+        val pool = Executors.newFixedThreadPool(2)
+        try {
+            val pin = pool.submit<ByteArray> { PinHasher.hashPin("123456", ByteArray(16)) }
+            assertTrue("the PIN hash never reached the generator", pinEntered.await(10, TimeUnit.SECONDS))
+
+            val vault = pool.submit<ByteArray> {
+                Argon2PassphraseHasher.hash("correct horse battery staple", ByteArray(16))
+            }
+            try {
+                vault.get(500, TimeUnit.MILLISECONDS)
+                fail("the vault derivation finished while the PIN hash held the derivation lock")
+            } catch (expected: TimeoutException) {
+                // Still waiting for the lock, as it should.
+            }
+            assertEquals("the vault derivation entered the generator during the PIN hash", 1, calls.get())
+
+            releasePin.countDown()
+            assertArrayEquals(ByteArray(32) { 1 }, pin.get(10, TimeUnit.SECONDS))
+            assertArrayEquals(
+                "the vault derivation did not run through the shared generator",
+                ByteArray(32) { 2 },
+                vault.get(10, TimeUnit.SECONDS)
+            )
         } finally {
+            releasePin.countDown()
             pool.shutdownNow()
+            PinHasher.generator = saved
             assertTrue("derive threads did not stop", pool.awaitTermination(10, TimeUnit.SECONDS))
         }
 
+        assertEquals(2, calls.get())
         assertEquals(1, most.get())
     }
 }

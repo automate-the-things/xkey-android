@@ -17,7 +17,9 @@ package com.automatethethings.xkey.pin
 import android.util.Base64
 import com.automatethethings.xkey.audit.AuditLogger
 import com.automatethethings.xkey.settings.PinSettingsRepository
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.withLock
 
 /**
@@ -123,6 +125,10 @@ class PinLockedException(val lockoutStatus: LockoutStatus) :
  * concurrent attempts cannot interleave their read-modify-write of the
  * lockout counters (see [pinStateMutex]).
  *
+ * Every Argon2id derivation (hash or verify) runs on [Dispatchers.Default]:
+ * it waits on the process-wide derivation lock in [PinHasher.derive], which a
+ * vault unlock may hold, so a caller on the main thread never blocks there.
+ *
  * Usage:
  * ```kotlin
  * val pinManager = PinManager(pinSettingsRepository)
@@ -194,7 +200,7 @@ class PinManager(
 
         PinHasher.validatePinLength(newSOPIN)
         val salt = PinHasher.generateSalt()
-        val hash = PinHasher.hashPin(newSOPIN, salt)
+        val hash = withContext(Dispatchers.Default) { PinHasher.hashPin(newSOPIN, salt) }
 
         val wasAlreadySet = settings.soPinSet
         pinSettingsRepository.updateSettings(
@@ -276,7 +282,7 @@ class PinManager(
 
         PinHasher.validatePinLength(newUserPIN)
         val salt = PinHasher.generateSalt()
-        val hash = PinHasher.hashPin(newUserPIN, salt)
+        val hash = withContext(Dispatchers.Default) { PinHasher.hashPin(newUserPIN, salt) }
 
         // Re-read settings after SO PIN verification (it may have updated attempt counters)
         val currentSettings = pinSettingsRepository.getSettings()
@@ -312,7 +318,7 @@ class PinManager(
 
         PinHasher.validatePinLength(newUserPIN)
         val salt = PinHasher.generateSalt()
-        val hash = PinHasher.hashPin(newUserPIN, salt)
+        val hash = withContext(Dispatchers.Default) { PinHasher.hashPin(newUserPIN, salt) }
 
         // Re-read settings after User PIN verification (it may have updated attempt counters)
         val currentSettings = pinSettingsRepository.getSettings()
@@ -463,8 +469,8 @@ class PinManager(
         val expectedHash = Base64.decode(hashBase64, Base64.NO_WRAP)
         val salt = Base64.decode(saltBase64, Base64.NO_WRAP)
 
-        // Step 3: Hash and compare
-        val isValid = PinHasher.verifyPin(pin, salt, expectedHash)
+        // Step 3: Hash and compare, off the caller's thread (see the class doc)
+        val isValid = withContext(Dispatchers.Default) { PinHasher.verifyPin(pin, salt, expectedHash) }
 
         if (isValid) {
             // Step 5: Reset failed attempts on success
