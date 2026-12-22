@@ -70,33 +70,87 @@ class ReleaseWorkflowTest(unittest.TestCase):
         for secret in SECRETS:
             self.assertIn(f"{secret}: ${{{{ secrets.{secret} }}}}", self.workflow)
 
-    def test_alpha_version_from_tag_only(self):
+    SHA = "e" * 40
+    PROOF = f"{SHA} success push main"
+
+    def version_env(self, tmp, **overrides):
+        stub(Path(tmp) / "git", 'if [[ "$1" == rev-parse ]]; then echo "$HEAD_FIXTURE"; exit 0; fi\n'
+                                'exit "${GIT_STATUS:-0}"\n')
+        stub(Path(tmp) / "gh", 'printf "%s\\n" "$*" >> "$GH_LOG"\n'
+                               'printf "%s\\n" "$CI_RUNS"\nexit "${GH_STATUS:-0}"\n')
+        env = dict(os.environ, PATH=f"{tmp}:{os.environ['PATH']}", GITHUB_OUTPUT=f"{tmp}/output",
+                   GH_LOG=f"{tmp}/gh.log", GITHUB_RUN_NUMBER="42", GITHUB_REPOSITORY="org/xkey-android",
+                   HEAD_FIXTURE=self.SHA, CI_RUNS=self.PROOF, GIT_STATUS="0", GH_STATUS="0",
+                   GITHUB_REF="refs/tags/v0.1.1-alpha", GITHUB_REF_NAME="v0.1.1-alpha")
+        env.update(overrides)
+        return env
+
+    def run_version(self, tmp, **overrides):
         script = step_script(self.workflow, "Select alpha version")
-        with tempfile.TemporaryDirectory() as tmp:
-            output = Path(tmp) / "output"
-            stub(Path(tmp) / "git", 'exit "${GIT_STATUS:-0}"\n')
-            env = dict(os.environ, PATH=f"{tmp}:{os.environ['PATH']}",
-                       GITHUB_OUTPUT=str(output), GITHUB_RUN_NUMBER="42")
-            cases = [
-                ("refs/tags/v0.2.0-alpha.3", "v0.2.0-alpha.3", "0", "v0.2.0-alpha.3"),
-                ("refs/tags/v0.1.1-alpha", "v0.1.1-alpha", "0", "v0.1.1-alpha"),
-                ("refs/tags/v0.2.0-alpha.3", "v0.2.0-alpha.3", "1", None),
-                ("refs/tags/v1.0.0", "v1.0.0", "0", None),
-                ("refs/tags/v0.2.0-alpha-malformed", "v0.2.0-alpha-malformed", "0", None),
-                ("refs/heads/main", "main", "0", None),
-                ("refs/heads/topic", "topic", "0", None),
-            ]
-            for ref, name, git_status, expected in cases:
-                with self.subTest(ref=ref, git_status=git_status):
-                    output.write_text("")
-                    result = run_bash(script, env=dict(env, GITHUB_REF=ref, GITHUB_REF_NAME=name,
-                                                       GIT_STATUS=git_status))
-                    if expected is None:
-                        self.assertNotEqual(result.returncode, 0)
-                        self.assertEqual(output.read_text(), "")
-                    else:
-                        self.assertEqual(result.returncode, 0, result.stderr)
-                        self.assertEqual(output.read_text(), f"tag={expected}\n")
+        output = Path(tmp) / "output"
+        output.write_text("")
+        (Path(tmp) / "gh.log").write_text("")
+        result = run_bash(script, env=self.version_env(tmp, **overrides))
+        return result, output.read_text()
+
+    def test_alpha_version_from_tag_only(self):
+        cases = [
+            ("refs/tags/v0.2.0-alpha.3", "v0.2.0-alpha.3", "0", "v0.2.0-alpha.3"),
+            ("refs/tags/v0.1.1-alpha", "v0.1.1-alpha", "0", "v0.1.1-alpha"),
+            ("refs/tags/v0.2.0-alpha.3", "v0.2.0-alpha.3", "1", None),
+            ("refs/tags/v1.0.0", "v1.0.0", "0", None),
+            ("refs/tags/v0.2.0-alpha-malformed", "v0.2.0-alpha-malformed", "0", None),
+            ("refs/heads/main", "main", "0", None),
+            ("refs/heads/topic", "topic", "0", None),
+        ]
+        for ref, name, git_status, expected in cases:
+            with self.subTest(ref=ref, git_status=git_status), tempfile.TemporaryDirectory() as tmp:
+                result, output = self.run_version(tmp, GITHUB_REF=ref, GITHUB_REF_NAME=name,
+                                                  GIT_STATUS=git_status)
+                if expected is None:
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertEqual(output, "")
+                    self.assertEqual((Path(tmp) / "gh.log").read_text(), "")
+                else:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(output, f"tag={expected}\n")
+
+    def test_ci_proof_for_the_exact_tagged_commit(self):
+        sha, other = self.SHA, "f" * 40
+        cases = [
+            (f"{sha} success push main", "0", True),
+            (f"{sha} success workflow_dispatch main", "0", True),
+            (f"{other} success push main\n{sha} success push main", "0", True),
+            ("", "0", False),                                    # no CI run at all
+            (f"{sha} failure push main", "0", False),            # unsuccessful
+            (f"{sha} cancelled push main", "0", False),
+            (f"{sha} null push main", "0", False),               # still running
+            (f"{sha} success pull_request main", "0", False),    # not a main run
+            (f"{sha} success merge_group main", "0", False),
+            (f"{sha} success push topic", "0", False),
+            (f"{other} success push main", "0", False),          # another commit
+            (f"{sha} success push main", "1", False),            # the API call failed
+        ]
+        for runs, gh_status, succeeds in cases:
+            with self.subTest(runs=runs, gh_status=gh_status), tempfile.TemporaryDirectory() as tmp:
+                result, output = self.run_version(tmp, CI_RUNS=runs, GH_STATUS=gh_status)
+                calls = (Path(tmp) / "gh.log").read_text()
+                self.assertIn(f"api repos/org/xkey-android/actions/workflows/ci.yml/runs?head_sha={sha}"
+                              "&branch=main&status=success&per_page=100", calls)
+                if succeeds:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(output, "tag=v0.1.1-alpha\n")
+                else:
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertEqual(output, "")
+                    self.assertIn("release v0.1.1-alpha refused", result.stderr)
+
+    def test_ci_proof_before_signing(self):
+        build = self.workflow.split("\n  build:\n", 1)[1].split("\n  publish:\n", 1)[0]
+        self.assertRegex(build, r"\n    permissions:\n      contents: read\n      actions: read")
+        self.assertLess(build.index("- name: Select alpha version"),
+                        build.index("- name: Build and verify signed release APK"))
+        self.assertNotIn("secrets.XKEY", build.split("- name: Build and verify signed release APK", 1)[0])
 
     def build_env(self, tmp, **overrides):
         env = dict(os.environ, PATH=f"{tmp}/bin:{os.environ['PATH']}", RUNNER_TEMP=f"{tmp}/runner",
@@ -240,7 +294,10 @@ class ReleaseOnPushTest(unittest.TestCase):
         self.assertNotIn("write", top)
         self.assertRegex(job, r"\n    permissions:\n      contents: write[^\n]*\n      actions: write")
 
-    def git_repo(self, tmp, old_tags, head_tags):
+    REPO = "org/xkey-android"
+
+    def git_repo(self, tmp, commits):
+        """commits: one list of tags per commit, oldest first; origin/main is the last."""
         repo = Path(tmp) / "repo"
         repo.mkdir()
 
@@ -249,16 +306,55 @@ class ReleaseOnPushTest(unittest.TestCase):
                                   capture_output=True, text=True, timeout=10).stdout.strip()
 
         git("init", "-q")
-        git("commit", "-q", "--allow-empty", "-m", "old")
-        for tag in old_tags:
-            git("tag", tag)
-        git("commit", "-q", "--allow-empty", "-m", "head")
-        for tag in head_tags:
-            git("tag", tag)
-        return repo, git("rev-parse", "HEAD")
+        shas = []
+        for i, tags in enumerate(commits):
+            git("commit", "-q", "--allow-empty", "-m", f"c{i}")
+            shas.append(git("rev-parse", "HEAD"))
+            for tag in tags:
+                git("tag", tag)
+        git("update-ref", "refs/remotes/origin/main", "HEAD")
+        return repo, shas, git
+
+    def reconcile(self, tmp, repo, head, ci_runs=(), releases=(), release_runs=None, **overrides):
+        """Run the reconcile step against a stubbed gh; returns (result, gh calls)."""
+        fix = Path(tmp) / "fix"
+        fix.mkdir(exist_ok=True)
+        (fix / "ci-runs").write_text("".join(f"{line}\n" for line in ci_runs))
+        (fix / "releases").write_text("".join(f"{line}\n" for line in releases))
+        for tag, statuses in (release_runs or {}).items():
+            (fix / f"release-runs-{tag}").write_text("".join(f"{s}\n" for s in statuses))
+        log = Path(tmp) / "gh.log"
+        log.write_text("")
+        stub(fix / "gh", 'printf "%s\\n" "$*" >> "$GH_LOG"\n'
+                         'case "$*" in\n'
+                         '  "api --method POST "*) exit "${POST_STATUS:-0}" ;;\n'
+                         '  "workflow run "*) exit "${DISPATCH_STATUS:-0}" ;;\n'
+                         '  *"/releases?"*) cat "$FIX/releases" ;;\n'
+                         '  *"/ci.yml/runs?"*) cat "$FIX/ci-runs" ;;\n'
+                         '  *"/release.yml/runs?branch="*) t="$*"; t=${t#*branch=}; t=${t%%&*}\n'
+                         '    if [[ -f "$FIX/release-runs-$t" ]]; then cat "$FIX/release-runs-$t"; fi ;;\n'
+                         '  *) echo "unexpected gh call: $*" >&2; exit 9 ;;\n'
+                         'esac\n')
+        env = dict(GIT_ENV, PATH=f"{fix}:{os.environ['PATH']}", GH_LOG=str(log), FIX=str(fix),
+                   HEAD_SHA=head, RELEASE_BASE="v0.1.0", RESUME_LIMIT="3", GITHUB_REPOSITORY=self.REPO)
+        env.update(overrides)
+        result = run_bash(step_script(self.workflow, "Reconcile alpha tags and releases"), cwd=repo, env=env)
+        return result, log.read_text().splitlines()
+
+    def posts(self, calls):
+        return [c.split(" -f ", 1)[1] for c in calls if c.startswith("api --method POST")]
+
+    def dispatches(self, calls):
+        return [c.rsplit(" --ref ", 1)[1] for c in calls if c.startswith("workflow run")]
+
+    def post(self, tag, sha):
+        return f"ref=refs/tags/{tag} -f sha={sha}"
+
+    @staticmethod
+    def published(*tags):
+        return [f"{t} SHA256SUMS" for t in tags] + [f"{t} xkey-android-{t}.apk" for t in tags]
 
     def test_version_bump(self):
-        script = step_script(self.workflow, "Select next alpha tag")
         cases = [
             ([], [], "v0.1.0-alpha"),
             (["v0.1.0-alpha"], [], "v0.1.1-alpha"),
@@ -273,54 +369,144 @@ class ReleaseOnPushTest(unittest.TestCase):
         ]
         for old_tags, head_tags, expected in cases:
             with self.subTest(old=old_tags, head=head_tags), tempfile.TemporaryDirectory() as tmp:
-                repo, head = self.git_repo(tmp, old_tags, head_tags)
-                output = Path(tmp) / "output"
-                output.write_text("")
-                result = run_bash(script, cwd=repo, env=dict(GIT_ENV, GITHUB_OUTPUT=str(output),
-                                                              HEAD_SHA=head, RELEASE_BASE="v0.1.0"))
+                repo, (_, head), _ = self.git_repo(tmp, [old_tags, head_tags])
+                result, calls = self.reconcile(tmp, repo, head, ci_runs=[f"{head} success push main"],
+                                               releases=self.published(*old_tags, *head_tags))
                 if expected is None:
                     self.assertNotEqual(result.returncode, 0)
-                    self.assertEqual(output.read_text(), "")
+                    self.assertEqual(self.posts(calls), [])
+                elif not expected:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(self.posts(calls) + self.dispatches(calls), [])
+                    self.assertIn("No green push to main awaits a tag", result.stdout)
                 else:
                     self.assertEqual(result.returncode, 0, result.stderr)
-                    self.assertEqual(output.read_text(), f"tag={expected}\n")
-                    if not expected:
-                        self.assertIn("already carries", result.stdout)
+                    self.assertEqual(self.posts(calls), [self.post(expected, head)])
+                    self.assertEqual(self.dispatches(calls), [expected])
+                    self.assertIn(f"workflow run release.yml --repo {self.REPO} --ref {expected}", calls)
 
     def test_version_refuses_bad_head_sha(self):
-        script = step_script(self.workflow, "Select next alpha tag")
         with tempfile.TemporaryDirectory() as tmp:
-            output = Path(tmp) / "output"
-            output.write_text("")
-            result = run_bash(script, cwd=tmp, env=dict(GIT_ENV, GITHUB_OUTPUT=str(output),
-                                                         HEAD_SHA="main", RELEASE_BASE="v0.1.0"))
+            repo, _, _ = self.git_repo(tmp, [[]])
+            result, calls = self.reconcile(tmp, repo, "main")
             self.assertNotEqual(result.returncode, 0)
-            self.assertEqual(output.read_text(), "")
+            self.assertEqual(calls, [])
 
-    def test_tag_then_dispatch(self):
-        self.assertIn("if: ${{ steps.version.outputs.tag != '' }}", self.workflow)
-        script = step_script(self.workflow, "Tag the commit and dispatch the release")
-        tag, sha = "v0.1.1-alpha", "d" * 40
+    def test_first_release_tags_only_the_event_commit(self):
         with tempfile.TemporaryDirectory() as tmp:
-            log = Path(tmp) / "gh.log"
-            stub(Path(tmp) / "gh", 'printf "%s\\n" "$*" >> "$GH_LOG"\n'
-                                   'if [[ "$1 $2" == "api --method" ]]; then exit "$POST_STATUS"; fi\n')
-            env = dict(os.environ, PATH=f"{tmp}:{os.environ['PATH']}", GH_LOG=str(log), TAG=tag,
-                       HEAD_SHA=sha, GITHUB_REPOSITORY="org/xkey-android")
-            for post_status, succeeds in [("0", True), ("1", False)]:
-                with self.subTest(post_status=post_status):
-                    log.write_text("")
-                    result = run_bash(script, cwd=tmp, env=dict(env, POST_STATUS=post_status))
-                    calls = log.read_text().splitlines()
-                    self.assertEqual(result.returncode == 0, succeeds, result.stderr)
-                    self.assertEqual(calls[0], "api --method POST repos/org/xkey-android/git/refs "
-                                               f"-f ref=refs/tags/{tag} -f sha={sha}")
-                    if succeeds:
-                        self.assertEqual(calls[1:], [f"workflow run release.yml --repo org/xkey-android --ref {tag}"])
-                    else:
-                        self.assertEqual(calls[1:], [])
-                        self.assertIn("never moved", result.stderr)
+            repo, shas, _ = self.git_repo(tmp, [[], [], []])
+            result, calls = self.reconcile(tmp, repo, shas[1],
+                                           ci_runs=[f"{s} success push main" for s in shas])
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(self.posts(calls), [self.post("v0.1.0-alpha", shas[1])])
+            self.assertFalse(any("/ci.yml/runs?" in c for c in calls))
 
+    def test_reconcile_tags_every_green_push_after_the_newest_tag(self):
+        # c0 is released; the runs for c1 and c3 were dropped from the
+        # concurrency group, c2's CI failed, and c4's green run starts this run.
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, shas, git = self.git_repo(tmp, [["v0.1.0-alpha"], [], [], [], []])
+            c0, c1, c2, c3, c4 = shas
+            stray = "9" * 40
+            ci_runs = [
+                f"{c4} success push main", f"{c3} success push main", f"{c2} failure push main",
+                f"{c2} success pull_request main", f"{c2} success workflow_dispatch main",
+                f"{c1} success push main", f"{c0} success push main", f"{stray} success push main",
+            ]
+            result, calls = self.reconcile(tmp, repo, c4, ci_runs=ci_runs,
+                                           releases=self.published("v0.1.0-alpha"))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(self.posts(calls), [self.post("v0.1.1-alpha", c1), self.post("v0.1.2-alpha", c3),
+                                                 self.post("v0.1.3-alpha", c4)])
+            self.assertEqual(self.dispatches(calls), ["v0.1.1-alpha", "v0.1.2-alpha", "v0.1.3-alpha"])
+            ci_call = next(c for c in calls if "/ci.yml/runs?" in c)
+            self.assertIn(f"api --paginate repos/{self.REPO}/actions/workflows/ci.yml/runs?branch=main"
+                          "&event=push&status=success&created=%3E%3D", ci_call)
+            # A dropped run's own event commit is already tagged when it is re-run.
+            result, calls = self.reconcile(tmp, repo, c3, ci_runs=ci_runs,
+                                           releases=self.published("v0.1.0-alpha", "v0.1.1-alpha",
+                                                                   "v0.1.2-alpha", "v0.1.3-alpha"))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(self.posts(calls) + self.dispatches(calls), [])
+            self.assertIn("No green push to main awaits a tag", result.stdout)
+            self.assertEqual(git("tag", "--points-at", c2), "")
+
+    def test_reconcile_skips_commits_before_the_newest_tag(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, shas, _ = self.git_repo(tmp, [[], ["v0.1.0-alpha"], []])
+            result, calls = self.reconcile(tmp, repo, shas[0], ci_runs=[f"{s} success push main" for s in shas],
+                                           releases=self.published("v0.1.0-alpha"))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(self.posts(calls), [self.post("v0.1.1-alpha", shas[2])])
+
+    def test_resume_tag_awaiting_publication(self):
+        # c1 was tagged v0.1.1-alpha, but its release never published.
+        cases = [
+            ("no release, no run", [], None, True),
+            ("release without the APK", ["v0.1.1-alpha SHA256SUMS"], None, True),
+            ("another tag's APK", ["v0.1.1-alpha xkey-android-v0.1.0-alpha.apk"], None, True),
+            ("one failed run", [], ["completed"], True),
+            ("two failed runs", [], ["completed", "completed"], True),
+            ("published", self.published("v0.1.1-alpha"), None, False),
+            ("queued", [], ["queued"], False),
+            ("running", [], ["completed", "in_progress"], False),
+            ("resume limit", [], ["completed"] * 3, False),
+        ]
+        for name, releases, runs, resumes in cases:
+            with self.subTest(name), tempfile.TemporaryDirectory() as tmp:
+                repo, shas, git = self.git_repo(tmp, [["v0.1.0-alpha"], ["v0.1.1-alpha"], []])
+                result, calls = self.reconcile(
+                    tmp, repo, shas[2], ci_runs=[f"{s} success push main" for s in shas],
+                    releases=self.published("v0.1.0-alpha") + releases,
+                    release_runs={"v0.1.1-alpha": runs} if runs is not None else None)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                # The awaiting tag is never re-created or moved.
+                self.assertEqual(self.posts(calls), [self.post("v0.1.2-alpha", shas[2])])
+                self.assertEqual(git("rev-parse", "v0.1.1-alpha"), shas[1])
+                expected = ["v0.1.1-alpha", "v0.1.2-alpha"] if resumes else ["v0.1.2-alpha"]
+                self.assertEqual(self.dispatches(calls), expected)
+                # A published tag needs no look at its release runs.
+                self.assertFalse(any("branch=v0.1.0-alpha" in c for c in calls))
+                if name == "resume limit":
+                    self.assertIn("::warning::Tag v0.1.1-alpha is unpublished after 3", result.stdout)
+
+    def test_dispatch_failure_then_rerun_resumes_the_tag(self):
+        # The tag is created, the dispatch fails: the run fails, and the re-run
+        # dispatches the existing tag instead of skipping it as released.
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, shas, git = self.git_repo(tmp, [["v0.1.0-alpha"], []])
+            ci_runs = [f"{s} success push main" for s in shas]
+            releases = self.published("v0.1.0-alpha")
+            result, calls = self.reconcile(tmp, repo, shas[1], ci_runs=ci_runs, releases=releases,
+                                           DISPATCH_STATUS="1")
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("Could not dispatch release.yml for v0.1.1-alpha; the tag awaits publication",
+                          result.stderr)
+            self.assertEqual(self.posts(calls), [self.post("v0.1.1-alpha", shas[1])])
+            self.assertEqual(self.dispatches(calls), ["v0.1.1-alpha"])
+            self.assertEqual(git("rev-parse", "v0.1.1-alpha"), shas[1])
+
+            result, calls = self.reconcile(tmp, repo, shas[1], ci_runs=ci_runs, releases=releases)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(self.posts(calls), [])
+            self.assertEqual(self.dispatches(calls), ["v0.1.1-alpha"])
+            self.assertIn("Tag v0.1.1-alpha awaits publication", result.stdout)
+
+            # Once published, a further re-run does nothing.
+            result, calls = self.reconcile(tmp, repo, shas[1], ci_runs=ci_runs,
+                                           releases=self.published("v0.1.0-alpha", "v0.1.1-alpha"))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(self.posts(calls) + self.dispatches(calls), [])
+
+    def test_tag_post_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, shas, _ = self.git_repo(tmp, [["v0.1.0-alpha"], []])
+            result, calls = self.reconcile(tmp, repo, shas[1], ci_runs=[f"{shas[1]} success push main"],
+                                           releases=self.published("v0.1.0-alpha"), POST_STATUS="1")
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("never moved", result.stderr)
+            self.assertEqual(self.posts(calls), [self.post("v0.1.1-alpha", shas[1])])
+            self.assertEqual(self.dispatches(calls), [])
 
 class ToolchainImageTest(unittest.TestCase):
     def test_toolchain_uses_repository_owner(self):
