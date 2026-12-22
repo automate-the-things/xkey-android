@@ -14,6 +14,7 @@
  */
 package com.automatethethings.xkey.password
 
+import com.automatethethings.xkey.pin.Argon2KatVectors
 import com.automatethethings.xkey.pin.LockoutClock
 import com.automatethethings.xkey.settings.PinSettingsData
 import com.automatethethings.xkey.settings.VaultUnlockAttempts
@@ -183,6 +184,26 @@ class PasswordVaultTest {
 
         assertFalse(record.verifier.contentEquals(fixtureSecret(4).toByteArray()))
         assertEquals(16, record.salt.size)
+    }
+
+    @Test
+    fun `a stored Argon2id verifier from the known-answer vector unlocks with the real hasher`() = runTest {
+        val v = Argon2KatVectors.ofKind("passphrase").single()
+        val store = InMemoryFactorStore().apply {
+            records += PasswordVaultFactorRecord(
+                id = "kat",
+                factor = PasswordVaultCredential.FACTOR_PASSPHRASE,
+                label = null,
+                createdAt = 0L,
+                salt = v.salt,
+                verifier = v.tag
+            )
+        }
+        val vault = PasswordVault(store, InMemoryAttemptStore(), Argon2PassphraseHasher, clock = nowClock)
+
+        vault.unlock(PasswordVaultCredential.Passphrase(checkNotNull(v.input)))
+
+        assertTrue(vault.isUnlocked())
     }
 
     @Test
