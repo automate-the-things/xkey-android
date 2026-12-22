@@ -43,7 +43,7 @@ import java.io.IOException
  * leaves the old passkey's rows. Runs over a real Room database.
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34], application = Application::class)
+@Config(sdk = [36], application = Application::class)
 class PasskeyReplacementDenialTest {
 
     private lateinit var database: XKeyDatabase

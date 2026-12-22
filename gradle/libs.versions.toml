@@ -51,8 +51,9 @@ testRules = "1.7.0"
 testCore = "1.7.0"
 mockk = "1.14.13"
 robolectric = "4.18.1"
-# Robolectric's framework jar for targetSdk 34 (exempt in scripts/deps-check-exempt.txt); raise with robolectric or targetSdk.
-robolectricAndroidAll = "14-robolectric-10818077-i7"
+# Robolectric's framework jar for targetSdk 36, the one robolectric 4.18.1 maps API 36 to
+# (exempt in scripts/deps-check-exempt.txt); raise with robolectric or targetSdk.
+robolectricAndroidAll = "16-robolectric-13921718-2-i7"
 uiautomator = "2.4.1"
 
 # Coverage: the JaCoCo plugin's tool and AGP's coverage instrumentation

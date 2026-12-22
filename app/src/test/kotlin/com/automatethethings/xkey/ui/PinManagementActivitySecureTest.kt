@@ -31,7 +31,7 @@ import org.robolectric.shadows.ShadowDialog
  * A dialog is a window of its own, so every PIN dialog is checked too.
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34], application = Application::class)
+@Config(sdk = [36], application = Application::class)
 class PinManagementActivitySecureTest {
 
     @Test

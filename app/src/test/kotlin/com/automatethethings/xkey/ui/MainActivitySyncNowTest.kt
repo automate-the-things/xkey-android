@@ -61,7 +61,7 @@ import java.util.concurrent.atomic.AtomicReference
  * The bound [XKeyGattService] is a mock; the real service is never started.
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34], application = Application::class)
+@Config(sdk = [36], application = Application::class)
 class MainActivitySyncNowTest {
     @get:Rule
     val releaseMocks = ReleaseMocks()

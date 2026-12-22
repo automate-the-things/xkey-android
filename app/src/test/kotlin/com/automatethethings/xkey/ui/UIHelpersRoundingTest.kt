@@ -28,7 +28,7 @@ import org.robolectric.annotation.Config
  * whole unit: 40dp is 97.5px, and 97px back is 39.79dp.
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34], application = Application::class, qualifiers = "390dpi")
+@Config(sdk = [36], application = Application::class, qualifiers = "390dpi")
 class UIHelpersRoundingTest {
 
     private val context get() = RuntimeEnvironment.getApplication()
