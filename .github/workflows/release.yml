@@ -1,0 +1,140 @@
+name: Release
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*-alpha*']
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.sha }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build signed alpha APK
+    if: ${{ github.server_url == 'https://github.com' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+    env:
+      IMAGE_NAMESPACE: trusted
+      IMAGE_FRESH: 'true'
+      IMAGE_ID_DIR: ${{ runner.temp }}/release-image-ids
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Select alpha version
+        id: version
+        shell: bash
+        run: |
+          if [[ "$GITHUB_REF" == refs/heads/main ]]; then
+            tag="v0.1.0-alpha.${GITHUB_RUN_NUMBER}"
+          elif [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            tag="$GITHUB_REF_NAME"
+            git merge-base --is-ancestor HEAD refs/remotes/origin/main || {
+              echo "Release tag $tag must point to a commit on main" >&2
+              exit 1
+            }
+          else
+            echo "Release requires a main push or an alpha tag" >&2
+            exit 1
+          fi
+          if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-alpha(\.[0-9]+)?$ ]]; then
+            echo "Invalid alpha release tag: $tag" >&2
+            exit 1
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+      - name: Free runner disk
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup
+          df -h /
+
+      - name: Build the pinned Android toolchain
+        run: make docker-build-toolchain
+
+      # The base64-encoded release keystore and its three credentials are
+      # repository secrets. The keystore is mounted only during signing, and
+      # neither it nor Gradle's configuration cache is included in the assets.
+      - name: Build and verify signed release APK
+        shell: bash
+        env:
+          XKEY_KEYSTORE_BASE64: ${{ secrets.XKEY_KEYSTORE_BASE64 }}
+          XKEY_KEYSTORE_PASSWORD: ${{ secrets.XKEY_KEYSTORE_PASSWORD }}
+          XKEY_KEY_ALIAS: ${{ secrets.XKEY_KEY_ALIAS }}
+          XKEY_KEY_PASSWORD: ${{ secrets.XKEY_KEY_PASSWORD }}
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          : "${XKEY_KEYSTORE_BASE64:?Missing release keystore secret}"
+          : "${XKEY_KEYSTORE_PASSWORD:?Missing release keystore password}"
+          : "${XKEY_KEY_ALIAS:?Missing release key alias}"
+          : "${XKEY_KEY_PASSWORD:?Missing release key password}"
+          keystore=$(mktemp "$RUNNER_TEMP/xkey-release.XXXXXX")
+          trap 'rm -f -- "$keystore"' EXIT
+          printf '%s' "$XKEY_KEYSTORE_BASE64" | base64 --decode > "$keystore"
+          test -s "$keystore"
+          image=$(make -s toolchain-image-id)
+          docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges:true \
+            --user "$(id -u):$(id -g)" \
+            --mount "type=bind,src=$GITHUB_WORKSPACE,dst=/src" \
+            --mount "type=bind,src=$keystore,dst=/run/xkey-release.jks,readonly" \
+            --env HOME=/tmp --env GRADLE_USER_HOME=/tmp/gradle-home \
+            --env JAVA_TOOL_OPTIONS=-Duser.home=/tmp \
+            --env XKEY_KEYSTORE_FILE=/run/xkey-release.jks \
+            --env XKEY_KEYSTORE_PASSWORD --env XKEY_KEY_ALIAS --env XKEY_KEY_PASSWORD \
+            "$image" bash -euo pipefail -c '
+              gradle --offline --no-daemon --no-configuration-cache assembleRelease
+              source scripts/tool-pins.sh
+              "$ANDROID_HOME/build-tools/$ANDROID_BUILD_TOOLS/apksigner" verify --print-certs app/build/outputs/apk/release/app-release.apk
+            '
+          mkdir -p "$RUNNER_TEMP/release"
+          install -m 0644 app/build/outputs/apk/release/app-release.apk "$RUNNER_TEMP/release/xkey-android-$TAG.apk"
+          cd "$RUNNER_TEMP/release"
+          sha256sum "xkey-android-$TAG.apk" > SHA256SUMS
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: signed-alpha-release
+          path: ${{ runner.temp }}/release/
+          if-no-files-found: error
+          overwrite: true
+
+  publish:
+    name: Publish alpha release
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: signed-alpha-release
+          path: release
+
+      - name: Publish APK and checksums
+        shell: bash
+        working-directory: release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.build.outputs.tag }}
+        run: |
+          sha256sum -c SHA256SUMS
+          args=(--target "$GITHUB_SHA")
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            # Refuse a moved or deleted tag after the build started.
+            target=$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)
+            test "$target" = "$GITHUB_SHA"
+            args=(--verify-tag)
+          fi
+          gh release create "$TAG" "xkey-android-$TAG.apk" SHA256SUMS \
+            --repo "$GITHUB_REPOSITORY" "${args[@]}" --prerelease \
+            --title "$TAG" --notes "Signed alpha APK for commit $GITHUB_SHA."
