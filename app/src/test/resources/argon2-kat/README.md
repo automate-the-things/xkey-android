@@ -19,11 +19,12 @@ secret and no associated data, with the PIN or passphrase encoded as UTF-8.
 
 ## Provenance
 
-The vectors were made with the Argon2 reference implementation that the
-`org.signal:argon2` 13.1 Android library compiled into its JNI library, not
-with the code under test.
+The vectors were made with the Argon2 reference implementation that Signal's
+Argon2 Android library 13.1 (the JNI library xKey hashed with before it moved
+to Bouncy Castle) compiled into its native code, not with the code under test.
 
-- `org.signal:argon2` 13.1 is built from the `signalapp/Argon2` repository
+- Signal's Argon2 Android library 13.1 is built from the
+  `https://github.com/signalapp/Argon2` repository
   (`android/argon2/deploy.gradle`: `version = '13.1'`). Its
   `android/argon2/jni/Android.mk` compiles `phc-winner-argon2/src/blake2/blake2b.c`,
   `argon2.c`, `core.c`, `encoding.c`, `genkat.c`, `ref.c` and `thread.c` from
