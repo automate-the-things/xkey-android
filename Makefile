@@ -207,7 +207,7 @@ lint: android-lint ## Android lint on the debug variant (the repository's own ga
 # of lint: CI's lint-gates job runs `make lint-gates` in parallel with the
 # image job's `make lint`, so nothing runs twice there. It runs without -k,
 # so the first failing gate ends the run.
-lint-gates: actionlint closing-links-test revert-red-main-test runner-select-test ci-tier-test reaper-test build-image-test image-build-args-test image-tag-test fetch-test apt-retry-test in-toolchain-image-test gradle-retry-test deps-check-test code-review-test ci-verify-signatures-test e2eprobe-args-test test-pkgs-test ## actionlint over .github/workflows + GO_TEST_PKGS's narrowing of test and it-jvm-test + the signature check's fixtures + the revert workflow's closing-link and resume fixtures + the review workflow's fixtures + the reaper's fixtures + the concurrent image build fixtures + the image build-argument guard + the image tag's index sums + deps-check's fixtures (offline) + the image download helper's fixtures + the image builds' apt retries + the toolchain image's Gradle download retry + the toolchain launcher's cgroup parent and CPU cap + the desktop probe's arguments in the developer scripts
+lint-gates: release-workflow-test actionlint closing-links-test revert-red-main-test runner-select-test ci-tier-test reaper-test build-image-test image-build-args-test image-tag-test fetch-test apt-retry-test in-toolchain-image-test gradle-retry-test deps-check-test code-review-test ci-verify-signatures-test e2eprobe-args-test test-pkgs-test ## actionlint over .github/workflows + GO_TEST_PKGS's narrowing of test and it-jvm-test + the signature check's fixtures + the revert workflow's closing-link and resume fixtures + the review workflow's fixtures + the reaper's fixtures + the concurrent image build fixtures + the image build-argument guard + the image tag's index sums + deps-check's fixtures (offline) + the image download helper's fixtures + the image builds' apt retries + the toolchain image's Gradle download retry + the toolchain launcher's cgroup parent and CPU cap + the desktop probe's arguments in the developer scripts
 
 android-lint: ## Android lint on the debug variant (abortOnError, see app/build.gradle.kts)
 	$(GRADLE) lintDebug
@@ -230,6 +230,10 @@ revert-red-main-test: ## Test that revert-red-main.yml resumes a partial run, ag
 
 code-review-test: ## Test code-review.yml's twin filter, owner-resume freshness and reconcile, verdict marker, paginated history reads and the review lock's budget-based waits, read out of the workflow and run against stubbed forge reads, clock and flock (bash + jq, offline)
 	./scripts/code-review-test.sh
+
+.PHONY: release-workflow-test
+release-workflow-test: ## Test main and alpha tag publishing and the GHCR owner namespace (offline)
+	python3 -I scripts/tests/release-workflow-test.py
 
 runner-select-test: ## Test ci.yml's runner selection step against a stubbed Actions API, and that preflight and the review scope job reach self-hosted runners only on the events they accept (bash + jq, offline)
 	./scripts/runner-select-test.sh
