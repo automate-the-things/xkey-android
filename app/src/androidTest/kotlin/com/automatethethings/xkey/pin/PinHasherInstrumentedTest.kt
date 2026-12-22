@@ -14,7 +14,13 @@
  */
 package com.automatethethings.xkey.pin
 
+import android.os.Build
+import android.os.Bundle
+import android.os.SystemClock
+import android.util.Log
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import com.automatethethings.xkey.password.Argon2PassphraseHasher
 import org.bouncycastle.crypto.generators.Argon2BytesGenerator
 import org.bouncycastle.crypto.params.Argon2Parameters
 import org.junit.Assert.assertArrayEquals
@@ -27,15 +33,21 @@ import org.junit.runner.RunWith
 /**
  * Instrumented tests for [PinHasher].
  *
- * [PinHasher] hashes through the Signal Argon2 library, a JNI library that only
- * loads on Android, so the hash and verify paths cannot run in the unit suite.
- * These tests run them on a device: the hash/verify behaviours, a known answer
- * for the stored-hash parameters, and a cross-check against Bouncy Castle's
- * Argon2id for a random salt.
+ * [PinHasher] hashes through Bouncy Castle's Argon2id, whose memory matrix
+ * lives on the managed heap; the unit suite checks the bytes on the host JVM.
+ * These tests run the hash and verify paths on a device: the hash/verify
+ * behaviours, a known answer for the stored-hash parameters, a cross-check
+ * against Bouncy Castle's generator for a random salt, and the time a PIN
+ * hash and a vault passphrase verifier take on the device.
  *
  * The known answer was computed with Bouncy Castle's [Argon2BytesGenerator],
  * after that generator reproduced the Argon2id v1.3 test vector of RFC 9106
  * section 5.3.
+ *
+ * The timing test reports `pinHashMs` and `vaultVerifierMs` (the median of
+ * [TIMING_RUNS] derivations, after one warm-up) as instrumentation status and
+ * in logcat under [TIMING_TAG], so that `connectedDebugAndroidTest` output can
+ * be copied into docs/pin/architecture.md.
  */
 @RunWith(AndroidJUnit4::class)
 class PinHasherInstrumentedTest {
@@ -97,6 +109,35 @@ class PinHasherInstrumentedTest {
         assertEquals(bytesToHex(bouncyCastleArgon2id(pin, salt)), bytesToHex(PinHasher.hashPin(pin, salt)))
     }
 
+    @Test
+    fun pinHashAndVaultVerifierTimingsOnThisDevice() {
+        val salt = PinHasher.generateSalt()
+        val pinMs = medianMillis { PinHasher.hashPin("123456", salt) }
+        val vaultMs = medianMillis { Argon2PassphraseHasher.hash("correct horse battery staple", salt) }
+
+        val status = Bundle().apply {
+            putString("device", "${Build.MANUFACTURER} ${Build.MODEL} (API ${Build.VERSION.SDK_INT})")
+            putLong("pinHashMs", pinMs)
+            putLong("vaultVerifierMs", vaultMs)
+        }
+        InstrumentationRegistry.getInstrumentation().sendStatus(0, status)
+        Log.i(TIMING_TAG, "device=${status.getString("device")} pinHashMs=$pinMs vaultVerifierMs=$vaultMs")
+
+        assertTrue("PIN hash took $pinMs ms", pinMs in 0..TIMING_CEILING_MS)
+        assertTrue("vault verifier took $vaultMs ms", vaultMs in 0..TIMING_CEILING_MS)
+    }
+
+    private fun medianMillis(derivation: () -> ByteArray): Long {
+        derivation()
+        val runs = LongArray(TIMING_RUNS) {
+            val start = SystemClock.elapsedRealtime()
+            derivation()
+            SystemClock.elapsedRealtime() - start
+        }
+        runs.sort()
+        return runs[TIMING_RUNS / 2]
+    }
+
     private fun bouncyCastleArgon2id(pin: String, salt: ByteArray): ByteArray {
         val parameters = Argon2Parameters.Builder(Argon2Parameters.ARGON2_id)
             .withVersion(Argon2Parameters.ARGON2_VERSION_13)
@@ -129,5 +170,11 @@ class PinHasherInstrumentedTest {
         const val KNOWN_PIN = "123456"
         const val KNOWN_SALT_HEX = "000102030405060708090a0b0c0d0e0f"
         const val KNOWN_HASH_HEX = "f3d65df8ca135f936c3005aa8adec6d002e3bf2cf01e98052ae00385630b94af"
+
+        const val TIMING_TAG = "XKeyArgon2Timing"
+        const val TIMING_RUNS = 5
+
+        // A ceiling that only catches a broken derivation (e.g. a heap that thrashes), not a slow device.
+        const val TIMING_CEILING_MS = 30_000L
     }
 }
