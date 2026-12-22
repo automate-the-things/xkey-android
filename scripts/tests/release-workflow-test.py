@@ -508,6 +508,45 @@ class ReleaseOnPushTest(unittest.TestCase):
             self.assertEqual(self.posts(calls), [self.post("v0.1.1-alpha", shas[1])])
             self.assertEqual(self.dispatches(calls), [])
 
+class CiReleaseCheckTest(unittest.TestCase):
+    def setUp(self):
+        self.workflow = (WORKFLOWS / "ci.yml").read_text()
+
+    def test_release_pattern(self):
+        pattern = re.search(r"^          RELEASE_PATTERN: '([^']+)'$", self.workflow, re.M).group(1)
+        for path, matches in [
+            (".github/workflows/release.yml", True),
+            (".github/workflows/release-on-push.yml", True),
+            ("Makefile", True),
+            ("scripts/release-check.sh", True),
+            ("app/build.gradle.kts", True),
+            ("build.gradle.kts", True),
+            ("settings.gradle.kts", True),
+            ("gradle.properties", True),
+            ("gradle/libs.versions.toml", True),
+            ("gradle/wrapper/gradle-wrapper.properties", True),
+            ("build/docker/devcontainer/Dockerfile", True),
+            (".github/workflows/ci.yml", False),
+            ("app/src/main/kotlin/Main.kt", False),
+            ("docs/SPEC.md", False),
+            ("scripts/release-check.sh.bak", False),
+            ("tools/Makefile", False),
+        ]:
+            with self.subTest(path=path):
+                self.assertEqual(bool(re.search(pattern, path)), matches)
+
+    def test_release_check_step(self):
+        self.assertIn("release_paths: ${{ steps.diff.outputs.release_paths }}", self.workflow)
+        self.assertIn('echo "release_paths=$release_paths"', self.workflow)
+        build = self.workflow.split("\n  build:\n", 1)[1].split("\n  unit-tests:\n", 1)[0]
+        step = build.split("      - name: make release-check\n", 1)[1].split("\n\n", 1)[0]
+        self.assertIn("github.event_name == 'pull_request'", step)
+        self.assertIn("needs.preflight.outputs.release_paths == 'true'", step)
+        self.assertIn('run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make release-check"', step)
+        self.assertNotIn("secrets.", step)
+        self.assertNotIn("XKEY_", step)
+
+
 class ToolchainImageTest(unittest.TestCase):
     def test_toolchain_uses_repository_owner(self):
         workflow = (WORKFLOWS / "toolchain-image.yml").read_text()
