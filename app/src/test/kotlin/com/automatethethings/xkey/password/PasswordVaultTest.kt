@@ -18,6 +18,8 @@ import com.automatethethings.xkey.pin.Argon2KatVectors
 import com.automatethethings.xkey.pin.LockoutClock
 import com.automatethethings.xkey.settings.PinSettingsData
 import com.automatethethings.xkey.settings.VaultUnlockAttempts
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
 import org.junit.Assert.assertArrayEquals
@@ -30,6 +32,8 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
 import java.security.MessageDigest
+import java.util.Collections
+import java.util.concurrent.Executors
 
 /**
  * Unit tests for [PasswordVault].
@@ -119,6 +123,39 @@ class PasswordVaultTest {
 
         assertTrue(vault.isUnlocked())
         assertFalse(vault.isLocked())
+    }
+
+    @Test
+    fun `enrol and unlock derive the verifier on the hash dispatcher, not the caller's thread`() {
+        val hashPool = Executors.newSingleThreadExecutor { Thread(it, "vault-hash") }
+        val threads = Collections.synchronizedList(mutableListOf<String>())
+        val recordingHasher = PassphraseHasher { passphrase, salt ->
+            // The coroutine debug agent appends " @coroutine#n" to the name.
+            threads += Thread.currentThread().name.substringBefore(" @")
+            sha256Hasher.hash(passphrase, salt)
+        }
+        try {
+            val vault = PasswordVault(
+                InMemoryFactorStore(),
+                InMemoryAttemptStore(),
+                recordingHasher,
+                clock = nowClock,
+                hashDispatcher = hashPool.asCoroutineDispatcher()
+            )
+            val caller = runBlocking {
+                vault.enrollPassphrase(fixtureSecret(1))
+                assertEquals("enrol derived off the hash dispatcher", listOf("vault-hash"), threads.toList())
+
+                vault.unlock(PasswordVaultCredential.Passphrase(fixtureSecret(1)))
+                Thread.currentThread().name.substringBefore(" @")
+            }
+
+            assertTrue(vault.isUnlocked())
+            assertEquals("unlock derived off the hash dispatcher", listOf("vault-hash", "vault-hash"), threads.toList())
+            assertFalse("the caller is not the hash thread", caller == "vault-hash")
+        } finally {
+            hashPool.shutdownNow()
+        }
     }
 
     @Test
