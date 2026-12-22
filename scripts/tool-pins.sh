@@ -28,8 +28,8 @@ ANDROID_BUILD_TOOLS_ARCHIVE=build-tools_r36_linux.zip
 ANDROID_BUILD_TOOLS_SHA256=5d9ac77fb6ff43d9da518a337b4fcf8f9097113df531d99ccefe80ef7ce8250b
 
 # Gradle, as gradle-wrapper.properties names it; AGP 9.4 needs 9.6.0 or newer.
-GRADLE_VERSION=9.8.1
-GRADLE_SHA256=dce76f55f8e251a3a1f130eb120f30b3d271de2b76c9b0729d316b5a1b6dc01f
+GRADLE_VERSION=9.9.4
+GRADLE_SHA256=b2e9488498a2495d12f499d55c9a16fc48b1961ef051d384e13276e333de9f9b
 
 # trivy (https://github.com/aquasecurity/trivy/releases, trivy_<v>_checksums.txt).
 # The devcontainer builds TRIVY_VERSION from its tagged source in GOLANG_IMAGE
