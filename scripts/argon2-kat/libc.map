@@ -1,0 +1,8 @@
+LIBC {
+  global:
+    __cxa_atexit; __cxa_finalize; __sF; __stack_chk_fail; calloc; exit;
+    fprintf; free; malloc; memcpy; memset; printf; pthread_create;
+    pthread_exit; pthread_join; putchar; puts; sprintf; strcmp; strlen;
+    strncmp; strtoul;
+  local: *;
+};
