@@ -81,8 +81,14 @@ jobs:
           : "${XKEY_KEY_PASSWORD:?Missing release key password}"
           keystore=$(mktemp "$RUNNER_TEMP/xkey-release.XXXXXX")
           trap 'rm -f -- "$keystore"' EXIT
-          printf '%s' "$XKEY_KEYSTORE_BASE64" | base64 --decode > "$keystore"
-          test -s "$keystore"
+          if ! printf '%s' "$XKEY_KEYSTORE_BASE64" | base64 --decode > "$keystore"; then
+            echo "Could not decode XKEY_KEYSTORE_BASE64 for release signing" >&2
+            exit 1
+          fi
+          if [[ ! -s "$keystore" ]]; then
+            echo "Decoded release keystore is empty" >&2
+            exit 1
+          fi
           image=$(make -s toolchain-image-id)
           docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges:true \
             --user "$(id -u):$(id -g)" \
