@@ -21,6 +21,7 @@ import com.automatethethings.xkey.pin.PinLockout
 import com.automatethethings.xkey.pin.SystemLockoutClock
 import com.automatethethings.xkey.settings.PinSettingsRepository
 import com.automatethethings.xkey.settings.VaultUnlockAttempts
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.sync.Mutex
@@ -283,14 +284,24 @@ suspend fun requirePasswordStoreUnlocked(factors: PasswordVaultFactorStore) {
  * counter is persisted and only a successful unlock clears it.
  *
  * @param clock The PIN lockout's monotonic time base.
+ * @param hashDispatcher Where the passphrase verifier is derived; off the main thread.
  */
 class PasswordVault(
     private val factors: PasswordVaultFactorStore,
     private val attempts: VaultUnlockAttemptStore,
     private val hasher: PassphraseHasher = Argon2PassphraseHasher,
     private val random: SecureRandom = SecureRandom(),
-    private val clock: LockoutClock = SystemLockoutClock()
+    private val clock: LockoutClock = SystemLockoutClock(),
+    private val hashDispatcher: CoroutineDispatcher = Dispatchers.Default
 ) {
+    /**
+     * [hasher] on [hashDispatcher], never the caller's thread: Argon2 takes
+     * the matrix's time plus any wait for a PIN derivation holding the shared
+     * lock.
+     */
+    private suspend fun verifierOf(passphrase: String, salt: ByteArray): ByteArray =
+        withContext(hashDispatcher) { hasher.hash(passphrase, salt) }
+
     companion object {
         private const val SALT_LENGTH = 16
 
@@ -361,7 +372,7 @@ class PasswordVault(
             val matched = when (credential) {
                 is PasswordVaultCredential.Passphrase -> enrolled
                     .filter { it.factor == PasswordVaultCredential.FACTOR_PASSPHRASE }
-                    .any { MessageDigest.isEqual(hasher.hash(credential.passphrase, it.salt), it.verifier) }
+                    .any { MessageDigest.isEqual(verifierOf(credential.passphrase, it.salt), it.verifier) }
                 // No passkey or key factor can be enrolled on the phone yet.
                 is PasswordVaultCredential.Passkey -> false
                 is PasswordVaultCredential.Key -> false
@@ -420,7 +431,7 @@ class PasswordVault(
             label = label,
             createdAt = now,
             salt = salt,
-            verifier = hasher.hash(passphrase, salt)
+            verifier = verifierOf(passphrase, salt)
         )
         factors.add(record)
         record

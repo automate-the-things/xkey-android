@@ -28,7 +28,9 @@ import io.mockk.mockkObject
 import io.mockk.mockkStatic
 import io.mockk.slot
 import com.automatethethings.xkey.testing.releaseMocks
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.test.runTest
+import java.util.concurrent.Executors
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -39,8 +41,8 @@ import org.junit.Test
 /**
  * Unit tests for [PinManager].
  *
- * Uses [mockkObject] to mock the [PinHasher] singleton (which requires Signal
- * Argon2 JNI at runtime) and a mocked [PinSettingsRepository] for DataStore
+ * Uses [mockkObject] to mock the [PinHasher] singleton (so no 64 MiB Argon2id
+ * derivation runs per test) and a mocked [PinSettingsRepository] for DataStore
  * persistence.
  */
 class PinManagerTest {
@@ -250,6 +252,61 @@ class PinManagerTest {
         currentSettings = PinSettingsData(soPinSet = false)
 
         pinManager.verifySOPIN("any-pin")
+    }
+
+    @Test
+    fun `PIN hashing runs on the hash dispatcher, never the caller's thread`() = runTest {
+        val hashThread = Executors.newSingleThreadExecutor { Thread(it, "argon2-test") }
+        try {
+            val threads = mutableListOf<String>()
+            every { PinHasher.hashPin(any(), any()) } answers {
+                synchronized(threads) { threads.add(Thread.currentThread().name) }
+                fixedHash
+            }
+            every { PinHasher.verifyPin(any(), any(), any()) } answers {
+                synchronized(threads) { threads.add(Thread.currentThread().name) }
+                true
+            }
+            val manager = PinManager(pinSettingsRepo, clock, hashThread.asCoroutineDispatcher())
+            currentSettings = PinSettingsData(soPinSet = false)
+
+            manager.setSOPIN(currentSOPIN = null, newSOPIN = "123456")
+            manager.verifySOPIN("123456")
+            manager.setUserPIN(soPIN = "123456", newUserPIN = "654321")
+            manager.changeUserPIN(currentUserPIN = "654321", newUserPIN = "765432")
+
+            // set, verify, (verify SO + hash) for setUserPIN, (verify + hash) for changeUserPIN
+            assertEquals(List(6) { "argon2-test" }, threads)
+        } finally {
+            hashThread.shutdownNow()
+        }
+    }
+
+    @Test
+    fun `a heap that cannot hold the matrix fails the check as PinHashUnavailableException and counts nothing`() = runTest {
+        val oom = Argon2MemoryException("Argon2id PIN hash: test heap", OutOfMemoryError("test heap"))
+        every { PinHasher.verifyPin(any(), any(), any()) } throws oom
+        every { PinHasher.hashPin(any(), any()) } throws oom
+        currentSettings = PinSettingsData(
+            soPinSet = true,
+            soPinHashBase64 = encodedHash(),
+            soPinSaltBase64 = encodedSalt(),
+            failedSoPinAttempts = 0,
+            maxPinAttempts = 5
+        )
+
+        val verify = runCatching { pinManager.verifySOPIN("correct-so-pin") }.exceptionOrNull()
+        assertTrue("verify: $verify", verify is PinHashUnavailableException)
+        assertTrue(verify is PinException)
+        assertEquals(oom, verify!!.cause)
+
+        currentSettings = PinSettingsData(soPinSet = false)
+        val set = runCatching { pinManager.setSOPIN(currentSOPIN = null, newSOPIN = "123456") }.exceptionOrNull()
+        assertTrue("set: $set", set is PinHashUnavailableException)
+
+        // Neither the failed verify nor the failed set wrote anything: no
+        // attempt counted, no hash stored.
+        coVerify(exactly = 0) { pinSettingsRepo.updateSettings(any()) }
     }
 
     // -------------------------------------------------------------------------

@@ -17,8 +17,11 @@ package com.automatethethings.xkey.pin
 import android.util.Base64
 import com.automatethethings.xkey.audit.AuditLogger
 import com.automatethethings.xkey.settings.PinSettingsRepository
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 /**
  * PIN type discriminator following the PKCS#11 security model.
@@ -74,7 +77,15 @@ data class LockoutStatus(
  *
  * @param message Description of the PIN error.
  */
-open class PinException(message: String) : Exception(message)
+open class PinException(message: String, cause: Throwable? = null) : Exception(message, cause)
+
+/**
+ * The PIN could not be hashed: the heap cannot hold Argon2id's memory matrix.
+ * Nothing was verified or stored and no attempt was counted; [cause] names the
+ * derivation that failed.
+ */
+class PinHashUnavailableException(cause: Argon2MemoryException) :
+    PinException("PIN check unavailable: ${cause.message}", cause)
 
 /**
  * A PIN was supplied and verified against the stored hash, and it was wrong.
@@ -139,10 +150,12 @@ class PinLockedException(val lockoutStatus: LockoutStatus) :
  *
  * @param pinSettingsRepository Repository for persisting PIN settings.
  * @param clock The monotonic time base of the lockout ([PinLockout]).
+ * @param hashDispatcher Where Argon2id runs; off the main thread (see [hashing]).
  */
 class PinManager(
     private val pinSettingsRepository: PinSettingsRepository,
-    private val clock: LockoutClock = pinSettingsRepository.lockoutClock
+    private val clock: LockoutClock = pinSettingsRepository.lockoutClock,
+    private val hashDispatcher: CoroutineDispatcher = Dispatchers.Default
 ) {
 
     private companion object {
@@ -194,7 +207,7 @@ class PinManager(
 
         PinHasher.validatePinLength(newSOPIN)
         val salt = PinHasher.generateSalt()
-        val hash = PinHasher.hashPin(newSOPIN, salt)
+        val hash = hashing { PinHasher.hashPin(newSOPIN, salt) }
 
         val wasAlreadySet = settings.soPinSet
         pinSettingsRepository.updateSettings(
@@ -276,7 +289,7 @@ class PinManager(
 
         PinHasher.validatePinLength(newUserPIN)
         val salt = PinHasher.generateSalt()
-        val hash = PinHasher.hashPin(newUserPIN, salt)
+        val hash = hashing { PinHasher.hashPin(newUserPIN, salt) }
 
         // Re-read settings after SO PIN verification (it may have updated attempt counters)
         val currentSettings = pinSettingsRepository.getSettings()
@@ -312,7 +325,7 @@ class PinManager(
 
         PinHasher.validatePinLength(newUserPIN)
         val salt = PinHasher.generateSalt()
-        val hash = PinHasher.hashPin(newUserPIN, salt)
+        val hash = hashing { PinHasher.hashPin(newUserPIN, salt) }
 
         // Re-read settings after User PIN verification (it may have updated attempt counters)
         val currentSettings = pinSettingsRepository.getSettings()
@@ -464,7 +477,7 @@ class PinManager(
         val salt = Base64.decode(saltBase64, Base64.NO_WRAP)
 
         // Step 3: Hash and compare
-        val isValid = PinHasher.verifyPin(pin, salt, expectedHash)
+        val isValid = hashing { PinHasher.verifyPin(pin, salt, expectedHash) }
 
         if (isValid) {
             // Step 5: Reset failed attempts on success
@@ -485,6 +498,22 @@ class PinManager(
             )
         }
         throw PinIncorrectException()
+    }
+
+    /**
+     * Runs a [PinHasher] call on [hashDispatcher], never the caller's thread:
+     * the PIN screen calls from the main thread, and a derivation takes the
+     * matrix's time plus any wait for a vault derivation holding the shared
+     * lock. A heap that cannot hold the matrix fails as
+     * [PinHashUnavailableException], which callers already report, so nothing
+     * is verified, stored or counted.
+     */
+    private suspend fun <T> hashing(block: () -> T): T = withContext(hashDispatcher) {
+        try {
+            block()
+        } catch (e: Argon2MemoryException) {
+            throw PinHashUnavailableException(e)
+        }
     }
 
     /**

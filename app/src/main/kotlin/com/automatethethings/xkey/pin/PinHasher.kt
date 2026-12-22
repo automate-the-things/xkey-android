@@ -91,27 +91,31 @@ object PinHasher {
     private val deriveLock = Any()
 
     /**
+     * Runs one Argon2 derivation into its output array. Bouncy Castle's
+     * [Argon2BytesGenerator] in the app; tests stand in a fake to watch the
+     * parameters and the lock without spending the matrix.
+     */
+    @Volatile
+    internal var generator: (Argon2Parameters, ByteArray, ByteArray) -> Unit = ::generate
+
+    /**
      * Argon2id version 1.3 of [input] under [salt] with the parameters above,
-     * through Bouncy Castle's [Argon2BytesGenerator].
+     * through Bouncy Castle's [Argon2BytesGenerator]. Module-internal: the PIN
+     * hash ([hashPin]) and the vault passphrase verifier
+     * (`Argon2PassphraseHasher`) are its only callers.
      *
      * The generator keeps its whole [MEMORY_COST_KIB] matrix on the managed
      * heap, so derivations run one at a time, process-wide: a PIN check and a
-     * vault unlock never need two matrices at once. If the heap still cannot
-     * hold one, the [OutOfMemoryError] is wrapped in an
-     * [Argon2MemoryException] naming [what], and nothing is derived.
+     * vault unlock never need two matrices at once. A caller may therefore
+     * wait here for another derivation as well as run its own, so it must not
+     * call from the main thread; `PinManager` and `PasswordVault` move it to a
+     * background dispatcher. If the heap still cannot hold the matrix, the
+     * [OutOfMemoryError] is wrapped in an [Argon2MemoryException] naming
+     * [what], and nothing is derived.
      *
      * @param what Names the derivation in the error, e.g. "PIN hash".
      */
-    fun derive(input: ByteArray, salt: ByteArray, what: String): ByteArray =
-        derive(input, salt, what, ::generate)
-
-    /** [derive] with the generator call injectable, for tests. */
-    internal fun derive(
-        input: ByteArray,
-        salt: ByteArray,
-        what: String,
-        generator: (Argon2Parameters, ByteArray, ByteArray) -> Unit
-    ): ByteArray {
+    internal fun derive(input: ByteArray, salt: ByteArray, what: String): ByteArray {
         val params = Argon2Parameters.Builder(Argon2Parameters.ARGON2_id)
             .withVersion(Argon2Parameters.ARGON2_VERSION_13)
             .withMemoryAsKB(MEMORY_COST_KIB)
