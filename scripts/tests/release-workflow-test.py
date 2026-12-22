@@ -64,6 +64,29 @@ class ReleaseWorkflowTest(unittest.TestCase):
                         self.assertEqual(result.returncode, 0, result.stderr)
                         self.assertEqual(output.read_text(), f"tag={expected}\n")
 
+    def test_signing_refuses_missing_or_invalid_keystore(self):
+        script = step_script(self.workflow, "Build and verify signed release APK")
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            make = work / "make"
+            make.write_text('#!/bin/bash\ntouch "$RUNNER_TEMP/make-called"\nexit 1\n')
+            make.chmod(0o755)
+            env = dict(os.environ, PATH=f"{tmp}:{os.environ['PATH']}",
+                       RUNNER_TEMP=tmp, XKEY_KEYSTORE_PASSWORD="fixture",
+                       XKEY_KEY_ALIAS="fixture", XKEY_KEY_PASSWORD="fixture")
+            for keystore in ("", "invalid!base64"):
+                with self.subTest(keystore=keystore):
+                    result = subprocess.run(
+                        ["bash", "-euo", "pipefail", "-c", script],
+                        env=dict(env, XKEY_KEYSTORE_BASE64=keystore),
+                        capture_output=True, text=True, timeout=10,
+                    )
+                    self.assertNotEqual(result.returncode, 0)
+                    expected_error = "could not decode xkey_keystore_base64" if keystore else "missing release keystore secret"
+                    self.assertIn(expected_error, result.stderr.lower())
+                    self.assertFalse((work / "make-called").exists())
+                    self.assertEqual(list(work.glob("xkey-release.*")), [])
+
     def test_publish_checks_assets_and_tag(self):
         script = step_script(self.workflow, "Publish APK and checksums")
         tag = "v0.1.0-alpha.42"
