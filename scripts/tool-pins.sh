@@ -27,6 +27,11 @@ ANDROID_BUILD_TOOLS=36.0.0
 ANDROID_BUILD_TOOLS_ARCHIVE=build-tools_r36_linux.zip
 ANDROID_BUILD_TOOLS_SHA256=5d9ac77fb6ff43d9da518a337b4fcf8f9097113df531d99ccefe80ef7ce8250b
 
+# bundletool, `make release-check` and the release run validate the App Bundle
+# with it (https://github.com/google/bundletool/releases, bundletool-all-<v>.jar).
+BUNDLETOOL_VERSION=1.18.3
+BUNDLETOOL_SHA256=a099cfa1543f55593bc2ed16a70a7c67fe54b1747bb7301f37fdfd6d91028e29
+
 # Gradle, as gradle-wrapper.properties names it; AGP 9.4 needs 9.6.0 or newer.
 GRADLE_VERSION=9.8.1
 GRADLE_SHA256=dce76f55f8e251a3a1f130eb120f30b3d271de2b76c9b0729d316b5a1b6dc01f

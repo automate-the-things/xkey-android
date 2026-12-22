@@ -108,12 +108,17 @@ build: ## Build debug APK
 	@echo "APK: $(DEBUG_APK)"
 
 # A throwaway keystore in build/release-check/ (deleted on exit, never
-# committed) signs the release; the check fails unless apksigner reports that
-# one certificate. RELEASE_CHECK_OMIT=XKEY_KEY_ALIAS (any of the four) builds
-# without that variable, so the target fails: the script exits 1 when the
-# release guard refuses the build with its own message (make reports Error 1),
-# 2 with GUARD BROKEN when it does not (Error 2).
-release-check: ## Build a release APK signed with a throwaway key and verify its signer with apksigner
+# committed) signs the release APK and App Bundle, the bundle with the version
+# of RELEASE_CHECK_TAG (default v0.1.1-alpha, scripts/release-version.sh); the
+# check fails unless apksigner (APK) and jarsigner/keytool (bundle) report that
+# one certificate, bundletool validate passes on the bundle (BUNDLETOOL, or the
+# pinned jar fetched into build/release-check-tools/) and the bundle carries
+# the tag's versionCode. RELEASE_CHECK_OMIT=XKEY_KEY_ALIAS (any of the four)
+# builds without that variable, RELEASE_CHECK_OMIT=VERSION without the version,
+# so the target fails: the script exits 1 when the release guard refuses the
+# build with its own message and left no release artifact it should have
+# refused (make reports Error 1), 2 with GUARD BROKEN when it does not (Error 2).
+release-check: ## Build a release APK and App Bundle signed with a throwaway key; verify the signer (apksigner, jarsigner), bundletool validate and the bundle's versionCode
 	GRADLE="$(GRADLE)" ./scripts/release-check.sh
 
 # build/docker/ is tracked source (the devcontainer image), so the root build/
