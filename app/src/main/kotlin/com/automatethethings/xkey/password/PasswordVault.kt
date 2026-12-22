@@ -26,11 +26,9 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
+import org.bouncycastle.crypto.generators.Argon2BytesGenerator
+import org.bouncycastle.crypto.params.Argon2Parameters
 import org.json.JSONObject
-import org.signal.argon2.Argon2
-import org.signal.argon2.MemoryCost
-import org.signal.argon2.Type
-import org.signal.argon2.Version
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
@@ -208,7 +206,7 @@ class FilePasswordVaultFactorStore(private val dir: File) : PasswordVaultFactorS
     }
 }
 
-/** Derives a passphrase verifier. A seam so JVM tests need no native Argon2. */
+/** Derives a passphrase verifier. A seam so tests can stand in a fast hasher. */
 fun interface PassphraseHasher {
     fun hash(passphrase: String, salt: ByteArray): ByteArray
 }
@@ -216,18 +214,23 @@ fun interface PassphraseHasher {
 /**
  * Argon2id with the parameters [com.automatethethings.xkey.pin.PinHasher]
  * uses (64 MiB, 3 iterations, 4 lanes, 32-byte output), without the PIN
- * length rule, which does not apply to a passphrase.
+ * length rule, which does not apply to a passphrase. Derived through Bouncy
+ * Castle's [Argon2BytesGenerator] (Argon2id version 1.3).
  */
 object Argon2PassphraseHasher : PassphraseHasher {
     override fun hash(passphrase: String, salt: ByteArray): ByteArray {
-        val argon2 = Argon2.Builder(Version.V13)
-            .type(Type.Argon2id)
-            .memoryCost(MemoryCost.KiB(65536))
-            .parallelism(4)
-            .iterations(3)
-            .hashLength(32)
+        val params = Argon2Parameters.Builder(Argon2Parameters.ARGON2_id)
+            .withVersion(Argon2Parameters.ARGON2_VERSION_13)
+            .withMemoryAsKB(65536)
+            .withParallelism(4)
+            .withIterations(3)
+            .withSalt(salt)
             .build()
-        return argon2.hash(passphrase.toByteArray(Charsets.UTF_8), salt).hash
+        val verifier = ByteArray(32)
+        val generator = Argon2BytesGenerator()
+        generator.init(params)
+        generator.generateBytes(passphrase.toByteArray(Charsets.UTF_8), verifier)
+        return verifier
     }
 }
 

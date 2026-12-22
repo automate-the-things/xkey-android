@@ -14,10 +14,8 @@
  */
 package com.automatethethings.xkey.pin
 
-import org.signal.argon2.Argon2
-import org.signal.argon2.MemoryCost
-import org.signal.argon2.Type
-import org.signal.argon2.Version
+import org.bouncycastle.crypto.generators.Argon2BytesGenerator
+import org.bouncycastle.crypto.params.Argon2Parameters
 import java.security.MessageDigest
 import java.security.SecureRandom
 
@@ -31,9 +29,11 @@ import java.security.SecureRandom
  * - Hash length: 32 bytes
  * - Salt length: 16 bytes
  *
- * This object uses the Signal Argon2 library (`org.signal:argon2`) which provides
- * a native implementation of Argon2id, the recommended variant for password hashing
- * per RFC 9106.
+ * Hashing runs Argon2id version 1.3, the recommended variant for password
+ * hashing per RFC 9106, through Bouncy Castle's pure-Java
+ * [Argon2BytesGenerator]. Its output is byte-identical to the Argon2 reference
+ * implementation for the same inputs, so hashes stored by earlier releases
+ * verify unchanged.
  */
 object PinHasher {
 
@@ -84,15 +84,18 @@ object PinHasher {
      */
     fun hashPin(pin: String, salt: ByteArray): ByteArray {
         validatePinLength(pin)
-        val argon2 = Argon2.Builder(Version.V13)
-            .type(Type.Argon2id)
-            .memoryCost(MemoryCost.KiB(MEMORY_COST_KIB))
-            .parallelism(PARALLELISM)
-            .iterations(TIME_COST)
-            .hashLength(HASH_LENGTH)
+        val params = Argon2Parameters.Builder(Argon2Parameters.ARGON2_id)
+            .withVersion(Argon2Parameters.ARGON2_VERSION_13)
+            .withMemoryAsKB(MEMORY_COST_KIB)
+            .withParallelism(PARALLELISM)
+            .withIterations(TIME_COST)
+            .withSalt(salt)
             .build()
-        val result = argon2.hash(pin.toByteArray(Charsets.UTF_8), salt)
-        return result.hash
+        val hash = ByteArray(HASH_LENGTH)
+        val generator = Argon2BytesGenerator()
+        generator.init(params)
+        generator.generateBytes(pin.toByteArray(Charsets.UTF_8), hash)
+        return hash
     }
 
     /**

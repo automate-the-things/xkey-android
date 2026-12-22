@@ -185,12 +185,9 @@ dependencies {
     // Networking
     implementation(libs.okhttp)
 
-    // BouncyCastle (X.509 certificate generation)
+    // BouncyCastle (X.509 certificate generation; Argon2id PIN and vault hashing)
     implementation(libs.bouncycastle.bcprov)
     implementation(libs.bouncycastle.bcpkix)
-
-    // Argon2 (PIN hashing)
-    implementation(libs.argon2)
 
     // ExifInterface
     implementation(libs.androidx.exifinterface)
