@@ -32,6 +32,10 @@ GRADLE_VERSION=9.8.1
 GRADLE_SHA256=dce76f55f8e251a3a1f130eb120f30b3d271de2b76c9b0729d316b5a1b6dc01f
 
 # trivy (https://github.com/aquasecurity/trivy/releases, trivy_<v>_checksums.txt).
+# The devcontainer builds TRIVY_VERSION from its tagged source in GOLANG_IMAGE
+# with XNET_VERSION (the 0.77.0 release binaries carry go1.27.4 and x/net
+# 0.62.0, both with fixed HIGH CVEs); the release SHA-256 values below are
+# for scripts/install-trivy.sh, which installs the release binary on a host.
 TRIVY_VERSION=0.77.0
 TRIVY_SHA256_X64=c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6
 TRIVY_SHA256_ARM64=fd74c0251b136a68532f1cdbe38c3a52c2da1b4f11b0b81f643babfbc36ca595
@@ -48,7 +52,10 @@ DEPS_CHECK_PLUGIN_SHA256=1b02b5e7fab2dc052ae2f94753ee6db1ecda42813f7571b2729a944
 ACTIONLINT_VERSION=1.7.12
 # The Go image that builds actionlint, pinned by its Docker Hub index digest
 # (multi-arch; https://hub.docker.com/_/golang).
-GOLANG_IMAGE=golang:1.27.4-trixie@sha256:0265811751813d84b20ece57dc7af6c2f9832595c5e8dc3d138f05aca9f9bf28
+GOLANG_IMAGE=golang:1.27.5-trixie@sha256:9e90ede802d84ae4c908cea5ebd9751386bd5c925d94e51c45b38844341e4e50
+# golang.org/x/net for the trivy source build (https://pkg.go.dev/golang.org/x/net);
+# the module sum is verified by the Go checksum database.
+XNET_VERSION=0.65.0
 
 # lz4-java, the fixed release of the copy lint's intellij-core 32.5.1 shades
 # (1.11.0, CVE-2026-106451); the Dockerfile's warm stage swaps its classes in.
