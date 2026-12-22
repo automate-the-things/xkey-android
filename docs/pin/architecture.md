@@ -31,6 +31,27 @@ call with `FEATURE_UNAVAILABLE`.
 | `PinManagementActivity` | `app/src/main/kotlin/com/automatethethings/xkey/ui/PinManagementActivity.kt` | On-phone PIN screen over its own `PinManager` |
 | `AuditLogger` (`logPinSet`, `logPinChanged`, `logPinVerificationSuccess`, `logPinVerificationFailed`, `logPinLockoutReset`) | `app/src/main/kotlin/com/automatethethings/xkey/audit/AuditLogger.kt` | Audit records for every PIN event |
 
+### Argon2id provider and timings
+
+PIN hashes and vault verifiers moved from Signal's Argon2 JNI library 13.1
+to Bouncy Castle with the same parameters, salt and stored format. The bytes
+are unchanged, so an existing install keeps its PIN hashes and vault
+verifiers with no migration and no re-enrolment: the fixtures in
+`app/src/test/resources/argon2-kat/` were reproduced by the Signal 13.1 JNI
+library itself (`scripts/argon2-kat/signal-jni-kat.sh`) and are checked
+against `PinHasher` and `Argon2PassphraseHasher` by `Argon2KnownAnswerTest`
+and `PasswordVaultTest`.
+
+`PinHasherInstrumentedTest.pinHashAndVaultVerifierTimingsOnThisDevice`
+measures one PIN hash and one vault verifier on a device (median of 5 after a
+warm-up) and reports them as instrumentation status (`pinHashMs`,
+`vaultVerifierMs`) and in logcat under `XKeyArgon2Timing`. Record each run
+here; a parameter change from these numbers is an owner decision.
+
+| Device | Android API | PIN hash (ms) | Vault verifier (ms) |
+|--------|-------------|---------------|---------------------|
+| not measured yet | | | |
+
 ## Wire methods served
 
 | Method | Constant | Params | Result |
