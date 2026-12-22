@@ -64,6 +64,54 @@ class ReleaseWorkflowTest(unittest.TestCase):
                         self.assertEqual(result.returncode, 0, result.stderr)
                         self.assertEqual(output.read_text(), f"tag={expected}\n")
 
+    def test_publish_checks_assets_and_tag(self):
+        script = step_script(self.workflow, "Publish APK and checksums")
+        tag = "v0.1.0-alpha.42"
+        sha = "a" * 40
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            apk = work / f"xkey-android-{tag}.apk"
+            apk.write_bytes(b"signed APK fixture")
+            with (work / "SHA256SUMS").open("w") as checksums:
+                subprocess.run(["sha256sum", apk.name], cwd=work, check=True,
+                               timeout=10, stdout=checksums)
+            gh = work / "gh"
+            log = work / "gh.log"
+            gh.write_text(
+                '#!/bin/bash\nprintf "%s\\n" "$*" >> "$GH_LOG"\n'
+                'if [[ "$1 $2" == "api --method" ]]; then exit "$POST_STATUS"; fi\n'
+                'if [[ "$1" == api ]]; then printf "%s\\n" "$TAG_SHA"; fi\n'
+            )
+            gh.chmod(0o755)
+            env = dict(os.environ, PATH=f"{tmp}:{os.environ['PATH']}",
+                       GH_LOG=str(log), TAG=tag, GITHUB_SHA=sha,
+                       GITHUB_REPOSITORY="org/xkey-android")
+            cases = [
+                ("refs/heads/main", sha, "0", True, True),
+                ("refs/heads/main", sha, "1", True, True),
+                ("refs/heads/main", "b" * 40, "1", True, False),
+                (f"refs/tags/{tag}", sha, "0", True, True),
+                (f"refs/tags/{tag}", "", "0", True, False),
+                ("refs/heads/main", sha, "0", False, False),
+            ]
+            for ref, target, post_status, intact, succeeds in cases:
+                with self.subTest(ref=ref, target=target, intact=intact, post_status=post_status):
+                    apk.write_bytes(b"signed APK fixture" if intact else b"corrupted")
+                    log.write_text("")
+                    result = subprocess.run(
+                        ["bash", "-euo", "pipefail", "-c", script], cwd=work,
+                        env=dict(env, GITHUB_REF=ref, TAG_SHA=target, POST_STATUS=post_status),
+                        capture_output=True, text=True, timeout=10,
+                    )
+                    calls = log.read_text()
+                    self.assertEqual(result.returncode == 0, succeeds, result.stderr)
+                    self.assertEqual("release create" in calls, succeeds)
+                    if succeeds:
+                        self.assertIn(f"release create {tag} {apk.name} SHA256SUMS", calls)
+                        self.assertIn("--verify-tag --prerelease", calls)
+                    if not intact:
+                        self.assertEqual(calls, "")
+
     def test_toolchain_uses_repository_owner(self):
         workflow = (WORKFLOWS / "toolchain-image.yml").read_text()
         self.assertIn("branches: [main]", workflow)
