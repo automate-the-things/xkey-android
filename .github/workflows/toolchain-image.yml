@@ -80,7 +80,7 @@ jobs:
         shell: bash
         run: |
           # The cache script derives ghcr.io/<owner>/<repo>/toolchain from this value.
-          if [[ -z "$EXPECTED_REPOSITORY" || "$GITHUB_REPOSITORY" != "$EXPECTED_REPOSITORY" ]]; then
+          if [[ ! "$EXPECTED_REPOSITORY" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ || "$GITHUB_REPOSITORY" != "$EXPECTED_REPOSITORY" ]]; then
             echo "GHCR namespace mismatch for $GITHUB_REPOSITORY (expected $EXPECTED_REPOSITORY)" >&2
             exit 1
           fi
