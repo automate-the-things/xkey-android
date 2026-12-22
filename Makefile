@@ -5,7 +5,7 @@
 	tools-check tools-check-trivy tools-check-actionlint tools-check-gradle \
 	deps-check deps-check-test docker-build docker-build-toolchain docker-build-it \
 	docker-run toolchain-image it-image toolchain-image-id it-image-id image-history-check device-check coverage it-jvm-test it-jvm-test-shard \
-	reaper-test revert-red-main-test code-review-test runner-select-test ci-tier-test build-image-test image-build-args-test image-tag-test fetch-test e2eprobe-args-test goxkey-layout e2e-setup e2e-setup-usb e2e-device e2e-device-usb apt-retry-test in-toolchain-image-test gradle-retry-test ci-verify-signatures-test release-check release-version-test release-bundle-verify-test test-pkgs-test
+	reaper-test revert-red-main-test code-review-test runner-select-test ci-tier-test build-image-test image-build-args-test image-tag-test fetch-test e2eprobe-args-test goxkey-layout e2e-setup e2e-setup-usb e2e-device e2e-device-usb apt-retry-test in-toolchain-image-test gradle-retry-test ci-verify-signatures-test release-check release-version-test release-bundle-verify-test store-graphics test-pkgs-test
 
 .DEFAULT_GOAL := help
 
@@ -285,6 +285,9 @@ release-version-test: ## Test scripts/release-version.sh, the release tag to ver
 
 release-bundle-verify-test: ## Test scripts/release-bundle-verify.sh with stubbed bundletool, jarsigner and keytool: it passes a validated, verified bundle with one signer and refuses a failed validate, a missing versionCode, an unsigned or partly signed jar and zero or two signers (bash, offline)
 	./scripts/release-bundle-verify-test.sh
+
+store-graphics: ## Redraw the Play store graphics drafts in docs/play-store/graphics (icon, feature graphic, OATH screenshots with example data) from the app via Robolectric
+	XKEY_STORE_GRAPHICS_DIR=$(CURDIR)/docs/play-store/graphics $(GRADLE) testDebugUnitTest --tests '*StoreGraphicsTest' --rerun
 
 security: tools-check-trivy trivy-fs ## Security suite: trivy fs (vuln + secret, CRITICAL/HIGH blocking)
 
