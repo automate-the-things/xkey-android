@@ -24,8 +24,10 @@ import androidx.appcompat.app.AlertDialog
 import com.automatethethings.xkey.R
 import com.automatethethings.xkey.pin.Argon2MemoryException
 import com.automatethethings.xkey.pin.PinManager
+import com.automatethethings.xkey.testing.releaseMocks
 import io.mockk.coEvery
 import io.mockk.mockk
+import org.junit.After
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -44,6 +46,9 @@ import org.robolectric.shadows.ShadowDialog
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], application = Application::class)
 class PinManagementActivityErrorTest {
+
+    @After
+    fun tearDown() = releaseMocks()
 
     @Test
     fun `set SO PIN reports a heap failure`() = assertHeapFailureReported("showSetSoPinDialog")
