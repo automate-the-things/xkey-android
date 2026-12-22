@@ -104,6 +104,7 @@ Designed, not started: work begins only after the testing of the current work ab
 ## Later
 
 - **sbom** — signed CycloneDX SBOM per released artifact; licence check on every PR against `docs/licence-allowlist` (owner rulings 2121, 2122) — [#650](../../issues/650) — planned
+- **play-prerelease** — signed App Bundle from the release workflow, versionCode from the release, Play target API, store listing, data-safety and privacy policy drafts, owner checklist; nothing uploaded by an agent (owner, 2026-12-22) — [#655](../../issues/655) — planned
 - nightly CI run — [#91](../../issues/91) — suspended; not a SPEC.md feature
 
 ## Future
