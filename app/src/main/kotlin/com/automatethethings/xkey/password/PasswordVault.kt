@@ -16,6 +16,7 @@ package com.automatethethings.xkey.password
 
 import com.automatethethings.xkey.pin.LockoutClock
 import com.automatethethings.xkey.pin.LockoutState
+import com.automatethethings.xkey.pin.PinHasher
 import com.automatethethings.xkey.pin.PinLockout
 import com.automatethethings.xkey.pin.SystemLockoutClock
 import com.automatethethings.xkey.settings.PinSettingsRepository
@@ -26,8 +27,6 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
-import org.bouncycastle.crypto.generators.Argon2BytesGenerator
-import org.bouncycastle.crypto.params.Argon2Parameters
 import org.json.JSONObject
 import java.io.File
 import java.io.IOException
@@ -215,23 +214,13 @@ fun interface PassphraseHasher {
  * Argon2id with the parameters [com.automatethethings.xkey.pin.PinHasher]
  * uses (64 MiB, 3 iterations, 4 lanes, 32-byte output), without the PIN
  * length rule, which does not apply to a passphrase. Derived through Bouncy
- * Castle's [Argon2BytesGenerator] (Argon2id version 1.3).
+ * Castle's Argon2 (Argon2id version 1.3) in [PinHasher.derive], which runs
+ * one derivation at a time and turns a heap that cannot hold the matrix into
+ * [com.automatethethings.xkey.pin.Argon2MemoryException].
  */
 object Argon2PassphraseHasher : PassphraseHasher {
-    override fun hash(passphrase: String, salt: ByteArray): ByteArray {
-        val params = Argon2Parameters.Builder(Argon2Parameters.ARGON2_id)
-            .withVersion(Argon2Parameters.ARGON2_VERSION_13)
-            .withMemoryAsKB(65536)
-            .withParallelism(4)
-            .withIterations(3)
-            .withSalt(salt)
-            .build()
-        val verifier = ByteArray(32)
-        val generator = Argon2BytesGenerator()
-        generator.init(params)
-        generator.generateBytes(passphrase.toByteArray(Charsets.UTF_8), verifier)
-        return verifier
-    }
+    override fun hash(passphrase: String, salt: ByteArray): ByteArray =
+        PinHasher.derive(passphrase.toByteArray(Charsets.UTF_8), salt, "vault passphrase verifier")
 }
 
 /**
