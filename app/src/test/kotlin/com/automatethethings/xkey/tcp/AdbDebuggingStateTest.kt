@@ -41,7 +41,7 @@ import org.robolectric.annotation.Config
  * through a content observer that goes away with the collector.
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34], application = Application::class)
+@Config(sdk = [36], application = Application::class)
 class AdbDebuggingStateTest {
 
     private lateinit var resolver: ContentResolver

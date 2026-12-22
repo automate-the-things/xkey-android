@@ -51,7 +51,7 @@ import java.security.spec.ECGenParameterSpec
  * and on an encryption already failing it rides along as a suppressed cause.
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(application = Application::class, sdk = [34])
+@Config(application = Application::class, sdk = [36])
 class FileEncryptorEphemeralKeyLeakTest {
 
     /** Keystore aliases present. */

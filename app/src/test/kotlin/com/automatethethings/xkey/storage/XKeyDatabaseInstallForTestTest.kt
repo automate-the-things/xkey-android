@@ -34,7 +34,7 @@ import org.robolectric.annotation.Config
  * and installing the same one again keeps it open.
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34], application = Application::class)
+@Config(sdk = [36], application = Application::class)
 class XKeyDatabaseInstallForTestTest {
 
     private val app: Application = RuntimeEnvironment.getApplication()

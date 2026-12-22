@@ -44,7 +44,7 @@ import org.robolectric.annotation.GraphicsMode
  * at the largest accessibility font scale.
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34], application = Application::class)
+@Config(sdk = [36], application = Application::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class OathAdapterLayoutTest {
 
