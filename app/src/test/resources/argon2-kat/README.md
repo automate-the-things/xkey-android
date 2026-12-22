@@ -21,7 +21,9 @@ secret and no associated data, with the PIN or passphrase encoded as UTF-8.
 
 The vectors were made with the Argon2 reference implementation that Signal's
 Argon2 Android library 13.1 (the JNI library xKey hashed with before it moved
-to Bouncy Castle) compiled into its native code, not with the code under test.
+to Bouncy Castle) compiled into its native code, not with the code under test,
+and the PIN and vault tags were then checked against that JNI library's own
+output.
 
 - Signal's Argon2 Android library 13.1 is built from the
   `https://github.com/signalapp/Argon2` repository
@@ -52,7 +54,24 @@ to Bouncy Castle) compiled into its native code, not with the code under test.
 - The same build reproduces the RFC 9106 section 5.3 tag
   (`katgen` with password 32 x `01`, salt 16 x `02`, secret 8 x `03`,
   associated data 12 x `04`, t=3, m=32, p=4, 32 bytes), which is how the
-  build was checked before the other vectors were made.
+  build was checked before the other vectors were made. The driver is
+  `scripts/argon2-kat/katgen.c`.
+- The PIN and vault tags were then reproduced by Signal's Argon2 Android
+  library 13.1 itself, the code that wrote every stored PIN hash and vault
+  verifier before the move. `scripts/argon2-kat/signal-jni-kat.sh` takes the
+  13.1 AAR from Maven Central (`org.signal:argon2:13.1`, sha256
+  `0f686ccff0d4842bfcc74d92e8dc780a5f159b9376e37a1189fabbcdac458bef`), loads
+  its unmodified x86_64 `libargon2.so` (sha256
+  `9942363b4d557e53087ec6199b8ce9ad74bdb71c52bf5b4495709494c8105149`) in a
+  host JVM through a small stand-in for Android's `libc.so`
+  (`bionic_libc_shim.c`, which only forwards the libc calls the library
+  imports to glibc), and calls the AAR's own Java API with the builder the old
+  `PinHasher` used (`SignalKat.java`). It prints `ok` for `pin-6-ascii`,
+  `pin-63-utf8` and `vault-passphrase`:
+
+  ```
+  scripts/argon2-kat/signal-jni-kat.sh argon2-13.1.aar <work-dir>
+  ```
 
 The vectors are fixed: if an implementation disagrees with one of them, the
 implementation is wrong, never the vector.
