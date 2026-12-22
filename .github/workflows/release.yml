@@ -1,9 +1,16 @@
+# Release (#647): build, sign and publish one alpha pre-release for a v*-alpha
+# tag. It starts on a push of such a tag, or from release-on-push.yml, which
+# tags each green push to main and dispatches this workflow with --ref <tag>.
+# Any ref that is not refs/tags/v* is refused. The APK is signed with the
+# release key from the repository secrets XKEY_KEYSTORE_BASE64,
+# XKEY_KEYSTORE_PASSWORD, XKEY_KEY_ALIAS and XKEY_KEY_PASSWORD; a missing
+# secret fails the run by name and nothing is published unsigned.
 name: Release
 
 on:
   push:
-    branches: [main]
     tags: ['v*-alpha*']
+  workflow_dispatch:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}-${{ github.sha }}
@@ -15,7 +22,8 @@ permissions:
 jobs:
   build:
     name: Build signed alpha APK
-    if: ${{ github.server_url == 'https://github.com' }}
+    # Tag refs only: a dispatch on a branch never reaches the signing secrets.
+    if: ${{ github.server_url == 'https://github.com' && startsWith(github.ref, 'refs/tags/v') }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
     outputs:
@@ -33,16 +41,16 @@ jobs:
         id: version
         shell: bash
         run: |
-          if [[ "$GITHUB_REF" == refs/heads/main ]]; then
-            tag="v0.1.0-alpha.${GITHUB_RUN_NUMBER}"
-          elif [[ "$GITHUB_REF" == refs/tags/* ]]; then
+          # The version is always the tag being released (a tag push, or a
+          # dispatch with --ref <tag>); a branch ref is refused.
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
             tag="$GITHUB_REF_NAME"
             git merge-base --is-ancestor HEAD refs/remotes/origin/main || {
               echo "Release tag $tag must point to a commit on main" >&2
               exit 1
             }
           else
-            echo "Release requires a main push or an alpha tag" >&2
+            echo "Release requires a v* tag ref, got $GITHUB_REF" >&2
             exit 1
           fi
           if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-alpha(\.[0-9]+)?$ ]]; then
@@ -75,10 +83,16 @@ jobs:
           XKEY_KEY_PASSWORD: ${{ secrets.XKEY_KEY_PASSWORD }}
           TAG: ${{ steps.version.outputs.tag }}
         run: |
-          : "${XKEY_KEYSTORE_BASE64:?Missing release keystore secret}"
-          : "${XKEY_KEYSTORE_PASSWORD:?Missing release keystore password}"
-          : "${XKEY_KEY_ALIAS:?Missing release key alias}"
-          : "${XKEY_KEY_PASSWORD:?Missing release key password}"
+          missing=0
+          for secret in XKEY_KEYSTORE_BASE64 XKEY_KEYSTORE_PASSWORD XKEY_KEY_ALIAS XKEY_KEY_PASSWORD; do
+            if [[ -z "${!secret:-}" ]]; then
+              echo "Missing repository secret $secret: release signing refused, nothing is published" >&2
+              missing=1
+            fi
+          done
+          if (( missing )); then
+            exit 1
+          fi
           keystore=$(mktemp "$RUNNER_TEMP/xkey-release.XXXXXX")
           trap 'rm -f -- "$keystore"' EXIT
           if ! printf '%s' "$XKEY_KEYSTORE_BASE64" | base64 --decode > "$keystore"; then
@@ -101,12 +115,27 @@ jobs:
             "$image" bash -euo pipefail -c '
               gradle --offline --no-daemon --no-configuration-cache assembleRelease
               source scripts/tool-pins.sh
-              "$ANDROID_HOME/build-tools/$ANDROID_BUILD_TOOLS/apksigner" verify --print-certs app/build/outputs/apk/release/app-release.apk
+              "$ANDROID_HOME/build-tools/$ANDROID_BUILD_TOOLS/apksigner" verify --print-certs \
+                app/build/outputs/apk/release/app-release.apk > app/build/outputs/apk/release/apksigner-certs.txt
             '
+          certs=app/build/outputs/apk/release/apksigner-certs.txt
+          cat "$certs"
+          digest_re='^Signer #1 certificate SHA-256 digest: ([0-9a-f]{64})$'
+          digest=""
+          while IFS= read -r line; do
+            if [[ "$line" =~ $digest_re ]]; then
+              digest=${BASH_REMATCH[1]}
+            fi
+          done < "$certs"
+          if [[ -z "$digest" ]]; then
+            echo "apksigner printed no signer certificate SHA-256 digest; nothing is published" >&2
+            exit 1
+          fi
           mkdir -p "$RUNNER_TEMP/release"
           install -m 0644 app/build/outputs/apk/release/app-release.apk "$RUNNER_TEMP/release/xkey-android-$TAG.apk"
           cd "$RUNNER_TEMP/release"
-          sha256sum "xkey-android-$TAG.apk" > SHA256SUMS
+          echo "$digest" > signer-cert-sha256.txt
+          sha256sum "xkey-android-$TAG.apk" signer-cert-sha256.txt > SHA256SUMS
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -136,22 +165,28 @@ jobs:
           TAG: ${{ needs.build.outputs.tag }}
         run: |
           sha256sum -c SHA256SUMS
-          if [[ "$GITHUB_REF" == refs/heads/main ]]; then
-            # Create the alpha tag only after the signed APK is available.
-            # An existing tag is acceptable only if it resolves to this commit.
-            if ! gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" \
-                -f "ref=refs/tags/$TAG" -f "sha=$GITHUB_SHA" >/dev/null; then
-              echo "Could not create $TAG; checking whether it already points to $GITHUB_SHA" >&2
-            fi
-          elif [[ "$GITHUB_REF" != "refs/tags/$TAG" ]]; then
-            echo "Release requires main or the selected alpha tag" >&2
+          # The tag exists before this run starts (a tag push, or the tag
+          # release-on-push.yml created); this job never creates or moves one.
+          if [[ "$GITHUB_REF" != "refs/tags/$TAG" ]]; then
+            echo "Release requires the selected alpha tag ref refs/tags/$TAG, got $GITHUB_REF" >&2
             exit 1
           fi
+          signer=$(< signer-cert-sha256.txt)
+          if [[ ! "$signer" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "signer-cert-sha256.txt holds no signer certificate SHA-256 digest" >&2
+            exit 1
+          fi
+          apk_sha=$(sha256sum "xkey-android-$TAG.apk")
+          apk_sha=${apk_sha%% *}
           target=$(gh api "repos/$GITHUB_REPOSITORY/commits/tags/$TAG" --jq .sha)
           if [[ "$target" != "$GITHUB_SHA" ]]; then
             echo "Release tag $TAG resolves to $target, expected $GITHUB_SHA" >&2
             exit 1
           fi
-          gh release create "$TAG" "xkey-android-$TAG.apk" SHA256SUMS \
+          notes="Signed alpha APK for commit $GITHUB_SHA.
+
+          APK SHA-256: $apk_sha
+          Signer certificate SHA-256: $signer"
+          gh release create "$TAG" "xkey-android-$TAG.apk" SHA256SUMS signer-cert-sha256.txt \
             --repo "$GITHUB_REPOSITORY" --verify-tag --prerelease \
-            --title "$TAG" --notes "Signed alpha APK for commit $GITHUB_SHA."
+            --title "$TAG" --notes "$notes"

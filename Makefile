@@ -232,7 +232,7 @@ code-review-test: ## Test code-review.yml's twin filter, owner-resume freshness 
 	./scripts/code-review-test.sh
 
 .PHONY: release-workflow-test
-release-workflow-test: ## Test main and alpha tag publishing and the GHCR owner namespace (offline)
+release-workflow-test: ## Test release.yml's tag-only signed publishing, release-on-push.yml's tag and dispatch, and the GHCR owner namespace (offline)
 	python3 -I scripts/tests/release-workflow-test.py
 
 runner-select-test: ## Test ci.yml's runner selection step against a stubbed Actions API, and that preflight and the review scope job reach self-hosted runners only on the events they accept (bash + jq, offline)
