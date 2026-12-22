@@ -1,0 +1,98 @@
+# Release on push (#647): every push to main whose CI run ends green gets the
+# next -alpha tag and a signed pre-release.
+#
+# A green CI run of a push to main tags its head commit with the next alpha
+# version and dispatches release.yml on that tag; release.yml builds, signs
+# and publishes. The next version is the highest v* tag (version sort, a
+# -suffix before its release) with PATCH bumped and -alpha appended:
+# v0.1.0-alpha -> v0.1.1-alpha, v0.2.0 -> v0.2.1-alpha. With no v* tag yet
+# the first one is RELEASE_BASE-alpha. A commit that already carries a v*
+# tag is not tagged again. The tag is created through the API, which refuses
+# a tag that already exists: a tag is never moved.
+#
+# A tag created with GITHUB_TOKEN starts no workflow, so release.yml does
+# not also run from the tag push; the explicit dispatch is its only start.
+name: Release on push
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+
+concurrency:
+  group: release-on-push
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  tag:
+    name: Tag and dispatch the alpha release
+    if: >-
+      github.server_url == 'https://github.com' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_branch == 'main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write   # create the tag ref
+      actions: write    # dispatch release.yml
+    env:
+      RELEASE_BASE: v0.1.0
+      HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Select next alpha tag
+        id: version
+        shell: bash
+        run: |
+          if [[ ! "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "Invalid CI head sha: $HEAD_SHA" >&2
+            exit 1
+          fi
+          existing=$(git tag --points-at "$HEAD_SHA" --list 'v*')
+          if [[ -n "$existing" ]]; then
+            echo "Commit $HEAD_SHA already carries ${existing//$'\n'/ }; nothing to release"
+            echo "tag=" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          tags=$(git -c versionsort.suffix=- tag --list 'v*' --sort=-v:refname)
+          latest=${tags%%$'\n'*}
+          if [[ -z "$latest" ]]; then
+            tag="${RELEASE_BASE}-alpha"
+          elif [[ "$latest" =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+)(-.*)?$ ]]; then
+            tag="v${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.$((BASH_REMATCH[3] + 1))-alpha"
+          else
+            echo "Highest tag $latest is not vMAJOR.MINOR.PATCH[-suffix]" >&2
+            exit 1
+          fi
+          if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-alpha$ ]]; then
+            echo "Invalid alpha release tag: $tag" >&2
+            exit 1
+          fi
+          echo "Next alpha tag: $tag (highest tag: ${latest:-none})"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+      - name: Tag the commit and dispatch the release
+        if: ${{ steps.version.outputs.tag != '' }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          # POST refuses a ref that already exists, so an existing tag is never moved.
+          if ! gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" \
+              -f "ref=refs/tags/$TAG" -f "sha=$HEAD_SHA" >/dev/null; then
+            echo "Could not create tag $TAG on $HEAD_SHA (a tag that exists is never moved)" >&2
+            exit 1
+          fi
+          gh workflow run release.yml --repo "$GITHUB_REPOSITORY" --ref "$TAG"
+          echo "Tagged $HEAD_SHA as $TAG and dispatched release.yml"
