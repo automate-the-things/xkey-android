@@ -792,6 +792,60 @@ class ReleaseOnPushTest(unittest.TestCase):
             self.assertEqual(self.posts(calls), [self.post("v0.1.1-alpha", shas[1])])
             self.assertEqual(self.dispatches(calls), [])
 
+class CiReleaseSelectionTest(unittest.TestCase):
+    """A change to a release workflow alone selects the build job, which holds make release-check."""
+
+    def setUp(self):
+        self.workflow = (WORKFLOWS / "ci.yml").read_text()
+
+    def pattern(self, name):
+        return re.search(rf"^ +{name}: '([^']*)'", self.workflow, re.M).group(1)
+
+    def select(self, *paths):
+        """Run the diff step for a pull request under the merge queue that changes paths; returns its outputs."""
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, output = Path(tmp) / "repo", Path(tmp) / "output"
+            repo.mkdir()
+
+            def git(*args):
+                return subprocess.run(["git", *args], cwd=repo, env=GIT_ENV, check=True,
+                                      capture_output=True, text=True, timeout=10).stdout.strip()
+
+            git("init", "-q")
+            git("commit", "-q", "--allow-empty", "-m", "base")
+            base = git("rev-parse", "HEAD")
+            for path in paths:
+                (repo / path).parent.mkdir(parents=True, exist_ok=True)
+                (repo / path).write_text("changed\n")
+            git("add", "-A")
+            git("commit", "-q", "-m", "change")
+            env = dict(GIT_ENV, BASE=base, HEAD=git("rev-parse", "HEAD"), EVENT="pull_request", MERGE_QUEUE="true",
+                       CI_FULL_LABEL="false", CI_COMPONENTS="", CI_AFFECTED_ALL_PATTERN="", GITHUB_OUTPUT=str(output))
+            for name in ("CODE_PATTERN", "DOCS_ONLY_PATTERN", "INTEGRATION_PATTERN", "RELEASE_PATTERN"):
+                env[name] = self.pattern(name)
+            result = run_bash(step_script(self.workflow, "Is every changed file docs or markdown?"), cwd=repo, env=env)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return dict(line.split("=", 1) for line in output.read_text().splitlines())
+
+    def test_release_workflow_change_selects_release_paths_only(self):
+        for path, release_paths in [
+            (".github/workflows/release.yml", "true"),
+            (".github/workflows/release-on-push.yml", "true"),
+            (".github/workflows/other.yml", "false"),
+        ]:
+            with self.subTest(path=path):
+                outputs = self.select(path)
+                self.assertEqual(outputs["docs_only"], "false")
+                self.assertEqual(outputs["code_paths"], "false")
+                self.assertEqual(outputs["release_paths"], release_paths)
+
+    def test_build_job_runs_for_code_or_release_paths(self):
+        build = self.workflow.split("\n  build:\n", 1)[1].split("\n    steps:\n", 1)[0]
+        condition = re.search(r"^    if: (.*)$", build, re.M).group(1)
+        self.assertIn("&& (needs.preflight.outputs.code_paths != 'false' || "
+                      "needs.preflight.outputs.release_paths == 'true') &&", condition)
+
+
 class CiReleaseCheckTest(unittest.TestCase):
     def setUp(self):
         self.workflow = (WORKFLOWS / "ci.yml").read_text()
