@@ -1,6 +1,6 @@
 # Store listing draft
 
-> **Status: DRAFT** · Last verified: 2026-12-22
+> **Status: DRAFT** · Last verified: 2026-12-23
 > The Google Play store listing for xKey, for the owner to review and enter in
 > the Play Console (Grow → Store presence → Main store listing). Placeholders
 > are in angle brackets.
@@ -26,7 +26,11 @@ The app name is 27 characters and the short description 79.
 ```text
 xKey turns your Android phone into a hardware security key. Keys are created
 inside the phone's secure hardware (StrongBox or the Trusted Execution
-Environment) and never leave it.
+Environment) and never leave it, with these exceptions: post-quantum (ML-DSA)
+keys kept in software, symmetric keys you make exportable, symmetric keys a
+paired computer sends you and the key that identifies the phone to paired
+computers. The app stores those encrypted under a key held in the Android
+Keystore.
 
 PASSKEYS AND SECURITY KEYS
 • Sign in with passkeys in apps and browsers on the phone (Android Credential
@@ -50,8 +54,9 @@ PASSWORD VAULT AND CONTACTS
 
 PRIVATE BY DESIGN
 • No account, no sign-up, no ads, no tracking.
-• Keys, the vault and contacts stay on the phone. Backups are encrypted with
-  your password and kept by your own paired computer.
+• Keys, the vault and contacts stay on the phone, unless you share a key with
+  your own paired computer. Backups are encrypted with your password by that
+  computer and kept in the app's private storage on the phone.
 • App lock with a PIN or biometrics, and an audit log of every key operation.
 
 FOR ORGANISATIONS
