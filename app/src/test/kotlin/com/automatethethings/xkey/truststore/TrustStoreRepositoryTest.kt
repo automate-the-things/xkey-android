@@ -665,6 +665,88 @@ class TrustStoreRepositoryTest {
         )
     }
 
+    // -------------------------------------------------------------------------
+    // Chain verification — a trusted certificate that is also in the sent chain
+    // -------------------------------------------------------------------------
+
+    private val rootKeys = ecKeys()
+    private val intermediateKeys = ecKeys()
+    private val rootName = "CN=StrongBox Test Root"
+    private val intermediateName = "CN=Test Intermediate"
+
+    private fun ca(subject: String, keys: KeyPair, issuer: String, issuerKeys: KeyPair, pathLen: Int? = null) =
+        issued(subject, keys, issuerKeys, ca = true, KeyUsage.keyCertSign, -1, 10, issuer, pathLen)
+
+    private fun leafOf(issuer: String, issuerKeys: KeyPair) =
+        issued("CN=Leaf", ecKeys(), issuerKeys, ca = false, keyUsage = null, -1, 10, issuer)
+
+    private suspend fun verify(vararg chain: X509Certificate) =
+        repository.verifyIDevIDChain(chain.map { it.encoded })
+
+    private val root = ca(rootName, rootKeys, rootName, rootKeys)
+    private val intermediate = ca(intermediateName, intermediateKeys, rootName, rootKeys)
+    private val intermediateLeaf = leafOf(intermediateName, intermediateKeys)
+
+    @Test
+    fun `a trusted intermediate anchors its leaf, sent with it or not`() = runTest {
+        repository.importInternalCACertificate(intermediate, "intermediate")
+
+        assertEquals(VerificationResult.Valid("external-ca"), verify(intermediateLeaf))
+        // The trust level is read from the whole sent chain, whose last issuer is the root.
+        assertEquals(VerificationResult.Valid("hardware-backed"), verify(intermediateLeaf, intermediate))
+    }
+
+    @Test
+    fun `a certificate that only shares the trusted intermediate's name anchors nothing`() = runTest {
+        repository.importInternalCACertificate(intermediate, "intermediate")
+        val otherKeys = ecKeys()
+        val other = ca(intermediateName, otherKeys, rootName, rootKeys)
+
+        for (leaf in listOf(intermediateLeaf, leafOf(intermediateName, otherKeys))) {
+            val result = verify(leaf, other)
+
+            assertTrue("expected Invalid but was $result", result is VerificationResult.Invalid)
+        }
+    }
+
+    @Test
+    fun `a trusted intermediate sent last does not cover a leaf another key signed`() = runTest {
+        repository.importInternalCACertificate(intermediate, "intermediate")
+
+        val result = verify(leafOf(intermediateName, ecKeys()), intermediate)
+
+        assertTrue("expected Invalid but was $result", result is VerificationResult.Invalid)
+    }
+
+    @Test
+    fun `a whole chain is accepted under its trusted root, with or without a trusted intermediate`() = runTest {
+        repository.importInternalCACertificate(root, "root")
+        assertEquals(VerificationResult.Valid("hardware-backed"), verify(intermediateLeaf, intermediate, root))
+
+        repository.importInternalCACertificate(intermediate, "intermediate")
+        assertEquals(VerificationResult.Valid("hardware-backed"), verify(intermediateLeaf, intermediate, root))
+        assertEquals(VerificationResult.Valid("hardware-backed"), verify(intermediateLeaf, intermediate))
+    }
+
+    @Test
+    fun `a trusted root sent last still has its path length checked`() = runTest {
+        val shortRoot = ca(rootName, rootKeys, rootName, rootKeys, pathLen = 0)
+        repository.importInternalCACertificate(shortRoot, "root")
+
+        val result = verify(intermediateLeaf, intermediate, shortRoot)
+
+        assertTrue("expected Invalid but was $result", result is VerificationResult.Invalid)
+    }
+
+    @Test
+    fun `a chain that is only the trusted intermediate is refused`() = runTest {
+        repository.importInternalCACertificate(intermediate, "intermediate")
+
+        val result = verify(intermediate)
+
+        assertTrue("expected Invalid but was $result", result is VerificationResult.Invalid)
+    }
+
     /** Stores one issuer with the given properties and verifies a valid leaf it issued. */
     private suspend fun verifyAgainstStored(
         ca: Boolean,
@@ -689,17 +771,23 @@ class TrustStoreRepositoryTest {
         ca: Boolean,
         keyUsage: Int?,
         fromDays: Long,
-        toDays: Long
+        toDays: Long,
+        issuer: String = "CN=Stored Issuer",
+        pathLen: Int? = null
     ): X509Certificate {
         val now = System.currentTimeMillis()
         val builder = JcaX509v3CertificateBuilder(
-            X500Name("CN=Stored Issuer"),
+            X500Name(issuer),
             BigInteger.valueOf(System.nanoTime()),
             Date(now + TimeUnit.DAYS.toMillis(fromDays)),
             Date(now + TimeUnit.DAYS.toMillis(toDays)),
             X500Name(subject),
             keys.public
-        ).addExtension(Extension.basicConstraints, true, BasicConstraints(ca))
+        ).addExtension(
+            Extension.basicConstraints,
+            true,
+            if (pathLen != null) BasicConstraints(pathLen) else BasicConstraints(ca)
+        )
         if (keyUsage != null) builder.addExtension(Extension.keyUsage, true, KeyUsage(keyUsage))
         val signer = JcaContentSignerBuilder("SHA256withECDSA").build(issuerKeys.private)
         return JcaX509CertificateConverter().getCertificate(builder.build(signer))
