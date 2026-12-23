@@ -81,9 +81,10 @@ passes its own device or captures the caller late.
 
 ### Key-sharing transfers
 
-Each transfer between the phone and a paired desktop records one entry with
-`device_id` (the peer's static key, hex) and `device_name` (its pairing name).
-No entry carries key material.
+A transfer that a paired desktop requests through the methods below is audited
+as the table describes. Its entries carry `device_id` (the peer's static key,
+hex) and `device_name` (its pairing name). A key sent from the phone's sharing
+sheet records no entry. No entry carries key material.
 
 | Method | Operation type | Details |
 |--------|----------------|---------|
