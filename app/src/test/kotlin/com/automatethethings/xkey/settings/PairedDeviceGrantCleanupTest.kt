@@ -68,6 +68,7 @@ import org.junit.Assert.assertEquals
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -897,6 +898,24 @@ class PairedDeviceGrantCleanupTest {
         assertTrue(wrote)
         assertEquals(listOf("k-1", "k-2", "k-9"), grantsOf(PEER_A).map { it.keyId }.sorted())
         assertEquals(result, repo.writeGrant(PEER_A, repo.pairingGeneration(PEER_A)!!) {})
+    }
+
+    /** An attestation asked for under an ended pairing, or under none, never reaches the current one. */
+    @Test
+    fun anAttestationForAnEndedPairingIsNotRecorded() {
+        val ended = repo.pairingGeneration(PEER_A)!!
+        repo.removeDevice(PEER_A)
+        repo.addDevice(PEER_A, "desktop-a")
+
+        assertFalse(repo.updateDeviceAttestation(PEER_A, ended, "deadbeef", "hardware", false))
+        assertFalse(repo.updateDeviceAttestation(PEER_A, null, "deadbeef", "hardware", false))
+
+        assertNull(repo.getDevice(PEER_A)!!.lastAttestationTime)
+        assertNull(repo.getDevice(PEER_A)!!.bootHashHex)
+        assertTrue(
+            repo.updateDeviceAttestation(PEER_A, repo.pairingGeneration(PEER_A), "deadbeef", "hardware", false)
+        )
+        assertEquals("deadbeef", repo.getDevice(PEER_A)!!.bootHashHex)
     }
 
     /** An unknown key has no pairing: the compatibility overload refuses without running the write. */

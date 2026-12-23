@@ -53,7 +53,7 @@ import com.automatethethings.xkey.ble.NoiseException
 import com.automatethethings.xkey.ble.NoiseSession
 import com.automatethethings.xkey.ble.PairingConfirmationCallback
 import com.automatethethings.xkey.protocol.AttestationHelper
-import com.automatethethings.xkey.protocol.recordDesktopAttestation
+import com.automatethethings.xkey.protocol.attestPairedDesktop
 import com.automatethethings.xkey.ble.XKeyGattService
 import com.automatethethings.xkey.ca.EnrolledDeviceRepository
 import com.automatethethings.xkey.ca.EnrollmentRefusal
@@ -1489,14 +1489,16 @@ class DeviceDetailActivity : AppCompatActivity() {
                 ).show()
 
                 val attestationHelper = AttestationHelper(this@DeviceDetailActivity)
-                val attestResult = try {
-                    attestationHelper.requestLaptopAttestation(client)
+                val outcome = try {
+                    attestPairedDesktop(repository, publicKeyHex) {
+                        attestationHelper.requestLaptopAttestation(client)
+                    }
                 } finally {
                     // Also when leaving the screen cancels the request.
                     client.disconnect()
                 }
 
-                showAttestationOutcome(recordDesktopAttestation(repository, publicKeyHex, attestResult))
+                showAttestationOutcome(outcome)
         }
     }
 
@@ -1589,7 +1591,7 @@ class DeviceDetailActivity : AppCompatActivity() {
     /**
      * Says what a desktop attestation came to: success only for a quote the
      * phone verified and stored, the reason otherwise. [outcome] is what
-     * [recordDesktopAttestation] returned, here or in the service.
+     * [attestPairedDesktop] returned, here or in the service.
      */
     private fun showAttestationOutcome(outcome: AttestationHelper.AttestationResult) {
         val message = when (outcome) {

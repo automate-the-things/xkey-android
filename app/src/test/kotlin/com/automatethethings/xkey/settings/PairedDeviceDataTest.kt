@@ -316,7 +316,7 @@ class PairedDeviceDataTest {
         PairedDeviceRepository(prefs).apply {
             addDevice(key, "workstation")
             updateDeviceSettings(key, true, true, 30)
-            assertTrue(updateDeviceAttestation(key, "deadbeef", "tee", true, "fp"))
+            assertTrue(updateDeviceAttestation(key, pairingGeneration(key), "deadbeef", "tee", true, "fp"))
         }
 
         assertEquals(
@@ -378,7 +378,8 @@ class PairedDeviceDataTest {
         repository.addDevice("0a1b2c", "workstation")
         val before = prefs.getString("paired_devices", null)
 
-        assertFalse(repository.updateDeviceAttestation("ffffff", "deadbeef", "tee", true))
+        assertFalse(repository.updateDeviceAttestation("ffffff", 0L, "deadbeef", "tee", true))
+        assertFalse(repository.updateDeviceAttestation("ffffff", null, "deadbeef", "tee", true))
 
         assertEquals(before, prefs.getString("paired_devices", null))
     }
@@ -389,7 +390,8 @@ class PairedDeviceDataTest {
         val repository = PairedDeviceRepository(prefs)
         repository.addDevice("0a1b2c", "workstation")
 
-        assertTrue(repository.updateDeviceAttestation("0a1b2c", "deadbeef", "tee", true))
+        val pairing = repository.pairingGeneration("0a1b2c")
+        assertTrue(repository.updateDeviceAttestation("0a1b2c", pairing, "deadbeef", "tee", true))
 
         val device = PairedDeviceRepository(prefs).getDevice("0a1b2c")!!
         assertTrue(device.lastAttestationTime!! > 0)

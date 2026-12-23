@@ -16,6 +16,7 @@ package com.automatethethings.xkey.protocol
 
 import android.app.Application
 import android.content.Context
+import android.content.SharedPreferences
 import android.util.Base64
 import android.util.Log
 import com.automatethethings.xkey.ble.BleClient
@@ -571,17 +572,17 @@ class AttestationHelperTest : DesktopQuotes() {
     @Test
     fun `only a verified outcome is recorded, with the phone's findings and no fingerprint`() {
         val repository = mockk<PairedDeviceRepository>()
-        every { repository.updateDeviceAttestation(any(), any(), any(), any(), any()) } returns true
+        every { repository.updateDeviceAttestation(any(), any(), any(), any(), any(), any()) } returns true
         val notVerified = AttestationHelper.AttestationResult.NotVerified("x", "software")
         val failure = AttestationHelper.AttestationResult.Failure("x")
 
-        assertEquals(notVerified, recordDesktopAttestation(repository, "aa", notVerified))
-        assertEquals(failure, recordDesktopAttestation(repository, "aa", failure))
-        verify(exactly = 0) { repository.updateDeviceAttestation(any(), any(), any(), any(), any()) }
+        assertEquals(notVerified, recordDesktopAttestation(repository, "aa", 3L, notVerified))
+        assertEquals(failure, recordDesktopAttestation(repository, "aa", 3L, failure))
+        verify(exactly = 0) { repository.updateDeviceAttestation(any(), any(), any(), any(), any(), any()) }
 
-        assertEquals(verified, recordDesktopAttestation(repository, "aa", verified))
+        assertEquals(verified, recordDesktopAttestation(repository, "aa", 3L, verified))
         verify(exactly = 1) {
-            repository.updateDeviceAttestation("aa", "ab".repeat(32), "hardware", false, null)
+            repository.updateDeviceAttestation("aa", 3L, "ab".repeat(32), "hardware", false, null)
         }
     }
 
@@ -589,12 +590,9 @@ class AttestationHelperTest : DesktopQuotes() {
     fun `a verified outcome for an unknown desktop is a failure and records nothing`() {
         val repository = PairedDeviceRepository(InMemorySharedPreferences())
 
-        assertEquals(
-            AttestationHelper.AttestationResult.Failure(
-                "the attestation could not be stored: the desktop is no longer paired"
-            ),
-            recordDesktopAttestation(repository, "aa", verified)
-        )
+        for (pairing in listOf(null, 0L)) {
+            assertEquals(notThisPairing, recordDesktopAttestation(repository, "aa", pairing, verified))
+        }
         assertTrue(repository.getAllDevices().isEmpty())
     }
 
@@ -604,9 +602,56 @@ class AttestationHelperTest : DesktopQuotes() {
             AttestationHelper.AttestationResult.Failure(
                 "the attestation could not be stored: the pairing records are not available"
             ),
-            recordDesktopAttestation(null, "aa", verified)
+            recordDesktopAttestation(null, "aa", 0L, verified)
         )
     }
+
+    @Test
+    fun `a desktop attested over the phone's own connection is recorded`() = runTest {
+        val repository = pairedRepository()
+        respondWith { tpmResult(it) }
+
+        val outcome = attestPairedDesktop(repository, "aa") { helper.requestLaptopAttestation(client) }
+
+        assertTrue("$outcome", outcome is AttestationHelper.AttestationResult.Verified)
+        assertTrue(repository.getDevice("aa")!!.lastAttestationTime!! > 0)
+    }
+
+    @Test
+    fun `an answer to a challenge from before the desktop was paired again is not recorded`() = runTest {
+        val repository = pairedRepository()
+        respondWith { nonce ->
+            repository.removeDevice("aa")
+            repository.addDevice("aa", "workstation")
+            tpmResult(nonce)
+        }
+
+        val outcome = attestPairedDesktop(repository, "aa") { helper.requestLaptopAttestation(client) }
+
+        assertEquals(notThisPairing, outcome)
+        assertNull(repository.getDevice("aa")!!.lastAttestationTime)
+    }
+
+    @Test
+    fun `an answer to a challenge from before the desktop was paired is not recorded`() = runTest {
+        val repository = PairedDeviceRepository(InMemorySharedPreferences())
+        respondWith { nonce ->
+            repository.addDevice("aa", "workstation")
+            tpmResult(nonce)
+        }
+
+        val outcome = attestPairedDesktop(repository, "aa") { helper.requestLaptopAttestation(client) }
+
+        assertEquals(notThisPairing, outcome)
+        assertNull(repository.getDevice("aa")!!.lastAttestationTime)
+    }
+
+    private val notThisPairing = AttestationHelper.AttestationResult.Failure(
+        "the attestation could not be stored: the desktop was paired again or is no longer paired"
+    )
+
+    private fun pairedRepository(prefs: SharedPreferences = InMemorySharedPreferences()) =
+        PairedDeviceRepository(prefs).apply { addDevice("aa", "workstation") }
 
     // -------------------------------------------------------------------------
     // Cancellation
@@ -917,6 +962,20 @@ class DesktopAttestationServiceTest : DesktopQuotes() {
 
         assertStoreFailure(service.attestDesktop(peer))
         assertTrue(PairedDeviceRepository(prefs).getAllDevices().isEmpty())
+    }
+
+    @Test
+    fun `an answer that arrives after the desktop was paired again stores nothing`() = runBlocking {
+        answerWith { nonce ->
+            PairedDeviceRepository(prefs).apply {
+                removeDevice(peer)
+                addDevice(peer, "workstation")
+            }
+            tpmResult(nonce)
+        }
+
+        assertStoreFailure(service.attestDesktop(peer))
+        assertNull(storedDevice().lastAttestationTime)
     }
 
     @Test

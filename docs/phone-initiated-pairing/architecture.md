@@ -41,7 +41,7 @@ Paths are relative to ``.
 | `RequestHandler.handleRawRequest` (3-argument form) | `protocol/Handler.kt` | Runs the request under a `CallerSession` with `served = false`, so attestation reads this session's binding and peer |
 | `DeviceDetailActivity.requestReattest` / `initiatePhoneConnection` / `sasConfirmation` | `ui/DeviceDetailActivity.kt` | The re-attest entry point that opens the session, and the SAS dialog it passes (`pairing_dialog_message_sas`, the text the accepted sessions show) |
 | `AttestationHelper.requestLaptopAttestation` | `protocol/AttestationHelper.kt` | Sends `remote.attestDevice` over the open `BleClient` and returns the verifier's outcome |
-| `DesktopAttestationVerifier` / `TrustStoreAttestationAnchors` / `recordDesktopAttestation` | `protocol/AttestationHelper.kt` | Checks the desktop's TPM quote and chain; anchors the chain in the phone's trust store; records only a verified outcome |
+| `DesktopAttestationVerifier` / `TrustStoreAttestationAnchors` / `attestPairedDesktop` / `recordDesktopAttestation` | `protocol/AttestationHelper.kt` | Checks the desktop's TPM quote and chain; anchors the chain in the phone's trust store; runs one attestation for the pairing current before it; records only a verified outcome |
 | `XKeyGattService.attestDesktop` | `ble/XKeyGattService.kt` | The same request and verification over a desktop session that is already connected |
 
 ## Wire methods and Android entry points
@@ -131,6 +131,13 @@ verified quote the phone stores its own findings: the PCR digest the TPM
 signed, `hardware`, and `bootStateVerified` false, since a quote proves which
 measurements the TPM holds, not that they are a known-good boot. The
 paired device's `deviceFingerprint` is never touched.
+
+Both paths, the session the phone opens and one already connected, attest and
+record through `attestPairedDesktop`. It reads the desktop's pairing
+generation before the challenge is sent, and `updateDeviceAttestation`
+compares it under the store lock with the write. An answer that arrives after
+the desktop was removed, or removed and paired again, stores nothing and is a
+failure.
 
 ## Errors and refusals
 
