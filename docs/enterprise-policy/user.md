@@ -1,6 +1,6 @@
 # Administrator guide
 
-> **Status: REFERENCE** · Last verified: 2026-12-23
+> **Status: REFERENCE** · Scope: deploying the app in an organization with a signed policy · Last verified: 2026-12-23
 > How to deploy the app in an organization: managed configuration, the signed policy, the settings to know, backup and upgrades.
 
 The app takes its rules from one policy file signed by a security officer (SO).

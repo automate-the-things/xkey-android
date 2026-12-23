@@ -1,6 +1,6 @@
 # Contacts
 
-> **Status: REFERENCE** · Last verified: 2026-12-23
+> **Status: REFERENCE** · Scope: how contacts' public keys are imported, checked and used · Last verified: 2026-12-23
 > How the phone stores other people's public keys and where it uses them.
 > The table itself is in [architecture.md](architecture.md).
 

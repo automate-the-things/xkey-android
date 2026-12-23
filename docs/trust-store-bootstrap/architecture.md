@@ -1,6 +1,6 @@
 # Trust store and bootstrap architecture
 
-> **Status: REFERENCE** · Last verified: 2026-12-23
+> **Status: REFERENCE** · Scope: fetching, storing and using trusted CA certificates · Last verified: 2026-12-23
 > How xKey fetches CA certificates from a server, keeps them in its trust store, and checks device certificate chains against them.
 
 ## Summary
