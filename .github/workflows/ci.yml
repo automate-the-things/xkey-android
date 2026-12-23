@@ -2112,14 +2112,16 @@ jobs:
   # A release build needs signing credentials, which CI is not given: a pull
   # request that changes the release build (preflight's release_paths) runs
   # make release-check instead, signed with a throwaway key. A docs-only PR
-  # skips the job.
+  # skips the job. A pull request that changes only a release workflow has
+  # code_paths false under the merge queue, so release_paths selects the job
+  # as well.
   build:
     name: Build [toolchain image]
     runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner_docker) || 'bigdisk' }}   # v1.48
     needs: [preflight, toolchain]   # v1.48: reads runner_docker; v1.85.0: the run's one toolchain image
     # v1.80: a merge_group run skips it when a green PR run of the same tree proved it.
     # v1.85.0: it waits for the toolchain job, which skips on a hit.
-    if: ${{ !github.event.pull_request.draft && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.code_paths != 'false' && !contains(needs.preflight.outputs.mq_skip, ',build,') && needs.preflight.outputs.proof == '' && !cancelled() && needs.preflight.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.toolchain.result) }}
+    if: ${{ !github.event.pull_request.draft && needs.preflight.outputs.docs_only != 'true' && (needs.preflight.outputs.code_paths != 'false' || needs.preflight.outputs.release_paths == 'true') && !contains(needs.preflight.outputs.mq_skip, ',build,') && needs.preflight.outputs.proof == '' && !cancelled() && needs.preflight.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.toolchain.result) }}
     timeout-minutes: 75       # a cold toolchain image build, then assembleDebug
     env:
       CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
