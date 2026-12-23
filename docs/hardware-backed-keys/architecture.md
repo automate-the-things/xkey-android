@@ -120,8 +120,9 @@ stateDiagram-v2
     Deleted --> [*]
 
     note right of Generation
-        StrongBox preferred
-        TEE fallback
+        P-256, RSA 2048, hardware ML-DSA:
+        StrongBox preferred, TEE fallback
+        Other keys: no StrongBox request
         Biometric binding optional
     end note
 
