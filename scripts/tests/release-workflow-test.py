@@ -282,13 +282,27 @@ class ReleaseOnPushTest(unittest.TestCase):
             "    types: [completed]",
             "    branches: [main]",
         ])
-        self.assertIn("github.event.workflow_run.conclusion == 'success'", self.workflow)
-        self.assertIn("github.event.workflow_run.event == 'push'", self.workflow)
-        self.assertIn("ref: ${{ github.event.workflow_run.head_sha }}", self.workflow)
-        self.assertIn("fetch-depth: 0", self.workflow)
+        condition = self.workflow.split("    if: >-\n", 1)[1].split("\n    #", 1)[0]
+        self.assertEqual([line.strip() for line in condition.split("\n")], [
+            "github.server_url == 'https://github.com' &&",
+            "github.event.workflow_run.conclusion == 'success' &&",
+            "github.event.workflow_run.event == 'push' &&",
+            "github.event.workflow_run.head_branch == 'main'",
+        ])
+        self.assertRegex(self.workflow, r"\n          ref: main( +#[^\n]*)?\n          fetch-depth: 0\n")
+        self.assertIn("HEAD_SHA: ${{ github.event.workflow_run.head_sha }}", self.workflow)
 
-    def test_concurrency_and_permissions(self):
-        self.assertIn("concurrency:\n  group: release-on-push\n  cancel-in-progress: false\n", self.workflow)
+    def test_concurrency_is_on_the_job(self):
+        # On the workflow, a failed or skipped CI completion would replace the
+        # pending reconcile.
+        top, job = self.workflow.split("\njobs:\n", 1)
+        self.assertNotRegex(top, r"(?m)^concurrency:")
+        self.assertNotRegex(job, r"(?m)^concurrency:")
+        self.assertRegex(job, r"\A  tag:\n")
+        self.assertIn("\n    concurrency:\n      group: release-on-push\n      cancel-in-progress: false\n", job)
+        self.assertEqual(self.workflow.count("concurrency:"), 1)
+
+    def test_permissions(self):
         top, job = self.workflow.split("\njobs:\n", 1)
         self.assertIn("permissions:\n  contents: read\n", top)
         self.assertNotIn("write", top)
