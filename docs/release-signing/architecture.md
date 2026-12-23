@@ -97,8 +97,12 @@ the throwaway certificate's; and on the bundle `bundletool validate`
 `build/release-check-tools/` and checked on every run), `bundletool dump
 manifest` for the tag's versionCode, `jarsigner -verify` (without `-strict`;
 its "jar verified." line is required) and
-`keytool -printcert -jarfile`, which must show exactly the throwaway
-certificate. It refuses to run while `keystore.properties`
+`keytool -printcert -jarfile`, which must show exactly one signer, with the
+throwaway certificate. The bundle checks are in
+`scripts/release-bundle-verify.sh`, which the release workflow runs too: the
+signer is the first certificate of the one signer's chain; the issuer and
+timestamp certificates after it are ignored, and a certificate whose name
+holds a line break is refused. `make release-check` refuses to run while `keystore.properties`
 exists, since the file would override the throwaway key.
 `RELEASE_CHECK_OMIT=<one XKEY_* name>` leaves that variable unset, and
 `RELEASE_CHECK_OMIT=VERSION` leaves out the version properties, so the
