@@ -41,7 +41,7 @@ repository.
 | T1 | tcp-adb-gate | xkey-android | shipped | TCP server stays off while USB debugging is off; default stays false |
 | T2 | desktop-tcp-opt-in | desktop | in progress | The desktop relay and its TCP transport refuse unless explicitly enabled; policy field and lock |
 | U1 | usb-host-probe | desktop | in progress | A USB mode for the desktop conformance probe, and a udev rule for the AOA IDs |
-| U2 | usb-live-run | both | planned | Live AOA run on a dedicated test phone, results recorded in [usb-transport](../usb-transport/architecture.md) |
+| U2 | usb-live-run | both | planned | Live AOA run on a dedicated test phone, results recorded in [usb-transport](../usb-transport/engineering.md) |
 | U3 | usb-desktop-scheme | desktop | in progress | A `usb://` scheme in the desktop CLI for the store methods |
 | E1 | signed-policy-envelope | both | in progress | The signed envelope format, pinning and anti-rollback, which the phone has; the desktop's sign and import commands |
 | E2 | policy-golden-fixture | both | in progress | One shared golden policy fixture parsed by a unit test on each side; the phone has the fixture and its test |
