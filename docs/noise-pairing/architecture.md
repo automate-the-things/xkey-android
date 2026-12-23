@@ -124,10 +124,10 @@ sequenceDiagram
         alt Approved
             S->>PR: addDevice(publicKeyHex, deviceName)
             S-->>D: {confirmed: true, deviceName: <phone model>}
-            Note over S: BLE: AuditLogger.logPairingApproved()
+            Note over S: AuditLogger.logPairingApproved()
         else Denied
             S-->>D: error -32017 PAIRING_REJECTED
-            Note over S: BLE: AuditLogger.logPairingDenied()<br/>Both: disconnect
+            Note over S: AuditLogger.logPairingDenied(), then disconnect
         end
     end
 ```
@@ -136,7 +136,11 @@ The rules the code enforces:
 
 - The peer's identity comes from the Noise transcript, never from the
   request. A `pairing.confirm` whose `publicKeyHex` differs from the
-  handshake's static key is refused with `-32017`.
+  handshake's static key is refused with `-32017` and logged as
+  `public_key_mismatch`.
+- With trusted computing on and `trustNewDevices` off, a new desktop is
+  refused with `-32017` before any dialog, on every transport; see
+  [trusted-computing-enrollment](../trusted-computing-enrollment/architecture.md).
 - The dialog shows the desktop's name, the first 16 hex characters of its
   static key and the short authentication string, the `NNNN-NNNN-NNNN`
   code the desktop prints during `xkey device pair`
@@ -152,12 +156,7 @@ The rules the code enforces:
 
 The transports differ in these points:
 
-- BLE writes pairing audit entries: `logPairingApproved` on approval, and
-  `logPairingDenied` with the reason `user_rejected` or
-  `public_key_mismatch`. `StreamPairingSession` writes none.
-- On BLE, trusted computing with `trustNewDevices` off refuses a new desktop
-  with `-32017` before any dialog and then disconnects.
-- BLE also records the desktop's Bluetooth address with `addDevice`. It
+- BLE records the desktop's Bluetooth address with `addDevice`. It
   disconnects 500 ms after a rejection, so the answer can be sent first.
 - USB and TCP allow one `pairing.confirm` per connection. One that does not
   confirm the desktop closes the connection after the answer. A connection
