@@ -32,6 +32,7 @@ import android.view.View
 import android.view.Window
 import androidx.core.content.ContextCompat
 import com.automatethethings.xkey.credential.ui.CredentialSelectorActivity
+import com.automatethethings.xkey.media.MediaSigningService
 import com.automatethethings.xkey.ui.AppLockActivity
 import com.automatethethings.xkey.ui.CryptoSigningActivity
 import com.automatethethings.xkey.ui.TransparentBiometricActivity
@@ -74,6 +75,9 @@ import kotlin.reflect.KClass
  *   cancels a running prompt.
  * - The screen turning off locks the app when the stored setting asks for it
  *   ([registerScreenOffReceiver], [AppLockMachine.screenOff]).
+ * - A gated activity resumed unlocked is where the app is in the foreground
+ *   and unlocked, so paused media auto-signing resumes from here
+ *   ([MediaSigningService.resumeIfPaused]).
  */
 object AppLockGate : Application.ActivityLifecycleCallbacks {
 
@@ -198,6 +202,7 @@ object AppLockGate : Application.ActivityLifecycleCallbacks {
             showLockScreen(activity)
         } else {
             scheduleIdleCheck()
+            MediaSigningService.resumeIfPaused(activity)
         }
     }
 
