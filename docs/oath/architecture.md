@@ -1,6 +1,6 @@
 # OATH architecture
 
-> **Status: REFERENCE** · Last verified: 2026-12-23
+> **Status: REFERENCE** · Scope: TOTP and HOTP credentials: wire methods, code engine and storage · Last verified: 2026-12-23
 > As-built description of the phone's OATH (TOTP/HOTP) credentials: the `local.oath*` and `remote.oath*` wire methods, the code engine and how secrets are stored.
 
 ## Summary

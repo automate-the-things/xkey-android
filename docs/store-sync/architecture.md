@@ -1,6 +1,6 @@
 # Store sync architecture
 
-> **Status: REFERENCE** · Last verified: 2026-12-23
+> **Status: REFERENCE** · Scope: trust store, OATH and password sync with a paired desktop · Last verified: 2026-12-23
 > How xKey synchronizes its trust store, OATH credentials and passwords with a paired desktop.
 
 ## Summary

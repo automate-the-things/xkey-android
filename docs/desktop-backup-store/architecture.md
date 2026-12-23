@@ -1,6 +1,6 @@
 # Desktop backup store architecture
 
-> **Status: REFERENCE** · Last verified: 2026-12-23
+> **Status: REFERENCE** · Scope: how the phone stores and returns a paired desktop's encrypted backups · Last verified: 2026-12-23
 > How xKey holds a paired desktop's encrypted backups and hands them back.
 
 ## Summary

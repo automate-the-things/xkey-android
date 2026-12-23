@@ -1,6 +1,6 @@
 # Passkey provider architecture
 
-> **Status: REFERENCE** · Last verified: 2026-12-23
+> **Status: REFERENCE** · Scope: the Android Credential Provider service for passkeys · Last verified: 2026-12-23
 > As-built description of xKey's Android Credential Provider service.
 
 ## Summary

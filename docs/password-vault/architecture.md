@@ -1,6 +1,6 @@
 # Password vault architecture
 
-> **Status: REFERENCE** · Last verified: 2026-12-23
+> **Status: REFERENCE** · Scope: the phone's password store, its vault lock and its sync · Last verified: 2026-12-23
 > As-built description of the phone's password store, the vault lock in front of it, and its sync with the desktop.
 
 ## Summary

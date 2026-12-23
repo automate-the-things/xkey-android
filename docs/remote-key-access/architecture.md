@@ -1,6 +1,6 @@
 # Remote key access architecture
 
-> **Status: REFERENCE** · Last verified: 2026-12-23
+> **Status: REFERENCE** · Scope: the phone's `remote.*` requests to the paired desktop · Last verified: 2026-12-23
 > How xKey sends `remote.*` requests to the paired desktop and matches the answers.
 
 The phone sends `remote.*` requests to the desktop on the session the desktop
