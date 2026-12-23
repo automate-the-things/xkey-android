@@ -1,0 +1,32 @@
+# Licences a dependency of xkey-android may have. The software ships under
+# AGPL-3.0 and under a commercial licence, so a dependency's licence must be
+# compatible with both.
+#
+# Format: UTF-8 text, one entry per line. Blank lines and lines starting with
+# '#' are ignored. An entry is one of:
+#
+#   <SPDX id>
+#       Any dependency under this licence is allowed. A dependency offered
+#       under a choice of licences needs one of them here; one that carries
+#       several at once needs all of them.
+#
+#   exception | <group:name> | <licence> | <where linked> | <reason>
+#       One shipped dependency whose licence is not listed. Only the project
+#       owner approves an exception; the reason says when and why. The approval
+#       covers that dependency under that licence and nothing else.
+#
+#   build-only | <group:name> | <licence> | <where used> | <reason>
+#       One dependency that only builds or tests the app and is in no released
+#       artifact. The entry does not cover a dependency that ships.
+#
+# <licence> is the licence as the SBOM (`make sbom`) names it: its SPDX id, else
+# its name. Fields are separated by ' | ', so a name may contain spaces.
+# Example, not an entry:
+#   exception | com.example:codec | Example Licence 1.0 | app, release APK | approved 2026-01-31: no alternative
+
+MIT
+BSD-2-Clause
+BSD-3-Clause
+Apache-2.0
+ISC
+MPL-2.0
