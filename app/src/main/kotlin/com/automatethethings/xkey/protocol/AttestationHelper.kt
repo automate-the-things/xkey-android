@@ -27,6 +27,8 @@ import com.automatethethings.xkey.truststore.TrustStoreRepository
 import com.automatethethings.xkey.truststore.VerificationResult
 import com.automatethethings.xkey.util.getStringOrNull
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
 import java.security.GeneralSecurityException
@@ -153,7 +155,11 @@ class AttestationHelper(
                     Log.e(TAG, "Laptop attestation failed: ${outcome.reason}")
             }
             return outcome
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
+            // The client reports a wait its caller cancelled as its own failure.
+            currentCoroutineContext().ensureActive()
             Log.e(TAG, "Laptop attestation request failed", e)
             return AttestationResult.Failure(e.message ?: "Unknown error")
         }
@@ -201,7 +207,10 @@ class AttestationHelper(
 
 /**
  * Records [outcome] for the paired desktop [publicKeyHex] when, and only when,
- * it is [AttestationHelper.AttestationResult.Verified], and says whether it did.
+ * it is [AttestationHelper.AttestationResult.Verified], and returns what the
+ * attestation came to: [outcome] itself, or a
+ * [AttestationHelper.AttestationResult.Failure] when a verified outcome could
+ * not be stored because there is no [repository] or no such pairing.
  *
  * Recording refreshes the device's attestation time, which key use can be
  * gated on, so a not-verified answer or a failure records nothing. What is
@@ -212,18 +221,29 @@ class AttestationHelper(
  * is left alone: it binds the phone's own key at pairing.
  */
 fun recordDesktopAttestation(
-    repository: PairedDeviceRepository,
+    repository: PairedDeviceRepository?,
     publicKeyHex: String,
     outcome: AttestationHelper.AttestationResult
-): Boolean {
-    if (outcome !is AttestationHelper.AttestationResult.Verified) return false
-    repository.updateDeviceAttestation(
+): AttestationHelper.AttestationResult {
+    if (outcome !is AttestationHelper.AttestationResult.Verified) return outcome
+    if (repository == null) {
+        return AttestationHelper.AttestationResult.Failure(
+            "the attestation could not be stored: the pairing records are not available"
+        )
+    }
+    val stored = repository.updateDeviceAttestation(
         publicKeyHex = publicKeyHex,
         bootHashHex = outcome.pcrDigestHex,
         securityLevel = "hardware",
         bootStateVerified = false
     )
-    return true
+    return if (stored) {
+        outcome
+    } else {
+        AttestationHelper.AttestationResult.Failure(
+            "the attestation could not be stored: the desktop is no longer paired"
+        )
+    }
 }
 
 /**

@@ -14,11 +14,19 @@
  */
 package com.automatethethings.xkey.protocol
 
+import android.app.Application
 import android.content.Context
 import android.util.Base64
 import android.util.Log
 import com.automatethethings.xkey.ble.BleClient
+import com.automatethethings.xkey.ble.XKeyGattService
+import com.automatethethings.xkey.remote.BidirectionalMessageRouter
+import com.automatethethings.xkey.remote.ConnectedDesktop
+import com.automatethethings.xkey.remote.ScriptedMessageSender
+import com.automatethethings.xkey.settings.InMemorySharedPreferences
+import com.automatethethings.xkey.settings.PairedDeviceData
 import com.automatethethings.xkey.settings.PairedDeviceRepository
+import com.automatethethings.xkey.tcp.TcpHsmServer
 import com.automatethethings.xkey.testing.releaseMocks
 import com.automatethethings.xkey.truststore.TrustStoreRepository
 import com.automatethethings.xkey.truststore.VerificationResult
@@ -28,6 +36,12 @@ import io.mockk.mockk
 import io.mockk.mockkStatic
 import io.mockk.slot
 import io.mockk.verify
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import org.bouncycastle.asn1.ASN1Integer
 import org.bouncycastle.asn1.ASN1Sequence
@@ -43,9 +57,14 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.math.BigInteger
@@ -66,7 +85,7 @@ import java.util.Date
  * TPMS_ATTEST are built here; the trust anchor is a fake unless a test says
  * otherwise.
  */
-class AttestationHelperTest {
+class AttestationHelperTest : DesktopQuotes() {
 
     private lateinit var helper: AttestationHelper
     private lateinit var client: BleClient
@@ -78,18 +97,7 @@ class AttestationHelperTest {
     private var anchorAnswer: AnchorCheck = AnchorCheck.Anchored
     private val anchorAsked = mutableListOf<List<ByteArray>>()
 
-    private val now = Date(1_800_000_000_000L)
-    private val day = 24L * 60 * 60 * 1000
-
-    private val rootKeys = ecKeys()
-    private val akKeys = ecKeys()
-    private val root = certificate("CN=Test TPM Root CA", rootKeys, "CN=Test TPM Root CA", rootKeys.private, ca = true)
-    private val leaf = certificate("CN=Test Attestation Key", akKeys, "CN=Test TPM Root CA", rootKeys.private)
-
-    private val pcrs = mapOf(
-        0 to sha256("firmware".toByteArray()),
-        7 to sha256("secure boot policy".toByteArray())
-    )
+    private val verified = AttestationHelper.AttestationResult.Verified("tpm2", "ab".repeat(32), "cd".repeat(32))
 
     @Before
     fun setUp() {
@@ -420,18 +428,75 @@ class AttestationHelperTest {
 
     @Test
     fun `only a verified outcome is recorded, with the phone's findings and no fingerprint`() {
-        val repository = mockk<PairedDeviceRepository>(relaxed = true)
-        val verified = AttestationHelper.AttestationResult.Verified("tpm2", "ab".repeat(32), "cd".repeat(32))
+        val repository = mockk<PairedDeviceRepository>()
+        every { repository.updateDeviceAttestation(any(), any(), any(), any(), any()) } returns true
         val notVerified = AttestationHelper.AttestationResult.NotVerified("x", "software")
+        val failure = AttestationHelper.AttestationResult.Failure("x")
 
-        assertFalse(recordDesktopAttestation(repository, "aa", notVerified))
-        assertFalse(recordDesktopAttestation(repository, "aa", AttestationHelper.AttestationResult.Failure("x")))
+        assertEquals(notVerified, recordDesktopAttestation(repository, "aa", notVerified))
+        assertEquals(failure, recordDesktopAttestation(repository, "aa", failure))
         verify(exactly = 0) { repository.updateDeviceAttestation(any(), any(), any(), any(), any()) }
 
-        assertTrue(recordDesktopAttestation(repository, "aa", verified))
+        assertEquals(verified, recordDesktopAttestation(repository, "aa", verified))
         verify(exactly = 1) {
             repository.updateDeviceAttestation("aa", "ab".repeat(32), "hardware", false, null)
         }
+    }
+
+    @Test
+    fun `a verified outcome for an unknown desktop is a failure and records nothing`() {
+        val repository = PairedDeviceRepository(InMemorySharedPreferences())
+
+        assertEquals(
+            AttestationHelper.AttestationResult.Failure(
+                "the attestation could not be stored: the desktop is no longer paired"
+            ),
+            recordDesktopAttestation(repository, "aa", verified)
+        )
+        assertTrue(repository.getAllDevices().isEmpty())
+    }
+
+    @Test
+    fun `a verified outcome with no pairing records is a failure`() {
+        assertEquals(
+            AttestationHelper.AttestationResult.Failure(
+                "the attestation could not be stored: the pairing records are not available"
+            ),
+            recordDesktopAttestation(null, "aa", verified)
+        )
+    }
+
+    // -------------------------------------------------------------------------
+    // Cancellation
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun `cancellation is passed on, not reported as a failure`() = runTest {
+        coEvery { client.sendRequest(any()) } throws CancellationException("screen closed")
+
+        val thrown = runCatching { helper.requestLaptopAttestation(client) }.exceptionOrNull()
+
+        assertTrue("$thrown", thrown is CancellationException)
+    }
+
+    @Test
+    fun `a wait the client reports as failed because the caller was cancelled is no failure`() = runTest {
+        // BleClient wraps whatever ends its wait, a cancelled caller too.
+        coEvery { client.sendRequest(any()) } coAnswers {
+            try {
+                awaitCancellation()
+            } catch (e: CancellationException) {
+                throw IOException("Request failed", e)
+            }
+        }
+        var outcome: AttestationHelper.AttestationResult? = null
+        val attestation = launch(start = CoroutineStart.UNDISPATCHED) {
+            outcome = helper.requestLaptopAttestation(client)
+        }
+
+        attestation.cancelAndJoin()
+
+        assertNull("a cancelled caller gets no outcome", outcome)
     }
 
     // -------------------------------------------------------------------------
@@ -573,12 +638,179 @@ class AttestationHelperTest {
         assertEquals(hex(expected), (result as AttestationHelper.AttestationResult.Verified).pcrDigestHex)
     }
 
+    /** Answers every request with `{"result": <build(challengeNonce)>}`. */
+    private fun respondWith(build: (ByteArray) -> JSONObject) {
+        respondWithRaw { nonce -> JSONObject().put("result", build(nonce)) }
+    }
+
+    /** Answers every request with the exact envelope [build] returns. */
+    private fun respondWithRaw(build: (ByteArray) -> JSONObject) {
+        val captured = slot<ByteArray>()
+        coEvery { client.sendRequest(capture(captured)) } answers {
+            sentRequests.add(captured.captured)
+            val nonce = java.util.Base64.getDecoder().decode(
+                JSONObject(String(captured.captured, Charsets.UTF_8))
+                    .getJSONObject("params")
+                    .getString("nonce")
+            )
+            build(nonce).toString().toByteArray(Charsets.UTF_8)
+        }
+    }
+
+    private fun sentRequest(index: Int = 0): JSONObject =
+        JSONObject(String(sentRequests[index], Charsets.UTF_8))
+
+    private fun nonceOf(index: Int): String =
+        sentRequest(index).getJSONObject("params").getString("nonce")
+}
+
+/**
+ * [XKeyGattService.attestDesktop], the path a connected desktop is attested on:
+ * the service verifies the answer, stores a verified one, and says so only when
+ * it was stored.
+ *
+ * The service is built without `create()`. The connected desktop is a mocked
+ * [TcpHsmServer] whose session is a [ScriptedMessageSender]; the pairing records
+ * are real, over preferences held in memory.
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], application = Application::class)
+class DesktopAttestationServiceTest : DesktopQuotes() {
+
+    private val peer = "aa01"
+    private val prefs = InMemorySharedPreferences()
+    private lateinit var service: XKeyGattService
+    private lateinit var sender: ScriptedMessageSender
+
+    @Before
+    fun setUp() {
+        service = Robolectric.buildService(XKeyGattService::class.java).get()
+        service.attestationAnchors = DesktopAttestationAnchors { AnchorCheck.Anchored }
+        service.attestationClock = { now }
+
+        val requests = mockk<RequestHandler>()
+        every { requests.getConnectedDevicePublicKeyHex() } returns peer
+        val router = BidirectionalMessageRouter(requests)
+        sender = ScriptedMessageSender(router).apply { confirmedPeer = peer }
+        val desktop = ConnectedDesktop(peer, sender, router)
+        val tcp = mockk<TcpHsmServer>()
+        every { tcp.connectedDesktop(any()) } returns desktop
+        every { tcp.confirmedPeerKeyHex() } returns peer
+
+        PairedDeviceRepository(prefs).addDevice(peer, "workstation")
+        setField("requestHandler", requests)
+        setField("tcpHsmServer", tcp)
+        setField("pairedDeviceRepository", PairedDeviceRepository(prefs))
+    }
+
+    @After
+    fun tearDown() {
+        releaseMocks()
+    }
+
+    @Test
+    fun `a verified answer is stored and reported verified`() = runBlocking {
+        answerWith { tpmResult(it) }
+
+        val outcome = service.attestDesktop(peer)
+
+        assertTrue("$outcome", outcome is AttestationHelper.AttestationResult.Verified)
+        val stored = storedDevice()
+        assertTrue(stored.lastAttestationTime!! > 0)
+        assertEquals((outcome as AttestationHelper.AttestationResult.Verified).pcrDigestHex, stored.bootHashHex)
+        assertTrue(service.requestDeviceAttestation(peer))
+    }
+
+    @Test
+    fun `a tampered quote is refused and stores nothing`() = runBlocking {
+        answerWith { nonce ->
+            val signed = quote(nonce)
+            val tampered = signed.copyOf().also { it[it.size - 1] = (it.last().toInt() xor 1).toByte() }
+            tpmResult(nonce, quote = tampered, signature = sign(akKeys.private, signed))
+        }
+
+        assertEquals(
+            AttestationHelper.AttestationResult.Failure(
+                "the quote signature does not verify under the attestation key"
+            ),
+            service.attestDesktop(peer)
+        )
+        assertNull(storedDevice().lastAttestationTime)
+    }
+
+    @Test
+    fun `a verified answer with no pairing records is a failure`() = runBlocking {
+        setField("pairedDeviceRepository", null)
+        answerWith { tpmResult(it) }
+
+        assertStoreFailure(service.attestDesktop(peer))
+        assertNull(storedDevice().lastAttestationTime)
+    }
+
+    @Test
+    fun `a verified answer from a desktop no longer paired is a failure`() = runBlocking {
+        PairedDeviceRepository(prefs).removeDevice(peer)
+        setField("pairedDeviceRepository", PairedDeviceRepository(prefs))
+        answerWith { tpmResult(it) }
+
+        assertStoreFailure(service.attestDesktop(peer))
+        assertTrue(PairedDeviceRepository(prefs).getAllDevices().isEmpty())
+    }
+
+    @Test
+    fun `a cancelled attestation is cancelled, not a failure`() = runBlocking {
+        sender.neverReply()
+        var outcome: AttestationHelper.AttestationResult? = null
+        val attestation = launch(start = CoroutineStart.UNDISPATCHED) { outcome = service.attestDesktop(peer) }
+        assertEquals("the request is out", 1, sender.sent.size)
+
+        attestation.cancelAndJoin()
+
+        assertNull("a cancelled caller gets no outcome", outcome)
+    }
+
+    private fun assertStoreFailure(outcome: AttestationHelper.AttestationResult) {
+        assertTrue("$outcome", outcome is AttestationHelper.AttestationResult.Failure)
+        val reason = (outcome as AttestationHelper.AttestationResult.Failure).reason
+        assertTrue(reason, reason.startsWith("the attestation could not be stored"))
+    }
+
+    /** The desktop answers `remote.attestDevice` with [build] over the nonce it was sent. */
+    private fun answerWith(build: (ByteArray) -> JSONObject) = sender.replyWith { request ->
+        val nonce = java.util.Base64.getDecoder().decode(request.params!!.getString("nonce"))
+        JSONObject().put("id", request.id).put("result", build(nonce)).toString()
+    }
+
+    /** The desktop's record as a later start of the app reads it. */
+    private fun storedDevice(): PairedDeviceData = PairedDeviceRepository(prefs).getDevice(peer)!!
+
+    private fun setField(name: String, value: Any?) =
+        XKeyGattService::class.java.getDeclaredField(name).apply { isAccessible = true }.set(service, value)
+}
+
+/** The keys, certificates and quotes of a desktop that attests itself with a TPM. */
+abstract class DesktopQuotes {
+
+    protected val now = Date(1_800_000_000_000L)
+    protected val day = 24L * 60 * 60 * 1000
+
+    protected val rootKeys = ecKeys()
+    protected val akKeys = ecKeys()
+    protected val root =
+        certificate("CN=Test TPM Root CA", rootKeys, "CN=Test TPM Root CA", rootKeys.private, ca = true)
+    protected val leaf = certificate("CN=Test Attestation Key", akKeys, "CN=Test TPM Root CA", rootKeys.private)
+
+    protected val pcrs = mapOf(
+        0 to sha256("firmware".toByteArray()),
+        7 to sha256("secure boot policy".toByteArray())
+    )
+
     /**
      * A `remote.attestDevice` result: by default a good quote over [nonce] by
      * the attestation key, its chain and the PCR values it covers. The boot
      * claims are set to look good; they must never count.
      */
-    private fun tpmResult(
+    protected fun tpmResult(
         nonce: ByteArray,
         quote: ByteArray = quote(nonce),
         signature: ByteArray = sign(akKeys.private, quote),
@@ -599,7 +831,7 @@ class AttestationHelperTest {
      * A TPMS_ATTEST quote over [extraData] covering [pcrs] in the SHA-256
      * bank, their digest made with [pcrDigestName], the signing hash.
      */
-    private fun quote(
+    protected fun quote(
         extraData: ByteArray,
         magic: Int = 0xFF544347.toInt(),
         pcrDigestName: String = "SHA-256"
@@ -629,7 +861,7 @@ class AttestationHelperTest {
         return out.toByteArray()
     }
 
-    private fun sign(key: PrivateKey, data: ByteArray, algorithm: String = "SHA256withECDSA"): ByteArray =
+    protected fun sign(key: PrivateKey, data: ByteArray, algorithm: String = "SHA256withECDSA"): ByteArray =
         Signature.getInstance(algorithm).run {
             initSign(key)
             update(data)
@@ -637,7 +869,7 @@ class AttestationHelperTest {
         }
 
     /** [signature] (RSA PKCS#1) as a TPMT_SIGNATURE that names [hashAlg]. */
-    private fun tpmtRsa(signature: ByteArray, hashAlg: Int): ByteArray =
+    protected fun tpmtRsa(signature: ByteArray, hashAlg: Int): ByteArray =
         ByteBuffer.allocate(6 + signature.size)
             .putShort(0x0014) // TPM_ALG_RSASSA
             .putShort(hashAlg.toShort())
@@ -646,7 +878,7 @@ class AttestationHelperTest {
             .array()
 
     /** [der] (an ECDSA signature) as a TPMT_SIGNATURE with SHA-256, r and s [partSize] bytes. */
-    private fun tpmtEcdsa(der: ByteArray, partSize: Int = 32): ByteArray {
+    protected fun tpmtEcdsa(der: ByteArray, partSize: Int = 32): ByteArray {
         val seq = ASN1Sequence.getInstance(der)
         fun unsigned(i: Int): ByteArray {
             val v = (seq.getObjectAt(i) as ASN1Integer).positiveValue.toByteArray()
@@ -663,13 +895,13 @@ class AttestationHelperTest {
         return out.toByteArray()
     }
 
-    private fun ecKeys(curve: String = "secp256r1"): KeyPair =
+    protected fun ecKeys(curve: String = "secp256r1"): KeyPair =
         KeyPairGenerator.getInstance("EC").apply { initialize(ECGenParameterSpec(curve)) }.generateKeyPair()
 
-    private fun rsaKeys(): KeyPair =
+    protected fun rsaKeys(): KeyPair =
         KeyPairGenerator.getInstance("RSA").apply { initialize(2048) }.generateKeyPair()
 
-    private fun certificate(
+    protected fun certificate(
         subject: String,
         keys: KeyPair,
         issuer: String,
@@ -690,34 +922,9 @@ class AttestationHelperTest {
         return JcaX509CertificateConverter().getCertificate(builder.build(signer)).encoded
     }
 
-    /** Answers every request with `{"result": <build(challengeNonce)>}`. */
-    private fun respondWith(build: (ByteArray) -> JSONObject) {
-        respondWithRaw { nonce -> JSONObject().put("result", build(nonce)) }
-    }
+    protected fun b64(bytes: ByteArray): String = java.util.Base64.getEncoder().encodeToString(bytes)
 
-    /** Answers every request with the exact envelope [build] returns. */
-    private fun respondWithRaw(build: (ByteArray) -> JSONObject) {
-        val captured = slot<ByteArray>()
-        coEvery { client.sendRequest(capture(captured)) } answers {
-            sentRequests.add(captured.captured)
-            val nonce = java.util.Base64.getDecoder().decode(
-                JSONObject(String(captured.captured, Charsets.UTF_8))
-                    .getJSONObject("params")
-                    .getString("nonce")
-            )
-            build(nonce).toString().toByteArray(Charsets.UTF_8)
-        }
-    }
+    protected fun sha256(bytes: ByteArray): ByteArray = MessageDigest.getInstance("SHA-256").digest(bytes)
 
-    private fun sentRequest(index: Int = 0): JSONObject =
-        JSONObject(String(sentRequests[index], Charsets.UTF_8))
-
-    private fun nonceOf(index: Int): String =
-        sentRequest(index).getJSONObject("params").getString("nonce")
-
-    private fun b64(bytes: ByteArray): String = java.util.Base64.getEncoder().encodeToString(bytes)
-
-    private fun sha256(bytes: ByteArray): ByteArray = MessageDigest.getInstance("SHA-256").digest(bytes)
-
-    private fun hex(bytes: ByteArray): String = bytes.joinToString("") { "%02x".format(it) }
+    protected fun hex(bytes: ByteArray): String = bytes.joinToString("") { "%02x".format(it) }
 }
