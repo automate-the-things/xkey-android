@@ -61,6 +61,22 @@ broken "blank expression" "(com.example:by-expression): no licence" '.components
 broken "second defect also named" "(com.example:by-name): no licence" 'del(.components[0].version, .components[1].licenses)'
 broken "not an object" "not one JSON object" '[.]'
 
+# A component may hold components of its own, to any depth: by-id holds two and
+# the second of them holds one.
+jq '.components[1] as $sound | .components[0].components = [
+	($sound | .name = "inner"),
+	($sound | .name = "middle" | .components = [$sound | .name = "deep"])]' \
+	"${TMP}/good.json" > "${TMP}/nested.json"
+mv "${TMP}/nested.json" "${TMP}/good.json"
+expect "nested components counted" 0 "6 components" "${TMP}/good.json"
+
+broken "nested version missing" "component 0.0 (com.example:inner): no version" 'del(.components[0].components[0].version)'
+broken "nested licences missing" "component 0.1 (com.example:middle): no licence" 'del(.components[0].components[1].licenses)'
+broken "deep version missing" "component 0.1.0 (com.example:deep): no version" 'del(.components[0].components[1].components[0].version)'
+broken "deep licences missing" "component 0.1.0 (com.example:deep): no licence" 'del(.components[0].components[1].components[0].licenses)'
+broken "nested component not an object" "component 0.0: not an object" '.components[0].components[0] = "x"'
+broken "nested components not a list" "component 0.1 (com.example:middle): components is not a list" '.components[0].components[1].components = {"a": 1}'
+
 printf '{"bomFormat": "CycloneDX",' > "${TMP}/truncated.json"
 expect "truncated JSON" 1 "not valid JSON" "${TMP}/truncated.json"
 : > "${TMP}/empty.json"
