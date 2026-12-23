@@ -318,6 +318,16 @@ sealed class QuoteVerificationResult {
     data object NotEnrolled : QuoteVerificationResult()
 }
 
+/** The result of [EnrolledDeviceRepository.readRefusals]: a read failure is never an empty list. */
+internal sealed interface RefusalsRead {
+    data class Readable(val refusals: List<EnrollmentRefusalRecord>) : RefusalsRead {
+        /** The most recent refusal of [deviceId], or null if it was never refused. */
+        fun of(deviceId: String): EnrollmentRefusalRecord? =
+            refusals.find { EnrolledDeviceRepository.sameKey(it.deviceId, deviceId) }
+    }
+    data class Unreadable(val cause: Exception) : RefusalsRead
+}
+
 class EnrolledDeviceRepository internal constructor(private val prefs: SharedPreferences) {
 
     constructor(context: Context) : this(openPrefs(context))
@@ -326,13 +336,12 @@ class EnrolledDeviceRepository internal constructor(private val prefs: SharedPre
      * Enroll a device with its attestation baseline.
      */
     fun enroll(device: EnrolledDevice): Unit = synchronized(storeLock) {
-        val devices = getAllDevices().toMutableList()
-        // Remove existing if re-enrolling
-        devices.removeAll { sameKey(it.deviceId, device.deviceId) }
-        devices.add(device)
-        saveDevices(devices)
-        // A newly certified device is not refused; clear the stale reason.
-        clearRefusal(device.deviceId)
+        // Any earlier record of a re-enrolled device is replaced, and a newly
+        // certified device is not refused, so the stale reason goes with it.
+        store(
+            devices = getAllDevices().filterNot { sameKey(it.deviceId, device.deviceId) } + device,
+            refusals = refusalsWithout { sameKey(it.deviceId, device.deviceId) }
+        )
     }
 
     /**
@@ -408,13 +417,13 @@ class EnrolledDeviceRepository internal constructor(private val prefs: SharedPre
         updateDevice(deviceId) { it.copy(sshHostCertificate = certificate) }
 
     /**
-     * Remove an enrolled device.
+     * Remove an enrolled device, and its refusal with it.
      */
     fun removeDevice(deviceId: String): Unit = synchronized(storeLock) {
-        val devices = getAllDevices().toMutableList()
-        devices.removeAll { sameKey(it.deviceId, deviceId) }
-        saveDevices(devices)
-        clearRefusal(deviceId)
+        store(
+            devices = getAllDevices().filterNot { sameKey(it.deviceId, deviceId) },
+            refusals = refusalsWithout { sameKey(it.deviceId, deviceId) }
+        )
     }
 
     // -------------------------------------------------------------------------
@@ -427,10 +436,7 @@ class EnrolledDeviceRepository internal constructor(private val prefs: SharedPre
      * attempt describes the state the device is in now.
      */
     fun recordRefusal(record: EnrollmentRefusalRecord): Unit = synchronized(storeLock) {
-        val refusals = getAllRefusals().toMutableList()
-        refusals.removeAll { sameKey(it.deviceId, record.deviceId) }
-        refusals.add(record)
-        saveRefusals(refusals)
+        store(refusals = getAllRefusals().filterNot { sameKey(it.deviceId, record.deviceId) } + record)
     }
 
     /** The most recent refusal for [deviceId], or null if it was never refused. */
@@ -444,39 +450,65 @@ class EnrolledDeviceRepository internal constructor(private val prefs: SharedPre
      * Forgets [shown], the refusal the user dismissed. A newer refusal of the
      * same device, recorded since [shown] was read, stays.
      */
-    fun clearRefusal(shown: EnrollmentRefusalRecord) = clearRefusals { it == shown }
+    internal fun clearRefusal(shown: EnrollmentRefusalRecord) = clearRefusals { it == shown }
 
     private fun clearRefusals(matches: (EnrollmentRefusalRecord) -> Boolean): Unit = synchronized(storeLock) {
-        val refusals = getAllRefusals().toMutableList()
-        if (refusals.removeAll(matches)) {
-            saveRefusals(refusals)
-        }
+        refusalsWithout(matches)?.let { store(refusals = it) }
     }
 
-    /** Every refusal on record, newest attempt per device. */
+    /** The refusals that do not match, or null when none does and nothing is to be written. */
+    private fun refusalsWithout(matches: (EnrollmentRefusalRecord) -> Boolean): List<EnrollmentRefusalRecord>? {
+        val refusals = getAllRefusals()
+        return refusals.filterNot(matches).takeIf { it.size != refusals.size }
+    }
+
+    /**
+     * Every refusal on record, newest attempt per device. A store that cannot
+     * be read throws: a write must never take it for an empty one and erase
+     * what it holds. A screen uses [readRefusals].
+     */
     fun getAllRefusals(): List<EnrollmentRefusalRecord> {
         val jsonStr = prefs.getString(KEY_REFUSALS, null) ?: return emptyList()
         return try {
             val arr = JSONArray(jsonStr)
-            (0 until arr.length()).mapNotNull {
-                EnrollmentRefusalRecord.fromJson(arr.getJSONObject(it))
-            }
+            (0 until arr.length())
+                .mapNotNull { EnrollmentRefusalRecord.fromJson(arr.getJSONObject(it)) }
+                .lastPerKey { it.deviceId }
+        } catch (e: Exception) {
+            emptyList()
+        }
+    }
+
+    /** [getAllRefusals] for a screen: it never throws, and an unreadable store is not an empty one. */
+    internal fun readRefusals(): RefusalsRead = try {
+        RefusalsRead.Readable(getAllRefusals())
+    } catch (e: Exception) {
+        RefusalsRead.Unreadable(e)
+    }
+
+    /**
+     * Get all enrolled devices. A store that cannot be read throws, as in
+     * [getAllRefusals].
+     */
+    fun getAllDevices(): List<EnrolledDevice> {
+        val jsonStr = prefs.getString(KEY_DEVICES, null) ?: return emptyList()
+        return try {
+            val arr = JSONArray(jsonStr)
+            (0 until arr.length())
+                .map { EnrolledDevice.fromJson(arr.getJSONObject(it)) }
+                .lastPerKey { it.deviceId }
         } catch (e: Exception) {
             emptyList()
         }
     }
 
     /**
-     * Get all enrolled devices.
+     * One entry per device key, the last in the list. Lists written before
+     * keys were compared in any case can hold two; every write appends, so
+     * the last is the newest whatever the clock said.
      */
-    fun getAllDevices(): List<EnrolledDevice> {
-        val jsonStr = prefs.getString(KEY_DEVICES, null) ?: return emptyList()
-        return try {
-            val arr = JSONArray(jsonStr)
-            (0 until arr.length()).map { EnrolledDevice.fromJson(arr.getJSONObject(it)) }
-        } catch (e: Exception) {
-            emptyList()
-        }
+    private fun <T> List<T>.lastPerKey(key: (T) -> String): List<T> = filterIndexed { i, entry ->
+        subList(i + 1, size).none { sameKey(key(it), key(entry)) }
     }
 
     /**
@@ -499,23 +531,26 @@ class EnrolledDeviceRepository internal constructor(private val prefs: SharedPre
             val idx = devices.indexOfFirst { sameKey(it.deviceId, deviceId) }
             if (idx >= 0) {
                 devices[idx] = change(devices[idx])
-                saveDevices(devices)
+                store(devices = devices)
             }
         }
 
-    /** Call under [storeLock]. */
-    private fun saveDevices(devices: List<EnrolledDevice>) {
-        val arr = JSONArray()
-        devices.forEach { arr.put(it.toJson()) }
-        prefs.edit().putString(KEY_DEVICES, arr.toString()).apply()
-    }
-
-    /** Call under [storeLock]. */
-    private fun saveRefusals(refusals: List<EnrollmentRefusalRecord>) {
-        val arr = JSONArray()
-        refusals.forEach { arr.put(it.toJson()) }
-        prefs.edit().putString(KEY_REFUSALS, arr.toString()).apply()
-        refusalChangeCount.value++
+    /**
+     * The one write of either list; null leaves that list as it is. Both go
+     * through one editor, so a device is never enrolled with a stale refusal
+     * or removed without it. Call under [storeLock], with every read done.
+     */
+    private fun store(
+        devices: List<EnrolledDevice>? = null,
+        refusals: List<EnrollmentRefusalRecord>? = null
+    ) {
+        val devicesJson = devices?.let { list -> JSONArray(list.map { it.toJson() }).toString() }
+        val refusalsJson = refusals?.let { list -> JSONArray(list.map { it.toJson() }).toString() }
+        val editor = prefs.edit()
+        if (devicesJson != null) editor.putString(KEY_DEVICES, devicesJson)
+        if (refusalsJson != null) editor.putString(KEY_REFUSALS, refusalsJson)
+        editor.apply()
+        if (refusalsJson != null) refusalChangeCount.value++
     }
 
     companion object {
@@ -537,13 +572,13 @@ class EnrolledDeviceRepository internal constructor(private val prefs: SharedPre
          * Changes whenever a refusal is recorded or cleared, in any repository
          * instance: a screen that shows refusals rereads them on each value.
          */
-        val refusalChanges: StateFlow<Long> = refusalChangeCount.asStateFlow()
+        internal val refusalChanges: StateFlow<Long> = refusalChangeCount.asStateFlow()
 
         /**
          * True when [a] and [b] are the same device key. The keys are hex, so
          * the case they were written in says nothing about the device.
          */
-        fun sameKey(a: String, b: String): Boolean = a.equals(b, ignoreCase = true)
+        internal fun sameKey(a: String, b: String): Boolean = a.equals(b, ignoreCase = true)
 
         private fun openPrefs(context: Context): SharedPreferences =
             EncryptedSharedPreferences.create(

@@ -16,9 +16,11 @@ package com.automatethethings.xkey.settings
 
 import android.content.Context
 import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.automatethethings.xkey.audit.AuditLogger
@@ -54,13 +56,16 @@ class MediaSigningSettingsRepository(private val context: Context) {
                 ?: preferences.remove(KEY_SIGNING_KEY_ID)
             preferences[KEY_SIGN_PHOTOS] = settings.signPhotos
             preferences[KEY_SIGN_VIDEOS] = settings.signVideos
+            if (!settings.autoSignEnabled) preferences.removeProgress()
         }
     }
 
+    /** Turning auto-signing off also ends a pause ([pause]). */
     suspend fun setAutoSignEnabled(enabled: Boolean) {
         AuditLogger.editAuditedSetting(dataStore, "mediaAutoSign") { preferences ->
             val oldValue = mapPreferencesToSettings(preferences).autoSignEnabled
             preferences[KEY_AUTO_SIGN_ENABLED] = enabled
+            if (!enabled) preferences.removeProgress()
             AuditLogger.SettingChange(oldValue.toString(), enabled.toString())
         }
     }
@@ -84,6 +89,57 @@ class MediaSigningSettingsRepository(private val context: Context) {
         }
     }
 
+    /**
+     * When auto-signing was paused by the system, in epoch milliseconds: every
+     * capture added since then may be unsigned. Null when it is not paused.
+     */
+    suspend fun pausedSince(): Long? = dataStore.data.first()[KEY_PAUSED_SINCE]
+
+    /**
+     * Records that auto-signing is paused since [sinceMillis]; without one,
+     * since the time [setSignedUpTo] recorded, or now. An earlier pause that
+     * was not caught up yet keeps its time. The user's setting stays as it is.
+     *
+     * @return False, with nothing recorded, when auto-signing is switched off.
+     */
+    suspend fun pause(sinceMillis: Long?): Boolean {
+        var paused = false
+        dataStore.edit { preferences ->
+            paused = preferences[KEY_AUTO_SIGN_ENABLED] ?: false
+            if (paused) {
+                val since = sinceMillis ?: preferences[KEY_SIGNED_UP_TO] ?: System.currentTimeMillis()
+                preferences[KEY_PAUSED_SINCE] = minOf(since, preferences[KEY_PAUSED_SINCE] ?: since)
+            }
+        }
+        return paused
+    }
+
+    /** Ends the pause that began at [sinceMillis], unless an earlier one replaced it. */
+    suspend fun clearPause(sinceMillis: Long) {
+        dataStore.edit { preferences ->
+            if (preferences[KEY_PAUSED_SINCE] == sinceMillis) preferences.remove(KEY_PAUSED_SINCE)
+        }
+    }
+
+    /**
+     * Records that every capture added before [millis] was handled, for a
+     * [pause] after the process was killed. The time never moves back, and
+     * nothing is recorded while auto-signing is switched off.
+     */
+    suspend fun setSignedUpTo(millis: Long) {
+        dataStore.edit { preferences ->
+            if (preferences[KEY_AUTO_SIGN_ENABLED] == true) {
+                preferences[KEY_SIGNED_UP_TO] = maxOf(millis, preferences[KEY_SIGNED_UP_TO] ?: millis)
+            }
+        }
+    }
+
+    /** Forgets the pause and the signed-up-to time; captures made while switched off are not signed. */
+    private fun MutablePreferences.removeProgress() {
+        remove(KEY_PAUSED_SINCE)
+        remove(KEY_SIGNED_UP_TO)
+    }
+
     private fun mapPreferencesToSettings(preferences: Preferences): MediaSigningSettingsData {
         return MediaSigningSettingsData(
             autoSignEnabled = preferences[KEY_AUTO_SIGN_ENABLED] ?: false,
@@ -98,5 +154,7 @@ class MediaSigningSettingsRepository(private val context: Context) {
         val KEY_SIGNING_KEY_ID = stringPreferencesKey("signing_key_id")
         val KEY_SIGN_PHOTOS = booleanPreferencesKey("sign_photos")
         val KEY_SIGN_VIDEOS = booleanPreferencesKey("sign_videos")
+        val KEY_PAUSED_SINCE = longPreferencesKey("paused_since")
+        val KEY_SIGNED_UP_TO = longPreferencesKey("signed_up_to")
     }
 }

@@ -38,7 +38,7 @@ import java.io.File
  * picks a combination each level accepts, in one place.
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34], application = Application::class)
+@Config(sdk = [36], application = Application::class)
 class BiometricPromptAuthenticatorsTest {
 
     private val originalSdkInt = Build.VERSION.SDK_INT

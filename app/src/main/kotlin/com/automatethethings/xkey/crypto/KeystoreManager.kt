@@ -1250,6 +1250,9 @@ class KeystoreManager(
      * `OAEPWithSHA-256AndMGF1Padding`, so Keystore would refuse every decrypt.
      * Size and digest are therefore separated here.
      *
+     * When StrongBox reports itself unavailable, the key is made once more in the
+     * TEE with the same settings; any other failure is not tried again.
+     *
      * @param keyId Logical key identifier; stored under the general alias namespace.
      * @param keySizeBits Modulus size — 2048, 3072 or 4096.
      * @param authDurationSeconds Seconds the key stays unlocked; -1 for no authentication.
@@ -1269,27 +1272,44 @@ class KeystoreManager(
         val alias = buildGeneralAlias(keyId)
         if (keyStore.containsAlias(alias)) withAliasGate(alias) { keyStore.deleteEntry(alias) }
 
-        val specBuilder = KeyGenParameterSpec.Builder(
-            alias,
-            KeyProperties.PURPOSE_SIGN or KeyProperties.PURPOSE_DECRYPT
-        )
-            .setKeySize(keySizeBits)
-            .setDigests(KeyProperties.DIGEST_SHA256)
-            .setSignaturePaddings(KeyProperties.SIGNATURE_PADDING_RSA_PKCS1)
-            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_RSA_OAEP)
+        // One challenge and one spec for both attempts: they differ only in StrongBox.
+        val attestationChallenge = generateAttestationChallenge()
+        fun newSpecBuilder(): KeyGenParameterSpec.Builder {
+            val specBuilder = KeyGenParameterSpec.Builder(
+                alias,
+                KeyProperties.PURPOSE_SIGN or KeyProperties.PURPOSE_DECRYPT
+            )
+                .setKeySize(keySizeBits)
+                .setDigests(KeyProperties.DIGEST_SHA256)
+                .setSignaturePaddings(KeyProperties.SIGNATURE_PADDING_RSA_PKCS1)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_RSA_OAEP)
+            applyAuthDuration(specBuilder, authDurationSeconds)
+            applyAttestationChallenge(specBuilder, attestationChallenge)
+            return specBuilder
+        }
 
-        applyAuthDuration(specBuilder, authDurationSeconds)
-        // StrongBox guarantees RSA 2048 only; larger moduli go to the TEE.
-        applyStrongBox(specBuilder, preferStrongBox && keySizeBits == 2048)
-        applyAttestationChallenge(specBuilder)
-
-        try {
+        fun generate(specBuilder: KeyGenParameterSpec.Builder): java.security.KeyPair {
             val generator = KeyPairGenerator.getInstance(
                 KeyProperties.KEY_ALGORITHM_RSA,
                 KEYSTORE_PROVIDER
             )
             generator.initialize(specBuilder.build())
-            return withAliasGate(alias) { generator.generateKeyPair() }.public.encoded
+            return withAliasGate(alias) { generator.generateKeyPair() }
+        }
+
+        val specBuilder = newSpecBuilder()
+        // StrongBox guarantees RSA 2048 only; larger moduli go to the TEE.
+        val strongBoxSpec = applyStrongBox(specBuilder, preferStrongBox && keySizeBits == 2048)
+
+        try {
+            val keyPair = try {
+                generate(specBuilder).also { markStrongBoxSpec(alias, strongBoxSpec) }
+            } catch (e: Exception) {
+                // StrongBox fallback: only when StrongBox is unavailable, and nothing has been generated yet.
+                if (!strongBoxSpec || !StrongBoxFallback.isStrongBoxUnavailable(e)) throw e
+                generate(newSpecBuilder()).also { markStrongBoxSpec(alias, false) }
+            }
+            return keyPair.public.encoded
         } catch (e: Exception) {
             throw KeyGenerationException("Failed to generate RSA encryption key", e)
         }
@@ -3168,9 +3188,12 @@ class KeystoreManager(
     /**
      * Apply attestation challenge to a key spec builder if supported.
      */
-    private fun applyAttestationChallenge(specBuilder: KeyGenParameterSpec.Builder) {
+    private fun applyAttestationChallenge(
+        specBuilder: KeyGenParameterSpec.Builder,
+        challenge: ByteArray = generateAttestationChallenge()
+    ) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-            specBuilder.setAttestationChallenge(generateAttestationChallenge())
+            specBuilder.setAttestationChallenge(challenge)
         }
     }
 
