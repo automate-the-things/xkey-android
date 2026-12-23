@@ -1,6 +1,6 @@
 # Privacy policy draft
 
-> **Status: DRAFT** · Last verified: 2026-12-22
+> **Status: DRAFT** · Last verified: 2026-12-23
 > For the owner to fill in the placeholders (in angle brackets), review and
 > publish at a public URL, then enter that URL in the Play Console. Everything
 > below the line is the policy text. It matches
@@ -27,8 +27,15 @@ Google's ML Kit library sends when you scan a QR code (below).
 
 - **Keys.** Private keys are created and used inside your phone's secure
   hardware (Android Keystore: StrongBox or the Trusted Execution Environment)
-  and cannot be read out of it. A key you choose to create as exportable can
-  be sent only to a computer you have paired.
+  and cannot be read out of it, with the exceptions below. The app makes or
+  receives these keys itself, uses them in its own memory, and stores them in
+  its private storage, encrypted under a key held in the Android Keystore:
+  - post-quantum (ML-DSA) keys, when the phone's secure hardware cannot make
+    them or when software storage is chosen;
+  - symmetric keys (AES and HMAC) created as exportable. These can be sent
+    only to a computer you have paired;
+  - symmetric keys that a paired computer sends to the phone;
+  - the key that identifies this phone to your paired computers.
 - **Password vault, one-time-password secrets, passkeys and contacts.** Stored
   in the app's private storage, with passwords encrypted under a Keystore key.
   "Contacts" are public keys of other people that you add; the app does not
@@ -48,8 +55,11 @@ app, so none of this data is copied to Google Drive or a new phone by Android.
 - **Your paired computers.** When you pair the phone with the xKey desktop app
   over Bluetooth, USB or a local `adb` connection, requests and answers travel
   end to end encrypted to that computer only. Every pairing is approved on
-  the phone. Encrypted backups you create are encrypted with your backup
-  password and kept by your paired computer.
+  the phone. When you create a backup, the app sends your backup password to
+  that computer over the same encrypted connection. The computer encrypts the
+  backup with it and returns it, and the app keeps the encrypted backup in its
+  private storage on your phone. To restore, the encrypted backup goes back to
+  a paired computer.
 - **Servers you or your organisation configure.** If you set up certificate
   enrolment, the app downloads a certificate-authority bundle from the server
   you or your organisation's policy names. The request carries no personal
@@ -70,9 +80,13 @@ of our own.
 
 All app data is on your phone. Uninstalling the app, or clearing its storage
 in Android settings, deletes it. Keys in the Android Keystore are deleted
-with the app. Backups kept by your paired computer are deleted there. Since we
-hold no data about you, there is nothing for us to delete on request; you can
-still write to us at the address below.
+with the app, and so are the encrypted backups the app stores. Anything you
+sent to a paired computer has to be deleted there.
+
+We hold no data about you, so there is nothing for us to delete on request.
+We also cannot delete the diagnostics that Google's ML Kit library has already
+sent to Google: the app has no way to request that. You can still write to us
+at the address below.
 
 ## Children
 
