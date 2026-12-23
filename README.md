@@ -405,3 +405,9 @@ not need location permission.
 
 [docs/README.md](docs/README.md) indexes every folder under `docs/`.
 [docs/SPEC.md](docs/SPEC.md) is the feature list with each feature's status.
+
+## Licence
+
+Dual-licensed: GNU Affero General Public License v3.0 ([LICENSE](LICENSE)) or
+a commercial licence ([LICENSE-COMMERCIAL.md](LICENSE-COMMERCIAL.md)). See
+[NOTICE](NOTICE) for third-party components.

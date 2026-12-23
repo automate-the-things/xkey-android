@@ -29,9 +29,6 @@ coroutines = "1.11.0"
 # BouncyCastle
 bouncycastle = "1.87"
 
-# Argon2
-argon2 = "13.1"
-
 # QR Code
 zxingCore = "3.5.4"
 
@@ -117,9 +114,6 @@ jose4j = { group = "org.bitbucket.b_c", name = "jose4j", version.ref = "jose4j" 
 jdom2 = { group = "org.jdom", name = "jdom2", version.ref = "jdom2" }
 guava-jre = { group = "com.google.guava", name = "guava", version.ref = "guavaJre" }
 guava-android = { group = "com.google.guava", name = "guava", version.ref = "guavaAndroid" }
-
-# Argon2
-argon2 = { group = "org.signal", name = "argon2", version.ref = "argon2" }
 
 # QR Code
 zxing-core = { group = "com.google.zxing", name = "core", version.ref = "zxingCore" }

@@ -16,6 +16,11 @@ ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 HELPER="${ROOT}/scripts/e2eprobe-args.sh"
 T=$(mktemp -d)
 trap 'rm -rf "${T}"' EXIT
+# The scripts under test cd -P and log the physical working directory; a
+# TMPDIR reached through a symlink would leave that link in T and every path
+# assertion would compare two spellings of one directory. Use T's physical
+# path throughout.
+T=$(cd -P "${T}" && pwd)
 FAILED=0
 CHECKS=0
 
@@ -307,7 +312,7 @@ check "(i) dev-interactive.sh, default checkout: runs" eq "${RC}" 0
 check "(i) dev-interactive.sh, default checkout: the probe builds in ~/sources/go-xkey" \
 	eq "${GOCALLS}" "${DEFAULT}|build -o /tmp/xkey-e2eprobe ./cmd/e2eprobe"
 check "(i) dev-interactive.sh, default checkout: the pairing hint runs ./cmd/xkey there" \
-	eq "${PAIR_HINT}" "cd -P ${DEFAULT} && go run ./cmd/xkey device pair"
+	eq "${PAIR_HINT}" "cd -P $(printf '%q' "${DEFAULT}") && go run ./cmd/xkey device pair"
 check "(i) dev-interactive.sh, default checkout: the pasted pairing hint runs in it" \
 	eq "$(paste_hint "${PAIR_HINT}")" "${DEFAULT}|run ./cmd/xkey device pair"
 
@@ -378,7 +383,10 @@ printf '#!/usr/bin/env bash\necho "gradle $*" >> "%s"\n' "${CALLS}" > "${STUB}/g
 printf '#!/usr/bin/env bash\necho "adb $*" >> "%s"\n[ "$1" != devices ] || printf "List of devices attached\\nemulator-5554\\tdevice\\n"\n' \
 	"${CALLS}" > "${STUB}/adb"
 chmod +x "${STUB}/gradlew" "${STUB}/adb"
-STUBS=(ADB="${STUB}/adb" GRADLEW="${STUB}/gradlew")
+# Make expands ADB and GRADLEW unquoted in its recipes, so quote the stub paths
+# for the recipe shell: T may hold a space (a symlinked TMPDIR resolved to its
+# physical path).
+STUBS=(ADB="$(printf '%q' "${STUB}/adb")" GRADLEW="$(printf '%q' "${STUB}/gradlew")")
 # setup <home> [NAME=VALUE...] -- <make args>: mk with the stubs; sets CALLED.
 setup() {
 	rm -f "${CALLS}"
@@ -405,7 +413,7 @@ mk_probe_hint() {
 setup "${T}/home" -- e2e-setup
 check "(j) make e2e-setup, default checkout: runs" eq "${RC}" 0
 check "(j) make e2e-setup, default checkout: the probe hint cds to ~/sources/go-xkey" \
-	has "${OUT}" "cd -P ${DEFAULT} && go run ./cmd/e2eprobe"
+	has "${OUT}" "cd -P $(printf '%q' "${DEFAULT}") && go run ./cmd/e2eprobe"
 setup "${T}/home-empty" GOXKMS="${SPACED}" -- e2e-setup
 check "(j) make e2e-setup, exported GOXKMS: runs" eq "${RC}" 0
 check "(j) make e2e-setup, exported GOXKMS: the probe hint cds to it" \
@@ -524,7 +532,11 @@ check "(k) make e2e-setup from a directory ending in a newline: the pasted probe
 # not this run's to remove.
 KEEP=$(mktemp -d "${ROOT}/xk-e2e-rel.XXXXXX")
 touch "${KEEP}/work"
+# Save the fixture paths: rm_rel_tops empties REL_TOPS.
+REL_FIXTURES=("${ROOT}/${REL_TOPS[0]}" "${ROOT}/${REL_TOPS[1]}")
 rm_rel_tops
+check "(k) relative GOXKMS fixtures: the cleanup removes both fixture trees" \
+	eq "$([ -e "${REL_FIXTURES[0]}" ] || [ -L "${REL_FIXTURES[0]}" ] || echo 0)|$([ -e "${REL_FIXTURES[1]}" ] || [ -L "${REL_FIXTURES[1]}" ] || echo 1)" "0|1"
 check "(k) relative GOXKMS fixtures: the cleanup leaves other work under a like name" \
 	eq "$([ -e "${KEEP}/work" ] && echo kept)" kept
 rm -rf "${KEEP:?}"
@@ -595,6 +607,30 @@ check "(g) Makefile: goxkey-layout passes \$GOXKMS as a quoted shell variable" \
 check "(g) Makefile: the probe hint passes \$GOXKMS as a quoted shell variable" \
 	lacks "${probe_hint}" '$(GOXKMS)'
 check "(g) Makefile: lint-gates lists e2eprobe-args-test" has " ${gates#lint-gates:} " " e2eprobe-args-test "
+
+# Run every check once more with TMPDIR reached through a symlink: the
+# scripts under test log physical cd -P paths, so the fixture root must be
+# resolved to its physical path for the (i)/(j)/(k) path checks to hold. The
+# link and its target live under T, so the EXIT trap removes them.
+symlink_tmp_run() {
+	local real link line rc=0
+	# The link name has no space but its target does: the physical T the
+	# nested run resolves holds a space every path it hands make must survive.
+	real=$(mktemp -d "${T}/tmp real.XXXXXX") || return 1
+	link="${T}/tmplink"
+	ln -s "${real}" "${link}" || return 1
+	E2EPROBE_ARGS_SYMLINK_TMP=1 TMPDIR="${link}" bash "${BASH_SOURCE[0]}" \
+		> "${T}/symlink-run" 2>&1 || rc=$?
+	while IFS= read -r line; do
+		case ${line} in
+		'FAIL '*) echo "  symlinked TMPDIR: ${line}" ;;
+		esac
+	done < "${T}/symlink-run"
+	return "${rc}"
+}
+if [ -z "${E2EPROBE_ARGS_SYMLINK_TMP:-}" ]; then
+	check "(i) TMPDIR through a symlink: every check passes" symlink_tmp_run
+fi
 
 if [ "${FAILED}" != 0 ]; then
 	echo "e2eprobe-args-test: FAILED (${FAILED} of ${CHECKS} checks)"

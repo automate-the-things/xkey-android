@@ -14,10 +14,8 @@
  */
 package com.automatethethings.xkey.pin
 
-import org.signal.argon2.Argon2
-import org.signal.argon2.MemoryCost
-import org.signal.argon2.Type
-import org.signal.argon2.Version
+import org.bouncycastle.crypto.generators.Argon2BytesGenerator
+import org.bouncycastle.crypto.params.Argon2Parameters
 import java.security.MessageDigest
 import java.security.SecureRandom
 
@@ -31,9 +29,11 @@ import java.security.SecureRandom
  * - Hash length: 32 bytes
  * - Salt length: 16 bytes
  *
- * This object uses the Signal Argon2 library (`org.signal:argon2`) which provides
- * a native implementation of Argon2id, the recommended variant for password hashing
- * per RFC 9106.
+ * Hashing runs Argon2id version 1.3, the recommended variant for password
+ * hashing per RFC 9106, through Bouncy Castle's pure-Java
+ * [Argon2BytesGenerator]. Its output is byte-identical to the Argon2 reference
+ * implementation for the same inputs, so hashes stored by earlier releases
+ * verify unchanged.
  */
 object PinHasher {
 
@@ -84,15 +84,71 @@ object PinHasher {
      */
     fun hashPin(pin: String, salt: ByteArray): ByteArray {
         validatePinLength(pin)
-        val argon2 = Argon2.Builder(Version.V13)
-            .type(Type.Argon2id)
-            .memoryCost(MemoryCost.KiB(MEMORY_COST_KIB))
-            .parallelism(PARALLELISM)
-            .iterations(TIME_COST)
-            .hashLength(HASH_LENGTH)
+        return derive(pin.toByteArray(Charsets.UTF_8), salt, "PIN hash")
+    }
+
+    /** Serialises derivations: each one holds a [MEMORY_COST_KIB] matrix on the heap. */
+    private val deriveLock = Any()
+
+    /**
+     * Argon2id version 1.3 of [input] under [salt] with the parameters above,
+     * through Bouncy Castle's [Argon2BytesGenerator].
+     *
+     * The generator keeps its whole [MEMORY_COST_KIB] matrix on the managed
+     * heap, so derivations run one at a time, process-wide: a PIN check and a
+     * vault unlock never need two matrices at once. If the heap still cannot
+     * hold one, the [OutOfMemoryError] is wrapped in an
+     * [Argon2MemoryException] naming [what], and nothing is derived.
+     *
+     * Callers block on the lock while another derivation runs, so they call
+     * this off the main thread: [PinManager] moves PIN derivations to a
+     * worker dispatcher.
+     *
+     * @param what Names the derivation in the error, e.g. "PIN hash".
+     */
+    internal fun derive(input: ByteArray, salt: ByteArray, what: String): ByteArray =
+        derive(input, salt, what, generator)
+
+    /**
+     * The generator every [derive] without an explicit one calls, inside the
+     * lock: the PIN hash and the vault passphrase verifier alike. Tests swap
+     * it to hold a derivation open and restore it afterwards.
+     */
+    @Volatile
+    internal var generator: (Argon2Parameters, ByteArray, ByteArray) -> Unit = ::generate
+
+    /** [derive] with the generator call injectable, for tests. */
+    internal fun derive(
+        input: ByteArray,
+        salt: ByteArray,
+        what: String,
+        generator: (Argon2Parameters, ByteArray, ByteArray) -> Unit
+    ): ByteArray {
+        val params = Argon2Parameters.Builder(Argon2Parameters.ARGON2_id)
+            .withVersion(Argon2Parameters.ARGON2_VERSION_13)
+            .withMemoryAsKB(MEMORY_COST_KIB)
+            .withParallelism(PARALLELISM)
+            .withIterations(TIME_COST)
+            .withSalt(salt)
             .build()
-        val result = argon2.hash(pin.toByteArray(Charsets.UTF_8), salt)
-        return result.hash
+        val out = ByteArray(HASH_LENGTH)
+        synchronized(deriveLock) {
+            try {
+                generator(params, input, out)
+            } catch (e: OutOfMemoryError) {
+                throw Argon2MemoryException(
+                    "Argon2id $what: the heap cannot hold the $MEMORY_COST_KIB KiB memory matrix",
+                    e
+                )
+            }
+        }
+        return out
+    }
+
+    private fun generate(params: Argon2Parameters, input: ByteArray, out: ByteArray) {
+        val generator = Argon2BytesGenerator()
+        generator.init(params)
+        generator.generateBytes(input, out)
     }
 
     /**
@@ -128,3 +184,9 @@ object PinHasher {
         }
     }
 }
+
+/**
+ * An Argon2id derivation could not get its memory matrix from the heap.
+ * Nothing was derived; [cause] is the [OutOfMemoryError].
+ */
+internal class Argon2MemoryException(message: String, cause: Throwable) : IllegalStateException(message, cause)

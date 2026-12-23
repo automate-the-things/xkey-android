@@ -1,0 +1,192 @@
+# Release (#647): build, sign and publish one alpha pre-release for a v*-alpha
+# tag. It starts on a push of such a tag, or from release-on-push.yml, which
+# tags each green push to main and dispatches this workflow with --ref <tag>.
+# Any ref that is not refs/tags/v* is refused. The APK is signed with the
+# release key from the repository secrets XKEY_KEYSTORE_BASE64,
+# XKEY_KEYSTORE_PASSWORD, XKEY_KEY_ALIAS and XKEY_KEY_PASSWORD; a missing
+# secret fails the run by name and nothing is published unsigned.
+name: Release
+
+on:
+  push:
+    tags: ['v*-alpha*']
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.sha }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build signed alpha APK
+    # Tag refs only: a dispatch on a branch never reaches the signing secrets.
+    if: ${{ github.server_url == 'https://github.com' && startsWith(github.ref, 'refs/tags/v') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+    env:
+      IMAGE_NAMESPACE: trusted
+      IMAGE_FRESH: 'true'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Select alpha version
+        id: version
+        shell: bash
+        run: |
+          # The version is always the tag being released (a tag push, or a
+          # dispatch with --ref <tag>); a branch ref is refused.
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            tag="$GITHUB_REF_NAME"
+            git merge-base --is-ancestor HEAD refs/remotes/origin/main || {
+              echo "Release tag $tag must point to a commit on main" >&2
+              exit 1
+            }
+          else
+            echo "Release requires a v* tag ref, got $GITHUB_REF" >&2
+            exit 1
+          fi
+          if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-alpha(\.[0-9]+)?$ ]]; then
+            echo "Invalid alpha release tag: $tag" >&2
+            exit 1
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+      - name: Free runner disk
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup
+          df -h /
+
+      - name: Build the pinned Android toolchain
+        env:
+          IMAGE_ID_DIR: ${{ runner.temp }}/release-image-ids
+        run: make docker-build-toolchain
+
+      # The base64-encoded release keystore and its three credentials are
+      # repository secrets. The keystore is mounted only during signing, and
+      # neither it nor Gradle's configuration cache is included in the assets.
+      - name: Build and verify signed release APK
+        shell: bash
+        env:
+          IMAGE_ID_DIR: ${{ runner.temp }}/release-image-ids
+          XKEY_KEYSTORE_BASE64: ${{ secrets.XKEY_KEYSTORE_BASE64 }}
+          XKEY_KEYSTORE_PASSWORD: ${{ secrets.XKEY_KEYSTORE_PASSWORD }}
+          XKEY_KEY_ALIAS: ${{ secrets.XKEY_KEY_ALIAS }}
+          XKEY_KEY_PASSWORD: ${{ secrets.XKEY_KEY_PASSWORD }}
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          missing=0
+          for secret in XKEY_KEYSTORE_BASE64 XKEY_KEYSTORE_PASSWORD XKEY_KEY_ALIAS XKEY_KEY_PASSWORD; do
+            if [[ -z "${!secret:-}" ]]; then
+              echo "Missing repository secret $secret: release signing refused, nothing is published" >&2
+              missing=1
+            fi
+          done
+          if (( missing )); then
+            exit 1
+          fi
+          keystore=$(mktemp "$RUNNER_TEMP/xkey-release.XXXXXX")
+          trap 'rm -f -- "$keystore"' EXIT
+          if ! printf '%s' "$XKEY_KEYSTORE_BASE64" | base64 --decode > "$keystore"; then
+            echo "Could not decode XKEY_KEYSTORE_BASE64 for release signing" >&2
+            exit 1
+          fi
+          if [[ ! -s "$keystore" ]]; then
+            echo "Decoded release keystore is empty" >&2
+            exit 1
+          fi
+          image=$(make -s toolchain-image-id)
+          docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges:true \
+            --user "$(id -u):$(id -g)" \
+            --mount "type=bind,src=$GITHUB_WORKSPACE,dst=/src" \
+            --mount "type=bind,src=$keystore,dst=/run/xkey-release.jks,readonly" \
+            --env HOME=/tmp --env GRADLE_USER_HOME=/tmp/gradle-home \
+            --env JAVA_TOOL_OPTIONS=-Duser.home=/tmp \
+            --env XKEY_KEYSTORE_FILE=/run/xkey-release.jks \
+            --env XKEY_KEYSTORE_PASSWORD --env XKEY_KEY_ALIAS --env XKEY_KEY_PASSWORD \
+            "$image" bash -euo pipefail -c '
+              gradle --offline --no-daemon --no-configuration-cache assembleRelease
+              source scripts/tool-pins.sh
+              "$ANDROID_HOME/build-tools/$ANDROID_BUILD_TOOLS/apksigner" verify --print-certs \
+                app/build/outputs/apk/release/app-release.apk > app/build/outputs/apk/release/apksigner-certs.txt
+            '
+          certs=app/build/outputs/apk/release/apksigner-certs.txt
+          cat "$certs"
+          digest_re='^Signer #1 certificate SHA-256 digest: ([0-9a-f]{64})$'
+          digest=""
+          while IFS= read -r line; do
+            if [[ "$line" =~ $digest_re ]]; then
+              digest=${BASH_REMATCH[1]}
+            fi
+          done < "$certs"
+          if [[ -z "$digest" ]]; then
+            echo "apksigner printed no signer certificate SHA-256 digest; nothing is published" >&2
+            exit 1
+          fi
+          mkdir -p "$RUNNER_TEMP/release"
+          install -m 0644 app/build/outputs/apk/release/app-release.apk "$RUNNER_TEMP/release/xkey-android-$TAG.apk"
+          cd "$RUNNER_TEMP/release"
+          echo "$digest" > signer-cert-sha256.txt
+          sha256sum "xkey-android-$TAG.apk" signer-cert-sha256.txt > SHA256SUMS
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: signed-alpha-release
+          path: ${{ runner.temp }}/release/
+          if-no-files-found: error
+          overwrite: true
+
+  publish:
+    name: Publish alpha release
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: signed-alpha-release
+          path: release
+
+      - name: Publish APK and checksums
+        shell: bash
+        working-directory: release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.build.outputs.tag }}
+        run: |
+          sha256sum -c SHA256SUMS
+          # The tag exists before this run starts (a tag push, or the tag
+          # release-on-push.yml created); this job never creates or moves one.
+          if [[ "$GITHUB_REF" != "refs/tags/$TAG" ]]; then
+            echo "Release requires the selected alpha tag ref refs/tags/$TAG, got $GITHUB_REF" >&2
+            exit 1
+          fi
+          signer=$(< signer-cert-sha256.txt)
+          if [[ ! "$signer" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "signer-cert-sha256.txt holds no signer certificate SHA-256 digest" >&2
+            exit 1
+          fi
+          apk_sha=$(sha256sum "xkey-android-$TAG.apk")
+          apk_sha=${apk_sha%% *}
+          target=$(gh api "repos/$GITHUB_REPOSITORY/commits/tags/$TAG" --jq .sha)
+          if [[ "$target" != "$GITHUB_SHA" ]]; then
+            echo "Release tag $TAG resolves to $target, expected $GITHUB_SHA" >&2
+            exit 1
+          fi
+          notes="Signed alpha APK for commit $GITHUB_SHA.
+
+          APK SHA-256: $apk_sha
+          Signer certificate SHA-256: $signer"
+          gh release create "$TAG" "xkey-android-$TAG.apk" SHA256SUMS signer-cert-sha256.txt \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --prerelease \
+            --title "$TAG" --notes "$notes"

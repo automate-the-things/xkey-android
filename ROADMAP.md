@@ -76,6 +76,7 @@ Release-readiness checklist for [Dev complete](../../milestone/23), done; none o
 
 ## Now
 
+- **argon2-bouncycastle** — PIN and vault Argon2 through Bouncy Castle, `org.signal:argon2` (GPL-3.0) removed; existing PIN hashes and vaults verify unchanged; first priority (owner ruling 2122) — [#648](../../issues/648) — planned
 - **fido2-phone-backend** — CTAP2 over BLE for `xkey fido2 --backend phone`; `local.listFido2Credentials` and `local.signFido2Assertion` over the paired Noise session ship today — [#281](../../issues/281) — in progress: CTAP2 over BLE built and unit tested, device verification left
 - **maintenance** — standing row for dependency updates and CI configuration; never gates a release (owner decision 1234) — [#317](../../issues/317)
 - **trusted-computing-enrollment** — Android initiators for the TCG IDevID, credential-activation and quote methods of the go-xkms pairing wire contract — [#459](../../issues/459), PR #595 — in progress
@@ -102,6 +103,8 @@ Designed, not started: work begins only after the testing of the current work ab
 
 ## Later
 
+- **sbom** — signed CycloneDX SBOM per released artifact; licence check on every PR against `docs/licence-allowlist` (owner rulings 2121, 2122) — [#650](../../issues/650) — planned
+- **play-prerelease** — signed App Bundle from the release workflow, versionCode from the release, Play target API, store listing, data-safety and privacy policy drafts, owner checklist; nothing uploaded by an agent (owner, 2026-12-22) — #655 — planned
 - nightly CI run — [#91](../../issues/91) — suspended; not a SPEC.md feature
 
 ## Future

@@ -14,9 +14,12 @@
  */
 package com.automatethethings.xkey.password
 
+import com.automatethethings.xkey.pin.Argon2KatVectors
 import com.automatethethings.xkey.pin.LockoutClock
 import com.automatethethings.xkey.settings.PinSettingsData
 import com.automatethethings.xkey.settings.VaultUnlockAttempts
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
 import org.junit.Assert.assertArrayEquals
@@ -29,12 +32,15 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
 import java.security.MessageDigest
+import java.util.Collections
+import java.util.concurrent.Executors
 
 /**
  * Unit tests for [PasswordVault].
  *
- * Argon2 is native (JNI) and unavailable on the JVM, so the vault is built with
- * a SHA-256 stand-in hasher; what is under test is the gate, not the KDF.
+ * Argon2id at 64 MiB is slow, so most tests build the vault with a SHA-256
+ * stand-in hasher; what is under test is the gate, not the KDF. One test
+ * unlocks with the real [Argon2PassphraseHasher] against a known-answer vector.
  */
 class PasswordVaultTest {
 
@@ -120,6 +126,39 @@ class PasswordVaultTest {
     }
 
     @Test
+    fun `enrol and unlock derive the verifier on the hash dispatcher, not the caller's thread`() {
+        val hashPool = Executors.newSingleThreadExecutor { Thread(it, "vault-hash") }
+        val threads = Collections.synchronizedList(mutableListOf<String>())
+        val recordingHasher = PassphraseHasher { passphrase, salt ->
+            // The coroutine debug agent appends " @coroutine#n" to the name.
+            threads += Thread.currentThread().name.substringBefore(" @")
+            sha256Hasher.hash(passphrase, salt)
+        }
+        try {
+            val vault = PasswordVault(
+                InMemoryFactorStore(),
+                InMemoryAttemptStore(),
+                recordingHasher,
+                clock = nowClock,
+                hashDispatcher = hashPool.asCoroutineDispatcher()
+            )
+            val caller = runBlocking {
+                vault.enrollPassphrase(fixtureSecret(1))
+                assertEquals("enrol derived off the hash dispatcher", listOf("vault-hash"), threads.toList())
+
+                vault.unlock(PasswordVaultCredential.Passphrase(fixtureSecret(1)))
+                Thread.currentThread().name.substringBefore(" @")
+            }
+
+            assertTrue(vault.isUnlocked())
+            assertEquals("unlock derived off the hash dispatcher", listOf("vault-hash", "vault-hash"), threads.toList())
+            assertFalse("the caller is not the hash thread", caller == "vault-hash")
+        } finally {
+            hashPool.shutdownNow()
+        }
+    }
+
+    @Test
     fun `a wrong passphrase is rejected without detail and leaves the vault locked`() = runTest {
         val vault = vault()
         vault.enrollPassphrase(fixtureSecret(1))
@@ -183,6 +222,26 @@ class PasswordVaultTest {
 
         assertFalse(record.verifier.contentEquals(fixtureSecret(4).toByteArray()))
         assertEquals(16, record.salt.size)
+    }
+
+    @Test
+    fun `a stored Argon2id verifier from the known-answer vector unlocks with the real hasher`() = runTest {
+        val v = Argon2KatVectors.ofKind("passphrase").single()
+        val store = InMemoryFactorStore().apply {
+            records += PasswordVaultFactorRecord(
+                id = "kat",
+                factor = PasswordVaultCredential.FACTOR_PASSPHRASE,
+                label = null,
+                createdAt = 0L,
+                salt = v.salt,
+                verifier = v.tag
+            )
+        }
+        val vault = PasswordVault(store, InMemoryAttemptStore(), Argon2PassphraseHasher, clock = nowClock)
+
+        vault.unlock(PasswordVaultCredential.Passphrase(checkNotNull(v.input)))
+
+        assertTrue(vault.isUnlocked())
     }
 
     @Test

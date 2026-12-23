@@ -1837,6 +1837,11 @@ jobs:
       - name: CI scoped pull request tests (v1.86.0)
         if: ${{ steps.hold.outputs.reason == '' }}   # v1.67
         run: python3 -I scripts/testdata/ci-v186-tests.py
+      # The release workflow tests need python3, which the toolchain image
+      # does not have, so they run here and not in `make lint-gates`.
+      - name: Release workflow tests
+        if: ${{ steps.hold.outputs.reason == '' }}   # v1.67
+        run: make release-workflow-test
 
       # v1.85.0 (Tenant Agent order, rulings 1894 and 1901: a merge queue
       # run that started beside main's publish built the toolchain image in
