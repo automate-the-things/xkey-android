@@ -369,7 +369,8 @@ class PasswordVaultTest {
             JSONArray().put(storedFactor { if (value == null) remove(name) else put(name, value) }).toString()
         } + listOf(
             "", " ", "[]", "{}", "null", "[null]", "[7]", "[[]]", storedFactor().toString(), whole.dropLast(1),
-            "${whole}x", "$whole[]", "$whole{}", "$whole\u0000", "$whole\n\u0000"
+            "${whole}x", "$whole[]", "$whole{}", "$whole\u0000", "$whole\n\u0000",
+            whole.replaceFirst("{", "{\"label\":\"laptop\",")
         )
         val contents = texts.map { it.toByteArray() } +
             whole.toByteArray().also { it[whole.indexOf("laptop")] = 0xff.toByte() }

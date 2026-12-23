@@ -44,6 +44,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Before
@@ -53,6 +54,34 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import java.time.Duration
+
+/**
+ * The encrypted prefs file [name], seen from below its encryption. A broken
+ * value does not decrypt, as after the loss of the key it was written with.
+ */
+internal class BreakableStore(context: Context, name: String) {
+    private val raw = context.getSharedPreferences(name, Context.MODE_PRIVATE)
+    private val saved = HashMap<String, String>()
+
+    fun breakValues() {
+        val values = raw.all.filterKeys { !it.startsWith("__androidx_security_crypto_") }
+        check(values.isNotEmpty()) { "nothing is stored" }
+        val editor = raw.edit()
+        values.forEach { (key, value) ->
+            saved[key] = value as String
+            editor.putString(key, "AAAA".repeat(16))
+        }
+        editor.apply()
+    }
+
+    /** Puts the values back; does nothing for a store that was not broken. */
+    fun restore() {
+        val editor = raw.edit()
+        saved.forEach { (key, value) -> editor.putString(key, value) }
+        editor.apply()
+        saved.clear()
+    }
+}
 
 /**
  * A desktop that trusted computing refused loses its paired record, so it has
@@ -73,6 +102,7 @@ class PairedDevicesRefusalUiTest {
     private val context = ApplicationProvider.getApplicationContext<Context>()
     private lateinit var paired: PairedDeviceRepository
     private lateinit var enrolled: EnrolledDeviceRepository
+    private val refusalStore = BreakableStore(context, "xkey_enrolled_devices")
 
     @Before
     fun setUp() {
@@ -86,6 +116,7 @@ class PairedDevicesRefusalUiTest {
 
     @After
     fun tearDown() {
+        refusalStore.restore()
         paired.removeDevice(REFUSED_KEY)
         paired.removeDevice(PAIRED_KEY)
         enrolled.clear()
@@ -124,22 +155,33 @@ class PairedDevicesRefusalUiTest {
         shown(activity).filterIsInstance<TextView>().map { it.text.toString() }
 
     /**
-     * Waits until the lists hold exactly these desktops, by name, and are laid
-     * out. A list adapter compares its old and new rows on a thread of its own,
-     * which idling the main looper once does not wait for.
+     * Waits until [condition] holds for the shown texts, and fails with what
+     * was shown when it never does. A list adapter compares its old and new
+     * rows on a thread of its own, which idling the main looper once does not
+     * wait for.
      */
+    private fun awaitShown(
+        activity: PairedDevicesActivity,
+        expected: String,
+        condition: (List<String>) -> Boolean
+    ) {
+        if (!MainLooperWait.holds { condition(shownTexts(activity)) }) {
+            fail("expected $expected; shown: ${shownTexts(activity)}")
+        }
+    }
+
+    /** Waits until the lists hold exactly these desktops, by name, and are laid out. */
     private fun awaitDrawn(activity: PairedDevicesActivity, paired: List<String>, refused: List<String>) {
         val list = views(activity.window.decorView).filterIsInstance<RecyclerView>().single()
         val adapters = (list.adapter as ConcatAdapter).adapters
         val pairedRows = adapters.filterIsInstance<PairedDeviceAdapter>().single()
         val refusedRows = adapters.filterIsInstance<RefusedDeviceAdapter>().single()
-        val drawn = MainLooperWait.holds {
+        awaitShown(activity, "the rows of paired $paired and refused $refused") {
             pairedRows.currentList.map { it.deviceName }.sorted() == paired.sorted() &&
                 refusedRows.currentList.map { it.deviceName }.sorted() == refused.sorted() &&
                 // A hidden list is not laid out, so its updates stay pending.
                 (!list.isShown || !list.hasPendingAdapterUpdates() && !list.isAnimating)
         }
-        if (!drawn) fail("never drawn: paired $paired, refused $refused; shown: ${shownTexts(activity)}")
     }
 
     /** Clicks the one shown view with this content description. */
@@ -290,10 +332,74 @@ class PairedDevicesRefusalUiTest {
                 )
             )
             click(activity, dismissDescription)
-            shadowOf(Looper.getMainLooper()).idle()
 
             assertEquals("newer", enrolled.lastRefusal(REFUSED_KEY)?.refusal?.detail)
+            val newerCase = activity.getString(
+                R.string.paired_devices_refused_case,
+                activity.getString(EnrollmentRefusal.QuoteInvalid("newer").labelRes)
+            )
+            awaitShown(activity, "the newer refusal in place of the older") { texts ->
+                newerCase in texts && refusedCase !in texts
+            }
         }
+    }
+
+    /** Makes the stored refusals undecryptable, and checks that a direct read then fails. */
+    private fun breakRefusals() {
+        refusalStore.breakValues()
+        assertThrows(SecurityException::class.java) { enrolled.getAllRefusals() }
+    }
+
+    private val unreadableLine: String
+        get() = context.getString(R.string.paired_devices_refused_unreadable)
+
+    @Test
+    fun `a list opened over unreadable refusals says so and recovers`() {
+        breakRefusals()
+
+        onScreen(refused = emptyList()) { activity ->
+            awaitShown(activity, "the line about unreadable refusals") { unreadableLine in it }
+
+            // A change of the paired devices reloads the list.
+            paired.addDevice(publicKeyHex = PAIRED_KEY, deviceName = PAIRED_NAME)
+            awaitShown(activity, "the paired device beside the line") { texts ->
+                PAIRED_NAME in texts && "1" in texts && unreadableLine in texts
+            }
+
+            refusalStore.restore()
+            paired.removeDevice(PAIRED_KEY)
+            awaitShown(activity, "the refusal, and no line about unreadable ones") { texts ->
+                refusedCase in texts && unreadableLine !in texts
+            }
+        }
+    }
+
+    @Test
+    fun `an open list keeps its refusals when the store becomes unreadable`() {
+        onScreen { activity ->
+            val before = shownTexts(activity)
+            assertTrue("shown: $before", refusedCase in before && unreadableLine !in before)
+
+            breakRefusals()
+            paired.addDevice(publicKeyHex = PAIRED_KEY, deviceName = PAIRED_NAME)
+            awaitShown(activity, "the paired device, the known refusal and the line") { texts ->
+                PAIRED_NAME in texts && refusedCase in texts && unreadableLine in texts
+            }
+        }
+    }
+
+    @Test
+    fun `a dismissal that cannot read the store keeps the entry and says so`() {
+        onScreen { activity ->
+            breakRefusals()
+            click(activity, dismissDescription)
+            awaitShown(activity, "the entry and the line") { texts ->
+                refusedCase in texts && unreadableLine in texts
+            }
+        }
+
+        refusalStore.restore()
+        assertNotNull("the refusal is still stored", enrolled.lastRefusal(REFUSED_KEY))
     }
 
     @Test
