@@ -67,7 +67,7 @@ import java.util.Base64
  * [ScriptedMessageSender] over a real [BidirectionalMessageRouter].
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34], application = Application::class)
+@Config(sdk = [36], application = Application::class)
 class DesktopBackupServiceTest {
 
     private lateinit var app: Application

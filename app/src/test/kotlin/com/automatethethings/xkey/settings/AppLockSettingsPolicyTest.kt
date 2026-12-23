@@ -50,7 +50,7 @@ import java.util.concurrent.atomic.AtomicReference
  * values, and a screen-off "off" is refused while the policy forces it on.
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34], application = Application::class)
+@Config(sdk = [36], application = Application::class)
 class AppLockSettingsPolicyTest {
 
     @get:Rule

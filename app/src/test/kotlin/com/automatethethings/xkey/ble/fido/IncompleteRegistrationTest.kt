@@ -57,7 +57,7 @@ import java.util.Base64
  * with it. Run on a real Room database, as the readers query it.
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34], application = Application::class)
+@Config(sdk = [36], application = Application::class)
 class IncompleteRegistrationTest {
     @get:Rule
     val releaseMocks = ReleaseMocks()

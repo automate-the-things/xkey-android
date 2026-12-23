@@ -24,7 +24,7 @@ describes what is on `main`.
 | | |
 |---|---|
 | Minimum | Android 9 (API 28), `minSdk` in `app/build.gradle.kts` |
-| Target | Android 14 (API 34), `targetSdk` |
+| Target | Android 16 (API 36), `targetSdk`: Google Play's requirement for new apps ([docs/play-store/versioning.md](docs/play-store/versioning.md#target-api-level)) |
 | Compile | API 37, `compileSdk` |
 | Package | `com.automatethethings.xkey`; debug builds add `.debug` |
 
@@ -340,7 +340,12 @@ still passes without it.
 
 Release builds are signed with credentials kept out of the repository.
 `assembleRelease` and `bundleRelease` stop with an error naming what is missing
-instead of producing an unsigned APK. For a local release build, create
+before anything is packaged or signed, instead of producing an unsigned APK or
+bundle. The App Bundle also needs the release's version,
+`-Pxkey.versionName=<name> -Pxkey.versionCode=<code>`, which
+`scripts/release-version.sh <tag>` prints
+([docs/play-store/versioning.md](docs/play-store/versioning.md)). For a local
+release build, create
 `keystore.properties` at the repository root (it is in `.gitignore`):
 
 ```properties
