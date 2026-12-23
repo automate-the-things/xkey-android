@@ -16,9 +16,66 @@ fail() { echo "release-check: $*" >&2; exit 1; }
 
 command -v keytool > /dev/null || fail "keytool not found on PATH (it ships with the JDK)"
 sdk=${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}
-apksigner=${APKSIGNER:-${sdk:+$sdk/build-tools/$ANDROID_BUILD_TOOLS/apksigner}}
-[ -n "$apksigner" ] && [ -x "$apksigner" ] \
-	|| fail "apksigner not found (APKSIGNER=${APKSIGNER:-unset}, ANDROID_HOME/ANDROID_SDK_ROOT=${sdk:-unset}, build-tools $ANDROID_BUILD_TOOLS)"
+pinned=${sdk:+$sdk/build-tools/$ANDROID_BUILD_TOOLS/apksigner}
+
+# What the SDK holds, printed before any apksigner failure.
+diagnose() {
+	{
+		echo "release-check: uid $(id -u); APKSIGNER=${APKSIGNER:-unset}; ANDROID_HOME/ANDROID_SDK_ROOT=${sdk:-unset}; build-tools $ANDROID_BUILD_TOOLS"
+		if [ -n "$sdk" ]; then
+			ls -ld "$sdk" "$sdk/build-tools" "$sdk/build-tools"/* 2>&1 || true
+			# shellcheck disable=SC2012 # a listing for a person to read
+			ls -l "$sdk/build-tools/$ANDROID_BUILD_TOOLS" 2>&1 | head -n 40 || true
+		fi
+		if [ -n "$pinned" ] && [ -e "$pinned" ] && [ ! -x "$pinned" ]; then
+			echo "release-check: $pinned exists but is not executable for uid $(id -u)"
+		fi
+		# apksigner in build-tools is a shell script that runs java.
+		for tool in java bash; do
+			echo "release-check: $tool: $(command -v "$tool" || echo "not on PATH")"
+		done
+	} >&2
+}
+apksigner_fail() {
+	diagnose
+	fail "$*"
+}
+
+# The lookup order: $APKSIGNER, the pinned build-tools, the only build-tools
+# that has one, then PATH.
+if [ -n "${APKSIGNER:-}" ]; then
+	apksigner=$APKSIGNER source="APKSIGNER"
+	[ -x "$apksigner" ] || apksigner_fail "APKSIGNER=$apksigner is not an executable file"
+elif [ -n "$pinned" ] && [ -x "$pinned" ]; then
+	apksigner=$pinned source="build-tools $ANDROID_BUILD_TOOLS"
+elif [ -n "$pinned" ] && [ -e "$pinned" ]; then
+	apksigner_fail "$pinned exists but is not executable"
+else
+	found=()
+	if [ -n "$sdk" ]; then
+		for candidate in "$sdk/build-tools"/*/apksigner; do
+			if [ -e "$candidate" ]; then found+=("$candidate"); fi
+		done
+	fi
+	if [ "${#found[@]}" -gt 1 ]; then
+		apksigner_fail "build-tools $ANDROID_BUILD_TOOLS has no apksigner and several other build-tools do (${found[*]}); set APKSIGNER"
+	elif [ "${#found[@]}" -eq 1 ]; then
+		apksigner=${found[0]} source="the only build-tools with apksigner, not the pinned $ANDROID_BUILD_TOOLS"
+		[ -x "$apksigner" ] || apksigner_fail "$apksigner exists but is not executable"
+	elif apksigner=$(command -v apksigner); then
+		source="PATH"
+	else
+		apksigner_fail "apksigner not found (APKSIGNER=unset, ANDROID_HOME/ANDROID_SDK_ROOT=${sdk:-unset}, build-tools $ANDROID_BUILD_TOOLS, none on PATH)"
+	fi
+fi
+version_err=$(mktemp)
+if ! version=$("$apksigner" --version 2> "$version_err"); then
+	cat "$version_err" >&2
+	rm -f "$version_err"
+	apksigner_fail "$apksigner --version failed"
+fi
+rm -f "$version_err"
+echo "release-check: apksigner $apksigner ($source), version $version"
 
 out=$root/build/release-check
 keystore=$out/throwaway.p12
