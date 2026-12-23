@@ -1,12 +1,14 @@
 # xKey documentation
 
-> **Status: REFERENCE** · Last verified: 2026-11-23
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > Index of the folders in `docs/`.
 
 [SPEC.md](SPEC.md) is the requirements contract: every feature, its status and
-its folder. Each folder below is named after a SPEC feature. `architecture.md`
+its folder. Most folders below are named after a SPEC feature; `app-lock`,
+`enterprise-policy` and `oidc` each hold a group of features. `architecture.md`
 describes the design, components and data flow; `engineering.md`, where a
-folder has one, is the implementation contract. `plans/` holds one plan per
+folder has one, is the implementation contract. A group folder has a `README.md`
+that lists its work items and a `design.md`. `plans/` holds one plan per
 issue, written by the branch that worked on it.
 
 ## Pairing and transports
@@ -17,12 +19,13 @@ issue, written by the branch that worked on it.
 - [request-generation-echo](request-generation-echo/architecture.md): the per-request `generation` echoed in every response.
 - [protected-memory](protected-memory/architecture.md): how `NoiseSession` zeroes key material, and the limits of that on Android.
 - [ble-transport](ble-transport/architecture.md): the GATT service, the fragment protocol and the foreground service.
-- [usb-transport](usb-transport/architecture.md): the USB accessory (AOA) transport and its length-prefixed framing.
+- [usb-transport](usb-transport/architecture.md): the USB accessory (AOA) transport and its length-prefixed framing. [live-run](usb-transport/live-run.md) is the procedure for a run on a test phone.
 - [tcp-pairing](tcp-pairing/architecture.md): the loopback TCP server on port 8444 for emulators and ADB.
 
 ## Keys and verification
 
-- [hardware-backed-keys](hardware-backed-keys/architecture.md): the `local.*` crypto methods, the key hierarchy, algorithms and signing flows. It also has the app overview and component map; its Room schema section predates the current database version (13).
+- [hardware-backed-keys](hardware-backed-keys/architecture.md): the `local.*` crypto methods, the key hierarchy, algorithms and signing flows. It also has the app overview, the component map and the Room schema.
+- [pqc-keys](pqc-keys/): [architecture](pqc-keys/architecture.md) (ML-DSA signing keys and how software keys are sealed), [hardware](pqc-keys/hardware.md) (ML-DSA keys made in Android Keystore).
 - [exportable-symmetric-keys](exportable-symmetric-keys/architecture.md): software-backed symmetric keys the desktop may share or sync.
 - [key-sharing](key-sharing/architecture.md): `local.sharePublicKey`, `local.shareSymmetric`, `local.importSharedKey` and the per-key sharing policies.
 - [user-verification](user-verification/architecture.md): authentication modes, the UV policy and the biometric prompt from the background service.
@@ -30,16 +33,22 @@ issue, written by the branch that worked on it.
 - [pin](pin/architecture.md): the `local.pin*` methods and the PIN Management screen.
 - [piv](piv/architecture.md): PIV slots, `local.piv*` and `remote.piv*`.
 
+## App lock and policy
+
+- [app-lock](app-lock/README.md): the app lock, the seal and what each refuses; [design](app-lock/design.md).
+- [enterprise-policy](enterprise-policy/README.md): the signed organization policy, its delivery and the transport defaults it can lock; [design](enterprise-policy/design.md).
+
 ## Passkeys and FIDO2
 
 - [passkey-provider](passkey-provider/architecture.md): the Android Credential Provider service for create and get requests.
 - [fido2-phone-backend](fido2-phone-backend/architecture.md): passkeys for `xkey fido2 --backend phone`, over the paired session and CTAP2 over BLE.
+- [oidc](oidc/README.md): how the phone is to help the desktop's OIDC logins; no request uses it yet; [design](oidc/design.md).
 
 ## Stores and sync
 
 - [oath](oath/architecture.md): TOTP and HOTP accounts, the `local.oath*` methods and QR import.
 - [password-vault](password-vault/architecture.md): the password store, its screen and its sync.
-- [password-vault-rpcs](password-vault-rpcs/engineering.md): the `Password*` methods the desktop sends over USB.
+- [password-vault-rpcs](password-vault-rpcs/engineering.md): the `Password*` and `SealStore*` methods the desktop sends over USB.
 - [store-sync](store-sync/architecture.md): `SyncEngine`, `local.sync*` and `remote.sync*`.
 - [desktop-backup-store](desktop-backup-store/architecture.md): `local.createBackup` and `local.restoreBackup`.
 - [remote-backup-password](remote-backup-password/architecture.md): the `password` on `remote.createBackup` and `remote.restoreBackup`.
