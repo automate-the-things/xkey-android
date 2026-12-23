@@ -56,6 +56,7 @@ jobs:
     env:
       RELEASE_BASE: v0.1.0
       RESUME_LIMIT: '3'
+      LOOKBACK_DAYS: '14'
       HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -76,6 +77,8 @@ jobs:
           main=refs/remotes/origin/main
           api="repos/$GITHUB_REPOSITORY"
           failed=0
+          now=$(date +%s)
+          window=$((now - LOOKBACK_DAYS * 86400))
 
           # Sets tag to the highest v* tag with PATCH bumped and -alpha appended.
           next_tag() {
@@ -140,11 +143,35 @@ jobs:
             fi
           done <<< "$alpha"
 
-          # 2. Green pushes to main after the newest v* tag on main, oldest first.
+          # 2. Green pushes to main from the oldest v* tag on main, oldest first.
+          # tag_of: the highest v* tag of each tagged commit (the last one wins).
+          declare -A tag_of=()
+          tags=$(git -c versionsort.suffix=- tag --list 'v*' --sort=v:refname \
+            --format='%(if)%(*objectname)%(then)%(*objectname)%(else)%(objectname)%(end) %(refname:strip=2)')
+          while read -r sha rtag; do
+            if [[ -n "$sha" ]]; then
+              tag_of[$sha]=$rtag
+            fi
+          done <<< "$tags"
+          history=$(git rev-list --first-parent --reverse "$main")
+          start="" newest="" commits=""
+          while read -r sha; do
+            if [[ -n "${tag_of[$sha]:-}" ]]; then
+              start=${start:-$sha}
+              newest=$sha
+            fi
+            if [[ -n "$start" ]]; then
+              commits+="$sha"$'\n'
+            fi
+          done <<< "$history"
           declare -A green=(["$HEAD_SHA"]=1)
-          if base=$(git describe --tags --abbrev=0 --match 'v*' "$main" 2>/dev/null); then
-            since=$(git log -1 --format=%ct "$base^{commit}")
-            since=$(date -u -d "@$((since - 86400))" +%Y-%m-%dT%H:%M:%SZ)
+          if [[ -n "$start" ]]; then
+            since=$(git log -1 --format=%ct "$start")
+            since=$((since - 86400))
+            if (( since < window )); then
+              since=$window
+            fi
+            since=$(date -u -d "@$since" +%Y-%m-%dT%H:%M:%SZ)
             runs=$(gh api --paginate \
               "$api/actions/workflows/ci.yml/runs?branch=main&event=push&status=success&created=%3E%3D$since&per_page=100" \
               --jq '.workflow_runs[] | "\(.head_sha) \(.conclusion) \(.event) \(.head_branch)"')
@@ -153,24 +180,55 @@ jobs:
                 green[$sha]=1
               fi
             done <<< "$runs"
-            commits=$(git rev-list --reverse "$base..$main")
-            echo "Newest tag on main: $base"
+            echo "Tags on main: ${tag_of[$start]} (oldest) to ${tag_of[$newest]} (newest)"
           elif git merge-base --is-ancestor "$HEAD_SHA" "$main"; then
             commits=$HEAD_SHA
-          else
-            commits=""
           fi
-          tagged=0
+
+          # Sets tag for commit $1, which is older than the newest tagged
+          # commit: vX.Y.Z-alpha.N, where vX.Y.Z-alpha.K ($2) is the nearest tag
+          # before it and N its distance from vX.Y.Z-alpha on main. N depends
+          # only on the commit's place, not on when its CI ended, and the
+          # versionCode stays below the newer tag's. Returns 1 when there is no
+          # such number.
+          late_tag() {
+            local base k n
+            if [[ ! "$2" =~ ^(v[0-9]+\.[0-9]+\.[0-9]+-alpha)(\.([0-9]+))?$ ]]; then
+              return 1
+            fi
+            base=${BASH_REMATCH[1]} k=$((10#${BASH_REMATCH[3]:-0}))
+            git merge-base --is-ancestor "refs/tags/$base" "$1" 2>/dev/null || return 1
+            n=$(git rev-list --count --first-parent "refs/tags/$base..$1") || return 1
+            tag="$base.$n"
+            (( n >= 1 && n <= 899 && n > k )) || return 1
+            ! git show-ref --verify --quiet "refs/tags/$tag"
+          }
+
+          tagged=0 nearest="" passed_newest=""
+          if [[ -z "$newest" ]]; then
+            passed_newest=1
+          fi
           while read -r sha; do
-            if [[ -z "$sha" || -z "${green[$sha]:-}" ]]; then
+            if [[ -z "$sha" ]]; then
               continue
             fi
-            existing=$(git tag --points-at "$sha" --list 'v*')
-            if [[ -n "$existing" ]]; then
-              echo "Commit $sha already carries ${existing//$'\n'/ }"
+            if [[ "$sha" == "$newest" ]]; then
+              passed_newest=1
+            fi
+            if [[ -n "${tag_of[$sha]:-}" ]]; then
+              nearest=${tag_of[$sha]}
               continue
             fi
-            next_tag || exit 1
+            if [[ -z "${green[$sha]:-}" ]]; then
+              continue
+            fi
+            if [[ -n "$passed_newest" ]]; then
+              next_tag || exit 1
+            elif ! late_tag "$sha" "$nearest"; then
+              echo "::warning::Commit $sha is green but gets no tag: covered by the newer tag"
+              continue
+            fi
+            nearest=$tag
             # POST refuses a ref that already exists, so an existing tag is never moved.
             if ! gh api --method POST "$api/git/refs" -f "ref=refs/tags/$tag" -f "sha=$sha" >/dev/null; then
               echo "Could not create tag $tag on $sha (a tag that exists is never moved)" >&2

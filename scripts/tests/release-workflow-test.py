@@ -1,12 +1,14 @@
 """Offline regression tests for the release, release-on-push and toolchain publish workflows."""
 
 import base64
+import calendar
 import os
 from pathlib import Path
 import re
 import subprocess
 import tempfile
 import textwrap
+import time
 import unittest
 
 
@@ -310,19 +312,22 @@ class ReleaseOnPushTest(unittest.TestCase):
 
     REPO = "org/xkey-android"
 
-    def git_repo(self, tmp, commits):
-        """commits: one list of tags per commit, oldest first; origin/main is the last."""
+    def git_repo(self, tmp, commits, ages=None):
+        """commits: one list of tags per commit, oldest first; origin/main is the last.
+
+        ages: how many days ago each commit was made (default: now)."""
         repo = Path(tmp) / "repo"
         repo.mkdir()
 
-        def git(*args):
-            return subprocess.run(["git", *args], cwd=repo, env=GIT_ENV, check=True,
+        def git(*args, **env):
+            return subprocess.run(["git", *args], cwd=repo, env=dict(GIT_ENV, **env), check=True,
                                   capture_output=True, text=True, timeout=10).stdout.strip()
 
         git("init", "-q")
         shas = []
         for i, tags in enumerate(commits):
-            git("commit", "-q", "--allow-empty", "-m", f"c{i}")
+            when = int(time.time() - (ages[i] if ages else 0) * 86400)
+            git("commit", "-q", "--allow-empty", "-m", f"c{i}", GIT_COMMITTER_DATE=f"@{when} +0000")
             shas.append(git("rev-parse", "HEAD"))
             for tag in tags:
                 git("tag", tag)
@@ -350,7 +355,8 @@ class ReleaseOnPushTest(unittest.TestCase):
                          '  *) echo "unexpected gh call: $*" >&2; exit 9 ;;\n'
                          'esac\n')
         env = dict(GIT_ENV, PATH=f"{fix}:{os.environ['PATH']}", GH_LOG=str(log), FIX=str(fix),
-                   HEAD_SHA=head, RELEASE_BASE="v0.1.0", RESUME_LIMIT="3", GITHUB_REPOSITORY=self.REPO)
+                   HEAD_SHA=head, RELEASE_BASE="v0.1.0", RESUME_LIMIT="3", LOOKBACK_DAYS="14",
+                   GITHUB_REPOSITORY=self.REPO)
         env.update(overrides)
         result = run_bash(step_script(self.workflow, "Reconcile alpha tags and releases"), cwd=repo, env=env)
         return result, log.read_text().splitlines()
@@ -445,7 +451,87 @@ class ReleaseOnPushTest(unittest.TestCase):
             self.assertIn("No green push to main awaits a tag", result.stdout)
             self.assertEqual(git("tag", "--points-at", c2), "")
 
-    def test_reconcile_skips_commits_before_the_newest_tag(self):
+    def test_late_green_commit_is_tagged_below_the_newest_tag(self):
+        # c3 is tagged v0.1.1-alpha before the CI of c1 and c2 ends. The tags
+        # are the same whichever of the two turns green first.
+        for order in ([(1, 2)], [(1,), (2,)], [(2,), (1,)]):
+            with self.subTest(order=order), tempfile.TemporaryDirectory() as tmp:
+                repo, shas, git = self.git_repo(tmp, [["v0.1.0-alpha"], [], [], ["v0.1.1-alpha"]])
+                green, tagged = [0, 3], []
+                for turn in order:
+                    green += turn
+                    result, calls = self.reconcile(
+                        tmp, repo, shas[turn[-1]], ci_runs=[f"{shas[i]} success push main" for i in green],
+                        releases=self.published("v0.1.0-alpha", "v0.1.1-alpha", *tagged))
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    new = [f"v0.1.0-alpha.{i}" for i in turn]
+                    self.assertEqual(self.posts(calls), [self.post(t, shas[i]) for t, i in zip(new, turn)])
+                    self.assertEqual(self.dispatches(calls), new)
+                    tagged += new
+                self.assertEqual([git("tag", "--points-at", s) for s in shas],
+                                 ["v0.1.0-alpha", "v0.1.0-alpha.1", "v0.1.0-alpha.2", "v0.1.1-alpha"])
+
+    def test_late_commit_without_a_free_number_is_left_covered(self):
+        cases = [
+            ("nearest tag is final", [["v0.1.0"], [], ["v0.1.1-alpha"]], None),
+            ("final beside the alpha", [["v0.1.0-alpha", "v0.1.0"], [], ["v0.1.1-alpha"]], None),
+            ("tag exists", [["v0.1.0-alpha"], [], ["v0.1.1-alpha", "v0.1.0-alpha.1"]], None),
+            ("no plain alpha tag", [["v0.1.0-alpha.1"], [], ["v0.1.1-alpha"]], None),
+            ("plain alpha tag is not an ancestor", [["v0.1.0-alpha.1"], [], ["v0.1.1-alpha", "v0.1.0-alpha"]], None),
+            ("number not above the nearest", [["v0.1.0-alpha", "v0.1.0-alpha.5"], [], ["v0.1.1-alpha"]], None),
+            ("number just above the nearest", [["v0.1.0-alpha"], ["v0.1.0-alpha.1"], [], ["v0.1.1-alpha"]],
+             "v0.1.0-alpha.2"),
+        ]
+        for name, commits, expected in cases:
+            with self.subTest(name), tempfile.TemporaryDirectory() as tmp:
+                repo, shas, _ = self.git_repo(tmp, commits)
+                late = shas[-2]
+                result, calls = self.reconcile(tmp, repo, late, ci_runs=[f"{s} success push main" for s in shas],
+                                               releases=self.published(*(t for tags in commits for t in tags)))
+                self.assertEqual(result.returncode, 0, result.stderr)
+                warning = f"::warning::Commit {late} is green but gets no tag: covered by the newer tag"
+                if expected:
+                    self.assertEqual(self.posts(calls), [self.post(expected, late)])
+                    self.assertNotIn("::warning::", result.stdout)
+                else:
+                    self.assertEqual(self.posts(calls) + self.dispatches(calls), [])
+                    self.assertIn(warning, result.stdout)
+
+    def test_late_commit_number_stays_in_the_version_code_range(self):
+        for distance, expected in [(899, "v0.1.0-alpha.899"), (900, None)]:
+            with self.subTest(distance=distance), tempfile.TemporaryDirectory() as tmp:
+                repo, shas, git = self.git_repo(tmp, [["v0.1.0-alpha"]])
+                tree, sha = git("rev-parse", "HEAD^{tree}"), shas[0]
+                stream = "".join(f"commit refs/heads/long\ncommitter f <f@example.com> {int(time.time())} +0000\n"
+                                 f"data 0\n{f'from {sha}' if i == 0 else ''}\n" for i in range(distance + 1))
+                subprocess.run(["git", "fast-import", "--quiet"], cwd=repo, env=GIT_ENV, input=stream, text=True,
+                               check=True, capture_output=True, timeout=30)
+                self.assertEqual(git("rev-parse", "long^{tree}"), tree)
+                git("update-ref", "refs/remotes/origin/main", "long")
+                git("tag", "v0.1.1-alpha", "long")
+                late = git("rev-parse", "long~1")
+                result, calls = self.reconcile(tmp, repo, late,
+                                               releases=self.published("v0.1.0-alpha", "v0.1.1-alpha"))
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(self.posts(calls), [self.post(expected, late)] if expected else [])
+
+    def test_commit_without_a_listed_ci_run_is_not_tagged(self):
+        day = 86400
+        for age, lower_bound in [(30, 14), (3, 4)]:
+            with self.subTest(age=age), tempfile.TemporaryDirectory() as tmp:
+                repo, shas, _ = self.git_repo(tmp, [["v0.1.0-alpha"], [], []], ages=[age, age, 0])
+                before = time.time()
+                result, calls = self.reconcile(tmp, repo, shas[2], ci_runs=[f"{shas[2]} success push main"],
+                                               releases=self.published("v0.1.0-alpha"))
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(self.posts(calls), [self.post("v0.1.1-alpha", shas[2])])
+                listings = [c for c in calls if "/ci.yml/runs?" in c]
+                self.assertEqual(len(listings), 1)
+                created = re.search(r"&created=%3E%3D([0-9TZ:-]+)&", listings[0]).group(1)
+                created = calendar.timegm(time.strptime(created, "%Y-%m-%dT%H:%M:%SZ"))
+                self.assertAlmostEqual(created, before - lower_bound * day, delta=60)
+
+    def test_reconcile_skips_commits_before_the_oldest_tag(self):
         with tempfile.TemporaryDirectory() as tmp:
             repo, shas, _ = self.git_repo(tmp, [[], ["v0.1.0-alpha"], []])
             result, calls = self.reconcile(tmp, repo, shas[0], ci_runs=[f"{s} success push main" for s in shas],
