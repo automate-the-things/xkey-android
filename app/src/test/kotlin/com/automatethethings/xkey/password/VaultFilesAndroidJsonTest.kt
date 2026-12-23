@@ -74,4 +74,12 @@ class VaultFilesAndroidJsonTest {
 
         assertStrict(File(folder.root, "${"ab".repeat(32)}/${record.id}.json")) { keyring.list().map { it.label } }
     }
+
+    @Test
+    fun `the factor file is read whole or not at all`() = runBlocking {
+        val store = FilePasswordVaultFactorStore(folder.root)
+        store.add(PasswordVaultFactorRecord("factor-1", "passphrase", "example label", 5, ByteArray(16), ByteArray(32)))
+
+        assertStrict(File(folder.root, "factors.json")) { store.list().map { it.label } }
+    }
 }

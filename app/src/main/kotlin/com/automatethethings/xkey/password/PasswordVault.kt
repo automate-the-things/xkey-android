@@ -31,7 +31,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.IOException
-import java.nio.file.Files
+import java.nio.file.Path
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Base64
@@ -148,41 +148,48 @@ interface PasswordVaultFactorStore {
  * [PasswordVaultFactorStore] backed by one JSON file, `factors.json`, in [dir]
  * (app-private storage, like the PIN verifiers in `PinSettings`). Writes go to a
  * temporary file first and are renamed into place, so a crash mid-write leaves
- * the previous list intact.
+ * the previous list intact; an added factor is durable once [add] returns.
+ *
+ * @param syncDirectory makes a directory's entries durable, or throws an [IOException].
  */
-class FilePasswordVaultFactorStore(private val dir: File) : PasswordVaultFactorStore {
+class FilePasswordVaultFactorStore(
+    dir: File,
+    private val syncDirectory: (Path) -> Unit = VaultFiles::syncDirectory
+) : PasswordVaultFactorStore {
 
-    private val file: File get() = File(dir, "factors.json")
+    // Absolute, so that it has the parent its own entry is synced in.
+    private val directory: Path = dir.toPath().toAbsolutePath()
+
+    private val file: Path = directory.resolve("factors.json")
 
     override suspend fun list(): List<PasswordVaultFactorRecord> = withContext(Dispatchers.IO) {
-        // Only a file that is not there means "no factor yet". File.exists()
-        // also answers false when the lookup itself fails, which would read a
-        // locked vault as uninitialized.
-        val bytes = try {
-            Files.readAllBytes(file.toPath())
+        try {
+            val array = VaultFiles.readArray(file)
+            // Nothing writes an empty list, and it would read as "no factor yet".
+            if (array.length() == 0) throw IOException("vault factor list is empty")
+            (0 until array.length()).map { index ->
+                read(array.opt(index) as? JSONObject ?: throw IOException("vault factor record is not an object"))
+            }
         } catch (e: java.nio.file.NoSuchFileException) {
-            return@withContext emptyList()
+            // Only a file that is not there means "no factor yet". File.exists()
+            // also answers false when the lookup itself fails, which would read a
+            // locked vault as uninitialized.
+            emptyList()
         } catch (e: IOException) {
             throw PasswordVaultFactorsUnreadableException(e)
         }
-        val array = JSONArray(String(bytes, Charsets.UTF_8))
-        (0 until array.length()).map { index ->
-            val obj = array.getJSONObject(index)
-            PasswordVaultFactorRecord(
-                id = obj.getString("id"),
-                factor = obj.getString("factor"),
-                label = if (obj.has("label") && !obj.isNull("label")) obj.getString("label") else null,
-                createdAt = obj.getLong("created_at"),
-                salt = Base64.getDecoder().decode(obj.getString("salt")),
-                verifier = Base64.getDecoder().decode(obj.getString("verifier"))
-            )
-        }
     }
 
+    /**
+     * Adds [record] to the stored ones.
+     *
+     * @throws PasswordVaultFactorsUnreadableException if those cannot be read; the file stays as it is.
+     * @throws IOException if the new list may not be durable. The old one
+     *   stays, unless only the last sync failed: then the new one is in place.
+     */
     override suspend fun add(record: PasswordVaultFactorRecord) {
         val records = list() + record
         withContext(Dispatchers.IO) {
-            dir.mkdirs()
             val array = JSONArray()
             records.forEach { r ->
                 array.put(
@@ -196,14 +203,28 @@ class FilePasswordVaultFactorStore(private val dir: File) : PasswordVaultFactorS
                     }
                 )
             }
-            val tmp = File(dir, "factors.json.tmp")
-            tmp.writeText(array.toString())
-            if (!tmp.renameTo(file)) {
-                tmp.delete()
-                throw java.io.IOException("failed to persist password vault factors")
-            }
+            VaultFiles.createDirectories(directory, outermost = directory, syncDirectory)
+            VaultFiles.replace(
+                file,
+                directory.resolve("factors.json.tmp"),
+                array.toString().toByteArray(Charsets.UTF_8),
+                syncDirectory
+            )
         }
     }
+
+    private fun read(json: JSONObject) = PasswordVaultFactorRecord(
+        id = json.requiredText("id"),
+        factor = json.requiredText("factor"),
+        label = json.optionalText("label"),
+        createdAt = when (val millis = json.opt("created_at")) {
+            is Int -> millis.toLong()
+            is Long -> millis
+            else -> throw malformedField("created_at")
+        },
+        salt = json.requiredBytes("salt"),
+        verifier = json.requiredBytes("verifier")
+    )
 }
 
 /** Derives a passphrase verifier. A seam so tests can stand in a fast hasher. */

@@ -115,51 +115,51 @@ class VaultFactorRecord internal constructor(
          * @throws IOException if a field is missing, malformed or not one this version writes.
          */
         fun fromJson(json: JSONObject): VaultFactorRecord {
-            val type = json.required("type")
+            val type = json.requiredText("type")
             val key = when (type) {
                 in PasswordVaultCredential.KEY_FACTORS -> factorKey(json)
                 PasswordVaultCredential.FACTOR_PASSPHRASE -> {
-                    for ((name, cost) in ARGON_COSTS) if (json.opt(name) != cost) throw malformed(name)
+                    for ((name, cost) in ARGON_COSTS) if (json.opt(name) != cost) throw malformedField(name)
                     null
                 }
                 PasswordVaultCredential.FACTOR_RECOVERY -> null
-                else -> throw malformed("type")
+                else -> throw malformedField("type")
             }
             return VaultFactorRecord(
-                id = json.required("id").also { if (!isFactorId(it)) throw malformed("id") },
+                id = json.requiredText("id").also { if (!isFactorId(it)) throw malformedField("id") },
                 type = type,
-                label = json.optional("label"),
+                label = json.optionalText("label")?.ifEmpty { null },
                 createdAt = try {
-                    Instant.parse(json.required("created_at"))
+                    Instant.parse(json.requiredText("created_at"))
                 } catch (e: DateTimeException) {
-                    throw malformed("created_at")
+                    throw malformedField("created_at")
                 },
                 key = key,
-                salt = json.bytes("salt", SALT_SIZE),
-                wrappedDek = json.bytes("wrapped_dek", WRAPPED_DEK_SIZE)
+                salt = json.requiredBytes("salt", SALT_SIZE),
+                wrappedDek = json.requiredBytes("wrapped_dek", WRAPPED_DEK_SIZE)
             )
         }
 
         private fun factorKey(json: JSONObject): VaultFactorKey {
-            val algorithm = json.required("key_algorithm")
-            val challenge = json.bytes("key_challenge")
+            val algorithm = json.requiredText("key_algorithm")
+            val challenge = json.requiredBytes("key_challenge")
             when (algorithm) {
-                VaultKeySeal.ALGORITHM_ECDH -> if (!isEphemeralKey(challenge)) throw malformed("key_challenge")
-                VaultKeySeal.ALGORITHM_RSA -> if (challenge.size < MIN_RSA_CHALLENGE_SIZE) throw malformed("key_challenge")
-                else -> throw malformed("key_algorithm")
+                VaultKeySeal.ALGORITHM_ECDH -> if (!isEphemeralKey(challenge)) throw malformedField("key_challenge")
+                VaultKeySeal.ALGORITHM_RSA -> if (challenge.size < MIN_RSA_CHALLENGE_SIZE) throw malformedField("key_challenge")
+                else -> throw malformedField("key_algorithm")
             }
             return VaultFactorKey(
-                fingerprint = json.required("key_fingerprint")
-                    .also { if (!FINGERPRINT.matches(it)) throw malformed("key_fingerprint") },
+                fingerprint = json.requiredText("key_fingerprint")
+                    .also { if (!FINGERPRINT.matches(it)) throw malformedField("key_fingerprint") },
                 algorithm = algorithm,
                 challenge = challenge,
-                check = json.bytes("key_check", KEY_CHECK_SIZE),
+                check = json.requiredBytes("key_check", KEY_CHECK_SIZE),
                 ref = try {
                     VaultKeyRef.fromField(json)
                 } catch (e: VaultCredentialInvalidException) {
-                    throw malformed(VaultKeyRef.FIELD)
+                    throw malformedField(VaultKeyRef.FIELD)
                 },
-                certificateSubject = json.optional("certificate_subject")
+                certificateSubject = json.optionalText("certificate_subject")?.ifEmpty { null }
             )
         }
 
@@ -175,25 +175,6 @@ class VaultFactorRecord internal constructor(
         }
 
         private fun base64(bytes: ByteArray): String = Base64.getEncoder().encodeToString(bytes)
-
-        private fun JSONObject.optional(name: String): String? {
-            if (!has(name)) return null
-            return (opt(name) as? String ?: throw malformed(name)).ifEmpty { null }
-        }
-
-        private fun JSONObject.required(name: String): String = optional(name) ?: throw malformed(name)
-
-        private fun JSONObject.bytes(name: String, size: Int? = null): ByteArray {
-            val bytes = try {
-                Base64.getDecoder().decode(required(name))
-            } catch (e: IllegalArgumentException) {
-                throw malformed(name)
-            }
-            if (size != null && bytes.size != size) throw malformed(name)
-            return bytes
-        }
-
-        private fun malformed(field: String) = IOException("vault factor record: $field is missing or malformed")
     }
 }
 

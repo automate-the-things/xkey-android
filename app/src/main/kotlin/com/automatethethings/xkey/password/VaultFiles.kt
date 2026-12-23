@@ -23,6 +23,7 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
 import java.nio.file.StandardOpenOption
+import java.util.Base64
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
@@ -110,4 +111,28 @@ internal object VaultFiles {
     }
 
     private const val JSON_WHITESPACE = " \t\r\n"
+}
+
+/** A stored factor's [field] is at fault. The message names it, never its value. */
+internal fun malformedField(field: String) = IOException("vault factor record: $field is missing or malformed")
+
+/** The string [name] of a stored factor, or null if it is not there. */
+internal fun JSONObject.optionalText(name: String): String? {
+    if (!has(name)) return null
+    return opt(name) as? String ?: throw malformedField(name)
+}
+
+/** The string [name] of a stored factor, which must not be empty. */
+internal fun JSONObject.requiredText(name: String): String =
+    optionalText(name)?.ifEmpty { null } ?: throw malformedField(name)
+
+/** The base64 field [name] of a stored factor, which must not be empty, nor of another size than [size]. */
+internal fun JSONObject.requiredBytes(name: String, size: Int? = null): ByteArray {
+    val bytes = try {
+        Base64.getDecoder().decode(requiredText(name))
+    } catch (e: IllegalArgumentException) {
+        throw malformedField(name)
+    }
+    if (size != null && bytes.size != size) throw malformedField(name)
+    return bytes
 }
