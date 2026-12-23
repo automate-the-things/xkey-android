@@ -30,7 +30,7 @@ passwords from repository secrets.
 | [Release signing section](../../README.md#release-signing) | `README.md` | Operator instructions |
 | `release-check` target | `Makefile`, `scripts/release-check.sh` | Builds `assembleRelease` with a throwaway keystore under `build/release-check/` and checks `apksigner verify --print-certs` reports that one certificate |
 | Release workflow | `.github/workflows/release.yml` | Builds, signs, verifies and publishes the alpha APK for a `v*-alpha*` tag |
-| Release on push workflow | `.github/workflows/release-on-push.yml` | After a green CI push run on `main`, tags the commit with the next alpha version and dispatches `release.yml` on that tag |
+| Release on push workflow | `.github/workflows/release-on-push.yml` | After each CI run on `main`, dispatches `release.yml` again for alpha tags still to be published, then tags the green commits of `main` that have no tag and dispatches `release.yml` on each new tag |
 
 ## Android entry points served
 
@@ -68,6 +68,9 @@ the `-alias` value.
 
 `release.yml` runs on a pushed `v*-alpha*` tag or on a manual dispatch, and
 its jobs run only on a tag ref. The tag must point to a commit on `main`.
+That exact commit must have a successful `ci.yml` run on `main`, started by a
+push or by `workflow_dispatch`. Both are checked before anything is built or
+signed.
 
 1. The build job reads four repository secrets: `XKEY_KEYSTORE_BASE64` (the
    base64-encoded keystore), `XKEY_KEYSTORE_PASSWORD`, `XKEY_KEY_ALIAS` and
@@ -80,9 +83,32 @@ its jobs run only on a tag ref. The tag must point to a commit on `main`.
    certificate's SHA-256 digest.
 4. The publish job checks the checksums and the tag, then creates a GitHub
    pre-release with `xkey-android-<tag>.apk`, `SHA256SUMS` and
-   `signer-cert-sha256.txt`.
+   `signer-cert-sha256.txt`. The required files are `SHA256SUMS` and every file
+   it lists. When the tag already has a published release with every required
+   file, the job leaves it as it is. A draft, or a release that lacks a file,
+   gets every file of the new build, is checked again and is then published.
 
 The workflow does not run `bundleRelease`.
+
+`release-on-push.yml` starts when a CI run on `main` completes, and does nothing
+after a failed or cancelled one. Each run reconciles all of `main`:
+
+1. It dispatches `release.yml` again for an alpha tag when no published release
+   holds the APK, `SHA256SUMS` and `signer-cert-sha256.txt` fully uploaded, the
+   tagged commit is at most 14 days old and has a successful CI run on `main`,
+   no release run for the tag is queued or running, and the tag has had fewer
+   than 3 release runs.
+2. It tags, oldest first, every commit after the oldest `v*` tag that has a
+   successful CI push run and no tag, and dispatches `release.yml` for each new
+   tag. It looks for CI runs of the last 14 days at most.
+
+The next version is the highest `v*` tag with PATCH+1 and `-alpha`; the first is
+`v0.1.0-alpha`. A commit older than one already tagged gets `vX.Y.Z-alpha.N`,
+where N, from 1 to 899, is its distance on `main` from the `vX.Y.Z-alpha` tag.
+When there is no such number (N is over 899 or taken, or the nearest tag is not
+an alpha), the commit stays untagged and the run prints a warning. While `main`
+has no `v*` tag, only the commit whose CI run started the run is tagged. Tags
+are never moved.
 
 ## Main flow
 
@@ -118,6 +144,10 @@ sequenceDiagram
 | Release workflow: a signing secret is missing | The build step fails before the build with "Missing repository secret <name>: release signing refused, nothing is published" |
 | Release workflow: `XKEY_KEYSTORE_BASE64` does not decode, or decodes to an empty file | The build step fails before the build |
 | Release workflow: `apksigner` fails or prints no signer digest | The build step fails and nothing is published |
+| Release workflow: the tagged commit has no successful CI run on `main` | The version step fails with "No successful CI run (a push or workflow_dispatch on main) for <sha>; release <tag> refused"; nothing is built |
+| Release workflow: the CI runs cannot be listed | The version step fails with "Could not list the CI runs of <sha>; release <tag> refused"; nothing is built |
+| Release workflow: the tag has more than one release | The publish step fails and names the release ids |
+| Release workflow: a release still lacks a required file after the upload | The publish step fails and the release is not published |
 
 ## Tests
 
@@ -125,9 +155,11 @@ sequenceDiagram
 keystore with a random password in `build/release-check/` (ignored by
 `/build/*`, deleted when the script exits), exports the four `XKEY_*`
 variables for it, and runs `assembleRelease`. It then runs
-`apksigner verify --print-certs` (build-tools `ANDROID_BUILD_TOOLS` from
-`scripts/tool-pins.sh` under `ANDROID_HOME` or `ANDROID_SDK_ROOT`, or
-`APKSIGNER=`) and fails
+`apksigner verify --print-certs`. It takes `apksigner` from the first of these
+that has one: `APKSIGNER=`, the build-tools `ANDROID_BUILD_TOOLS` from
+`scripts/tool-pins.sh` under `ANDROID_HOME` or `ANDROID_SDK_ROOT`, the only
+other installed build-tools with one, then `PATH`. It prints the path and
+version it uses, and fails
 unless the APK has exactly one signer whose certificate SHA-256 digest is
 the throwaway certificate's. It refuses to run while `keystore.properties`
 exists, since the file would override the throwaway key.
@@ -146,8 +178,10 @@ the steps of `release.yml` and `release-on-push.yml` offline with stubbed
 tools, including the refusal of a missing secret or an undecodable keystore.
 `ci.yml` runs it.
 
-No CI workflow runs `make release-check`; only `release.yml` runs
-`assembleRelease`. Nothing runs or verifies `bundleRelease`.
+The build job of `ci.yml` runs `make release-check` in the toolchain image,
+without network, with a throwaway key and no repository secret. It does so on
+pull requests whose diff touches the release build; a diff that is empty or
+cannot be read runs it too. Nothing runs or verifies `bundleRelease`.
 
 ## Related features
 
