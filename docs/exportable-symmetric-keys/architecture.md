@@ -39,7 +39,7 @@ non-exportable and non-shareable. It gets no `KeyEntity` row.
 | `SoftwareKeyOps` | `app/src/main/kotlin/com/automatethethings/xkey/crypto/SoftwareKeyOps.kt` | `aesGcmEncrypt` / `aesGcmDecrypt` (12-byte random IV prepended, 128-bit tag, same layout as the Keystore path) and `hmac` (`HmacSHA512` or `HmacSHA384` when the algorithm names 512 or 384, otherwise `HmacSHA256`) |
 | `KeyEntity` (`exportable`, `shareable`, `sharingPolicy`) | `app/src/main/kotlin/com/automatethethings/xkey/storage/entity/KeyEntity.kt` | Unified key table row used for display, policy and the export check |
 | `KeyPolicyStore` (`insertKey`, `readShareable`) | `app/src/main/kotlin/com/automatethethings/xkey/storage/KeyPolicyStore.kt`, `ShareableKeyRead.kt` in the same directory | Stores the row; reads the key a share sends |
-| `EnterprisePolicyGate` (`checkKeyCreation`, `checkSharingPolicy`, `checkExport`) | `app/src/main/kotlin/com/automatethethings/xkey/enterprise/EnterprisePolicyGate.kt` | Refuses creation, sharing or export the [enterprise policy](../enterprise-policy/README.md) forbids |
+| `EnterprisePolicyGate` (`checkKeyCreation`, `checkSharingPolicy`, `checkExport`) | `app/src/main/kotlin/com/automatethethings/xkey/enterprise/EnterprisePolicyGate.kt` | Refuses creation, sharing or export the [enterprise policy](../enterprise-policy/architecture.md) forbids |
 
 ## Wire methods served
 

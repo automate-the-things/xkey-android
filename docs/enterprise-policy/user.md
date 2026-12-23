@@ -5,7 +5,7 @@
 
 The app takes its rules from one policy file signed by a security officer (SO).
 The managed configuration, a file and a paired desktop only carry that file. The
-app applies it only if the signature verifies. [design.md](design.md) describes
+app applies it only if the signature verifies. [architecture.md](architecture.md) describes
 the design behind it.
 
 ## Managed configuration keys

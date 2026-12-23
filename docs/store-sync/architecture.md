@@ -185,7 +185,7 @@ policy, calls the store's merge on a `SyncEngine`, then its gather, then
   `PolicyLockedException`; the inbound handlers answer
   `ErrorCodes.OPERATION_DENIED` (-32011). `local.syncStatus` and
   `remote.syncStatus` are not gated. See
-  [enterprise-policy](../enterprise-policy/design.md).
+  [enterprise-policy](../enterprise-policy/architecture.md).
 - **App lock:** while the app is locked, `local.syncOATH` and
   `local.syncPasswords` answer `ErrorCodes.OPERATION_DENIED`, unless policy
   allows requests while locked. `local.syncTrustStore` and `local.syncStatus`

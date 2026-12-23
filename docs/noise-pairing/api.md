@@ -37,7 +37,7 @@ The phone checks these before a method runs, in this order:
 See [app-lock](../app-lock/architecture.md) and
 [trusted-computing-enrollment](../trusted-computing-enrollment/architecture.md).
 
-A request the [enterprise policy](../enterprise-policy/README.md) forbids gets
+A request the [enterprise policy](../enterprise-policy/architecture.md) forbids gets
 `OPERATION_DENIED`. A failure inside a method is mapped by its type:
 
 | Failure | Error |
@@ -109,7 +109,7 @@ The desktop uses what the phone holds.
 | `local.attestKey` | in | `keyId`, `nonce` | `certificateChain`, `securityLevel`, `nonce` | `INVALID_PARAMS`, `ATTESTATION_FAILED`, `DEVICE_ATTESTATION_REQUIRED` | [device-attestation](../device-attestation/architecture.md) |
 | `local.attestDevice` | in | `protocolVersion` (`2`), `nonce` (32 bytes), `purpose` (`pair` or `reattest`) | `protocolVersion`, `format`, `certificateChain`, `securityLevel`, `nonce`, `purpose`, `signature`, `signatureAlgorithm`, `bootState`, `deviceLocked`, `verifiedBootKey`, `verifiedBootHash` | `INVALID_PARAMS`, `ATTEST_PROTOCOL_DOWNGRADE`, `ATTESTATION_FAILED` | [device-attestation](../device-attestation/architecture.md) |
 | `local.verifyUser` | in | `protocolVersion`, `nonce` | `protocolVersion`, `certificateChain`, `signature`, `signatureAlgorithm` | `INVALID_PARAMS`, `ATTESTATION_FAILED`, `SIGNING_FAILED`, `BIOMETRIC_FAILED` | [user-verification](../user-verification/architecture.md) |
-| `local.setPolicy` | in | `envelope` (at most 64 KiB), `soKeySpki?` | `applied`, `policySerial`, `keyRotated`, `unchanged` | `INVALID_PARAMS`, `FEATURE_UNAVAILABLE`, `OPERATION_DENIED` | [enterprise-policy](../enterprise-policy/README.md) |
+| `local.setPolicy` | in | `envelope` (at most 64 KiB), `soKeySpki?` | `applied`, `policySerial`, `keyRotated`, `unchanged` | `INVALID_PARAMS`, `FEATURE_UNAVAILABLE`, `OPERATION_DENIED` | [enterprise-policy](../enterprise-policy/architecture.md) |
 | `local.getDeviceEnrollmentRequest` | in | `nonce`, `subject?` | `format`, `csr`, `attestationChain`, `securityLevel`, `platformModel?`, `platformSerial?` | `INVALID_PARAMS`, `ATTESTATION_FAILED` | [trusted-computing-enrollment](../trusted-computing-enrollment/architecture.md) |
 | `local.storeDeviceCredential` | in | `certificate`, `chain?` | `stored`, `fingerprint`, `notAfter` | `INVALID_PARAMS` | [trusted-computing-enrollment](../trusted-computing-enrollment/architecture.md) |
 | `local.biometricPending` | out | `operation`, `rpName?`, `timeoutSecs` | none: a notification | none | [user-verification](../user-verification/architecture.md) |

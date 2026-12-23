@@ -39,7 +39,7 @@ refuses to sign without one.
 
 An enterprise policy can override these values without changing what is
 stored; its fields are listed in
-[Enterprise policy](../enterprise-policy/design.md).
+[Enterprise policy](../enterprise-policy/architecture.md).
 
 ## Inter-process communication
 

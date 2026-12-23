@@ -30,7 +30,7 @@ The policy is set from the sharing sheet or with
 An enterprise policy can limit both sides: `phone_allowed_sharing_policies`
 limits which policies other than `PRIVATE` can be set, and
 `phone_allow_key_export` can stop `local.importSharedKey` from returning key
-material. See [enterprise policy](../enterprise-policy/README.md).
+material. See [enterprise policy](../enterprise-policy/architecture.md).
 
 ### KeySharingPolicy (`key_sharing_policies`)
 

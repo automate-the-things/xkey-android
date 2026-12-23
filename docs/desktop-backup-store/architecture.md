@@ -55,7 +55,7 @@ generates the id; the `label` is only echoed in the message.
   `phone_allow_desktop_backup` to false or cannot be read. `BackupStore.store`
   makes the same check itself and throws `PolicyLockedException`, for callers
   that give it the policy, as `handleCreateBackup` and `createDesktopBackup` do.
-  See [enterprise-policy](../enterprise-policy/design.md).
+  See [enterprise-policy](../enterprise-policy/architecture.md).
 
 ## Audit
 

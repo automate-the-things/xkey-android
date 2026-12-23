@@ -146,7 +146,7 @@ unmarked, its old records still read, and the next run tries it again.
 ## L4: policy fields
 
 These are fields of the signed policy
-([enterprise-policy](../enterprise-policy/design.md)). `PhonePolicy`
+([enterprise-policy](../enterprise-policy/architecture.md)). `PhonePolicy`
 (`policy/PolicyPayload.kt`) parses them and `settings/AppLockPolicy.kt` applies
 them.
 

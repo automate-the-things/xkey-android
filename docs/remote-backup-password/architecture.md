@@ -105,7 +105,7 @@ sequenceDiagram
 Refused on the phone, before the request is sent:
 
 - `PolicyLockedException`: `createBackup` when the
-  [enterprise policy](../enterprise-policy/README.md) sets
+  [enterprise policy](../enterprise-policy/architecture.md) sets
   `phone_allow_desktop_backup` to false or cannot be read; one `POLICY_DENIED`
   audit row is written. `BackupStore.store` checks the policy again before it
   keeps the envelope. Restore and listing are not gated.

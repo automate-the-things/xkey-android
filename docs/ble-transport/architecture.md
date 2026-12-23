@@ -206,7 +206,7 @@ nothing.
 If the `phone_allow_ble` policy refuses BLE, the start opens nothing and
 records a `POLICY_DENIED` audit entry. The service also stops BLE when the
 policy turns it off or cannot be read. Allowing it again does not restart
-advertising. See [enterprise-policy](../enterprise-policy/design.md).
+advertising. See [enterprise-policy](../enterprise-policy/architecture.md).
 
 ```mermaid
 stateDiagram-v2

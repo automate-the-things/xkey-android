@@ -238,7 +238,7 @@ sequenceDiagram
 The enterprise policy is checked before the slot is touched, on the wire and in
 `PivActivity`. PIV keys count as not StrongBox and not exportable, so a policy
 that requires StrongBox refuses every PIV key. See
-[Enterprise policy](../enterprise-policy/README.md).
+[Enterprise policy](../enterprise-policy/architecture.md).
 
 `RequestHandler` refuses every `local.piv*` method while the app is sealed
 (`OPERATION_DENIED`), and from a desktop that trusted computing has not

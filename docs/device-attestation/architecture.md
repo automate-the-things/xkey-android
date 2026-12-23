@@ -162,6 +162,6 @@ sequenceDiagram
 - [noise-pairing](../noise-pairing/architecture.md): the handshake and the identity ack that echoes the stored fingerprint.
 - [ble-transport](../ble-transport/architecture.md), [usb-transport](../usb-transport/architecture.md) and [tcp-pairing](../tcp-pairing/architecture.md): the sessions the phone accepts.
 - [user-verification](../user-verification/architecture.md): `local.verifyUser`, which signs the same transcript layout with the user verification key.
-- [enterprise-policy](../enterprise-policy/README.md): the policy fields that can refuse attestation or force the prompt.
+- [enterprise-policy](../enterprise-policy/architecture.md): the policy fields that can refuse attestation or force the prompt.
 - [phone-initiated-pairing](../phone-initiated-pairing/architecture.md): `local.attestDevice` on sessions the phone opens.
 - [request-generation-echo](../request-generation-echo/architecture.md): the `generation` the response carries.

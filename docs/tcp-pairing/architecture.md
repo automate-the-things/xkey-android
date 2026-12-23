@@ -21,7 +21,7 @@ The server runs only while all of these hold:
   Settings and is off by default.
 - USB debugging (`Settings.Global.ADB_ENABLED`) is on. A missing value or a
   read error counts as off.
-- The [enterprise policy](../enterprise-policy/design.md) does not turn the
+- The [enterprise policy](../enterprise-policy/architecture.md) does not turn the
   transport off: `phone_allow_tcp_transport` is not `false`, and a stored
   policy can be read.
 
@@ -139,6 +139,6 @@ sequenceDiagram
 ## Related features
 
 - [usb-transport](../usb-transport/architecture.md): the same session over USB.
-- [enterprise-policy](../enterprise-policy/design.md): the policy field that turns this transport off.
+- [enterprise-policy](../enterprise-policy/architecture.md): the policy field that turns this transport off.
 - [device-attestation](../device-attestation/architecture.md): `local.attestDevice` over this transport.
 - [request-generation-echo](../request-generation-echo/architecture.md): the `generation` a response echoes.

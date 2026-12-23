@@ -208,7 +208,7 @@ device PIN, pattern or password. [docs/app-lock](docs/app-lock/architecture.md)
 organization's signing key and applies the policy's locks. A policy arrives by
 Android managed configuration, by import from a file or QR code, or from a
 paired desktop over `local.setPolicy`.
-[docs/enterprise-policy](docs/enterprise-policy/README.md)
+[docs/enterprise-policy](docs/enterprise-policy/architecture.md)
 
 **Passkey provider.** On Android 14 and later, xKey registers as a credential provider.
 Apps and Chrome can create and use passkeys whose keys stay in xKey's Keystore.
