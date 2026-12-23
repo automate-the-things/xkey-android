@@ -14,6 +14,7 @@
  */
 package com.automatethethings.xkey.password
 
+import java.io.FileDescriptor
 import java.io.FileOutputStream
 import java.io.IOException
 import java.nio.ByteBuffer
@@ -43,6 +44,13 @@ internal object VaultFiles {
     }
 
     /**
+     * Makes what was written to the open file [descriptor] durable.
+     *
+     * @throws IOException if it cannot be synced.
+     */
+    fun syncFile(descriptor: FileDescriptor) = descriptor.sync()
+
+    /**
      * Makes [directory] with those missing above it, and syncs their entries
      * from the top down. The levels from [outermost], which is [directory] or
      * above it, are synced even when they are there already: a crash may have
@@ -64,12 +72,21 @@ internal object VaultFiles {
      * [temporary] is deleted and the directory synced, so that it does not come
      * back after a power loss. The caller gets the first failure; one of that
      * clean-up is among its suppressed exceptions.
+     *
+     * @param syncFile makes the written temporary file durable before the
+     *   rename, or throws an [IOException]. For tests: the stores keep the default.
      */
-    fun replace(file: Path, temporary: Path, content: ByteArray, syncDirectory: (Path) -> Unit) {
+    fun replace(
+        file: Path,
+        temporary: Path,
+        content: ByteArray,
+        syncDirectory: (Path) -> Unit,
+        syncFile: (FileDescriptor) -> Unit = VaultFiles::syncFile
+    ) {
         try {
             FileOutputStream(temporary.toFile()).use { out ->
                 out.write(content)
-                out.fd.sync()
+                syncFile(out.fd)
             }
             Files.move(temporary, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
         } catch (failure: Throwable) {
