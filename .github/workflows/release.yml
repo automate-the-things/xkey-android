@@ -270,7 +270,8 @@ jobs:
           Signer certificate SHA-256: $signer"
           # A re-run finds what an earlier run left: a complete release stays
           # as it is; a draft, or one that lacks an asset, gets every file of
-          # this build (the APK, the App Bundle and their checksums must match) and is published.
+          # this build (the APK, the App Bundle and their checksums must match)
+          # and is published.
           releases=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
             --jq '.[] | "\(.tag_name) \(.id) \(.draft)"')
           ids=() draft=""
