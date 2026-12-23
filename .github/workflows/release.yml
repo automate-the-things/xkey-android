@@ -1,8 +1,11 @@
 # Release (#647): build, sign and publish one alpha pre-release for a v*-alpha
 # tag. It starts on a push of such a tag, or from release-on-push.yml, which
 # tags each green push to main and dispatches this workflow with --ref <tag>.
-# Any ref that is not refs/tags/v* is refused. The APK and the App Bundle
-# (.aab, versionCode from the tag) are signed with the release key from the repository secrets XKEY_KEYSTORE_BASE64,
+# Any ref that is not refs/tags/v* is refused, and so is a tagged commit with
+# no successful ci.yml run (a push or workflow_dispatch on main) for its exact
+# sha, before anything is built or signed. The APK and the App Bundle (.aab,
+# versionCode from the tag) are signed with the release key from the
+# repository secrets XKEY_KEYSTORE_BASE64,
 # XKEY_KEYSTORE_PASSWORD, XKEY_KEY_ALIAS and XKEY_KEY_PASSWORD; a missing
 # secret fails the run by name and nothing is published unsigned.
 name: Release
@@ -26,6 +29,9 @@ jobs:
     if: ${{ github.server_url == 'https://github.com' && startsWith(github.ref, 'refs/tags/v') }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
+    permissions:
+      contents: read
+      actions: read     # list ci.yml runs for the tagged commit's CI proof
     outputs:
       tag: ${{ steps.version.outputs.tag }}
     env:
@@ -40,6 +46,8 @@ jobs:
       - name: Select alpha version
         id: version
         shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           # The version is always the tag being released (a tag push, or a
           # dispatch with --ref <tag>); a branch ref is refused.
@@ -57,6 +65,31 @@ jobs:
             echo "Invalid alpha release tag: $tag" >&2
             exit 1
           fi
+          # Main-green proof: a successful ci.yml run, a push or a
+          # workflow_dispatch on main, for the exact commit tagged. Checked
+          # before anything is built or signed.
+          sha=$(git rev-parse HEAD)
+          if [[ ! "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "Could not resolve the tagged commit of $tag" >&2
+            exit 1
+          fi
+          if ! runs=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$sha&branch=main&status=success&per_page=100" \
+              --jq '.workflow_runs[] | "\(.head_sha) \(.conclusion) \(.event) \(.head_branch)"'); then
+            echo "Could not list the CI runs of $sha; release $tag refused" >&2
+            exit 1
+          fi
+          proof=""
+          while read -r run_sha conclusion event branch; do
+            if [[ "$run_sha" == "$sha" && "$conclusion" == success && "$branch" == main &&
+                  ( "$event" == push || "$event" == workflow_dispatch ) ]]; then
+              proof=yes
+            fi
+          done <<< "$runs"
+          if [[ -z "$proof" ]]; then
+            echo "No successful CI run (a push or workflow_dispatch on main) for $sha; release $tag refused" >&2
+            exit 1
+          fi
+          echo "CI proof: a successful ci.yml run on main for $sha"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
 
       - name: Free runner disk
