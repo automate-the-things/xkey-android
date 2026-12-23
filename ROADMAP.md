@@ -1,7 +1,7 @@
 # xkey-android roadmap
 
-> **Status: REFERENCE** · Owner: xkey-android maintainers · Last verified: 2026-12-23
-> Changes are proposed by docs-only PR. Every item names its feature in [docs/SPEC.md](docs/SPEC.md), and the two agree.
+> **Status: REFERENCE** · Scope: every feature, grouped by its status · Last verified: 2026-12-23
+> Every item names its feature in [docs/SPEC.md](docs/SPEC.md), and the two agree.
 
 ## Mission
 
@@ -13,7 +13,7 @@ Wire-coupled to go-xkms through the pairing contract (Noise-XX + JSON-RPC), not 
 
 - [Dev complete](../../milestone/23), a release candidate. Its release criteria are in [docs/SPEC.md](docs/SPEC.md#release-criteria).
 
-The sections below follow the status of each feature in [docs/SPEC.md](docs/SPEC.md#features): shipped is Complete, in progress or standing is Now or Next, planned is Later, future is Future.
+The sections below follow the status of each feature in [docs/SPEC.md](docs/SPEC.md#features): shipped is Complete, in progress is Now or Next, planned is Later, future is Future.
 
 ## Complete
 
@@ -62,18 +62,20 @@ The sections below follow the status of each feature in [docs/SPEC.md](docs/SPEC
 
 ## Now
 
-- **argon2-bouncycastle** — PIN and password-vault key derivation run Argon2 through Bouncy Castle, and existing PIN hashes and vaults verify unchanged. Device timings are left. [docs/pin/](docs/pin/), [docs/password-vault/](docs/password-vault/), [#648](../../issues/648)
+- **argon2-bouncycastle** — PIN and password-vault key derivation run Argon2 through Bouncy Castle, and its output is byte-identical to that of Signal's Argon2 library, so PIN hashes and vaults from either verify. Device timings are left. [docs/pin/](docs/pin/), [docs/password-vault/](docs/password-vault/), [#648](../../issues/648)
 - **fido2-phone-backend** — Passkeys on the phone for `xkey fido2 --backend phone`, over the paired session and CTAP2 over BLE. The device check of CTAP2 over BLE against a client and against the desktop command is left. [docs/fido2-phone-backend/](docs/fido2-phone-backend/), [#281](../../issues/281)
 - **password-vault-rpcs** — The phone answers the desktop's `Password*` and `SealStore*` methods over USB. The five `PasswordVault*` verbs are left. [docs/password-vault-rpcs/](docs/password-vault-rpcs/), [#55](../../issues/55)
 - **trusted-computing-enrollment** — The phone, as certificate authority, enrolls the TPM of a paired desktop. It is tested against a software TPM fixture, and proof against a real TPM is left. [docs/trusted-computing-enrollment/](docs/trusted-computing-enrollment/), [#459](../../issues/459)
 - **signed-policy-envelope** — The signed policy file shared with the desktop. The phone parses and verifies it, and the desktop side is left. [docs/enterprise-policy/](docs/enterprise-policy/), [#446](../../issues/446)
 - **policy-golden-fixture** — One shared policy fixture parsed by a unit test on each side. The phone's test exists, and the desktop side is left. [docs/enterprise-policy/](docs/enterprise-policy/), [#446](../../issues/446)
+- **desktop-tcp-opt-in** — The desktop relay and its TCP transport refuse unless explicitly enabled, with a policy field and lock. The phone parses both policy fields and keeps its own TCP server off when the policy forbids it; the desktop side is left. [docs/enterprise-policy/](docs/enterprise-policy/), [#442](../../issues/442)
+- **usb-host-probe** — A USB mode of the desktop conformance probe, and a udev rule for the AOA IDs. The `make` targets that set up the phone for it are built; the desktop side is left. [docs/enterprise-policy/](docs/enterprise-policy/), [#443](../../issues/443)
 - **usb-desktop-scheme** — A `usb://` scheme in the desktop CLI for the store methods. The phone side is built; the desktop scheme and a live check are left. [docs/enterprise-policy/](docs/enterprise-policy/), [#445](../../issues/445)
 - **oidc-phone-dpop-key** — A StrongBox DPoP key on the phone signs the desktop's token-refresh proofs. The check of the proof input is built, but no request handler calls it; the rest depends on oidc-dpop-signer. [docs/oidc/](docs/oidc/), [#453](../../issues/453)
-- **sbom** — A signed CycloneDX SBOM for each released artifact, and a licence check on every pull request. [docs/SPEC.md](docs/SPEC.md#features), [#650](../../issues/650)
-- **play-prerelease** — A signed App Bundle from the release workflow, and the store listing, data-safety and privacy drafts for a Google Play testing track. [docs/SPEC.md](docs/SPEC.md#features), [#655](../../issues/655)
+- **sbom** — A signed CycloneDX SBOM for each released artifact, and a licence check on every pull request. No workflow makes an SBOM or checks licences; both are left. [docs/SPEC.md](docs/SPEC.md#features), [#650](../../issues/650)
+- **play-prerelease** — A signed App Bundle from the release workflow, and the store listing, data-safety and privacy drafts for a Google Play testing track. `bundleRelease` signs a bundle with the release credentials; the bundle in the release workflow, a `versionCode` that rises with each release, the `targetSdk` Google Play requires and the drafts are left. [docs/SPEC.md](docs/SPEC.md#features), [#655](../../issues/655)
 - **docs-match-main** — The SPEC statuses, the feature folders, the README, the API and SDK reference and the operator guides describe what main does. [docs/README.md](docs/README.md), [#666](../../issues/666)
-- **maintenance** — Standing row for dependency updates and CI configuration. [docs/SPEC.md](docs/SPEC.md#features), [#317](../../issues/317)
+- **maintenance** — Dependency updates and CI configuration, as continuous work outside the release milestone. [docs/SPEC.md](docs/SPEC.md#features), [#317](../../issues/317)
 
 ## Next
 
@@ -81,8 +83,6 @@ None.
 
 ## Later
 
-- **desktop-tcp-opt-in** — The desktop relay and its TCP transport refuse unless explicitly enabled, with a policy field and lock. [docs/enterprise-policy/](docs/enterprise-policy/), [#442](../../issues/442)
-- **usb-host-probe** — A USB mode of the desktop conformance probe, and a udev rule for the AOA IDs. [docs/enterprise-policy/](docs/enterprise-policy/), [#443](../../issues/443)
 - **usb-live-run** — A live AOA run on a dedicated test phone; it needs usb-host-probe. [docs/enterprise-policy/](docs/enterprise-policy/), [#444](../../issues/444)
 - **oidc-phone-passkey** — Documentation for signing in at an identity provider with the phone's passkey. [docs/oidc/](docs/oidc/), [#453](../../issues/453)
 - **oidc-dpop-signer** — The desktop makes DPoP proofs through a generic signer, with a TPM-held key on the desktop. [docs/oidc/](docs/oidc/), [#452](../../issues/452)
