@@ -17,11 +17,8 @@ Everything the repository can prepare is in this folder:
 
 ## Checklist
 
-- [ ] **Create the Google Play developer account.** This costs money (a
-  one-time registration fee), so it is a spend decision. Choose an
-  organisation account if the app is published by the company: Play shows the
-  developer name on the listing, and an organisation account needs the
-  company's D-U-N-S number.
+The owner's Play Console account already exists; the steps start from it.
+
 - [ ] **Accept the Play developer distribution agreement** and any other
   agreements the console asks for.
 - [ ] **Create the app in the Play Console** under package
