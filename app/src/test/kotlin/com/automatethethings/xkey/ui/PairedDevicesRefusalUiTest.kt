@@ -14,6 +14,8 @@
  */
 package com.automatethethings.xkey.ui
 
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
 import android.app.Application
 import android.content.Context
 import android.os.Looper
@@ -36,8 +38,10 @@ import io.mockk.mockkObject
 import io.mockk.runs
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -45,6 +49,36 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import java.time.Duration
+import java.util.concurrent.TimeUnit
+
+/**
+ * The encrypted prefs file [name], seen from below its encryption. A broken
+ * value does not decrypt, as after the loss of the key it was written with.
+ */
+internal class BreakableStore(context: Context, name: String) {
+    private val raw = context.getSharedPreferences(name, Context.MODE_PRIVATE)
+    private val saved = HashMap<String, String>()
+
+    fun breakValues() {
+        val values = raw.all.filterKeys { !it.startsWith("__androidx_security_crypto_") }
+        check(values.isNotEmpty()) { "nothing is stored" }
+        val editor = raw.edit()
+        values.forEach { (key, value) ->
+            saved[key] = value as String
+            editor.putString(key, "AAAA".repeat(16))
+        }
+        editor.apply()
+    }
+
+    /** Puts the values back; does nothing for a store that was not broken. */
+    fun restore() {
+        val editor = raw.edit()
+        saved.forEach { (key, value) -> editor.putString(key, value) }
+        editor.apply()
+        saved.clear()
+    }
+}
 
 /**
  * A desktop that trusted computing refused loses its paired record, so it has
@@ -52,7 +86,7 @@ import org.robolectric.annotation.Config
  * which is the user's way to the reason.
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34], application = Application::class, qualifiers = "w411dp-h1600dp")
+@Config(sdk = [36], application = Application::class, qualifiers = "w411dp-h1600dp")
 class PairedDevicesRefusalUiTest {
 
     private companion object {
@@ -65,6 +99,7 @@ class PairedDevicesRefusalUiTest {
     private val context = ApplicationProvider.getApplicationContext<Context>()
     private lateinit var paired: PairedDeviceRepository
     private lateinit var enrolled: EnrolledDeviceRepository
+    private val refusalStore = BreakableStore(context, "xkey_enrolled_devices")
 
     @Before
     fun setUp() {
@@ -78,6 +113,7 @@ class PairedDevicesRefusalUiTest {
 
     @After
     fun tearDown() {
+        refusalStore.restore()
         paired.removeDevice(REFUSED_KEY)
         paired.removeDevice(PAIRED_KEY)
         enrolled.clear()
@@ -114,6 +150,26 @@ class PairedDevicesRefusalUiTest {
 
     private fun shownTexts(activity: PairedDevicesActivity): List<String> =
         shown(activity).filterIsInstance<TextView>().map { it.text.toString() }
+
+    /**
+     * Idles the main looper until [condition] holds for the shown texts, and
+     * fails with what was shown when it never does. A second list handed to an
+     * adapter is compared on another thread, so one idle may come too early.
+     */
+    private fun awaitShown(
+        activity: PairedDevicesActivity,
+        expected: String,
+        condition: (List<String>) -> Boolean
+    ) {
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20)
+        while (true) {
+            shadowOf(Looper.getMainLooper()).idle()
+            val texts = shownTexts(activity)
+            if (condition(texts)) return
+            if (System.nanoTime() > deadline) throw AssertionError("expected $expected; shown: $texts")
+            Thread.sleep(5)
+        }
+    }
 
     /** Clicks the one shown view with this content description. */
     private fun click(activity: PairedDevicesActivity, description: String) {
@@ -194,11 +250,9 @@ class PairedDevicesRefusalUiTest {
     fun `dismissing the last refusal brings the empty state back`() {
         onScreen { activity ->
             click(activity, dismissDescription)
-            shadowOf(Looper.getMainLooper()).idle()
-
-            val texts = shownTexts(activity)
-            assertTrue("the entry is gone; shown: $texts", REFUSED_NAME !in texts)
-            assertTrue("shown: $texts", activity.getString(R.string.paired_devices_empty_title) in texts)
+            awaitShown(activity, "the empty state without the entry") { texts ->
+                REFUSED_NAME !in texts && activity.getString(R.string.paired_devices_empty_title) in texts
+            }
         }
         assertNull(enrolled.lastRefusal(REFUSED_KEY))
     }
@@ -210,6 +264,138 @@ class PairedDevicesRefusalUiTest {
             assertTrue("the refused desktop is listed; shown: $texts", REFUSED_NAME in texts)
             assertTrue("its refusal case is named; shown: $texts", refusedCase in texts)
             assertTrue("no device is counted as paired; shown: $texts", "0" in texts)
+        }
+    }
+
+    @Test
+    fun `an open list follows a refusal and an unpairing made elsewhere`() {
+        enrolled.clear()
+        paired.addDevice(publicKeyHex = PAIRED_KEY, deviceName = PAIRED_NAME)
+
+        onScreen { activity ->
+            val before = shownTexts(activity)
+            assertTrue("shown: $before", PAIRED_NAME in before && "1" in before)
+            assertTrue("nothing is refused yet; shown: $before", refusedCase !in before)
+
+            // As the ceremony does it: the refusal first, then the unpairing.
+            refuse(PAIRED_KEY, PAIRED_NAME)
+            paired.removeDevice(PAIRED_KEY)
+            awaitShown(activity, "the refusal, and no device counted as paired") { texts ->
+                refusedCase in texts && "0" in texts
+            }
+
+            enrolled.clearRefusal(PAIRED_KEY)
+            awaitShown(activity, "the empty state without the entry") { texts ->
+                refusedCase !in texts && activity.getString(R.string.paired_devices_empty_title) in texts
+            }
+        }
+    }
+
+    @Test
+    fun `dismissing an entry keeps a newer refusal of the same desktop`() {
+        onScreen { activity ->
+            // Recorded after the entry was drawn, and not drawn yet itself.
+            enrolled.recordRefusal(
+                EnrollmentRefusalRecord(
+                    deviceId = REFUSED_KEY,
+                    deviceName = REFUSED_NAME,
+                    refusal = EnrollmentRefusal.QuoteInvalid("newer"),
+                    refusedAt = System.currentTimeMillis()
+                )
+            )
+            click(activity, dismissDescription)
+
+            assertEquals("newer", enrolled.lastRefusal(REFUSED_KEY)?.refusal?.detail)
+            val newerCase = activity.getString(
+                R.string.paired_devices_refused_case,
+                activity.getString(EnrollmentRefusal.QuoteInvalid("newer").labelRes)
+            )
+            awaitShown(activity, "the newer refusal in place of the older") { texts ->
+                newerCase in texts && refusedCase !in texts
+            }
+        }
+    }
+
+    /** Makes the stored refusals undecryptable, and checks that a direct read then fails. */
+    private fun breakRefusals() {
+        refusalStore.breakValues()
+        assertThrows(SecurityException::class.java) { enrolled.getAllRefusals() }
+    }
+
+    private val unreadableLine: String
+        get() = context.getString(R.string.paired_devices_refused_unreadable)
+
+    @Test
+    fun `a list opened over unreadable refusals says so and recovers`() {
+        breakRefusals()
+
+        onScreen { activity ->
+            awaitShown(activity, "the line about unreadable refusals") { unreadableLine in it }
+
+            // A change of the paired devices reloads the list.
+            paired.addDevice(publicKeyHex = PAIRED_KEY, deviceName = PAIRED_NAME)
+            awaitShown(activity, "the paired device beside the line") { texts ->
+                PAIRED_NAME in texts && "1" in texts && unreadableLine in texts
+            }
+
+            refusalStore.restore()
+            paired.removeDevice(PAIRED_KEY)
+            awaitShown(activity, "the refusal, and no line about unreadable ones") { texts ->
+                refusedCase in texts && unreadableLine !in texts
+            }
+        }
+    }
+
+    @Test
+    fun `an open list keeps its refusals when the store becomes unreadable`() {
+        onScreen { activity ->
+            val before = shownTexts(activity)
+            assertTrue("shown: $before", refusedCase in before && unreadableLine !in before)
+
+            breakRefusals()
+            paired.addDevice(publicKeyHex = PAIRED_KEY, deviceName = PAIRED_NAME)
+            awaitShown(activity, "the paired device, the known refusal and the line") { texts ->
+                PAIRED_NAME in texts && refusedCase in texts && unreadableLine in texts
+            }
+        }
+    }
+
+    @Test
+    fun `a dismissal that cannot read the store keeps the entry and says so`() {
+        onScreen { activity ->
+            breakRefusals()
+            click(activity, dismissDescription)
+            awaitShown(activity, "the entry and the line") { texts ->
+                refusedCase in texts && unreadableLine in texts
+            }
+        }
+
+        refusalStore.restore()
+        assertNotNull("the refusal is still stored", enrolled.lastRefusal(REFUSED_KEY))
+    }
+
+    @Test
+    fun `an empty list fades in once, not on every reload`() {
+        enrolled.clear()
+
+        onScreen { activity ->
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(1))
+            val title = shown(activity).filterIsInstance<TextView>()
+                .single { it.text.toString() == activity.getString(R.string.paired_devices_empty_title) }
+            val emptyState = title.parent as View
+            assertEquals("the empty state has faded in", 1f, emptyState.alpha, 0f)
+
+            // idle() plays a whole animation, so its start is what tells.
+            var restarted = false
+            emptyState.animate().setListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationStart(animation: Animator) {
+                    restarted = true
+                }
+            })
+            enrolled.clear()
+            shadowOf(Looper.getMainLooper()).idle()
+
+            assertFalse("a reload leaves it in place", restarted)
         }
     }
 }

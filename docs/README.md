@@ -63,3 +63,4 @@ issue, written by the branch that worked on it.
 ## Build
 
 - [release-signing](release-signing/architecture.md): release signing credentials and the guard that refuses an unsigned release.
+- [play-store](play-store/owner-checklist.md): Google Play pre-release readiness: the owner checklist, the release versionCode mapping and target API, and the store listing, graphics, data-safety and privacy policy drafts.

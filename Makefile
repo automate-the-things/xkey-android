@@ -5,7 +5,7 @@
 	tools-check tools-check-trivy tools-check-actionlint tools-check-gradle \
 	deps-check deps-check-test sbom sbom-check-test licence-check licence-check-test docker-build docker-build-toolchain docker-build-it \
 	docker-run toolchain-image it-image toolchain-image-id it-image-id image-history-check device-check coverage it-jvm-test it-jvm-test-shard \
-	reaper-test revert-red-main-test code-review-test runner-select-test ci-tier-test build-image-test image-build-args-test image-tag-test fetch-test e2eprobe-args-test goxkey-layout e2e-setup e2e-setup-usb e2e-device e2e-device-usb apt-retry-test in-toolchain-image-test gradle-retry-test ci-verify-signatures-test release-check test-pkgs-test
+	reaper-test revert-red-main-test code-review-test runner-select-test ci-tier-test build-image-test image-build-args-test image-tag-test fetch-test e2eprobe-args-test goxkey-layout e2e-setup e2e-setup-usb e2e-device e2e-device-usb apt-retry-test in-toolchain-image-test gradle-retry-test ci-verify-signatures-test release-check release-version-test release-bundle-verify-test store-graphics test-pkgs-test
 
 .DEFAULT_GOAL := help
 
@@ -108,12 +108,17 @@ build: ## Build debug APK
 	@echo "APK: $(DEBUG_APK)"
 
 # A throwaway keystore in build/release-check/ (deleted on exit, never
-# committed) signs the release; the check fails unless apksigner reports that
-# one certificate. RELEASE_CHECK_OMIT=XKEY_KEY_ALIAS (any of the four) builds
-# without that variable, so the target fails: the script exits 1 when the
-# release guard refuses the build with its own message (make reports Error 1),
-# 2 with GUARD BROKEN when it does not (Error 2).
-release-check: ## Build a release APK signed with a throwaway key and verify its signer with apksigner
+# committed) signs the release APK and App Bundle, the bundle with the version
+# of RELEASE_CHECK_TAG (default v0.1.1-alpha, scripts/release-version.sh); the
+# check fails unless apksigner (APK) and jarsigner/keytool (bundle) report that
+# one certificate, bundletool validate passes on the bundle (BUNDLETOOL, or the
+# pinned jar fetched into build/release-check-tools/) and the bundle carries
+# the tag's versionCode. RELEASE_CHECK_OMIT=XKEY_KEY_ALIAS (any of the four)
+# builds without that variable, RELEASE_CHECK_OMIT=VERSION without the version,
+# so the target fails: the script exits 1 when the release guard refuses the
+# build with its own message and left no release artifact it should have
+# refused (make reports Error 1), 2 with GUARD BROKEN when it does not (Error 2).
+release-check: ## Build a release APK and App Bundle signed with a throwaway key; verify the signer (apksigner, jarsigner), bundletool validate and the bundle's versionCode
 	GRADLE="$(GRADLE)" ./scripts/release-check.sh
 
 # build/docker/ is tracked source (the devcontainer image), so the root build/
@@ -207,7 +212,7 @@ lint: android-lint ## Android lint on the debug variant (the repository's own ga
 # of lint: CI's lint-gates job runs `make lint-gates` in parallel with the
 # image job's `make lint`, so nothing runs twice there. It runs without -k,
 # so the first failing gate ends the run.
-lint-gates: actionlint closing-links-test revert-red-main-test runner-select-test ci-tier-test reaper-test build-image-test image-build-args-test image-tag-test fetch-test apt-retry-test in-toolchain-image-test gradle-retry-test deps-check-test sbom-check-test licence-check-test code-review-test ci-verify-signatures-test e2eprobe-args-test test-pkgs-test ## actionlint over .github/workflows + GO_TEST_PKGS's narrowing of test and it-jvm-test + the signature check's fixtures + the revert workflow's closing-link and resume fixtures + the review workflow's fixtures + the reaper's fixtures + the concurrent image build fixtures + the image build-argument guard + the image tag's index sums + deps-check's fixtures (offline) + the SBOM check's and the licence check's fixtures + the image download helper's fixtures + the image builds' apt retries + the toolchain image's Gradle download retry + the toolchain launcher's cgroup parent and CPU cap + the desktop probe's arguments in the developer scripts
+lint-gates: actionlint closing-links-test revert-red-main-test runner-select-test ci-tier-test reaper-test build-image-test image-build-args-test image-tag-test fetch-test apt-retry-test in-toolchain-image-test gradle-retry-test deps-check-test sbom-check-test licence-check-test code-review-test ci-verify-signatures-test e2eprobe-args-test test-pkgs-test release-version-test release-bundle-verify-test ## actionlint over .github/workflows + GO_TEST_PKGS's narrowing of test and it-jvm-test + the signature check's fixtures + the revert workflow's closing-link and resume fixtures + the review workflow's fixtures + the reaper's fixtures + the concurrent image build fixtures + the image build-argument guard + the image tag's index sums + deps-check's fixtures (offline) + the SBOM check's and the licence check's fixtures + the image download helper's fixtures + the image builds' apt retries + the toolchain image's Gradle download retry + the toolchain launcher's cgroup parent and CPU cap + the desktop probe's arguments in the developer scripts + the release tag's versionCode mapping + the App Bundle verifier's refusals
 
 android-lint: ## Android lint on the debug variant (abortOnError, see app/build.gradle.kts)
 	$(GRADLE) lintDebug
@@ -274,6 +279,15 @@ in-toolchain-image-test: ## Test that scripts/in-toolchain-image.sh starts its c
 
 gradle-retry-test: ## Test that the toolchain image's warm stage runs its Gradle dependency download through gradle-retry, and that the script, extracted from the Dockerfile, retries a resolution failure a bounded number of times against a stubbed gradle and still fails closed (bash, offline)
 	./scripts/gradle-retry-test.sh
+
+release-version-test: ## Test scripts/release-version.sh, the release tag to versionName/versionCode mapping: the codes of known tags, a code that rises in semver order, and the refusal of tags outside the mapping (bash, offline)
+	./scripts/release-version-test.sh
+
+release-bundle-verify-test: ## Test scripts/release-bundle-verify.sh with stubbed bundletool, jarsigner and keytool: it passes a validated, verified bundle with one signer and refuses a failed validate, a missing versionCode, an unsigned or partly signed jar and zero or two signers (bash, offline)
+	./scripts/release-bundle-verify-test.sh
+
+store-graphics: ## Redraw the Play store graphics drafts in docs/play-store/graphics (icon, feature graphic, OATH screenshots with example data) from the app via Robolectric
+	XKEY_STORE_GRAPHICS_DIR=$(CURDIR)/docs/play-store/graphics $(GRADLE) testDebugUnitTest --tests '*StoreGraphicsTest' --rerun
 
 security: tools-check-trivy trivy-fs ## Security suite: trivy fs (vuln + secret, CRITICAL/HIGH blocking)
 

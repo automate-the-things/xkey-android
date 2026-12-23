@@ -1577,14 +1577,9 @@ class SettingsActivity : AppCompatActivity() {
                 mediaSigningRepo.setAutoSignEnabled(isChecked)
                 updateConfigVisibility(isChecked)
                 if (isChecked) {
-                    val intent = Intent(this@SettingsActivity, MediaSigningService::class.java)
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                        startForegroundService(intent)
-                    } else {
-                        startService(intent)
-                    }
+                    MediaSigningService.start(this@SettingsActivity)
                 } else {
-                    stopService(Intent(this@SettingsActivity, MediaSigningService::class.java))
+                    MediaSigningService.stop(this@SettingsActivity)
                 }
             }
         }
