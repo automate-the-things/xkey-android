@@ -79,28 +79,45 @@ signed.
 
 1. The build job reads four repository secrets: `XKEY_KEYSTORE_BASE64` (the
    base64-encoded keystore), `XKEY_KEYSTORE_PASSWORD`, `XKEY_KEY_ALIAS` and
-   `XKEY_KEY_PASSWORD`. It decodes the keystore to a temporary file that is
-   deleted when the step exits.
-2. It runs `assembleRelease` in the toolchain image, without network, with the
-   keystore mounted read-only and `XKEY_KEYSTORE_FILE` pointing at it. The
-   Gradle configuration cache is off for this run.
-3. It runs `apksigner verify --print-certs` on the APK and records the signer
-   certificate's SHA-256 digest.
-4. The publish job checks the checksums and the tag, then creates a GitHub
-   pre-release with `xkey-android-<tag>.apk`, `SHA256SUMS` and
-   `signer-cert-sha256.txt`. The required files are `SHA256SUMS` and every file
+   `XKEY_KEY_PASSWORD`. All four must be set, or the run fails before anything
+   is signed and publishes nothing. The key and its passwords are never stored
+   in the repository.
+2. `scripts/release-version.sh "$TAG"` gives `versionName` and `versionCode`
+   ([play-store/versioning.md](../play-store/versioning.md)).
+3. It downloads bundletool at `BUNDLETOOL_VERSION` and checks the jar against
+   `BUNDLETOOL_SHA256`, both from `scripts/tool-pins.sh`.
+4. It decodes the keystore to a temporary file that is deleted when the step
+   exits.
+5. In the toolchain image, without network, it runs
+   `assembleRelease bundleRelease` with `-Pxkey.versionName` and
+   `-Pxkey.versionCode`. The keystore is mounted read-only and
+   `XKEY_KEYSTORE_FILE` points at it. The Gradle configuration cache is off for
+   this run.
+6. In the same container it runs `apksigner verify --print-certs` on the APK and
+   `scripts/release-bundle-verify.sh <aab> <bundletool.jar>` on the bundle. That
+   script runs `bundletool validate`, reads the `versionCode` from the bundle's
+   manifest and runs `jarsigner -verify`. It requires that the signature covers
+   every entry and has exactly one signer, and prints `versionCode=` and
+   `signer=`.
+7. The bundle's `versionCode` must be the tag's. The bundle's signer must be the
+   certificate that signed the APK, which is the upload certificate.
+8. The publish job checks the checksums and the tag, then creates a GitHub
+   pre-release with four files: `xkey-android-<tag>.apk`,
+   `xkey-android-<tag>.aab`, `SHA256SUMS` and `signer-cert-sha256.txt`. The
+   release notes carry the SHA-256 of the APK, of the bundle and of the signer
+   certificate. The required files are `SHA256SUMS` and every file
    it lists. When the tag already has a published release with every required
    file, the job leaves it as it is. A draft, or a release that lacks a file,
    gets every file of the new build, is checked again and is then published.
 
-The workflow does not run `bundleRelease`.
-
-`release-on-push.yml` starts when a CI run on `main` completes, and does nothing
-after a failed or cancelled one. Each run reconciles all of `main`:
+`release-on-push.yml` starts when a CI run on `main` completes. It does its work
+only when a push started that run and the run succeeded, so a release run
+follows every green push to `main`. Each run reconciles all of `main`:
 
 1. It dispatches `release.yml` again for an alpha tag when no published release
-   holds the APK, `SHA256SUMS` and `signer-cert-sha256.txt` fully uploaded, the
-   tagged commit is at most 14 days old and has a successful CI run on `main`,
+   holds the APK, `SHA256SUMS` and `signer-cert-sha256.txt` fully uploaded, and
+   also `xkey-android-<tag>.aab` when the `release.yml` of that tag publishes
+   one, the tagged commit is at most 14 days old and has a successful CI run on `main`,
    no release run for the tag is queued or running, and the tag has had fewer
    than 3 release runs.
 2. It tags, oldest first, every commit after the oldest `v*` tag that has a
@@ -108,7 +125,9 @@ after a failed or cancelled one. Each run reconciles all of `main`:
    tag. It looks for CI runs of the last 14 days at most.
 
 The next version is the highest `v*` tag with PATCH+1 and `-alpha`; the first is
-`v0.1.0-alpha`. A commit older than one already tagged gets `vX.Y.Z-alpha.N`,
+`v0.1.0-alpha`. After PATCH 999 comes the next MINOR, and after MINOR 99 the
+next MAJOR. A tag that `scripts/release-version.sh` refuses is not created, and
+the run fails. A commit older than one already tagged gets `vX.Y.Z-alpha.N`,
 where N, from 1 to 899, is its distance on `main` from the `vX.Y.Z-alpha` tag.
 When there is no such number (N is over 899 or taken, or the nearest tag is not
 an alpha), the commit stays untagged and the run prints a warning. While `main`
@@ -123,18 +142,25 @@ sequenceDiagram
     participant G as Gradle (app/build.gradle.kts)
     participant P as keystore.properties
     participant E as Environment
-    participant T as assembleRelease / bundleRelease
+    participant T as packageRelease / packageReleaseBundle
 
-    Dev->>G: ./gradlew assembleRelease
+    Dev->>G: ./gradlew assembleRelease bundleRelease -Pxkey.versionName=... -Pxkey.versionCode=...
     G->>P: load if it exists
     G->>E: XKEY_* for keys missing or blank in the file
     alt all four credentials present
         G->>G: create signingConfigs "release"
         G->>T: release.signingConfig = release
-        T-->>Dev: signed APK / AAB
+        T->>T: doFirst check(signingConfigured) passes
+        T-->>Dev: APK packaged and signed
+        alt release version set
+            T->>T: doFirst check(versionSet) passes (bundle tasks)
+            T-->>Dev: App Bundle packaged and signed
+        else no release version
+            T-->>Dev: "Release version is not set..." (bundle refused before packaging)
+        end
     else any credential missing or blank
         G->>T: release.signingConfig = null
-        T->>T: doFirst check(signingConfigured) fails
+        T->>T: doFirst check(signingConfigured) fails, before packaging
         T-->>Dev: "Release signing is not configured..." (build fails)
     end
 ```
@@ -150,7 +176,12 @@ sequenceDiagram
 | Wrong password or alias, missing keystore file | Left to the Android Gradle Plugin's own signing errors; no project-specific handling |
 | Release workflow: a signing secret is missing | The build step fails before the build with "Missing repository secret <name>: release signing refused, nothing is published" |
 | Release workflow: `XKEY_KEYSTORE_BASE64` does not decode, or decodes to an empty file | The build step fails before the build |
+| Release workflow: `scripts/release-version.sh` gives no version for the tag | The build step fails before the build; nothing is published |
+| Release workflow: the bundletool jar does not match its pinned SHA-256 | The build step fails before the build; nothing is published |
 | Release workflow: `apksigner` fails or prints no signer digest | The build step fails and nothing is published |
+| Release workflow: the App Bundle was not verified | The build step fails with "The App Bundle was not verified", or with the error of `scripts/release-bundle-verify.sh`; nothing is published |
+| Release workflow: the bundle's `versionCode` is not the tag's | The build step fails and names both codes; nothing is published |
+| Release workflow: the bundle's signer is not the APK's | The build step fails and names both digests; nothing is published |
 | Release workflow: the tagged commit has no successful CI run on `main` | The version step fails with "No successful CI run (a push or workflow_dispatch on main) for <sha>; release <tag> refused"; nothing is built |
 | Release workflow: the CI runs cannot be listed | The version step fails with "Could not list the CI runs of <sha>; release <tag> refused"; nothing is built |
 | Release workflow: the tag has more than one release | The publish step fails and names the release ids |
