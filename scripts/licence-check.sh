@@ -46,24 +46,38 @@ fi
 bad=$(jq -r '.bad[]' <<< "${list}")
 [ -z "${bad}" ] || report "${ALLOWLIST}" "${bad}"
 
-# An expression is identifiers joined by AND and OR, AND binding tighter, with
-# at most one pair of parentheses around the whole. Any other is unknown.
+# An expression joins operands with AND and OR, AND binding tighter. An operand
+# is an identifier, an identifier WITH an identifier (one licence, never the bare
+# first), or an expression in parentheses. Any other is unknown, whatever its
+# well-formed parts say.
 if ! uncovered=$(jq -r --argjson list "${list}" '
 	def text: type == "string" and test("\\S");
 	def listed($who; $kind): . as $licence
 		| any($list.entries[]; .kind == $kind and .who == $who and .licence == $licence);
-	def choices: sub("\\A\\((?<in>[^()]*)\\)\\z"; .in) | split(" OR ")
-		| map(if . == "" then [""] else split(" AND ") end); # "" splits into nothing, which would pass
-	def known: all(choices[][]; test("\\A[A-Za-z0-9][A-Za-z0-9.+:-]*( WITH [A-Za-z0-9][A-Za-z0-9.+-]*)?\\z")
-		and (test("\\A(AND|OR|WITH)( |\\z)") | not));
 	def id_ok($who): . as $id | any($list.ids[]; . == $id) or listed($who; "exception");
+	# "t" or "f", the value of a list of values joined by & and |.
+	def value: if any(split("|")[]; split("&") | all(.[]; . == "t")) then "t" else "f" end;
+	# Replaces each innermost group by its value until no well-formed one is left.
+	def ungrouped: gsub("\\((?<in>[tf]([&|][tf])*)\\)"; .in | value) as $next
+		| if $next == . then . else $next | ungrouped end;
+	# Whether the list covers an expression; null when it is malformed. Every
+	# operand becomes t or f and every operator & or |, characters no expression
+	# may hold; what is not part of the grammar stays and spoils the last test.
+	def covered($who):
+		if test("[^A-Za-z0-9.+:() -]") then null
+		else [scan("[()]|[^() ]+")] | join(" ")
+			| gsub("(?<![^ ])(?<licence>(?!(AND|OR|WITH)( |\\z))[A-Za-z0-9][A-Za-z0-9.+:-]*( WITH (?!(AND|OR|WITH)( |\\z))[A-Za-z0-9][A-Za-z0-9.+-]*)?)(?![^ ])";
+				if .licence | id_ok($who) then "t" else "f" end)
+			| split(" ") | map({AND: "&", OR: "|"}[.] // .) | join("") | ungrouped
+			| if test("\\A[tf]([&|][tf])*\\z") then value == "t" else null end
+		end;
 	# One entry of .licenses: {name, why}, why empty when the list covers it.
 	def judge($who):
 		if (.expression | text) and .license != null then {name: "unreadable licence", why: "both a licence and an expression"}
+		elif .license | type == "object" and has("id") and has("name") then {name: "unreadable licence", why: "both an id and a name"}
 		elif .expression | text then .expression
 			| {name: ., why: (if listed($who; "exception") then ""
-				elif known | not then "unknown expression"
-				elif any(choices[]; all(.[]; id_ok($who))) then "" else "not on the list" end)}
+				else covered($who) | if . == null then "unknown expression" elif . then "" else "not on the list" end end)}
 		elif .license.id | text then .license.id | {name: ., why: (if id_ok($who) then "" else "not on the list" end)}
 		else .license.name | {name: ., why: (if listed($who; "exception") then "" else "not on the list" end)} end
 		| if .why != "" and (.name | listed($who; "build-only")) then .why = "build-only, but it ships" else . end;

@@ -55,11 +55,30 @@ refused "one of an AND unlisted" '[{"expression": "MIT AND GPL-3.0-only"}]' "not
 covered "AND binds tighter, one side listed" '[{"expression": "MIT OR Apache-2.0 AND GPL-3.0-only"}]'
 refused "AND binds tighter, no side listed" '[{"expression": "MIT AND GPL-3.0-only OR LGPL-3.0-only"}]' "not on the list"
 refused "WITH is not the bare licence" '[{"expression": "Apache-2.0 WITH LLVM-exception"}]' "not on the list"
-refused "nested parentheses" '[{"expression": "MIT OR (MIT AND Apache-2.0)"}]' "unknown expression"
+covered "nested parentheses" '[{"expression": "MIT OR (MIT AND Apache-2.0)"}]'
+covered "group on the left" '[{"expression": "(MIT AND Apache-2.0) OR GPL-3.0-only"}]'
+covered "doubled parentheses" '[{"expression": "((MIT))"}]'
+covered "three levels" '[{"expression": "MIT AND (Apache-2.0 AND (GPL-3.0-only OR (MIT AND Apache-2.0)))"}]'
+covered "no spaces around parentheses" '[{"expression": "(MIT)AND(Apache-2.0 OR(GPL-3.0-only))"}]'
+covered "extra spaces" '[{"expression": " MIT  AND ( Apache-2.0 ) "}]'
+covered "unlisted AND, then a listed choice" '[{"expression": "GPL-3.0-only AND LGPL-3.0-only OR MIT"}]'
+covered "choice in a group of an AND" '[{"expression": "(GPL-3.0-only OR MIT) AND Apache-2.0"}]'
+refused "AND with an unlisted group" '[{"expression": "MIT AND (GPL-3.0-only OR LGPL-3.0-only)"}]' "not on the list"
+refused "a group is not split at its OR" '[{"expression": "(MIT OR Apache-2.0) AND GPL-3.0-only"}]' "not on the list"
+refused "WITH in a group" '[{"expression": "(Apache-2.0 WITH LLVM-exception)"}]' "not on the list"
+
+# A malformed part spoils the whole, even beside a listed choice.
+for expression in '(MIT' 'MIT)' ')MIT(' '()' 'MIT OR ()' 'MIT Apache-2.0' '(MIT)(MIT)' 'MIT (OR MIT)' \
+	'MIT OR (AND MIT)' '(MIT) WITH LLVM-exception' 'MIT WITH (LLVM-exception)' 'MIT WITH' 'WITH MIT' \
+	'MIT OR MIT WITH LLVM-exception WITH LLVM-exception' 'MIT OR (GPL-3.0-only' 'MIT OR GPL_3' 'MIT OR -MIT' \
+	$'MIT\nOR MIT' $'MIT\n'; do
+	refused "malformed: ${expression}" "$(jq -n --arg expression "${expression}" '[{$expression}]')" "(unknown expression)"
+done
 refused "lower-case operator" '[{"expression": "MIT OR MIT and GPL-3.0-only"}]' "unknown expression"
 refused "operand missing" '[{"expression": "MIT OR "}]' "unknown expression"
 refused "operator as operand" '[{"expression": "MIT OR AND"}]' "unknown expression"
 refused "licence and expression in one entry" '[{"license": {"id": "GPL-3.0-only"}, "expression": "MIT"}]' "unreadable licence"
+refused "id and name in one licence" '[{"license": {"id": "MIT", "name": "GPL-3.0-only"}}]' "unreadable licence (both an id and a name)"
 
 list 'exception | com.example:lib | Example Licence 1.0 | app | approved 2026-01-31'
 covered "exception" "${OTHER}"
@@ -67,6 +86,14 @@ refused "exception, other licence" '[{"license": {"name": "Example Licence 2.0"}
 sbom "${OTHER}"
 jq '.components[1].name = "library"' "${SBOM}" > "${TMP}/other.json" && mv "${TMP}/other.json" "${SBOM}"
 expect "exception, other dependency" 1 "com.example:library 1.0: Example Licence 1.0"
+list 'exception | com.example:lib | GPL-3.0-only | app | approved 2026-01-31'
+covered "exception for one operand in a group" '[{"expression": "MIT AND (GPL-3.0-only OR LGPL-3.0-only)"}]'
+refused "exception for another operand" '[{"expression": "MIT AND (LGPL-3.0-only AND GPL-3.0-only)"}]' "not on the list"
+refused "exception, licence WITH an exception" '[{"expression": "MIT AND (GPL-3.0-only WITH GCC-exception-3.1)"}]' "not on the list"
+list 'exception | com.example:lib | GPL-3.0-only WITH GCC-exception-3.1 | app | approved 2026-01-31'
+covered "exception for a WITH in a group" '[{"expression": "MIT AND (GPL-3.0-only WITH GCC-exception-3.1)"}]'
+list 'exception | com.example:lib | (GPL-3.0-only OR LGPL-3.0-only) | app | approved 2026-01-31'
+covered "exception for the whole expression" '[{"expression": "(GPL-3.0-only OR LGPL-3.0-only)"}]'
 list 'build-only | com.example:lib | Example Licence 1.0 | unit tests | approved 2026-01-31'
 refused "build-only, but shipped" "${OTHER}" "Example Licence 1.0 (build-only, but it ships)"
 
