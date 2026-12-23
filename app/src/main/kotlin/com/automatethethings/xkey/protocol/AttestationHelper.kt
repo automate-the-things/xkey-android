@@ -247,7 +247,7 @@ class DesktopAttestationEvidence(
          * Decodes the base64 fields of a `remote.attestDevice` result.
          *
          * @throws IllegalArgumentException when a field is not base64 or a PCR
-         *   index is not a number.
+         *   index is not a plain decimal number from 0 to 23.
          */
         fun decode(
             format: String,
@@ -260,8 +260,9 @@ class DesktopAttestationEvidence(
             return DesktopAttestationEvidence(
                 format = format,
                 certificateChain = certificateChain.map { b64.decode(it) },
+                // One spelling per PCR, so no two keys can name the same one.
                 platformPcrs = platformPcrs.entries.associate { (index, value) ->
-                    val i = index.toIntOrNull()?.takeIf { it in 0..MAX_PCR_INDEX }
+                    val i = index.toIntOrNull()?.takeIf { it in 0..MAX_PCR_INDEX && it.toString() == index }
                         ?: throw IllegalArgumentException("platformPcrs names PCR '$index'")
                     i to b64.decode(value)
                 },
@@ -270,7 +271,8 @@ class DesktopAttestationEvidence(
             )
         }
 
-        private const val MAX_PCR_INDEX = 31
+        /** A PC Client TPM has PCRs 0 to 23. */
+        private const val MAX_PCR_INDEX = 23
     }
 }
 

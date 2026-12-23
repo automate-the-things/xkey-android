@@ -486,6 +486,32 @@ class AttestationHelperTest {
     }
 
     @Test
+    fun `a PCR index spelled another way or out of range is refused`() = runTest {
+        // Each is refused as an index, not only for differing from the quote's PCRs.
+        for (index in listOf("07", "+7", "-1", "24", "-0", " 7", "")) {
+            respondWith { nonce ->
+                tpmResult(nonce).apply { getJSONObject("platformPcrs").put(index, b64(pcrs.getValue(7))) }
+            }
+
+            assertFailure("platformPcrs names PCR '$index'")
+        }
+    }
+
+    @Test
+    fun `7 and 07 together are refused in either order`() {
+        val good = b64(pcrs.getValue(7))
+        val other = b64(sha256("another policy".toByteArray()))
+        for (reported in listOf(linkedMapOf("7" to good, "07" to other), linkedMapOf("07" to other, "7" to good))) {
+            val refused = runCatching {
+                DesktopAttestationEvidence.decode("tpm2", emptyList(), reported, null, null)
+            }.exceptionOrNull()
+
+            assertTrue("$reported: $refused", refused is IllegalArgumentException)
+            assertEquals("platformPcrs names PCR '07'", refused!!.message)
+        }
+    }
+
+    @Test
     fun `a non-JSON response body is a failure, not a crash`() = runTest {
         coEvery { client.sendRequest(any()) } answers {
             sentRequests.add(firstArg())
