@@ -254,7 +254,7 @@ fun recordDesktopAttestation(
  */
 class DesktopAttestationEvidence(
     val format: String,
-    /** DER certificates: the attestation key's chain, leaf first, and any endorsement key certificate. */
+    /** DER certificates: the attestation key's path, leaf first, then at most one endorsement key certificate. */
     val certificateChain: List<ByteArray>,
     /** PCR index to value, as reported beside the quote (unsigned). */
     val platformPcrs: Map<Int, ByteArray>,
@@ -346,14 +346,18 @@ class TrustStoreAttestationAnchors(private val store: TrustStoreRepository) : De
  * 3. its signed extraData equals the nonce this phone sent;
  * 4. the signature verifies over the quote under the leaf certificate's key;
  * 5. the PCR digest in the quote matches the reported PCR values;
- * 6. every certificate in the chain is in date and signed by the next;
- * 7. the chain ends at an anchor the phone trusts ([DesktopAttestationAnchors]).
+ * 6. every certificate sent is in date, and every one of the attestation key's
+ *    path is signed by the next;
+ * 7. the path ends at an anchor the phone trusts ([DesktopAttestationAnchors]).
  *
- * The chain is the attestation key's: its certificate, then the CAs above it.
+ * The first certificate sent is the attestation key's: it is the one the quote
+ * must verify under, and no other takes its place. The CAs above it follow.
  * A desktop also sends its TPM's endorsement key certificate when it can read
- * it. That one issued nothing, so it is left out of the chain and takes no
- * part in the verdict; on its own it verifies nothing. Any other certificate
- * that is not the issuer of the one before it breaks the chain.
+ * it. That one issued nothing, so it is no part of the path: one may be sent,
+ * as the last certificate, and it takes no part in the verdict beyond being in
+ * date. Sent first, it leaves the attestation key without a certificate and
+ * nothing is verified; anywhere else, or a second time, it breaks the chain,
+ * as does any other certificate that is not the issuer of the one before it.
  *
  * A software attestation, a missing quote or chain, or an unanchored chain is
  * [AttestationHelper.AttestationResult.NotVerified]; a malformed quote, wrong
@@ -396,10 +400,17 @@ object DesktopAttestationVerifier {
         }
 
         return try {
-            val chain = parseChain(evidence.certificateChain).filterNot { it.isEndorsementKeyCertificate() }
-            if (chain.isEmpty()) {
-                return notVerified("the desktop sent only an endorsement key certificate, none for its attestation key")
+            val sent = parseChain(evidence.certificateChain)
+            if (sent.first().isEndorsementKeyCertificate()) {
+                return notVerified(
+                    if (sent.size == 1) {
+                        "the desktop sent only an endorsement key certificate, none for its attestation key"
+                    } else {
+                        "the desktop sent an endorsement key certificate first, where its attestation key's belongs"
+                    }
+                )
             }
+            val chain = attestationKeyPath(sent, now)
             val attest = try {
                 TpmAttest.parse(evidence.quoteData)
             } catch (e: TpmQuoteException) {
@@ -448,14 +459,32 @@ object DesktopAttestationVerifier {
             false
         }
 
+    /**
+     * The attestation key's own path: what was [sent], without the endorsement
+     * key certificate that may end it. The first certificate always stays.
+     */
+    private fun attestationKeyPath(sent: List<X509Certificate>, now: Date): List<X509Certificate> {
+        val i = sent.indexOfFirst { it.isEndorsementKeyCertificate() }
+        if (i < 0) return sent
+        if (i != sent.lastIndex) {
+            throw Refused("certificate $i of the chain is an endorsement key certificate and not the last")
+        }
+        checkInDate(sent[i], i, now)
+        return sent.dropLast(1)
+    }
+
+    private fun checkInDate(cert: X509Certificate, index: Int, now: Date) {
+        try {
+            cert.checkValidity(now)
+        } catch (e: Exception) {
+            throw Refused("certificate $index of the chain is not valid now")
+        }
+    }
+
     /** Each certificate in date and signed by the one after it. */
     private fun checkChain(chain: List<X509Certificate>, now: Date) {
         chain.forEachIndexed { i, cert ->
-            try {
-                cert.checkValidity(now)
-            } catch (e: Exception) {
-                throw Refused("certificate $i of the chain is not valid now")
-            }
+            checkInDate(cert, i, now)
             val issuer = chain.getOrNull(i + 1) ?: return@forEachIndexed
             if (cert.issuerX500Principal != issuer.subjectX500Principal) {
                 throw Refused("certificate $i of the chain was not issued by the next")

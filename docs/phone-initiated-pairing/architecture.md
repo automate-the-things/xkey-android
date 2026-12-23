@@ -105,12 +105,20 @@ an attestation, only when all of these hold:
    certificate in `certificateChain`, in TPMT_SIGNATURE or bare form;
 5. the quote selects one PCR bank, `platformPcrs` names exactly the PCRs it
    selects, and their values hash to the quote's PCR digest;
-6. every certificate in the chain is in date and signed by the next one;
-7. the chain ends at a CA in the phone's own certificate trust store
+6. every certificate in the chain is in date, and every one of the attestation
+   key's path is signed by the next one;
+7. that path ends at a CA in the phone's own certificate trust store
    (`TrustStoreRepository.verifyIDevIDChain`, the same anchors used for a
    desktop's TPM endorsement and device identity certificates). Certificates
    that reached the store by sync never anchor, so the desktop cannot supply
    its own root; an empty store anchors nothing.
+
+The first certificate in `certificateChain` is the attestation key's, and no
+other takes its place; the CAs above it follow. One endorsement key
+certificate (extended key usage 2.23.133.8.1, not a CA) may end the chain. It
+must be in date, is no part of the path, and takes no other part in the
+verdict. Sent first, there is no attestation key certificate and the answer is
+"could not be verified"; anywhere else, or a second time, it breaks the chain.
 
 A `software` (or any non-`tpm2`) result, a result with no quote or no chain,
 and a chain that does not end at a trusted CA are shown as "could not be
