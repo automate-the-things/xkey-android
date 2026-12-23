@@ -547,6 +547,136 @@ class CiReleaseCheckTest(unittest.TestCase):
         self.assertNotIn("XKEY_", step)
 
 
+class ReleaseCheckApksignerTest(unittest.TestCase):
+    """scripts/release-check.sh against stub SDK trees: the apksigner lookup order and its failures."""
+
+    KEYTOOL = textwrap.dedent("""\
+        mode=$1; shift
+        while [ $# -gt 0 ]; do
+        \tcase $1 in -keystore) ks=$2; shift ;; -file) file=$2; shift ;; esac
+        \tshift
+        done
+        case $mode in -genkeypair) echo store > "$ks" ;; -exportcert) echo cert > "$file" ;; esac
+        """)
+    GRADLE = "mkdir -p app/build/outputs/apk/release\necho apk > app/build/outputs/apk/release/app-release.apk\n"
+    APKSIGNER = textwrap.dedent("""\
+        if [ "$1" = --version ]; then echo 0.9; exit 0; fi
+        echo "Signer #1 certificate SHA-256 digest: $(sha256sum build/release-check/throwaway.der | cut -d' ' -f1)"
+        """)
+
+    def setUp(self):
+        pins = (ROOT / "scripts/tool-pins.sh").read_text()
+        self.pinned = re.search(r"^ANDROID_BUILD_TOOLS=(\S+)$", pins, re.M).group(1)
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(subprocess.run, ["rm", "-rf", str(self.tmp)], check=False)
+        scripts = self.tmp / "repo/scripts"
+        scripts.mkdir(parents=True)
+        for name in ("release-check.sh", "tool-pins.sh"):
+            (scripts / name).write_text((ROOT / "scripts" / name).read_text())
+        (scripts / "release-check.sh").chmod(0o755)
+        self.bin = self.tmp / "bin"
+        self.bin.mkdir()
+        stub(self.bin / "keytool", self.KEYTOOL)
+        stub(self.tmp / "gradle", self.GRADLE)
+        self.sdk = self.tmp / "sdk"
+
+    def apksigner(self, path, body=None, mode=0o755):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        stub(path, body or self.APKSIGNER)
+        path.chmod(mode)
+        return path
+
+    def build_tools(self, version, **kwargs):
+        return self.apksigner(self.sdk / "build-tools" / version / "apksigner", **kwargs)
+
+    def run_check(self, **env):
+        base = {k: v for k, v in os.environ.items()
+                if k not in ("ANDROID_HOME", "ANDROID_SDK_ROOT", "APKSIGNER", "RELEASE_CHECK_OMIT")
+                and not k.startswith("XKEY_")}
+        base.update(PATH=f"{self.bin}:/usr/bin:/bin", GRADLE=str(self.tmp / "gradle"),
+                    ANDROID_HOME=str(self.sdk))
+        base.update(env)
+        return subprocess.run([str(self.tmp / "repo/scripts/release-check.sh")], env=base,
+                              capture_output=True, text=True, timeout=30)
+
+    def assert_uses(self, result, path, source):
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f"release-check: apksigner {path} ({source}), version 0.9\n", result.stdout)
+        self.assertIn("signed by the throwaway certificate", result.stdout)
+
+    def assert_fails(self, result, message):
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn(message, result.stderr)
+        self.assertIn("release-check: uid ", result.stderr)
+        self.assertIn("release-check: java: ", result.stderr)
+        self.assertIn("release-check: bash: ", result.stderr)
+        self.assertNotIn("signed by the throwaway certificate", result.stdout)
+
+    def test_apksigner_variable_first(self):
+        self.build_tools(self.pinned)
+        chosen = self.apksigner(self.tmp / "elsewhere/apksigner")
+        self.assert_uses(self.run_check(APKSIGNER=str(chosen)), chosen, "APKSIGNER")
+
+    def test_apksigner_variable_not_executable(self):
+        self.build_tools(self.pinned)
+        chosen = self.apksigner(self.tmp / "elsewhere/apksigner", mode=0o644)
+        self.assert_fails(self.run_check(APKSIGNER=str(chosen)), "is not an executable file")
+
+    def test_pinned_build_tools_before_others(self):
+        pinned = self.build_tools(self.pinned)
+        self.build_tools("1.0.0")
+        self.apksigner(self.bin / "apksigner")
+        self.assert_uses(self.run_check(), pinned, f"build-tools {self.pinned}")
+
+    def test_android_sdk_root_when_android_home_unset(self):
+        pinned = self.build_tools(self.pinned)
+        env = {"ANDROID_SDK_ROOT": str(self.sdk), "ANDROID_HOME": ""}
+        self.assert_uses(self.run_check(**env), pinned, f"build-tools {self.pinned}")
+
+    def test_pinned_not_executable_is_reported(self):
+        pinned = self.build_tools(self.pinned, mode=0o644)
+        self.build_tools("1.0.0")
+        result = self.run_check()
+        self.assert_fails(result, f"{pinned} exists but is not executable")
+        self.assertIn(f"{pinned} exists but is not executable for uid", result.stderr)
+        self.assertIn(str(self.sdk / "build-tools" / self.pinned), result.stderr)
+
+    def test_only_other_build_tools(self):
+        other = self.build_tools("1.0.0")
+        (self.sdk / "build-tools/2.0.0").mkdir(parents=True)
+        self.apksigner(self.bin / "apksigner")
+        self.assert_uses(self.run_check(), other,
+                         f"the only build-tools with apksigner, not the pinned {self.pinned}")
+
+    def test_several_other_build_tools_fail(self):
+        self.build_tools("1.0.0")
+        self.build_tools("2.0.0")
+        self.apksigner(self.bin / "apksigner")
+        result = self.run_check()
+        self.assert_fails(result, "several other build-tools do")
+        self.assertIn(str(self.sdk / "build-tools/1.0.0/apksigner"), result.stderr)
+        self.assertIn(str(self.sdk / "build-tools/2.0.0/apksigner"), result.stderr)
+
+    def test_path_last(self):
+        (self.sdk / "build-tools").mkdir(parents=True)
+        on_path = self.apksigner(self.bin / "apksigner")
+        self.assert_uses(self.run_check(), on_path, "PATH")
+
+    def test_none_fails_with_diagnostics(self):
+        if any(Path(d, "apksigner").exists() for d in ("/usr/bin", "/bin")):
+            self.skipTest("this host has apksigner on /usr/bin or /bin")
+        (self.sdk / "build-tools/1.0.0").mkdir(parents=True)
+        result = self.run_check()
+        self.assert_fails(result, "apksigner not found")
+        self.assertIn(str(self.sdk / "build-tools/1.0.0"), result.stderr)
+
+    def test_version_failure_prints_stderr(self):
+        self.build_tools(self.pinned, body="echo 'no java on PATH' >&2\nexit 3\n")
+        result = self.run_check()
+        self.assert_fails(result, "--version failed")
+        self.assertIn("no java on PATH", result.stderr)
+
+
 class ToolchainImageTest(unittest.TestCase):
     def test_toolchain_uses_repository_owner(self):
         workflow = (WORKFLOWS / "toolchain-image.yml").read_text()
