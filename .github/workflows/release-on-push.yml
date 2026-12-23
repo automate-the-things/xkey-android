@@ -170,7 +170,7 @@ jobs:
           # assets, each uploaded.
           declare -A uploaded=()
           assets=$(gh api --paginate "$api/releases?per_page=100" \
-            --jq '.[] | .tag_name as $tag | .draft as $draft | .assets[] | "\($tag) \($draft) \(.state) \(.name)"')
+            --jq '.[] | "\(.tag_name) \(.draft) " + (.assets[] | "\(.state) \(.name)")')
           while read -r rtag draft state name; do
             if [[ -n "$rtag" && "$draft" == false && "$state" == uploaded ]]; then
               uploaded["$rtag $name"]=1
