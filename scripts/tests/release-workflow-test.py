@@ -272,6 +272,116 @@ class ReleaseWorkflowTest(unittest.TestCase):
                         self.assertEqual(calls, "")
 
 
+class ReleasePublishExistingTest(unittest.TestCase):
+    TAG = "v0.1.0-alpha.42"
+    SHA = "a" * 40
+    ASSETS = (f"xkey-android-{TAG}.apk", "signer-cert-sha256.txt", "SHA256SUMS")
+
+    def publish(self, releases, assets=(), uploaded=(), extra=(), **overrides):
+        """Run the publish step against a stubbed gh; returns (result, gh release calls).
+
+        assets lists the release's assets (`state name`) before an upload, uploaded after it;
+        extra names further files listed in SHA256SUMS."""
+        script = step_script((WORKFLOWS / "release.yml").read_text(), "Publish APK and checksums")
+        with tempfile.TemporaryDirectory() as tmp:
+            work, fix = Path(tmp) / "release", Path(tmp) / "fix"
+            work.mkdir()
+            fix.mkdir()
+            names = [self.ASSETS[0], self.ASSETS[1], *extra]
+            for name in names:
+                (work / name).write_text("c" * 64 + "\n")
+            with (work / "SHA256SUMS").open("w") as checksums:
+                subprocess.run(["sha256sum", *names], cwd=work, check=True, timeout=10, stdout=checksums)
+            for name, lines in [("releases", releases), ("assets", assets), ("uploaded", uploaded)]:
+                (fix / name).write_text("".join(f"{line}\n" for line in lines))
+            log = fix / "gh.log"
+            log.write_text("")
+            stub(fix / "gh", 'printf "%s\\n" "$*" >> "$GH_LOG"\n'
+                             'case "$*" in\n'
+                             '  *"/commits/tags/"*) echo "$GITHUB_SHA" ;;\n'
+                             '  "api --paginate "*"/releases?per_page=100 "*) cat "$FIX/releases"; exit "${LIST_STATUS:-0}" ;;\n'
+                             '  *"/releases/7/assets?per_page=100 "*) cat "$FIX/assets"; exit "${ASSETS_STATUS:-0}" ;;\n'
+                             '  "release upload "*) cp "$FIX/uploaded" "$FIX/assets" ;;\n'
+                             '  "release edit "*|"release create "*) ;;\n'
+                             '  *) echo "unexpected gh call: $*" >&2; exit 9 ;;\n'
+                             'esac\n')
+            env = dict(os.environ, PATH=f"{fix}:{os.environ['PATH']}", GH_LOG=str(log), FIX=str(fix),
+                       TAG=self.TAG, GITHUB_REF=f"refs/tags/{self.TAG}", GITHUB_SHA=self.SHA,
+                       GITHUB_REPOSITORY="org/xkey-android")
+            env.update(overrides)
+            result = run_bash(script, cwd=work, env=env)
+            return result, [c for c in log.read_text().splitlines() if c.startswith("release ")]
+
+    @staticmethod
+    def held(*names, state="uploaded"):
+        return [f"{state} {name}" for name in names]
+
+    def assert_completed(self, result, calls, assets):
+        """All assets are uploaded from this build, then the release is published; nothing is created."""
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual([c.split()[1] for c in calls], ["upload", "edit"])
+        upload, edit = calls
+        words = upload.split()
+        self.assertEqual(words[2], self.TAG)
+        self.assertEqual(sorted(words[3:words.index("--clobber")]), sorted(assets))
+        self.assertIn("--repo org/xkey-android", upload)
+        self.assertIn(f"release edit {self.TAG} --repo org/xkey-android --draft=false --prerelease --verify-tag "
+                      f"--title {self.TAG} --notes Signed alpha APK for commit {self.SHA}.", edit)
+
+    def test_no_release_is_created(self):
+        for releases in ([], ["v0.1.0-alpha 7 false", "v0.1.0-alpha.4 8 true"]):
+            with self.subTest(releases=releases):
+                result, calls = self.publish(releases)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual([c.split()[1] for c in calls], ["create"])
+
+    def test_complete_published_release_is_left_alone(self):
+        result, calls = self.publish([f"{self.TAG} 7 false"], self.held(*self.ASSETS))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(calls, [])
+        self.assertIn("already published", result.stdout)
+
+    def test_incomplete_release_is_completed(self):
+        cases = [
+            ("draft with all assets", "true", self.held(*self.ASSETS)),
+            ("empty draft", "true", []),
+            ("published without SHA256SUMS", "false", self.held(*self.ASSETS[:2])),
+            ("published, APK not uploaded", "false",
+             self.held(self.ASSETS[0], state="starter") + self.held(*self.ASSETS[1:])),
+        ]
+        for name, draft, assets in cases:
+            with self.subTest(name):
+                result, calls = self.publish([f"{self.TAG} 7 {draft}"], assets, self.held(*self.ASSETS))
+                self.assert_completed(result, calls, self.ASSETS)
+
+    def test_every_file_in_the_checksums_is_required(self):
+        bundle = f"xkey-android-{self.TAG}.aab"
+        assets = (*self.ASSETS, bundle)
+        result, calls = self.publish([f"{self.TAG} 7 false"], self.held(*self.ASSETS), self.held(*assets),
+                                     extra=[bundle])
+        self.assert_completed(result, calls, assets)
+
+    def test_upload_that_leaves_an_asset_missing_is_not_published(self):
+        result, calls = self.publish([f"{self.TAG} 7 true"], [], self.held(*self.ASSETS[1:]))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual([c.split()[1] for c in calls], ["upload"])
+        self.assertIn(f"still lacks {self.ASSETS[0]}", result.stderr)
+
+    def test_ambiguous_or_unreadable_releases_fail_without_a_write(self):
+        one, two = f"{self.TAG} 7 false", f"{self.TAG} 8 true"
+        cases = [
+            ("two releases", [one, two], {}, "ids 7 8"),
+            ("failed release listing", [one], {"LIST_STATUS": "1"}, ""),
+            ("failed asset listing", [one], {"ASSETS_STATUS": "1"}, ""),
+        ]
+        for name, releases, env, message in cases:
+            with self.subTest(name):
+                result, calls = self.publish(releases, **env)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(calls, [])
+                self.assertIn(message, result.stderr)
+
+
 class ReleaseOnPushTest(unittest.TestCase):
     def setUp(self):
         self.workflow = (WORKFLOWS / "release-on-push.yml").read_text()
