@@ -17,8 +17,11 @@ package com.automatethethings.xkey.crypto
 
 import android.app.Application
 import android.content.pm.PackageManager
+import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyInfo
 import android.security.keystore.KeyProperties
+import android.security.keystore.StrongBoxUnavailableException
 import com.automatethethings.xkey.audit.AuditLogger
 import io.mockk.every
 import io.mockk.mockk
@@ -28,11 +31,15 @@ import com.automatethethings.xkey.testing.releaseMocks
 import java.security.KeyPair
 import java.security.KeyPairGenerator
 import java.security.KeyStore
+import java.security.ProviderException
 import java.security.spec.AlgorithmParameterSpec
 import kotlinx.coroutines.test.runTest
 import org.junit.After
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -41,6 +48,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.util.ReflectionHelpers
 
 /**
  * When a device claims StrongBox but cannot make the key there, the key is
@@ -63,6 +71,8 @@ class KeystoreManagerStrongBoxFallbackTest {
     /** Answers each generateKeyPair call in turn. */
     private var answers: List<() -> KeyPair> = emptyList()
 
+    private val keyStore = mockk<KeyStore>(relaxed = true)
+
     private lateinit var keystoreManager: KeystoreManager
 
     @Before
@@ -70,7 +80,7 @@ class KeystoreManagerStrongBoxFallbackTest {
         val app = RuntimeEnvironment.getApplication()
         shadowOf(app.packageManager).setSystemFeature(PackageManager.FEATURE_STRONGBOX_KEYSTORE, true)
         mockkStatic(KeyStore::class)
-        every { KeyStore.getInstance("AndroidKeyStore") } returns mockk(relaxed = true)
+        every { KeyStore.getInstance("AndroidKeyStore") } returns keyStore
         mockkObject(AuditLogger)
         every { AuditLogger.logKeyCreated(any(), any(), any(), any(), any(), any(), any(), any()) } returns Unit
 
@@ -81,6 +91,7 @@ class KeystoreManagerStrongBoxFallbackTest {
         every { generator.generateKeyPair() } answers { answers[generations++]() }
         mockkStatic(KeyPairGenerator::class)
         every { KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, "AndroidKeyStore") } returns generator
+        every { KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_RSA, "AndroidKeyStore") } returns generator
 
         keystoreManager = KeystoreManager(app)
     }
@@ -142,5 +153,130 @@ class KeystoreManagerStrongBoxFallbackTest {
 
         assertEquals(2, generations)
         assertFalse(specs[1].isStrongBoxBacked)
+    }
+
+    @Test
+    fun `an RSA encryption key StrongBox cannot make is made in the TEE once`() = runTest {
+        answers = listOf(
+            { throw StrongBoxUnavailableException() },
+            { rsaKeyPair },
+        )
+
+        val der = keystoreManager.generateRSAEncryptionKey("e", 2048)
+
+        assertArrayEquals(rsaKeyPair.public.encoded, der)
+        assertEquals(2, generations)
+        assertEquals(listOf(true, false), specs.map { it.isStrongBoxBacked })
+    }
+
+    @Test
+    fun `both attempts at an RSA encryption key differ only in StrongBox`() = runTest {
+        for (authDuration in listOf(-1, 0, 5)) {
+            specs.clear()
+            generations = 0
+            answers = listOf(
+                { throw StrongBoxUnavailableException() },
+                { rsaKeyPair },
+            )
+
+            keystoreManager.generateRSAEncryptionKey("e", 2048, authDuration)
+
+            assertEquals(2, specs.size)
+            val (first, second) = specs
+            assertEquals(first.keystoreAlias, second.keystoreAlias)
+            assertEquals(KeyProperties.PURPOSE_SIGN or KeyProperties.PURPOSE_DECRYPT, second.purposes)
+            assertEquals(first.purposes, second.purposes)
+            assertEquals(2048, second.keySize)
+            assertEquals(first.keySize, second.keySize)
+            assertArrayEquals(arrayOf(KeyProperties.DIGEST_SHA256), second.digests)
+            assertArrayEquals(first.digests, second.digests)
+            assertArrayEquals(arrayOf(KeyProperties.ENCRYPTION_PADDING_RSA_OAEP), second.encryptionPaddings)
+            assertArrayEquals(first.encryptionPaddings, second.encryptionPaddings)
+            assertArrayEquals(arrayOf(KeyProperties.SIGNATURE_PADDING_RSA_PKCS1), second.signaturePaddings)
+            assertArrayEquals(first.signaturePaddings, second.signaturePaddings)
+            assertEquals(authDuration >= 0, second.isUserAuthenticationRequired)
+            assertEquals(first.isUserAuthenticationRequired, second.isUserAuthenticationRequired)
+            assertEquals(first.userAuthenticationType, second.userAuthenticationType)
+            assertEquals(
+                first.userAuthenticationValidityDurationSeconds,
+                second.userAuthenticationValidityDurationSeconds
+            )
+            assertEquals(
+                first.isInvalidatedByBiometricEnrollment,
+                second.isInvalidatedByBiometricEnrollment
+            )
+            assertNotNull(second.attestationChallenge)
+            assertArrayEquals(first.attestationChallenge, second.attestationChallenge)
+        }
+    }
+
+    @Test
+    fun `an RSA encryption key that fails for another reason is not tried again`() = runTest {
+        val cause = ProviderException("Failed to generate key pair")
+        answers = listOf({ throw cause }, { rsaKeyPair })
+
+        val error = runCatching { keystoreManager.generateRSAEncryptionKey("e", 2048) }.exceptionOrNull()
+
+        assertEquals("Failed to generate RSA encryption key", (error as? KeyGenerationException)?.reason)
+        assertSame(cause, error?.cause)
+        assertEquals(1, generations)
+    }
+
+    @Test
+    fun `an RSA encryption key the TEE cannot make either fails after two attempts`() = runTest {
+        val cause = ProviderException("Failed to generate key pair")
+        answers = listOf({ throw StrongBoxUnavailableException() }, { throw cause }, { rsaKeyPair })
+
+        val error = runCatching { keystoreManager.generateRSAEncryptionKey("e", 2048) }.exceptionOrNull()
+
+        assertEquals("Failed to generate RSA encryption key", (error as? KeyGenerationException)?.reason)
+        assertSame(cause, error?.cause)
+        assertEquals(2, generations)
+    }
+
+    @Test
+    fun `an RSA encryption key not meant for StrongBox never asks for it`() = runTest {
+        for ((bits, preferStrongBox) in listOf(3072 to true, 4096 to true, 2048 to false)) {
+            specs.clear()
+            generations = 0
+            answers = listOf({ throw StrongBoxUnavailableException() }, { rsaKeyPair })
+
+            val error = runCatching {
+                keystoreManager.generateRSAEncryptionKey("e", bits, preferStrongBox = preferStrongBox)
+            }.exceptionOrNull()
+
+            assertEquals("Failed to generate RSA encryption key", (error as? KeyGenerationException)?.reason)
+            assertEquals(1, generations)
+            assertEquals(listOf(bits to false), specs.map { it.keySize to it.isStrongBoxBacked })
+        }
+    }
+
+    @Test
+    fun `only an RSA encryption key made in StrongBox is recorded as a StrongBox key`() = runTest {
+        // Below API 31 KeyInfo names no level: the record of the generation decides.
+        val originalSdkInt = Build.VERSION.SDK_INT
+        val keyInfo = mockk<KeyInfo>()
+        @Suppress("DEPRECATION")
+        every { keyInfo.isInsideSecureHardware } returns true
+        keystoreManager.keyInfoReader = { _, _ -> keyInfo }
+        every { keyStore.containsAlias(any()) } returns true
+        every { keyStore.getKey(any(), any()) } returns rsaKeyPair.private
+        answers = listOf(
+            { rsaKeyPair },
+            { throw StrongBoxUnavailableException() },
+            { rsaKeyPair },
+        )
+
+        ReflectionHelpers.setStaticField(Build.VERSION::class.java, "SDK_INT", Build.VERSION_CODES.R)
+        try {
+            keystoreManager.generateRSAEncryptionKey("recorded", 2048)
+            assertEquals(KeySecurityLevel.STRONGBOX, keystoreManager.generalKeySecurityLevel("recorded"))
+
+            // The same id again, now made by the fallback: the earlier record goes.
+            keystoreManager.generateRSAEncryptionKey("recorded", 2048)
+            assertEquals(KeySecurityLevel.TEE, keystoreManager.generalKeySecurityLevel("recorded"))
+        } finally {
+            ReflectionHelpers.setStaticField(Build.VERSION::class.java, "SDK_INT", originalSdkInt)
+        }
     }
 }
