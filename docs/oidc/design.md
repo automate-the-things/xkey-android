@@ -1,16 +1,16 @@
 # OIDC design
 
-> **Status: PLANNED** · Last verified: 2026-12-02
-> The phone's roles in the xkey desktop's OIDC logins. Of it, the app holds only the check of a DPoP proof's signing input.
+> **Status: REFERENCE** · Scope: the phone's roles in the xkey desktop's OIDC logins · Last verified: 2026-12-23
 
 ## Summary
 
 The phone does not store refresh tokens for the desktop, does not export them
-to it, and does not run an OIDC client on the desktop's behalf. It helps in two
-ways instead: it is the user's passkey when they sign in at the identity
-provider (O1), and it can hold a non-exportable StrongBox key that signs DPoP
-proofs when the desktop refreshes (O3, after the desktop change O2). Phone-gated
-refresh (O4) is an option to build only on demand.
+to it, and does not run an OIDC client on the desktop's behalf. Its two roles
+are the user's passkey when they sign in at the identity provider (O1,
+planned), and the holder of a non-exportable StrongBox key that signs DPoP
+proofs when the desktop refreshes (O3, in progress; it needs the planned
+desktop change O2). Phone-gated refresh (O4) is planned, to build only on
+demand.
 
 The app has no OIDC or OAuth client code, and nothing in it calls an
 OIDC-protected API. Its only DPoP code is `DpopProofInput`, the proof check
@@ -55,8 +55,8 @@ for the desktop ([fido2-phone-backend](../fido2-phone-backend/architecture.md)).
 Signing in at the identity provider with the phone's passkey, over the hybrid
 (BLE) flow from the desktop browser, gives phishing-resistant authentication
 with no OIDC code on the phone. The identity provider's own session and refresh
-rules then apply. O1 is documentation only: set-up steps per provider, and what
-the user sees.
+rules then apply. O1 is planned and is documentation only: set-up steps per
+provider, and what the user sees.
 
 The passkey provider answers only a caller on its browser allowlist
 ([origin checks](../passkey-provider/architecture.md#origin-checks)). The list
@@ -69,12 +69,12 @@ DPoP (RFC 9449) binds a public client's refresh token to a key: redeeming it
 needs a fresh proof signed by that key. If the key cannot leave hardware, a
 stolen refresh token is useless.
 
-- **O2 (desktop).** The desktop's DPoP code signs through a generic signer
-  instead of a concrete software key, and gains a TPM-held DPoP key on the
-  desktop. O3 depends on this change.
-- **O3 (both).** The desktop keeps the refresh token; the DPoP key is a
-  non-exportable StrongBox P-256 key on the phone. Each proof is one
-  `local.sign` over the JWS signing input, with user verification as the
+- **O2 (desktop).** Planned desktop work: the desktop's DPoP code is to sign
+  through a generic signer instead of a concrete software key, and to gain a
+  TPM-held DPoP key on the desktop. O3 depends on this change.
+- **O3 (both).** The intended design: the desktop keeps the refresh token; the
+  DPoP key is a non-exportable StrongBox P-256 key on the phone. Each proof is
+  one `local.sign` over the JWS signing input, with user verification as the
   enterprise policy sets it; the desktop converts the DER signature to the raw
   `r || s` form JWS needs.
 
