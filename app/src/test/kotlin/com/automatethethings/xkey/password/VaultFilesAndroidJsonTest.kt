@@ -54,6 +54,27 @@ class VaultFilesAndroidJsonTest {
         refused("not UTF-8", whole.clone().also { it[label] = 0xff.toByte() })
         refused("cut short", whole.copyOf(whole.size - 1))
         refused("empty", ByteArray(0))
+        val text = String(whole, Charsets.UTF_8)
+        val fields = listOf(
+            "\"label\":\"example label\"",
+            "\"label\":\"another label\"",
+            "\"l\\u0061bel\":\"another label\"",
+            "\"extra\":{\"a\":1,\"a\":2}",
+            "\"extra\":[{\"a\":{\"b\":1,\"b\":1}}]",
+            // Not JSON, though Android's parser takes them.
+            "\"extra\"=1",
+            "\"extra\"=>1",
+            "\"extra\":1;\"more\":1",
+            "\"extra\":'a:b'",
+            "\"extra\":a",
+            "\"extra\":0x1",
+            "\"extra\":1/* : */",
+            "extra:1"
+        )
+        // The first object is the record, in both files.
+        for (field in fields) refused("with $field", text.replaceFirst("{", "{$field,").toByteArray())
+        file.writeText(text.replaceFirst("{", "{\"extra\":[{\"a\":-1.5e3},{\"a\":[true,false,null,{}]}] ,"))
+        assertEquals(listOf("example label"), runBlocking { labels() })
         for (tail in listOf("", "\n", " \t\r\n")) {
             file.writeBytes(whole + tail.toByteArray())
             assertEquals(listOf("example label"), runBlocking { labels() })
@@ -65,11 +86,17 @@ class VaultFilesAndroidJsonTest {
         assertFalse(RuntimeException::class.java.isAssignableFrom(JSONException::class.java))
     }
 
+    /** A keyring record of a new factor, labelled [label]. */
+    private suspend fun VaultKeyring.record(label: String) = wrapRecovery(ByteArray(32), ByteArray(32))
+        .run { VaultFactorRecord(id, type, label, createdAt, key, salt, wrappedDek) }
+
+    private fun factor(label: String) =
+        PasswordVaultFactorRecord("factor-1", "passphrase", label, 5, ByteArray(16), ByteArray(32))
+
     @Test
     fun `a keyring record is read whole or not at all`() = runBlocking {
         val keyring = VaultKeyring(folder.root, "tenant-a", "ab".repeat(32))
-        val record = keyring.wrapRecovery(ByteArray(32), ByteArray(32))
-            .run { VaultFactorRecord(id, type, "example label", createdAt, key, salt, wrappedDek) }
+        val record = keyring.record("example label")
         keyring.put(record)
 
         assertStrict(File(folder.root, "${"ab".repeat(32)}/${record.id}.json")) { keyring.list().map { it.label } }
@@ -78,8 +105,21 @@ class VaultFilesAndroidJsonTest {
     @Test
     fun `the factor file is read whole or not at all`() = runBlocking {
         val store = FilePasswordVaultFactorStore(folder.root)
-        store.add(PasswordVaultFactorRecord("factor-1", "passphrase", "example label", 5, ByteArray(16), ByteArray(32)))
+        store.add(factor("example label"))
 
         assertStrict(File(folder.root, "factors.json")) { store.list().map { it.label } }
+    }
+
+    @Test
+    fun `a label may hold what JSON is made of`() = runBlocking {
+        for (label in listOf("a:b", "{\"a\":1,\"a\":2}", "it's", "\\\"", "ends in \\", "\\u003a", "é // # = ; \n")) {
+            val keyring = VaultKeyring(folder.newFolder(), "tenant-a", "ab".repeat(32))
+            keyring.put(keyring.record(label))
+            assertEquals(label, keyring.list().single().label)
+
+            val store = FilePasswordVaultFactorStore(folder.newFolder())
+            store.add(factor(label))
+            assertEquals(label, store.list().single().label)
+        }
     }
 }

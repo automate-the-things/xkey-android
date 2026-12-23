@@ -78,8 +78,9 @@ internal object VaultFiles {
     /**
      * The JSON object that is all of [file].
      *
-     * @throws IOException if the file cannot be read or holds anything else.
-     *   The message carries nothing of the content.
+     * @throws IOException if the file cannot be read or holds anything else,
+     *   or if an object in it, at any depth, names a field twice. The message
+     *   carries nothing of the content.
      */
     fun readObject(file: Path): JSONObject =
         readValue(file) as? JSONObject ?: throw IOException("vault file is not a JSON object")
@@ -96,7 +97,7 @@ internal object VaultFiles {
         }
         // The parser takes a NUL for the end of the text.
         if ('\u0000' in text) throw IOException("vault file holds a NUL character")
-        return try {
+        val value = try {
             val tokener = JSONTokener(text)
             val value = tokener.nextValue()
             // nextClean() would pass over a comment on Android.
@@ -108,9 +109,54 @@ internal object VaultFiles {
             // The parser's message quotes the file: leave it out.
             throw IOException("vault file is not JSON")
         }
+        // Android's parser keeps the last value of a name that is there twice.
+        if (writtenNames(text) != keptNames(value)) throw IOException("vault file names a field twice")
+        return value
+    }
+
+    /**
+     * How many field names [text], which a parser took, holds: one for each
+     * `:` outside a string.
+     *
+     * @throws IOException if there is anything outside the strings that is not
+     *   JSON. Android's parser also takes comments, `=` for `:`, and strings
+     *   without quotes or in single ones, which would make the count wrong.
+     */
+    private fun writtenNames(text: String): Int {
+        var names = 0
+        var at = 0
+        while (at < text.length) {
+            val start = at++
+            when (text[start]) {
+                '"' -> {
+                    while (at < text.length && text[at] != '"') at += if (text[at] == '\\') 2 else 1
+                    at++
+                }
+                ':' -> names++
+                in JSON_PUNCTUATION, in JSON_WHITESPACE -> Unit
+                else -> {
+                    while (at < text.length && text[at] !in JSON_PUNCTUATION && text[at] !in JSON_WHITESPACE) at++
+                    val literal = text.substring(start, at)
+                    if (literal !in JSON_LITERALS && !JSON_NUMBER.matches(literal)) {
+                        throw IOException("vault file is not strict JSON")
+                    }
+                }
+            }
+        }
+        return names
+    }
+
+    /** How many fields the objects in [value] have, at every depth. */
+    private fun keptNames(value: Any?): Int = when (value) {
+        is JSONObject -> value.length() + value.keys().asSequence().sumOf { keptNames(value.opt(it)) }
+        is JSONArray -> (0 until value.length()).sumOf { keptNames(value.opt(it)) }
+        else -> 0
     }
 
     private const val JSON_WHITESPACE = " \t\r\n"
+    private const val JSON_PUNCTUATION = "{}[],:"
+    private val JSON_LITERALS = setOf("true", "false", "null")
+    private val JSON_NUMBER = Regex("""-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][-+]?[0-9]+)?""")
 }
 
 /** A stored factor's [field] is at fault. The message names it, never its value. */
