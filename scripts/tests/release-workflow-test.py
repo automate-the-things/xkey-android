@@ -595,6 +595,11 @@ class CiReleaseCheckTest(unittest.TestCase):
             (".github/workflows/release-on-push.yml", True),
             ("Makefile", True),
             ("scripts/release-check.sh", True),
+            ("scripts/release-version.sh", True),
+            ("scripts/release-bundle-verify.sh", True),
+            ("scripts/tool-pins.sh", True),
+            ("scripts/release-version-test.sh", False),
+            ("scripts/release-bundle-verify-test.sh", False),
             ("app/build.gradle.kts", True),
             ("build.gradle.kts", True),
             ("settings.gradle.kts", True),
@@ -622,9 +627,32 @@ class CiReleaseCheckTest(unittest.TestCase):
         self.assertNotIn("secrets.", step)
         self.assertNotIn("XKEY_", step)
 
+    def test_bundletool_is_fetched_before_release_check(self):
+        build = self.workflow.split("\n  build:\n", 1)[1].split("\n  unit-tests:\n", 1)[0]
+        before, check = build.split("      - name: make release-check\n", 1)
+        self.assertIn("      - name: Fetch the pinned bundletool\n", before)
+        fetch = before.split("      - name: Fetch the pinned bundletool\n", 1)[1].split("\n\n", 1)[0]
+        condition = re.compile(r"^        if: .+$", re.M)
+        self.assertEqual(condition.search(fetch).group(0), condition.search(check).group(0))
+        self.assertNotIn("secrets.", fetch)
+        self.assertNotIn("XKEY_", fetch)
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            (repo / "scripts").mkdir()
+            (repo / "scripts/tool-pins.sh").write_text("BUNDLETOOL_VERSION=9.8.7\nBUNDLETOOL_SHA256=pinned\n")
+            (repo / "build/docker/devcontainer").mkdir(parents=True)
+            stub(repo / "build/docker/devcontainer/fetch.sh", 'printf "%s\\n" "$@" > fetched\necho jar > "$2"\n')
+            result = run_bash(step_script(build, "Fetch the pinned bundletool"), cwd=repo)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual((repo / "fetched").read_text().splitlines(), [
+                "https://github.com/google/bundletool/releases/download/9.8.7/bundletool-all-9.8.7.jar",
+                "build/release-check-tools/bundletool-all-9.8.7.jar",
+                "pinned",
+            ])
+
 
 class ReleaseCheckApksignerTest(unittest.TestCase):
-    """scripts/release-check.sh against stub SDK trees: the apksigner lookup order and its failures."""
+    """scripts/release-check.sh against stub SDK trees: the apksigner lookup order, its failures and the bundle's refusals."""
 
     KEYTOOL = textwrap.dedent("""\
         mode=$1; shift
@@ -634,7 +662,17 @@ class ReleaseCheckApksignerTest(unittest.TestCase):
         done
         case $mode in -genkeypair) echo store > "$ks" ;; -exportcert) echo cert > "$file" ;; esac
         """)
-    GRADLE = "mkdir -p app/build/outputs/apk/release\necho apk > app/build/outputs/apk/release/app-release.apk\n"
+    GRADLE = textwrap.dedent("""\
+        mkdir -p app/build/outputs/apk/release app/build/outputs/bundle/release
+        echo apk > app/build/outputs/apk/release/app-release.apk
+        echo aab > app/build/outputs/bundle/release/app-release.aab
+        """)
+    # The code of the script's default tag, v0.1.1-alpha. The real verifier is
+    # covered by scripts/release-bundle-verify-test.sh.
+    BUNDLE_VERIFY = textwrap.dedent("""\
+        echo versionCode=1001000
+        echo "signer=$(sha256sum build/release-check/throwaway.der | cut -d' ' -f1)"
+        """)
     APKSIGNER = textwrap.dedent("""\
         if [ "$1" = --version ]; then echo 0.9; exit 0; fi
         echo "Signer #1 certificate SHA-256 digest: $(sha256sum build/release-check/throwaway.der | cut -d' ' -f1)"
@@ -647,12 +685,18 @@ class ReleaseCheckApksignerTest(unittest.TestCase):
         self.addCleanup(subprocess.run, ["rm", "-rf", str(self.tmp)], check=False)
         scripts = self.tmp / "repo/scripts"
         scripts.mkdir(parents=True)
-        for name in ("release-check.sh", "tool-pins.sh"):
+        for name in ("release-check.sh", "release-version.sh", "tool-pins.sh"):
             (scripts / name).write_text((ROOT / "scripts" / name).read_text())
-        (scripts / "release-check.sh").chmod(0o755)
+        for name in ("release-check.sh", "release-version.sh"):
+            (scripts / name).chmod(0o755)
+        self.bundle_verify = scripts / "release-bundle-verify.sh"
+        stub(self.bundle_verify, self.BUNDLE_VERIFY)
+        self.bundletool = self.tmp / "bundletool.jar"
+        self.bundletool.write_bytes(BUNDLETOOL_FIXTURE)
         self.bin = self.tmp / "bin"
         self.bin.mkdir()
         stub(self.bin / "keytool", self.KEYTOOL)
+        stub(self.bin / "jarsigner", "exit 0\n")
         stub(self.tmp / "gradle", self.GRADLE)
         self.sdk = self.tmp / "sdk"
 
@@ -667,10 +711,11 @@ class ReleaseCheckApksignerTest(unittest.TestCase):
 
     def run_check(self, **env):
         base = {k: v for k, v in os.environ.items()
-                if k not in ("ANDROID_HOME", "ANDROID_SDK_ROOT", "APKSIGNER", "RELEASE_CHECK_OMIT")
+                if k not in ("ANDROID_HOME", "ANDROID_SDK_ROOT", "APKSIGNER", "BUNDLETOOL",
+                             "RELEASE_CHECK_OMIT", "RELEASE_CHECK_TAG")
                 and not k.startswith("XKEY_")}
         base.update(PATH=f"{self.bin}:/usr/bin:/bin", GRADLE=str(self.tmp / "gradle"),
-                    ANDROID_HOME=str(self.sdk))
+                    ANDROID_HOME=str(self.sdk), BUNDLETOOL=str(self.bundletool))
         base.update(env)
         return subprocess.run([str(self.tmp / "repo/scripts/release-check.sh")], env=base,
                               capture_output=True, text=True, timeout=30)
@@ -751,6 +796,23 @@ class ReleaseCheckApksignerTest(unittest.TestCase):
         result = self.run_check()
         self.assert_fails(result, "--version failed")
         self.assertIn("no java on PATH", result.stderr)
+
+    def assert_bundle_refused(self, body, message):
+        self.build_tools(self.pinned)
+        stub(self.bundle_verify, body)
+        result = self.run_check()
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn(message, result.stderr)
+        self.assertNotIn("signed by the throwaway certificate", result.stdout)
+
+    def test_bundle_signer_must_be_the_apk_signer(self):
+        other = "0" * 64
+        self.assert_bundle_refused(f"echo versionCode=1001000\necho signer={other}\n",
+                                   f"app-release.aab is signed by certificate '{other}', not the throwaway")
+
+    def test_bundle_version_code_must_be_the_tags(self):
+        self.assert_bundle_refused(self.BUNDLE_VERIFY.replace("1001000", "1001001"),
+                                   "app-release.aab has versionCode '1001001', not 1001000 from v0.1.1-alpha")
 
 
 class ToolchainImageTest(unittest.TestCase):
