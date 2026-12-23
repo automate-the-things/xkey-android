@@ -60,7 +60,10 @@ internal object VaultFiles {
      * Stores [content] in [file], through [temporary] beside it: a crash
      * leaves the old file or the new one, and once this returns the new one is
      * durable. If the last step, the directory's sync, fails, the new file is
-     * already in place.
+     * already in place. If anything fails before that, the old file stays,
+     * [temporary] is deleted and the directory synced, so that it does not come
+     * back after a power loss. The caller gets the first failure; one of that
+     * clean-up is among its suppressed exceptions.
      */
     fun replace(file: Path, temporary: Path, content: ByteArray, syncDirectory: (Path) -> Unit) {
         try {
@@ -69,8 +72,13 @@ internal object VaultFiles {
                 out.fd.sync()
             }
             Files.move(temporary, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
-        } finally {
-            Files.deleteIfExists(temporary)
+        } catch (failure: Throwable) {
+            try {
+                if (Files.deleteIfExists(temporary)) syncDirectory(file.parent)
+            } catch (cleanUp: Throwable) {
+                failure.addSuppressed(cleanUp)
+            }
+            throw failure
         }
         syncDirectory(file.parent)
     }
