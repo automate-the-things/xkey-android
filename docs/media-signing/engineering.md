@@ -14,11 +14,32 @@ stateDiagram-v2
     Observing --> Signing: MediaStore change for an unsigned URI
     Signing --> Observing: Signed, skipped, or failed (logged)
     Observing --> Stopped: Switched off (stopService) or onDestroy
+    Observing --> Paused: Daily time limit (onTimeout)
+    Signing --> Paused: Daily time limit (onTimeout)
+    Stopped --> Paused: Foreground start refused
+    Paused --> CatchingUp: Unlocked app in the foreground
+    CatchingUp --> Observing: Missed captures handled
+    Paused --> Stopped: Switched off
 ```
 
 The service uses `CoroutineScope(SupervisorJob() + Dispatchers.IO)`. Each
 change event starts its own job, so several captures in a burst are hashed
 and signed at the same time. `onDestroy` cancels all of them.
+
+The service also observes new captures while it catches up.
+
+## Limits
+
+| Limit | Value |
+|-------|-------|
+| `dataSync` running time | 6 hours in 24 hours for the whole app, on Android 15 and later. The system sets it, and resets it when the user brings the app to the foreground |
+| Pause time | 30 seconds before the oldest capture in flight, or before the limit (`EVENT_LAG_MS`), because a change event arrives after its row is added |
+| Catch-up query | 200 items (`CATCH_UP_PAGE`), repeated until none are left |
+| Catch-up signing | 4 items at a time (`CATCH_UP_PARALLEL`) |
+
+During a pause nothing is signed until the user opens and unlocks xKey. The
+pause and the catch-up are described in
+[architecture.md](architecture.md#pause-and-resume).
 
 ## Change events
 
@@ -115,6 +136,14 @@ ignored, and writing a signature replaces whatever comment the photo had.
 | `signPhotos` | `sign_photos` | `true` |
 | `signVideos` | `sign_videos` | `true` |
 
+The same file keeps two times, in epoch milliseconds. Turning auto-sign off
+removes both.
+
+| Key | Meaning |
+|-----|---------|
+| `paused_since` | Signing is paused, and captures added since then may be unsigned. Absent when signing is not paused |
+| `signed_up_to` | Captures added before then were handled. A refused restart by the system pauses from here |
+
 Turning `autoSignEnabled` on or off writes a settings-changed audit entry
 (`mediaAutoSign`). The other three are saved without one.
 
@@ -155,6 +184,17 @@ them at run time.
 | Text | "Auto-signing new photos and videos" |
 | Ongoing | Yes |
 | Tap | Opens the app's launcher activity |
+
+While signing is paused, this one takes its place on the same channel:
+
+| Property | Value |
+|----------|-------|
+| Notification ID | 2003 |
+| Title | "Media Signing Paused" |
+| Text | "Auto-signing is paused. Open xKey to resume it and sign what it missed." |
+| Ongoing | No |
+| Tap | Opens the app's launcher activity |
+| Removed | When the service runs again, or auto-sign is turned off |
 
 ## Audit events
 
