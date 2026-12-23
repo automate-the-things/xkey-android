@@ -33,13 +33,14 @@
 # appended: v0.1.0-alpha -> v0.1.1-alpha, v0.2.0 -> v0.2.1-alpha. PATCH 999
 # rolls over to the next MINOR and MINOR 99 to the next MAJOR, the limits of
 # scripts/release-version.sh; a tag that script refuses is not created and
-# fails the run. With no v* tag yet the first one is RELEASE_BASE-alpha. A commit whose CI ended after a
-# newer commit was tagged gets vX.Y.Z-alpha.N, from the nearest alpha tag
-# before it, where N is its distance from vX.Y.Z-alpha on main, so that older
-# code gets a lower versionCode than newer code. When there is no such number
-# (the nearest tag is not an alpha, N is over 899 or taken) the commit stays
-# untagged, with a warning: the newer tag covers it. A tag is created through
-# the API, which refuses a tag that already exists: a tag is never moved.
+# fails the run. With no v* tag yet the first one is RELEASE_BASE-alpha. A
+# commit whose CI ended after a newer commit was tagged gets vX.Y.Z-alpha.N,
+# from the nearest alpha tag before it, where N is its distance from
+# vX.Y.Z-alpha on main, so that older code gets a lower versionCode than newer
+# code. When there is no such number (the nearest tag is not an alpha, N is
+# over 899 or taken) the commit stays untagged, with a warning: the newer tag
+# covers it. A tag is created through the API, which refuses a tag that already
+# exists: a tag is never moved.
 #
 # A tag created with GITHUB_TOKEN starts no workflow, so release.yml does
 # not also run from the tag push; the explicit dispatch is its only start.
