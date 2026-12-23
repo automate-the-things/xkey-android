@@ -7,7 +7,7 @@
 # Castle (SignalKat.java).
 #
 # usage: signal-jni-kat.sh <argon2-13.1.aar> <work-dir>
-# Needs: x86_64 Linux with glibc, gcc, unzip, a JDK (javac, java).
+# Needs: x86_64 Linux with glibc, gcc, unzip, jq, a JDK (javac, java).
 set -euo pipefail
 
 AAR_SHA256=0f686ccff0d4842bfcc74d92e8dc780a5f159b9376e37a1189fabbcdac458bef
@@ -33,32 +33,46 @@ gcc -std=gnu11 -O1 -fPIC -shared -fno-builtin -Wl,-soname,libc.so \
 for lib in libm.so libdl.so libstdc++.so; do
     : | gcc -x c -shared -fPIC -Wl,-soname,$lib - -o "$work/shim/$lib"
 done
-javac -d "$work/classes" -cp "$work/aar/classes.jar" "$here/SignalKat.java"
+# The fixture decoder refuses malformed hex before any record is checked.
+"$here/kat-hex-test.sh" "$work"
+javac -d "$work/classes" -cp "$work/aar/classes.jar" "$here/SignalKat.java" "$here/KatHex.java"
 
 kat() {
     LD_LIBRARY_PATH="$work/shim" java -Djava.library.path="$work/native" \
         -cp "$work/classes:$work/aar/classes.jar" SignalKat "$1" "$2"
 }
 
+# Every PIN and passphrase record in the committed fixture, checked against
+# its own tag: the file the unit tests read, not a copy of it.
+vectors="$here/../../app/src/test/resources/argon2-kat/vectors.json"
+records=$(jq -r '.vectors[]
+    | select(.kind == "pin" or .kind == "passphrase")
+    | [.name, .inputUtf8Hex, .salt, .tag, .iterations, .memoryKiB, .parallelism, .tagLength]
+    | @tsv' "$vectors")
+if [ -z "$records" ]; then
+    echo "FAIL no pin or passphrase records in $vectors" >&2
+    exit 1
+fi
+
 fail=0
-check() {
-    local name=$1 input=$2 salt=$3 want=$4 got
-    got=$(kat "$input" "$salt")
+while IFS=$'\t' read -r name input salt want iterations memory lanes length; do
+    # SignalKat derives with the stored parameters only.
+    if [ "$iterations/$memory/$lanes/$length" != "3/65536/4/32" ]; then
+        echo "FAIL $name: parameters $iterations/$memory/$lanes/$length, SignalKat derives 3/65536/4/32"
+        fail=1
+        continue
+    fi
+    # SignalKat refuses an input or salt that is not whole hex bytes.
+    if ! got=$(kat "$input" "$salt" </dev/null); then
+        echo "FAIL $name: SignalKat refused the record (see above)"
+        fail=1
+        continue
+    fi
     if [ "$got" = "$want" ]; then
         echo "ok   $name"
     else
         echo "FAIL $name: signal $got, fixture $want"
         fail=1
     fi
-}
-
-check pin-6-ascii 323436383130 000102030405060708090a0b0c0d0e0f \
-    79b13e4a82ebbba314b30645a7b2c994fff6c26598937616d12eb87e118440ee
-check pin-63-utf8 "4772c3bcc39f652de282ac2d$(printf '37%.0s' $(seq 1 51))" \
-    f0efeeedecebeae9e8e7e6e5e4e3e2e1 \
-    b9b4dcb0323e8fb85ebc4b4046122854d4ea73dc2a1bb247d9a1a0676f0285d0
-check vault-passphrase \
-    636f727265637420686f727365206261747465727920737461706c6520e29c93207661756c74 \
-    a5a5a5a5a5a5a5a55a5a5a5a5a5a5a5a \
-    f0e753968b612bf34041cbb0e7236773f1f6e9a9f2a10a1c172b3e6b79790a9d
+done <<<"$records"
 exit $fail
