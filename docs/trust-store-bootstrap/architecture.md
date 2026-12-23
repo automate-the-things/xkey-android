@@ -60,7 +60,9 @@ Bootstrap runs only when the user starts it:
   `BootstrapSettingsRepository.deriveSettingsFromUrl(url)`, which stores the
   server address of all four methods and leaves the other settings as they
   are. A URL that is not http or https with a host is refused and nothing is
-  saved. The URL is then saved as the XKMS endpoint (`updateXkmsEndpoint`),
+  saved. Derived web addresses always use https, even when the URL is http.
+  The Noise port is 8445 when the URL's port is 443 or absent, otherwise the
+  URL's port plus 2. The URL is then saved as the XKMS endpoint (`updateXkmsEndpoint`),
   before `BootstrapClient(settings).fetchCABundle()` runs. Each certificate
   goes to `importCertificate` with the label `Bootstrap (<method displayName>)`;
   one that is refused is left out of the imported count.

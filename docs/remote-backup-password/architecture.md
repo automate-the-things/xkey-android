@@ -19,6 +19,9 @@ and the caller's `CharArray` before each call returns, on success, error,
 timeout or cancellation. Request parameters are not logged. `remote.listBackups`
 carries no password.
 
+The steps for the user are in the
+[administrator guide](../enterprise-policy/user.md#backup).
+
 ## Components
 
 Paths are relative to `app/src/main/kotlin/com/automatethethings/xkey/`.

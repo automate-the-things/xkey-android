@@ -48,6 +48,22 @@ Each credential is taken from the file when present and non-blank, otherwise
 from the environment, so the two sources can be mixed per key; the file wins
 where both are set.
 
+## Creating the keystore
+
+Create the keystore once and keep a backup of the file and its password. Android
+refuses an update signed with a different certificate. Run this at the repository
+root; the key algorithm, size and validity are an example, and the build does not
+check them:
+
+```bash
+keytool -genkeypair -storetype PKCS12 -keystore release.jks -alias xkey \
+  -keyalg RSA -keysize 4096 -validity 10000
+```
+
+`keytool` is part of the JDK and asks for the password. A PKCS12 keystore uses
+one password, so `storePassword` and `keyPassword` are the same. `keyAlias` is
+the `-alias` value.
+
 ## Release workflow
 
 `release.yml` runs on a pushed `v*-alpha*` tag or on a manual dispatch, and

@@ -2,6 +2,8 @@
 
 > **Status: REFERENCE** · Scope: index of the folders in `docs/` · Last verified: 2026-12-23
 
+To install, build or pair the app, start with the [project README](../README.md).
+
 [SPEC.md](SPEC.md) is the requirements contract: every feature, its status and
 its folder. Most folders below are named after a SPEC feature; `app-lock`,
 `enterprise-policy` and `oidc` each hold a group of features. `architecture.md`

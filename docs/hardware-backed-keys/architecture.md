@@ -112,7 +112,7 @@ is not named and the request is refused. A FIDO2 key is never EdDSA:
 stateDiagram-v2
     [*] --> Generation: generateKeyForAlgorithm()
     Generation --> Active: Key stored in Keystore
-    Active --> InUse: signWithAlgorithm() / performECDH()
+    Active --> InUse: sign() / performECDH()
     InUse --> Active: Operation complete
     Active --> Exported: getPublicKeyDER() / getPublicKeyPEM()
     Exported --> Active: Public key only
@@ -147,10 +147,20 @@ by the real sign-in, for example) need one prompt, not two.
 `generateSymmetricKey` and `generateHMACKey` default to -1 (no
 authentication).
 
+`local.generateKey` refuses per-operation authentication (`0`) for
+non-exportable AES, HMAC and RSA encryption keys with `INVALID_PARAMS`, before
+any prompt.
+
 ## Signing flow
 
-Every prompted signature goes through `KeystoreManager.signWithPrompt`. A key
-with a time window (`authDurationSeconds > 0`) cannot be bound to a
+`KeystoreManager.sign` and `signApprovedWithPrompt` prompt through
+`signWithPrompt`. Requests from a desktop prompt through
+`BiometricActivityLauncher`: a time-window key with `requestAuthentication` and
+then `signApproved`, a per-operation key with a prompt bound to its
+`Signature`. The original `sign` method uses `KeystoreManager.sign` when there
+is no launcher.
+
+A key with a time window (`authDurationSeconds > 0`) cannot be bound to a
 `CryptoObject`, so the user authenticates first. `signApproved` then rereads
 the key under the alias and signs only if its public key is still the one
 selected before the prompt. A per-operation key (0) is initialised
@@ -160,8 +170,14 @@ Devices refuse an auth-bound key in two ways. Most throw
 `UserNotAuthenticatedException` from `initSign`; some accept the init and fail
 only at `sign()` with a `KeyStoreException` whose error code is
 `ERROR_USER_AUTHENTICATION_REQUIRED` (API 33+). `requiresUserAuthentication`
-recognises both, and either one leads to the prompt rather than an error.
-The diagram shows a key with a time window.
+recognises both. `sign` and `signApprovedWithPrompt` prompt on either refusal.
+`signWithoutBiometric`, `signWithAlgorithm` and `signApproved` throw
+`BiometricRequiredException` instead. `local.sign` then answers
+`BIOMETRIC_FAILED` and does not prompt: this happens when the key's window has
+lapsed and the request asks for no verification, or the session already counts
+as verified.
+
+The diagram shows `sign` with a key that has a time window.
 
 ```mermaid
 sequenceDiagram
@@ -170,7 +186,7 @@ sequenceDiagram
     participant KS as Android Keystore
     participant BIO as Biometric Prompt
 
-    App->>KM: signWithAlgorithm(keyId, data, algorithm)
+    App->>KM: sign(credentialId, dataHash)
     KM->>KS: getKey(alias)
     KS-->>KM: PrivateKey reference
     KM->>KS: Signature.initSign(privateKey)
@@ -219,10 +235,13 @@ graph LR
 
 `KeystoreManager.isStrongBoxAvailable` checks
 `PackageManager.FEATURE_STRONGBOX_KEYSTORE`. Among general
-keys only P-256 and RSA 2048 ask for StrongBox, and any generation failure
-falls back to the TEE. P-384, P-521, larger RSA moduli, Ed25519, AES and HMAC
-keys never ask for it, because StrongBox does not guarantee them.
-FIDO2 credentials ask for StrongBox too.
+keys P-256, RSA 2048 and hardware ML-DSA ask for StrongBox. ML-DSA asks only
+when the device makes its parameter set there, and falls back to the TEE only
+when the device makes the set there too. P-256 and RSA 2048 fall back to the
+TEE on any StrongBox failure. P-384, P-521, larger RSA moduli, Ed25519, AES and
+HMAC keys never ask for it, because StrongBox does not guarantee them.
+FIDO2 credentials ask for StrongBox too. A FIDO2 credential falls back only
+when StrongBox reports itself unavailable; any other failure is an error.
 
 The `securityLevel` that `generateKey` and `local.generateKey` report, and the
 `strongBoxBacked` flag those handlers store with the key, come from the
@@ -327,11 +346,11 @@ A paired desktop drives these keys over the Noise session with the methods in
 
 | Method | Does |
 |--------|------|
-| `local.generateKey` | Creates an EC, RSA, AES, HMAC or ML-DSA key (ML-DSA takes an optional `keyBacking`: `hardware` or `software`), or an exportable software key; returns `publicKeyDer` and `securityLevel` |
-| `local.sign` | Signs with an EC, RSA or ML-DSA key (pure ML-DSA) |
+| `local.generateKey` | Creates an EC, RSA, Ed25519 (API 33+), AES, HMAC or ML-DSA key (ML-DSA takes an optional `keyBacking`: `hardware` or `software`), or an exportable software key; returns `publicKeyDer` and `securityLevel` |
+| `local.sign` | Signs with an EC, RSA, Ed25519 or ML-DSA key (pure ML-DSA). A passkey is refused with `OPERATION_DENIED`; it signs only FIDO2 assertions |
 | `local.decrypt` | RSA-OAEP decryption |
 | `local.symmetricEncrypt`, `local.symmetricDecrypt` | AES-GCM with an AES key |
-| `local.hmac` | HMAC-SHA256 or HMAC-SHA512 |
+| `local.hmac` | HMAC-SHA256, HMAC-SHA384 or HMAC-SHA512, by the key's algorithm |
 | `local.ecdh` | ECDH with an EC key (API 31+) |
 | `local.getPublicKey` | Public key as DER, PEM, SSH or COSE (ML-DSA: DER or PEM only) |
 | `local.listKeys`, `local.getKeyInfo` | Key metadata |
@@ -340,6 +359,10 @@ A paired desktop drives these keys over the Noise session with the methods in
 | `local.attestKey` | Keystore attestation chain for a key |
 | `local.attestDevice` | Device attestation (see `docs/device-attestation/`) |
 | `local.getCapabilities` | Algorithms, the hardware-backed ML-DSA sets (`hardwareAlgorithms`), StrongBox, biometrics, ECDH, export formats and key count |
+
+For `local.generateKey` the phone prompts before it creates the key only when
+the request sets `requireUserVerification` and verification is not disabled in
+the phone's settings.
 
 The base protocol also keeps the original `generateKey`, `sign`,
 `deleteKey`, `listKeys` and `getInfo` methods for FIDO2 credentials.
@@ -1080,3 +1103,5 @@ only for a request that names no connection.
 | `KEY_NOT_FOUND` | No key with that `keyId` |
 | `OPERATION_DENIED` | Widening on a session with no confirmed peer, the policy changed while the prompt was up, or the key was replaced under the same `keyId` |
 | `BIOMETRIC_FAILED` | Widening with no biometric prompt available, or the owner cancels or fails it; the stored policy is unchanged |
+| `OPERATION_DENIED` | The enterprise policy forbids the sharing policy; checked before any prompt and again at the write |
+| `INTERNAL_ERROR` | The change could not be stored ("Key policy not stored; the change was refused") |

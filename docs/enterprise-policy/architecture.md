@@ -171,11 +171,12 @@ no key is pinned.
 
 ## What it locks
 
-Each phone field has a `lock_*` partner where the user would otherwise choose.
-The phone needs no `lock_*` key to apply a field. When a field is locked, the
-matching Settings control shows the enforced value, is disabled and carries
-the line "Set by your organisation". A refused write or operation throws
-`PolicyLockedException` and is audited; over the wire it is `OPERATION_DENIED`.
+The phone needs no `lock_*` key to apply a field. Settings disables the controls
+for user verification, attestation, new devices, native USB and the TCP server
+when the policy decides them, and shows "Set by your organisation". The app lock
+section is described in [app-lock](../app-lock/architecture.md). A refused write
+or operation throws `PolicyLockedException` and is audited; over the wire it is
+`OPERATION_DENIED`.
 
 | Area | Fields | Effect on the phone |
 |---|---|---|
@@ -287,9 +288,9 @@ event; a gate refusal is not (one log line per transition). A policy with
 goes through one serialized entry, and the service stops the server as it is
 destroyed.
 
-T2 is planned desktop work that makes the desktop side explicit: a
-`phone.tcp_transport_enabled` key (default false) or an `--enable-tcp` flag is
-to be required, with `phone_allow_tcp_transport` and
+T2 is in progress. The phone part is built; the desktop part is left. It makes
+the desktop side explicit: a `phone.tcp_transport_enabled` key (default false) or
+an `--enable-tcp` flag is to be required, with `phone_allow_tcp_transport` and
 `lock_phone_transport_policy` in the policy. No default changes.
 
 ### Native USB: off by default, the supported cable transport
