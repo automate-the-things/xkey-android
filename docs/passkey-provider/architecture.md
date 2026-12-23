@@ -68,7 +68,6 @@ All paths are under `app/src/main/kotlin/com/automatethethings/xkey/credential/`
 8. It inserts the `credential_metadata` row (if that fails, the key is
    deleted) and a `keys` row with `key_type` `fido2`, `biometricRequired` true
    only when the key really is auth-bound, `exportable` and `shareable` false.
-   `strongBoxBacked` in that row says whether the device has StrongBox.
    A failed `keys` insert is logged and ignored.
 9. It audits the registration (`AuditLogger.logFido2Registration`) and answers
    a `none` attestation: a zero AAGUID, the flags UP, AT and UV (UV only when
@@ -150,8 +149,7 @@ the caller supplied `clientDataHash`. The caller must have an origin that
 an app that is not on the browser list is refused.
 `RelyingPartyOrigin.isRpIdValidForOrigin` then requires the RP ID to equal the
 origin's host or be a suffix of it at a dot. Only `https` origins, and
-`http://localhost`, qualify. IPv6 literal hosts do not. The RP ID is not
-compared with a public suffix list.
+`http://localhost`, qualify. IPv6 literal hosts do not.
 
 When the caller supplies `clientDataHash`, the browser has written
 `clientDataJSON`, and an assertion is signed over that hash. When it does not,
@@ -186,8 +184,7 @@ selects xKey.
 The service reads the switch before every begin request through
 `CredentialProviderEnableGate`. While it is off, both begin calls answer an
 empty response and the handlers are not called, so the system picker shows no
-xKey entry and no new final phase starts. The activity does not read the
-switch again for an entry that was already offered. Turning it back on takes
+xKey entry and no new final phase starts. Turning it back on takes
 effect on the next request. Stored passkeys are kept either way.
 
 While the app is sealed (`AppSeal.sealedForRequest`), both begin calls answer
