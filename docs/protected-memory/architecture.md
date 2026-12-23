@@ -1,6 +1,6 @@
 # Protected memory architecture
 
-> **Status: REFERENCE** · Last verified: 2026-12-23
+> **Status: REFERENCE** · Scope: overwriting Noise key material in memory, and its limits · Last verified: 2026-12-23
 > How `NoiseSession` overwrites Noise key material on the heap with `fill(0)`, and the limits of that on Android's managed heap.
 
 ## Overview

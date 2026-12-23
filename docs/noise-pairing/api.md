@@ -1,6 +1,6 @@
 # Pairing JSON-RPC reference
 
-> **Status: REFERENCE** · Last verified: 2026-12-23
+> **Status: REFERENCE** · Scope: every wire method and error code on a paired connection · Last verified: 2026-12-23
 > Every method the phone answers or sends on a paired connection, with its wire names and error codes.
 
 xKey is an app, not a library, so there is no SDK reference: this wire interface is its only programming interface.

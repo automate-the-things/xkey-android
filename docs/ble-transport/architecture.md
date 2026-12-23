@@ -1,6 +1,6 @@
 # BLE transport architecture
 
-> **Status: REFERENCE** · Last verified: 2026-12-23
+> **Status: REFERENCE** · Scope: the Bluetooth LE transport: GATT services, fragmentation and advertising · Last verified: 2026-12-23
 > How xKey carries the pairing protocol over Bluetooth LE. The wire contract lives in `go-xkms/xkey/pkg/pairing`.
 
 The phone is a GATT peripheral. A desktop running go-xkms scans for the xkey

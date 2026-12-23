@@ -1,6 +1,6 @@
 # TCP pairing architecture
 
-> **Status: REFERENCE** · Last verified: 2026-12-23
+> **Status: REFERENCE** · Scope: the loopback TCP pairing server · Last verified: 2026-12-23
 > The loopback TCP pairing server on `:8444`, which the emulator and ADB end-to-end suites use.
 
 ## Summary
