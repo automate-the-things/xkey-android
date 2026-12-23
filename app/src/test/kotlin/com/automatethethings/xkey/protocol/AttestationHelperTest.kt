@@ -2,9 +2,9 @@
  * Copyright (c) 2026 Jeremy Hahn
  * Copyright (c) 2026 Automate The Things, LLC
  *
- * This file is part of xkey-android.
+ * This file is part of xKey.
  *
- * xkey-android is dual-licensed:
+ * xKey is dual-licensed:
  *
  * 1. GNU Affero General Public License v3.0 (AGPL-3.0)
  *    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
@@ -18,47 +18,53 @@ import android.content.Context
 import android.util.Base64
 import android.util.Log
 import com.automatethethings.xkey.ble.BleClient
-import com.automatethethings.xkey.truststore.TestCertificates
+import com.automatethethings.xkey.settings.PairedDeviceRepository
+import com.automatethethings.xkey.testing.releaseMocks
+import com.automatethethings.xkey.truststore.TrustStoreRepository
+import com.automatethethings.xkey.truststore.VerificationResult
 import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkStatic
 import io.mockk.slot
-import com.automatethethings.xkey.testing.releaseMocks
+import io.mockk.verify
 import kotlinx.coroutines.test.runTest
+import org.bouncycastle.asn1.ASN1Integer
+import org.bouncycastle.asn1.ASN1Sequence
+import org.bouncycastle.asn1.x500.X500Name
+import org.bouncycastle.asn1.x509.BasicConstraints
+import org.bouncycastle.asn1.x509.Extension
+import org.bouncycastle.cert.jcajce.JcaX509CertificateConverter
+import org.bouncycastle.cert.jcajce.JcaX509v3CertificateBuilder
+import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import java.io.ByteArrayOutputStream
 import java.io.IOException
+import java.math.BigInteger
+import java.nio.ByteBuffer
+import java.security.KeyPair
+import java.security.KeyPairGenerator
 import java.security.MessageDigest
+import java.security.PrivateKey
+import java.security.Signature
+import java.security.spec.ECGenParameterSpec
+import java.util.Date
 
 /**
- * Unit tests for [AttestationHelper] — the phone-as-verifier half of the
- * attestation exchange, where the phone challenges the paired desktop to prove
- * its identity (`remote.attestDevice`) rather than attesting itself.
- *
- * Counterpart: the `remote.attestDevice` responder in go-xkms
- * (`xkey/pkg/pairing`). Nothing about this exchange is compiler-checked across
- * the two implementations, so the tests pin the exact request envelope
- * (`jsonrpc`, `method`, `params.nonce`) and the exact result field names the
- * phone reads back (`nonce`, `format`, `securityLevel`, `bootHashHex`,
- * `bootStateVerified`, `certificateChain`).
- *
- * The freshness check is the security-relevant part: the desktop must echo the
- * 32-byte challenge nonce verbatim, and a response that does not is rejected
- * as a replay rather than accepted.
- *
- * [BleClient] is mocked so the exchange runs without a radio, and
- * `android.util.Base64`/`android.util.Log` — throwing stubs on the JVM — are
- * statically mocked and delegated to `java.util.Base64` the way
- * [IDevIDMessagesTest] does.
+ * Tests for [AttestationHelper] and [DesktopAttestationVerifier]: the phone
+ * reports a desktop as verified only for a TPM quote over its own nonce,
+ * signed by a certified key whose chain is in date, unbroken and anchored,
+ * with PCR values that match the signed digest. Keys, certificates and the
+ * TPMS_ATTEST are built here; the trust anchor is a fake unless a test says
+ * otherwise.
  */
 class AttestationHelperTest {
 
@@ -68,9 +74,28 @@ class AttestationHelperTest {
     /** The request the helper put on the wire, captured per call. */
     private val sentRequests = mutableListOf<ByteArray>()
 
+    /** What the fake anchor answers, and the chains it was asked about. */
+    private var anchorAnswer: AnchorCheck = AnchorCheck.Anchored
+    private val anchorAsked = mutableListOf<List<ByteArray>>()
+
+    private val now = Date(1_800_000_000_000L)
+    private val day = 24L * 60 * 60 * 1000
+
+    private val rootKeys = ecKeys()
+    private val akKeys = ecKeys()
+    private val root = certificate("CN=Test TPM Root CA", rootKeys, "CN=Test TPM Root CA", rootKeys.private, ca = true)
+    private val leaf = certificate("CN=Test Attestation Key", akKeys, "CN=Test TPM Root CA", rootKeys.private)
+
+    private val pcrs = mapOf(
+        0 to sha256("firmware".toByteArray()),
+        7 to sha256("secure boot policy".toByteArray())
+    )
+
     @Before
     fun setUp() {
         sentRequests.clear()
+        anchorAsked.clear()
+        anchorAnswer = AnchorCheck.Anchored
 
         mockkStatic(Base64::class)
         every { Base64.encodeToString(any(), any()) } answers {
@@ -88,7 +113,14 @@ class AttestationHelperTest {
         every { Log.e(any(), any<String>(), any<Throwable>()) } returns 0
 
         client = mockk()
-        helper = AttestationHelper(mockk<Context>(relaxed = true))
+        helper = AttestationHelper(
+            mockk<Context>(relaxed = true),
+            anchors = { chain ->
+                anchorAsked.add(chain)
+                anchorAnswer
+            },
+            clock = { now }
+        )
     }
 
     @After
@@ -97,12 +129,12 @@ class AttestationHelperTest {
     }
 
     // -------------------------------------------------------------------------
-    // Request envelope — what the desktop actually receives
+    // Request envelope
     // -------------------------------------------------------------------------
 
     @Test
     fun `the request is a jsonrpc 2_0 remote_attestDevice call`() = runTest {
-        respondWith { successResult(it) }
+        respondWith { tpmResult(it) }
 
         helper.requestLaptopAttestation(client)
 
@@ -115,7 +147,7 @@ class AttestationHelperTest {
 
     @Test
     fun `the challenge nonce is 32 random bytes carried base64 in params`() = runTest {
-        respondWith { successResult(it) }
+        respondWith { tpmResult(it) }
 
         helper.requestLaptopAttestation(client)
 
@@ -127,7 +159,7 @@ class AttestationHelperTest {
 
     @Test
     fun `each attestation request uses a fresh nonce`() = runTest {
-        respondWith { successResult(it) }
+        respondWith { tpmResult(it) }
 
         helper.requestLaptopAttestation(client)
         helper.requestLaptopAttestation(client)
@@ -137,119 +169,239 @@ class AttestationHelperTest {
     }
 
     // -------------------------------------------------------------------------
-    // Success
+    // Verified: every check holds
     // -------------------------------------------------------------------------
 
     @Test
-    fun `a well-formed response is mapped onto every AttestationResult field`() = runTest {
+    fun `a good quote over the nonce, anchored, is verified`() = runTest {
+        respondWith { tpmResult(it) }
+
+        val result = helper.requestLaptopAttestation(client)
+
+        val verified = result as AttestationHelper.AttestationResult.Verified
+        assertEquals("tpm2", verified.format)
+        assertEquals(hex(sha256(pcrs.getValue(0) + pcrs.getValue(7))), verified.pcrDigestHex)
+        assertEquals(AttestedKeyFingerprint.hexOf(leaf), verified.deviceFingerprint)
+        assertEquals("the anchor is asked once", 1, anchorAsked.size)
+        assertEquals("about the whole chain", listOf(hex(leaf), hex(root)), anchorAsked.single().map { hex(it) })
+    }
+
+    @Test
+    fun `a good quote signed as a TPMT_SIGNATURE is verified`() = runTest {
         respondWith { nonce ->
-            successResult(nonce, format = "tpm2", securityLevel = "hardware")
-                .put("bootHashHex", "deadbeef")
-                .put("bootStateVerified", true)
+            val quote = quote(nonce)
+            tpmResult(nonce, quote = quote, signature = tpmtEcdsa(sign(akKeys.private, quote)))
         }
 
-        val result = helper.requestLaptopAttestation(client)
-
-        assertTrue(result is AttestationHelper.AttestationResult.Success)
-        result as AttestationHelper.AttestationResult.Success
-        assertEquals("tpm2", result.format)
-        assertEquals("hardware", result.securityLevel)
-        assertEquals("deadbeef", result.bootHashHex)
-        assertTrue(result.bootStateVerified)
+        assertTrue(helper.requestLaptopAttestation(client) is AttestationHelper.AttestationResult.Verified)
     }
 
     @Test
-    fun `the device fingerprint is the SHA-256 of the LEAF SPKI, not the root`() = runTest {
-        // The device is bound by the leaf's SubjectPublicKeyInfo, not the whole DER or the shared root.
-        val leaf = TestCertificates.der(TestCertificates.LEAF_C_PEM)
-        val root = TestCertificates.der(TestCertificates.ROOT_CA_C_STRONGBOX_PEM)
-        respondWith { nonce ->
-            successResult(nonce).put("certificateChain", chainOf(leaf, root))
-        }
+    fun `the desktop's own boot claims do not decide the outcome`() = runTest {
+        respondWith { tpmResult(it).put("bootStateVerified", false).put("securityLevel", "software") }
 
-        val result = helper.requestLaptopAttestation(client)
-            as AttestationHelper.AttestationResult.Success
-
-        assertEquals(AttestedKeyFingerprint.hexOf(leaf), result.deviceFingerprint)
-        assertNotEquals(sha256Hex(root), result.deviceFingerprint)
-        assertNotEquals("must not hash the whole leaf DER", sha256Hex(leaf), result.deviceFingerprint)
-    }
-
-    @Test
-    fun `a single-certificate chain fingerprints that certificate's SPKI`() = runTest {
-        val only = TestCertificates.der(TestCertificates.LEAF_A_PEM)
-        respondWith { nonce -> successResult(nonce).put("certificateChain", chainOf(only)) }
-
-        val result = helper.requestLaptopAttestation(client)
-            as AttestationHelper.AttestationResult.Success
-
-        assertEquals(AttestedKeyFingerprint.hexOf(only), result.deviceFingerprint)
-    }
-
-    @Test
-    fun `a response without a certificate chain yields no fingerprint`() = runTest {
-        respondWith { successResult(it) }
-
-        val result = helper.requestLaptopAttestation(client)
-            as AttestationHelper.AttestationResult.Success
-
-        assertNull(result.deviceFingerprint)
-    }
-
-    @Test
-    fun `an empty certificate chain yields no fingerprint`() = runTest {
-        respondWith { nonce -> successResult(nonce).put("certificateChain", JSONArray()) }
-
-        val result = helper.requestLaptopAttestation(client)
-            as AttestationHelper.AttestationResult.Success
-
-        assertNull(result.deviceFingerprint)
-    }
-
-    @Test
-    fun `optional boot fields default to absent and unverified`() = runTest {
-        respondWith { successResult(it) }
-
-        val result = helper.requestLaptopAttestation(client)
-            as AttestationHelper.AttestationResult.Success
-
-        assertNull("bootHashHex is optional", result.bootHashHex)
-        assertFalse("an absent bootStateVerified must not read as verified", result.bootStateVerified)
-    }
-
-    @Test
-    fun `an explicitly null bootHashHex reads as absent`() = runTest {
-        respondWith { nonce -> successResult(nonce).put("bootHashHex", JSONObject.NULL) }
-
-        val result = helper.requestLaptopAttestation(client)
-            as AttestationHelper.AttestationResult.Success
-
-        assertNull(result.bootHashHex)
+        assertTrue(helper.requestLaptopAttestation(client) is AttestationHelper.AttestationResult.Verified)
     }
 
     // -------------------------------------------------------------------------
-    // Replay rejection
+    // Each check failing alone
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun `a bad quote signature is a failure`() = runTest {
+        respondWith { nonce ->
+            val quote = quote(nonce)
+            tpmResult(nonce, quote = quote, signature = sign(ecKeys().private, quote))
+        }
+
+        assertFailure("the quote signature does not verify under the attestation key")
+    }
+
+    @Test
+    fun `a quote over another nonce is a failure`() = runTest {
+        respondWith { nonce -> tpmResult(nonce, quote = quote(ByteArray(32) { 0x11 })) }
+
+        assertFailure("the quote is not bound to the nonce this phone sent")
+        assertTrue("no anchor is consulted for a refused quote", anchorAsked.isEmpty())
+    }
+
+    @Test
+    fun `a quote without TPM_GENERATED_VALUE is a malformed quote`() = runTest {
+        respondWith { nonce -> tpmResult(nonce, quote = quote(nonce, magic = 0x12345678)) }
+
+        assertFailureStartsWith("malformed quote")
+    }
+
+    @Test
+    fun `a truncated quote is a malformed quote`() = runTest {
+        respondWith { nonce -> tpmResult(nonce, quote = quote(nonce).copyOf(20)) }
+
+        assertFailureStartsWith("malformed quote")
+    }
+
+    @Test
+    fun `reported PCR values that do not hash to the signed digest are a failure`() = runTest {
+        respondWith { nonce ->
+            tpmResult(nonce, reportedPcrs = pcrs + (7 to sha256("another policy".toByteArray())))
+        }
+
+        assertFailure("the reported PCR values do not match the digest the quote signed")
+    }
+
+    @Test
+    fun `reported PCRs other than the ones the quote covers are a failure`() = runTest {
+        respondWith { nonce -> tpmResult(nonce, reportedPcrs = pcrs + (4 to sha256("extra".toByteArray()))) }
+
+        assertFailure("the quote covers PCRs [0, 7] but values were reported for PCRs [0, 4, 7]")
+    }
+
+    @Test
+    fun `an expired attestation key certificate is a failure`() = runTest {
+        val expired = certificate(
+            "CN=Test Attestation Key", akKeys, "CN=Test TPM Root CA", rootKeys.private,
+            notBefore = Date(now.time - 10 * day), notAfter = Date(now.time - day)
+        )
+        respondWith { tpmResult(it, chain = listOf(expired, root)) }
+
+        assertFailure("certificate 0 of the chain is not valid now")
+    }
+
+    @Test
+    fun `a certificate not signed by the next one is a failure`() = runTest {
+        // Same issuer name, different key: only the signature check can tell.
+        val impostorKeys = ecKeys()
+        val impostorRoot = certificate(
+            "CN=Test TPM Root CA", impostorKeys, "CN=Test TPM Root CA", impostorKeys.private, ca = true
+        )
+        respondWith { tpmResult(it, chain = listOf(leaf, impostorRoot)) }
+
+        assertFailure("certificate 0 of the chain is not signed by the next")
+    }
+
+    @Test
+    fun `a certificate whose issuer is not the next one is a failure`() = runTest {
+        val otherKeys = ecKeys()
+        val otherRoot = certificate("CN=Other Root", otherKeys, "CN=Other Root", otherKeys.private, ca = true)
+        respondWith { tpmResult(it, chain = listOf(leaf, otherRoot)) }
+
+        assertFailure("certificate 0 of the chain was not issued by the next")
+    }
+
+    @Test
+    fun `a chain entry that is not a certificate is a failure`() = runTest {
+        respondWith { tpmResult(it, chain = listOf(leaf, byteArrayOf(1, 2, 3))) }
+
+        assertFailure("certificate 1 of the chain is not a certificate")
+    }
+
+    // -------------------------------------------------------------------------
+    // Not verified: nothing the phone can check, or no anchor
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun `a software attestation is not verified, whatever it claims`() = runTest {
+        respondWith { tpmResult(it).put("format", "software").put("bootStateVerified", true) }
+
+        val result = helper.requestLaptopAttestation(client)
+
+        val notVerified = result as AttestationHelper.AttestationResult.NotVerified
+        assertEquals("software", notVerified.format)
+        assertTrue(notVerified.reason, notVerified.reason.contains("'software'"))
+        assertTrue(anchorAsked.isEmpty())
+    }
+
+    @Test
+    fun `a tpm2 result without a quote is not verified`() = runTest {
+        respondWith { tpmResult(it).apply { remove("quoteData"); remove("quoteSignature") } }
+
+        assertNotVerified("the desktop sent no TPM quote")
+    }
+
+    @Test
+    fun `a quote without its signature is not verified`() = runTest {
+        respondWith { tpmResult(it).apply { remove("quoteSignature") } }
+
+        assertNotVerified("the desktop sent no TPM quote")
+    }
+
+    @Test
+    fun `a quote without a certificate chain is not verified`() = runTest {
+        respondWith { tpmResult(it, chain = emptyList()) }
+
+        assertNotVerified("the desktop sent no attestation key certificate")
+    }
+
+    @Test
+    fun `a good quote under an untrusted root is not verified`() = runTest {
+        anchorAnswer = AnchorCheck.NotAnchored("no trusted CA")
+        respondWith { tpmResult(it) }
+
+        assertNotVerified("no trusted CA")
+    }
+
+    @Test
+    fun `the trust store anchors only what it validates`() = runTest {
+        val store = mockk<TrustStoreRepository>()
+        val anchors = TrustStoreAttestationAnchors(store)
+        val chain = listOf(leaf, root)
+
+        coEvery { store.verifyIDevIDChain(chain) } returns VerificationResult.Valid("trusted")
+        assertEquals(AnchorCheck.Anchored, anchors.check(chain))
+
+        coEvery { store.verifyIDevIDChain(chain) } returns VerificationResult.Invalid("no path")
+        assertTrue(anchors.check(chain) is AnchorCheck.NotAnchored)
+
+        coEvery { store.verifyIDevIDChain(chain) } returns VerificationResult.SelfSigned
+        assertTrue(anchors.check(chain) is AnchorCheck.NotAnchored)
+
+        coEvery { store.verifyIDevIDChain(chain) } returns VerificationResult.NoTrustAnchors
+        assertTrue(anchors.check(chain) is AnchorCheck.NotAnchored)
+
+        coEvery { store.verifyIDevIDChain(chain) } throws IllegalStateException("store unreadable")
+        assertTrue(anchors.check(chain) is AnchorCheck.NotAnchored)
+    }
+
+    @Test
+    fun `a good quote whose root only the chain itself vouches for is not verified`() = runTest {
+        // The phone's trust store holds no CA: the chain's own root is not trusted.
+        val store = mockk<TrustStoreRepository>()
+        coEvery { store.verifyIDevIDChain(any()) } returns VerificationResult.NoTrustAnchors
+        helper = AttestationHelper(mockk(relaxed = true), TrustStoreAttestationAnchors(store), clock = { now })
+        respondWith { tpmResult(it) }
+
+        assertNotVerified("the phone's trust store holds no CA to anchor the attestation key")
+    }
+
+    // -------------------------------------------------------------------------
+    // Recording
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun `only a verified outcome is recorded, with the phone's findings and no fingerprint`() {
+        val repository = mockk<PairedDeviceRepository>(relaxed = true)
+        val verified = AttestationHelper.AttestationResult.Verified("tpm2", "ab".repeat(32), "cd".repeat(32))
+        val notVerified = AttestationHelper.AttestationResult.NotVerified("x", "software")
+
+        assertFalse(recordDesktopAttestation(repository, "aa", notVerified))
+        assertFalse(recordDesktopAttestation(repository, "aa", AttestationHelper.AttestationResult.Failure("x")))
+        verify(exactly = 0) { repository.updateDeviceAttestation(any(), any(), any(), any(), any()) }
+
+        assertTrue(recordDesktopAttestation(repository, "aa", verified))
+        verify(exactly = 1) {
+            repository.updateDeviceAttestation("aa", "ab".repeat(32), "hardware", false, null)
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Envelope failures
     // -------------------------------------------------------------------------
 
     @Test
     fun `a response echoing a different nonce is rejected as a replay`() = runTest {
-        respondWith {
-            // Ignore the challenge and echo a nonce of our own.
-            successResult(ByteArray(32) { 0x5A })
-        }
+        respondWith { tpmResult(ByteArray(32) { 0x5A }) }
 
-        val result = helper.requestLaptopAttestation(client)
-
-        assertTrue(result is AttestationHelper.AttestationResult.Failure)
-        assertEquals(
-            "Nonce mismatch - attestation rejected",
-            (result as AttestationHelper.AttestationResult.Failure).reason
-        )
+        assertFailure("Nonce mismatch - attestation rejected")
     }
-
-    // -------------------------------------------------------------------------
-    // Error responses and transport failures
-    // -------------------------------------------------------------------------
 
     @Test
     fun `a jsonrpc error response surfaces its message`() = runTest {
@@ -260,49 +412,35 @@ class AttestationHelperTest {
             )
         }
 
-        val result = helper.requestLaptopAttestation(client)
-
-        assertEquals(
-            "method not supported",
-            (result as AttestationHelper.AttestationResult.Failure).reason
-        )
+        assertFailure("method not supported")
     }
 
     @Test
     fun `an error response without a message falls back to Unknown error`() = runTest {
         respondWithRaw { JSONObject().put("error", JSONObject().put("code", -32000)) }
 
-        val result = helper.requestLaptopAttestation(client)
-
-        assertEquals("Unknown error", (result as AttestationHelper.AttestationResult.Failure).reason)
+        assertFailure("Unknown error")
     }
 
     @Test
     fun `a response with neither result nor error is a failure, not a crash`() = runTest {
         respondWithRaw { JSONObject().put("jsonrpc", "2.0").put("id", 1) }
 
-        assertTrue(
-            helper.requestLaptopAttestation(client)
-                is AttestationHelper.AttestationResult.Failure
-        )
+        assertTrue(helper.requestLaptopAttestation(client) is AttestationHelper.AttestationResult.Failure)
     }
 
     @Test
     fun `a result missing a mandatory field is a failure, not a crash`() = runTest {
-        respondWithRaw { nonce ->
-            // No `format`, which the helper reads with getString.
-            JSONObject().put(
-                "result",
-                JSONObject()
-                    .put("nonce", java.util.Base64.getEncoder().encodeToString(nonce))
-                    .put("securityLevel", "hardware")
-            )
-        }
+        respondWith { tpmResult(it).apply { remove("format") } }
 
-        assertTrue(
-            helper.requestLaptopAttestation(client)
-                is AttestationHelper.AttestationResult.Failure
-        )
+        assertTrue(helper.requestLaptopAttestation(client) is AttestationHelper.AttestationResult.Failure)
+    }
+
+    @Test
+    fun `a PCR index that is not a PCR is a failure, not a crash`() = runTest {
+        respondWith { tpmResult(it).put("platformPcrs", JSONObject().put("boot", b64(pcrs.getValue(0)))) }
+
+        assertTrue(helper.requestLaptopAttestation(client) is AttestationHelper.AttestationResult.Failure)
     }
 
     @Test
@@ -312,41 +450,139 @@ class AttestationHelperTest {
             "not json at all".toByteArray()
         }
 
-        assertTrue(
-            helper.requestLaptopAttestation(client)
-                is AttestationHelper.AttestationResult.Failure
-        )
+        assertTrue(helper.requestLaptopAttestation(client) is AttestationHelper.AttestationResult.Failure)
     }
 
     @Test
     fun `a transport failure is reported as its message`() = runTest {
         coEvery { client.sendRequest(any()) } throws IOException("BLE link dropped")
 
-        assertEquals(
-            "BLE link dropped",
-            (helper.requestLaptopAttestation(client)
-                as AttestationHelper.AttestationResult.Failure).reason
-        )
+        assertFailure("BLE link dropped")
     }
 
     @Test
     fun `a transport failure with no message falls back to Unknown error`() = runTest {
         coEvery { client.sendRequest(any()) } throws IOException()
 
-        assertEquals(
-            "Unknown error",
-            (helper.requestLaptopAttestation(client)
-                as AttestationHelper.AttestationResult.Failure).reason
-        )
+        assertFailure("Unknown error")
     }
-
-    // -------------------------------------------------------------------------
-    // Result value semantics
-    // -------------------------------------------------------------------------
 
     // -------------------------------------------------------------------------
     // Helpers
     // -------------------------------------------------------------------------
+
+    private suspend fun assertFailure(reason: String) {
+        val result = helper.requestLaptopAttestation(client)
+        assertEquals(reason, (result as AttestationHelper.AttestationResult.Failure).reason)
+    }
+
+    private suspend fun assertFailureStartsWith(prefix: String) {
+        val result = helper.requestLaptopAttestation(client)
+        val reason = (result as AttestationHelper.AttestationResult.Failure).reason
+        assertTrue(reason, reason.startsWith(prefix))
+    }
+
+    private suspend fun assertNotVerified(reason: String) {
+        val result = helper.requestLaptopAttestation(client)
+        assertEquals(reason, (result as AttestationHelper.AttestationResult.NotVerified).reason)
+    }
+
+    /**
+     * A `remote.attestDevice` result: by default a good quote over [nonce] by
+     * the attestation key, its chain and the PCR values it covers. The boot
+     * claims are set to look good; they must never count.
+     */
+    private fun tpmResult(
+        nonce: ByteArray,
+        quote: ByteArray = quote(nonce),
+        signature: ByteArray = sign(akKeys.private, quote),
+        chain: List<ByteArray> = listOf(leaf, root),
+        reportedPcrs: Map<Int, ByteArray> = pcrs
+    ): JSONObject = JSONObject()
+        .put("format", "tpm2")
+        .put("securityLevel", "hardware")
+        .put("nonce", b64(nonce))
+        .put("certificateChain", JSONArray(chain.map { b64(it) }))
+        .put("platformPcrs", JSONObject(reportedPcrs.entries.associate { (i, v) -> i.toString() to b64(v) }))
+        .put("quoteData", b64(quote))
+        .put("quoteSignature", b64(signature))
+        .put("bootHashHex", "00".repeat(32))
+        .put("bootStateVerified", true)
+
+    /** A TPMS_ATTEST quote over [extraData] covering [pcrs] in the SHA-256 bank. */
+    private fun quote(extraData: ByteArray, magic: Int = 0xFF544347.toInt()): ByteArray {
+        val out = ByteArrayOutputStream()
+        fun u16(v: Int) = out.write(ByteBuffer.allocate(2).putShort(v.toShort()).array())
+        fun u32(v: Int) = out.write(ByteBuffer.allocate(4).putInt(v).array())
+        fun b2(v: ByteArray) {
+            u16(v.size)
+            out.write(v)
+        }
+
+        u32(magic)
+        u16(0x8018) // TPM_ST_ATTEST_QUOTE
+        b2(byteArrayOf(0x00, 0x0B) + ByteArray(32) { 0x42 }) // qualifiedSigner
+        b2(extraData)
+        out.write(ByteArray(17)) // clockInfo
+        out.write(ByteArray(8)) // firmwareVersion
+        u32(1) // one PCR selection
+        u16(0x000B) // SHA-256 bank
+        val bitmap = ByteArray(3)
+        pcrs.keys.forEach { bitmap[it / 8] = (bitmap[it / 8].toInt() or (1 shl (it % 8))).toByte() }
+        out.write(bitmap.size)
+        out.write(bitmap)
+        b2(sha256(pcrs.keys.sorted().fold(ByteArray(0)) { acc, i -> acc + pcrs.getValue(i) }))
+        return out.toByteArray()
+    }
+
+    private fun sign(key: PrivateKey, data: ByteArray): ByteArray =
+        Signature.getInstance("SHA256withECDSA").run {
+            initSign(key)
+            update(data)
+            sign()
+        }
+
+    /** [der] (an ECDSA signature) as a TPMT_SIGNATURE with SHA-256. */
+    private fun tpmtEcdsa(der: ByteArray): ByteArray {
+        val seq = ASN1Sequence.getInstance(der)
+        fun unsigned(i: Int): ByteArray {
+            val v = (seq.getObjectAt(i) as ASN1Integer).positiveValue.toByteArray()
+            return if (v.size > 32) v.copyOfRange(v.size - 32, v.size) else ByteArray(32 - v.size) + v
+        }
+        val out = ByteArrayOutputStream()
+        fun u16(v: Int) = out.write(ByteBuffer.allocate(2).putShort(v.toShort()).array())
+        u16(0x0018) // TPM_ALG_ECDSA
+        u16(0x000B) // SHA-256
+        for (part in listOf(unsigned(0), unsigned(1))) {
+            u16(part.size)
+            out.write(part)
+        }
+        return out.toByteArray()
+    }
+
+    private fun ecKeys(): KeyPair =
+        KeyPairGenerator.getInstance("EC").apply { initialize(ECGenParameterSpec("secp256r1")) }.generateKeyPair()
+
+    private fun certificate(
+        subject: String,
+        keys: KeyPair,
+        issuer: String,
+        issuerKey: PrivateKey,
+        ca: Boolean = false,
+        notBefore: Date = Date(now.time - day),
+        notAfter: Date = Date(now.time + 365 * day)
+    ): ByteArray {
+        val builder = JcaX509v3CertificateBuilder(
+            X500Name(issuer),
+            BigInteger.valueOf(System.nanoTime()),
+            notBefore,
+            notAfter,
+            X500Name(subject),
+            keys.public
+        ).addExtension(Extension.basicConstraints, true, BasicConstraints(ca))
+        val signer = JcaContentSignerBuilder("SHA256withECDSA").build(issuerKey)
+        return JcaX509CertificateConverter().getCertificate(builder.build(signer)).encoded
+    }
 
     /** Answers every request with `{"result": <build(challengeNonce)>}`. */
     private fun respondWith(build: (ByteArray) -> JSONObject) {
@@ -367,25 +603,15 @@ class AttestationHelperTest {
         }
     }
 
-    private fun successResult(
-        nonce: ByteArray,
-        format: String = "tpm2",
-        securityLevel: String = "hardware"
-    ): JSONObject = JSONObject()
-        .put("nonce", java.util.Base64.getEncoder().encodeToString(nonce))
-        .put("format", format)
-        .put("securityLevel", securityLevel)
-
-    private fun chainOf(vararg certificates: ByteArray): JSONArray = JSONArray().apply {
-        certificates.forEach { put(java.util.Base64.getEncoder().encodeToString(it)) }
-    }
-
     private fun sentRequest(index: Int = 0): JSONObject =
         JSONObject(String(sentRequests[index], Charsets.UTF_8))
 
     private fun nonceOf(index: Int): String =
         sentRequest(index).getJSONObject("params").getString("nonce")
 
-    private fun sha256Hex(data: ByteArray): String =
-        MessageDigest.getInstance("SHA-256").digest(data).joinToString("") { "%02x".format(it) }
+    private fun b64(bytes: ByteArray): String = java.util.Base64.getEncoder().encodeToString(bytes)
+
+    private fun sha256(bytes: ByteArray): ByteArray = MessageDigest.getInstance("SHA-256").digest(bytes)
+
+    private fun hex(bytes: ByteArray): String = bytes.joinToString("") { "%02x".format(it) }
 }

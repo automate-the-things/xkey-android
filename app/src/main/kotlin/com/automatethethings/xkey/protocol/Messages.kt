@@ -2281,6 +2281,10 @@ data class RemoteAttestDeviceParams(
 /**
  * Result of remote.attestDevice - laptop/desktop device attestation.
  *
+ * Everything here is the desktop's say-so until the phone checks it with
+ * [DesktopAttestationVerifier]; in particular [securityLevel],
+ * [bootHashHex] and [bootStateVerified] are claims, never stored as verified.
+ *
  * @property format Attestation format: "tpm2", "software", etc.
  * @property certificateChain Base64-encoded attestation certificate chain.
  * @property securityLevel Security level: "hardware" (TPM), "software".
@@ -2288,6 +2292,9 @@ data class RemoteAttestDeviceParams(
  * @property bootHashHex Platform boot hash for comparison.
  * @property bootStateVerified Whether secure boot was verified.
  * @property firmwareVersion TPM firmware version (if TPM2).
+ * @property platformPcrs Base64 PCR values by index, empty when omitted.
+ * @property quoteData Base64 TPMS_ATTEST quote, when the desktop has a TPM.
+ * @property quoteSignature Base64 signature over [quoteData].
  */
 data class RemoteAttestDeviceResult(
     val format: String,
@@ -2296,7 +2303,10 @@ data class RemoteAttestDeviceResult(
     val nonce: String,
     val bootHashHex: String?,
     val bootStateVerified: Boolean,
-    val firmwareVersion: String?
+    val firmwareVersion: String?,
+    val platformPcrs: Map<String, String> = emptyMap(),
+    val quoteData: String? = null,
+    val quoteSignature: String? = null
 ) {
     companion object {
         fun fromJson(json: JSONObject): RemoteAttestDeviceResult {
@@ -2305,6 +2315,9 @@ data class RemoteAttestDeviceResult(
             for (i in 0 until chainArray.length()) {
                 certs.add(chainArray.getString(i))
             }
+            val pcrsObject = json.optJSONObject("platformPcrs")
+            val pcrs = mutableMapOf<String, String>()
+            pcrsObject?.keys()?.forEach { pcrs[it] = pcrsObject.getString(it) }
             return RemoteAttestDeviceResult(
                 format = json.optString("format", "unknown"),
                 certificateChain = certs,
@@ -2312,7 +2325,10 @@ data class RemoteAttestDeviceResult(
                 nonce = json.optString("nonce", ""),
                 bootHashHex = json.getStringOrNull("bootHashHex"),
                 bootStateVerified = json.optBoolean("bootStateVerified", false),
-                firmwareVersion = json.getStringOrNull("firmwareVersion")
+                firmwareVersion = json.getStringOrNull("firmwareVersion"),
+                platformPcrs = pcrs,
+                quoteData = json.getStringOrNull("quoteData"),
+                quoteSignature = json.getStringOrNull("quoteSignature")
             )
         }
     }
@@ -2330,6 +2346,9 @@ data class RemoteAttestDeviceResult(
             bootHashHex?.let { put("bootHashHex", it) }
             put("bootStateVerified", bootStateVerified)
             firmwareVersion?.let { put("firmwareVersion", it) }
+            if (platformPcrs.isNotEmpty()) put("platformPcrs", JSONObject(platformPcrs))
+            quoteData?.let { put("quoteData", it) }
+            quoteSignature?.let { put("quoteSignature", it) }
         }
     }
 }
