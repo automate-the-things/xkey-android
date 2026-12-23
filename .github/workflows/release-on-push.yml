@@ -13,7 +13,8 @@
 #   2. dispatches release.yml again for each alpha tag on main that awaits
 #      publication, when all of these hold:
 #      - no published (not draft) release holds xkey-android-<tag>.apk,
-#        SHA256SUMS and signer-cert-sha256.txt, each fully uploaded;
+#        SHA256SUMS and signer-cert-sha256.txt, plus xkey-android-<tag>.aab
+#        when the tag's own release.yml publishes one, each fully uploaded;
 #      - the tagged commit is at most LOOKBACK_DAYS old;
 #      - no release.yml run for the tag is queued or running, and it has had
 #        fewer than RESUME_LIMIT runs, whatever their result;
@@ -29,8 +30,10 @@
 #
 # Versions. A commit after the newest tagged one gets the highest v* tag
 # (version sort, a -suffix before its release) with PATCH bumped and -alpha
-# appended: v0.1.0-alpha -> v0.1.1-alpha, v0.2.0 -> v0.2.1-alpha. With no v*
-# tag yet the first one is RELEASE_BASE-alpha. A commit whose CI ended after a
+# appended: v0.1.0-alpha -> v0.1.1-alpha, v0.2.0 -> v0.2.1-alpha. PATCH 999
+# rolls over to the next MINOR and MINOR 99 to the next MAJOR, the limits of
+# scripts/release-version.sh; a tag that script refuses is not created and
+# fails the run. With no v* tag yet the first one is RELEASE_BASE-alpha. A commit whose CI ended after a
 # newer commit was tagged gets vX.Y.Z-alpha.N, from the nearest alpha tag
 # before it, where N is its distance from vX.Y.Z-alpha on main, so that older
 # code gets a lower versionCode than newer code. When there is no such number
@@ -95,21 +98,34 @@ jobs:
           now=$(date +%s)
           window=$((now - LOOKBACK_DAYS * 86400))
 
-          # Sets tag to the highest v* tag with PATCH bumped and -alpha appended.
+          # Sets tag to the highest v* tag with PATCH bumped (999 rolls over to
+          # the next MINOR, MINOR 99 to the next MAJOR) and -alpha appended.
           next_tag() {
-            local tags latest
+            local tags latest major minor patch
             tags=$(git -c versionsort.suffix=- tag --list 'v*' --sort=-v:refname)
             latest=${tags%%$'\n'*}
             if [[ -z "$latest" ]]; then
               tag="${RELEASE_BASE}-alpha"
             elif [[ "$latest" =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+)(-.*)?$ ]]; then
-              tag="v${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.$((BASH_REMATCH[3] + 1))-alpha"
+              major=$((10#${BASH_REMATCH[1]})) minor=$((10#${BASH_REMATCH[2]})) patch=$((10#${BASH_REMATCH[3]} + 1))
+              if (( patch > 999 )); then
+                patch=0 minor=$((minor + 1))
+              fi
+              if (( minor > 99 )); then
+                patch=0 minor=0 major=$((major + 1))
+              fi
+              tag="v$major.$minor.$patch-alpha"
             else
               echo "Highest tag $latest is not vMAJOR.MINOR.PATCH[-suffix]" >&2
               return 1
             fi
             if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-alpha$ ]]; then
               echo "Invalid alpha release tag: $tag" >&2
+              return 1
+            fi
+            # A tag without a versionCode could never be released.
+            if ! bash scripts/release-version.sh "$tag" >/dev/null; then
+              echo "No release tag can follow ${latest:-RELEASE_BASE}: $tag has no versionCode; not created" >&2
               return 1
             fi
           }
@@ -166,8 +182,8 @@ jobs:
             commits=$HEAD_SHA
           fi
 
-          # 2. Tags awaiting publication: no published release holds all three
-          # assets, each uploaded.
+          # 2. Tags awaiting publication: no published release holds every
+          # required asset, each uploaded.
           declare -A uploaded=()
           assets=$(gh api --paginate "$api/releases?per_page=100" \
             --jq '.[] | "\(.tag_name) \(.draft) " + (.assets[] | "\(.state) \(.name)")')
@@ -182,8 +198,18 @@ jobs:
             if [[ ! "$rtag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-alpha(\.[0-9]+)?$ ]]; then
               continue
             fi
-            if [[ -n "${uploaded["$rtag xkey-android-$rtag.apk"]:-}" && -n "${uploaded["$rtag SHA256SUMS"]:-}" &&
-                  -n "${uploaded["$rtag signer-cert-sha256.txt"]:-}" ]]; then
+            required=("xkey-android-$rtag.apk" SHA256SUMS signer-cert-sha256.txt)
+            # Only a tag whose own release.yml publishes an App Bundle must hold one.
+            if git grep -qF "xkey-android-\$TAG.aab" "refs/tags/$rtag" -- .github/workflows/release.yml; then
+              required+=("xkey-android-$rtag.aab")
+            fi
+            complete=1
+            for name in "${required[@]}"; do
+              if [[ -z "${uploaded["$rtag $name"]:-}" ]]; then
+                complete=""
+              fi
+            done
+            if [[ -n "$complete" ]]; then
               continue
             fi
             tagged_at=$(git log -1 --format=%ct "refs/tags/$rtag^{commit}")

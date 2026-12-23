@@ -16,6 +16,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOWS = ROOT / ".github/workflows"
 SECRETS = ("XKEY_KEYSTORE_BASE64", "XKEY_KEYSTORE_PASSWORD", "XKEY_KEY_ALIAS", "XKEY_KEY_PASSWORD")
+VERSION_SCRIPT = ROOT / "scripts/release-version.sh"
 BUNDLETOOL_FIXTURE = b"bundletool fixture"
 # Git in the fixtures must not read the agent's config (signing, hooks).
 GIT_ENV = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1",
@@ -351,7 +352,7 @@ class ReleaseWorkflowTest(unittest.TestCase):
 class ReleasePublishExistingTest(unittest.TestCase):
     TAG = "v0.1.0-alpha.42"
     SHA = "a" * 40
-    ASSETS = (f"xkey-android-{TAG}.apk", "signer-cert-sha256.txt", "SHA256SUMS")
+    ASSETS = (f"xkey-android-{TAG}.apk", f"xkey-android-{TAG}.aab", "signer-cert-sha256.txt", "SHA256SUMS")
 
     def publish(self, releases, assets=(), uploaded=(), extra=(), **overrides):
         """Run the publish step against a stubbed gh; returns (result, gh release calls).
@@ -363,7 +364,7 @@ class ReleasePublishExistingTest(unittest.TestCase):
             work, fix = Path(tmp) / "release", Path(tmp) / "fix"
             work.mkdir()
             fix.mkdir()
-            names = [self.ASSETS[0], self.ASSETS[1], *extra]
+            names = [*self.ASSETS[:-1], *extra]
             for name in names:
                 (work / name).write_text("c" * 64 + "\n")
             with (work / "SHA256SUMS").open("w") as checksums:
@@ -404,7 +405,7 @@ class ReleasePublishExistingTest(unittest.TestCase):
         self.assertEqual(sorted(words[3:words.index("--clobber")]), sorted(assets))
         self.assertIn("--repo org/xkey-android", upload)
         self.assertIn(f"release edit {self.TAG} --repo org/xkey-android --draft=false --prerelease --verify-tag "
-                      f"--title {self.TAG} --notes Signed alpha APK for commit {self.SHA}.", edit)
+                      f"--title {self.TAG} --notes Signed alpha APK and Android App Bundle for commit {self.SHA}.", edit)
 
     def test_no_release_is_created(self):
         for releases in ([], ["v0.1.0-alpha 7 false", "v0.1.0-alpha.4 8 true"]):
@@ -412,6 +413,7 @@ class ReleasePublishExistingTest(unittest.TestCase):
                 result, calls = self.publish(releases)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual([c.split()[1] for c in calls], ["create"])
+                self.assertIn(f"xkey-android-{self.TAG}.aab", calls[0].split(" --", 1)[0].split())
                 self.assertEqual(self.listings, 1)
 
     def test_complete_published_release_is_left_alone(self):
@@ -424,7 +426,8 @@ class ReleasePublishExistingTest(unittest.TestCase):
         cases = [
             ("draft with all assets", "true", self.held(*self.ASSETS)),
             ("empty draft", "true", []),
-            ("published without SHA256SUMS", "false", self.held(*self.ASSETS[:2])),
+            ("published without SHA256SUMS", "false", self.held(*self.ASSETS[:-1])),
+            ("published without the App Bundle", "false", self.held(self.ASSETS[0], *self.ASSETS[2:])),
             ("published, APK not uploaded", "false",
              self.held(self.ASSETS[0], state="starter") + self.held(*self.ASSETS[1:])),
         ]
@@ -434,10 +437,10 @@ class ReleasePublishExistingTest(unittest.TestCase):
                 self.assert_completed(result, calls, self.ASSETS)
 
     def test_every_file_in_the_checksums_is_required(self):
-        bundle = f"xkey-android-{self.TAG}.aab"
-        assets = (*self.ASSETS, bundle)
+        further = f"xkey-android-{self.TAG}.extra"
+        assets = (*self.ASSETS, further)
         result, calls = self.publish([f"{self.TAG} 7 false"], self.held(*self.ASSETS), self.held(*assets),
-                                     extra=[bundle])
+                                     extra=[further])
         self.assert_completed(result, calls, assets)
 
     def test_upload_that_leaves_an_asset_missing_is_not_published(self):
@@ -501,10 +504,11 @@ class ReleaseOnPushTest(unittest.TestCase):
 
     REPO = "org/xkey-android"
 
-    def git_repo(self, tmp, commits, ages=None):
+    def git_repo(self, tmp, commits, ages=None, release_yml=None):
         """commits: one list of tags per commit, oldest first; origin/main is the last.
 
-        ages: how many days ago each commit was made (default: now)."""
+        ages: how many days ago each commit was made (default: now).
+        release_yml: the release.yml text to commit, by commit index (default: empty commits)."""
         repo = Path(tmp) / "repo"
         repo.mkdir()
 
@@ -516,6 +520,11 @@ class ReleaseOnPushTest(unittest.TestCase):
         shas = []
         for i, tags in enumerate(commits):
             when = int(time.time() - (ages[i] if ages else 0) * 86400)
+            if release_yml and i in release_yml:
+                path = repo / ".github/workflows/release.yml"
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(release_yml[i])
+                git("add", ".github/workflows/release.yml")
             git("commit", "-q", "--allow-empty", "-m", f"c{i}", GIT_COMMITTER_DATE=f"@{when} +0000")
             shas.append(git("rev-parse", "HEAD"))
             for tag in tags:
@@ -529,6 +538,9 @@ class ReleaseOnPushTest(unittest.TestCase):
         ci_runs answers the listing of green pushes, ci_proof the query for one head_sha."""
         fix = Path(tmp) / "fix"
         fix.mkdir(exist_ok=True)
+        # The job runs in a checkout of main, which holds the versionCode script.
+        (repo / "scripts").mkdir(exist_ok=True)
+        (repo / "scripts/release-version.sh").write_text(VERSION_SCRIPT.read_text())
         (fix / "ci-runs").write_text("".join(f"{line}\n" for line in ci_runs))
         (fix / "releases").write_text("".join(f"{line}\n" for line in releases))
         (fix / "ci-proof").write_text("".join(f"{line}\n" for line in ci_proof))
@@ -563,10 +575,13 @@ class ReleaseOnPushTest(unittest.TestCase):
         return f"ref=refs/tags/{tag} -f sha={sha}"
 
     @staticmethod
-    def published(*tags, draft="false", state="uploaded"):
-        """The release listing: one line per asset, `tag draft asset-state asset-name`."""
+    def published(*tags, draft="false", state="uploaded", bundle=False):
+        """The release listing: one line per asset, `tag draft asset-state asset-name`.
+
+        bundle: list the App Bundle too, last."""
         return [f"{t} {draft} {state} {name}" for t in tags
-                for name in (f"xkey-android-{t}.apk", "SHA256SUMS", "signer-cert-sha256.txt")]
+                for name in (f"xkey-android-{t}.apk", "SHA256SUMS", "signer-cert-sha256.txt",
+                             *([f"xkey-android-{t}.aab"] if bundle else []))]
 
     def test_version_bump(self):
         cases = [
@@ -598,6 +613,36 @@ class ReleaseOnPushTest(unittest.TestCase):
                     self.assertEqual(self.posts(calls), [self.post(expected, head)])
                     self.assertEqual(self.dispatches(calls), [expected])
                     self.assertIn(f"workflow run release.yml --repo {self.REPO} --ref {expected}", calls)
+
+    def version_code(self, tag):
+        result = subprocess.run(["bash", str(VERSION_SCRIPT), tag], capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return int(re.search(r"(?m)^versionCode=(\d+)$", result.stdout)[1])
+
+    def test_version_rolls_over_at_the_version_code_limits(self):
+        cases = [
+            ("v0.1.998-alpha", "v0.1.999-alpha"),
+            ("v0.1.999-alpha", "v0.2.0-alpha"),
+            ("v0.1.999", "v0.2.0-alpha"),
+            ("v0.99.998-alpha", "v0.99.999-alpha"),
+            ("v0.99.999-alpha", "v1.0.0-alpha"),
+            ("v20.99.999-alpha", None),
+        ]
+        for old, expected in cases:
+            with self.subTest(old=old), tempfile.TemporaryDirectory() as tmp:
+                repo, (_, head), git = self.git_repo(tmp, [[old], []])
+                result, calls = self.reconcile(tmp, repo, head, ci_runs=[f"{head} success push main"],
+                                               releases=self.published(old))
+                if expected is None:
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertEqual(self.posts(calls) + self.dispatches(calls), [])
+                    self.assertEqual(git("tag", "--list"), old)
+                    self.assertIn(f"No release tag can follow {old}", result.stderr)
+                    continue
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(self.posts(calls), [self.post(expected, head)])
+                self.assertEqual(self.dispatches(calls), [expected])
+                self.assertGreater(self.version_code(expected), self.version_code(old))
 
     def test_version_refuses_bad_head_sha(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -772,6 +817,31 @@ class ReleaseOnPushTest(unittest.TestCase):
                 self.assertFalse(any("head_sha=" in c for c in calls))
                 if name == "resume limit":
                     self.assertIn("::warning::Tag v0.1.1-alpha is unpublished after 3", result.stdout)
+
+    def test_resume_requires_the_bundle_only_of_a_tag_that_builds_one(self):
+        tag = "v0.1.1-alpha"
+        # The real file, so that renaming the bundle there fails this test.
+        real = (WORKFLOWS / "release.yml").read_text()
+        without = real.replace(".aab", ".other")
+        three, four = self.published(tag), self.published(tag, bundle=True)
+        cases = [
+            ("bundle missing", real, three, True),
+            ("bundle not uploaded", real, three + self.published(tag, state="starter", bundle=True)[3:], True),
+            ("all four published", real, four, False),
+            ("no release.yml at the tag", None, three, False),
+            ("release.yml without a bundle", without, three, False),
+        ]
+        for name, release_yml, releases, resumes in cases:
+            with self.subTest(name), tempfile.TemporaryDirectory() as tmp:
+                # The newest commit builds a bundle: only the tag's own file counts.
+                files = {2: real} if release_yml is None else {1: release_yml, 2: real + "\n"}
+                repo, shas, _ = self.git_repo(tmp, [["v0.1.0-alpha"], [tag], ["v0.1.2-alpha"]], release_yml=files)
+                result, calls = self.reconcile(
+                    tmp, repo, shas[2], ci_runs=[f"{s} success push main" for s in shas],
+                    releases=self.published("v0.1.0-alpha") + releases + self.published("v0.1.2-alpha", bundle=True))
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(self.posts(calls), [])
+                self.assertEqual(self.dispatches(calls), [tag] if resumes else [])
 
     def test_resume_needs_ci_proof_for_the_tagged_commit(self):
         cases = [
