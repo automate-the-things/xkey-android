@@ -22,6 +22,7 @@ import android.content.res.ColorStateList
 import android.graphics.Typeface
 import android.os.Bundle
 import android.os.IBinder
+import android.util.Log
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.MenuItem
@@ -48,10 +49,11 @@ import com.google.android.material.card.MaterialCardView
 import com.automatethethings.xkey.R
 import com.automatethethings.xkey.ble.XKeyGattService
 import com.automatethethings.xkey.ca.EnrolledDeviceRepository
-import com.automatethethings.xkey.ca.EnrollmentRefusal
 import com.automatethethings.xkey.ca.EnrollmentRefusalRecord
+import com.automatethethings.xkey.ca.RefusalsRead
 import com.automatethethings.xkey.settings.PairedDeviceData
 import com.automatethethings.xkey.settings.PairedDeviceRepository
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -74,14 +76,22 @@ import java.util.Locale
  */
 class PairedDevicesActivity : AppCompatActivity() {
 
+    private companion object {
+        const val TAG = "PairedDevicesActivity"
+    }
+
     private lateinit var repository: PairedDeviceRepository
     private lateinit var enrolledDeviceRepository: EnrolledDeviceRepository
     private lateinit var adapter: PairedDeviceAdapter
     private lateinit var refusedAdapter: RefusedDeviceAdapter
+    private lateinit var refusalsUnreadableText: TextView
     private lateinit var recyclerView: RecyclerView
     private lateinit var emptyStateContainer: LinearLayout
     private lateinit var rootLayout: LinearLayout
     private lateinit var summaryCard: MaterialCardView
+
+    /** The refusals of the last load that could read them. */
+    private var lastReadRefusals: List<EnrollmentRefusalRecord> = emptyList()
 
     // Summary UI elements
     private lateinit var deviceCountText: TextView
@@ -124,6 +134,14 @@ class PairedDevicesActivity : AppCompatActivity() {
             serviceConnection,
             0
         )
+
+        // The service pairs, unpairs and refuses desktops while the list is open.
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                combine(PairedDeviceRepository.storeChanges, EnrolledDeviceRepository.refusalChanges) { _, _ -> }
+                    .collect { loadDevices() }
+            }
+        }
     }
 
     override fun onResume() {
@@ -365,13 +383,39 @@ class PairedDevicesActivity : AppCompatActivity() {
         adapter = PairedDeviceAdapter { device -> openDeviceDetail(device.publicKeyHex) }
         refusedAdapter = RefusedDeviceAdapter(
             onClick = { record -> openDeviceDetail(record.deviceId) },
-            onDismiss = { record ->
-                enrolledDeviceRepository.clearRefusal(record.deviceId)
-                loadDevices()
-            }
+            onDismiss = ::dismissRefusal
         )
         recyclerView.adapter = ConcatAdapter(adapter, refusedAdapter)
+        rootLayout.addView(createRefusalsUnreadableText())
         rootLayout.addView(recyclerView)
+    }
+
+    /** The line that says refusals exist that this screen cannot show, hidden until a read fails. */
+    private fun createRefusalsUnreadableText(): TextView = TextView(this).apply {
+        layoutParams = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply {
+            val horizontal = UIHelpers.dpToPxInt(context, 20)
+            val vertical = UIHelpers.dpToPxInt(context, 8)
+            setMargins(horizontal, vertical, horizontal, vertical)
+        }
+        text = getString(R.string.paired_devices_refused_unreadable)
+        setTextAppearance(com.google.android.material.R.style.TextAppearance_Material3_BodyMedium)
+        setTextColor(UIHelpers.resolveThemeColor(context, androidx.appcompat.R.attr.colorError))
+        visibility = View.GONE
+    }.also { refusalsUnreadableText = it }
+
+    /** Forgets [record]; the entry stays, and the screen says why, when the store cannot be read. */
+    private fun dismissRefusal(record: EnrollmentRefusalRecord) {
+        try {
+            // The refusal flow reloads the list, with a newer refusal of the
+            // same desktop if one was recorded meanwhile.
+            enrolledDeviceRepository.clearRefusal(record)
+        } catch (e: Exception) {
+            Log.e(TAG, "The refusal could not be dismissed", e)
+            refusalsUnreadableText.visibility = View.VISIBLE
+        }
     }
 
     private fun openDeviceDetail(publicKeyHex: String) {
@@ -513,8 +557,11 @@ class PairedDevicesActivity : AppCompatActivity() {
         // Update list visibility
         if (devices.isEmpty() && refusals.isEmpty()) {
             recyclerView.visibility = View.GONE
-            emptyStateContainer.visibility = View.VISIBLE
-            animateEmptyState()
+            // Only on becoming empty: a reload of an empty list changes nothing.
+            if (emptyStateContainer.visibility != View.VISIBLE) {
+                emptyStateContainer.visibility = View.VISIBLE
+                animateEmptyState()
+            }
         } else {
             recyclerView.visibility = View.VISIBLE
             emptyStateContainer.visibility = View.GONE
@@ -527,11 +574,25 @@ class PairedDevicesActivity : AppCompatActivity() {
      * When trusted computing requires onboarding, a refused desktop loses its
      * paired record, so it has no row of its own to reach the reason from. A
      * refused device that is still paired shows its refusal on its own screen.
+     *
+     * When the store cannot be read, a line says so and the refusals last read
+     * stay on screen: an unreadable store is not an empty one.
      */
-    private fun unpairedRefusals(paired: List<PairedDeviceData>): List<EnrollmentRefusalRecord> =
-        enrolledDeviceRepository.getAllRefusals().filter { record ->
-            paired.none { it.publicKeyHex.equals(record.deviceId, ignoreCase = true) }
+    private fun unpairedRefusals(paired: List<PairedDeviceData>): List<EnrollmentRefusalRecord> {
+        when (val read = enrolledDeviceRepository.readRefusals()) {
+            is RefusalsRead.Readable -> {
+                refusalsUnreadableText.visibility = View.GONE
+                lastReadRefusals = read.refusals
+            }
+            is RefusalsRead.Unreadable -> {
+                Log.e(TAG, "The enrollment refusals cannot be read", read.cause)
+                refusalsUnreadableText.visibility = View.VISIBLE
+            }
         }
+        return lastReadRefusals.filter { record ->
+            paired.none { EnrolledDeviceRepository.sameKey(it.publicKeyHex, record.deviceId) }
+        }
+    }
 
     /**
      * Shows how many of [devices] currently hold a session, hiding the badge
@@ -1023,7 +1084,7 @@ class RefusedDeviceAdapter(
         val record = getItem(position)
         val context = holder.itemView.context
         val name = record.deviceName.ifBlank { record.deviceId.take(24) + "..." }
-        val case = context.getString(caseLabel(record.refusal))
+        val case = context.getString(record.refusal.labelRes)
 
         holder.nameText.text = name
         holder.caseText.text = context.getString(R.string.paired_devices_refused_case, case)
@@ -1034,17 +1095,6 @@ class RefusedDeviceAdapter(
 
         holder.card.setOnClickListener { onClick(record) }
         holder.dismissButton.setOnClickListener { onDismiss(record) }
-    }
-
-    /** The words for a refusal case, the same as on the device screen. */
-    private fun caseLabel(refusal: EnrollmentRefusal): Int = when (refusal) {
-        is EnrollmentRefusal.MalformedPackage -> R.string.device_enrollment_refused_malformed_package
-        is EnrollmentRefusal.UntrustedEndorsement -> R.string.device_enrollment_refused_untrusted_endorsement
-        is EnrollmentRefusal.ActivationMismatch -> R.string.device_enrollment_refused_activation_mismatch
-        is EnrollmentRefusal.ActivationUnsupported -> R.string.device_enrollment_refused_activation_unsupported
-        is EnrollmentRefusal.QuoteInvalid -> R.string.device_enrollment_refused_quote_invalid
-        is EnrollmentRefusal.SigningKeyNotCertified ->
-            R.string.device_enrollment_refused_signing_key_not_certified
     }
 
     /** DiffUtil callback for efficient list updates. */

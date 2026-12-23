@@ -75,3 +75,4 @@ implementation plan per issue, named by issue number.
 
 - [release-signing](release-signing/architecture.md): release signing credentials and the guard that refuses an unsigned release.
 - [licence-allowlist](licence-allowlist): the licences a dependency may have.
+- [play-store](play-store/owner-checklist.md): Google Play pre-release readiness: the owner checklist, the release versionCode mapping and target API, and the store listing, graphics, data-safety and privacy policy drafts.

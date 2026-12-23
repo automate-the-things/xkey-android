@@ -24,9 +24,10 @@ Paths are under `app/src/main/kotlin/com/automatethethings/xkey/`.
 
 The "Auto-Sign Media" switch in the Media Signing section of `SettingsActivity`
 saves `autoSignEnabled` and then starts the service with
-`startForegroundService` or stops it with `stopService`. Nothing else starts
-the service: there is no boot receiver for it, so after a reboot it stays off
-until the switch is turned on again, even though the setting is still on.
+`startForegroundService` or stops it with `stopService`. Apart from that, only
+the resume after a pause (below) starts it. There is no boot receiver for it,
+so after a reboot it stays off until the switch is turned on again, even
+though the setting is still on.
 
 On each `onStartCommand` the service:
 
@@ -37,10 +38,47 @@ On each `onStartCommand` the service:
 3. Takes a partial wake lock with a 10-minute limit. It is not renewed.
 4. Registers content observers on `MediaStore.Images.Media.EXTERNAL_CONTENT_URI`
    and `MediaStore.Video.Media.EXTERNAL_CONTENT_URI`, including descendants.
-5. Returns `START_STICKY`.
+5. Signs what it missed, if signing was paused.
+6. Returns `START_STICKY`.
 
 `onDestroy` unregisters the observers, releases the wake lock and cancels
 every signing job still running.
+
+### Pause and resume
+
+On Android 15 and later the `dataSync` services of an app may run for 6 hours
+in 24 hours together. At the limit the system calls `onTimeout`, and the app
+crashes if the service does not stop within a few seconds. The system can also
+refuse a start (`ForegroundServiceStartNotAllowedException`, API 31 and
+later): when the limit is used up, or when `START_STICKY` restarts the service
+in the background.
+
+In each case signing is paused:
+
+- The service stops observing, releases the wake lock, cancels the jobs in
+  flight and stops itself.
+- The settings store records since when signing is paused. That time is before
+  the oldest capture in flight. After a refused restart by the system it is
+  the last time all captures were known to be handled.
+- A notification that can be dismissed says that signing is paused and that
+  opening xKey resumes it.
+- "Auto-Sign Media" stays on. Turning it off ends the pause and removes the
+  notification.
+
+Signing resumes when the unlocked app is in the foreground again, which also
+resets the daily time. `AppLockGate` sees every screen that resumes, so it
+calls `MediaSigningService.resumeIfPaused`. If the setting is on and signing
+is paused, the service starts and catches up:
+
+1. It asks `MediaStore` for images and videos added or changed since the
+   recorded time, 200 at a time. A recording that began before the pause and
+   ended during it counts as changed.
+2. It skips an item that already has a signature: embedded, in a sidecar, or
+   in the private store.
+3. Every other item takes the same path as a change event, four at a time.
+4. When all are handled, the pause ends. If the catch-up is cut short or
+   `MediaStore` cannot be read, the pause stays recorded and the next start
+   catches up again.
 
 ## Signing one item
 

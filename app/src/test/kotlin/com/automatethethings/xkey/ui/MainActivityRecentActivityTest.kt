@@ -56,7 +56,7 @@ import java.util.concurrent.atomic.AtomicReference
  * and reads the Recent Activity rows it shows.
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34], application = Application::class)
+@Config(sdk = [36], application = Application::class)
 class MainActivityRecentActivityTest {
 
     private val context = ApplicationProvider.getApplicationContext<Context>()

@@ -23,11 +23,13 @@ import java.security.spec.ECGenParameterSpec
 import java.security.spec.ECPrivateKeySpec
 import java.security.spec.X509EncodedKeySpec
 import java.util.Date
+import org.bouncycastle.asn1.ASN1Primitive
 import org.bouncycastle.asn1.DERNull
 import org.bouncycastle.asn1.pkcs.PKCSObjectIdentifiers
 import org.bouncycastle.asn1.pkcs.RSAPublicKey
 import org.bouncycastle.asn1.x500.X500Name
 import org.bouncycastle.asn1.x509.AlgorithmIdentifier
+import org.bouncycastle.asn1.x509.Certificate
 import org.bouncycastle.asn1.x509.SubjectPublicKeyInfo
 import org.bouncycastle.cert.jcajce.JcaX509v3CertificateBuilder
 import org.bouncycastle.crypto.agreement.ECDHBasicAgreement
@@ -127,7 +129,13 @@ class VaultKeySealTest {
 
     @Test
     fun `the key factor vector is reproduced`() {
-        val key = VaultKeySeal.parsePublicKey(publicKey = responder)
+        val requests = vectors.getJSONArray("requests")
+        val request = (0 until requests.length()).map { requests.getJSONObject(it) }
+            .single { it.getString("name") == "enroll key factor" }
+        val params = JSONObject(request.getString("json")).getJSONObject("params")
+        val credential = PasswordVaultCredential.fromJson(params, enrolling = true) as PasswordVaultCredential.Key
+
+        val key = VaultKeySeal.parsePublicKey(credential.publicKey, credential.certificate)
         assertEquals(keyFactor.getString("fingerprint"), VaultKeySeal.fingerprint(key))
         assertArrayEquals(responder, key.encoded)
 
@@ -249,6 +257,21 @@ class VaultKeySealTest {
         val info = SubjectPublicKeyInfo.getInstance(responder)
 
         assertRefused(publicKey = SubjectPublicKeyInfo(info.algorithm, public.q.getEncoded(true)).encoded)
+    }
+
+    @Test
+    fun `a certificate that is BER and not DER is refused`() {
+        val der = certificate(rsaKeyPair(2048), "SHA256withRSA")
+        VaultKeySeal.parsePublicKey(certificate = der)
+        // The outer SEQUENCE's header is 30 82 and two length bytes.
+        val body = der.copyOfRange(4, der.size)
+        val indefinite = byteArrayOf(0x30, 0x80.toByte()) + body + ByteArray(2)
+        val paddedLength = byteArrayOf(0x30, 0x83.toByte(), 0, der[2], der[3]) + body
+
+        for (ber in listOf(indefinite, paddedLength)) {
+            assertArrayEquals(der, Certificate.getInstance(ASN1Primitive.fromByteArray(ber)).getEncoded("DER"))
+            assertRefused(certificate = ber)
+        }
     }
 
     @Test

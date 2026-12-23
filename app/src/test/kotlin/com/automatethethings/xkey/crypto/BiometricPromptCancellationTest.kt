@@ -62,7 +62,7 @@ import java.util.concurrent.atomic.AtomicInteger
  * raised into the coroutine machinery.
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34], application = Application::class)
+@Config(sdk = [36], application = Application::class)
 class BiometricPromptCancellationTest {
 
     /** Drops what MockK recorded here, so it does not outlive the test. */

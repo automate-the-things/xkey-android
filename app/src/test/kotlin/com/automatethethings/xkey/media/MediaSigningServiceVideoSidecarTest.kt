@@ -48,7 +48,7 @@ import org.robolectric.annotation.Config
  * the matching verifier source accepts.
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(application = Application::class, sdk = [34])
+@Config(application = Application::class, sdk = [36])
 class MediaSigningServiceVideoSidecarTest {
 
     @get:Rule

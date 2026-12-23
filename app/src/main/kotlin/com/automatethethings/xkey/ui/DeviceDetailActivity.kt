@@ -55,7 +55,8 @@ import com.automatethethings.xkey.ble.PairingConfirmationCallback
 import com.automatethethings.xkey.protocol.AttestationHelper
 import com.automatethethings.xkey.ble.XKeyGattService
 import com.automatethethings.xkey.ca.EnrolledDeviceRepository
-import com.automatethethings.xkey.ca.EnrollmentRefusal
+import com.automatethethings.xkey.ca.RefusalsRead
+import com.automatethethings.xkey.settings.DeviceLookup
 import com.automatethethings.xkey.settings.PairedDeviceData
 import com.automatethethings.xkey.settings.PairedDeviceRepository
 import com.automatethethings.xkey.settings.TrustedComputingSettingsRepository
@@ -69,6 +70,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -158,6 +160,7 @@ class DeviceDetailActivity : AppCompatActivity() {
     private lateinit var rootLayout: LinearLayout
     private lateinit var scrollView: ScrollView
     private lateinit var contentLayout: LinearLayout
+    private lateinit var deviceUnreadableText: TextView
 
     // Hero header elements
     private lateinit var heroContainer: FrameLayout
@@ -224,8 +227,13 @@ class DeviceDetailActivity : AppCompatActivity() {
      */
     private var gracePeriodOptions: List<Pair<String, Int>> = GRACE_PERIOD_OPTIONS
 
-    // Flag to prevent settings save during initial load
+    // While set, no settings change is saved: a load is running, or the last
+    // one read no device and the controls hold values that are not its own.
     private var isInitializing = true
+
+    // Set while the user's own unpairing runs; it reloads this screen, which
+    // would otherwise show an earlier refusal to the user who unpaired.
+    private var unpairing = false
 
     // Set once the refusal of a device no longer paired is on screen.
     private var refusalDialogShown = false
@@ -254,6 +262,14 @@ class DeviceDetailActivity : AppCompatActivity() {
                 desktopSessionUp(publicKeyHex, { gattService?.desktopSessionPeer() }).collect { up ->
                     desktopKeysButton.visibility = if (up) View.VISIBLE else View.GONE
                 }
+            }
+        }
+
+        // The service attests, refuses and unpairs the device while it is shown.
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                combine(PairedDeviceRepository.storeChanges, EnrolledDeviceRepository.refusalChanges) { _, _ -> }
+                    .collect { loadDevice() }
             }
         }
     }
@@ -472,6 +488,7 @@ class DeviceDetailActivity : AppCompatActivity() {
             setPadding(0, UIHelpers.dpToPxInt(context, 16), 0, UIHelpers.dpToPxInt(context, 32))
         }
 
+        contentLayout.addView(createDeviceUnreadableText())
         buildConnectionCard()
         buildIdentityCard()
         buildAttestationCard()
@@ -480,6 +497,21 @@ class DeviceDetailActivity : AppCompatActivity() {
 
         rootLayout.addView(contentLayout)
     }
+
+    /** The line that says the device's record cannot be read, hidden until a read fails. */
+    private fun createDeviceUnreadableText(): TextView = TextView(this).apply {
+        layoutParams = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply {
+            val horizontal = UIHelpers.dpToPxInt(context, 20)
+            setMargins(horizontal, 0, horizontal, 0)
+        }
+        text = getString(R.string.device_unreadable)
+        setTextAppearance(com.google.android.material.R.style.TextAppearance_Material3_BodyMedium)
+        setTextColor(UIHelpers.resolveThemeColor(context, androidx.appcompat.R.attr.colorError))
+        visibility = View.GONE
+    }.also { deviceUnreadableText = it }
 
     /**
      * Creates the connection status card.
@@ -1074,14 +1106,25 @@ class DeviceDetailActivity : AppCompatActivity() {
      * Loads device data from the repository and updates the UI.
      */
     private fun loadDevice() {
+        // A closing screen has nothing left to show, least of all a refusal
+        // dialog for the device the user has just unpaired.
+        if (isFinishing || unpairing) return
         isInitializing = true
 
-        device = repository.getDevice(publicKeyHex) ?: run {
-            closeShowingRefusal()
-            return
+        val d = when (val found = repository.lookupDevice(publicKeyHex)) {
+            is DeviceLookup.Paired -> found.device
+            DeviceLookup.NotPaired -> {
+                closeShowingRefusal()
+                return
+            }
+            is DeviceLookup.Unreadable -> {
+                showDeviceUnreadable(found.cause)
+                return
+            }
         }
-
-        val d = device ?: return
+        device = d
+        deviceUnreadableText.visibility = View.GONE
+        setSettingsEnabled(true)
 
         // Hero header
         deviceNameText.text = d.deviceName
@@ -1107,14 +1150,38 @@ class DeviceDetailActivity : AppCompatActivity() {
     }
 
     /**
+     * Says that the device's record cannot be read, which is not the same as
+     * not being paired. The controls no longer show stored values, so they are
+     * off until a load succeeds.
+     */
+    private fun showDeviceUnreadable(cause: Exception) {
+        Log.e("DeviceDetailActivity", "The paired device record cannot be read", cause)
+        isInitializing = true
+        setSettingsEnabled(false)
+        deviceUnreadableText.visibility = View.VISIBLE
+        // The line heads the screen; the control that failed may be far below it.
+        scrollView.post { scrollView.smoothScrollTo(0, contentLayout.top) }
+    }
+
+    private fun setSettingsEnabled(enabled: Boolean) {
+        requireKeyUseSwitch.isEnabled = enabled
+        requireKeyAttestSwitch.isEnabled = enabled
+        gracePeriodSpinner.isEnabled = enabled
+    }
+
+    /**
      * Points the grace-period spinner at [minutes].
      *
      * A stored value outside the presets used to leave the spinner on its first
      * entry, so the very next settings change wrote five minutes over whatever
      * the device actually had. Such a value now gets its own "Other" entry: it
      * is visible, it is selected, and saving preserves it.
+     *
+     * A spinner already at [minutes] is left alone: a new adapter posts a
+     * selection event, and this runs on every store change.
      */
     private fun applyGracePeriod(minutes: Int) {
+        if (gracePeriodSpinner.adapter != null && selectedGracePeriod() == minutes) return
         gracePeriodOptions = gracePeriodOptionsFor(minutes)
         gracePeriodSpinner.adapter = ArrayAdapter(
             this,
@@ -1124,6 +1191,10 @@ class DeviceDetailActivity : AppCompatActivity() {
         val index = gracePeriodOptions.indexOfFirst { it.second == minutes }
         gracePeriodSpinner.setSelection(if (index >= 0) index else 0)
     }
+
+    /** The minutes of the selected grace-period entry, or null when none is selected. */
+    private fun selectedGracePeriod(): Int? =
+        gracePeriodOptions.getOrNull(gracePeriodSpinner.selectedItemPosition)?.second
 
     /** The presets, plus an "Other" entry when [minutes] is not one of them. */
     private fun gracePeriodOptionsFor(minutes: Int): List<Pair<String, Int>> =
@@ -1313,21 +1384,25 @@ class DeviceDetailActivity : AppCompatActivity() {
      * The case is what distinguishes a device that answered the credential
      * challenge with the wrong secret from one that never answered at all; the
      * detail names what specifically failed inside that case. Both are shown,
-     * because either alone leaves the reader guessing.
+     * because either alone leaves the reader guessing. A store that cannot be
+     * read says so in the case row: it is not a device that was never refused.
      */
     private fun updateEnrollmentRefusal() {
-        val record = enrolledDeviceRepository.lastRefusal(publicKeyHex)
+        val read = readRefusals()
+        val unreadable = read is RefusalsRead.Unreadable
+        val record = (read as? RefusalsRead.Readable)?.of(publicKeyHex)
 
         val visibility = if (record == null) View.GONE else View.VISIBLE
-        enrollmentRefusedCaseRow.visibility = visibility
+        enrollmentRefusedCaseRow.visibility = if (unreadable) View.VISIBLE else visibility
         enrollmentRefusedDetailRow.visibility = visibility
         enrollmentRefusedWhenRow.visibility = visibility
-        if (record == null) return
-
-        enrollmentRefusedCaseText.text = refusalCaseLabel(record.refusal)
         enrollmentRefusedCaseText.setTextColor(
             UIHelpers.resolveThemeColor(this, androidx.appcompat.R.attr.colorError)
         )
+        if (unreadable) enrollmentRefusedCaseText.text = getString(R.string.device_refusal_unreadable)
+        if (record == null) return
+
+        enrollmentRefusedCaseText.text = getString(record.refusal.labelRes)
         enrollmentRefusedDetailText.text = record.refusal.detail
         enrollmentRefusedWhenText.text = formatRelativeTime(record.refusedAt)
     }
@@ -1336,42 +1411,35 @@ class DeviceDetailActivity : AppCompatActivity() {
      * Closes the screen of a device that is no longer paired. A desktop that
      * trusted computing refused loses its paired record in the same ceremony
      * that recorded the refusal, so the refusal is shown first and the screen
-     * closes once the user dismisses it; without one it closes at once.
+     * closes once the user dismisses it; without one it closes at once. When
+     * the refusals cannot be read the dialog says that instead.
      */
     private fun closeShowingRefusal() {
-        val record = enrolledDeviceRepository.lastRefusal(publicKeyHex) ?: run {
-            finish()
-            return
+        val dialog = MaterialAlertDialogBuilder(this)
+        when (val read = readRefusals()) {
+            is RefusalsRead.Readable -> {
+                val record = read.of(publicKeyHex) ?: run {
+                    finish()
+                    return
+                }
+                dialog.setTitle(getString(record.refusal.labelRes)).setMessage(record.refusal.detail)
+            }
+            is RefusalsRead.Unreadable ->
+                dialog.setMessage(getString(R.string.device_unpaired_refusal_unreadable))
         }
         if (refusalDialogShown) return
         refusalDialogShown = true
-        MaterialAlertDialogBuilder(this)
-            .setTitle(refusalCaseLabel(record.refusal))
-            .setMessage(record.refusal.detail)
+        dialog
             .setPositiveButton(android.R.string.ok, null)
             .setOnDismissListener { finish() }
             .show()
     }
 
-    /** The label for a refusal case. */
-    private fun refusalCaseLabel(refusal: EnrollmentRefusal): String = when (refusal) {
-        is EnrollmentRefusal.SigningKeyNotCertified ->
-            getString(R.string.device_enrollment_refused_signing_key_not_certified)
-
-        is EnrollmentRefusal.MalformedPackage ->
-            getString(R.string.device_enrollment_refused_malformed_package)
-
-        is EnrollmentRefusal.UntrustedEndorsement ->
-            getString(R.string.device_enrollment_refused_untrusted_endorsement)
-
-        is EnrollmentRefusal.ActivationMismatch ->
-            getString(R.string.device_enrollment_refused_activation_mismatch)
-
-        is EnrollmentRefusal.ActivationUnsupported ->
-            getString(R.string.device_enrollment_refused_activation_unsupported)
-
-        is EnrollmentRefusal.QuoteInvalid ->
-            getString(R.string.device_enrollment_refused_quote_invalid)
+    /** The stored refusals; a failed read is logged, and is the caller's to show. */
+    private fun readRefusals(): RefusalsRead = enrolledDeviceRepository.readRefusals().also {
+        if (it is RefusalsRead.Unreadable) {
+            Log.e("DeviceDetailActivity", "The enrollment refusals cannot be read", it.cause)
+        }
     }
 
     // -------------------------------------------------------------------------
@@ -1396,20 +1464,37 @@ class DeviceDetailActivity : AppCompatActivity() {
     }
 
     /**
-     * Saves the current settings to the repository.
+     * Saves the current settings to the repository. When the record cannot be
+     * read nothing is saved, and the screen says so.
      */
     private fun saveSettings() {
-        val gracePeriod = gracePeriodOptions
-            .getOrNull(gracePeriodSpinner.selectedItemPosition)
-            ?.second
-            ?: return
+        val gracePeriod = selectedGracePeriod() ?: return
 
-        repository.updateDeviceSettings(
-            publicKeyHex = publicKeyHex,
-            requireAttestationForKeyUse = requireKeyUseSwitch.isChecked,
-            requireAttestationForKeyAttestation = requireKeyAttestSwitch.isChecked,
-            attestationGracePeriodMinutes = gracePeriod
-        )
+        // The spinner also reports a selection it was given on load. Writing
+        // back what is stored would announce a change that did not happen.
+        val stored = when (val found = repository.lookupDevice(publicKeyHex)) {
+            is DeviceLookup.Paired -> found.device
+            DeviceLookup.NotPaired -> return
+            is DeviceLookup.Unreadable -> {
+                showDeviceUnreadable(found.cause)
+                return
+            }
+        }
+        if (stored.requireAttestationForKeyUse == requireKeyUseSwitch.isChecked &&
+            stored.requireAttestationForKeyAttestation == requireKeyAttestSwitch.isChecked &&
+            stored.attestationGracePeriodMinutes == gracePeriod
+        ) return
+
+        try {
+            repository.updateDeviceSettings(
+                publicKeyHex = publicKeyHex,
+                requireAttestationForKeyUse = requireKeyUseSwitch.isChecked,
+                requireAttestationForKeyAttestation = requireKeyAttestSwitch.isChecked,
+                attestationGracePeriodMinutes = gracePeriod
+            )
+        } catch (e: Exception) {
+            showDeviceUnreadable(e)
+        }
     }
 
     /**
@@ -1719,13 +1804,21 @@ class DeviceDetailActivity : AppCompatActivity() {
             .setTitle(getString(R.string.device_unpair_title))
             .setMessage(getString(R.string.device_unpair_message, device?.deviceName ?: ""))
             .setPositiveButton(getString(R.string.device_unpair_confirm)) { _, _ ->
-                repository.removeDevice(publicKeyHex)
+                unpairing = true
+                try {
+                    repository.removeDevice(publicKeyHex)
+                } catch (e: Exception) {
+                    // Still paired: the screen stays and says so.
+                    unpairing = false
+                    showDeviceUnreadable(e)
+                    return@setPositiveButton
+                }
+                finish()
                 Snackbar.make(
                     rootLayout,
                     getString(R.string.device_unpaired),
                     Snackbar.LENGTH_SHORT
                 ).show()
-                finish()
             }
             .setNegativeButton(getString(R.string.button_cancel), null)
             .show()

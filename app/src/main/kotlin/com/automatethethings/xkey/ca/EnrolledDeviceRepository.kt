@@ -15,10 +15,14 @@
 package com.automatethethings.xkey.ca
 
 import android.content.Context
+import android.content.SharedPreferences
 import android.util.Base64
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 import com.automatethethings.xkey.util.getStringOrNull
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -177,7 +181,7 @@ data class EnrolledDevice(
 /**
  * Why a device enrollment was refused.
  *
- * The ceremony in `GattServer` refuses by name rather than warning and
+ * The ceremony in `TcgEnrollmentCeremony` refuses by name rather than warning and
  * continuing, and the record it leaves behind is the only diagnostic that
  * survives the session. A free-text reason makes every refusal look alike, and
  * two of them are not alike at all: [ActivationMismatch] means the device
@@ -314,68 +318,58 @@ sealed class QuoteVerificationResult {
     data object NotEnrolled : QuoteVerificationResult()
 }
 
-/**
- * Repository for storing enrolled device data with attestation baselines.
- *
- * Uses EncryptedSharedPreferences for secure storage.
- */
-class EnrolledDeviceRepository(context: Context) {
+/** The result of [EnrolledDeviceRepository.readRefusals]: a read failure is never an empty list. */
+internal sealed interface RefusalsRead {
+    data class Readable(val refusals: List<EnrollmentRefusalRecord>) : RefusalsRead {
+        /** The most recent refusal of [deviceId], or null if it was never refused. */
+        fun of(deviceId: String): EnrollmentRefusalRecord? =
+            refusals.find { EnrolledDeviceRepository.sameKey(it.deviceId, deviceId) }
+    }
+    data class Unreadable(val cause: Exception) : RefusalsRead
+}
 
-    private val prefs = EncryptedSharedPreferences.create(
-        context,
-        PREFS_NAME,
-        MasterKey.Builder(context)
-            .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
-            .build(),
-        EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-        EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
-    )
+class EnrolledDeviceRepository internal constructor(private val prefs: SharedPreferences) {
+
+    constructor(context: Context) : this(openPrefs(context))
 
     /**
      * Enroll a device with its attestation baseline.
      */
-    fun enroll(device: EnrolledDevice) {
-        val devices = getAllDevices().toMutableList()
-        // Remove existing if re-enrolling
-        devices.removeAll { it.deviceId == device.deviceId }
-        devices.add(device)
-        saveDevices(devices)
-        // A newly certified device is not refused; clear the stale reason.
-        clearRefusal(device.deviceId)
+    fun enroll(device: EnrolledDevice): Unit = synchronized(storeLock) {
+        // Any earlier record of a re-enrolled device is replaced, and a newly
+        // certified device is not refused, so the stale reason goes with it.
+        store(
+            devices = getAllDevices().filterNot { sameKey(it.deviceId, device.deviceId) } + device,
+            refusals = refusalsWithout { sameKey(it.deviceId, device.deviceId) }
+        )
     }
 
     /**
      * Get an enrolled device by its device ID.
      */
     fun getDevice(deviceId: String): EnrolledDevice? {
-        return getAllDevices().find { it.deviceId == deviceId }
+        return getAllDevices().find { sameKey(it.deviceId, deviceId) }
     }
 
     /**
      * Get an enrolled device by its public key hex.
      */
     fun getDeviceByPublicKey(publicKeyHex: String): EnrolledDevice? {
-        return getAllDevices().find { it.publicKeyHex == publicKeyHex }
+        return getAllDevices().find { sameKey(it.publicKeyHex, publicKeyHex) }
     }
 
     /**
      * Check if a device is enrolled.
      */
     fun isEnrolled(deviceId: String): Boolean {
-        return getAllDevices().any { it.deviceId == deviceId }
+        return getAllDevices().any { sameKey(it.deviceId, deviceId) }
     }
 
     /**
      * Update the last verification time for a device.
      */
-    fun updateLastVerified(deviceId: String) {
-        val devices = getAllDevices().toMutableList()
-        val idx = devices.indexOfFirst { it.deviceId == deviceId }
-        if (idx >= 0) {
-            devices[idx] = devices[idx].copy(lastVerifiedAt = System.currentTimeMillis())
-            saveDevices(devices)
-        }
-    }
+    fun updateLastVerified(deviceId: String) =
+        updateDevice(deviceId) { it.copy(lastVerifiedAt = System.currentTimeMillis()) }
 
     /**
      * Update IDevID certificate for an enrolled device.
@@ -384,16 +378,8 @@ class EnrolledDeviceRepository(context: Context) {
         deviceId: String,
         certificateDER: ByteArray,
         chain: List<ByteArray>?
-    ) {
-        val devices = getAllDevices().toMutableList()
-        val idx = devices.indexOfFirst { it.deviceId == deviceId }
-        if (idx >= 0) {
-            devices[idx] = devices[idx].copy(
-                idevidCertificateDER = certificateDER,
-                idevidCertificateChain = chain
-            )
-            saveDevices(devices)
-        }
+    ) = updateDevice(deviceId) {
+        it.copy(idevidCertificateDER = certificateDER, idevidCertificateChain = chain)
     }
 
     /**
@@ -403,16 +389,8 @@ class EnrolledDeviceRepository(context: Context) {
         deviceId: String,
         certificateDER: ByteArray,
         chain: List<ByteArray>?
-    ) {
-        val devices = getAllDevices().toMutableList()
-        val idx = devices.indexOfFirst { it.deviceId == deviceId }
-        if (idx >= 0) {
-            devices[idx] = devices[idx].copy(
-                tlsServerCertificateDER = certificateDER,
-                tlsServerCertificateChain = chain
-            )
-            saveDevices(devices)
-        }
+    ) = updateDevice(deviceId) {
+        it.copy(tlsServerCertificateDER = certificateDER, tlsServerCertificateChain = chain)
     }
 
     /**
@@ -422,50 +400,30 @@ class EnrolledDeviceRepository(context: Context) {
         deviceId: String,
         certificateDER: ByteArray,
         chain: List<ByteArray>?
-    ) {
-        val devices = getAllDevices().toMutableList()
-        val idx = devices.indexOfFirst { it.deviceId == deviceId }
-        if (idx >= 0) {
-            devices[idx] = devices[idx].copy(
-                tlsClientCertificateDER = certificateDER,
-                tlsClientCertificateChain = chain
-            )
-            saveDevices(devices)
-        }
+    ) = updateDevice(deviceId) {
+        it.copy(tlsClientCertificateDER = certificateDER, tlsClientCertificateChain = chain)
     }
 
     /**
      * Update SSH user certificate for an enrolled device.
      */
-    fun updateSSHUserCertificate(deviceId: String, certificate: String) {
-        val devices = getAllDevices().toMutableList()
-        val idx = devices.indexOfFirst { it.deviceId == deviceId }
-        if (idx >= 0) {
-            devices[idx] = devices[idx].copy(sshUserCertificate = certificate)
-            saveDevices(devices)
-        }
-    }
+    fun updateSSHUserCertificate(deviceId: String, certificate: String) =
+        updateDevice(deviceId) { it.copy(sshUserCertificate = certificate) }
 
     /**
      * Update SSH host certificate for an enrolled device.
      */
-    fun updateSSHHostCertificate(deviceId: String, certificate: String) {
-        val devices = getAllDevices().toMutableList()
-        val idx = devices.indexOfFirst { it.deviceId == deviceId }
-        if (idx >= 0) {
-            devices[idx] = devices[idx].copy(sshHostCertificate = certificate)
-            saveDevices(devices)
-        }
-    }
+    fun updateSSHHostCertificate(deviceId: String, certificate: String) =
+        updateDevice(deviceId) { it.copy(sshHostCertificate = certificate) }
 
     /**
-     * Remove an enrolled device.
+     * Remove an enrolled device, and its refusal with it.
      */
-    fun removeDevice(deviceId: String) {
-        val devices = getAllDevices().toMutableList()
-        devices.removeAll { it.deviceId == deviceId }
-        saveDevices(devices)
-        clearRefusal(deviceId)
+    fun removeDevice(deviceId: String): Unit = synchronized(storeLock) {
+        store(
+            devices = getAllDevices().filterNot { sameKey(it.deviceId, deviceId) },
+            refusals = refusalsWithout { sameKey(it.deviceId, deviceId) }
+        )
     }
 
     // -------------------------------------------------------------------------
@@ -477,56 +435,88 @@ class EnrolledDeviceRepository(context: Context) {
      * replacing any earlier refusal for the same device: only the most recent
      * attempt describes the state the device is in now.
      */
-    fun recordRefusal(record: EnrollmentRefusalRecord) {
-        val refusals = getAllRefusals().toMutableList()
-        refusals.removeAll { it.deviceId == record.deviceId }
-        refusals.add(record)
-        saveRefusals(refusals)
+    fun recordRefusal(record: EnrollmentRefusalRecord): Unit = synchronized(storeLock) {
+        store(refusals = getAllRefusals().filterNot { sameKey(it.deviceId, record.deviceId) } + record)
     }
 
     /** The most recent refusal for [deviceId], or null if it was never refused. */
     fun lastRefusal(deviceId: String): EnrollmentRefusalRecord? =
-        getAllRefusals().find { it.deviceId == deviceId }
+        getAllRefusals().find { sameKey(it.deviceId, deviceId) }
 
     /** Forgets any refusal recorded for [deviceId]. */
-    fun clearRefusal(deviceId: String) {
-        val refusals = getAllRefusals().toMutableList()
-        if (refusals.removeAll { it.deviceId == deviceId }) {
-            saveRefusals(refusals)
-        }
+    fun clearRefusal(deviceId: String) = clearRefusals { sameKey(it.deviceId, deviceId) }
+
+    /**
+     * Forgets [shown], the refusal the user dismissed. A newer refusal of the
+     * same device, recorded since [shown] was read, stays.
+     */
+    internal fun clearRefusal(shown: EnrollmentRefusalRecord) = clearRefusals { it == shown }
+
+    private fun clearRefusals(matches: (EnrollmentRefusalRecord) -> Boolean): Unit = synchronized(storeLock) {
+        refusalsWithout(matches)?.let { store(refusals = it) }
     }
 
-    /** Every refusal on record, newest attempt per device. */
+    /** The refusals that do not match, or null when none does and nothing is to be written. */
+    private fun refusalsWithout(matches: (EnrollmentRefusalRecord) -> Boolean): List<EnrollmentRefusalRecord>? {
+        val refusals = getAllRefusals()
+        return refusals.filterNot(matches).takeIf { it.size != refusals.size }
+    }
+
+    /**
+     * Every refusal on record, newest attempt per device. A store that cannot
+     * be read throws: a write must never take it for an empty one and erase
+     * what it holds. A screen uses [readRefusals].
+     */
     fun getAllRefusals(): List<EnrollmentRefusalRecord> {
         val jsonStr = prefs.getString(KEY_REFUSALS, null) ?: return emptyList()
         return try {
             val arr = JSONArray(jsonStr)
-            (0 until arr.length()).mapNotNull {
-                EnrollmentRefusalRecord.fromJson(arr.getJSONObject(it))
-            }
+            (0 until arr.length())
+                .mapNotNull { EnrollmentRefusalRecord.fromJson(arr.getJSONObject(it)) }
+                .lastPerKey { it.deviceId }
         } catch (e: Exception) {
             emptyList()
         }
     }
 
+    /** [getAllRefusals] for a screen: it never throws, and an unreadable store is not an empty one. */
+    internal fun readRefusals(): RefusalsRead = try {
+        RefusalsRead.Readable(getAllRefusals())
+    } catch (e: Exception) {
+        RefusalsRead.Unreadable(e)
+    }
+
     /**
-     * Get all enrolled devices.
+     * Get all enrolled devices. A store that cannot be read throws, as in
+     * [getAllRefusals].
      */
     fun getAllDevices(): List<EnrolledDevice> {
         val jsonStr = prefs.getString(KEY_DEVICES, null) ?: return emptyList()
         return try {
             val arr = JSONArray(jsonStr)
-            (0 until arr.length()).map { EnrolledDevice.fromJson(arr.getJSONObject(it)) }
+            (0 until arr.length())
+                .map { EnrolledDevice.fromJson(arr.getJSONObject(it)) }
+                .lastPerKey { it.deviceId }
         } catch (e: Exception) {
             emptyList()
         }
     }
 
     /**
+     * One entry per device key, the last in the list. Lists written before
+     * keys were compared in any case can hold two; every write appends, so
+     * the last is the newest whatever the clock said.
+     */
+    private fun <T> List<T>.lastPerKey(key: (T) -> String): List<T> = filterIndexed { i, entry ->
+        subList(i + 1, size).none { sameKey(key(it), key(entry)) }
+    }
+
+    /**
      * Clear all enrolled devices.
      */
-    fun clear() {
+    fun clear(): Unit = synchronized(storeLock) {
         prefs.edit().remove(KEY_DEVICES).remove(KEY_REFUSALS).apply()
+        refusalChangeCount.value++
     }
 
     /**
@@ -534,21 +524,71 @@ class EnrolledDeviceRepository(context: Context) {
      */
     fun getDeviceCount(): Int = getAllDevices().size
 
-    private fun saveDevices(devices: List<EnrolledDevice>) {
-        val arr = JSONArray()
-        devices.forEach { arr.put(it.toJson()) }
-        prefs.edit().putString(KEY_DEVICES, arr.toString()).apply()
-    }
+    /** Rewrites the record of [deviceId], if it is enrolled, as [change] returns it. */
+    private fun updateDevice(deviceId: String, change: (EnrolledDevice) -> EnrolledDevice): Unit =
+        synchronized(storeLock) {
+            val devices = getAllDevices().toMutableList()
+            val idx = devices.indexOfFirst { sameKey(it.deviceId, deviceId) }
+            if (idx >= 0) {
+                devices[idx] = change(devices[idx])
+                store(devices = devices)
+            }
+        }
 
-    private fun saveRefusals(refusals: List<EnrollmentRefusalRecord>) {
-        val arr = JSONArray()
-        refusals.forEach { arr.put(it.toJson()) }
-        prefs.edit().putString(KEY_REFUSALS, arr.toString()).apply()
+    /**
+     * The one write of either list; null leaves that list as it is. Both go
+     * through one editor, so a device is never enrolled with a stale refusal
+     * or removed without it. Call under [storeLock], with every read done.
+     */
+    private fun store(
+        devices: List<EnrolledDevice>? = null,
+        refusals: List<EnrollmentRefusalRecord>? = null
+    ) {
+        val devicesJson = devices?.let { list -> JSONArray(list.map { it.toJson() }).toString() }
+        val refusalsJson = refusals?.let { list -> JSONArray(list.map { it.toJson() }).toString() }
+        val editor = prefs.edit()
+        if (devicesJson != null) editor.putString(KEY_DEVICES, devicesJson)
+        if (refusalsJson != null) editor.putString(KEY_REFUSALS, refusalsJson)
+        editor.apply()
+        if (refusalsJson != null) refusalChangeCount.value++
     }
 
     companion object {
         private const val PREFS_NAME = "xkey_enrolled_devices"
         private const val KEY_DEVICES = "enrolled_devices"
         private const val KEY_REFUSALS = "enrollment_refusals"
+
+        /**
+         * Guards every read-modify-write of the store. Process-wide: the
+         * service and the screens each build their own repository over the
+         * same prefs, so a per-instance lock would let one write back a list
+         * another has changed since it read it. Plain reads do not take it.
+         */
+        private val storeLock = Any()
+
+        private val refusalChangeCount = MutableStateFlow(0L)
+
+        /**
+         * Changes whenever a refusal is recorded or cleared, in any repository
+         * instance: a screen that shows refusals rereads them on each value.
+         */
+        internal val refusalChanges: StateFlow<Long> = refusalChangeCount.asStateFlow()
+
+        /**
+         * True when [a] and [b] are the same device key. The keys are hex, so
+         * the case they were written in says nothing about the device.
+         */
+        internal fun sameKey(a: String, b: String): Boolean = a.equals(b, ignoreCase = true)
+
+        private fun openPrefs(context: Context): SharedPreferences =
+            EncryptedSharedPreferences.create(
+                context,
+                PREFS_NAME,
+                MasterKey.Builder(context)
+                    .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
+                    .build(),
+                EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+                EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
+            )
     }
 }

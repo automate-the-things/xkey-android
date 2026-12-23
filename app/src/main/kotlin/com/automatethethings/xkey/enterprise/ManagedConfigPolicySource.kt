@@ -31,9 +31,13 @@ sealed interface ManagedConfigResult {
  * The SHA-256 of the last handled values is kept in [prefs], so the same
  * values are handed over once, not at every start: a managed policy that a
  * newer one from another carrier replaced is then not refused and audited
- * again each time. A refusal for a store fault is not remembered, so it is
- * retried. A removed `so_policy` delivers nothing and clears nothing: a
- * policy is removed only by wiping the app.
+ * again each time. A refusal the same values may pass later
+ * ([RefusalReason.mayPassLater]: outside the policy's time window, or a store
+ * fault) is not remembered, so they are tried again at the next sync. A policy
+ * outside its time window thus costs one refusal entry in the audit log per
+ * sync; a sync runs only at process start and when the managed configuration
+ * changes, and the log is capped. A removed `so_policy` delivers nothing and
+ * clears nothing: a policy is removed only by wiping the app.
  */
 class ManagedConfigPolicySource(
     private val intake: PolicyIntake,
@@ -55,8 +59,11 @@ class ManagedConfigPolicySource(
             is ManagedConfigResult.Malformed -> intake.refuseMalformed(KIND, found.reason)
             is ManagedConfigResult.Deliver -> intake.submitPolicy(KIND, found.delivery)
         }
-        if (!(result is ApplyResult.Refused && result.reason in RETRIED)) {
-            prefs.edit(commit = true) { putString(PREF_LAST_HANDLED, digest) }
+        if (!(result is ApplyResult.Refused && result.reason.mayPassLater)) {
+            prefs.edit(commit = true) {
+                putString(PREF_LAST_HANDLED, digest)
+                remove(PREF_LAST_HANDLED_OLD)
+            }
         }
         result
     }
@@ -69,12 +76,15 @@ class ManagedConfigPolicySource(
 
         /** The app-private preferences that remember the last handled values. */
         const val PREFS_NAME = "enterprise_managed_config"
-        const val PREF_LAST_HANDLED = "last_handled_sha256"
+        const val PREF_LAST_HANDLED = "last_handled_sha256_v2"
+
+        /**
+         * The name an older version used. It also remembered refusals for the
+         * policy's time window, so its value is never read, only removed.
+         */
+        private const val PREF_LAST_HANDLED_OLD = "last_handled_sha256"
 
         private val KIND = PolicySourceKind.MANAGED_CONFIGURATION
-
-        /** Store faults: the same values are tried again at the next sync. */
-        private val RETRIED = setOf(RefusalReason.STORE_WRITE_FAILED, RefusalReason.STORE_UNREADABLE)
 
         /** The preferences [ManagedConfigPolicySource] keeps in [context]. */
         fun prefs(context: Context): SharedPreferences =
