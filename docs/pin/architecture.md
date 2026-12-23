@@ -1,7 +1,6 @@
 # PIN architecture
 
-> **Status: REFERENCE** · Last verified: 2026-12-23
-> As-built description of the phone's SO PIN and User PIN: the `local.pin*` wire family, hashing, lockout and storage.
+> **Status: REFERENCE** · Scope: the phone's SO PIN and User PIN (the `local.pin*` wire family, hashing, lockout and storage) · Last verified: 2026-12-23
 
 ## Summary
 
@@ -35,8 +34,8 @@ call with `FEATURE_UNAVAILABLE`.
 ### Argon2id provider and timings
 
 PIN hashes and vault verifiers are byte-identical to those of Signal's Argon2
-JNI library 13.1 for the same parameters and salt, so hashes and verifiers
-that library wrote verify with no migration. The fixtures in
+JNI library 13.1 for the same parameters and salt, so a hash or verifier
+from either one verifies with the other. The fixtures in
 `app/src/test/resources/argon2-kat/` hold known answers that
 `scripts/argon2-kat/signal-jni-kat.sh` reproduces with the Signal library
 itself; `Argon2KnownAnswerTest` checks them against `PinHasher` and
@@ -45,12 +44,19 @@ itself; `Argon2KnownAnswerTest` checks them against `PinHasher` and
 `PinHasherInstrumentedTest.pinHashAndVaultVerifierTimingsOnThisDevice`
 measures one PIN hash and one vault verifier on a device (median of 5 after a
 warm-up) and reports them as instrumentation status (`pinHashMs`,
-`vaultVerifierMs`) and in logcat under `XKeyArgon2Timing`. Record each run
-here; a parameter change from these numbers is an owner decision.
+`vaultVerifierMs`) and in logcat under `XKeyArgon2Timing`. The table
+below holds one row for each measured device.
+
+The Argon2 numbers are fixed by constants in `PinHasher`: `MEMORY_COST_KIB`
+(65536), `TIME_COST` (3), `PARALLELISM` (4) and `HASH_LENGTH` (32). The salt
+length is `SALT_LENGTH` (16) in `PinHasher` for a PIN and in `PasswordVault`
+for a vault verifier. The timings do not select these numbers: every device
+uses the same ones, and a stored hash or verifier verifies only under the
+memory, iterations, lanes and hash length it was made with.
 
 | Device | Android API | PIN hash (ms) | Vault verifier (ms) |
 |--------|-------------|---------------|---------------------|
-| not measured yet | | | |
+| none measured | | | |
 
 ## Wire methods served
 

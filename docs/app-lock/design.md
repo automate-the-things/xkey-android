@@ -1,7 +1,9 @@
 # App lock design
 
-> **Status: REFERENCE** · Last verified: 2026-12-23
-> App lock and seal for the phone: the states, what each hides, wipes and refuses, and the policy fields. Code paths are relative to `app/src/main/kotlin/com/automatethethings/xkey/`.
+> **Status: REFERENCE** · Scope: app lock and seal states, what each hides, wipes and refuses, and the policy fields · Last verified: 2026-12-23
+
+Code paths are relative to
+`app/src/main/kotlin/com/automatethethings/xkey/`.
 
 ## Summary
 

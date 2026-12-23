@@ -1,19 +1,18 @@
 # xKey documentation
 
-> **Status: REFERENCE** · Last verified: 2026-12-23
-> Index of the folders in `docs/`.
+> **Status: REFERENCE** · Scope: index of the folders in `docs/` · Last verified: 2026-12-23
 
 [SPEC.md](SPEC.md) is the requirements contract: every feature, its status and
 its folder. Most folders below are named after a SPEC feature; `app-lock`,
 `enterprise-policy` and `oidc` each hold a group of features. `architecture.md`
 describes the design, components and data flow; `engineering.md`, where a
 folder has one, is the implementation contract. A group folder has a `README.md`
-that lists its work items and a `design.md`. `plans/` holds one plan per
-issue, written by the branch that worked on it.
+that lists its work items and a `design.md`. [plans](plans/) holds one
+implementation plan per issue, named by issue number.
 
 ## Pairing and transports
 
-- [noise-pairing](noise-pairing/architecture.md): the identity exchange, the Noise_XX handshake, the JSON-RPC base methods and the pairing approval flow.
+- [noise-pairing](noise-pairing/architecture.md): the identity exchange, the Noise_XX handshake, the JSON-RPC base methods and the pairing approval flow; [api](noise-pairing/api.md).
 - [device-attestation](device-attestation/architecture.md): protocol version 2, the Device Attestation Key and the device fingerprint.
 - [phone-initiated-pairing](phone-initiated-pairing/architecture.md): sessions the phone opens, `local.attestDevice` and the pairing SAS.
 - [request-generation-echo](request-generation-echo/architecture.md): the per-request `generation` echoed in every response.
@@ -24,7 +23,7 @@ issue, written by the branch that worked on it.
 
 ## Keys and verification
 
-- [hardware-backed-keys](hardware-backed-keys/architecture.md): the `local.*` crypto methods, the key hierarchy, algorithms and signing flows. It also has the app overview, the component map and the Room schema.
+- [hardware-backed-keys](hardware-backed-keys/architecture.md): the `local.*` crypto methods, the key hierarchy, algorithms and signing flows. It also has the app overview, the component map and the Room schema (version 16, declared in `XKeyDatabase.kt`).
 - [pqc-keys](pqc-keys/): [architecture](pqc-keys/architecture.md) (ML-DSA signing keys and how software keys are sealed), [hardware](pqc-keys/hardware.md) (ML-DSA keys made in Android Keystore).
 - [exportable-symmetric-keys](exportable-symmetric-keys/architecture.md): software-backed symmetric keys the desktop may share or sync.
 - [key-sharing](key-sharing/architecture.md): `local.sharePublicKey`, `local.shareSymmetric`, `local.importSharedKey` and the per-key sharing policies.
