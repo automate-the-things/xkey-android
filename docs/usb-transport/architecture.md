@@ -1,7 +1,9 @@
 # USB transport architecture
 
-> **Status: REFERENCE** · Last verified: 2026-12-23
-> The USB accessory (AOA) transport. The phone is the USB accessory and the desktop is the host; both speak the same framed Noise XX pairing protocol as the TCP transport.
+> **Status: REFERENCE** · Scope: the USB accessory (AOA) transport · Last verified: 2026-12-23
+
+The phone is the USB accessory and the desktop is the host. Both speak the same
+framed Noise XX pairing protocol as the TCP transport.
 
 ## Summary
 
