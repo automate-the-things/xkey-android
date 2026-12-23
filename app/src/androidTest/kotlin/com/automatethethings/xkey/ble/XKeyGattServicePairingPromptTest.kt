@@ -18,6 +18,7 @@ package com.automatethethings.xkey.ble
 import android.Manifest
 import android.bluetooth.BluetoothDevice
 import android.content.Context
+import android.os.ParcelFileDescriptor
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.espresso.Espresso.onView
@@ -26,14 +27,37 @@ import androidx.test.espresso.matcher.RootMatchers.isDialog
 import androidx.test.espresso.matcher.ViewMatchers.withId
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.rule.GrantPermissionRule
+import com.automatethethings.xkey.ble.GattServerProbe.Companion.toHex
+import com.automatethethings.xkey.protocol.AnchorCheck
+import com.automatethethings.xkey.protocol.AttestationHelper
+import com.automatethethings.xkey.protocol.DesktopAttestationAnchors
 import com.automatethethings.xkey.protocol.ErrorCodes
+import com.automatethethings.xkey.protocol.MethodNames
 import com.automatethethings.xkey.protocol.Response
 import com.automatethethings.xkey.protocol.RpcId
+import com.automatethethings.xkey.remote.BidirectionalMessageRouter
+import com.automatethethings.xkey.settings.PairedDeviceData
+import com.automatethethings.xkey.settings.PairedDeviceRepository
+import com.automatethethings.xkey.transport.StreamMessageFraming
 import com.automatethethings.xkey.ui.MainActivity
 import com.automatethethings.xkey.ui.PROMPT_TIMEOUT_MS
 import com.automatethethings.xkey.ui.PromptActivityTracker
 import com.automatethethings.xkey.ui.SettingsActivity
 import com.automatethethings.xkey.ui.awaitCondition
+import com.automatethethings.xkey.usb.UsbAccessoryServer
+import java.io.ByteArrayOutputStream
+import java.io.DataOutputStream
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.math.BigInteger
+import java.security.KeyPair
+import java.security.KeyPairGenerator
+import java.security.MessageDigest
+import java.security.SecureRandom
+import java.security.Signature
+import java.security.spec.ECGenParameterSpec
+import java.util.Base64
+import java.util.Date
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
@@ -41,12 +65,20 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import org.bouncycastle.asn1.x500.X500Name
+import org.bouncycastle.cert.jcajce.JcaX509v3CertificateBuilder
+import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder
+import org.json.JSONArray
+import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
@@ -71,7 +103,8 @@ import org.junit.runner.RunWith
  * question and has to survive any answer. Both of its refusals are asserted
  * here — no transport to ask over, and a laptop that answers with an error —
  * because the caller treats a `false` as "unattested" and a thrown exception as
- * a crash.
+ * a crash. So are its two answers: a quote that verifies is stored, a tampered
+ * one is not.
  *
  * The service is stood up without `onCreate` — see [XKeyGattServiceProbe] — so
  * nothing here starts a foreground service or touches the radio.
@@ -90,6 +123,7 @@ class XKeyGattServicePairingPromptTest {
     private var activity: ActivityScenario<MainActivity>? = null
     private var secondary: ActivityScenario<SettingsActivity>? = null
     private var gattProbe: GattServerProbe? = null
+    private var laptop: UsbLaptop? = null
 
     /** Where the prompt is awaited from, so the main thread stays free. */
     private val callerScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -104,6 +138,8 @@ class XKeyGattServicePairingPromptTest {
     fun tearDown() {
         callerScope.cancel()
         probe.releaseWakeLock()
+        laptop?.close()
+        laptop = null
         gattProbe?.close()
         gattProbe = null
         activity?.close()
@@ -277,6 +313,196 @@ class XKeyGattServicePairingPromptTest {
         )
     }
 
+    /** A laptop whose quote verifies is reported verified, and the time of it is kept. */
+    @Test
+    fun anAnsweredAttestationThatVerifiesIsStored(): Unit = runBlocking {
+        val laptop = connectUsbLaptop()
+        val before = System.currentTimeMillis()
+
+        val outcome = attest(laptop) { nonce ->
+            val quote = quote(nonce)
+            attestationResult(nonce, quote, sign(attestationKeys, quote))
+        }
+
+        assertTrue("$outcome", outcome is AttestationHelper.AttestationResult.Verified)
+        val storedAt = laptop.record().lastAttestationTime
+        assertNotNull("a verified attestation must be stored", storedAt)
+        assertTrue("stored at $storedAt, asked at $before", storedAt!! >= before)
+    }
+
+    /** A quote changed after it was signed is a failure, and nothing is kept. */
+    @Test
+    fun anAnsweredAttestationWithATamperedQuoteIsRefused(): Unit = runBlocking {
+        val laptop = connectUsbLaptop()
+
+        val outcome = attest(laptop) { nonce ->
+            val signed = quote(nonce)
+            val tampered = signed.copyOf().also { it[it.size - 1] = (it.last().toInt() xor 1).toByte() }
+            attestationResult(nonce, tampered, sign(attestationKeys, signed))
+        }
+
+        assertEquals(
+            AttestationHelper.AttestationResult.Failure(
+                "the quote signature does not verify under the attestation key"
+            ),
+            outcome
+        )
+        assertNull("a refused attestation must not be stored", laptop.record().lastAttestationTime)
+    }
+
+    // -----------------------------------------------------------------
+    // A laptop that answers
+    // -----------------------------------------------------------------
+
+    /** The laptop end of a USB session with [server], and its pairing record on the phone. */
+    private class UsbLaptop(
+        val server: UsbAccessoryServer,
+        val repository: PairedDeviceRepository,
+        val end: ParcelFileDescriptor,
+        val noise: NoiseInitiatorSession,
+        val peerKeyHex: String
+    ) {
+        private val input = FileInputStream(end.fileDescriptor)
+        private val output = FileOutputStream(end.fileDescriptor)
+
+        fun handshake(identity: ByteArray) {
+            StreamMessageFraming.writeMessage(output, identity)
+            noise.processIdentityAck(StreamMessageFraming.readMessage(input))
+            StreamMessageFraming.writeMessage(output, noise.createHandshakeMessage1())
+            noise.processHandshakeMessage2(StreamMessageFraming.readMessage(input))
+            StreamMessageFraming.writeMessage(output, noise.createHandshakeMessage3())
+            noise.finalizeHandshake()
+        }
+
+        /** Answers the phone's next `remote.attestDevice` with [result] over the nonce it sent. */
+        fun answerAttestation(result: (ByteArray) -> JSONObject) {
+            var request: JSONObject
+            do {
+                val frame = noise.decrypt(StreamMessageFraming.readMessage(input))
+                request = JSONObject(String(frame, Charsets.UTF_8))
+            } while (request.optString("method") != MethodNames.REMOTE_ATTEST_DEVICE)
+            val nonce = Base64.getDecoder().decode(request.getJSONObject("params").getString("nonce"))
+            val response = JSONObject()
+                .put("jsonrpc", "2.0")
+                .put("id", request.get("id"))
+                .put("result", result(nonce))
+            StreamMessageFraming.writeMessage(output, noise.encrypt(response.toString().toByteArray(Charsets.UTF_8)))
+        }
+
+        fun record(): PairedDeviceData = repository.getDevice(peerKeyHex)!!
+
+        fun close() {
+            server.disconnect()
+            end.close()
+            repository.removeDevice(peerKeyHex)
+        }
+    }
+
+    /**
+     * A paired laptop with a confirmed session over a socket pair, as the
+     * service's only transport. The laptop end holds its own Noise session, so
+     * it can read the nonce the service sends, which the BLE probe cannot. The
+     * phone trusts the laptop's chain: what is under test is the quote.
+     */
+    private suspend fun connectUsbLaptop(): UsbLaptop {
+        val gatt = GattServerProbe(context).also { gattProbe = it }
+        val repository = gatt.pairedDeviceRepository!!
+        val router = BidirectionalMessageRouter(gatt.requestHandler)
+        val server = UsbAccessoryServer(gatt.requestHandler, router, pairedDeviceRepository = repository)
+        val (phoneEnd, laptopEnd) = ParcelFileDescriptor.createSocketPair()
+        val noise = NoiseInitiatorSession(ByteArray(32).also { SecureRandom().nextBytes(it) })
+        val identity = noise.createIdentityMessage()
+        val peerKeyHex = identity.copyOfRange(1, identity.size).toHex()
+        repository.addDevice(peerKeyHex, "USB laptop")
+        val connected = UsbLaptop(server, repository, laptopEnd, noise, peerKeyHex).also { laptop = it }
+
+        server.open(context, phoneEnd, "test accessory")
+        withContext(Dispatchers.IO) { connected.handshake(identity) }
+        GattServerProbe.awaitUntil("the paired laptop's session to be confirmed") {
+            server.confirmedPeerKeyHex() == peerKeyHex &&
+                gatt.requestHandler.getConnectedDevicePublicKeyHex() == peerKeyHex
+        }
+
+        probe.requestHandler = gatt.requestHandler
+        probe.pairedDeviceRepository = repository
+        probe.installUsbServer(server, router)
+        probe.service.attestationAnchors = DesktopAttestationAnchors { AnchorCheck.Anchored }
+        return connected
+    }
+
+    /** What the service makes of [laptop] answering with [result]. */
+    private suspend fun attest(
+        laptop: UsbLaptop,
+        result: (ByteArray) -> JSONObject
+    ): AttestationHelper.AttestationResult {
+        // Not awaited: a service that never asks leaves it reading until the
+        // session is closed, and the outcome then says why.
+        callerScope.launch(Dispatchers.IO) { laptop.answerAttestation(result) }
+        return withTimeout(TIMEOUT_MS) { probe.service.attestDesktop(laptop.peerKeyHex) }
+    }
+
+    private val attestationKeys: KeyPair by lazy {
+        KeyPairGenerator.getInstance("EC").apply { initialize(ECGenParameterSpec("secp256r1")) }.generateKeyPair()
+    }
+
+    private val pcrs = sortedMapOf(0 to ByteArray(32) { 1 }, 1 to ByteArray(32) { 2 }, 7 to ByteArray(32) { 3 })
+
+    /** The laptop's `remote.attestDevice` result: its bare signature and its key's certificate. */
+    private fun attestationResult(nonce: ByteArray, quote: ByteArray, signature: ByteArray): JSONObject {
+        val name = X500Name("CN=Test Attestation Key")
+        val now = System.currentTimeMillis()
+        val certificate = JcaX509v3CertificateBuilder(
+            name, BigInteger.ONE, Date(now - DAY_MS), Date(now + DAY_MS), name, attestationKeys.public
+        ).build(JcaContentSignerBuilder("SHA256withECDSA").build(attestationKeys.private)).encoded
+        return JSONObject()
+            .put("format", "tpm2")
+            .put("securityLevel", "hardware")
+            .put("nonce", b64(nonce))
+            .put("certificateChain", JSONArray(listOf(b64(certificate))))
+            .put("platformPcrs", JSONObject(pcrs.entries.associate { (i, v) -> i.toString() to b64(v) }))
+            .put("quoteData", b64(quote))
+            .put("quoteSignature", b64(signature))
+            .put("bootHashHex", "00".repeat(32))
+            .put("bootStateVerified", true)
+    }
+
+    /** A TPMS_ATTEST quote over [nonce] covering [pcrs] in the SHA-256 bank. */
+    private fun quote(nonce: ByteArray): ByteArray {
+        val bitmap = ByteArray(3)
+        pcrs.keys.forEach { bitmap[it / 8] = (bitmap[it / 8].toInt() or (1 shl (it % 8))).toByte() }
+        val digest = MessageDigest.getInstance("SHA-256").run {
+            pcrs.values.forEach { update(it) }
+            digest()
+        }
+        val signer = byteArrayOf(0x00, 0x0B) + ByteArray(32) { 0x42 }
+        val out = ByteArrayOutputStream()
+        DataOutputStream(out).apply {
+            writeInt(0xFF544347.toInt()) // TPM_GENERATED_VALUE
+            writeShort(0x8018) // TPM_ST_ATTEST_QUOTE
+            writeShort(signer.size)
+            write(signer)
+            writeShort(nonce.size)
+            write(nonce)
+            write(ByteArray(17)) // clockInfo
+            write(ByteArray(8)) // firmwareVersion
+            writeInt(1) // one PCR selection
+            writeShort(0x000B) // SHA-256 bank
+            writeByte(bitmap.size)
+            write(bitmap)
+            writeShort(digest.size)
+            write(digest)
+        }
+        return out.toByteArray()
+    }
+
+    private fun sign(keys: KeyPair, data: ByteArray): ByteArray = Signature.getInstance("SHA256withECDSA").run {
+        initSign(keys.private)
+        update(data)
+        sign()
+    }
+
+    private fun b64(bytes: ByteArray): String = Base64.getEncoder().encodeToString(bytes)
+
     // -----------------------------------------------------------------
     // Helpers
     // -----------------------------------------------------------------
@@ -313,5 +539,6 @@ class XKeyGattServicePairingPromptTest {
 
         const val TIMEOUT_MS = PROMPT_TIMEOUT_MS
         const val POLL_MS = 100L
+        const val DAY_MS = 24L * 60 * 60 * 1000
     }
 }
