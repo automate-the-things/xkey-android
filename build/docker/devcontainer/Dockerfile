@@ -75,7 +75,8 @@ RUN . /tmp/tool-pins.sh; \
     rm -f ./*.tgz ./*.zip
 # The SDK: sdkmanager installs it (package.xml and the layout AGP reads), then
 # each installed package is compared file by file with its SHA-256-pinned
-# archive, so the bytes in the image are the pinned ones.
+# archive, so the bytes in the image are the pinned ones. sdkmanager installs the
+# build tools 0744 root, so the last chmod lets the non-root user run them (no write bit).
 ENV JAVA_HOME=/opt/jbr ANDROID_HOME=/opt/android-sdk
 RUN . /tmp/tool-pins.sh; \
     cd /tmp; \
@@ -88,7 +89,8 @@ RUN . /tmp/tool-pins.sh; \
       diff -r -x package.xml -x .installer pkg/* "${ANDROID_HOME}/$3"; rm -rf pkg pkg.zip; }; \
     check "${ANDROID_PLATFORM_ARCHIVE}" "${ANDROID_PLATFORM_SHA256}" "platforms/${ANDROID_PLATFORM}"; \
     check "${ANDROID_BUILD_TOOLS_ARCHIVE}" "${ANDROID_BUILD_TOOLS_SHA256}" "build-tools/${ANDROID_BUILD_TOOLS}"; \
-    rm -rf /tmp/clt clt.zip "${ANDROID_HOME}/.temp"
+    rm -rf /tmp/clt clt.zip "${ANDROID_HOME}/.temp"; \
+    chmod -R a+rX "${ANDROID_HOME}"
 
 # ---- warm: fills and proves the Gradle cache from the build files image-tag.sh hashes (keep the COPY lines equal to its list). ----
 FROM fetch AS warm
@@ -273,6 +275,11 @@ ENV JAVA_HOME=/opt/jbr \
     GRADLEW="gradle --no-daemon --console=plain" \
     PATH=/opt/gradle/bin:/opt/jbr/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 USER 1000
+# The image user must be able to run the pinned build tools (release-check and release.yml run apksigner); tool-pins.sh is bind-mounted, not copied.
+RUN --mount=type=bind,source=scripts/tool-pins.sh,target=/tmp/tool-pins.sh \
+    . /tmp/tool-pins.sh; \
+    t="${ANDROID_HOME}/build-tools/${ANDROID_BUILD_TOOLS}/apksigner"; \
+    [ -x "$t" ] || { echo "$t is not executable by uid $(id -u)" >&2; ls -l "$t" >&2 || true; exit 1; }
 WORKDIR /src
 
 # ---- toolchain: base plus every tool the Makefile uses ----

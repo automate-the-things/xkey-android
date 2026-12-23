@@ -346,6 +346,11 @@
     <string name="paired_devices_attestation_never">Never</string>
     <string name="paired_devices_attestation_expired">Expired</string>
     <string name="paired_devices_attestation_verified">Verified</string>
+    <!-- %1$s is the refusal case, such as "Activation not completed". -->
+    <string name="paired_devices_refused_case">Not paired, enrollment refused: %1$s</string>
+    <string name="paired_devices_refused_description">%1$s. Not paired, enrollment refused: %2$s. Tap to see what failed.</string>
+    <string name="paired_devices_refused_dismiss">Dismiss</string>
+    <string name="paired_devices_refused_dismiss_description">Dismiss the refusal of %1$s</string>
 
     <!-- Device Detail Activity -->
     <string name="device_detail_title">Device Details</string>

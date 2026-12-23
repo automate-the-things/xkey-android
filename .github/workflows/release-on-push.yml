@@ -1,14 +1,42 @@
-# Release on push (#647): every push to main whose CI run ends green gets the
-# next -alpha tag and a signed pre-release.
+# Release on push (#647): every push to main whose CI run ends green gets an
+# -alpha tag and a signed pre-release.
 #
-# A green CI run of a push to main tags its head commit with the next alpha
-# version and dispatches release.yml on that tag; release.yml builds, signs
-# and publishes. The next version is the highest v* tag (version sort, a
-# -suffix before its release) with PATCH bumped and -alpha appended:
-# v0.1.0-alpha -> v0.1.1-alpha, v0.2.0 -> v0.2.1-alpha. With no v* tag yet
-# the first one is RELEASE_BASE-alpha. A commit that already carries a v*
-# tag is not tagged again. The tag is created through the API, which refuses
-# a tag that already exists: a tag is never moved.
+# Each run reconciles all of main; it does not tag only the commit whose CI
+# run started it. The job's concurrency group keeps one run going and one
+# pending. Only runs that will reconcile join it: a failed, cancelled or pull
+# request CI run is skipped before the group. A newer pending run replaces an
+# older one and covers both. A run:
+#   1. lists the green commits: the commit whose CI run started this run, and
+#      every commit with a successful CI push run on main created since a day
+#      before the oldest v* tag's commit, or in the last LOOKBACK_DAYS if
+#      that is shorter.
+#   2. dispatches release.yml again for each alpha tag on main that awaits
+#      publication, when all of these hold:
+#      - no published (not draft) release holds xkey-android-<tag>.apk,
+#        SHA256SUMS and signer-cert-sha256.txt, each fully uploaded;
+#      - the tagged commit is at most LOOKBACK_DAYS old;
+#      - no release.yml run for the tag is queued or running, and it has had
+#        fewer than RESUME_LIMIT runs, whatever their result;
+#      - the exact tagged commit has a successful CI run on main (a push or a
+#        workflow_dispatch).
+#      Any other unpublished tag is left for a release started by hand.
+#   3. tags, oldest first, every green commit after the oldest v* tag on main
+#      that has no v* tag yet, and dispatches release.yml on each new tag.
+#      With no v* tag on main yet, only the commit whose CI run started this
+#      run is tagged.
+# A dispatch that fails leaves its tag awaiting publication and fails the run;
+# the next run dispatches it again (step 2) without moving the tag.
+#
+# Versions. A commit after the newest tagged one gets the highest v* tag
+# (version sort, a -suffix before its release) with PATCH bumped and -alpha
+# appended: v0.1.0-alpha -> v0.1.1-alpha, v0.2.0 -> v0.2.1-alpha. With no v*
+# tag yet the first one is RELEASE_BASE-alpha. A commit whose CI ended after a
+# newer commit was tagged gets vX.Y.Z-alpha.N, from the nearest alpha tag
+# before it, where N is its distance from vX.Y.Z-alpha on main, so that older
+# code gets a lower versionCode than newer code. When there is no such number
+# (the nearest tag is not an alpha, N is over 899 or taken) the commit stays
+# untagged, with a warning: the newer tag covers it. A tag is created through
+# the API, which refuses a tag that already exists: a tag is never moved.
 #
 # A tag created with GITHUB_TOKEN starts no workflow, so release.yml does
 # not also run from the tag push; the explicit dispatch is its only start.
@@ -19,10 +47,6 @@ on:
     workflows: [CI]
     types: [completed]
     branches: [main]
-
-concurrency:
-  group: release-on-push
-  cancel-in-progress: false
 
 permissions:
   contents: read
@@ -35,6 +59,10 @@ jobs:
       github.event.workflow_run.conclusion == 'success' &&
       github.event.workflow_run.event == 'push' &&
       github.event.workflow_run.head_branch == 'main'
+    # On the job, not the workflow: a run the if: skips never joins the group, so only a newer reconcile replaces a pending one, and it covers both.
+    concurrency:
+      group: release-on-push
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -42,57 +70,235 @@ jobs:
       actions: write    # dispatch release.yml
     env:
       RELEASE_BASE: v0.1.0
+      RESUME_LIMIT: '3'
+      LOOKBACK_DAYS: '14'
       HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
-          ref: ${{ github.event.workflow_run.head_sha }}
+          ref: main   # the reconcile walks all of main, not the event's commit
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Select next alpha tag
-        id: version
+      - name: Reconcile alpha tags and releases
         shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           if [[ ! "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]; then
             echo "Invalid CI head sha: $HEAD_SHA" >&2
             exit 1
           fi
-          existing=$(git tag --points-at "$HEAD_SHA" --list 'v*')
-          if [[ -n "$existing" ]]; then
-            echo "Commit $HEAD_SHA already carries ${existing//$'\n'/ }; nothing to release"
-            echo "tag=" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          tags=$(git -c versionsort.suffix=- tag --list 'v*' --sort=-v:refname)
-          latest=${tags%%$'\n'*}
-          if [[ -z "$latest" ]]; then
-            tag="${RELEASE_BASE}-alpha"
-          elif [[ "$latest" =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+)(-.*)?$ ]]; then
-            tag="v${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.$((BASH_REMATCH[3] + 1))-alpha"
-          else
-            echo "Highest tag $latest is not vMAJOR.MINOR.PATCH[-suffix]" >&2
-            exit 1
-          fi
-          if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-alpha$ ]]; then
-            echo "Invalid alpha release tag: $tag" >&2
-            exit 1
-          fi
-          echo "Next alpha tag: $tag (highest tag: ${latest:-none})"
-          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          main=refs/remotes/origin/main
+          api="repos/$GITHUB_REPOSITORY"
+          failed=0
+          now=$(date +%s)
+          window=$((now - LOOKBACK_DAYS * 86400))
 
-      - name: Tag the commit and dispatch the release
-        if: ${{ steps.version.outputs.tag != '' }}
-        shell: bash
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ steps.version.outputs.tag }}
-        run: |
-          # POST refuses a ref that already exists, so an existing tag is never moved.
-          if ! gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" \
-              -f "ref=refs/tags/$TAG" -f "sha=$HEAD_SHA" >/dev/null; then
-            echo "Could not create tag $TAG on $HEAD_SHA (a tag that exists is never moved)" >&2
-            exit 1
+          # Sets tag to the highest v* tag with PATCH bumped and -alpha appended.
+          next_tag() {
+            local tags latest
+            tags=$(git -c versionsort.suffix=- tag --list 'v*' --sort=-v:refname)
+            latest=${tags%%$'\n'*}
+            if [[ -z "$latest" ]]; then
+              tag="${RELEASE_BASE}-alpha"
+            elif [[ "$latest" =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+)(-.*)?$ ]]; then
+              tag="v${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.$((BASH_REMATCH[3] + 1))-alpha"
+            else
+              echo "Highest tag $latest is not vMAJOR.MINOR.PATCH[-suffix]" >&2
+              return 1
+            fi
+            if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-alpha$ ]]; then
+              echo "Invalid alpha release tag: $tag" >&2
+              return 1
+            fi
+          }
+
+          dispatch() {
+            if gh workflow run release.yml --repo "$GITHUB_REPOSITORY" --ref "$1"; then
+              echo "Dispatched release.yml for $1"
+            else
+              echo "Could not dispatch release.yml for $1; the tag awaits publication and the next run dispatches it" >&2
+              failed=1
+            fi
+          }
+
+          # 1. The commits on main from its oldest v* tag, oldest first, and
+          # which of them have a green push run.
+          # tag_of: the highest v* tag of each tagged commit (the last one wins).
+          declare -A tag_of=()
+          tags=$(git -c versionsort.suffix=- tag --list 'v*' --sort=v:refname \
+            --format='%(if)%(*objectname)%(then)%(*objectname)%(else)%(objectname)%(end) %(refname:strip=2)')
+          while read -r sha rtag; do
+            if [[ -n "$sha" ]]; then
+              tag_of[$sha]=$rtag
+            fi
+          done <<< "$tags"
+          history=$(git rev-list --first-parent --reverse "$main")
+          start="" newest="" commits=""
+          while read -r sha; do
+            if [[ -n "${tag_of[$sha]:-}" ]]; then
+              start=${start:-$sha}
+              newest=$sha
+            fi
+            if [[ -n "$start" ]]; then
+              commits+="$sha"$'\n'
+            fi
+          done <<< "$history"
+          declare -A green=(["$HEAD_SHA"]=1)
+          if [[ -n "$start" ]]; then
+            since=$(git log -1 --format=%ct "$start")
+            since=$((since - 86400))
+            if (( since < window )); then
+              since=$window
+            fi
+            since=$(date -u -d "@$since" +%Y-%m-%dT%H:%M:%SZ)
+            runs=$(gh api --paginate \
+              "$api/actions/workflows/ci.yml/runs?branch=main&event=push&status=success&created=%3E%3D$since&per_page=100" \
+              --jq '.workflow_runs[] | "\(.head_sha) \(.conclusion) \(.event) \(.head_branch)"')
+            while read -r sha conclusion event branch; do
+              if [[ "$sha" =~ ^[0-9a-f]{40}$ && "$conclusion" == success && "$event" == push && "$branch" == main ]]; then
+                green[$sha]=1
+              fi
+            done <<< "$runs"
+            echo "Tags on main: ${tag_of[$start]} (oldest) to ${tag_of[$newest]} (newest)"
+          elif git merge-base --is-ancestor "$HEAD_SHA" "$main"; then
+            commits=$HEAD_SHA
           fi
-          gh workflow run release.yml --repo "$GITHUB_REPOSITORY" --ref "$TAG"
-          echo "Tagged $HEAD_SHA as $TAG and dispatched release.yml"
+
+          # 2. Tags awaiting publication: no published release holds all three
+          # assets, each uploaded.
+          declare -A uploaded=()
+          assets=$(gh api --paginate "$api/releases?per_page=100" \
+            --jq '.[] | "\(.tag_name) \(.draft) " + (.assets[] | "\(.state) \(.name)")')
+          while read -r rtag draft state name; do
+            if [[ -n "$rtag" && "$draft" == false && "$state" == uploaded ]]; then
+              uploaded["$rtag $name"]=1
+            fi
+          done <<< "$assets"
+          awaiting=()
+          alpha=$(git -c versionsort.suffix=- tag --list 'v*-alpha*' --merged "$main" --sort=v:refname)
+          while read -r rtag; do
+            if [[ ! "$rtag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-alpha(\.[0-9]+)?$ ]]; then
+              continue
+            fi
+            if [[ -n "${uploaded["$rtag xkey-android-$rtag.apk"]:-}" && -n "${uploaded["$rtag SHA256SUMS"]:-}" &&
+                  -n "${uploaded["$rtag signer-cert-sha256.txt"]:-}" ]]; then
+              continue
+            fi
+            tagged_at=$(git log -1 --format=%ct "refs/tags/$rtag^{commit}")
+            if (( tagged_at < window )); then
+              echo "Tag $rtag is unpublished and its commit is over $LOOKBACK_DAYS days old; start its release by hand"
+              continue
+            fi
+            awaiting+=("$rtag")
+          done <<< "$alpha"
+
+          # One listing for all tags: a tag's runs are never older than its
+          # commit, so the window holds every run of every tag in awaiting.
+          declare -A run_count=() active=()
+          if (( ${#awaiting[@]} )); then
+            since=$(date -u -d "@$window" +%Y-%m-%dT%H:%M:%SZ)
+            runs=$(gh api --paginate \
+              "$api/actions/workflows/release.yml/runs?created=%3E%3D$since&per_page=100" \
+              --jq '.workflow_runs[] | "\(.head_branch) \(.status)"')
+            while read -r rtag status; do
+              if [[ -n "$rtag" ]]; then
+                run_count[$rtag]=$((${run_count[$rtag]:-0} + 1))
+                if [[ "$status" != completed ]]; then
+                  active[$rtag]=1
+                fi
+              fi
+            done <<< "$runs"
+          fi
+
+          for rtag in "${awaiting[@]}"; do
+            count=${run_count[$rtag]:-0}
+            if [[ -n "${active[$rtag]:-}" ]]; then
+              echo "Tag $rtag has a release.yml run queued or running"
+              continue
+            fi
+            if (( count >= RESUME_LIMIT )); then
+              echo "::warning::Tag $rtag is unpublished after $count release.yml runs; re-run its release by hand"
+              continue
+            fi
+            # Main-green proof for the tagged commit, as in release.yml.
+            sha=$(git rev-parse "refs/tags/$rtag^{commit}")
+            proof=${green[$sha]:-}
+            if [[ -z "$proof" ]]; then
+              runs=$(gh api "$api/actions/workflows/ci.yml/runs?head_sha=$sha&branch=main&status=success&per_page=100" \
+                --jq '.workflow_runs[] | "\(.head_sha) \(.conclusion) \(.event) \(.head_branch)"')
+              while read -r run_sha conclusion event branch; do
+                if [[ "$run_sha" == "$sha" && "$conclusion" == success && "$branch" == main &&
+                      ( "$event" == push || "$event" == workflow_dispatch ) ]]; then
+                  proof=1
+                fi
+              done <<< "$runs"
+            fi
+            if [[ -z "$proof" ]]; then
+              echo "::warning::Tag $rtag is unpublished and its commit $sha has no successful CI run on main; not dispatched"
+              continue
+            fi
+            echo "Tag $rtag awaits publication"
+            dispatch "$rtag"
+          done
+
+          # 3. Tag the green commits that have no v* tag.
+          # Sets tag for commit $1, which is older than the newest tagged
+          # commit: vX.Y.Z-alpha.N, where vX.Y.Z-alpha.K ($2) is the nearest tag
+          # before it and N its distance from vX.Y.Z-alpha on main. N depends
+          # only on the commit's place, not on when its CI ended, and the
+          # versionCode stays below the newer tag's. Returns 1 when there is no
+          # such number.
+          late_tag() {
+            local base k n
+            if [[ ! "$2" =~ ^(v[0-9]+\.[0-9]+\.[0-9]+-alpha)(\.([0-9]+))?$ ]]; then
+              return 1
+            fi
+            base=${BASH_REMATCH[1]} k=$((10#${BASH_REMATCH[3]:-0}))
+            git merge-base --is-ancestor "refs/tags/$base" "$1" 2>/dev/null || return 1
+            n=$(git rev-list --count --first-parent "refs/tags/$base..$1") || return 1
+            tag="$base.$n"
+            (( n >= 1 && n <= 899 && n > k )) || return 1
+            ! git show-ref --verify --quiet "refs/tags/$tag"
+          }
+
+          tagged=0 nearest="" passed_newest=""
+          if [[ -z "$newest" ]]; then
+            passed_newest=1
+          fi
+          while read -r sha; do
+            if [[ -z "$sha" ]]; then
+              continue
+            fi
+            if [[ "$sha" == "$newest" ]]; then
+              passed_newest=1
+            fi
+            if [[ -n "${tag_of[$sha]:-}" ]]; then
+              nearest=${tag_of[$sha]}
+              continue
+            fi
+            if [[ -z "${green[$sha]:-}" ]]; then
+              continue
+            fi
+            if [[ -n "$passed_newest" ]]; then
+              next_tag || exit 1
+            elif ! late_tag "$sha" "$nearest"; then
+              echo "::warning::Commit $sha is green but gets no tag: covered by the newer tag"
+              continue
+            fi
+            nearest=$tag
+            # POST refuses a ref that already exists, so an existing tag is never moved.
+            if ! gh api --method POST "$api/git/refs" -f "ref=refs/tags/$tag" -f "sha=$sha" >/dev/null; then
+              echo "Could not create tag $tag on $sha (a tag that exists is never moved)" >&2
+              exit 1
+            fi
+            git tag "$tag" "$sha"
+            echo "Tagged $sha as $tag"
+            tagged=$((tagged + 1))
+            dispatch "$tag"
+          done <<< "$commits"
+          if (( tagged == 0 )); then
+            echo "No green push to main awaits a tag"
+          fi
+          exit "$failed"
