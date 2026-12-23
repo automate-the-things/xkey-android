@@ -31,8 +31,8 @@ graph TB
         FIDO[FIDO2 Keys<br/>PURPOSE_SIGN<br/>EC P-256]
         SIGN[EC keys<br/>PURPOSE_SIGN + PURPOSE_AGREE_KEY on API 31+<br/>P-256/384/521]
         RSA[RSA keys<br/>PURPOSE_SIGN + PURPOSE_DECRYPT<br/>2048/3072/4096]
-        AES[Symmetric Keys<br/>PURPOSE_ENCRYPT/DECRYPT<br/>AES-128/256-GCM]
-        HMAC[HMAC Keys<br/>PURPOSE_SIGN/VERIFY<br/>HMAC-SHA256/512]
+        AES[Symmetric Keys<br/>PURPOSE_ENCRYPT/DECRYPT<br/>AES-128/192/256-GCM]
+        HMAC[HMAC Keys<br/>PURPOSE_SIGN/VERIFY<br/>HMAC-SHA256/384/512]
         EPHEM[Ephemeral Keys<br/>PURPOSE_AGREE_KEY<br/>EC P-256, single-use]
         ED25519[Ed25519 Keys<br/>PURPOSE_SIGN, TEE<br/>API 33+, EdDSA on the wire]
     end
@@ -55,14 +55,18 @@ graph TB
 | ES256 | EC P-256 (secp256r1) | SHA256withECDSA | `PURPOSE_SIGN` |
 | ES384 | EC P-384 (secp384r1) | SHA384withECDSA | `PURPOSE_SIGN` |
 | ES512 | EC P-521 (secp521r1) | SHA512withECDSA | `PURPOSE_SIGN` |
-| RS256 | RSA 2048 | SHA256withRSA | `PURPOSE_SIGN` |
-| RS384 | RSA 3072 | SHA384withRSA | `PURPOSE_SIGN` |
-| RS512 | RSA 4096 | SHA512withRSA | `PURPOSE_SIGN` |
+| RS256 | RSA 2048 by default | SHA256withRSA | `PURPOSE_SIGN \| PURPOSE_DECRYPT` |
+| RS384 | RSA 3072 by default | SHA384withRSA | `PURPOSE_SIGN \| PURPOSE_DECRYPT` |
+| RS512 | RSA 4096 by default | SHA512withRSA | `PURPOSE_SIGN \| PURPOSE_DECRYPT` |
 | EdDSA (UI name Ed25519) | Ed25519, COSE -8, API 33+ | Ed25519 | `PURPOSE_SIGN` (Keystore, TEE) |
 | Legacy software Ed25519 | Ed25519, earlier builds only | none | Cannot sign; listed and deletable, never read or migrated |
 | ML-DSA-44 | FIPS 204, COSE -48 | Pure ML-DSA (Bouncy Castle, or the Keystore backend) | Software (Keystore-wrapped) or hardware where reported |
 | ML-DSA-65 | FIPS 204, COSE -49 | Pure ML-DSA (Bouncy Castle, or the Keystore backend) | Software (Keystore-wrapped) or hardware where reported |
 | ML-DSA-87 | FIPS 204, COSE -50 | Pure ML-DSA (Bouncy Castle, or the Keystore backend) | Software (Keystore-wrapped) or hardware where reported |
+
+The RSA name sets the signature hash. The modulus is the `keySizeBits`
+parameter of `generateKeyForAlgorithm` (2048, 3072 or 4096 for any RSA name);
+without it, the default in the table applies.
 
 ML-DSA keys and their two backings are described in
 [../pqc-keys/architecture.md](../pqc-keys/architecture.md).
@@ -72,6 +76,7 @@ ML-DSA keys and their two backings are described in
 | Algorithm | Key Size | Mode | Key Purpose |
 |-----------|----------|------|-------------|
 | AES-128-GCM | 128-bit | GCM (NoPadding) | `PURPOSE_ENCRYPT \| PURPOSE_DECRYPT` |
+| AES-192-GCM | 192-bit | GCM (NoPadding) | `PURPOSE_ENCRYPT \| PURPOSE_DECRYPT` |
 | AES-256-GCM | 256-bit | GCM (NoPadding) | `PURPOSE_ENCRYPT \| PURPOSE_DECRYPT` |
 
 ### HMAC
@@ -79,13 +84,14 @@ ML-DSA keys and their two backings are described in
 | Algorithm | Output Size | Key Purpose |
 |-----------|-------------|-------------|
 | HMAC-SHA256 | 32 bytes | `PURPOSE_SIGN \| PURPOSE_VERIFY` |
+| HMAC-SHA384 | 48 bytes | `PURPOSE_SIGN \| PURPOSE_VERIFY` |
 | HMAC-SHA512 | 64 bytes | `PURPOSE_SIGN \| PURPOSE_VERIFY` |
 
 ### Key agreement
 
 | Algorithm | Curve | Key Purpose |
 |-----------|-------|-------------|
-| ECDH | EC P-256 | `PURPOSE_AGREE_KEY` |
+| ECDH | EC P-256, P-384, P-521 | `PURPOSE_AGREE_KEY` |
 
 ECDH has an API floor of 31 (Android 12): Android Keystore has no
 `PURPOSE_AGREE_KEY` below it, although minSdk is 28. `KeystoreCapabilities`
@@ -139,15 +145,16 @@ stateDiagram-v2
 `generateKeyForAlgorithm` defaults to 5 seconds for EC, RSA and Ed25519 keys,
 so two requests in quick succession (Chrome's conditional UI lookup followed
 by the real sign-in, for example) need one prompt, not two.
-`generateSymmetricKey` defaults to -1 (no authentication). HMAC keys are
-always created without user authentication.
+`generateSymmetricKey` and `generateHMACKey` default to -1 (no
+authentication).
 
 ## Signing flow
 
 Every prompted signature goes through `KeystoreManager.signWithPrompt`. A key
 with a time window (`authDurationSeconds > 0`) cannot be bound to a
-`CryptoObject`, so the user authenticates first and a fresh `Signature` is
-initialised inside the new window. A per-operation key (0) is initialised
+`CryptoObject`, so the user authenticates first. `signApproved` then rereads
+the key under the alias and signs only if its public key is still the one
+selected before the prompt. A per-operation key (0) is initialised
 first and the prompt unlocks that `Signature` through its `CryptoObject`.
 
 Devices refuse an auth-bound key in two ways. Most throw
@@ -155,7 +162,7 @@ Devices refuse an auth-bound key in two ways. Most throw
 only at `sign()` with a `KeyStoreException` whose error code is
 `ERROR_USER_AUTHENTICATION_REQUIRED` (API 33+). `requiresUserAuthentication`
 recognises both, and either one leads to the prompt rather than an error.
-The diagram shows the common case.
+The diagram shows a key with a time window.
 
 ```mermaid
 sequenceDiagram
@@ -175,9 +182,9 @@ sequenceDiagram
         KS-->>KM: DER-encoded signature bytes
     else Auth expired
         KS-->>KM: UserNotAuthenticatedException
-        KM->>BIO: authenticate(CryptoObject(signature))
+        KM->>BIO: authenticateWithoutCrypto()
         BIO-->>KM: Biometric success
-        KM->>KS: signature.update(data) + signature.sign()
+        KM->>KS: signApproved(): reread the key, initSign, update, sign
         KS-->>KM: DER-encoded signature bytes
     end
 
@@ -212,11 +219,11 @@ graph LR
 ```
 
 `KeystoreManager.isStrongBoxAvailable` checks
-`PackageManager.FEATURE_STRONGBOX_KEYSTORE`. Only EC and RSA general keys and
-FIDO2 credentials ask for StrongBox, and the fallback catches any generation
-failure. Android only requires StrongBox to support P-256 and RSA-2048, so
-the other curves and sizes usually end up in the TEE. AES and HMAC keys never ask for
-StrongBox.
+`PackageManager.FEATURE_STRONGBOX_KEYSTORE`. Among general
+keys only P-256 and RSA 2048 ask for StrongBox, and any generation failure
+falls back to the TEE. P-384, P-521, larger RSA moduli, Ed25519, AES and HMAC
+keys never ask for it, because StrongBox does not guarantee them.
+FIDO2 credentials ask for StrongBox too.
 
 The `securityLevel` that `generateKey` and `local.generateKey` report, and the
 `strongBoxBacked` flag those handlers store with the key, come from the
@@ -254,7 +261,9 @@ report `software`.
 Passkeys created through the Android Credential Manager are the exception:
 `CreateCredentialHandler` stores `strongBoxBacked` from
 `isStrongBoxAvailable()`, so on a StrongBox device that flag says what the
-device has, not where the key landed.\n\nThose are the only backends: StrongBox, the TEE, and encrypted app storage
+device has, not where the key landed.
+
+Those are the only backends: StrongBox, the TEE, and encrypted app storage
 for the software keys named above.
 
 ## Ed25519 keys
@@ -271,6 +280,9 @@ signature only if it verifies with Ed25519 under the approved public key.
 Below API 33 the request is
 refused with the unsupported-algorithm error, and `local.getCapabilities`
 names `EdDSA` only from API 33.
+
+`generateKeyForAlgorithm` refuses a new Ed25519 key while a legacy software
+key holds the same id; that key has to be deleted first.
 
 Earlier builds made software Ed25519 keys and kept the private key in the
 `xkey_ed25519_keys` `EncryptedSharedPreferences` file. Nothing writes that
@@ -304,6 +316,9 @@ OKM  = 32 bytes (AES-256 key)
 | `xkey_root_ca`, `xkey_intermediate_ca` | Local CA keys (see `docs/certificate-authority/`) |
 | `xkey_device_identity_<...>` | Device identity keys issued by the local CA |
 | `xkey_oath_secret_encryption_key`, `xkey_password_encryption_key`, `xkey_seal_store_key`, `xkey_software_key_store` | AES keys that encrypt OATH secrets, vault entries, sealed blobs and exportable key material in the database |
+| `xkey_pqc_wrap`, `xkey_pqc_wrap_<id>` | AES keys that wrap software ML-DSA keys (see `docs/pqc-keys/`) |
+| `xkey_app_seal_credential`, `xkey_app_seal_resume` | The two keys that hold the app data key while the app is sealed and unsealed (see `docs/app-lock/`) |
+| `xkey_enterprise_policy_key`, `xkey_enterprise_policy_key.<generation>` | Keys of the enterprise policy store (see `docs/enterprise-policy/`) |
 
 ## The local.* key RPCs
 
@@ -331,8 +346,10 @@ The base protocol also keeps the original `generateKey`, `sign`,
 `deleteKey`, `listKeys` and `getInfo` methods for FIDO2 credentials.
 `local.getCapabilities` lists the algorithms from
 `KeystoreCapabilities.supportedAlgorithms`: ES256, ES384, ES512, RS256,
-RS384, RS512, AES128, AES256, HMAC-SHA256 and HMAC-SHA512, then ML-DSA-44,
-ML-DSA-65 and ML-DSA-87 (held in software on every device).
+RS384, RS512, AES128, AES192, AES256, HMAC-SHA256, HMAC-SHA384, HMAC-SHA512,
+ML-DSA-44, ML-DSA-65 and ML-DSA-87, then EdDSA from API 33. Every device can
+hold the ML-DSA keys in software; `hardwareAlgorithms` names the sets it also
+makes in hardware.
 
 # Application architecture
 
@@ -415,7 +432,7 @@ graph TB
     end
 
     subgraph Storage["Storage Layer"]
-        DB[(XKeyDatabase v13)]
+        DB[(XKeyDatabase v16)]
         DS[DataStore Repositories]
         ESP[EncryptedSharedPreferences]
     end
@@ -444,7 +461,7 @@ The screens build their Material 3 views in code, mostly through
 | `KeyManagementActivity` | List, create and delete keys |
 | `KeyDetailActivity` | Key properties, public key export, sharing policy |
 | `PasskeysActivity`, `PasskeyDetailActivity` | Passkeys and their details |
-| `OathActivity` | TOTP and HOTP codes |
+| `OathActivity`, `OathCredentialDetailActivity` | TOTP and HOTP codes, and one credential's details |
 | `PasswordManagementActivity` | Password vault |
 | `PinManagementActivity` | Device PIN |
 | `PivActivity`, `PivSlotDetailActivity` | PIV slots |
@@ -462,6 +479,9 @@ The screens build their Material 3 views in code, mostly through
 | `TransparentBiometricActivity` | Shows a biometric prompt for a background service |
 | `CryptoSigningActivity` | Runs a biometric prompt bound to a signature for a background service |
 | `credential/ui/CredentialSelectorActivity` | Passkey picker for the Android Credential Manager |
+| `UnsealActivity` | Asks for the device credential to open the sealed app data key |
+| `AppLockActivity` | App lock screen (see `docs/app-lock/`) |
+| `PolicyImportActivity` | Enterprise policy import (see `docs/enterprise-policy/`) |
 
 ## Crypto layer
 
@@ -477,9 +497,9 @@ The screens build their Material 3 views in code, mostly through
 
 ## Storage layer
 
-### Room database (XKeyDatabase v13)
+### Room database (XKeyDatabase v16)
 
-The SQLite database `xkey_credentials.db` has nine entities:
+The SQLite database `xkey_credentials.db` has 13 entities:
 
 - `keys` -- unified key metadata for all key types
 - `credential_metadata` -- legacy FIDO2 credential table
@@ -490,6 +510,9 @@ The SQLite database `xkey_credentials.db` has nine entities:
 - `oath_credentials` -- TOTP/HOTP credentials with encrypted secrets
 - `piv_slots` -- PIV smart card key slots
 - `passwords` -- password manager entries with encrypted values
+- `password_deletions`, `oath_deletions` -- ids deleted on the phone, so a sync does not add them back
+- `key_policies` -- one row per key with its sharing policy state, written by `KeyPolicyStore`
+- `key_deletions` -- tombstones for key rows deleted before their material is gone
 
 ### DataStore repositories
 
@@ -517,6 +540,7 @@ Settings kept in Jetpack DataStore:
 
 ```
 com.automatethethings.xkey
+  /applock        AppLockState, LockWipeRegistry
   /audit          AuditLog, AuditLogger, AuditLogDao
   /auth           SessionAuthManager, BiometricActivityLauncher, BiometricNotificationHelper, PromptOwnership
   /backup         BackupStore
@@ -526,11 +550,14 @@ com.automatethethings.xkey
   /ca             AndroidCA, CertificateEntity, CertificateDao, CertificateProfile, DeviceIdentity, SSHCertificateAuthority
   /credential     XKeyCredentialService, handler/CreateCredentialHandler, handler/GetCredentialHandler
   /crypto         KeystoreManager, KeystoreCapabilities, FileEncryptor, BiometricHelper, CborEncoder, DeviceAttestationKey, UserVerificationKey, SoftwareKeyStore
+  /enterprise     EnterprisePolicyStore, EnterprisePolicyGate, PolicyEnvelopeVerifier
+  /lock           AppLock, AppLockGate, AppLockTileService, AppSealState
   /media          MediaSigningService, MediaHasher, XmpMetadataHelper, SignatureFormat
   /oath           OATH credentials and codes
   /password       Password vault
   /pin            Device PIN
   /piv            PIV slots
+  /policy         PolicyEnvelope, PolicyPayload, PolicySignature, CanonicalJson
   /protocol       RequestHandler (Handler.kt), Messages, AttestationHelper
   /qr             QrCodeGenerator, QrCodeScannerHelper
   /remote         RemoteKeyClient, BidirectionalMessageRouter, RemoteShareClient, RemoteSyncClient
@@ -553,7 +580,7 @@ com.automatethethings.xkey
 | `targetSdk` | 34 (Android 14) |
 | `compileSdk` | 37 |
 | Required hardware | Bluetooth LE; fingerprint, USB accessory and camera are optional |
-| Database | Room v13 (`xkey_credentials.db`) |
+| Database | Room v16 (`xkey_credentials.db`) |
 | License | AGPL-3.0 / Commercial dual license |
 | Package | `com.automatethethings.xkey` |
 
@@ -707,7 +734,7 @@ Every caller gets the database from `XKeyDatabase.getInstance(context)`.
 
 # Data model
 
-The Room schema is `storage/XKeyDatabase.kt`, version 13.
+The Room schema is `storage/XKeyDatabase.kt`, version 16.
 
 ## Entity-relationship diagram
 
@@ -860,6 +887,33 @@ erDiagram
         string tenant_id
     }
 
+    PasswordDeletionEntity {
+        string password_id PK
+        long deleted_at
+    }
+
+    OathDeletionEntity {
+        string oath_id PK
+        long deleted_at
+    }
+
+    KeyPolicyEntity {
+        string key_id PK
+        long key_instance UK "FK to keys.id"
+        string sharing_policy
+        string pending_policy
+        string denial
+        boolean clear_grants
+    }
+
+    KeyDeletionEntity {
+        string key_id PK
+        long key_instance
+        string source
+        string generation
+    }
+
+    KeyEntity ||--o| KeyPolicyEntity : "has policy state"
     KeyEntity ||--o{ KeySharingPolicy : "has sharing policies"
     KeyEntity ||--o{ AuditLogEntity : "referenced in audit"
     KeyEntity ||--o{ CertificateEntity : "associated certificate"
@@ -901,6 +955,9 @@ graph LR
     V10 --> V11["v11<br/>keys.source<br/>keychaind to xkmsd"]
     V11 --> V12["v12<br/>+ passwords policy columns"]
     V12 --> V13["v13<br/>+ keys.policy_revision"]
+    V13 --> V14["v14<br/>+ password_deletions<br/>+ oath_deletions"]
+    V14 --> V15["v15<br/>+ key_policies"]
+    V15 --> V16["v16<br/>+ key_deletions"]
 ```
 
 | Migration | Changes |
@@ -917,6 +974,9 @@ graph LR
 | v10 -> v11 | Data only: renamed the `keys.source` value `keychaind` to `xkmsd`, matching the renamed go-xkms daemon. |
 | v11 -> v12 | Added `passwords` columns `expires_at` (nullable text), `shared` (default `0`) and `tenant_id` (default `''`, the default tenant). Existing entries become personal entries of the default tenant. |
 | v12 -> v13 | Added `keys.policy_revision` (default `0`) and the `keys_policy_revision_forward` trigger, which moves the revision forward when an update would leave it in place or take it back. A fresh install creates the trigger in an `onCreate` callback (`CREATE_TRIGGERS`), since Room's schema does not carry triggers. |
+| v13 -> v14 | Created `password_deletions` and `oath_deletions`, each an id with a `deleted_at` time. Both start empty. |
+| v14 -> v15 | Created `key_policies` with a unique index on `key_instance` and a cascading foreign key to `keys.id`, and gave every key a row with its stored policy. Policy denials recorded in the paired-device store move into it; if those records cannot be read, every key is denied to every peer until its next policy write. |
+| v15 -> v16 | Created `key_deletions`, the tombstones that let a failed or interrupted material delete be replayed. |
 
 ## Index strategy
 
