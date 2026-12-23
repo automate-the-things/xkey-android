@@ -40,7 +40,14 @@ verifiers with no migration and no re-enrolment: the fixtures in
 `app/src/test/resources/argon2-kat/` were reproduced by the Signal 13.1 JNI
 library itself (`scripts/argon2-kat/signal-jni-kat.sh`) and are checked
 against `PinHasher` and `Argon2PassphraseHasher` by `Argon2KnownAnswerTest`
-and `PasswordVaultTest`.
+and `PasswordVaultTest`. `ExistingInstallUpgradeTest` puts the same hashes in
+the settings and vault files an earlier release left on the phone and opens
+them through `PinManager` and `PasswordVault`.
+
+`org.signal:argon2` (GPL-3.0) is no longer a dependency. On 2026-12-23 the
+licences declared in the POMs of every module on `releaseRuntimeClasspath`,
+the release APK's dependency list, were Apache-2.0, BSD-3-Clause, the Bouncy
+Castle licence, the ML Kit terms and the Android SDK licence: no GPL.
 
 `PinHasherInstrumentedTest.pinHashAndVaultVerifierTimingsOnThisDevice`
 measures one PIN hash and one vault verifier on a device (median of 5 after a
@@ -144,7 +151,7 @@ without the permanent block, which would make the vault unrecoverable.
 
 ## Tests
 
-- Unit (`app/src/test`): `PinLockoutTest` (wall-clock changes, escalation, permanent block), `PinManagerTest`, `PinHasherTest`, `PinSettingsDataTest`, `ProtocolConstantsTest`, `PinOathHandlerErrorsTest` (the handler error codes above), `PinSettingsVaultUnlockAttemptStoreTest`.
+- Unit (`app/src/test`): `PinLockoutTest` (wall-clock changes, escalation, permanent block), `PinManagerTest`, `PinHasherTest`, `Argon2KnownAnswerTest`, `ExistingInstallUpgradeTest`, `PinSettingsDataTest`, `ProtocolConstantsTest`, `PinOathHandlerErrorsTest` (the handler error codes above), `PinSettingsVaultUnlockAttemptStoreTest`.
 - Instrumented (`app/src/androidTest`): `PinLockoutPersistenceTest` (lockout and block survive a restart), `PinHasherInstrumentedTest`, `PinSettingsRepositoryTest`, `RequestHandlerPinAndDataFamilyTest`, `RequestHandlerErrorPathTest`, `ProtocolIntegrationTest`, `PinManagementActivityUiTest`, `PinManagementFlowTest`.
 
 ## Related features
