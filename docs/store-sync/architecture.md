@@ -78,9 +78,11 @@ vault is locked.
   a new personal, non-expiring entry in the default tenant. An existing entry
   changes only when the incoming `updated_at` is later than the stored time; an
   older, equal or missing one is skipped. An entry without an id or password,
-  or with an `updated_at` that is not RFC 3339, is skipped. `PasswordSync.gather`
-  leaves out entries with a non-default tenant, sharing or an expiry, because
-  `SyncPassword` cannot carry them.
+  or with an `updated_at` that is not RFC 3339, is skipped. An entry too
+  large for the desktop's store is skipped. So is an entry that keeps changing
+  on the phone during the merge. `PasswordSync.gather` leaves out entries with
+  a non-default tenant, sharing or an expiry, because `SyncPassword` cannot
+  carry them.
 - An array item that is not a JSON object is ignored and is in none of the
   counts.
 - Status: `storeChecksums` hashes OATH ids with counters, password ids with
@@ -186,6 +188,9 @@ policy, calls the store's merge on a `SyncEngine`, then its gather, then
   `ErrorCodes.OPERATION_DENIED` (-32011). `local.syncStatus` and
   `remote.syncStatus` are not gated. See
   [enterprise-policy](../enterprise-policy/architecture.md).
+- **Trusted computing:** when onboarding is required and the desktop has not
+  completed it, every `local.sync*` method answers
+  `DEVICE_ATTESTATION_REQUIRED`.
 - **App lock:** while the app is locked, `local.syncOATH` and
   `local.syncPasswords` answer `ErrorCodes.OPERATION_DENIED`, unless policy
   allows requests while locked. `local.syncTrustStore` and `local.syncStatus`
@@ -213,9 +218,11 @@ policy, calls the store's merge on a `SyncEngine`, then its gather, then
 ## Audit
 
 Every trust-store, OATH and password leg that runs, in either direction, records
-one audit entry, success or failure (see
+one summary audit entry, success or failure (see
 [audit-log](../audit-log/architecture.md#sync-events)). A leg refused by policy
-records one `POLICY_DENIED` entry instead.
+records one `POLICY_DENIED` entry instead. The entry in the table below sums up
+the leg. Each OATH credential added and each certificate imported also records
+its own entry, which does not name the desktop.
 
 | Leg | Recorded by | Operation type | Device |
 |-----|-------------|----------------|--------|
@@ -229,9 +236,9 @@ records one `POLICY_DENIED` entry instead.
 A locked vault is recorded as a failed password entry, inbound and outbound
 (`syncAll()` still syncs the other stores). Entries hold counts, and a failed
 one a description of the failure; an OATH conflict adds its own entry with the
-credential id. No entry holds a secret, password, site or user name. A
-trust-store entry holds `certificateCount`, `added` and `skipped`, never a
-certificate body.
+credential id. No entry holds a secret or a password. The entry for an added
+OATH credential names its issuer and account. A trust-store entry holds
+`certificateCount`, `added` and `skipped`, never a certificate body.
 
 A certificate merged through sync is stored with source `sync`: it shows in
 the trust store and syncs back out, but never anchors
