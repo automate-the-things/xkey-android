@@ -33,7 +33,7 @@ import com.automatethethings.xkey.protocol.DesktopAttestationEvidence
 import com.automatethethings.xkey.protocol.DesktopAttestationVerifier
 import com.automatethethings.xkey.protocol.RequestHandler
 import com.automatethethings.xkey.protocol.TrustStoreAttestationAnchors
-import com.automatethethings.xkey.protocol.recordDesktopAttestation
+import com.automatethethings.xkey.protocol.attestPairedDesktop
 import com.automatethethings.xkey.protocol.SharePermission
 import com.automatethethings.xkey.protocol.SessionBindingProvider
 import com.automatethethings.xkey.settings.BiometricSettingsData
@@ -1345,33 +1345,35 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
         }
 
         return try {
-            // Generate random nonce
-            val nonce = ByteArray(32)
-            java.security.SecureRandom().nextBytes(nonce)
+            // Records only a verified quote, for the pairing current before the
+            // challenge, and never deviceFingerprint: that is the phone's own
+            // attested-key SPKI bound at pairing and echoed on reconnect (#93).
+            // A verified quote that could not be stored comes back as a failure.
+            val outcome = attestPairedDesktop(pairedDeviceRepository, publicKeyHex) {
+                // Generate random nonce
+                val nonce = ByteArray(32)
+                java.security.SecureRandom().nextBytes(nonce)
 
-            Log.d(TAG, "Requesting device attestation for $publicKeyHex")
-            // The confirmed peer and its own transport's client, read together;
-            // that router's one client, since a second would reuse its request ids.
-            val result = desktopSessions.attestDevice(publicKeyHex, nonce) ?: run {
-                Log.e(TAG, "No single confirmed session with $publicKeyHex for device attestation")
-                return AttestationHelper.AttestationResult.Failure("no confirmed session with the desktop")
+                Log.d(TAG, "Requesting device attestation for $publicKeyHex")
+                // The confirmed peer and its own transport's client, read together;
+                // that router's one client, since a second would reuse its request ids.
+                val result = desktopSessions.attestDevice(publicKeyHex, nonce) ?: run {
+                    Log.e(TAG, "No single confirmed session with $publicKeyHex for device attestation")
+                    return@attestPairedDesktop AttestationHelper.AttestationResult.Failure(
+                        "no confirmed session with the desktop"
+                    )
+                }
+
+                val evidence = DesktopAttestationEvidence.decode(
+                    format = result.format,
+                    certificateChain = result.certificateChain,
+                    platformPcrs = result.platformPcrs,
+                    quoteData = result.quoteData,
+                    quoteSignature = result.quoteSignature
+                )
+                val anchors = attestationAnchors ?: TrustStoreAttestationAnchors(TrustStoreRepository(this))
+                DesktopAttestationVerifier.verify(evidence, nonce, anchors, attestationClock())
             }
-
-            val evidence = DesktopAttestationEvidence.decode(
-                format = result.format,
-                certificateChain = result.certificateChain,
-                platformPcrs = result.platformPcrs,
-                quoteData = result.quoteData,
-                quoteSignature = result.quoteSignature
-            )
-            val anchors = attestationAnchors ?: TrustStoreAttestationAnchors(TrustStoreRepository(this))
-            val verdict = DesktopAttestationVerifier.verify(evidence, nonce, anchors, attestationClock())
-
-            // Records only a verified quote, and never deviceFingerprint: that
-            // is the phone's own attested-key SPKI bound at pairing and echoed
-            // on reconnect (#93). A verified quote that could not be stored
-            // comes back as a failure.
-            val outcome = recordDesktopAttestation(pairedDeviceRepository, publicKeyHex, verdict)
 
             Log.i(TAG, "Device attestation outcome: ${outcome::class.simpleName}")
             outcome

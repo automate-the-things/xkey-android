@@ -18,6 +18,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.util.Base64
 import android.util.Log
+import androidx.annotation.VisibleForTesting
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 import com.automatethethings.xkey.audit.AuditLogger
@@ -445,12 +446,17 @@ class PairedDeviceRepository internal constructor(private val prefs: SharedPrefe
     }
 
     /**
-     * Records an attestation the current check verified.
+     * Records an attestation the current check verified, for the pairing
+     * generation [pairing] that [pairingGeneration] gave before the desktop
+     * was asked. A key removed and paired again in between has another
+     * generation, and the new pairing does not get the old one's attestation.
      *
-     * @return whether a record was changed: false when [publicKeyHex] is not paired
+     * @return whether a record was changed: false when [pairing] is null or is
+     *     not the current pairing of [publicKeyHex]
      */
     fun updateDeviceAttestation(
         publicKeyHex: String,
+        pairing: Long?,
         bootHashHex: String,
         securityLevel: String,
         bootStateVerified: Boolean,
@@ -458,7 +464,7 @@ class PairedDeviceRepository internal constructor(private val prefs: SharedPrefe
     ): Boolean = synchronized(storeLock) {
         val devices = storedDevices().toMutableList()
         val idx = devices.indexOfFirst { it.publicKeyHex == publicKeyHex }
-        val found = idx >= 0
+        val found = idx >= 0 && pairing != null && currentPairing(publicKeyHex) == pairing
         if (found) {
             devices[idx] = devices[idx].copy(
                 lastAttestationTime = System.currentTimeMillis(),
@@ -475,6 +481,23 @@ class PairedDeviceRepository internal constructor(private val prefs: SharedPrefe
             saveDevices(devices)
         }
         found
+    }
+
+    /**
+     * [updateDeviceAttestation] for whatever pairing is current: device tests
+     * seed an attested device with it. The app names the pairing it asked.
+     */
+    @VisibleForTesting(otherwise = VisibleForTesting.NONE)
+    fun updateDeviceAttestation(
+        publicKeyHex: String,
+        bootHashHex: String,
+        securityLevel: String,
+        bootStateVerified: Boolean,
+        deviceFingerprint: String? = null
+    ): Boolean = synchronized(storeLock) {
+        updateDeviceAttestation(
+            publicKeyHex, pairingGeneration(publicKeyHex), bootHashHex, securityLevel, bootStateVerified, deviceFingerprint
+        )
     }
 
     /**

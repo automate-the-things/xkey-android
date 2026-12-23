@@ -207,11 +207,28 @@ class AttestationHelper(
 }
 
 /**
+ * Attests the paired desktop [publicKeyHex]: runs [exchange], which sends the
+ * challenge and verifies the answer, and records what it came to with
+ * [recordDesktopAttestation]. The pairing the record is for is read before
+ * [exchange] starts, so an answer never reaches a pairing made while the
+ * desktop was being asked. Every path that attests a desktop goes through here.
+ */
+suspend fun attestPairedDesktop(
+    repository: PairedDeviceRepository?,
+    publicKeyHex: String,
+    exchange: suspend () -> AttestationHelper.AttestationResult
+): AttestationHelper.AttestationResult {
+    val pairing = repository?.pairingGeneration(publicKeyHex)
+    return recordDesktopAttestation(repository, publicKeyHex, pairing, exchange())
+}
+
+/**
  * Records [outcome] for the paired desktop [publicKeyHex] when, and only when,
  * it is [AttestationHelper.AttestationResult.Verified], and returns what the
  * attestation came to: [outcome] itself, or a
  * [AttestationHelper.AttestationResult.Failure] when a verified outcome could
- * not be stored because there is no [repository] or no such pairing.
+ * not be stored because there is no [repository], or because [pairing], the
+ * generation read before the desktop was asked, is not its current pairing.
  *
  * Recording refreshes the device's attestation time, which key use can be
  * gated on, so a not-verified answer or a failure records nothing. What is
@@ -224,6 +241,7 @@ class AttestationHelper(
 fun recordDesktopAttestation(
     repository: PairedDeviceRepository?,
     publicKeyHex: String,
+    pairing: Long?,
     outcome: AttestationHelper.AttestationResult
 ): AttestationHelper.AttestationResult {
     if (outcome !is AttestationHelper.AttestationResult.Verified) return outcome
@@ -234,6 +252,7 @@ fun recordDesktopAttestation(
     }
     val stored = repository.updateDeviceAttestation(
         publicKeyHex = publicKeyHex,
+        pairing = pairing,
         bootHashHex = outcome.pcrDigestHex,
         securityLevel = "hardware",
         bootStateVerified = false
@@ -242,7 +261,7 @@ fun recordDesktopAttestation(
         outcome
     } else {
         AttestationHelper.AttestationResult.Failure(
-            "the attestation could not be stored: the desktop is no longer paired"
+            "the attestation could not be stored: the desktop was paired again or is no longer paired"
         )
     }
 }
