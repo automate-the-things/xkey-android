@@ -15,6 +15,7 @@
 package com.automatethethings.xkey.bootstrap
 
 import android.util.Log
+import com.automatethethings.xkey.bootstrap.TlsPolicy.tls13Only
 import com.automatethethings.xkey.ble.X25519
 import com.automatethethings.xkey.settings.BootstrapMethod
 import com.automatethethings.xkey.settings.BootstrapSettingsData
@@ -99,8 +100,10 @@ class BootstrapClient(
          */
         internal const val MAX_BUNDLE_CERTIFICATES = 64
 
-        private fun defaultHttpClient(timeoutSeconds: Int): OkHttpClient {
+        /** The client used when none is injected: TLS 1.3 only ([TlsPolicy]). */
+        internal fun defaultHttpClient(timeoutSeconds: Int): OkHttpClient {
             return OkHttpClient.Builder()
+                .tls13Only()
                 .connectTimeout(timeoutSeconds.toLong(), TimeUnit.SECONDS)
                 .readTimeout(timeoutSeconds.toLong(), TimeUnit.SECONDS)
                 .writeTimeout(timeoutSeconds.toLong(), TimeUnit.SECONDS)
@@ -565,6 +568,7 @@ class BootstrapClient(
         val sslContext = SSLContext.getInstance("TLS")
         sslContext.init(null, arrayOf<TrustManager>(daneTrustManager), SecureRandom())
         return httpClient.newBuilder()
+            .tls13Only()
             .sslSocketFactory(sslContext.socketFactory, daneTrustManager)
             .hostnameVerifier { _, _ -> true }
             .build()
@@ -601,6 +605,7 @@ class BootstrapClient(
         sslContext.init(null, arrayOf<TrustManager>(spkiTrustManager), SecureRandom())
 
         return httpClient.newBuilder()
+            .tls13Only()
             .sslSocketFactory(sslContext.socketFactory, spkiTrustManager)
             .build()
     }

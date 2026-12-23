@@ -1,0 +1,451 @@
+/*
+ * Copyright (c) 2025 Jeremy Hahn
+ * Copyright (c) 2025 Automate The Things, LLC
+ *
+ * This file is part of xKey.
+ *
+ * xKey is dual-licensed:
+ *
+ * 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+ *    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+ *
+ * 2. Commercial License
+ *    Contact licensing@automatethethings.com for commercial licensing options.
+ */
+package com.automatethethings.xkey.bootstrap
+
+import android.util.Log
+import com.automatethethings.xkey.settings.BootstrapMethod
+import com.automatethethings.xkey.settings.BootstrapSettingsData
+import com.automatethethings.xkey.testing.releaseMocks
+import com.automatethethings.xkey.truststore.CABundleFetcher
+import io.mockk.every
+import io.mockk.mockkStatic
+import kotlinx.coroutines.runBlocking
+import okhttp3.ConnectionSpec
+import okhttp3.Dns
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import org.bouncycastle.asn1.x500.X500Name
+import org.bouncycastle.asn1.x509.Extension
+import org.bouncycastle.asn1.x509.GeneralName
+import org.bouncycastle.asn1.x509.GeneralNames
+import org.bouncycastle.cert.jcajce.JcaX509CertificateConverter
+import org.bouncycastle.cert.jcajce.JcaX509v3CertificateBuilder
+import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import java.io.DataInputStream
+import java.io.DataOutputStream
+import java.io.IOException
+import java.math.BigInteger
+import java.net.InetAddress
+import java.net.Socket
+import java.net.UnknownServiceException
+import java.security.KeyStore
+import java.security.MessageDigest
+import java.security.SecureRandom
+import java.security.cert.X509Certificate
+import java.util.Date
+import java.util.concurrent.atomic.AtomicInteger
+import javax.net.ssl.HandshakeCompletedListener
+import javax.net.ssl.KeyManagerFactory
+import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLServerSocket
+import javax.net.ssl.SSLSession
+import javax.net.ssl.SSLSocket
+import javax.net.ssl.SSLSocketFactory
+import javax.net.ssl.TrustManagerFactory
+import javax.net.ssl.X509TrustManager
+
+/**
+ * Every TLS client in the app speaks TLS 1.3 and nothing else: a server that
+ * offers only TLS 1.2 is refused, a TLS 1.3 server is accepted, and a socket
+ * that cannot speak TLS 1.3 at all (Android 9) fails closed instead of falling
+ * back.
+ */
+class Tls13OnlyTest {
+
+    private val host = TlsBootstrapServer.HOST
+    private val closeables = mutableListOf<AutoCloseable>()
+
+    @Before
+    fun setUp() {
+        mockkStatic(Log::class)
+        every { Log.i(any(), any()) } returns 0
+        every { Log.d(any(), any()) } returns 0
+        every { Log.w(any(), any<String>()) } returns 0
+        every { Log.e(any(), any<String>()) } returns 0
+    }
+
+    @After
+    fun tearDown() {
+        closeables.forEach { runCatching { it.close() } }
+        closeables.clear()
+        releaseMocks()
+    }
+
+    private fun leaf(): TestCertificate = TestPki.selfSigned("TLS 1.3 Leaf", dnsNames = listOf(host))
+
+    private fun serve(leaf: TestCertificate, version: String): TlsBootstrapServer =
+        TlsBootstrapServer(
+            listOf(leaf.certificate),
+            leaf.keyPair.private,
+            200,
+            TestPki.bundle(2).toByteArray(Charsets.UTF_8),
+            protocols = listOf(version)
+        ).also { closeables.add(it) }
+
+    private fun trusting(certificate: X509Certificate): Pair<SSLSocketFactory, X509TrustManager> {
+        val store = KeyStore.getInstance(KeyStore.getDefaultType()).apply {
+            load(null, null)
+            setCertificateEntry("anchor", certificate)
+        }
+        val factory = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm())
+        factory.init(store)
+        val trustManager = factory.trustManagers.single() as X509TrustManager
+        val context = SSLContext.getInstance("TLS")
+        context.init(null, arrayOf(trustManager), SecureRandom())
+        return context.socketFactory to trustManager
+    }
+
+    /** [base] (a production default client) pointed at loopback and trusting [leaf]. */
+    private fun loopback(base: OkHttpClient, leaf: TestCertificate): OkHttpClient {
+        val (factory, trustManager) = trusting(leaf.certificate)
+        return base.newBuilder()
+            .dns(object : Dns {
+                override fun lookup(hostname: String): List<InetAddress> =
+                    listOf(InetAddress.getLoopbackAddress())
+            })
+            .sslSocketFactory(factory, trustManager)
+            .build()
+    }
+
+    private fun get(client: OkHttpClient, port: Int): Int =
+        client.newCall(Request.Builder().url("https://$host:$port/acme/ca-bundle").build())
+            .execute().use { it.code }
+
+    private fun pinOf(certificate: X509Certificate): String =
+        MessageDigest.getInstance("SHA-256").digest(certificate.publicKey.encoded)
+            .joinToString("") { "%02x".format(it) }
+
+    private fun spkiClient(port: Int, pin: String) = BootstrapClient(
+        BootstrapSettingsData(
+            methodOrder = listOf(BootstrapMethod.SPKI),
+            perMethodTimeoutSeconds = 15,
+            daneEnabled = false,
+            noiseEnabled = false,
+            spkiEnabled = true,
+            spkiServerUrl = "https://$host:$port",
+            spkiPinSha256 = pin,
+            directEnabled = false
+        ),
+        TlsBootstrapServer.loopbackClient()
+    )
+
+    private fun daneClient(port: Int, certificate: X509Certificate): BootstrapClient {
+        val dns = DnsStubServer { query, _ ->
+            DnsWire.replyTo(
+                query,
+                listOf(
+                    DnsAnswer(
+                        owner = DnsWire.queriedName(query),
+                        type = DnsWire.TYPE_TLSA,
+                        rdata = DnsWire.tlsaRdata(
+                            TlsaRecord.USAGE_DANE_EE,
+                            TlsaRecord.SELECTOR_SPKI,
+                            TlsaRecord.MATCHING_SHA256,
+                            MessageDigest.getInstance("SHA-256").digest(certificate.publicKey.encoded)
+                        )
+                    )
+                ),
+                flags = DnsWire.FLAGS_OK
+            )
+        }.also { closeables.add(it) }
+        return BootstrapClient(
+            BootstrapSettingsData(
+                methodOrder = listOf(BootstrapMethod.DANE),
+                perMethodTimeoutSeconds = 15,
+                daneEnabled = true,
+                daneServerUrl = "https://$host:$port",
+                daneDnsServer = dns.address,
+                daneRequireDnssec = true,
+                noiseEnabled = false,
+                spkiEnabled = false,
+                directEnabled = false
+            ),
+            TlsBootstrapServer.loopbackClient()
+        )
+    }
+
+    // ------------------------------------------------------------ OkHttp clients
+
+    @Test
+    fun everyDefaultClientUsesTheSharedTls13OnlySpecAndKeepsCleartext() {
+        val expected = listOf(TlsPolicy.TLS_1_3_ONLY, ConnectionSpec.CLEARTEXT)
+        assertEquals(expected, BootstrapClient.defaultHttpClient(10).connectionSpecs)
+        assertEquals(expected, CABundleFetcher.defaultHttpClient().connectionSpecs)
+        assertEquals(listOf(okhttp3.TlsVersion.TLS_1_3), TlsPolicy.TLS_1_3_ONLY.tlsVersions)
+    }
+
+    @Test(timeout = 30_000)
+    fun theBootstrapDefaultClientRefusesTls12AndAcceptsTls13() {
+        val leaf = leaf()
+        val client = loopback(BootstrapClient.defaultHttpClient(10), leaf)
+
+        val old = serve(leaf, "TLSv1.2")
+        assertThrows(IOException::class.java) { get(client, old.port) }
+        assertEquals(0, old.handshakes)
+
+        val modern = serve(leaf, "TLSv1.3")
+        assertEquals(200, get(client, modern.port))
+        assertEquals(1, modern.handshakes)
+    }
+
+    @Test(timeout = 30_000)
+    fun theCaBundleFetcherDefaultClientRefusesTls12AndAcceptsTls13() {
+        val leaf = leaf()
+        val client = loopback(CABundleFetcher.defaultHttpClient(), leaf)
+
+        val old = serve(leaf, "TLSv1.2")
+        assertThrows(IOException::class.java) { get(client, old.port) }
+        assertEquals(0, old.handshakes)
+
+        val modern = serve(leaf, "TLSv1.3")
+        assertEquals(200, get(client, modern.port))
+        assertEquals(1, modern.handshakes)
+    }
+
+    @Test(timeout = 30_000)
+    fun theSpkiPinnedClientRefusesTls12AndAcceptsTls13() {
+        val leaf = leaf()
+        val pin = pinOf(leaf.certificate)
+
+        val old = serve(leaf, "TLSv1.2")
+        assertTrue(runCatching { runBlocking { spkiClient(old.port, pin).fetchWithMethod(BootstrapMethod.SPKI) } }.isFailure)
+        assertEquals(0, old.handshakes)
+        assertEquals(emptyList<String>(), old.requests)
+
+        val modern = serve(leaf, "TLSv1.3")
+        val result = runBlocking { spkiClient(modern.port, pin).fetchWithMethod(BootstrapMethod.SPKI) }
+        assertEquals(2, result.certificateCount)
+    }
+
+    @Test(timeout = 30_000)
+    fun theDaneClientRefusesTls12AndAcceptsTls13() {
+        val leaf = leaf()
+
+        val old = serve(leaf, "TLSv1.2")
+        assertThrows(DANEException::class.java) {
+            runBlocking { daneClient(old.port, leaf.certificate).fetchWithMethod(BootstrapMethod.DANE) }
+        }
+        assertEquals(0, old.handshakes)
+        assertEquals(emptyList<String>(), old.requests)
+
+        val modern = serve(leaf, "TLSv1.3")
+        val result = runBlocking { daneClient(modern.port, leaf.certificate).fetchWithMethod(BootstrapMethod.DANE) }
+        assertEquals(2, result.certificateCount)
+    }
+
+    @Test(timeout = 30_000)
+    fun anOkHttpClientOnASocketWithoutTls13FailsClosed() {
+        val leaf = leaf()
+        val modern = serve(leaf, "TLSv1.3")
+        val (_, trustManager) = trusting(leaf.certificate)
+        val noTls13 = NoTls13SocketFactory()
+        val client = loopback(BootstrapClient.defaultHttpClient(10), leaf).newBuilder()
+            .sslSocketFactory(noTls13, trustManager)
+            .build()
+
+        assertThrows(UnknownServiceException::class.java) { get(client, modern.port) }
+        assertEquals("no handshake may start on a socket without TLS 1.3", 0, noTls13.handshakes.get())
+        assertEquals(0, modern.handshakes)
+    }
+
+    // ----------------------------------------------------- DNS-over-TLS resolver
+
+    @Test(timeout = 30_000)
+    fun theDotResolverRefusesTls12AndAcceptsTls13() {
+        val identity = ipCertificate()
+        val trust = trusting(identity.certificate).first
+
+        val old = DotServer(identity, "TLSv1.2").also { closeables.add(it) }
+        assertThrows(IOException::class.java) { resolver(old.port, trust).lookupTlsa(host, 443) }
+        assertEquals(0, old.handshakes.get())
+
+        val modern = DotServer(identity, "TLSv1.3").also { closeables.add(it) }
+        val records = resolver(modern.port, trust).lookupTlsa(host, 443)
+        assertEquals(1, records.size)
+        assertEquals(1, modern.handshakes.get())
+    }
+
+    @Test(timeout = 30_000)
+    fun theDotResolverOnASocketWithoutTls13FailsClosed() {
+        val noTls13 = NoTls13SocketFactory()
+        val failure = assertThrows(DaneTlsaException::class.java) {
+            resolver(DnsStubServer.unusedAddress().substringAfter(':').toInt(), noTls13).lookupTlsa(host, 443)
+        }
+        assertNotNull(failure.message)
+        assertTrue(failure.message!!, failure.message!!.contains("TLS 1.3"))
+        assertEquals(0, noTls13.handshakes.get())
+    }
+
+    private fun resolver(port: Int, factory: SSLSocketFactory) = DnsTlsaResolver(
+        "127.0.0.1:$port",
+        dnsOverTls = true,
+        requireDnssec = true,
+        timeoutMs = 5_000,
+        tlsSocketFactory = factory
+    )
+
+    /** A self-signed certificate for the loopback address, which the resolver dials. */
+    private fun ipCertificate(): TestCertificate {
+        val keyPair = TestPki.ecKeyPair()
+        val subject = X500Name("CN=DoT Loopback")
+        val now = System.currentTimeMillis()
+        val holder = JcaX509v3CertificateBuilder(
+            subject,
+            BigInteger(64, SecureRandom()),
+            Date(now - 86_400_000L),
+            Date(now + 86_400_000L),
+            subject,
+            keyPair.public
+        )
+            .addExtension(
+                Extension.subjectAlternativeName,
+                false,
+                GeneralNames(GeneralName(GeneralName.iPAddress, "127.0.0.1"))
+            )
+            .build(JcaContentSignerBuilder("SHA256withECDSA").build(keyPair.private))
+        return TestCertificate(JcaX509CertificateConverter().getCertificate(holder), keyPair, subject)
+    }
+
+    /** A loopback DNS-over-TLS server offering only [version], answering one TLSA record. */
+    private class DotServer(identity: TestCertificate, version: String) : AutoCloseable {
+        val handshakes = AtomicInteger()
+        private val server: SSLServerSocket
+        val port: Int
+
+        init {
+            val password = CharArray(0)
+            val store = KeyStore.getInstance("PKCS12").apply {
+                load(null, null)
+                setKeyEntry("dot", identity.keyPair.private, password, arrayOf(identity.certificate))
+            }
+            val keys = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm())
+            keys.init(store, password)
+            val context = SSLContext.getInstance("TLS")
+            context.init(keys.keyManagers, null, null)
+            server = context.serverSocketFactory
+                .createServerSocket(0, 4, InetAddress.getLoopbackAddress()) as SSLServerSocket
+            server.enabledProtocols = arrayOf(version)
+            port = server.localPort
+            Thread({ serve() }, "dot-server").apply { isDaemon = true }.start()
+        }
+
+        private fun serve() {
+            while (!server.isClosed) {
+                val socket = try {
+                    server.accept() as SSLSocket
+                } catch (_: Exception) {
+                    return
+                }
+                runCatching {
+                    socket.use {
+                        it.soTimeout = 10_000
+                        it.startHandshake()
+                        handshakes.incrementAndGet()
+                        val input = DataInputStream(it.getInputStream())
+                        val query = ByteArray(input.readUnsignedShort())
+                        input.readFully(query)
+                        val reply = DnsWire.replyTo(
+                            query,
+                            listOf(
+                                DnsAnswer(
+                                    owner = DnsWire.queriedName(query),
+                                    type = DnsWire.TYPE_TLSA,
+                                    rdata = DnsWire.tlsaRdata(3, 1, 1, ByteArray(32) { 7 })
+                                )
+                            ),
+                            flags = DnsWire.FLAGS_OK
+                        )
+                        val output = DataOutputStream(it.getOutputStream())
+                        output.writeShort(reply.size)
+                        output.write(reply)
+                        output.flush()
+                    }
+                }
+            }
+        }
+
+        override fun close() {
+            runCatching { server.close() }
+        }
+    }
+
+    /**
+     * Sockets that, like Android 9's platform provider, support TLS 1.2 but not
+     * TLS 1.3. Any handshake attempt is counted so a test can prove none starts.
+     */
+    private class NoTls13SocketFactory : SSLSocketFactory() {
+        val handshakes = AtomicInteger()
+        private val ciphers: Array<String> =
+            (SSLContext.getDefault().socketFactory as SSLSocketFactory).supportedCipherSuites
+
+        override fun getDefaultCipherSuites(): Array<String> = ciphers
+        override fun getSupportedCipherSuites(): Array<String> = ciphers
+        override fun createSocket(): Socket = NoTls13Socket(null)
+        override fun createSocket(s: Socket?, host: String?, port: Int, autoClose: Boolean): Socket =
+            NoTls13Socket(if (autoClose) s else null)
+        override fun createSocket(host: String?, port: Int): Socket = NoTls13Socket(null)
+        override fun createSocket(host: String?, port: Int, localHost: InetAddress?, localPort: Int): Socket =
+            NoTls13Socket(null)
+        override fun createSocket(host: InetAddress?, port: Int): Socket = NoTls13Socket(null)
+        override fun createSocket(address: InetAddress?, port: Int, localAddress: InetAddress?, localPort: Int): Socket =
+            NoTls13Socket(null)
+
+        private inner class NoTls13Socket(private val underlying: Socket?) : SSLSocket() {
+            private val protocols = arrayOf("TLSv1.2")
+            private var enabledProtocols: Array<String> = protocols
+            private var enabledCiphers: Array<String> = ciphers
+            private var clientMode = true
+            private var needAuth = false
+            private var wantAuth = false
+            private var sessionCreation = true
+
+            override fun getSupportedCipherSuites(): Array<String> = ciphers
+            override fun getEnabledCipherSuites(): Array<String> = enabledCiphers
+            override fun setEnabledCipherSuites(suites: Array<String>) { enabledCiphers = suites }
+            override fun getSupportedProtocols(): Array<String> = protocols
+            override fun getEnabledProtocols(): Array<String> = enabledProtocols
+            override fun setEnabledProtocols(protocols: Array<String>) {
+                require(protocols.all { it in this.protocols }) { "unsupported protocol" }
+                enabledProtocols = protocols
+            }
+            override fun getSession(): SSLSession = throw UnsupportedOperationException("no session")
+            override fun addHandshakeCompletedListener(listener: HandshakeCompletedListener?) {}
+            override fun removeHandshakeCompletedListener(listener: HandshakeCompletedListener?) {}
+            override fun startHandshake() {
+                handshakes.incrementAndGet()
+                throw IOException("handshake on a socket without TLS 1.3")
+            }
+            override fun setUseClientMode(mode: Boolean) { clientMode = mode }
+            override fun getUseClientMode(): Boolean = clientMode
+            override fun setNeedClientAuth(need: Boolean) { needAuth = need }
+            override fun getNeedClientAuth(): Boolean = needAuth
+            override fun setWantClientAuth(want: Boolean) { wantAuth = want }
+            override fun getWantClientAuth(): Boolean = wantAuth
+            override fun setEnableSessionCreation(flag: Boolean) { sessionCreation = flag }
+            override fun getEnableSessionCreation(): Boolean = sessionCreation
+            override fun close() {
+                underlying?.close()
+                super.close()
+            }
+        }
+    }
+}
