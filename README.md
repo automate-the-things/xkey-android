@@ -8,7 +8,8 @@ and in the TEE otherwise. The desktop never holds them: it sends a request over
 an encrypted pairing session, you confirm with a fingerprint or face unlock on
 the phone, and the phone sends back a signature, a decrypted block or a code.
 
-The desktop side is the `xkey` CLI from the go-xkey repository. `xkey` pairs with
+The desktop side is the `xkey` CLI from the
+[go-xkey](https://github.com/automate-the-things/go-xkey) repository. `xkey` pairs with
 the phone (`xkey device pair`). The two projects share a wire protocol, not code:
 `pkg/pairing` in go-xkey is the desktop half and this app is the phone half. A
 change to one side has to be made on the other by hand.
@@ -73,12 +74,34 @@ uses without choosing a backend for it.
 
 ## Installing
 
-There is no store listing. Install the app from source, or from a release when
-the repository's Releases page lists one.
+There is no store listing and no published release. Install the app from source.
 
 ### From source
 
-Build the debug APK and install it over ADB:
+You need git, make, curl, unzip and a JDK (21 works). Clone the repository and
+install the Android SDK packages the build uses. Run these in bash on Linux:
+
+```bash
+git clone https://github.com/automate-the-things/xkey-android.git
+cd xkey-android
+. scripts/tool-pins.sh
+export ANDROID_HOME="$HOME/Android/Sdk"
+tools=$(mktemp -d)
+curl -fLo "$tools/clt.zip" "https://dl.google.com/android/repository/commandlinetools-linux-${CMDLINE_TOOLS_BUILD}_latest.zip"
+echo "$CMDLINE_TOOLS_SHA256  $tools/clt.zip" | sha256sum -c
+unzip -q "$tools/clt.zip" -d "$tools"
+sdkmanager="$tools/cmdline-tools/bin/sdkmanager"
+"$sdkmanager" --sdk_root="$ANDROID_HOME" --licenses
+"$sdkmanager" --sdk_root="$ANDROID_HOME" "platforms;$ANDROID_PLATFORM" "build-tools;$ANDROID_BUILD_TOOLS" platform-tools
+make build
+make test
+```
+
+Set `ANDROID_HOME` in every new shell, or set `sdk.dir` in `local.properties`.
+The first build downloads Gradle, a Java 21 runtime and the dependencies.
+
+Turn on USB debugging on the phone (Settings > Developer options), connect it
+and accept the debugging prompt. Then build the debug APK and install it over ADB:
 
 ```bash
 make install    # builds, then adb install -r app/build/outputs/apk/debug/app-debug.apk
@@ -100,18 +123,21 @@ The release workflow (`.github/workflows/release.yml`) builds a signed APK for a
 | `SHA256SUMS` | SHA-256 checksums of the other two files |
 | `signer-cert-sha256.txt` | SHA-256 digest of the certificate that signed the APK |
 
-Download all three into one directory, then check them before installing, with
-`<tag>` replaced by the release's tag:
+When a release is published, download all three into one directory, then check
+them before installing, with `<tag>` replaced by the release's tag:
 
 ```bash
 sha256sum -c SHA256SUMS
-apksigner verify --print-certs xkey-android-<tag>.apk
+"$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs xkey-android-<tag>.apk
 cat signer-cert-sha256.txt
-adb install xkey-android-<tag>.apk
+"$ANDROID_HOME/platform-tools/adb" install xkey-android-<tag>.apk
 ```
 
+`apksigner` needs a JDK and the `build-tools;36.0.0` SDK package. `adb` comes from
+the `platform-tools` package. The setup in [From source](#from-source) installs both.
+
 `sha256sum` must report `OK` for both files, and the certificate SHA-256 digest
-that `apksigner` (in the Android SDK build-tools) prints must equal the one in
+that `apksigner` prints must equal the one in
 `signer-cert-sha256.txt`. The three files come from the same place, so these
 checks catch a damaged or mismatched download, not a replaced release. For an
 update, use `adb install -r`; Android refuses an APK signed with a different
@@ -127,14 +153,33 @@ Android 13 and later, allow notifications for xKey in system settings, or the
 service notification and the prompts that bring up a biometric request while
 the app is in the background will not show.
 
+## First use
+
+1. Set a screen lock on the phone, and enrol a fingerprint if it has a reader.
+   Without a screen lock the app stays locked.
+2. Open xKey and unlock it with the biometric or the screen lock.
+3. To use the phone with a desktop, turn on the BLE switch and allow Nearby
+   devices. Then pair as described [below](#pairing-with-a-desktop), and tap Allow
+   in the Pairing Request dialog. Signing on the phone needs no desktop.
+4. Open Key Management, tap Create Key and choose the purpose Signing. Turn off
+   Require biometric if the phone has no Class 3 biometric enrolled.
+5. Share a file, such as a PDF, from another app to xKey File Operation. Choose
+   Sign, select the key and tap Process.
+6. Approve the prompt if one appears, and save the `.xkeysig` signature file. A
+   JPEG has the signature embedded in the picture instead.
+
 ## Pairing with a desktop
 
 Every transport runs the same protocol: a short identity exchange, then a
 `Noise_XX_25519_ChaChaPoly_SHA256` handshake, then JSON-RPC 2.0 inside the Noise
 session. The first time a desktop connects, the phone shows a pairing dialog and
-nothing happens until you approve it. With Trust New Devices turned off in
-Settings, a new desktop is refused. Paired desktops are listed under Paired
-Devices, where you can revoke them.
+nothing happens until you approve it. With Enable Trusted Computing on and Trust
+New Devices off in Settings, a new desktop is refused. Paired desktops are listed
+under Paired Devices, where you can revoke them.
+
+`xkey` comes from the [go-xkey](https://github.com/automate-the-things/go-xkey)
+repository and needs Go. From a go-xkey checkout,
+`go run ./cmd/xkey device pair` runs it without installing it.
 
 **Bluetooth.** Turn on the BLE switch on the home screen. A foreground service
 (`XKeyGattService`) advertises the xKey GATT service and keeps advertising with
@@ -152,7 +197,8 @@ in starts a new one. A few method families (the password store and seal store)
 are served over USB only.
 
 **TCP, for development.** TCP Pairing (ADB) in Settings starts a server on
-loopback port 8444. It exists for emulators and the end-to-end suites: forward
+loopback port 8444. The server runs only while the xKey service runs, so turn on
+the BLE switch first. It exists for emulators and the end-to-end suites: forward
 the port with `adb forward tcp:8444 tcp:8444` and point the desktop at it. The
 server stays stopped while USB debugging is off on the phone. The desktop has its
 TCP transport off by default: turn it on with the key
@@ -221,7 +267,9 @@ tested but not yet verified on a device.
 [docs/fido2-phone-backend](docs/fido2-phone-backend/architecture.md)
 
 **PIN.** A security officer (SO) PIN and a user PIN with lockout after failed
-attempts, managed on the PIN Management screen and over `local.pin*`. [docs/pin](docs/pin/architecture.md)
+attempts, managed on the PIN Management screen and over `local.pin*`. Set
+the SO PIN first; setting the user PIN needs it. Each PIN is 6 to 63 bytes. These
+PINs do not unlock the app. [docs/pin](docs/pin/architecture.md)
 
 **PIV.** The PIV slots of NIST SP 800-73 (9A, 9C, 9D, 9E, the attestation slot
 F9 and the twenty retired slots 82 to 95) each hold a Keystore key and an
@@ -275,15 +323,17 @@ the home screen, and can be exported. [docs/audit-log](docs/audit-log/architectu
 
 ## Building and testing
 
-Builds run either on a machine with the Android SDK or in the devcontainer image
-(`build/docker/devcontainer/`). `make docker-run CMD="make build test"` runs any
-target inside the image. Tool versions and checksums are pinned in
-`scripts/tool-pins.sh`.
+Builds run either on a machine set up as in [From source](#from-source) or in the
+devcontainer image (`build/docker/devcontainer/`).
+`make docker-run CMD="make build test"` runs build, unit-test and lint targets
+inside the image. It needs Docker with Compose. The container has no network.
+Targets that use a device, the network, Docker or `python3` run on the host. Tool
+versions and checksums are pinned in `scripts/tool-pins.sh`.
 
 ### Available targets
 
-`make help` prints the targets that have a description, except the `e2e-*` ones,
-which its pattern does not match. The ones you will use:
+`make help` prints the targets that have a description, except those with a digit
+in their name, such as `e2e-setup`. The ones you will use:
 
 ```bash
 make build              # debug APK (./gradlew assembleDebug)
@@ -307,6 +357,16 @@ make docker-build       # build the toolchain and integration images
 make it-jvm-test        # the unit suite inside the integration image
 make clean              # remove build output
 ```
+
+Some targets need more than the Android SDK:
+
+- `make lint-gates`, `make ci-fast` and `make ci` need `actionlint`, `shellcheck`
+  and `jq` on your `PATH`, plus `apt-get` and `java`. `make install-tools` does not
+  install them. The devcontainer image has them all.
+- `make install-tools` puts trivy in `~/.local/bin`. Add that directory to your
+  `PATH` before `make security` or `make ci`.
+- `make release-check` needs `keytool` on your `PATH` and `ANDROID_HOME` set. It
+  stops if `keystore.properties` exists.
 
 ### Test layers
 
@@ -377,7 +437,9 @@ checks that hardware keys never export private material.
 ### Live E2E probe
 
 `cmd/e2eprobe` in go-xkey drives the phone from the real Go initiator over an
-adb-forwarded socket.
+adb-forwarded socket. You need Go and a
+[go-xkey](https://github.com/automate-the-things/go-xkey) checkout at
+`~/sources/go-xkey`, or set `GOXKMS` to its path and use that path below.
 
 ```bash
 make e2e-setup                  # installs, turns on TCP pairing, forwards :8444
@@ -407,7 +469,9 @@ a pass means the backend accepted real output.
 checkout in `GO_XKMS` (default `~/sources/go-xkms`), runs it
 over plain HTTP, and uses `adb reverse` so the phone sees it at
 `http://localhost`. WebAuthn treats localhost as a secure context, so no
-certificate has to be installed on the phone.
+certificate has to be installed on the phone. The script needs Go, curl and a
+[go-xkms](https://github.com/automate-the-things/go-xkms) checkout. If `adb` is not
+at `~/Android/Sdk/platform-tools/adb`, run `make webauthn-test ADB=/path/to/adb`.
 
 Before the first run, open Chrome once on the phone to get through its first-run
 screens. `scripts/webauthn-backend.sh provider` registers xKey as the credential
@@ -431,8 +495,9 @@ keyPassword=...
 
 `storeFile` is relative to the repository root. In CI, set
 `XKEY_KEYSTORE_FILE`, `XKEY_KEYSTORE_PASSWORD`, `XKEY_KEY_ALIAS` and
-`XKEY_KEY_PASSWORD` instead. If both are present, the properties file wins. See
-[docs/release-signing](docs/release-signing/architecture.md).
+`XKEY_KEY_PASSWORD` instead. If both are present, the properties file wins. To
+create the keystore, see
+[docs/release-signing](docs/release-signing/architecture.md#creating-the-keystore).
 
 ### Output locations
 
