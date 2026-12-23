@@ -6,8 +6,9 @@
 ## Summary
 
 `XKeyCredentialService` is an Android 14 (API 34) `CredentialProviderService`.
-It lets xKey create and use passkeys for browsers and apps, which helps on
-devices without a platform passkey provider, such as GrapheneOS.
+It lets xKey create and use passkeys for the browsers on its allowlist, which
+helps on devices without a platform passkey provider, such as GrapheneOS. An
+app that is not on the allowlist is refused.
 `res/xml/credential_provider_meta.xml` declares one capability,
 `androidx.credentials.TYPE_PUBLIC_KEY_CREDENTIAL`. The service, both handlers,
 `CredentialPendingIntentHelper`, `CredentialSelectorActivity` and
