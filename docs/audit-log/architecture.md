@@ -1,6 +1,6 @@
 # Audit log architecture
 
-> **Status: REFERENCE** · Last verified: 2026-11-24
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > How the `audit_logs` table in the xKey Room database (`XKeyDatabase`,
 > schema version 16) is written, kept and shown.
 
@@ -19,8 +19,8 @@ holds the list.
 
 Key attestation is among the recorded events: every `local.attestKey` that
 reaches the keystore writes one `KEY_ATTESTED` entry with the key id, label,
-type (`unknown` for a key with no stored row), the attestation security level
-and the duration. The entry is a failed one when the keystore throws, returns
+type (`unknown` for a key with no stored row), the duration and, on success,
+the attestation security level. The entry is a failed one when the keystore throws, returns
 no certificate chain (the reply is then `ATTESTATION_FAILED`) or returns a
 chain that cannot be read. A request refused before the keystore is asked
 (missing parameters, a stale device attestation, a refused user-presence
@@ -46,16 +46,23 @@ else the software key's). A key with no stored metadata is recorded as
 `unknown`. `RequestHandler.auditKeyType` is the one source of this value
 for sign, decrypt, encrypt, HMAC and ECDH entries.
 
-The entry's `algorithm` (in `details`) is the algorithm the operation ran,
-never the key's stored metadata, which is not validated: the sign
-request's algorithm (`signWithAlgorithm` refuses any other), the Keystore
-HMAC's own MAC (`computeHMACWithAlgorithm`), the software HMAC's mapping
-(`SoftwareKeyOps.hmacAlgorithm`: `HMAC-SHA512` or `HMAC-SHA256`), and
-the RSA decrypt's OAEP parameters, named from the one explicit spec its
-cipher is initialised with (`KeystoreManager.rsaOaepSpec`: SHA-256 OAEP
-with SHA-1 MGF1, passed explicitly because the MGF1 default differs by
-provider, so the entry reads `RSA-OAEP-SHA-256-MGF1-SHA-1`; JOSE
-`RSA-OAEP-256` would mean SHA-256 for both), and `AES-GCM` and `ECDH` for the fixed transformations.
+The entry's `algorithm` (in `details`) is the algorithm the operation ran:
+
+- sign: the request's `algorithm`, or the key's stored algorithm when the
+  request leaves it empty. The signature runs under that name;
+  `KeystoreManager.jcaSignatureAlgorithm` refuses a name it does not know, and
+  an ML-DSA key signs only under its own parameter set;
+- Keystore HMAC: the MAC that ran (`computeHMACWithAlgorithm`);
+- software HMAC: the MAC the stored name maps to
+  (`SoftwareKeyOps.hmacAlgorithm`: `HMAC-SHA512`, `HMAC-SHA384` or
+  `HMAC-SHA256`), not the stored name, which is not validated;
+- RSA decrypt: the OAEP parameters its cipher is initialised with
+  (`KeystoreManager.rsaOaepSpec`: SHA-256 OAEP with SHA-1 MGF1, passed
+  explicitly because the MGF1 default differs by provider). The entry reads
+  `RSA-OAEP-SHA-256-MGF1-SHA-1`; JOSE `RSA-OAEP-256` would mean SHA-256 for
+  both;
+- AES-GCM and ECDH: `AES-GCM` and `ECDH`.
+
 `RequestHandler.logKeyUse` writes every key-use entry;
 `AuditKeyTypeChokePointTest` fails on a writer outside it.
 
@@ -84,7 +91,7 @@ An arriving key's write and its entry run together, outside cancellation
 (`persistAudited` in `RequestHandler`). If the connection drops mid-write,
 the stored key still gets its entry. A request cancelled before the write,
 or already cancelled when it reaches it, stores and records nothing. The
-device name comes from `auditPeerName`, which every audit record uses: when
+device name comes from `RequestHandler.auditPeerName`: when
 the paired-device store cannot be read the entry still lands, with a null
 `device_name`.
 
@@ -116,7 +123,19 @@ desktop, so two desktops syncing at once each get their own entry; and
 still runs and is audited. See
 [store-sync](../store-sync/architecture.md#audit).
 
-Trust store events: `TrustStoreRepository` records `TRUST_STORE_IMPORT` (subject, fingerprint, source: `manual`, `url:<url>`, `internal-ca`, ...) for each stored certificate and `TRUST_STORE_DELETE` (subject, fingerprint) for each removed one, `clearAll` included; duplicates and refused certificates record nothing.
+### Trust store events
+
+`TrustStoreRepository` records:
+
+- `TRUST_STORE_IMPORT` (`subject`, `fingerprint`, `source`) for each stored
+  certificate. The source is `manual`, `url:<url>` (the URL redacted),
+  `internal-ca` or `sync`. A certificate first stored by sync and then added on
+  the phone is stored again and records a second entry. Other duplicates and
+  refused certificates record nothing.
+- `TRUST_STORE_DELETE` (`subject`, `fingerprint`) for each removal, `clearAll`
+  included. A removal that fails records `success = false` and
+  `error_message`. A certificate removed while its metadata row could not be
+  updated records a success that carries `error_message`.
 
 ## Indexes
 
@@ -129,7 +148,7 @@ Trust store events: `TrustStoreRepository` records `TRUST_STORE_IMPORT` (subject
 | `index_audit_logs_key_id` | `key_id` | No | Audit trail for specific key |
 | `index_audit_logs_key_type` | `key_type` | No | Aggregate by key type |
 | `index_audit_logs_device_id` | `device_id` | No | Device-specific audit trail |
-| `index_audit_logs_success` | `success` | No | Filter failures for alerting |
+| `index_audit_logs_success` | `success` | No | Filter by outcome |
 
 ## Views
 
@@ -165,7 +184,9 @@ while the activity is resumed. That flow combines
 `AuditLogDao.observeRecent(RecentActivityRows.DEFAULT_LIMIT)` (5 entries,
 read through `index_audit_logs_timestamp`), the stored key labels from
 `KeyDao.observeAll`, and a one-minute ticker, so the section redraws when an
-entry lands, a key is renamed, or a minute passes and the ages are out of date. Tapping the card opens the audit screen.
+entry lands, a key is renamed, or a minute passes and the ages are out of date. Tapping the card opens the
+audit screen. The card is hidden when the enterprise policy sets
+`user_can_view_audit_log` to false or cannot be read (`auditLogVisible`).
 
 `RecentActivityRows.build` (pure, JVM-tested in `RecentActivityRowsTest`)
 maps the entries to rows, newest first, at most the limit:
@@ -236,4 +257,5 @@ refuse it.
 - `AuditRetentionTest` and `AuditLogDaoTest` (instrumented, in-memory
   `XKeyDatabase`) cover both DAO calls, tied timestamps, and the policy's two
   calls with the constants, and drive the policy through
-  `AuditLogger.initialize` on the app database.
+  `AuditLogger.initialize` on the app database. `AuditLogDaoTest` also covers
+  the two delete-and-record transactions, rollback included.
