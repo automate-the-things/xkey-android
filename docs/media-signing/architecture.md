@@ -1,6 +1,6 @@
 # Media signing architecture
 
-> **Status: REFERENCE** · Last verified: 2026-12-23
+> **Status: REFERENCE** · Scope: how new photos and videos are signed automatically · Last verified: 2026-12-23
 > How `MediaSigningService` signs new photos and videos as they appear in `MediaStore`.
 
 ## Parts

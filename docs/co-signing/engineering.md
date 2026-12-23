@@ -1,6 +1,6 @@
 # Co-signing payloads
 
-> **Status: REFERENCE** · Last verified: 2026-12-23
+> **Status: REFERENCE** · Scope: co-signing roles, QR payloads, signature storage and verification · Last verified: 2026-12-23
 > Engineering reference for co-signing: roles, the QR payloads and their checks, how signatures are stored, and how they are verified.
 
 The flows and the `cosign.request` handler are in
