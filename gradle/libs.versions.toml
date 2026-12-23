@@ -59,6 +59,9 @@ uiautomator = "2.4.1"
 # Coverage: the JaCoCo plugin's tool and AGP's coverage instrumentation
 jacoco = "0.8.16"
 
+# SBOM: the CycloneDX Gradle plugin behind `make sbom`
+cyclonedxBom = "3.6.1"
+
 # Build tooling: fixed releases of jars the Android Gradle plugin pulls in
 # (constraints in build.gradle.kts; Bouncy Castle uses bouncycastle above)
 jose4j = "0.9.6"
@@ -179,3 +182,4 @@ androidTesting = [
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }
 kotlin-android = { id = "org.jetbrains.kotlin.android", version.ref = "kotlin" }
+cyclonedx-bom = { id = "org.cyclonedx.bom", version.ref = "cyclonedxBom" }
