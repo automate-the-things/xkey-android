@@ -14,9 +14,13 @@ SBOM=$1
 if ! defects=$(jq -rs '
 	def text: type == "string" and test("\\S");
 	def list: if type == "array" then . else [] end;
+	# Absent, or good: a property that is null or of another type is not absent.
+	def absent_or($key; good): (has($key) | not) or (.[$key] | good);
 	def licensed: list | length > 0 and all(.[];
-		type == "object" and ((.expression | text)
-			or (.license | type == "object" and ((.id | text) or (.name | text)))));
+		type == "object" and (has("expression") or has("license"))
+			and absent_or("expression"; text)
+			and absent_or("license"; type == "object" and (has("id") or has("name"))
+				and absent_or("id"; text) and absent_or("name"; text)));
 	# Every component with its place: 0, or 0.2 for the third inside the first.
 	def every($in): list | to_entries[] | "\($in)\(.key)" as $at
 		| {at: $at, value}, (.value | select(type == "object") | .components | every("\($at)."));
@@ -29,7 +33,7 @@ if ! defects=$(jq -rs '
 			  else "component \($at) (\(.group // "" | tostring):\(.name // "" | tostring))" as $who
 				| (if (.version | text) and .version != "unspecified" then empty else "\($who): no version" end),
 				  (if .licenses | licensed then empty else "\($who): no licence" end),
-				  (if .components | type == "array" or . == null then empty else "\($who): components is not a list" end)
+				  (if absent_or("components"; type == "array") then empty else "\($who): components is not a list" end)
 			  end)
 	end' "${SBOM}"); then
 	echo "sbom-check: ${SBOM}: not valid JSON" >&2

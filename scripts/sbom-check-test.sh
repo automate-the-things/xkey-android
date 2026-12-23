@@ -58,6 +58,13 @@ broken "licences missing" "(com.example:by-expression): no licence" 'del(.compon
 broken "licences empty" "(com.example:by-id): no licence" '.components[0].licenses = []'
 broken "licence without id or name" "(com.example:by-id): no licence" '.components[0].licenses = [{"license": {"url": "https://example.com"}}]'
 broken "blank expression" "(com.example:by-expression): no licence" '.components[2].licenses = [{"expression": ""}]'
+# A property of the wrong type is a defect even beside a good one.
+broken "null expression beside a licence" "(com.example:by-id): no licence" '.components[0].licenses = [{"license": {"id": "MIT"}, "expression": null}]'
+broken "numeric expression beside a licence" "(com.example:by-id): no licence" '.components[0].licenses = [{"license": {"id": "MIT"}, "expression": 5}]'
+broken "null licence beside an expression" "(com.example:by-id): no licence" '.components[0].licenses = [{"license": null, "expression": "MIT"}]'
+broken "numeric id beside a name" "(com.example:by-id): no licence" '.components[0].licenses = [{"license": {"id": 5, "name": "X"}}]'
+broken "null name beside an id" "(com.example:by-id): no licence" '.components[0].licenses = [{"license": {"id": "MIT", "name": null}}]'
+broken "null components" "component 1 (com.example:by-name): components is not a list" '.components[1].components = null'
 broken "second defect also named" "(com.example:by-name): no licence" 'del(.components[0].version, .components[1].licenses)'
 broken "not an object" "not one JSON object" '[.]'
 
@@ -76,6 +83,11 @@ broken "deep version missing" "component 0.1.0 (com.example:deep): no version" '
 broken "deep licences missing" "component 0.1.0 (com.example:deep): no licence" 'del(.components[0].components[1].components[0].licenses)'
 broken "nested component not an object" "component 0.0: not an object" '.components[0].components[0] = "x"'
 broken "nested components not a list" "component 0.1 (com.example:middle): components is not a list" '.components[0].components[1].components = {"a": 1}'
+broken "nested components null" "component 0.0 (com.example:inner): components is not a list" '.components[0].components[0].components = null'
+broken "deepest components null" "component 0.1.0 (com.example:deep): components is not a list" '.components[0].components[1].components[0].components = null'
+broken "nested licence null" "component 0.0 (com.example:inner): no licence" '.components[0].components[0].licenses = [{"license": null, "expression": "MIT"}]'
+jq '.components[1].components = [] | .components[0].components[0].components = []' "${TMP}/good.json" > "${TMP}/none.json"
+expect "components empty lists" 0 "6 components" "${TMP}/none.json"
 
 printf '{"bomFormat": "CycloneDX",' > "${TMP}/truncated.json"
 expect "truncated JSON" 1 "not valid JSON" "${TMP}/truncated.json"
