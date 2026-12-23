@@ -33,8 +33,9 @@ with its needs' results substituted.
   G4  CI Gate, ci:full PR under the queue, docs-only: a skipped Integration
       passes as `full` on integration_paths false.
   R1  (xkey-android) queue, a PR that changes one release path only:
-      release_paths=true, code_paths=true and docs_only=false, so the build
-      job runs release-check.
+      release_paths=true and docs_only=false, and the build job's paths term
+      holds (a release workflow alone leaves code_paths false), so the job
+      runs release-check. With both outputs false the term does not hold.
   R2  merge_group, a release path between the group's base and head:
       release_paths=true.
   R3  merge_group, no release path: release_paths=false.
@@ -193,21 +194,26 @@ def release_scenario(files, event, **kw):
         del os.environ["RELEASE_PATTERN"]
 
 
-def holds(cond, event, release_paths):
-    """A build step's `if:`, evaluated for an event and a release_paths value."""
+def holds(cond, event, release_paths, code_paths=""):
+    """A build condition, evaluated for an event and the two paths outputs."""
     for old, new in (("!cancelled()", "True"), ("env.TOOLCHAIN_IMAGE", "'image'"),
+                     ("needs.preflight.outputs.code_paths", repr(code_paths)),
                      ("github.event_name", repr(event)), ("needs.preflight.outputs.release_paths", repr(release_paths)),
                      ("&&", "and"), ("||", "or")):
         cond = cond.replace(old, new)
     return eval(cond, {"__builtins__": {}})
 
 
+build_if = re.search(r"\n    if: \$\{\{(.*)\}\}\n", job_block("build")).group(1)
+build_paths, = (t for t in build_if.split(" && ") if "code_paths" in t)
+check(not holds(build_paths, "pull_request", "false", "false"), "R1 queue, PR with neither path: no build job")
 for f in (".github/workflows/release.yml", ".github/workflows/release-on-push.yml", "Makefile",
           "scripts/release-check.sh", "scripts/release-version.sh", "scripts/release-bundle-verify.sh",
           "scripts/tool-pins.sh", "app/build.gradle.kts", "build.gradle.kts", "settings.gradle.kts",
           "gradle.properties", "gradle/verification-metadata.txt", "build/docker/devcontainer/Dockerfile"):
     rc, o = release_scenario([f], "pull_request")
-    check(rc == 0 and o.get("release_paths") == "true" and o.get("code_paths") == "true" and o.get("docs_only") == "false",
+    check(rc == 0 and o.get("release_paths") == "true" and o.get("docs_only") == "false" and
+          holds(build_paths, "pull_request", o["release_paths"], o.get("code_paths")),
           f"R1 queue, PR with only {f}: release_paths=true and the build job runs")
 rc, o = release_scenario([".github/workflows/release.yml"], "merge_group")
 check(rc == 0 and o.get("release_paths") == "true", "R2 merge_group, a release path: release_paths=true")

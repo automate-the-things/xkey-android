@@ -1,0 +1,215 @@
+/*
+ * Copyright (c) 2025 Jeremy Hahn
+ * Copyright (c) 2025 Automate The Things, LLC
+ *
+ * This file is part of xKey.
+ *
+ * xKey is dual-licensed:
+ *
+ * 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+ *    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+ *
+ * 2. Commercial License
+ *    Contact licensing@automatethethings.com for commercial licensing options.
+ */
+package com.automatethethings.xkey.ui
+
+import android.app.Application
+import android.content.Context
+import android.os.Looper
+import android.view.View
+import android.view.ViewGroup
+import android.widget.TextView
+import androidx.test.core.app.ActivityScenario
+import androidx.test.core.app.ApplicationProvider
+import com.automatethethings.xkey.R
+import com.automatethethings.xkey.audit.AuditLogger
+import com.automatethethings.xkey.ca.EnrolledDeviceRepository
+import com.automatethethings.xkey.ca.EnrollmentRefusal
+import com.automatethethings.xkey.ca.EnrollmentRefusalRecord
+import com.automatethethings.xkey.settings.PairedDeviceRepository
+import com.automatethethings.xkey.storage.XKeyDatabase
+import com.automatethethings.xkey.testing.releaseMocks
+import io.mockk.every
+import io.mockk.just
+import io.mockk.mockkObject
+import io.mockk.runs
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+
+/**
+ * A desktop that trusted computing refused loses its paired record, so it has
+ * no row in the paired list. Its refusal is listed below the paired devices,
+ * which is the user's way to the reason.
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36], application = Application::class, qualifiers = "w411dp-h1600dp")
+class PairedDevicesRefusalUiTest {
+
+    private companion object {
+        const val REFUSED_KEY = "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00"
+        const val PAIRED_KEY = "beefcafebeefcafebeefcafebeefcafebeefcafebeefcafebeefcafebeefcafe"
+        const val REFUSED_NAME = "refused-desk"
+        const val PAIRED_NAME = "paired-desk"
+    }
+
+    private val context = ApplicationProvider.getApplicationContext<Context>()
+    private lateinit var paired: PairedDeviceRepository
+    private lateinit var enrolled: EnrolledDeviceRepository
+
+    @Before
+    fun setUp() {
+        FakeAndroidKeyStore.install()
+        mockkObject(AuditLogger)
+        every { AuditLogger.logDeviceUnpaired(any(), any()) } just runs
+        paired = PairedDeviceRepository(context)
+        enrolled = EnrolledDeviceRepository(context)
+        refuse(REFUSED_KEY, REFUSED_NAME)
+    }
+
+    @After
+    fun tearDown() {
+        paired.removeDevice(REFUSED_KEY)
+        paired.removeDevice(PAIRED_KEY)
+        enrolled.clear()
+        releaseMocks()
+        XKeyDatabase.closeAndClear()
+        FakeAndroidKeyStore.clear()
+    }
+
+    private fun refuse(deviceId: String, deviceName: String) = enrolled.recordRefusal(
+        EnrollmentRefusalRecord(
+            deviceId = deviceId,
+            deviceName = deviceName,
+            refusal = EnrollmentRefusal.ActivationUnsupported("TPM has no EK certificate"),
+            refusedAt = System.currentTimeMillis()
+        )
+    )
+
+    private val refusedCase: String
+        get() = context.getString(
+            R.string.paired_devices_refused_case,
+            context.getString(R.string.device_enrollment_refused_activation_unsupported)
+        )
+
+    private val dismissDescription: String
+        get() = context.getString(R.string.paired_devices_refused_dismiss_description, REFUSED_NAME)
+
+    private fun views(root: View): Sequence<View> = sequence {
+        yield(root)
+        if (root is ViewGroup) for (i in 0 until root.childCount) yieldAll(views(root.getChildAt(i)))
+    }
+
+    private fun shown(activity: PairedDevicesActivity): List<View> =
+        views(activity.window.decorView).filter { it.isShown }.toList()
+
+    private fun shownTexts(activity: PairedDevicesActivity): List<String> =
+        shown(activity).filterIsInstance<TextView>().map { it.text.toString() }
+
+    /** Clicks the one shown view with this content description. */
+    private fun click(activity: PairedDevicesActivity, description: String) {
+        val matches = shown(activity).filter { it.contentDescription?.toString() == description }
+        assertEquals("one view described \"$description\"; shown: ${shownTexts(activity)}", 1, matches.size)
+        assertTrue(matches.single().performClick())
+    }
+
+    private fun onScreen(block: (PairedDevicesActivity) -> Unit) {
+        ActivityScenario.launch(PairedDevicesActivity::class.java).use { scenario ->
+            shadowOf(Looper.getMainLooper()).idle()
+            scenario.onActivity(block)
+        }
+    }
+
+    @Test
+    fun `a refused and unpaired desktop is listed below the paired devices and not counted`() {
+        paired.addDevice(publicKeyHex = PAIRED_KEY, deviceName = PAIRED_NAME)
+
+        onScreen { activity ->
+            val texts = shownTexts(activity)
+            assertTrue("the refused desktop is listed; shown: $texts", REFUSED_NAME in texts)
+            assertTrue("its refusal case is named; shown: $texts", refusedCase in texts)
+            assertTrue(
+                "the paired device comes first; shown: $texts",
+                texts.indexOf(PAIRED_NAME) in 0 until texts.indexOf(REFUSED_NAME)
+            )
+            assertTrue("only the paired device is counted; shown: $texts", "1" in texts)
+        }
+    }
+
+    @Test
+    fun `a refused desktop that is still paired is listed once, as a paired device`() {
+        // The paired record and the refusal may differ in the case of the key.
+        paired.addDevice(publicKeyHex = REFUSED_KEY.uppercase(), deviceName = REFUSED_NAME)
+        refuse(PAIRED_KEY, "other-desk")
+
+        try {
+            onScreen { activity ->
+                val texts = shownTexts(activity)
+                assertEquals("shown: $texts", 1, texts.count { it == REFUSED_NAME })
+                assertEquals("only the unpaired refusal is listed; shown: $texts", 1, texts.count { it == refusedCase })
+                assertTrue("shown: $texts", "other-desk" in texts)
+            }
+        } finally {
+            paired.removeDevice(REFUSED_KEY.uppercase())
+        }
+    }
+
+    @Test
+    fun `a tap on a refused desktop opens its detail screen`() {
+        onScreen { activity ->
+            click(
+                activity,
+                activity.getString(
+                    R.string.paired_devices_refused_description,
+                    REFUSED_NAME,
+                    activity.getString(R.string.device_enrollment_refused_activation_unsupported)
+                )
+            )
+            val started = shadowOf(activity).nextStartedActivity
+            assertNotNull("the detail screen is started", started)
+            assertEquals(DeviceDetailActivity::class.java.name, started.component?.className)
+            assertEquals(REFUSED_KEY, started.getStringExtra(DeviceDetailActivity.EXTRA_PUBLIC_KEY_HEX))
+        }
+    }
+
+    @Test
+    fun `dismiss clears the stored refusal and removes the entry`() {
+        refuse(PAIRED_KEY, "other-desk")
+        onScreen { activity -> click(activity, dismissDescription) }
+
+        assertNull(enrolled.lastRefusal(REFUSED_KEY))
+        assertNotNull("another desktop's refusal stays", enrolled.lastRefusal(PAIRED_KEY))
+    }
+
+    @Test
+    fun `dismissing the last refusal brings the empty state back`() {
+        onScreen { activity ->
+            click(activity, dismissDescription)
+            shadowOf(Looper.getMainLooper()).idle()
+
+            val texts = shownTexts(activity)
+            assertTrue("the entry is gone; shown: $texts", REFUSED_NAME !in texts)
+            assertTrue("shown: $texts", activity.getString(R.string.paired_devices_empty_title) in texts)
+        }
+        assertNull(enrolled.lastRefusal(REFUSED_KEY))
+    }
+
+    @Test
+    fun `an empty paired list still shows the refused desktop`() {
+        onScreen { activity ->
+            val texts = shownTexts(activity)
+            assertTrue("the refused desktop is listed; shown: $texts", REFUSED_NAME in texts)
+            assertTrue("its refusal case is named; shown: $texts", refusedCase in texts)
+            assertTrue("no device is counted as paired; shown: $texts", "0" in texts)
+        }
+    }
+}

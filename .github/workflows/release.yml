@@ -268,6 +268,55 @@ jobs:
           APK SHA-256: $apk_sha
           AAB SHA-256: $aab_sha
           Signer certificate SHA-256: $signer"
+          # A re-run finds what an earlier run left: a complete release stays
+          # as it is; a draft, or one that lacks an asset, gets every file of
+          # this build (the APK, the App Bundle and their checksums must match)
+          # and is published.
+          releases=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            --jq '.[] | "\(.tag_name) \(.id) \(.draft)"')
+          ids=() draft=""
+          while read -r rtag id is_draft; do
+            if [[ "$rtag" == "$TAG" ]]; then
+              ids+=("$id")
+              draft=$is_draft
+            fi
+          done <<< "$releases"
+          if (( ${#ids[@]} > 1 )); then
+            echo "Tag $TAG has more than one release (ids ${ids[*]}); delete the wrong ones by hand" >&2
+            exit 1
+          fi
+          if (( ${#ids[@]} == 1 )); then
+            required=(SHA256SUMS)
+            while read -r _ name; do
+              required+=("${name#\*}")
+            done < SHA256SUMS
+            # Sets missing to the required assets the release does not hold.
+            find_missing() {
+              local assets name
+              assets=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases/${ids[0]}/assets?per_page=100" \
+                --jq '.[] | "\(.state) \(.name)"') || return 1
+              missing=()
+              for name in "${required[@]}"; do
+                if [[ $'\n'"$assets"$'\n' != *$'\n'"uploaded $name"$'\n'* ]]; then
+                  missing+=("$name")
+                fi
+              done
+            }
+            find_missing
+            if [[ "$draft" == false ]] && (( ${#missing[@]} == 0 )); then
+              echo "Release $TAG is already published with every asset"
+              exit 0
+            fi
+            gh release upload "$TAG" "${required[@]}" --clobber --repo "$GITHUB_REPOSITORY"
+            find_missing
+            if (( ${#missing[@]} )); then
+              echo "Release $TAG still lacks ${missing[*]}; not published" >&2
+              exit 1
+            fi
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --prerelease --verify-tag \
+              --title "$TAG" --notes "$notes"
+            exit 0
+          fi
           gh release create "$TAG" "xkey-android-$TAG.apk" "xkey-android-$TAG.aab" SHA256SUMS signer-cert-sha256.txt \
             --repo "$GITHUB_REPOSITORY" --verify-tag --prerelease \
             --title "$TAG" --notes "$notes"

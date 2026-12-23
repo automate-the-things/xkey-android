@@ -227,6 +227,9 @@ class DeviceDetailActivity : AppCompatActivity() {
     // Flag to prevent settings save during initial load
     private var isInitializing = true
 
+    // Set once the refusal of a device no longer paired is on screen.
+    private var refusalDialogShown = false
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
@@ -1074,7 +1077,7 @@ class DeviceDetailActivity : AppCompatActivity() {
         isInitializing = true
 
         device = repository.getDevice(publicKeyHex) ?: run {
-            finish()
+            closeShowingRefusal()
             return
         }
 
@@ -1327,6 +1330,27 @@ class DeviceDetailActivity : AppCompatActivity() {
         )
         enrollmentRefusedDetailText.text = record.refusal.detail
         enrollmentRefusedWhenText.text = formatRelativeTime(record.refusedAt)
+    }
+
+    /**
+     * Closes the screen of a device that is no longer paired. A desktop that
+     * trusted computing refused loses its paired record in the same ceremony
+     * that recorded the refusal, so the refusal is shown first and the screen
+     * closes once the user dismisses it; without one it closes at once.
+     */
+    private fun closeShowingRefusal() {
+        val record = enrolledDeviceRepository.lastRefusal(publicKeyHex) ?: run {
+            finish()
+            return
+        }
+        if (refusalDialogShown) return
+        refusalDialogShown = true
+        MaterialAlertDialogBuilder(this)
+            .setTitle(refusalCaseLabel(record.refusal))
+            .setMessage(record.refusal.detail)
+            .setPositiveButton(android.R.string.ok, null)
+            .setOnDismissListener { finish() }
+            .show()
     }
 
     /** The label for a refusal case. */

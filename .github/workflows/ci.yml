@@ -777,15 +777,13 @@ env:
   # (xkey-android): the app, the Gradle build files, wrapper and version
   # catalog, build/docker/ (the images), scripts/ (every script a job runs),
   # the Makefile, every root dotfile (.dockerignore shapes the image context)
-  # this workflow and the release workflows (the build job runs release-check
-  # for them); any Kotlin, Java, Kotlin script, XML, TOML, ProGuard, Makefile
-  # or Dockerfile wherever it is. Left out: docs/ and the markdown (no build
-  # or test reads them) and the other .github files (read only by preflight's
-  # suites and lint-gates, which never skip on it). A new top level path is
-  # added here, or no PR touching only it runs the code jobs. Every path
-  # RELEASE_PATTERN (preflight) matches must match here too, or a PR touching
-  # only it skips the build job and with it release-check.
-  CODE_PATTERN: '^(\.github/workflows/(ci|release(-on-push)?)\.yml$|\.[^/]+$|Makefile$|app/|build/|[^/]+\.gradle\.kts$|gradle\.properties$|gradle/|gradlew(\.bat)?$|scripts/)|\.(kt|kts|java|xml|toml|pro)$|(^|/)(Makefile|Dockerfile[^/]*)$'
+  # and this workflow; any Kotlin, Java, Kotlin script, XML, TOML, ProGuard,
+  # Makefile or Dockerfile wherever it is. Left out: docs/ and the markdown
+  # (no build or test reads them) and the other .github files (read only by
+  # preflight's suites and lint-gates, which never skip on it; for the release
+  # workflows release_paths selects the build job). A new top level path is
+  # added here, or no PR touching only it runs the code jobs.
+  CODE_PATTERN: '^(\.github/workflows/ci\.yml$|\.[^/]+$|Makefile$|app/|build/|[^/]+\.gradle\.kts$|gradle\.properties$|gradle/|gradlew(\.bat)?$|scripts/)|\.(kt|kts|java|xml|toml|pro)$|(^|/)(Makefile|Dockerfile[^/]*)$'
   # v1.76: a ci:full pull request runs the Integration job only when a changed
   # file matches this extended regex. CUSTOMIZE: it names what only Integration
   # proves: the image and the hardened compose service (build/docker/, the
@@ -2124,14 +2122,16 @@ jobs:
   # A release build needs signing credentials, which CI is not given: a pull
   # request or a merge_group run that changes the release build (preflight's
   # release_paths) runs make release-check instead, signed with a throwaway
-  # key. A docs-only PR skips the job.
+  # key. A docs-only PR skips the job. A pull request that changes only a
+  # release workflow has code_paths false under the merge queue, so
+  # release_paths selects the job as well.
   build:
     name: Build [toolchain image]
     runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner_docker) || 'bigdisk' }}   # v1.48
     needs: [preflight, toolchain]   # v1.48: reads runner_docker; v1.85.0: the run's one toolchain image
     # v1.80: a merge_group run skips it when a green PR run of the same tree proved it.
     # v1.85.0: it waits for the toolchain job, which skips on a hit.
-    if: ${{ !github.event.pull_request.draft && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.code_paths != 'false' && !contains(needs.preflight.outputs.mq_skip, ',build,') && needs.preflight.outputs.proof == '' && !cancelled() && needs.preflight.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.toolchain.result) }}
+    if: ${{ !github.event.pull_request.draft && needs.preflight.outputs.docs_only != 'true' && (needs.preflight.outputs.code_paths != 'false' || needs.preflight.outputs.release_paths == 'true') && !contains(needs.preflight.outputs.mq_skip, ',build,') && needs.preflight.outputs.proof == '' && !cancelled() && needs.preflight.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.toolchain.result) }}
     timeout-minutes: 75       # a cold toolchain image build, then assembleDebug
     env:
       CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
