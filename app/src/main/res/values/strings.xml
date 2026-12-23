@@ -1093,6 +1093,8 @@
     <string name="media_signing_channel_description">Notifications for auto-signing media files</string>
     <string name="media_signing_notification_title">Media Signing Active</string>
     <string name="media_signing_notification_text">Auto-signing new photos and videos</string>
+    <string name="media_signing_paused_title">Media Signing Paused</string>
+    <string name="media_signing_paused_text">Auto-signing is paused. Open xKey to resume it and sign what it missed.</string>
     <string name="media_signing_signed">Media signed: %1$s</string>
     <string name="media_signing_error">Failed to sign media: %1$s</string>
     <string name="explain_media_signing">When enabled, xKey automatically signs photos and videos taken by your camera. The digital signature is embedded in the file metadata (EXIF for JPEG, sidecar for video), proving the image was taken on your device and hasn\'t been modified.</string>
