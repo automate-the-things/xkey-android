@@ -53,11 +53,11 @@ gets its own regression test without hardware. The plan is
 - **Trusted Computing:** either **Enable Trusted Computing** off (the default)
   or **Trust New Devices** on (the default). Otherwise the first pairing is
   refused without a prompt.
-- **xKey service running:** the app's Bluetooth permissions granted, and xKey
-  open on the phone, before the accessory prompt is tapped. `MainActivity` hands
-  the accessory to `XKeyGattService`, and an accessory that arrives while the
-  activity is not bound to the service is dropped. The service starts by itself
-  when the app opens only if the permissions are already granted.
+- **xKey service able to start:** the app's Bluetooth permissions granted. The
+  service starts by itself when the app opens only if they are. xKey need not
+  be open first: tapping the accessory prompt opens it, and `MainActivity`
+  hands the accessory to `XKeyGattService` once the service is bound. This cold
+  start has JVM tests and has not been tried on a device.
 - **App unlocked:** xKey unlocked and not sealed for the whole sweep. While it
   is locked or sealed, requests that need the store are refused. The app lock
   can lock it when the screen turns off or after the idle timeout.
@@ -117,8 +117,8 @@ record any difference in the results.
 
 ## Host run
 
-1. Open xKey on the phone and unlock it. Keep it open and unlocked for every run
-   on this page.
+1. Open xKey on the phone and unlock it, or tap the accessory prompt after step 2
+   and unlock it then. Keep it unlocked for every run on this page.
 2. Plug the phone into the host.
 3. From the go-xkey checkout on the host:
    ```bash

@@ -9,7 +9,8 @@ framed Noise XX pairing protocol as the TCP transport.
 
 When a desktop host opens the phone in Android Open Accessory mode,
 Android delivers `USB_ACCESSORY_ATTACHED` to `MainActivity`, which hands the
-accessory to `XKeyGattService`. If the Native USB Mode setting is on (Settings,
+accessory to `XKeyGattService`: at once when the service is bound, otherwise
+once it is, if the accessory is still attached. If the Native USB Mode setting is on (Settings,
 off by default) and the enterprise policy allows it, the service builds a
 `UsbAccessoryServer`, opens the accessory's file descriptor and runs the shared `StreamPairingSession` responder over it. Every frame is a
 2-byte big-endian length followed by one Noise message (`StreamMessageFraming`),
@@ -26,7 +27,7 @@ and uses BLE. No ADB or developer option is needed, unlike
 | Component | File | Role |
 |-----------|------|------|
 | `usb_accessory_filter` | `app/src/main/res/xml/usb_accessory_filter.xml` | Matches the accessory `manufacturer="xKey" model="Desktop" version="1.0"`; referenced from `app/src/main/AndroidManifest.xml` with the `USB_ACCESSORY_ATTACHED` intent filter |
-| `MainActivity.handleUsbAccessoryIntent` | `app/src/main/kotlin/com/automatethethings/xkey/ui/MainActivity.kt` | Reads `UsbManager.EXTRA_ACCESSORY`, starts the service if it is not bound, and calls `onUsbAccessoryAttached` on the bound service; while no service is bound the accessory is not passed on |
+| `MainActivity.handleUsbAccessoryIntent` | `app/src/main/kotlin/com/automatethethings/xkey/ui/MainActivity.kt` | Reads `UsbManager.EXTRA_ACCESSORY` and calls `onUsbAccessoryAttached` at once when the service is bound. Otherwise it keeps the accessory, starts and binds the service, and passes the accessory on once connected if it is still attached (`forwardWaitingUsbAccessory`); a newer accessory replaces a waiting one |
 | `XKeyGattService.onUsbAccessoryAttached` / `onUsbAccessoryDetached` | `app/src/main/kotlin/com/automatethethings/xkey/ble/XKeyGattService.kt` | Checks `nativeUsbEnabled`, builds the per-session `BidirectionalMessageRouter`, `PasswordVault`, `PasswordStoreMethods` and `SealStoreMethods`, and opens a server through `UsbAttachPath.attach` and `UsbAccessoryServerSlot.open`. The pairing callback is wrapped by `newDevicePairingGate`, which refuses a first pairing while trusted computing is on and `trustNewDevices` is off, or when the settings cannot be read. A started server is audited with connection type `USB`. `onUsbAccessoryDetached` (also called from `cleanupComponents` on service shutdown) calls `UsbAccessoryServerSlot.clear` |
 | `UsbAttachPath` | `app/src/main/kotlin/com/automatethethings/xkey/ble/UsbAttachPath.kt` | Runs an attach against the slot and keeps the one observer of `UsbAccessoryServerSlot.states` |
 | `UsbVaultLockWipe` | `app/src/main/kotlin/com/automatethethings/xkey/ble/XKeyGattService.kt` | Locks the session's `PasswordVault` on each app lock; unregistered when the server closes |
@@ -85,7 +86,15 @@ sequenceDiagram
 
     Desk->>OS: AOA start (xKey / Desktop / 1.0)
     OS->>MA: USB_ACCESSORY_ATTACHED (EXTRA_ACCESSORY)
-    MA->>Svc: onUsbAccessoryAttached(accessory)
+    alt service bound
+        MA->>Svc: onUsbAccessoryAttached(accessory)
+    else not bound
+        MA->>MA: keep the accessory
+        MA->>Svc: start and bind
+        Svc-->>MA: connected
+        MA->>OS: accessory still attached?
+        MA->>Svc: onUsbAccessoryAttached(accessory)
+    end
     Svc->>Svc: getSettings().nativeUsbEnabled?
     Svc->>Slot: open(context, accessory, handler, router, ...)
     Slot->>USB: UsbAccessoryServer(handler, router, pairingCallback, repo, storeMethods, ...)
@@ -189,6 +198,9 @@ sequenceDiagram
 
 - Native USB Mode off, or turned off by the enterprise policy:
   `onUsbAccessoryAttached` logs and ignores the accessory.
+- An accessory that waited for the service and is gone, or whose serial number
+  may not be read, when the service connects: `MainActivity` logs it and does
+  not pass it on.
 - A second attach while `UsbAccessoryServerSlot` holds a server is ignored
   ("already active"); `UsbAccessoryServer.connect` likewise ignores a second
   `connect`.
@@ -239,7 +251,10 @@ sequenceDiagram
   `StreamResponseDrainTest`, `BoundSenderLifecycleTest`,
   `ImportSharedKeyReplyAdmissionTest`, `PeerIdentityTeardownTest`,
   `VerifyUserPerConnectionTest`
-  (`app/src/test/kotlin/com/automatethethings/xkey/transport/`).
+  (`app/src/test/kotlin/com/automatethethings/xkey/transport/`);
+  `MainActivityUsbAccessoryTest` (an accessory that starts the app, arrives
+  while the service is bound, is detached or replaced while it waits, or may
+  not be read) (`app/src/test/kotlin/com/automatethethings/xkey/ui/`).
 - Instrumented: `StreamPairingSessionTest`
   (`app/src/androidTest/kotlin/com/automatethethings/xkey/transport/`),
   `SealStoreFrameBudgetTest`
