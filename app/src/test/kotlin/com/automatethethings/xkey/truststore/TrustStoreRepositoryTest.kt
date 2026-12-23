@@ -24,7 +24,10 @@ import io.mockk.every
 import io.mockk.mockk
 import com.automatethethings.xkey.testing.releaseMocks
 import java.io.File
+import java.io.IOException
 import java.math.BigInteger
+import java.nio.file.Files
+import java.nio.file.Paths
 import java.security.KeyPair
 import java.security.KeyPairGenerator
 import java.security.cert.CertificateException
@@ -745,6 +748,41 @@ class TrustStoreRepositoryTest {
         val result = verify(intermediate)
 
         assertTrue("expected Invalid but was $result", result is VerificationResult.Invalid)
+    }
+
+    // -------------------------------------------------------------------------
+    // Chain verification — the stored certificates are closed again
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun `verifyIDevIDChain leaves no stored certificate open`() = runTest {
+        repository.importInternalCACertificate(intermediate, "intermediate")
+
+        assertTrue(verify(intermediateLeaf) is VerificationResult.Valid)
+
+        assertEquals(emptyList<String>(), openStoreFiles())
+    }
+
+    @Test
+    fun `verifyIDevIDChain leaves a stored certificate that does not parse closed too`() = runTest {
+        val fingerprint = repository.importInternalCACertificate(intermediate, "intermediate")
+        File(storeDir, "$fingerprint.der").writeText("not a certificate")
+
+        assertEquals(VerificationResult.NoTrustAnchors, verify(intermediateLeaf))
+
+        assertEquals(emptyList<String>(), openStoreFiles())
+    }
+
+    /** The files of the store this process holds open, as Linux lists them. */
+    private fun openStoreFiles(): List<String> {
+        val open = File("/proc/self/fd").list()!!.mapNotNull {
+            try {
+                Files.readSymbolicLink(Paths.get("/proc/self/fd", it)).toString()
+            } catch (e: IOException) {
+                null // Closed since it was listed.
+            }
+        }
+        return open.filter { it.startsWith(storeDir.canonicalPath) }
     }
 
     /** Stores one issuer with the given properties and verifies a valid leaf it issued. */

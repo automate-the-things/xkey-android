@@ -278,9 +278,9 @@ public class TrustStoreRepository(
             val trustAnchors = trustedCAs.mapNotNull { trustedCA ->
                 try {
                     val certFile = getCertificateFile(trustedCA.fingerprint)
-                    val cert = certFactory.generateCertificate(
-                        certFile.inputStream()
-                    ) as X509Certificate
+                    val cert = certFile.inputStream().use {
+                        certFactory.generateCertificate(it)
+                    } as X509Certificate
                     if (canAnchor(cert)) TrustAnchor(cert, null) else null
                 } catch (e: Exception) {
                     null
