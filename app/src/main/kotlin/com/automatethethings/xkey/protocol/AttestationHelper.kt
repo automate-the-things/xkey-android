@@ -18,9 +18,27 @@ import android.content.Context
 import android.util.Base64
 import android.util.Log
 import com.automatethethings.xkey.ble.BleClient
+import com.automatethethings.xkey.crypto.TpmAlg
+import com.automatethethings.xkey.crypto.TpmAttest
+import com.automatethethings.xkey.crypto.TpmQuoteException
+import com.automatethethings.xkey.crypto.TpmSignature
+import com.automatethethings.xkey.settings.PairedDeviceRepository
+import com.automatethethings.xkey.truststore.TrustStoreRepository
+import com.automatethethings.xkey.truststore.VerificationResult
 import com.automatethethings.xkey.util.getStringOrNull
+import kotlinx.coroutines.CancellationException
 import org.json.JSONObject
+import java.io.ByteArrayInputStream
+import java.security.GeneralSecurityException
+import java.security.MessageDigest
+import java.security.PublicKey
 import java.security.SecureRandom
+import java.security.Signature
+import java.security.cert.CertificateFactory
+import java.security.cert.X509Certificate
+import java.security.interfaces.ECPublicKey
+import java.security.interfaces.RSAPublicKey
+import java.util.Date
 
 /**
  * Handles requesting attestation from the paired laptop/desktop.
@@ -28,13 +46,21 @@ import java.security.SecureRandom
  * When the user clicks "Re-attest" on a paired device, this class:
  * 1. Generates a challenge nonce
  * 2. Sends `remote.attestDevice` to the laptop
- * 3. Receives and verifies the laptop's attestation
- * 4. Returns the verification result for storage
+ * 3. Verifies the laptop's TPM quote ([DesktopAttestationVerifier])
+ * 4. Returns the outcome: verified, not verified (with why), or failed
  *
  * This is the phone requesting the LAPTOP to prove its identity,
  * NOT the phone attesting itself.
+ *
+ * @param anchors Decides whether the attestation key's certificate chain ends
+ *   at a CA the phone trusts; by default the phone's own trust store.
+ * @param clock The time certificates must be valid at.
  */
-class AttestationHelper(private val context: Context) {
+class AttestationHelper(
+    private val context: Context,
+    anchors: DesktopAttestationAnchors? = null,
+    private val clock: () -> Date = { Date() }
+) {
 
     companion object {
         private const val TAG = "AttestationHelper"
@@ -46,11 +72,16 @@ class AttestationHelper(private val context: Context) {
 
     private val secureRandom = SecureRandom()
 
+    private val anchors: DesktopAttestationAnchors by lazy {
+        anchors ?: TrustStoreAttestationAnchors(TrustStoreRepository(context))
+    }
+
     /**
      * Requests the laptop to attest itself to the phone.
      *
      * @param client The connected BLE client
-     * @return AttestationResult with verification status and device info
+     * @return [AttestationResult.Verified] only when every check in
+     *   [DesktopAttestationVerifier] held.
      */
     suspend fun requestLaptopAttestation(client: BleClient): AttestationResult {
         try {
@@ -86,7 +117,9 @@ class AttestationHelper(private val context: Context) {
             // Parse result
             val result = response.getJSONObject("result")
 
-            // Verify nonce echo
+            // The echoed nonce is unauthenticated; it is checked first only to
+            // name a replay plainly. The binding that counts is the quote's
+            // signed extraData, which the verifier checks.
             val returnedNonce = Base64.decode(result.getString("nonce"), BASE64_FLAGS)
             if (!returnedNonce.contentEquals(nonce)) {
                 Log.e(TAG, "Nonce mismatch - possible replay attack")
@@ -94,33 +127,32 @@ class AttestationHelper(private val context: Context) {
             }
 
             val format = result.getString("format")
-            val securityLevel = result.getString("securityLevel")
-            val bootHashHex = result.getStringOrNull("bootHashHex")
-            val bootStateVerified = result.optBoolean("bootStateVerified", false)
+            // Mandatory on the wire, but a claim: never stored or shown as verified.
+            result.getString("securityLevel")
 
-            // Parse certificate chain and compute device fingerprint
-            val certChainArray = result.optJSONArray("certificateChain")
-            var deviceFingerprint: String? = null
+            val chainArray = result.optJSONArray("certificateChain")
+            val chain = (0 until (chainArray?.length() ?: 0)).map { chainArray!!.getString(it) }
+            val pcrsObject = result.optJSONObject("platformPcrs")
+            val pcrs = pcrsObject?.keys()?.asSequence()?.associateWith { pcrsObject.getString(it) }
+                ?: emptyMap()
 
-            if (certChainArray != null && certChainArray.length() > 0) {
-                // Device identity: SHA-256 of the leaf certificate's SubjectPublicKeyInfo, matching go-xkms; see docs/12.
-                val leafCertB64 = certChainArray.getString(0)
-                val leafCertBytes = Base64.decode(leafCertB64, BASE64_FLAGS)
-                deviceFingerprint = AttestedKeyFingerprint.hexOf(leafCertBytes)
-
-                Log.d(TAG, "Attested-key fingerprint: ${deviceFingerprint.take(16)}...")
-            }
-
-            Log.i(TAG, "Laptop attestation verified: format=$format, securityLevel=$securityLevel")
-
-            return AttestationResult.Success(
+            val evidence = DesktopAttestationEvidence.decode(
                 format = format,
-                securityLevel = securityLevel,
-                bootHashHex = bootHashHex,
-                bootStateVerified = bootStateVerified,
-                deviceFingerprint = deviceFingerprint
+                certificateChain = chain,
+                platformPcrs = pcrs,
+                quoteData = result.getStringOrNull("quoteData"),
+                quoteSignature = result.getStringOrNull("quoteSignature")
             )
-
+            val outcome = DesktopAttestationVerifier.verify(evidence, nonce, anchors, clock())
+            when (outcome) {
+                is AttestationResult.Verified ->
+                    Log.i(TAG, "Laptop attestation verified: TPM quote over PCRs ${outcome.pcrDigestHex.take(16)}...")
+                is AttestationResult.NotVerified ->
+                    Log.w(TAG, "Laptop attestation not verified: ${outcome.reason}")
+                is AttestationResult.Failure ->
+                    Log.e(TAG, "Laptop attestation failed: ${outcome.reason}")
+            }
+            return outcome
         } catch (e: Exception) {
             Log.e(TAG, "Laptop attestation request failed", e)
             return AttestationResult.Failure(e.message ?: "Unknown error")
@@ -129,22 +161,346 @@ class AttestationHelper(private val context: Context) {
 
     /**
      * Result of requesting laptop attestation.
+     *
+     * Nothing here carries the desktop's own `bootStateVerified`,
+     * `securityLevel` or `bootHashHex` claims: only what the phone checked.
      */
     sealed class AttestationResult {
         /**
-         * Laptop attestation was successful.
+         * The desktop's TPM quote verified: signed by the attestation key over
+         * this phone's nonce, the PCR values match it, and the key's
+         * certificate chain ends at a CA the phone trusts.
+         *
+         * @property pcrDigestHex The PCR digest the TPM signed, hex.
+         * @property deviceFingerprint SHA-256 of the attestation key's SPKI.
          */
-        data class Success(
-            val format: String,           // "tpm2", "software", etc.
-            val securityLevel: String,    // "hardware", "software"
-            val bootHashHex: String?,     // Platform boot hash
-            val bootStateVerified: Boolean,
-            val deviceFingerprint: String?
+        data class Verified(
+            val format: String,
+            val pcrDigestHex: String,
+            val deviceFingerprint: String
         ) : AttestationResult()
 
         /**
-         * Laptop attestation failed.
+         * The desktop answered, but nothing it sent could be verified: a
+         * software attestation, no quote, or a chain that does not end at a
+         * CA the phone trusts. Never to be stored as an attestation.
+         */
+        data class NotVerified(
+            val reason: String,
+            val format: String
+        ) : AttestationResult()
+
+        /**
+         * The attestation was refused: a bad signature, the wrong nonce, a
+         * malformed quote or a broken certificate chain, or the exchange
+         * itself failed.
          */
         data class Failure(val reason: String) : AttestationResult()
     }
+}
+
+/**
+ * Records [outcome] for the paired desktop [publicKeyHex] when, and only when,
+ * it is [AttestationHelper.AttestationResult.Verified], and says whether it did.
+ *
+ * Recording refreshes the device's attestation time, which key use can be
+ * gated on, so a not-verified answer or a failure records nothing. What is
+ * stored is the phone's own finding, never the desktop's claims: the PCR
+ * digest the TPM signed, "hardware" because an anchored TPM key signed it,
+ * and `bootStateVerified` false, because a quote proves which measurements
+ * the TPM holds, not that they are a known-good boot. The device fingerprint
+ * is left alone: it binds the phone's own key at pairing.
+ */
+fun recordDesktopAttestation(
+    repository: PairedDeviceRepository,
+    publicKeyHex: String,
+    outcome: AttestationHelper.AttestationResult
+): Boolean {
+    if (outcome !is AttestationHelper.AttestationResult.Verified) return false
+    repository.updateDeviceAttestation(
+        publicKeyHex = publicKeyHex,
+        bootHashHex = outcome.pcrDigestHex,
+        securityLevel = "hardware",
+        bootStateVerified = false
+    )
+    return true
+}
+
+/**
+ * What a desktop's `remote.attestDevice` result offers for verification,
+ * decoded. Only these fields take part; the result's `bootStateVerified`,
+ * `securityLevel` and `bootHashHex` are the desktop's own claims.
+ */
+class DesktopAttestationEvidence(
+    val format: String,
+    /** DER certificates, leaf (the attestation key) first. */
+    val certificateChain: List<ByteArray>,
+    /** PCR index to value, as reported beside the quote (unsigned). */
+    val platformPcrs: Map<Int, ByteArray>,
+    /** The TPMS_ATTEST the TPM signed; empty when absent. */
+    val quoteData: ByteArray,
+    /** The signature over [quoteData]; empty when absent. */
+    val quoteSignature: ByteArray
+) {
+    companion object {
+        /**
+         * Decodes the base64 fields of a `remote.attestDevice` result.
+         *
+         * @throws IllegalArgumentException when a field is not base64 or a PCR
+         *   index is not a number.
+         */
+        fun decode(
+            format: String,
+            certificateChain: List<String>,
+            platformPcrs: Map<String, String>,
+            quoteData: String?,
+            quoteSignature: String?
+        ): DesktopAttestationEvidence {
+            val b64 = java.util.Base64.getDecoder()
+            return DesktopAttestationEvidence(
+                format = format,
+                certificateChain = certificateChain.map { b64.decode(it) },
+                platformPcrs = platformPcrs.entries.associate { (index, value) ->
+                    val i = index.toIntOrNull()?.takeIf { it in 0..MAX_PCR_INDEX }
+                        ?: throw IllegalArgumentException("platformPcrs names PCR '$index'")
+                    i to b64.decode(value)
+                },
+                quoteData = quoteData?.let { b64.decode(it) } ?: ByteArray(0),
+                quoteSignature = quoteSignature?.let { b64.decode(it) } ?: ByteArray(0)
+            )
+        }
+
+        private const val MAX_PCR_INDEX = 31
+    }
+}
+
+/** Whether a desktop's attestation chain ends at an anchor the phone trusts. */
+sealed class AnchorCheck {
+    object Anchored : AnchorCheck()
+    data class NotAnchored(val reason: String) : AnchorCheck()
+}
+
+/** Decides whether a desktop's attestation certificate chain is anchored. */
+fun interface DesktopAttestationAnchors {
+    /** [chain] is DER, leaf first; it has already been checked for dates and signatures. */
+    suspend fun check(chain: List<ByteArray>): AnchorCheck
+}
+
+/**
+ * Anchors a desktop's attestation chain in the phone's certificate trust
+ * store: the same CAs that decide whether a desktop's TPM endorsement and
+ * device identity certificates are trusted. A certificate that reached the
+ * store through sync never anchors, so a paired desktop cannot supply its own
+ * root. An empty store anchors nothing.
+ */
+class TrustStoreAttestationAnchors(private val store: TrustStoreRepository) : DesktopAttestationAnchors {
+    override suspend fun check(chain: List<ByteArray>): AnchorCheck = try {
+        when (val result = store.verifyIDevIDChain(chain)) {
+            is VerificationResult.Valid -> AnchorCheck.Anchored
+            is VerificationResult.Invalid -> AnchorCheck.NotAnchored(
+                "the certificate chain does not end at a CA in the phone's trust store (${result.error})"
+            )
+            VerificationResult.SelfSigned -> AnchorCheck.NotAnchored(
+                "the attestation key's certificate is self-signed"
+            )
+            VerificationResult.NoTrustAnchors -> AnchorCheck.NotAnchored(
+                "the phone's trust store holds no CA to anchor the attestation key"
+            )
+        }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        AnchorCheck.NotAnchored("the trust store could not check the chain (${e.message})")
+    }
+}
+
+/**
+ * Verifies a desktop's TPM 2.0 attestation. The desktop is verified only when
+ * all of these hold:
+ *
+ * 1. the format is `tpm2`;
+ * 2. the quote parses as a TPM-generated quote (TPM_GENERATED_VALUE, type quote);
+ * 3. its signed extraData equals the nonce this phone sent;
+ * 4. the signature verifies over the quote under the leaf certificate's key;
+ * 5. the PCR digest in the quote matches the reported PCR values;
+ * 6. every certificate in the chain is in date and signed by the next;
+ * 7. the chain ends at an anchor the phone trusts ([DesktopAttestationAnchors]).
+ *
+ * A software attestation, a missing quote or chain, or an unanchored chain is
+ * [AttestationHelper.AttestationResult.NotVerified]; a malformed quote, wrong
+ * nonce, bad signature, PCR mismatch or broken chain is a
+ * [AttestationHelper.AttestationResult.Failure].
+ *
+ * The quote's qualifiedSigner is not compared: the certificate carries the
+ * attestation key, not its TPM Name. The signature check binds the quote to
+ * that key instead.
+ */
+object DesktopAttestationVerifier {
+
+    private const val FORMAT_TPM2 = "tpm2"
+
+    private class Refused(message: String) : Exception(message)
+
+    suspend fun verify(
+        evidence: DesktopAttestationEvidence,
+        nonce: ByteArray,
+        anchors: DesktopAttestationAnchors,
+        now: Date
+    ): AttestationHelper.AttestationResult {
+        val format = evidence.format
+        fun notVerified(reason: String) = AttestationHelper.AttestationResult.NotVerified(reason, format)
+
+        if (format != FORMAT_TPM2) {
+            return notVerified("the desktop sent a '$format' attestation; only a TPM quote can be verified")
+        }
+        if (evidence.quoteData.isEmpty() || evidence.quoteSignature.isEmpty()) {
+            return notVerified("the desktop sent no TPM quote")
+        }
+        if (evidence.certificateChain.isEmpty()) {
+            return notVerified("the desktop sent no attestation key certificate")
+        }
+
+        return try {
+            val chain = parseChain(evidence.certificateChain)
+            val attest = try {
+                TpmAttest.parse(evidence.quoteData)
+            } catch (e: TpmQuoteException) {
+                throw Refused("malformed quote: ${e.message}")
+            }
+            if (!MessageDigest.isEqual(attest.extraData, nonce)) {
+                throw Refused("the quote is not bound to the nonce this phone sent")
+            }
+            val digestName = verifySignature(chain.first().publicKey, evidence.quoteData, evidence.quoteSignature)
+            checkPcrs(attest, evidence.platformPcrs, digestName)
+            checkChain(chain, now)
+
+            when (val anchored = anchors.check(evidence.certificateChain)) {
+                AnchorCheck.Anchored -> AttestationHelper.AttestationResult.Verified(
+                    format = format,
+                    pcrDigestHex = attest.pcrDigest.toHex(),
+                    deviceFingerprint = AttestedKeyFingerprint.hexOf(evidence.certificateChain.first())
+                )
+                is AnchorCheck.NotAnchored -> notVerified(anchored.reason)
+            }
+        } catch (e: Refused) {
+            AttestationHelper.AttestationResult.Failure(e.message ?: "attestation refused")
+        }
+    }
+
+    private fun parseChain(chain: List<ByteArray>): List<X509Certificate> {
+        val factory = CertificateFactory.getInstance("X.509")
+        return chain.mapIndexed { i, der ->
+            try {
+                factory.generateCertificate(ByteArrayInputStream(der)) as X509Certificate
+            } catch (e: Exception) {
+                throw Refused("certificate $i of the chain is not a certificate")
+            }
+        }
+    }
+
+    /** Each certificate in date and signed by the one after it. */
+    private fun checkChain(chain: List<X509Certificate>, now: Date) {
+        chain.forEachIndexed { i, cert ->
+            try {
+                cert.checkValidity(now)
+            } catch (e: Exception) {
+                throw Refused("certificate $i of the chain is not valid now")
+            }
+            val issuer = chain.getOrNull(i + 1) ?: return@forEachIndexed
+            if (cert.issuerX500Principal != issuer.subjectX500Principal) {
+                throw Refused("certificate $i of the chain was not issued by the next")
+            }
+            try {
+                cert.verify(issuer.publicKey)
+            } catch (e: Exception) {
+                throw Refused("certificate $i of the chain is not signed by the next")
+            }
+        }
+    }
+
+    /**
+     * Verifies [signature] over [quoted] under [key] and returns the digest it
+     * signed with. A TPMT_SIGNATURE names its scheme and hash, which must suit
+     * the key; a bare signature is checked with the hash the key's size calls
+     * for (SHA-256 for RSA).
+     */
+    private fun verifySignature(key: PublicKey, quoted: ByteArray, signature: ByteArray): String {
+        if (key !is RSAPublicKey && key !is ECPublicKey) {
+            throw Refused("the attestation key is neither RSA nor EC")
+        }
+        val declared = TpmSignature.readTpmt(key, signature)
+        val digestName: String
+        val verified: Boolean
+        if (declared != null) {
+            digestName = TpmAlg.digestName(declared.hashAlg)?.takeIf { it != "SHA-1" }
+                ?: throw Refused("the quote signature uses an unsupported hash")
+            verified = when (declared.sigAlg) {
+                TpmAlg.RSAPSS -> TpmSignature.verifiesRsaPss(key, digestName, quoted, declared.jcaSignature)
+                TpmAlg.RSASSA -> jcaVerifies("${digestName.jca()}withRSA", key, quoted, declared.jcaSignature)
+                else -> jcaVerifies("${digestName.jca()}withECDSA", key, quoted, declared.jcaSignature)
+            }
+        } else if (key is ECPublicKey) {
+            val bits = key.params.order.bitLength()
+            digestName = when {
+                bits <= 256 -> "SHA-256"
+                bits <= 384 -> "SHA-384"
+                else -> "SHA-512"
+            }
+            verified = jcaVerifies("${digestName.jca()}withECDSA", key, quoted, signature)
+        } else {
+            digestName = "SHA-256"
+            verified = jcaVerifies("SHA256withRSA", key, quoted, signature) ||
+                TpmSignature.verifiesRsaPss(key, digestName, quoted, signature)
+        }
+        if (!verified) {
+            throw Refused("the quote signature does not verify under the attestation key")
+        }
+        return digestName
+    }
+
+    private fun jcaVerifies(algorithm: String, key: PublicKey, signed: ByteArray, signature: ByteArray): Boolean =
+        try {
+            Signature.getInstance(algorithm).run {
+                initVerify(key)
+                update(signed)
+                verify(signature)
+            }
+        } catch (e: GeneralSecurityException) {
+            false
+        }
+
+    /**
+     * The reported PCR values are unsigned; only the digest inside the quote
+     * is. They count only when they are exactly the PCRs the quote selected,
+     * each one digest of the bank long, and hash to that digest.
+     */
+    private fun checkPcrs(attest: TpmAttest, pcrs: Map<Int, ByteArray>, digestName: String) {
+        val selected = attest.pcrSelections.filter { it.indices.isNotEmpty() }
+        if (selected.size != 1) {
+            throw Refused("malformed quote: it selects PCRs in ${selected.size} banks, expected one")
+        }
+        val selection = selected.single()
+        if (selection.indices != pcrs.keys) {
+            throw Refused(
+                "the quote covers PCRs ${selection.indices.sorted()} but values were reported " +
+                    "for PCRs ${pcrs.keys.sorted()}"
+            )
+        }
+        val bankDigest = TpmAlg.digestName(selection.hashAlg)
+            ?: throw Refused("malformed quote: it covers an unsupported PCR bank")
+        val bankLength = MessageDigest.getInstance(bankDigest).digestLength
+        val ordered = selection.indices.sorted()
+        if (ordered.any { pcrs.getValue(it).size != bankLength }) {
+            throw Refused("a reported PCR value is not one $bankDigest digest long")
+        }
+        val digest = MessageDigest.getInstance(digestName)
+        ordered.forEach { digest.update(pcrs.getValue(it)) }
+        if (!MessageDigest.isEqual(digest.digest(), attest.pcrDigest)) {
+            throw Refused("the reported PCR values do not match the digest the quote signed")
+        }
+    }
+
+    private fun String.jca() = replace("-", "")
+
+    private fun ByteArray.toHex() = joinToString("") { "%02x".format(it) }
 }

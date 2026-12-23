@@ -27,7 +27,12 @@ import com.automatethethings.xkey.ble.fido.Ctap2Authenticator
 import com.automatethethings.xkey.ble.fido.FidoGattServer
 import com.automatethethings.xkey.ble.fido.FilePendingKeyDeletions
 import com.automatethethings.xkey.credential.PasskeySignCounter
+import com.automatethethings.xkey.protocol.AttestationHelper
+import com.automatethethings.xkey.protocol.DesktopAttestationEvidence
+import com.automatethethings.xkey.protocol.DesktopAttestationVerifier
 import com.automatethethings.xkey.protocol.RequestHandler
+import com.automatethethings.xkey.protocol.TrustStoreAttestationAnchors
+import com.automatethethings.xkey.protocol.recordDesktopAttestation
 import com.automatethethings.xkey.protocol.SharePermission
 import com.automatethethings.xkey.protocol.SessionBindingProvider
 import com.automatethethings.xkey.settings.BiometricSettingsData
@@ -1303,20 +1308,29 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
     }
 
     /**
-     * Requests device attestation from the connected laptop/desktop.
-     *
-     * This performs a remote.attestDevice request to get the laptop's security
-     * posture and stores the result in PairedDeviceRepository.
+     * Requests device attestation from the connected laptop/desktop and says
+     * whether its TPM quote verified; see [attestDesktop].
      *
      * @param publicKeyHex The public key hex of the device to attest.
-     * @return True if attestation succeeded, false otherwise.
-     * @throws IllegalStateException if not connected to the specified device.
+     * @return True only when the desktop's quote verified and was recorded.
      */
-    suspend fun requestDeviceAttestation(publicKeyHex: String): Boolean {
+    suspend fun requestDeviceAttestation(publicKeyHex: String): Boolean =
+        attestDesktop(publicKeyHex) is AttestationHelper.AttestationResult.Verified
+
+    /**
+     * Asks the connected desktop for its attestation (`remote.attestDevice`)
+     * and verifies it with [DesktopAttestationVerifier] against the phone's
+     * trust store. Only a verified outcome is recorded in
+     * PairedDeviceRepository, and only the phone's own findings; the
+     * desktop's boot-state and security-level claims are never stored.
+     *
+     * @param publicKeyHex The public key hex of the device to attest.
+     */
+    suspend fun attestDesktop(publicKeyHex: String): AttestationHelper.AttestationResult {
         val connectedKey = requestHandler?.getConnectedDevicePublicKeyHex()
         if (connectedKey != publicKeyHex) {
             Log.w(TAG, "Cannot attest device $publicKeyHex - not connected (connected: $connectedKey)")
-            return false
+            return AttestationHelper.AttestationResult.Failure("the desktop is not connected")
         }
 
         return try {
@@ -1329,26 +1343,29 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
             // that router's one client, since a second would reuse its request ids.
             val result = desktopSessions.attestDevice(publicKeyHex, nonce) ?: run {
                 Log.e(TAG, "No single confirmed session with $publicKeyHex for device attestation")
-                return false
+                return AttestationHelper.AttestationResult.Failure("no confirmed session with the desktop")
             }
 
-            // Store the PEER's boot state. deviceFingerprint is intentionally
-            // omitted: it is the phone's own attested-key SPKI bound at pairing
-            // and echoed on reconnect (#93), not the peer's boot hash. Passing
-            // the boot hash here previously corrupted the reconnect binding.
-            pairedDeviceRepository?.updateDeviceAttestation(
-                publicKeyHex = publicKeyHex,
-                bootHashHex = result.bootHashHex ?: "",
-                securityLevel = result.securityLevel,
-                bootStateVerified = result.bootStateVerified
+            val evidence = DesktopAttestationEvidence.decode(
+                format = result.format,
+                certificateChain = result.certificateChain,
+                platformPcrs = result.platformPcrs,
+                quoteData = result.quoteData,
+                quoteSignature = result.quoteSignature
             )
+            val anchors = TrustStoreAttestationAnchors(TrustStoreRepository(this))
+            val outcome = DesktopAttestationVerifier.verify(evidence, nonce, anchors, java.util.Date())
 
-            Log.i(TAG, "Device attestation succeeded: format=${result.format}, " +
-                    "securityLevel=${result.securityLevel}")
-            true
+            // Records only a verified quote, and never deviceFingerprint: that
+            // is the phone's own attested-key SPKI bound at pairing and echoed
+            // on reconnect (#93).
+            pairedDeviceRepository?.let { recordDesktopAttestation(it, publicKeyHex, outcome) }
+
+            Log.i(TAG, "Device attestation outcome: ${outcome::class.simpleName}")
+            outcome
         } catch (e: Exception) {
             Log.e(TAG, "Device attestation failed", e)
-            false
+            AttestationHelper.AttestationResult.Failure(e.message ?: "attestation failed")
         }
     }
 

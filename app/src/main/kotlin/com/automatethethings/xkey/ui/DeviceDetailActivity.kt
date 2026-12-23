@@ -53,6 +53,7 @@ import com.automatethethings.xkey.ble.NoiseException
 import com.automatethethings.xkey.ble.NoiseSession
 import com.automatethethings.xkey.ble.PairingConfirmationCallback
 import com.automatethethings.xkey.protocol.AttestationHelper
+import com.automatethethings.xkey.protocol.recordDesktopAttestation
 import com.automatethethings.xkey.ble.XKeyGattService
 import com.automatethethings.xkey.ca.EnrolledDeviceRepository
 import com.automatethethings.xkey.ca.EnrollmentRefusal
@@ -1492,35 +1493,7 @@ class DeviceDetailActivity : AppCompatActivity() {
 
                 client.disconnect()
 
-                when (attestResult) {
-                    is AttestationHelper.AttestationResult.Success -> {
-                        // Re-attesting the PEER (`remote.attestDevice`) records its
-                        // boot state, but must NOT touch deviceFingerprint — that
-                        // field is the phone's own attested-key SPKI bound at
-                        // pairing and echoed on reconnect (#93). Omitting it
-                        // preserves the reconnect binding.
-                        repository.updateDeviceAttestation(
-                            publicKeyHex = publicKeyHex,
-                            bootHashHex = attestResult.bootHashHex ?: "",
-                            securityLevel = attestResult.securityLevel,
-                            bootStateVerified = attestResult.bootStateVerified
-                        )
-
-                        Snackbar.make(
-                            rootLayout,
-                            getString(R.string.device_reattest_success),
-                            Snackbar.LENGTH_LONG
-                        ).show()
-                        loadDevice()
-                    }
-                    is AttestationHelper.AttestationResult.Failure -> {
-                        Snackbar.make(
-                            rootLayout,
-                            getString(R.string.device_reattest_failed) + ": ${attestResult.reason}",
-                            Snackbar.LENGTH_LONG
-                        ).show()
-                    }
-                }
+                showAttestationOutcome(attestResult, record = true)
         }
     }
 
@@ -1594,23 +1567,9 @@ class DeviceDetailActivity : AppCompatActivity() {
 
         activityScope.launch {
             try {
-                val success = service.requestDeviceAttestation(publicKeyHex)
+                val outcome = service.attestDesktop(publicKeyHex)
                 snackbar.dismiss()
-
-                if (success) {
-                    Snackbar.make(
-                        rootLayout,
-                        getString(R.string.device_reattest_success),
-                        Snackbar.LENGTH_LONG
-                    ).show()
-                    loadDevice()
-                } else {
-                    Snackbar.make(
-                        rootLayout,
-                        getString(R.string.device_reattest_failed),
-                        Snackbar.LENGTH_LONG
-                    ).show()
-                }
+                showAttestationOutcome(outcome, record = false)
             } catch (e: Exception) {
                 snackbar.dismiss()
                 Snackbar.make(
@@ -1620,6 +1579,27 @@ class DeviceDetailActivity : AppCompatActivity() {
                 ).show()
             }
         }
+    }
+
+    /**
+     * Says what a desktop attestation came to: success only for a quote the
+     * phone verified, the reason otherwise. With [record], a verified outcome
+     * is stored here; the service path stores its own. Only the phone's own
+     * findings are stored, and deviceFingerprint is left alone (#93).
+     */
+    private fun showAttestationOutcome(outcome: AttestationHelper.AttestationResult, record: Boolean) {
+        val message = when (outcome) {
+            is AttestationHelper.AttestationResult.Verified -> {
+                if (record) recordDesktopAttestation(repository, publicKeyHex, outcome)
+                getString(R.string.device_reattest_success)
+            }
+            is AttestationHelper.AttestationResult.NotVerified ->
+                getString(R.string.device_reattest_not_verified, outcome.reason)
+            is AttestationHelper.AttestationResult.Failure ->
+                getString(R.string.device_reattest_failed) + ": ${outcome.reason}"
+        }
+        Snackbar.make(rootLayout, message, Snackbar.LENGTH_LONG).show()
+        if (outcome is AttestationHelper.AttestationResult.Verified) loadDevice()
     }
 
     /**
