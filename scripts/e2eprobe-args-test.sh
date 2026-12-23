@@ -167,6 +167,44 @@ const FlagName = "allow-tcp"
 
 const OldFlagName = "enable-tcp"'
 
+# probe <name> <statements>: a desktop checkout whose main has these statements.
+probe() {
+	tree "$1" "package main
+
+func main() {
+$2
+}"
+}
+
+# A comment after a literal is still a comment.
+probe strblock '	x := "a" /* "enable-tcp" */'
+probe strblocklater '	x := "a" /* opened here
+	flag.Bool("enable-tcp", false, "")
+	*/'
+probe strescape '	x := "a\"" /* "enable-tcp" */'
+probe strrune "	x := '\"' /* \"enable-tcp\" */"
+probe strraw '	x := `a\` /* "enable-tcp" */'
+# The flag's name inside a multi-line string defines nothing.
+probe rawlines '	usage := `the flag is
+	"enable-tcp"
+	`'
+tree stroptin "${CONST_MAIN}"
+optin stroptin 'package tcpoptin
+
+const EnvName = "EXAMPLE" /*
+const FlagName = "enable-tcp"
+*/'
+
+# A comment marker inside a literal starts no comment.
+probe slashstar '	p := "/*"
+	flag.Bool("enable-tcp", false, "")'
+probe rawslashstar '	p := `paths:
+	/*`
+	flag.Bool("enable-tcp", false, "")'
+probe slashslash '	u := "http://host"; flag.Bool("enable-tcp", false, "")'
+probe rawclose '	p := `a
+	//` + "b"; flag.Bool("enable-tcp", false, "")'
+
 mkdir -p "${T}/nomain/cmd/e2eprobe"
 
 # run <dir> <addr>: the helper; sets RC, OUT and ERR.
@@ -209,6 +247,15 @@ for name in constnofile constvalue; do
 	check "(l) ${name}: the address alone" eq "${RC}/${OUT}" "0/localhost:8444"
 	check "(l) ${name}: one stderr line" eq "$(printf '%s\n' "${ERR}" | wc -l)" 1
 	check "(l) ${name}: names the constant's file" has "${ERR}" "${T}/${name}/internal/tcpoptin/tcpoptin.go"
+done
+
+for name in strblock strblocklater strescape strrune strraw rawlines stroptin; do
+	run "${T}/${name}" localhost:8444
+	check "(m) ${name}: the address alone" eq "${RC}/${OUT}" "0/localhost:8444"
+done
+for name in slashstar rawslashstar slashslash rawclose; do
+	run "${T}/${name}" localhost:8444
+	check "(m) ${name}: the flag before the address" eq "${RC}/${OUT}" "0/--enable-tcp localhost:8444"
 done
 
 run "${T}/absent" localhost:8444
