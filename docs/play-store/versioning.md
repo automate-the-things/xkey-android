@@ -38,7 +38,21 @@ Why this mapping:
   one spelling.
 - **It fits.** Play accepts codes up to 2100000000. The script refuses
   MAJOR over 20, MINOR over 99, PATCH over 999 and an alpha number over 899,
-  and any tag that maps to 0.
+  and any tag that maps to 0. The automatic tags stay inside these limits:
+  after PATCH 999 comes the next MINOR with PATCH 0, after MINOR 99 the next
+  MAJOR, and above the highest MAJOR no tag is created and the run fails.
+
+Late and repeated releases:
+
+- **A late commit gets `-alpha.N`.** It is also the tag of a green commit
+  whose CI ended after a newer commit was tagged. `N` is then its distance on
+  `main` from the `-alpha` tag before it.
+- **Its bundle can be too old for a track.** Such a tag has a lower
+  `versionCode` than the newer tag, so Google Play refuses its bundle on a
+  track that already holds the newer one.
+- **A repeated release keeps its code.** A release that is dispatched again
+  keeps its tag, so its `versionCode` is the same. Play takes one upload per
+  code: a bundle that was uploaded once cannot be replaced by the rebuilt one.
 
 The script prints `versionName=<name>` and `versionCode=<code>`, or exits 1
 with a message and prints nothing. The release build passes both to Gradle:
