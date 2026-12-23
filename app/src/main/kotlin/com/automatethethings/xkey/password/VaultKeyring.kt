@@ -16,13 +16,11 @@ package com.automatethethings.xkey.password
 
 import com.automatethethings.xkey.pin.PinHasher
 import java.io.File
-import java.io.FileOutputStream
 import java.io.IOException
 import java.nio.file.DirectoryIteratorException
 import java.nio.file.Files
 import java.nio.file.NoSuchFileException
 import java.nio.file.Path
-import java.nio.file.StandardCopyOption
 import java.security.SecureRandom
 import java.time.Clock
 import java.time.DateTimeException
@@ -202,6 +200,7 @@ class VaultFactorRecord internal constructor(
  * @param tenant the first part of the associated data.
  * @param subject the vault's owner, 64 lower-case hex digits.
  * @param derivation runs the key derivations, which take long and block.
+ * @param syncDirectory makes a directory's entries durable, or throws an [IOException].
  * @throws IllegalArgumentException if [tenant] is empty or [subject] malformed.
  */
 class VaultKeyring(
@@ -209,14 +208,18 @@ class VaultKeyring(
     private val tenant: String,
     private val subject: String,
     private val derivation: CoroutineDispatcher = Dispatchers.Default,
-    private val clock: Clock = Clock.systemUTC()
+    private val clock: Clock = Clock.systemUTC(),
+    private val syncDirectory: (Path) -> Unit = VaultFiles::syncDirectory
 ) {
     init {
         require(tenant.isNotEmpty()) { "the tenant is empty" }
         require(SUBJECT.matches(subject)) { "the subject is not 64 lower-case hex digits" }
     }
 
-    private val directory: Path = File(root, subject).toPath()
+    // Absolute, so that every directory has the parent its entry is synced in.
+    private val root: Path = root.toPath().toAbsolutePath()
+
+    private val directory: Path = this.root.resolve(subject)
 
     /**
      * Every enrolled factor, oldest first, then by id: empty only when the
@@ -245,35 +248,43 @@ class VaultKeyring(
 
     /**
      * Stores [record], replacing the one with its id. The file is written
-     * aside and renamed, so a crash leaves the old record or the new one.
+     * aside and renamed, so a crash leaves the old record or the new one;
+     * once this returns, the new one is durable.
      *
-     * @throws IOException if it cannot be stored; what was stored stays.
+     * @throws IOException if the record may not be durable. The old one stays,
+     *   unless only the last sync failed: then the new one is already in place.
+     *   Calling again is safe either way.
      */
     suspend fun put(record: VaultFactorRecord) {
         val file = factorFile(record.id)
         withContext(Dispatchers.IO) {
-            Files.createDirectories(directory)
-            val temporary = directory.resolve(file.fileName.toString() + TEMPORARY_SUFFIX)
-            try {
-                FileOutputStream(temporary.toFile()).use { out ->
-                    out.write(record.toJson().toString().toByteArray(Charsets.UTF_8))
-                    out.fd.sync()
-                }
-                Files.move(temporary, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
-            } finally {
-                Files.deleteIfExists(temporary)
-            }
+            VaultFiles.createDirectories(directory, outermost = root, syncDirectory)
+            VaultFiles.replace(
+                file,
+                temporaryOf(file),
+                record.toJson().toString().toByteArray(Charsets.UTF_8),
+                syncDirectory
+            )
         }
     }
 
     /**
-     * Removes the factor [id] and returns whether it existed.
+     * Removes the factor [id], and what a [put] of it that was cut short left
+     * behind. Returns whether the record existed.
      *
+     * @throws IOException if the removal may not be durable; the record can be
+     *   gone already. Calling again is safe, and syncs also when it is gone.
      * @throws IllegalArgumentException if [id] is not a factor id.
      */
     suspend fun remove(id: String): Boolean {
         val file = factorFile(id)
-        return withContext(Dispatchers.IO) { Files.deleteIfExists(file) }
+        return withContext(Dispatchers.IO) {
+            if (Files.notExists(directory)) return@withContext false
+            val existed = Files.deleteIfExists(file)
+            Files.deleteIfExists(temporaryOf(file))
+            syncDirectory(directory)
+            existed
+        }
     }
 
     /**
@@ -432,6 +443,8 @@ class VaultKeyring(
         require(VaultFactorRecord.isFactorId(id)) { "not a factor id" }
         return directory.resolve(id + RECORD_SUFFIX)
     }
+
+    private fun temporaryOf(file: Path): Path = file.resolveSibling(file.fileName.toString() + TEMPORARY_SUFFIX)
 
     /** The record in [file], whose name must be the record's id. */
     private fun read(file: Path): VaultFactorRecord {

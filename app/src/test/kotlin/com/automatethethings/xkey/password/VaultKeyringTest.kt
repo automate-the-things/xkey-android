@@ -18,7 +18,10 @@ import com.automatethethings.xkey.pin.Argon2KatVectors
 import com.automatethethings.xkey.pin.Argon2MemoryException
 import com.automatethethings.xkey.pin.PinHasher
 import java.io.File
+import java.io.IOException
 import java.math.BigInteger
+import java.nio.file.NoSuchFileException
+import java.nio.file.Path
 import java.security.KeyPair
 import java.security.KeyPairGenerator
 import java.security.spec.ECGenParameterSpec
@@ -78,8 +81,17 @@ class VaultKeyringTest {
         tenant: String = TENANT,
         subject: String = SUBJECT,
         at: Instant = NOW,
-        derivation: CoroutineDispatcher = Dispatchers.Default
-    ) = VaultKeyring(root, tenant, subject, derivation, Clock.fixed(at, ZoneOffset.UTC))
+        derivation: CoroutineDispatcher = Dispatchers.Default,
+        root: File = this.root,
+        sync: (Path) -> Unit = VaultFiles::syncDirectory
+    ) = VaultKeyring(root, tenant, subject, derivation, Clock.fixed(at, ZoneOffset.UTC), sync)
+
+    /** Each directory synced through [recordSync], in order, with the names it held at that moment. */
+    private val syncs = mutableListOf<Pair<File, Set<String>>>()
+
+    private fun recordSync(directory: Path) {
+        syncs += directory.toFile().let { it to it.list().orEmpty().toSet() }
+    }
 
     private fun ascending(first: Int, size: Int) = ByteArray(size) { (first + it).toByte() }
 
@@ -336,6 +348,83 @@ class VaultKeyringTest {
         assertEquals(emptyList<VaultFactorRecord>(), keyring().list())
         keyring().put(record)
         assertEquals(listOf("${record.id}.json"), directory.list()?.toList())
+    }
+
+    @Test
+    fun `every put syncs the directories above the record, then the record's own after the rename`() = runBlocking {
+        val record = keyring().wrapRecovery(dek, ByteArray(32))
+        val expected = listOf(
+            folder.root to setOf(root.name),
+            root to setOf(SUBJECT),
+            directory to setOf("${record.id}.json")
+        )
+
+        keyring(sync = ::recordSync).put(record)
+        assertEquals(expected, syncs)
+
+        // A crash may have cut the first put short of a sync: the next one repeats them all.
+        syncs.clear()
+        keyring(sync = ::recordSync).put(record)
+        assertEquals(expected, syncs)
+    }
+
+    @Test
+    fun `a put syncs the parent of every directory it made`() = runBlocking {
+        val deep = File(folder.root, "a/b/vaults")
+
+        keyring(root = deep, sync = ::recordSync).put(keyring().wrapRecovery(dek, ByteArray(32)))
+
+        assertEquals(
+            listOf(folder.root, File(folder.root, "a"), File(folder.root, "a/b"), deep, File(deep, SUBJECT)),
+            syncs.map { it.first }
+        )
+    }
+
+    @Test
+    fun `a removal unlinks the record and its own leftover, then syncs`() = runBlocking {
+        val record = keyring().wrapRecovery(dek, ByteArray(32))
+        val other = "$FACTOR_ID.json.tmp"
+        assertFalse(keyring(sync = ::recordSync).remove(record.id))
+        assertEquals("nothing to sync", emptyList<Any>(), syncs)
+
+        keyring().put(record)
+        File(directory, "${record.id}.json.tmp").writeText("{")
+        File(directory, other).writeText("{")
+
+        assertTrue(keyring(sync = ::recordSync).remove(record.id))
+        assertEquals(listOf(directory to setOf(other)), syncs)
+
+        // Only the record counts as a factor, and a removal is synced even when it is gone already.
+        assertFalse(keyring(sync = ::recordSync).remove(FACTOR_ID))
+        assertFalse(keyring(sync = ::recordSync).remove(FACTOR_ID))
+        assertEquals(listOf(setOf(other), emptySet(), emptySet()), syncs.map { it.second })
+    }
+
+    @Test
+    fun `a failed sync reaches the caller, and the call can be repeated`() = runBlocking {
+        val record = keyring().wrapRecovery(dek, ByteArray(32))
+        for (failing in listOf(folder.root, root, directory)) {
+            val error = refused<IOException>("put, ${failing.name}") {
+                keyring(sync = { if (it.toFile() == failing) throw IOException("no sync") }).put(record)
+            }
+            assertEquals("no sync", error.message)
+            assertEquals(failing == directory, recordFile(record.id).exists())
+        }
+        keyring(sync = ::recordSync).put(record)
+        assertEquals(record.id, keyring().list().single().id)
+
+        val error = refused<IOException>("remove") { keyring(sync = { throw IOException("no sync") }).remove(record.id) }
+        assertEquals("no sync", error.message)
+        syncs.clear()
+        assertFalse(keyring(sync = ::recordSync).remove(record.id))
+        assertEquals(listOf(directory to emptySet<String>()), syncs)
+    }
+
+    @Test
+    fun `the default sync takes a directory and refuses a missing one`() {
+        VaultFiles.syncDirectory(folder.root.toPath())
+
+        assertThrows(NoSuchFileException::class.java) { VaultFiles.syncDirectory(root.toPath()) }
     }
 
     @Test
