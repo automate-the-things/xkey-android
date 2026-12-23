@@ -175,7 +175,8 @@ Every transport runs the same protocol: a short identity exchange, then a
 session. The first time a desktop connects, the phone shows a pairing dialog and
 nothing happens until you approve it. With Enable Trusted Computing on and Trust
 New Devices off in Settings, a new desktop is refused. Paired desktops are listed
-under Paired Devices, where you can revoke them.
+under Paired Devices, where you can revoke them. A refused desktop that is no
+longer paired is listed there with the reason until you dismiss it.
 
 `xkey` comes from the [go-xkey](https://github.com/automate-the-things/go-xkey)
 repository and needs Go. From a go-xkey checkout,
@@ -326,7 +327,8 @@ the home screen, and can be exported. [docs/audit-log](docs/audit-log/architectu
 Builds run either on a machine set up as in [From source](#from-source) or in the
 devcontainer image (`build/docker/devcontainer/`).
 `make docker-run CMD="make build test"` runs build, unit-test and lint targets
-inside the image. It needs Docker with Compose. The container has no network.
+inside the image. It needs Docker with Compose. Gradle runs offline in the
+container, from the dependencies in the image.
 Targets that use a device, the network, Docker or `python3` run on the host. Tool
 versions and checksums are pinned in `scripts/tool-pins.sh`.
 
@@ -345,6 +347,7 @@ make security           # trivy fs scan; make install-tools installs the pinned 
 make ci-fast            # lint, lint-gates, build, test
 make ci                 # ci-fast plus security
 make release-check      # release APK signed with a throwaway key, checked with apksigner
+make sbom               # CycloneDX JSON SBOM of the release APK's dependencies
 make install            # build and install the debug APK over adb
 make integration-test   # every instrumented test on a connected device or emulator
 make protocol-test      # the wire-protocol suite only
@@ -367,6 +370,7 @@ Some targets need more than the Android SDK:
   `PATH` before `make security` or `make ci`.
 - `make release-check` needs `keytool` on your `PATH` and `ANDROID_HOME` set. It
   stops if `keystore.properties` exists.
+- `make sbom` needs `jq` on your `PATH`.
 
 ### Test layers
 
@@ -509,6 +513,7 @@ create the keystore, see
 | Instrumented test reports | `app/build/reports/androidTests/connected/` |
 | Lint report | `app/build/reports/lint-results-debug.html` |
 | Coverage report | `app/build/reports/jacoco/coverageReport/html/index.html` |
+| SBOM | `app/build/reports/sbom/xkey-release.cdx.json` |
 
 ## Security model
 

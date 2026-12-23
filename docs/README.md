@@ -74,3 +74,4 @@ implementation plan per issue, named by issue number.
 ## Build
 
 - [release-signing](release-signing/architecture.md): release signing credentials and the guard that refuses an unsigned release.
+- [licence-allowlist](licence-allowlist): the licences a dependency may have.
