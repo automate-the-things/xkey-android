@@ -134,7 +134,7 @@ class VaultKeyringTest {
         val kek = VaultKeyring.keyFactorKek(secret, salt, FINGERPRINT)
         val wrapped = keyring().seal(kek, dek, FACTOR_ID, NONCE)
 
-        assertEquals(KEY_FACTOR_KEK, Hex.toHexString(kek))
+        assertEquals(KEY_FACTOR_KEK.replace(" ", ""), Hex.toHexString(kek))
         assertEquals(KEY_FACTOR_WRAP, Hex.toHexString(wrapped))
         val key = VaultFactorKey(
             FINGERPRINT,
@@ -156,7 +156,7 @@ class VaultKeyringTest {
         val kek = VaultKeyring.recoveryKek(secret, salt)
         val wrapped = keyring().seal(kek, dek, FACTOR_ID, NONCE)
 
-        assertEquals(RECOVERY_KEK, Hex.toHexString(kek))
+        assertEquals(RECOVERY_KEK.replace(" ", ""), Hex.toHexString(kek))
         assertEquals(RECOVERY_WRAP, Hex.toHexString(wrapped))
         val record = VaultFactorRecord(FACTOR_ID, "recovery", null, NOW, null, salt, wrapped)
         assertArrayEquals(dek, keyring().unwrapRecovery(record, secret))
@@ -456,10 +456,10 @@ class VaultKeyringTest {
         val NONCE = ByteArray(12) { (0xa0 + it).toByte() }
 
         const val FINGERPRINT = "412ae803cfb9f0eda9249822d5d7930c3b8befb5188d7b3281a5b6fb45fe414a"
-        const val KEY_FACTOR_KEK = "f1f5040635c620e760c7bd580c2bd0653d9bb7f8fea26a794ff12516ec755706"
+        const val KEY_FACTOR_KEK = "f1f50406 35c620e7 60c7bd58 0c2bd065 3d9bb7f8 fea26a79 4ff12516 ec755706"
         const val KEY_FACTOR_WRAP =
             "a0a1a2a3a4a5a6a7a8a9aaab4efb21305533d9ac08b5d850e3fcd3b5a04b6b7a1e11afc787f8c32ad7344548b0d0b39a4ffd9ea3cd052763508bb675"
-        const val RECOVERY_KEK = "2bc42c226b3f634b1f9f331c977fdf24a1c749ed44fa8d5cf316ce21e51eda1a"
+        const val RECOVERY_KEK = "2bc42c22 6b3f634b 1f9f331c 977fdf24 a1c749ed 44fa8d5c f316ce21 e51eda1a"
         const val RECOVERY_WRAP =
             "a0a1a2a3a4a5a6a7a8a9aaab741e4c0de286202ac2565726a8799ef44eaf9ed1ceeff71661cdcf17030f8869cd518c30436826e2f799d9198b6363e8"
         const val PASSPHRASE_WRAP =
