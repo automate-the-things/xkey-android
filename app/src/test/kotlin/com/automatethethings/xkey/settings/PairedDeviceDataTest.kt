@@ -14,10 +14,28 @@
  */
 package com.automatethethings.xkey.settings
 
+import android.app.KeyguardManager
+import android.app.NotificationManager
+import android.content.Context
+import android.os.Looper
 import android.util.Base64
+import android.util.Log
+import com.automatethethings.xkey.crypto.KeystoreManager
+import com.automatethethings.xkey.pin.PinManager
+import com.automatethethings.xkey.protocol.ErrorCodes
+import com.automatethethings.xkey.protocol.MethodNames
+import com.automatethethings.xkey.protocol.RequestHandler
+import com.automatethethings.xkey.protocol.SessionBindingProvider
+import com.automatethethings.xkey.storage.XKeyDatabase
 import io.mockk.every
+import io.mockk.mockk
+import io.mockk.mockkObject
 import io.mockk.mockkStatic
 import com.automatethethings.xkey.testing.releaseMocks
+import com.automatethethings.xkey.testing.unlockAppLockForTest
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -42,7 +60,8 @@ import org.junit.Test
  * NO_WRAP encoding the production code requests.
  *
  * [PairedDeviceRepository] itself needs EncryptedSharedPreferences (Android
- * Keystore) and requires an instrumented test.
+ * Keystore) and requires an instrumented test; where the stored record meets
+ * the key-use gate it runs here over [InMemorySharedPreferences].
  */
 class PairedDeviceDataTest {
 
@@ -243,6 +262,144 @@ class PairedDeviceDataTest {
     }
 
     // -------------------------------------------------------------------------
+    // The attestation version
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun `an attestation from before the version existed is dropped and the pairing stays`() {
+        val old = full().toJson().apply { remove("attestationVersion") }
+
+        val device = PairedDeviceData.fromJson(old)
+
+        assertAttestationDropped(device)
+    }
+
+    @Test
+    fun `an attestation of a lower version is dropped and the pairing stays`() {
+        val old = full().toJson().put(
+            "attestationVersion", PairedDeviceData.CURRENT_ATTESTATION_VERSION - 1
+        )
+
+        assertAttestationDropped(PairedDeviceData.fromJson(old))
+    }
+
+    @Test
+    fun `a dropped attestation stays dropped when the record is written again`() {
+        val old = full().toJson().apply { remove("attestationVersion") }
+
+        val rewritten = PairedDeviceData.fromJson(old).toJson()
+
+        assertAttestationDropped(PairedDeviceData.fromJson(rewritten))
+    }
+
+    private fun assertAttestationDropped(device: PairedDeviceData) {
+        assertNull(device.lastAttestationTime)
+        assertNull(device.bootHashHex)
+        assertNull(device.securityLevel)
+        assertFalse(device.bootStateVerified)
+        assertEquals(
+            "everything else of the pairing stays",
+            full().copy(
+                lastAttestationTime = null,
+                bootHashHex = null,
+                securityLevel = null,
+                bootStateVerified = false
+            ),
+            device
+        )
+    }
+
+    @Test
+    fun `a stored attestation without the version no longer allows key use`() = runTest {
+        val prefs = InMemorySharedPreferences()
+        val key = "a1".repeat(32)
+        PairedDeviceRepository(prefs).apply {
+            addDevice(key, "workstation")
+            updateDeviceSettings(key, true, true, 30)
+            assertTrue(updateDeviceAttestation(key, "deadbeef", "tee", true, "fp"))
+        }
+
+        assertEquals(
+            "a current attestation passes the gate; the empty request is refused after it",
+            ErrorCodes.INVALID_PARAMS, keyUseError(PairedDeviceRepository(prefs), key)
+        )
+
+        val stored = JSONArray(prefs.getString("paired_devices", null))
+        stored.getJSONObject(0).remove("attestationVersion")
+        prefs.edit().putString("paired_devices", stored.toString()).commit()
+
+        val reloaded = PairedDeviceRepository(prefs)
+        assertEquals("fp", reloaded.getDevice(key)!!.deviceFingerprint)
+        assertEquals(ErrorCodes.DEVICE_ATTESTATION_REQUIRED, keyUseError(reloaded, key))
+    }
+
+    /** The error of a `local.hmac` with no parameters from [peer]: the gate answers before they are read. */
+    private suspend fun keyUseError(repository: PairedDeviceRepository, peer: String): Int {
+        mockkStatic(Log::class)
+        every { Log.d(any(), any<String>()) } returns 0
+        every { Log.i(any(), any<String>()) } returns 0
+        every { Log.w(any(), any<String>()) } returns 0
+        every { Log.w(any(), any<String>(), any()) } returns 0
+        every { Log.e(any(), any<String>()) } returns 0
+        every { Log.e(any(), any<String>(), any()) } returns 0
+        mockkStatic(Looper::class)
+        every { Looper.getMainLooper() } returns mockk(relaxed = true)
+        mockkObject(XKeyDatabase.Companion)
+        every { XKeyDatabase.getInstance(any()) } returns mockk(relaxed = true)
+        unlockAppLockForTest()
+        val context = mockk<Context>(relaxed = true)
+        every { context.getSystemService(Context.KEYGUARD_SERVICE) } returns mockk<KeyguardManager>(relaxed = true)
+        every { context.getSystemService(NotificationManager::class.java) } returns
+            mockk<NotificationManager>(relaxed = true)
+        val handler = RequestHandler(
+            context = context,
+            keystoreManager = mockk<KeystoreManager>(relaxed = true),
+            biometricLauncher = null,
+            sessionAuthManager = null,
+            pairedDeviceRepository = repository,
+            pinManager = mockk<PinManager>(relaxed = true)
+        )
+        val request = JSONObject().put("id", 1).put("method", MethodNames.LOCAL_HMAC)
+        val connection = RequestHandler.servedConnection(SessionBindingProvider { null }, peer, "test:connection")
+        val answer = withContext(connection) {
+            handler.handleRawRequest(request.toString().toByteArray(Charsets.UTF_8))
+        }
+        return JSONObject(String(answer, Charsets.UTF_8)).getJSONObject("error").getInt("code")
+    }
+
+    // -------------------------------------------------------------------------
+    // updateDeviceAttestation
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun `an attestation of an unknown peer changes nothing and says so`() {
+        val prefs = InMemorySharedPreferences()
+        val repository = PairedDeviceRepository(prefs)
+        repository.addDevice("0a1b2c", "workstation")
+        val before = prefs.getString("paired_devices", null)
+
+        assertFalse(repository.updateDeviceAttestation("ffffff", "deadbeef", "tee", true))
+
+        assertEquals(before, prefs.getString("paired_devices", null))
+    }
+
+    @Test
+    fun `an attestation of a paired device is recorded and survives a reload`() {
+        val prefs = InMemorySharedPreferences()
+        val repository = PairedDeviceRepository(prefs)
+        repository.addDevice("0a1b2c", "workstation")
+
+        assertTrue(repository.updateDeviceAttestation("0a1b2c", "deadbeef", "tee", true))
+
+        val device = PairedDeviceRepository(prefs).getDevice("0a1b2c")!!
+        assertTrue(device.lastAttestationTime!! > 0)
+        assertEquals("deadbeef", device.bootHashHex)
+        assertEquals("tee", device.securityLevel)
+        assertTrue(device.bootStateVerified)
+        assertEquals(PairedDeviceData.CURRENT_ATTESTATION_VERSION, device.attestationVersion)
+    }
+
+    // -------------------------------------------------------------------------
     // equals / hashCode (hand-written because of the ByteArray fields)
     // -------------------------------------------------------------------------
 
@@ -294,6 +451,7 @@ class PairedDeviceDataTest {
         assertNotEquals(base, base.copy(attestationGracePeriodMinutes = 6))
         assertNotEquals(base, base.copy(idevidSubjectDN = "CN=x"))
         assertNotEquals(base, base.copy(idevidNotAfter = 1L))
+        assertNotEquals(base, base.copy(attestationVersion = 0))
     }
 
     @Test
