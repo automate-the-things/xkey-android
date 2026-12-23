@@ -1,7 +1,7 @@
 # OIDC design
 
 > **Status: PLANNED** · Last verified: 2026-12-02
-> The phone's roles in the xkey desktop's OIDC logins. No implementation starts until testing of the current code is complete.
+> The phone's roles in the xkey desktop's OIDC logins. Of it, the app holds only the check of a DPoP proof's signing input.
 
 ## Summary
 
@@ -12,8 +12,10 @@ provider (O1), and it can hold a non-exportable StrongBox key that signs DPoP
 proofs when the desktop refreshes (O3, after the desktop change O2). Phone-gated
 refresh (O4) is an option to build only on demand.
 
-The app has no OIDC, OAuth or DPoP code today, and nothing in it calls an
-OIDC-protected API.
+The app has no OIDC or OAuth client code, and nothing in it calls an
+OIDC-protected API. Its only DPoP code is `DpopProofInput`, the proof check
+described under [O3](#o2-and-o3-the-phone-as-a-dpop-key-holder); no request
+handler calls it.
 
 ## The desktop today
 
@@ -56,6 +58,11 @@ with no OIDC code on the phone. The identity provider's own session and refresh
 rules then apply. O1 is documentation only: set-up steps per provider, and what
 the user sees.
 
+The passkey provider answers only a caller on its browser allowlist
+([origin checks](../passkey-provider/architecture.md#origin-checks)). The list
+holds browsers on the phone and has no entry for a hybrid (cross-device)
+caller.
+
 ## O2 and O3: the phone as a DPoP key holder
 
 DPoP (RFC 9449) binds a public client's refresh token to a key: redeeming it
@@ -71,7 +78,29 @@ stolen refresh token is useless.
   enterprise policy sets it; the desktop converts the DER signature to the raw
   `r || s` form JWS needs.
 
-This fits flows that need a proof only at the token endpoint. The AWS Console
+What the phone does today:
+
+- `DpopProofInput.parse` (`protocol/DpopProofInput.kt`) checks a proof's
+  signing input of at most 4096 bytes. The header holds only `typ`
+  (`dpop+jwt`), `alg` (`ES256`) and a public P-256 `jwk`. The payload holds
+  only `jti`, `htm`, `htu`, `iat`, `nonce` and `ath`; the last two are
+  optional. `htu` is an `https` URL with no user info, query or fragment, and
+  `iat` is within 300 seconds of the phone's clock. A failed check is
+  `INVALID_PARAMS`.
+- `DpopProofInput.matchesPublicKey` compares the `jwk` with a key's public key.
+- `local.sign` does not run these checks: it signs the bytes the desktop sends
+  with the general key it names, never with a passkey. For an ES256 key it
+  hashes the data itself and returns the signature as DER.
+- `local.sign` takes `userVerificationRequired` (default true). When it is
+  true, the phone's
+  [user verification settings](../user-verification/architecture.md), with the
+  enterprise policy applied, decide whether to prompt. When it is false, only
+  a key that itself needs authentication prompts.
+- `KeyTypes` has no DPoP key type. `local.generateKey` prefers StrongBox for an
+  ES256 key and falls back to the TEE, unless the enterprise policy's
+  `phone_require_strongbox` refuses a key outside StrongBox.
+
+O3 fits flows that need a proof only at the token endpoint. The AWS Console
 login is one: its API calls use short-lived signed AWS credentials, so the
 phone signs once per refresh. That rate suits a phone prompt or a biometric
 session window. It does not fit a resource server that needs a proof on every
@@ -92,7 +121,11 @@ client of its own. If one is ever needed it is a separate row.
 
 ## Testing
 
-- O3: unit tests for the proof's JWS header and signing input, and a device
-  test that a StrongBox key's DER signature converts to a proof the desktop
-  verifies; live runs against a test identity provider and test account only.
-- O4: unit tests for wrap and unwrap with an injected key.
+- O3, present: `DpopProofInputTest` covers the proof's JWS header, payload and
+  key match. `LocalSignJwsContractTest` covers `local.getPublicKey` and
+  `local.sign` for an ES256 key: the signing input reaches the signer
+  unhashed, and the DER signature converts to a raw one that verifies.
+- O3, planned: a device test that a StrongBox key's DER signature converts to a
+  proof the desktop verifies; live runs against a test identity provider and
+  test account only.
+- O4, planned: unit tests for wrap and unwrap with an injected key.
