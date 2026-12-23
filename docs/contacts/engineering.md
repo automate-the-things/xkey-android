@@ -1,14 +1,15 @@
 # Contacts
 
-> **Status: REFERENCE** · Last verified: 2026-11-24
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > How the phone stores other people's public keys and where it uses them.
 > The table itself is in [architecture.md](architecture.md).
 
 A contact is a public key with a name on it. The app reads contacts in two
 places:
 
-- `FileOperationActivity` lists them as encryption recipients, next to your
-  own encryption keys.
+- `FileOperationActivity` lists them as encryption recipients. Every contact
+  is listed, but only a P-256 (`ES256`) one works: `FileEncryptor` agrees a
+  key with a P-256 ephemeral key, so encrypting to any other contact fails.
 - `VerifiedMediaViewerActivity` and `FileOperationActivity` look up a
   signature's key fingerprint in contacts to name the signer and check the
   signature (see [signer lookup](#signer-lookup)).
@@ -17,7 +18,7 @@ The screen is `ContactManagementActivity`.
 
 ## Parsing a key
 
-Every import in the app goes through `ContactKeyParser` (in `crypto/`, plain
+Every import on the screen goes through `ContactKeyParser` (in `crypto/`, plain
 JVM, unit-tested). It takes DER or PEM bytes and returns the key's DER
 encoding, an algorithm and a fingerprint, or nothing.
 
@@ -56,9 +57,10 @@ with no usable key shows `contact_qr_invalid`. Source `qr`.
 
 A paired desktop can also push a key with `local.sharePublicKey`. That path
 lives in `RequestHandler`, skips the name prompt (the name is the sent
-`label`, else the `key_id`), stores whatever `algorithm` the desktop sent
-(`unknown` if none), and uses source `shared`. A key already in contacts is
-left alone and records nothing.
+`label`, else the `key_id`, else `shared-key`), stores whatever `algorithm`
+the desktop sent (`unknown` if none), keeps a sent `backend` in `notes`, and
+uses source `shared`. It records `CONTACT_IMPORTED` with the desktop's
+identity. A key already in contacts is left alone and records nothing.
 
 ### The QR envelope
 
@@ -73,7 +75,8 @@ left alone and records nothing.
 }
 ```
 
-The field names match the `local.sharePublicKey` parameters.
+`label`, `algorithm`, `key_id` and `public_key_pem` have the same names as the
+`local.sharePublicKey` parameters.
 
 | Field | Type | Use on import |
 |-------|------|---------------|
@@ -86,11 +89,18 @@ The field names match the `local.sharePublicKey` parameters.
 
 ## Showing your own key
 
-The screen's menu has "Show My Public Key QR". It lists your keys that the
-Android Keystore can return a public key for (`loadOwnPublicKeys`, via
-`KeystoreManager.getPublicKeyPEM`), so symmetric keys and keys held on a
-paired desktop are left out. With no such key, a dialog says so. The chosen
-key is written into the envelope above and drawn with ZXing's
+The screen's menu has "Show My Public Key QR". It lists your keys whose
+public key the phone can read (`loadOwnPublicKeys`, via
+`KeystoreManager.readOwnPublicKey` in `storage/ShareableKeyRead.kt`), so
+symmetric keys and keys held on a paired desktop are left out. With one such
+key its code opens at once. With none, a dialog says there is no key to
+share, or "Public key not available" when a key store could not be read.
+
+The list is not limited to the algorithms a contact can have: an Ed25519 or
+ML-DSA key can be listed, but `ContactKeyParser` on the other phone refuses
+it. A key too large for one QR code shows "Could not generate the QR code".
+
+The chosen key is written into the envelope above and drawn with ZXing's
 `QRCodeWriter`, on a white square that does not follow the dark theme,
 because scanners want dark modules on a light background. The dialog also
 shows the algorithm and fingerprint so the other person can compare.
@@ -144,9 +154,11 @@ claim.
 
 `ContactManagementActivity` builds its views in code. From the top: a header,
 a summary card with the contact count, the list (or an empty state when there
-are none), and the add button, which hides while you scroll.
+are none), and the add button, which hides when you scroll
+down and returns when you scroll up.
 
 Each list card shows the name, algorithm, the start of the fingerprint and
 the import date. Tapping one opens a dialog with the full fingerprint, the
 algorithm, the source and the import date, plus a delete button. Delete asks
-again, then removes the row by fingerprint and records `CONTACT_DELETED`.
+again, then removes the row by fingerprint (`deleteContactAudited`) and
+records `CONTACT_DELETED` if a row was removed.
