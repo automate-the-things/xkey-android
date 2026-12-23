@@ -339,6 +339,9 @@ object DesktopAttestationVerifier {
 
     private const val FORMAT_TPM2 = "tpm2"
 
+    /** The hashes a bare quote signature may have been made with. */
+    private val BARE_SIGNATURE_DIGESTS = listOf("SHA-256", "SHA-384", "SHA-512")
+
     private class Refused(message: String) : Exception(message)
 
     suspend fun verify(
@@ -420,43 +423,46 @@ object DesktopAttestationVerifier {
 
     /**
      * Verifies [signature] over [quoted] under [key] and returns the digest it
-     * signed with. A TPMT_SIGNATURE names its scheme and hash, which must suit
-     * the key; a bare signature is checked with the hash the key's size calls
-     * for (SHA-256 for RSA).
+     * signed with. A TPMT_SIGNATURE names its scheme and hash, and only those
+     * are tried. A bare signature names neither, and a key's size does not
+     * settle the hash, so each hash a TPM quotes with is tried; the one that
+     * verifies is the one the quote was signed with.
      */
     private fun verifySignature(key: PublicKey, quoted: ByteArray, signature: ByteArray): String {
         if (key !is RSAPublicKey && key !is ECPublicKey) {
             throw Refused("the attestation key is neither RSA nor EC")
         }
         val declared = TpmSignature.readTpmt(key, signature)
-        val digestName: String
-        val verified: Boolean
-        if (declared != null) {
-            digestName = TpmAlg.digestName(declared.hashAlg)?.takeIf { it != "SHA-1" }
+        val digestName = if (declared != null) {
+            val named = TpmAlg.digestName(declared.hashAlg)?.takeIf { it != "SHA-1" }
                 ?: throw Refused("the quote signature uses an unsupported hash")
-            verified = when (declared.sigAlg) {
-                TpmAlg.RSAPSS -> TpmSignature.verifiesRsaPss(key, digestName, quoted, declared.jcaSignature)
-                TpmAlg.RSASSA -> jcaVerifies("${digestName.jca()}withRSA", key, quoted, declared.jcaSignature)
-                else -> jcaVerifies("${digestName.jca()}withECDSA", key, quoted, declared.jcaSignature)
+            named.takeIf {
+                when (declared.sigAlg) {
+                    TpmAlg.RSAPSS -> pssVerifies(it, key, quoted, declared.jcaSignature)
+                    TpmAlg.RSASSA -> jcaVerifies("${it.jca()}withRSA", key, quoted, declared.jcaSignature)
+                    else -> jcaVerifies("${it.jca()}withECDSA", key, quoted, declared.jcaSignature)
+                }
             }
-        } else if (key is ECPublicKey) {
-            val bits = key.params.order.bitLength()
-            digestName = when {
-                bits <= 256 -> "SHA-256"
-                bits <= 384 -> "SHA-384"
-                else -> "SHA-512"
-            }
-            verified = jcaVerifies("${digestName.jca()}withECDSA", key, quoted, signature)
         } else {
-            digestName = "SHA-256"
-            verified = jcaVerifies("SHA256withRSA", key, quoted, signature) ||
-                TpmSignature.verifiesRsaPss(key, digestName, quoted, signature)
+            BARE_SIGNATURE_DIGESTS.firstOrNull {
+                if (key is ECPublicKey) {
+                    jcaVerifies("${it.jca()}withECDSA", key, quoted, signature)
+                } else {
+                    jcaVerifies("${it.jca()}withRSA", key, quoted, signature) ||
+                        pssVerifies(it, key, quoted, signature)
+                }
+            }
         }
-        if (!verified) {
-            throw Refused("the quote signature does not verify under the attestation key")
-        }
-        return digestName
+        return digestName ?: throw Refused("the quote signature does not verify under the attestation key")
     }
+
+    /** As [TpmSignature.verifiesRsaPss]; a key too short for the digest verifies nothing. */
+    private fun pssVerifies(digestName: String, key: PublicKey, signed: ByteArray, signature: ByteArray): Boolean =
+        try {
+            TpmSignature.verifiesRsaPss(key, digestName, signed, signature)
+        } catch (e: GeneralSecurityException) {
+            false
+        }
 
     private fun jcaVerifies(algorithm: String, key: PublicKey, signed: ByteArray, signature: ByteArray): Boolean =
         try {

@@ -197,6 +197,48 @@ class AttestationHelperTest {
     }
 
     @Test
+    fun `a P-384 key that signs with SHA-256 is verified, bare and as a TPMT_SIGNATURE`() = runTest {
+        val keys = ecKeys("secp384r1")
+        assertVerifiedUnder(keys, "SHA-256") { quote -> sign(keys.private, quote) }
+        assertVerifiedUnder(keys, "SHA-256") { quote -> tpmtEcdsa(sign(keys.private, quote), partSize = 48) }
+    }
+
+    @Test
+    fun `an RSA key that signs with SHA-384 is verified, bare and as a TPMT_SIGNATURE`() = runTest {
+        val keys = rsaKeys()
+        assertVerifiedUnder(keys, "SHA-384") { quote -> sign(keys.private, quote, "SHA384withRSA") }
+        assertVerifiedUnder(keys, "SHA-384") { quote ->
+            tpmtRsa(sign(keys.private, quote, "SHA384withRSA"), hashAlg = 0x000C)
+        }
+    }
+
+    @Test
+    fun `a TPMT_SIGNATURE is checked only with the hash it names`() = runTest {
+        val keys = rsaKeys()
+        val leaf = certificate("CN=Test Attestation Key", keys, "CN=Test TPM Root CA", rootKeys.private)
+        respondWith { nonce ->
+            val quote = quote(nonce, pcrDigestName = "SHA-384")
+            // Signed with SHA-384, declared as SHA-256.
+            val signature = tpmtRsa(sign(keys.private, quote, "SHA384withRSA"), hashAlg = 0x000B)
+            tpmResult(nonce, quote = quote, signature = signature, chain = listOf(leaf, root))
+        }
+
+        assertFailure("the quote signature does not verify under the attestation key")
+    }
+
+    @Test
+    fun `the PCR digest is checked with the hash that verified the bare signature`() = runTest {
+        val keys = ecKeys("secp384r1")
+        val leaf = certificate("CN=Test Attestation Key", keys, "CN=Test TPM Root CA", rootKeys.private)
+        respondWith { nonce ->
+            val quote = quote(nonce, pcrDigestName = "SHA-384")
+            tpmResult(nonce, quote = quote, signature = sign(keys.private, quote), chain = listOf(leaf, root))
+        }
+
+        assertFailure("the reported PCR values do not match the digest the quote signed")
+    }
+
+    @Test
     fun `the desktop's own boot claims do not decide the outcome`() = runTest {
         respondWith { tpmResult(it).put("bootStateVerified", false).put("securityLevel", "software") }
 
@@ -488,6 +530,24 @@ class AttestationHelperTest {
     }
 
     /**
+     * A quote by a certified [keys], its PCR digest made with [digestName] and
+     * signed by [signature], is verified and yields that digest.
+     */
+    private suspend fun assertVerifiedUnder(keys: KeyPair, digestName: String, signature: (ByteArray) -> ByteArray) {
+        val leaf = certificate("CN=Test Attestation Key", keys, "CN=Test TPM Root CA", rootKeys.private)
+        respondWith { nonce ->
+            val quote = quote(nonce, pcrDigestName = digestName)
+            tpmResult(nonce, quote = quote, signature = signature(quote), chain = listOf(leaf, root))
+        }
+
+        val result = helper.requestLaptopAttestation(client)
+
+        assertTrue("$result", result is AttestationHelper.AttestationResult.Verified)
+        val expected = MessageDigest.getInstance(digestName).digest(pcrs.getValue(0) + pcrs.getValue(7))
+        assertEquals(hex(expected), (result as AttestationHelper.AttestationResult.Verified).pcrDigestHex)
+    }
+
+    /**
      * A `remote.attestDevice` result: by default a good quote over [nonce] by
      * the attestation key, its chain and the PCR values it covers. The boot
      * claims are set to look good; they must never count.
@@ -509,8 +569,15 @@ class AttestationHelperTest {
         .put("bootHashHex", "00".repeat(32))
         .put("bootStateVerified", true)
 
-    /** A TPMS_ATTEST quote over [extraData] covering [pcrs] in the SHA-256 bank. */
-    private fun quote(extraData: ByteArray, magic: Int = 0xFF544347.toInt()): ByteArray {
+    /**
+     * A TPMS_ATTEST quote over [extraData] covering [pcrs] in the SHA-256
+     * bank, their digest made with [pcrDigestName], the signing hash.
+     */
+    private fun quote(
+        extraData: ByteArray,
+        magic: Int = 0xFF544347.toInt(),
+        pcrDigestName: String = "SHA-256"
+    ): ByteArray {
         val out = ByteArrayOutputStream()
         fun u16(v: Int) = out.write(ByteBuffer.allocate(2).putShort(v.toShort()).array())
         fun u32(v: Int) = out.write(ByteBuffer.allocate(4).putInt(v).array())
@@ -531,23 +598,33 @@ class AttestationHelperTest {
         pcrs.keys.forEach { bitmap[it / 8] = (bitmap[it / 8].toInt() or (1 shl (it % 8))).toByte() }
         out.write(bitmap.size)
         out.write(bitmap)
-        b2(sha256(pcrs.keys.sorted().fold(ByteArray(0)) { acc, i -> acc + pcrs.getValue(i) }))
+        val values = pcrs.keys.sorted().fold(ByteArray(0)) { acc, i -> acc + pcrs.getValue(i) }
+        b2(MessageDigest.getInstance(pcrDigestName).digest(values))
         return out.toByteArray()
     }
 
-    private fun sign(key: PrivateKey, data: ByteArray): ByteArray =
-        Signature.getInstance("SHA256withECDSA").run {
+    private fun sign(key: PrivateKey, data: ByteArray, algorithm: String = "SHA256withECDSA"): ByteArray =
+        Signature.getInstance(algorithm).run {
             initSign(key)
             update(data)
             sign()
         }
 
-    /** [der] (an ECDSA signature) as a TPMT_SIGNATURE with SHA-256. */
-    private fun tpmtEcdsa(der: ByteArray): ByteArray {
+    /** [signature] (RSA PKCS#1) as a TPMT_SIGNATURE that names [hashAlg]. */
+    private fun tpmtRsa(signature: ByteArray, hashAlg: Int): ByteArray =
+        ByteBuffer.allocate(6 + signature.size)
+            .putShort(0x0014) // TPM_ALG_RSASSA
+            .putShort(hashAlg.toShort())
+            .putShort(signature.size.toShort())
+            .put(signature)
+            .array()
+
+    /** [der] (an ECDSA signature) as a TPMT_SIGNATURE with SHA-256, r and s [partSize] bytes. */
+    private fun tpmtEcdsa(der: ByteArray, partSize: Int = 32): ByteArray {
         val seq = ASN1Sequence.getInstance(der)
         fun unsigned(i: Int): ByteArray {
             val v = (seq.getObjectAt(i) as ASN1Integer).positiveValue.toByteArray()
-            return if (v.size > 32) v.copyOfRange(v.size - 32, v.size) else ByteArray(32 - v.size) + v
+            return if (v.size > partSize) v.copyOfRange(v.size - partSize, v.size) else ByteArray(partSize - v.size) + v
         }
         val out = ByteArrayOutputStream()
         fun u16(v: Int) = out.write(ByteBuffer.allocate(2).putShort(v.toShort()).array())
@@ -560,8 +637,11 @@ class AttestationHelperTest {
         return out.toByteArray()
     }
 
-    private fun ecKeys(): KeyPair =
-        KeyPairGenerator.getInstance("EC").apply { initialize(ECGenParameterSpec("secp256r1")) }.generateKeyPair()
+    private fun ecKeys(curve: String = "secp256r1"): KeyPair =
+        KeyPairGenerator.getInstance("EC").apply { initialize(ECGenParameterSpec(curve)) }.generateKeyPair()
+
+    private fun rsaKeys(): KeyPair =
+        KeyPairGenerator.getInstance("RSA").apply { initialize(2048) }.generateKeyPair()
 
     private fun certificate(
         subject: String,
