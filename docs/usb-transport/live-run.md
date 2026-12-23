@@ -1,10 +1,14 @@
 # USB live run
 
-> **Status: PLANNED** · Last verified: 2026-12-23
-> The procedure and the results of a live run of the desktop conformance probe over the USB accessory (AOA) transport, on a dedicated test phone, never a personal phone.
+> **Status: REFERENCE** · Scope: procedure and results of the USB live run · Last verified: 2026-12-23
 
-The run cannot be done today: the probe has no USB mode. The phone side is in
-place.
+This page holds the procedure and the results of a live run of the desktop
+conformance probe over the USB accessory (AOA) transport, on a dedicated test
+phone, never a personal phone.
+
+The run is planned: see the `usb-live-run` row of [docs/SPEC.md](../SPEC.md).
+It needs the USB mode of the probe, which is the `usb-host-probe` row and is
+planned too. The phone side is in place.
 
 The run drives the desktop conformance probe, `cmd/e2eprobe` in the go-xkey
 repository, over [the USB accessory transport](architecture.md) against a real phone. No
@@ -16,12 +20,13 @@ gets its own regression test without hardware. The plan is
 
 - Use a **dedicated test phone**: an Android phone with USB accessory support
   (`android.hardware.usb.accessory`) that nobody uses as their own phone.
-  Accessory mode takes the phone's USB port away from adb for the length of
-  the run. Never run this on a personal phone.
+  Never run this on a personal phone.
 - Nothing in the run wipes, factory resets, flashes or enrolls the phone, and
-  nothing makes the app a device owner. The only system settings it touches
-  are developer options and USB debugging, for the install; record how they
-  were found and put them back.
+  nothing makes the app a device owner. By hand you change only developer
+  options and USB debugging, for the install; record how they were found and
+  put them back. During the setup step the test runner (`XKeyTestRunner`) also
+  changes the three animation scales, `stay_on_while_plugged_in` and
+  `screen_off_timeout`, and restores them when it ends.
 - adb is used only before the run (install, setup) and after it (evidence),
   over the cable. Wireless adb is not used.
 - Record no device serial, IP address or host name. Where an example needs
@@ -30,66 +35,102 @@ gets its own regression test without hardware. The plan is
 
 ## Prerequisites
 
-These desktop parts do not exist yet; [docs/plans/443.md](../plans/443.md)
-plans them, and the names on this page are the ones that plan gives:
+### Phone
 
-- the probe's USB mode and its build tag, written `<usb tag>` below;
-- its flags `-transport usb`, `-usb-open-timeout` (default 60 s),
-  `-usb-serial` and `-usb-enum-timeout`;
-- the udev rule file `70-xkey-aoa.rules`.
+- **Hardware and Android version:** USB accessory support
+  (`android.hardware.usb.accessory`), Bluetooth LE, and Android 9 (API 28) or
+  later.
+- **App build:** the debug APK (`com.automatethethings.xkey.debug`) and its
+  androidTest APK, from the app commit under test. `make e2e-device-usb` builds
+  and installs both. The accessory filter is in every build variant; the setup
+  step needs the debug one.
+- **Native USB Mode:** on. It is off by default, and while it is off the app
+  ignores the accessory. The setup step turns it on.
+- **Enterprise policy:** no policy on the phone that sets
+  `phone_allow_native_usb` to false, and no policy the app cannot read. Either
+  one keeps Native USB Mode off and makes the setup step fail.
+- **Trusted Computing:** either **Enable Trusted Computing** off (the default)
+  or **Trust New Devices** on (the default). Otherwise the first pairing is
+  refused without a prompt.
+- **xKey service running:** the app's Bluetooth permissions granted, and xKey
+  open on the phone, before the accessory prompt is tapped. `MainActivity` hands
+  the accessory to `XKeyGattService`, and an accessory that arrives while the
+  activity is not bound to the service is dropped. The service starts by itself
+  when the app opens only if the permissions are already granted.
+- **App unlocked:** xKey unlocked and not sealed for the whole sweep. While it
+  is locked or sealed, requests that need the store are refused. The app lock
+  can lock it when the screen turns off or after the idle timeout.
+- **USB debugging:** on for the setup and for the logcat dump, which use adb.
+  The accessory transport itself does not need it. Note whether developer
+  options and USB debugging were on before.
 
-Check the names against the probe before the run, and record any difference in
-the results. The phone-side `NativeUsbSettingEnabler` and the
-`make e2e-device-usb` and `make e2e-setup-usb` targets exist in this
-repository.
+### Desktop
 
-The run needs:
+This repository does not hold the desktop side, so these are requirements on
+it. [docs/plans/443.md](../plans/443.md) plans them, and the names on this page
+are the ones that plan gives. Check them against the probe before the run, and
+record any difference in the results.
 
-- **Desktop:** a Linux host with libusb, a checkout of go-xkey at a known
-  commit, and the probe built with the USB build tag.
-- **udev rule:** `70-xkey-aoa.rules` from the desktop repository copied to
-  `/etc/udev/rules.d/`, with the commented template line filled in with the
-  phone's normal vendor and product ID (from `lsusb`), then
+- **Host role:** the desktop must be the USB host and the phone the accessory.
+- **Accessory identity:** the probe must send exactly manufacturer `xKey`, model
+  `Desktop` and version `1.0`. The phone's accessory filter matches all three.
+- **Probe:** a Linux host with libusb, a checkout of go-xkey at a known commit,
+  and the probe built with its USB build tag, written `<usb tag>` below.
+- **Flags:** the probe must accept `-transport usb`, `-usb-open-timeout` (the
+  wait for the prompt tap, default 60 s), `-usb-enum-timeout` (the wait for the
+  phone to come back as an accessory, default 10 s) and `-usb-serial` (picks one
+  phone).
+- **udev rule:** the user who runs the probe must be able to open the phone
+  under its normal USB ID and under the accessory IDs `18d1:2d00` to
+  `18d1:2d05`. The planned rule file is `70-xkey-aoa.rules`: copy it to
+  `/etc/udev/rules.d/`, fill in the commented template line with the phone's
+  normal vendor and product ID (from `lsusb`), then run
   `sudo udevadm control --reload` and `sudo udevadm trigger`.
-- **Phone:** the dedicated test phone, with developer options and USB
-  debugging on for the install (note whether they were on before).
-- **APKs:** the debug APK and the androidTest APK built from the app commit
-  under test.
-- **Cable:** a data-capable USB cable.
+
+### Setup machine and cable
+
+- **Setup machine:** a checkout of this repository that can build the app, with
+  adb. It can be the desktop host.
+- **Cable:** a USB cable that carries data.
 
 ## Phone setup
 
-1. Connect the phone to the host over USB with adb and accept the USB
-   debugging prompt on the phone.
-2. From this repository's root, at the commit under test:
+1. Connect the phone to the setup machine over USB and accept the USB debugging
+   prompt on the phone.
+2. Note the app's user verification policy and attestation biometric policy, if
+   the app is already installed, so that the teardown can restore them.
+3. From this repository's root, at the commit under test:
    ```bash
    make e2e-device-usb
    ```
    It needs no desktop checkout (`make e2e-setup-usb` does the same after
-   checking a go-xkey checkout at `GOXKMS`). It installs both APKs and runs
-   `NativeUsbSettingEnabler`, which turns on Native USB Mode through
+   checking a go-xkey checkout at `GOXKMS`). It builds and installs both APKs
+   and runs `NativeUsbSettingEnabler`, which turns on Native USB Mode through
    `UsbHsmSettingsRepository.setNativeUsbEnabled` (an audited write) and, for
    the run, sets the user verification policy to `DISABLED` and the attestation
-   biometric policy to `NEVER`. It forwards no port. Note both policies before
-   this step, so that the teardown can restore them.
-3. Open the app and check that Settings shows **Native USB Mode** on.
-4. Unplug the cable.
+   biometric policy to `NEVER`. It forwards no port.
+4. Open the app, tap **Start xKey** if the service is not running, and grant the
+   Bluetooth permissions it asks for.
+5. Check that Settings shows **Native USB Mode** on.
+6. Unplug the cable.
 
 ## Host run
 
-1. From the go-xkey checkout on the host:
+1. Open xKey on the phone and unlock it. Keep it open and unlocked for every run
+   on this page.
+2. Plug the phone into the host.
+3. From the go-xkey checkout on the host:
    ```bash
    go run -tags <usb tag> ./cmd/e2eprobe -transport usb 2>&1 | tee probe-run1.txt
    ```
    With more than one phone attached, add `-usb-serial` with the test phone's
-   serial; do not record the serial.
-2. Plug the phone into the host. The probe sends the AOA identity `xKey` /
-   `Desktop` / `1.0`, and the phone re-enumerates as an accessory.
-3. On the phone, tap the system accessory prompt to open xKey within the
-   probe's `-usb-open-timeout` (default 60 s). Leave "use by default" unticked,
-   so every check below sees the prompt; if it was ticked, say so in the note.
-4. Tap the pairing SAS prompt on the phone once the probe shows the code.
-5. Let the sweep finish and keep `probe-run1.txt`.
+   serial; do not record the serial. The probe must send the AOA identity
+   `xKey` / `Desktop` / `1.0`, and the phone then re-enumerates as an accessory.
+4. On the phone, tap the system accessory prompt to open xKey within the
+   probe's `-usb-open-timeout`. Leave "use by default" unticked, so every check
+   below sees the prompt; if it was ticked, say so in the note.
+5. Tap the pairing SAS prompt on the phone once the probe shows the code.
+6. Let the sweep finish and keep `probe-run1.txt`.
 
 ## Transport checks
 
@@ -183,7 +224,7 @@ names against the probe before the run):
 | Error handling | Error responses | Passes over USB as over TCP | - | - |
 | Cleanup | Keys and state the sweep created removed | Passes over USB as over TCP | - | - |
 
-USB-only checks (not in the probe yet; planned in [docs/plans/443.md](../plans/443.md)):
+USB-only checks (the probe must add them in USB mode; planned in [docs/plans/443.md](../plans/443.md)):
 
 | Family | Checks | Expected | Result | Note |
 |--------|--------|----------|--------|------|
