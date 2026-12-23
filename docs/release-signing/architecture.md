@@ -95,7 +95,8 @@ the throwaway certificate's; and on the bundle `bundletool validate`
 (`BUNDLETOOL=<jar>`, or the jar pinned by `BUNDLETOOL_VERSION` and
 `BUNDLETOOL_SHA256` in `scripts/tool-pins.sh`, fetched into
 `build/release-check-tools/` and checked on every run), `bundletool dump
-manifest` for the tag's versionCode, `jarsigner -verify -strict` and
+manifest` for the tag's versionCode, `jarsigner -verify` (without `-strict`;
+its "jar verified." line is required) and
 `keytool -printcert -jarfile`, which must show exactly the throwaway
 certificate. It refuses to run while `keystore.properties`
 exists, since the file would override the throwaway key.
@@ -111,8 +112,10 @@ fails for any other reason, or leaves an artifact it should have refused. `make`
 names the script's status in its `Error 1` / `Error 2` line. Gradle's output
 is kept in `build/release-check/gradle.log`.
 
-No CI workflow on main runs the target, `assembleRelease` or
-`bundleRelease`, or sets the `XKEY_*` variables yet.
+On a release tag, `.github/workflows/release.yml` runs `assembleRelease` and
+`bundleRelease` with the signing credentials from the repository secrets. On
+pull requests that touch the release build, `.github/workflows/ci.yml` runs
+`make release-check` with a throwaway key.
 
 ## Related features
 
