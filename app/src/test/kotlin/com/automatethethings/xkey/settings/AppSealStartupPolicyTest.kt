@@ -60,7 +60,7 @@ import java.util.concurrent.atomic.AtomicReference
  * the code `Application.onCreate` runs, with an injected boot count.
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34], application = Application::class)
+@Config(sdk = [36], application = Application::class)
 class AppSealStartupPolicyTest {
 
     @get:Rule

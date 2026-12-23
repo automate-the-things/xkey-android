@@ -56,7 +56,7 @@ import org.robolectric.annotation.Config
  * prompt and gets no second one.
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(application = Application::class, sdk = [34])
+@Config(application = Application::class, sdk = [36])
 class PasskeyTimeWindowUvTest {
 
     private lateinit var keystoreManager: KeystoreManager

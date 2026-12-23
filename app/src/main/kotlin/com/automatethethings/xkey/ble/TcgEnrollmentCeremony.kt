@@ -145,7 +145,8 @@ class TcgEnrollmentCeremony(
          * security record, and beside the enrollment list, which is where the
          * device's own screen reads it from. The second write is what lets a user
          * see why a laptop has no certificate without reading logcat, and it
-         * replaces any earlier refusal for the same device.
+         * replaces any earlier refusal for the same device. When that write
+         * fails, enrollment still ends with [refusal], which is audited.
          */
         internal fun refuseEnrollment(
             enrolledRepo: EnrolledDeviceRepository?,
@@ -157,7 +158,10 @@ class TcgEnrollmentCeremony(
             throw EnrollmentRefusedException(refusal)
         }
 
-        /** The two writes of [refuseEnrollment], without ending anything. */
+        /**
+         * The two writes of [refuseEnrollment], without ending anything. The
+         * audit entry comes first, and a store that fails after it is logged.
+         */
         private fun recordRefusal(
             enrolledRepo: EnrolledDeviceRepository?,
             deviceId: String,
@@ -170,14 +174,18 @@ class TcgEnrollmentCeremony(
                 refusalCase = refusal.auditName,
                 detail = refusal.detail
             )
-            enrolledRepo?.recordRefusal(
-                EnrollmentRefusalRecord(
-                    deviceId = deviceId,
-                    deviceName = deviceName,
-                    refusal = refusal,
-                    refusedAt = System.currentTimeMillis()
+            try {
+                enrolledRepo?.recordRefusal(
+                    EnrollmentRefusalRecord(
+                        deviceId = deviceId,
+                        deviceName = deviceName,
+                        refusal = refusal,
+                        refusedAt = System.currentTimeMillis()
+                    )
                 )
-            )
+            } catch (storeFailure: Exception) {
+                Log.e(TAG, "The refusal of $deviceName could not be stored", storeFailure)
+            }
         }
     }
 
@@ -507,8 +515,8 @@ class TcgEnrollmentCeremony(
         } catch (e: EnrollmentRefusedException) {
             Log.e(TAG, "Enrollment refused for $deviceName: ${e.message}")
             // Every refusal precedes the enrolled write, and is already
-            // audited and recorded.
-            if (onboardingRequired) unpairRefused(publicKeyHex, deviceName)
+            // audited, and recorded unless the store failed.
+            if (onboardingRequired) unpairRefused(publicKeyHex, deviceName, e)
             throw e
         } catch (e: Exception) {
             // Cancellation included: a ceremony that never completes refuses
@@ -517,10 +525,15 @@ class TcgEnrollmentCeremony(
             if (onboardingRequired) {
                 // Removing the enrolled record clears the device's refusal, so
                 // it goes first; the unpairing goes last, so a screen that
-                // follows the paired devices finds the reason. Neither write
-                // failing may leave the desktop paired.
+                // follows the paired devices finds the reason. Each step fails
+                // on its own: neither a lost refusal nor a desktop left paired
+                // may follow from another step's failure.
                 try {
                     if (enrolled) enrolledRepo.removeDevice(publicKeyHex)
+                } catch (storeFailure: Exception) {
+                    Log.e(TAG, "The enrolled record of $deviceName could not be removed", storeFailure)
+                }
+                try {
                     recordRefusal(
                         enrolledRepo, publicKeyHex, deviceName,
                         EnrollmentRefusal.ActivationUnsupported(
@@ -528,10 +541,10 @@ class TcgEnrollmentCeremony(
                                 (e.message ?: e.javaClass.simpleName).take(DESKTOP_MESSAGE_LIMIT)
                         )
                     )
-                } catch (storeFailure: Exception) {
-                    Log.e(TAG, "The refusal of $deviceName could not be recorded", storeFailure)
+                } catch (auditFailure: Exception) {
+                    Log.e(TAG, "The refusal of $deviceName could not be audited", auditFailure)
                 } finally {
-                    unpairRefused(publicKeyHex, deviceName)
+                    unpairRefused(publicKeyHex, deviceName, e)
                 }
             }
             throw e
@@ -541,10 +554,17 @@ class TcgEnrollmentCeremony(
     /**
      * Removes the paired record of a desktop that trusted computing refuses
      * because its ceremony did not complete, which also ends its live session.
+     * A failure is logged and attached to [cause], which the caller rethrows.
      */
-    private fun unpairRefused(publicKeyHex: String, deviceName: String) {
+    private fun unpairRefused(publicKeyHex: String, deviceName: String, cause: Exception) {
         Log.w(TAG, "Trusted computing requires a completed enrollment; unpairing $deviceName")
-        pairedRepo?.removeDevice(publicKeyHex)
+        try {
+            pairedRepo?.removeDevice(publicKeyHex)
+        } catch (unpairFailure: Exception) {
+            Log.e(TAG, "$deviceName could not be unpaired", unpairFailure)
+            // An exception cannot suppress itself.
+            if (unpairFailure !== cause) cause.addSuppressed(unpairFailure)
+        }
     }
 
     /** Ends enrollment with [refusal], recorded beside this ceremony's enrollment list. */

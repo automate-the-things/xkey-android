@@ -16,13 +16,12 @@ package com.automatethethings.xkey.password
 
 import com.automatethethings.xkey.pin.PinHasher
 import java.io.File
-import java.io.FileOutputStream
 import java.io.IOException
 import java.nio.file.DirectoryIteratorException
 import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.nio.file.NoSuchFileException
 import java.nio.file.Path
-import java.nio.file.StandardCopyOption
 import java.security.SecureRandom
 import java.time.Clock
 import java.time.DateTimeException
@@ -41,7 +40,6 @@ import org.bouncycastle.crypto.digests.SHA256Digest
 import org.bouncycastle.crypto.generators.HKDFBytesGenerator
 import org.bouncycastle.crypto.params.HKDFParameters
 import org.bouncycastle.util.encoders.Hex
-import org.json.JSONException
 import org.json.JSONObject
 
 /**
@@ -100,6 +98,9 @@ class VaultFactorRecord internal constructor(
 
         private const val KEY_CHECK_SIZE = 32
 
+        /** An RSA challenge is as long as the modulus, which the record does not hold. */
+        private const val MIN_RSA_CHALLENGE_SIZE = VaultKeySeal.MIN_RSA_BITS / 8
+
         /** The costs [PinHasher.derive] runs, the only ones a record may name. */
         private val ARGON_COSTS = mapOf("argon_time" to 3, "argon_memory_kib" to 65536, "argon_threads" to 4)
 
@@ -114,69 +115,66 @@ class VaultFactorRecord internal constructor(
          * @throws IOException if a field is missing, malformed or not one this version writes.
          */
         fun fromJson(json: JSONObject): VaultFactorRecord {
-            val type = json.required("type")
+            val type = json.requiredText("type")
             val key = when (type) {
                 in PasswordVaultCredential.KEY_FACTORS -> factorKey(json)
                 PasswordVaultCredential.FACTOR_PASSPHRASE -> {
-                    for ((name, cost) in ARGON_COSTS) if (json.opt(name) != cost) throw malformed(name)
+                    for ((name, cost) in ARGON_COSTS) if (json.opt(name) != cost) throw malformedField(name)
                     null
                 }
                 PasswordVaultCredential.FACTOR_RECOVERY -> null
-                else -> throw malformed("type")
+                else -> throw malformedField("type")
             }
             return VaultFactorRecord(
-                id = json.required("id").also { if (!isFactorId(it)) throw malformed("id") },
+                id = json.requiredText("id").also { if (!isFactorId(it)) throw malformedField("id") },
                 type = type,
-                label = json.optional("label"),
+                label = json.optionalText("label")?.ifEmpty { null },
                 createdAt = try {
-                    Instant.parse(json.required("created_at"))
+                    Instant.parse(json.requiredText("created_at"))
                 } catch (e: DateTimeException) {
-                    throw malformed("created_at")
+                    throw malformedField("created_at")
                 },
                 key = key,
-                salt = json.bytes("salt", SALT_SIZE),
-                wrappedDek = json.bytes("wrapped_dek", WRAPPED_DEK_SIZE)
+                salt = json.requiredBytes("salt", SALT_SIZE),
+                wrappedDek = json.requiredBytes("wrapped_dek", WRAPPED_DEK_SIZE)
             )
         }
 
-        private fun factorKey(json: JSONObject) = VaultFactorKey(
-            fingerprint = json.required("key_fingerprint")
-                .also { if (!FINGERPRINT.matches(it)) throw malformed("key_fingerprint") },
-            algorithm = json.required("key_algorithm").also {
-                if (it != VaultKeySeal.ALGORITHM_ECDH && it != VaultKeySeal.ALGORITHM_RSA) {
-                    throw malformed("key_algorithm")
-                }
-            },
-            challenge = json.bytes("key_challenge"),
-            check = json.bytes("key_check", KEY_CHECK_SIZE),
-            ref = try {
-                VaultKeyRef.fromField(json)
-            } catch (e: VaultCredentialInvalidException) {
-                throw malformed(VaultKeyRef.FIELD)
-            },
-            certificateSubject = json.optional("certificate_subject")
-        )
+        private fun factorKey(json: JSONObject): VaultFactorKey {
+            val algorithm = json.requiredText("key_algorithm")
+            val challenge = json.requiredBytes("key_challenge")
+            when (algorithm) {
+                VaultKeySeal.ALGORITHM_ECDH -> if (!isEphemeralKey(challenge)) throw malformedField("key_challenge")
+                VaultKeySeal.ALGORITHM_RSA -> if (challenge.size < MIN_RSA_CHALLENGE_SIZE) throw malformedField("key_challenge")
+                else -> throw malformedField("key_algorithm")
+            }
+            return VaultFactorKey(
+                fingerprint = json.requiredText("key_fingerprint")
+                    .also { if (!FINGERPRINT.matches(it)) throw malformedField("key_fingerprint") },
+                algorithm = algorithm,
+                challenge = challenge,
+                check = json.requiredBytes("key_check", KEY_CHECK_SIZE),
+                ref = try {
+                    VaultKeyRef.fromField(json)
+                } catch (e: VaultCredentialInvalidException) {
+                    throw malformedField(VaultKeyRef.FIELD)
+                },
+                certificateSubject = json.optionalText("certificate_subject")?.ifEmpty { null }
+            )
+        }
+
+        /**
+         * Whether [challenge] is an EC public key the seal could have made.
+         * Whether it is on the enrolled key's curve is not known here: the
+         * record names that key by its fingerprint only.
+         */
+        private fun isEphemeralKey(challenge: ByteArray): Boolean = try {
+            VaultKeySeal.parsePublicKey(challenge).algorithm == VaultKeySeal.ALGORITHM_ECDH
+        } catch (e: VaultCredentialInvalidException) {
+            false
+        }
 
         private fun base64(bytes: ByteArray): String = Base64.getEncoder().encodeToString(bytes)
-
-        private fun JSONObject.optional(name: String): String? {
-            if (!has(name)) return null
-            return (opt(name) as? String ?: throw malformed(name)).ifEmpty { null }
-        }
-
-        private fun JSONObject.required(name: String): String = optional(name) ?: throw malformed(name)
-
-        private fun JSONObject.bytes(name: String, size: Int? = null): ByteArray {
-            val bytes = try {
-                Base64.getDecoder().decode(required(name))
-            } catch (e: IllegalArgumentException) {
-                throw malformed(name)
-            }
-            if (size != null && bytes.size != size) throw malformed(name)
-            return bytes
-        }
-
-        private fun malformed(field: String) = IOException("vault factor record: $field is missing or malformed")
     }
 }
 
@@ -202,6 +200,7 @@ class VaultFactorRecord internal constructor(
  * @param tenant the first part of the associated data.
  * @param subject the vault's owner, 64 lower-case hex digits.
  * @param derivation runs the key derivations, which take long and block.
+ * @param syncDirectory makes a directory's entries durable, or throws an [IOException].
  * @throws IllegalArgumentException if [tenant] is empty or [subject] malformed.
  */
 class VaultKeyring(
@@ -209,20 +208,25 @@ class VaultKeyring(
     private val tenant: String,
     private val subject: String,
     private val derivation: CoroutineDispatcher = Dispatchers.Default,
-    private val clock: Clock = Clock.systemUTC()
+    private val clock: Clock = Clock.systemUTC(),
+    private val syncDirectory: (Path) -> Unit = VaultFiles::syncDirectory
 ) {
     init {
         require(tenant.isNotEmpty()) { "the tenant is empty" }
         require(SUBJECT.matches(subject)) { "the subject is not 64 lower-case hex digits" }
     }
 
-    private val directory: Path = File(root, subject).toPath()
+    // Absolute, so that every directory has the parent its entry is synced in.
+    private val root: Path = root.toPath().toAbsolutePath()
+
+    private val directory: Path = this.root.resolve(subject)
 
     /**
      * Every enrolled factor, oldest first, then by id: empty only when the
-     * directory is not there or holds no record.
+     * directory is not there or holds no record. The temporary file of a [put]
+     * that was cut short is passed over; every other entry has to be a record.
      *
-     * @throws PasswordVaultFactorsUnreadableException if any record cannot be read.
+     * @throws PasswordVaultFactorsUnreadableException if any record cannot be read whole.
      */
     suspend fun list(): List<VaultFactorRecord> = withContext(Dispatchers.IO) {
         val entries = try {
@@ -233,9 +237,7 @@ class VaultKeyring(
             throw PasswordVaultFactorsUnreadableException(e)
         }
         try {
-            entries.use { paths ->
-                paths.filterNot { it.fileName.toString().endsWith(TEMPORARY_SUFFIX) }.map(::read)
-            }.sortedWith(compareBy({ it.createdAt }, { it.id }))
+            entries.use { paths -> paths.filterNot(::isLeftover).map(::read) }.sortedWith(compareBy({ it.createdAt }, { it.id }))
         } catch (e: IOException) {
             throw PasswordVaultFactorsUnreadableException(e)
         } catch (e: DirectoryIteratorException) {
@@ -245,35 +247,43 @@ class VaultKeyring(
 
     /**
      * Stores [record], replacing the one with its id. The file is written
-     * aside and renamed, so a crash leaves the old record or the new one.
+     * aside and renamed, so a crash leaves the old record or the new one;
+     * once this returns, the new one is durable.
      *
-     * @throws IOException if it cannot be stored; what was stored stays.
+     * @throws IOException if the record may not be durable. The old one stays,
+     *   unless only the last sync failed: then the new one is already in place.
+     *   Calling again is safe either way.
      */
     suspend fun put(record: VaultFactorRecord) {
         val file = factorFile(record.id)
         withContext(Dispatchers.IO) {
-            Files.createDirectories(directory)
-            val temporary = directory.resolve(file.fileName.toString() + TEMPORARY_SUFFIX)
-            try {
-                FileOutputStream(temporary.toFile()).use { out ->
-                    out.write(record.toJson().toString().toByteArray(Charsets.UTF_8))
-                    out.fd.sync()
-                }
-                Files.move(temporary, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
-            } finally {
-                Files.deleteIfExists(temporary)
-            }
+            VaultFiles.createDirectories(directory, outermost = root, syncDirectory)
+            VaultFiles.replace(
+                file,
+                temporaryOf(file),
+                record.toJson().toString().toByteArray(Charsets.UTF_8),
+                syncDirectory
+            )
         }
     }
 
     /**
-     * Removes the factor [id] and returns whether it existed.
+     * Removes the factor [id], and what a [put] of it that was cut short left
+     * behind. Returns whether the record existed.
      *
+     * @throws IOException if the removal may not be durable; the record can be
+     *   gone already. Calling again is safe, and syncs also when it is gone.
      * @throws IllegalArgumentException if [id] is not a factor id.
      */
     suspend fun remove(id: String): Boolean {
         val file = factorFile(id)
-        return withContext(Dispatchers.IO) { Files.deleteIfExists(file) }
+        return withContext(Dispatchers.IO) {
+            if (Files.notExists(directory)) return@withContext false
+            val existed = Files.deleteIfExists(file)
+            Files.deleteIfExists(temporaryOf(file))
+            syncDirectory(directory)
+            existed
+        }
     }
 
     /**
@@ -282,14 +292,18 @@ class VaultKeyring(
      * caller's to zero.
      *
      * @throws VaultCredentialInvalidException if the credential cannot be
-     *   enrolled: a passkey, an unlock body, a `certificate` factor without a
-     *   certificate, or a key [VaultKeySeal.parsePublicKey] refuses.
+     *   enrolled: a passkey, an unlock body, a passphrase under
+     *   [PasswordVaultCredential.MIN_PASSPHRASE_BYTES], a `certificate` factor
+     *   without a certificate, or a key [VaultKeySeal.parsePublicKey] refuses.
      */
     suspend fun wrap(dek: ByteArray, credential: PasswordVaultCredential): VaultFactorRecord =
         withContext(derivation) {
             when (credential) {
-                is PasswordVaultCredential.Passphrase -> newRecord(dek, credential.factor, credential.label) { salt ->
-                    PinHasher.derive(credential.passphraseBytes, salt, PASSPHRASE_DERIVATION)
+                is PasswordVaultCredential.Passphrase -> {
+                    PasswordVaultCredential.requirePassphraseLength(credential.passphraseBytes)
+                    newRecord(dek, credential.factor, credential.label) { salt ->
+                        PinHasher.derive(credential.passphraseBytes, salt, PASSPHRASE_DERIVATION)
+                    }
                 }
                 is PasswordVaultCredential.Key -> wrapKey(dek, credential)
                 is PasswordVaultCredential.Passkey -> throw passkeyRefused()
@@ -433,15 +447,15 @@ class VaultKeyring(
         return directory.resolve(id + RECORD_SUFFIX)
     }
 
+    private fun temporaryOf(file: Path): Path = file.resolveSibling(file.fileName.toString() + TEMPORARY_SUFFIX)
+
+    /** Whether [entry] is what a [put] that was cut short leaves behind, and no record. */
+    private fun isLeftover(entry: Path): Boolean =
+        LEFTOVER.matches(entry.fileName.toString()) && Files.isRegularFile(entry, LinkOption.NOFOLLOW_LINKS)
+
     /** The record in [file], whose name must be the record's id. */
     private fun read(file: Path): VaultFactorRecord {
-        val json = try {
-            JSONObject(String(Files.readAllBytes(file), Charsets.UTF_8))
-        } catch (e: JSONException) {
-            // The parser's message quotes the record: leave it out.
-            throw IOException("vault factor record is not JSON")
-        }
-        val record = VaultFactorRecord.fromJson(json)
+        val record = VaultFactorRecord.fromJson(VaultFiles.readObject(file))
         if (file.fileName.toString() != record.id + RECORD_SUFFIX) {
             throw IOException("vault factor record is stored under another id")
         }
@@ -479,6 +493,7 @@ class VaultKeyring(
         private const val TEMPORARY_SUFFIX = ".tmp"
 
         private val SUBJECT = Regex("[0-9a-f]{64}")
+        private val LEFTOVER = Regex("""[0-9a-f]{16}\.json\.tmp""")
 
         /** The KEK of the key factor whose key has [fingerprint]. */
         fun keyFactorKek(secret: ByteArray, salt: ByteArray, fingerprint: String): ByteArray =

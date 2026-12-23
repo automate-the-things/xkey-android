@@ -44,7 +44,7 @@ import org.robolectric.shadows.ShadowDialog
  * operation and stays open instead of crashing the app.
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34], application = Application::class)
+@Config(sdk = [36], application = Application::class)
 class PinManagementActivityErrorTest {
 
     @After

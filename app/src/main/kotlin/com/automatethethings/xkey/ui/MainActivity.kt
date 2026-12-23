@@ -178,6 +178,11 @@ class MainActivity : AppCompatActivity() {
 
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
+        // The app bar reaches behind the status bar and is near-white in the light
+        // theme, whose status bar icons are white: keep the theme's colour there.
+        binding.appBarLayout.setStatusBarForegroundColor(
+            UIHelpers.resolveThemeColor(this, android.R.attr.statusBarColor)
+        )
         // The theme has no window action bar: the toolbar is the action bar, so
         // the options menu (Lock, Seal xKey) has an on-screen anchor.
         setSupportActionBar(binding.toolbar)

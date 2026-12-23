@@ -42,7 +42,7 @@ import org.robolectric.annotation.Config
  * forward, and how a record holds back a synced copy until it is pruned.
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34], application = Application::class)
+@Config(sdk = [36], application = Application::class)
 class PasswordDeletionsRoomTest {
     @get:Rule
     val releaseMocks = ReleaseMocks()

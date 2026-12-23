@@ -351,6 +351,7 @@
     <string name="paired_devices_refused_description">%1$s. Not paired, enrollment refused: %2$s. Tap to see what failed.</string>
     <string name="paired_devices_refused_dismiss">Dismiss</string>
     <string name="paired_devices_refused_dismiss_description">Dismiss the refusal of %1$s</string>
+    <string name="paired_devices_refused_unreadable">Refused enrollments cannot be read. There may be some that are not shown.</string>
 
     <!-- Device Detail Activity -->
     <string name="device_detail_title">Device Details</string>
@@ -389,6 +390,9 @@
     <string name="device_unpair_message">Are you sure you want to unpair \"%1$s\"? This device will need to be re-paired to use.</string>
     <string name="device_unpair_confirm">Unpair</string>
     <string name="device_unpaired">Device unpaired</string>
+    <string name="device_unreadable">The stored record of this device cannot be read. It may still be paired. Its settings cannot be changed.</string>
+    <string name="device_refusal_unreadable">Unknown. The stored refusals cannot be read.</string>
+    <string name="device_unpaired_refusal_unreadable">This device is not paired. Whether its enrollment was refused, and why, cannot be read.</string>
     <string name="device_attest_status_never">NEVER</string>
     <string name="device_attest_status_expired">EXPIRED</string>
     <string name="device_attest_status_current">CURRENT</string>
@@ -1093,6 +1097,8 @@
     <string name="media_signing_channel_description">Notifications for auto-signing media files</string>
     <string name="media_signing_notification_title">Media Signing Active</string>
     <string name="media_signing_notification_text">Auto-signing new photos and videos</string>
+    <string name="media_signing_paused_title">Media Signing Paused</string>
+    <string name="media_signing_paused_text">Auto-signing is paused. Open xKey to resume it and sign what it missed.</string>
     <string name="media_signing_signed">Media signed: %1$s</string>
     <string name="media_signing_error">Failed to sign media: %1$s</string>
     <string name="explain_media_signing">When enabled, xKey automatically signs photos and videos taken by your camera. The digital signature is embedded in the file metadata (EXIF for JPEG, sidecar for video), proving the image was taken on your device and hasn\'t been modified.</string>

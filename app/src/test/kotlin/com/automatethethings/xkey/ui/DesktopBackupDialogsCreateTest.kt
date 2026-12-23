@@ -49,7 +49,7 @@ import java.lang.reflect.Proxy
  * covered by [DesktopBackupFormTest]; these test what the dialogs add.
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(application = Application::class, sdk = [34])
+@Config(application = Application::class, sdk = [36])
 class DesktopBackupDialogsCreateTest {
 
     private lateinit var host: DesktopBackupDialogsTestHost
