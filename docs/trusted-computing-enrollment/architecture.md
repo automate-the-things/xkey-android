@@ -15,8 +15,9 @@ IDevID certificate from its own CA, hands them back and records the desktop as
 enrolled with trust level `full-attestation`.
 
 Each check refuses by name. A refusal is written to the audit log and kept
-beside the enrollment list, where the device's own screen shows it. Nothing is
-issued before every check has passed.
+beside the enrollment list, where the device's own screen shows it. A refused
+desktop that is no longer paired is listed in Paired Devices with its refusal.
+Nothing is issued before every check has passed.
 
 The phone has no TPM, so it does not serve the mirror ceremony: the five
 `local.*` TPM methods answer `NOT_APPLICABLE`.
@@ -150,8 +151,14 @@ together.
 A refusal ends the ceremony through `refuseEnrollment`. It writes the audit
 event `logDeviceEnrollmentRefused` with the case name and detail, then records
 an `EnrollmentRefusalRecord` with `recordRefusal`, which replaces any earlier
-refusal for the same desktop. The device detail screen reads that record. The
-detail never carries certificate or reply bytes.
+refusal for the same desktop. The detail never
+carries certificate or reply bytes.
+
+The device detail screen (`ui/DeviceDetailActivity.kt`) shows the record of a
+paired desktop. A refused desktop that is no longer paired is listed in Paired
+Devices (`ui/PairedDevicesActivity.kt`) below the paired ones, with its name,
+the refusal case and a Dismiss button that clears the record. Tapping the
+entry shows the case and the detail in a dialog, and the detail screen closes after it.
 
 | Case (audit name) | Recorded when |
 |-------------------|---------------|
@@ -165,7 +172,9 @@ detail never carries certificate or reply bytes.
 A desktop error answer or a missing reply reaches `ask` as a
 `ProtocolException`. The detail then names the method, the desktop's code (for
 example `ATTESTATION_UNSUPPORTED`, -32010, for a desktop with no usable TPM or
-EK certificate) and at most 200 characters of the desktop's message. A desktop
+EK certificate) and at most 200 characters of the desktop's message. Code
+-32010 is followed by "(attestation unsupported)", whatever the desktop's own
+message is. A desktop
 with no TPM therefore leaves a recorded `ActivationUnsupported` refusal with
 the desktop's reason.
 
@@ -273,6 +282,10 @@ Unit tests (JVM, `app/src/test`), run in CI:
 - `ble.GattServerEndorsementVerifierTest`: how the ceremony's
   `verifyEndorsementKey` answers a trusted, an untrusted and a self-signed
   chain, a check that fails and a missing `IDevIDVerifier`.
+- `ui.PairedDevicesRefusalUiTest`: the refused, unpaired desktops listed in
+  Paired Devices.
+- `ui.DeviceDetailRefusalAfterUnpairUiTest`: the device detail screen of a
+  refused desktop that is no longer paired.
 
 ```
 ./gradlew :app:testDebugUnitTest --tests '*TcgEnrollmentCeremonyTest' \
