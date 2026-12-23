@@ -91,11 +91,15 @@ An import is refused unless the type is `totp` or `hotp`, the secret is valid
 Base32 of at least 10 bytes (80 bits), the algorithm is SHA1, SHA256 or SHA512,
 the digits are 6 to 8 and, for TOTP, the period is positive.
 
+Digits or a period in the URI that are not numbers become 6 and 30. A counter
+that is negative or not a number becomes 0. No error is shown.
+
 `local.oathAdd` imports through `importStructured`, which stores the
 credential under a new random UUID, and returns that UUID as
 `credential_id`. It is the `name` field
 `local.oathList` returns and the `credential_id` `local.oathGenerate` and
-`local.oathRemove` accept.
+`local.oathRemove` accept. The request's own `name` must not be empty but is
+not stored.
 
 ## Main flow
 

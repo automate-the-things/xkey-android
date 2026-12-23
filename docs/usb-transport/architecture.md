@@ -27,7 +27,7 @@ and uses BLE. No ADB or developer option is needed, unlike
 |-----------|------|------|
 | `usb_accessory_filter` | `app/src/main/res/xml/usb_accessory_filter.xml` | Matches the accessory `manufacturer="xKey" model="Desktop" version="1.0"`; referenced from `app/src/main/AndroidManifest.xml` with the `USB_ACCESSORY_ATTACHED` intent filter |
 | `MainActivity.handleUsbAccessoryIntent` | `app/src/main/kotlin/com/automatethethings/xkey/ui/MainActivity.kt` | Reads `UsbManager.EXTRA_ACCESSORY`, starts the service if it is not bound, and calls `onUsbAccessoryAttached` on the bound service; while no service is bound the accessory is not passed on |
-| `XKeyGattService.onUsbAccessoryAttached` / `onUsbAccessoryDetached` | `app/src/main/kotlin/com/automatethethings/xkey/ble/XKeyGattService.kt` | Checks `nativeUsbEnabled`, builds the per-session `BidirectionalMessageRouter`, `PasswordVault`, `PasswordStoreMethods` and `SealStoreMethods`, and opens a server through `UsbAttachPath.attach` and `UsbAccessoryServerSlot.open`. The pairing callback is wrapped by `newDevicePairingGate`, which refuses a first pairing while `trustNewDevices` is off. A started server is audited with connection type `USB`. `onUsbAccessoryDetached` (also called from `cleanupComponents` on service shutdown) calls `UsbAccessoryServerSlot.clear` |
+| `XKeyGattService.onUsbAccessoryAttached` / `onUsbAccessoryDetached` | `app/src/main/kotlin/com/automatethethings/xkey/ble/XKeyGattService.kt` | Checks `nativeUsbEnabled`, builds the per-session `BidirectionalMessageRouter`, `PasswordVault`, `PasswordStoreMethods` and `SealStoreMethods`, and opens a server through `UsbAttachPath.attach` and `UsbAccessoryServerSlot.open`. The pairing callback is wrapped by `newDevicePairingGate`, which refuses a first pairing while trusted computing is on and `trustNewDevices` is off, or when the settings cannot be read. A started server is audited with connection type `USB`. `onUsbAccessoryDetached` (also called from `cleanupComponents` on service shutdown) calls `UsbAccessoryServerSlot.clear` |
 | `UsbAttachPath` | `app/src/main/kotlin/com/automatethethings/xkey/ble/UsbAttachPath.kt` | Runs an attach against the slot and keeps the one observer of `UsbAccessoryServerSlot.states` |
 | `UsbVaultLockWipe` | `app/src/main/kotlin/com/automatethethings/xkey/ble/XKeyGattService.kt` | Locks the session's `PasswordVault` on each app lock; unregistered when the server closes |
 | `UsbAccessoryServerSlot` | `app/src/main/kotlin/com/automatethethings/xkey/usb/UsbAccessoryServerSlot.kt` | Holds the service's one `UsbAccessoryServer` and its router under a lock; publishes a new server before it connects, drops it when it reports a close (`onClosed`), and waits for the previous server's session to end (up to `TEARDOWN_WAIT_MS`, 5 s) before opening the next one |
@@ -202,8 +202,9 @@ sequenceDiagram
   `ErrorCodes.PAIRING_REQUIRED` (-32051). `pairing.confirm` answers
   `ErrorCodes.PAIRING_REJECTED` (-32017) when there is no authenticated peer or
   no paired-device store, when its `publicKeyHex` differs from the Noise peer
-  key, when the user rejects the SAS prompt, or when it is a second
-  `pairing.confirm` on the connection. A `pairing.confirm` that does not pair
+  key, when new desktops are refused, when the code cannot be derived, when no
+  app screen can show the prompt, when the user rejects the SAS prompt, or
+  when it is a second `pairing.confirm` on the connection. A `pairing.confirm` that does not pair
   the desktop closes the connection after its answer. From an already paired
   desktop it succeeds and changes nothing.
 - A new desktop that sends no `pairing.confirm` within

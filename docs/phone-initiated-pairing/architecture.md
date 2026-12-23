@@ -42,7 +42,7 @@ Paths are relative to `app/src/main/kotlin/com/automatethethings/xkey/`.
 | `BleClientException` | same file | Connection, handshake and SAS failures |
 | `NoiseInitiatorSession.sessionBinding` | `ble/SessionBindings.kt` | The static keys and prologue `local.attestDevice` and the SAS bind to |
 | `PairingConfirmationCallback` | `ble/PairingConfirmationCallback.kt` | The SAS confirmation, shared with the sessions the phone accepts |
-| `NewDevicePairingGate` | `ble/NewDevicePairingGate.kt` | `refuses`: whether `trustNewDevices` refuses a first-time pairing |
+| `NewDevicePairingGate` | `ble/NewDevicePairingGate.kt` | `refuses`: whether a first-time pairing is refused: trusted computing is on with `trustNewDevices` off, or the settings cannot be read |
 | `XKeyGattService.phoneInitiatedRequestHandler` | `ble/XKeyGattService.kt` | Returns a `PhoneInitiatedRequestHandler` over `RequestHandler.handleRawRequest(data, binding, peerPublicKeyHex)`; null until the `RequestHandler` exists |
 | `RequestHandler.handleRawRequest` (3-argument form) | `protocol/Handler.kt` | Runs the request under a `CallerSession` with `served = false`, so attestation reads this session's binding and peer |
 | `DeviceDetailActivity.requestReattest` / `initiatePhoneConnection` / `sasConfirmation` | `ui/DeviceDetailActivity.kt` | The re-attest entry point that opens the session, and the SAS dialog it passes (`pairing_dialog_message_sas`, the text the accepted sessions show) |

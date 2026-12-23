@@ -18,6 +18,8 @@ requests. Paths are relative to
 - `?` marks an optional parameter, or a result field that can be missing.
   A value after `=` is the default.
 - Binary values are base64 strings unless the row says otherwise.
+- The request `id` is a string or a non-negative integer, at most 20 bytes as
+  JSON.
 - The Errors column names the codes a method raises itself. A request can also
   get the codes in [Errors any request can get](#errors-any-request-can-get).
 
@@ -54,11 +56,34 @@ A request the [enterprise policy](../enterprise-policy/architecture.md) forbids 
 | The key store cannot be read, or the key needs an approval for each use that this path cannot give | `OPERATION_DENIED` |
 | Anything else | `INTERNAL_ERROR` |
 
+On USB and TCP a reply over 65519 bytes is replaced by `INTERNAL_ERROR`. A
+reply is replaced by `OPERATION_DENIED` when the desktop loses its permission
+for the key before the reply is sent.
+
+## Prompts
+
+These methods ask the user on the phone:
+
+- `pairing.confirm`: for a new desktop.
+- `generateKey`, `local.generateKey`: when `requireUserVerification` is true
+  and user verification is not disabled in the settings.
+- `sign`: when user verification applies.
+- `local.sign`: when the key itself needs approval, or
+  `userVerificationRequired` is true and the last approval no longer counts.
+- `local.decrypt`, `local.symmetricEncrypt`, `local.symmetricDecrypt`,
+  `local.hmac`, `local.ecdh`: when the key needs approval and the last one no
+  longer counts.
+- `local.setKeyPolicy`: when it opens the key to all desktops.
+- `local.attestKey`, `local.attestDevice`, `local.getDeviceEnrollmentRequest`:
+  when the attestation settings ask for it and user verification is not
+  disabled in the settings.
+- `local.verifyUser`, `local.signFido2Assertion`, `cosign.request`: always.
+
 ## Pairing
 
 | Method | Direction | Parameters | Result | Errors | Detail |
 |--------|-----------|------------|--------|--------|--------|
-| `pairing.confirm` | in | `deviceName`, `publicKeyHex` | `confirmed`, `deviceName` | `PAIRING_REJECTED` | [Pairing confirmation](architecture.md#pairing-confirmation) |
+| `pairing.confirm` | in | `deviceName?` = `Unknown`, `publicKeyHex` (hex) | `confirmed`, `deviceName` | `PAIRING_REJECTED`; `PAIRING_REQUIRED` when `publicKeyHex` is missing | [Pairing confirmation](architecture.md#pairing-confirmation) |
 
 `ble/GattServer.kt` and `transport/StreamPairingSession.kt` answer this method
 themselves; it is not in the `RequestHandler` table.
@@ -70,10 +95,10 @@ These have no prefix.
 | Method | Direction | Parameters | Result | Errors | Detail |
 |--------|-----------|------------|--------|--------|--------|
 | `ping` | in | none | `pong` (`true`) | none | [noise-pairing](architecture.md) |
-| `getInfo` | in | none | `version`, `deviceName`, `supportedAlgorithms`, `maxCredentials`, `currentCredentials`, `hasStrongBox`, `hasBiometrics`, `credentialCount` | none | [noise-pairing](architecture.md) |
-| `generateKey` | in | `credentialId`, `algorithm`, `requireUserVerification?` = `true`, `preferStrongBox?` = `true` | `publicKey`, `attestation?`, `strongBoxBacked`, `securityLevel?` | `INVALID_PARAMS`, `INVALID_ALGORITHM`, `KEY_GENERATION_FAILED` | [fido2-phone-backend](../fido2-phone-backend/architecture.md) |
+| `getInfo` | in | none | `version`, `deviceName`, `supportedAlgorithms` (COSE numbers), `maxCredentials`, `currentCredentials`, `hasStrongBox`, `hasBiometrics`, `credentialCount` | none | [noise-pairing](architecture.md) |
+| `generateKey` | in | `credentialId`, `algorithm` (COSE number; only `-7`, ES256), `requireUserVerification?` = `true`, `preferStrongBox?` = `true` | `publicKey`, `attestation?`, `strongBoxBacked`, `securityLevel?` | `INVALID_PARAMS`, `INVALID_ALGORITHM`, `KEY_GENERATION_FAILED` | [fido2-phone-backend](../fido2-phone-backend/architecture.md) |
 | `sign` | in | `credentialId`, `dataHash`, `userVerificationRequired?` = `true` | `signature`, `userVerified` | `INVALID_PARAMS`, `KEY_NOT_FOUND`, `OPERATION_DENIED`, `SIGNING_FAILED` | [fido2-phone-backend](../fido2-phone-backend/architecture.md) |
-| `loadKey` | in | `credentialId` | `exists`, `publicKey?`, `algorithm?` | `INVALID_PARAMS` | [fido2-phone-backend](../fido2-phone-backend/architecture.md) |
+| `loadKey` | in | `credentialId` | `exists`, `publicKey?`, `algorithm?` (COSE number) | `INVALID_PARAMS` | [fido2-phone-backend](../fido2-phone-backend/architecture.md) |
 | `deleteKey` | in | `credentialId` | `deleted` | `INVALID_PARAMS`, `KEY_NOT_FOUND`, `OPERATION_DENIED` | [hardware-backed-keys](../hardware-backed-keys/architecture.md) |
 | `listKeys` | in | none | `credentials`, `count` | none | [fido2-phone-backend](../fido2-phone-backend/architecture.md) |
 
@@ -86,12 +111,12 @@ The desktop uses what the phone holds.
 | Method | Direction | Parameters | Result | Errors | Detail |
 |--------|-----------|------------|--------|--------|--------|
 | `local.generateKey` | in | `keyId`, `algorithm`, `keyType?` (derived from `algorithm`), `label?` = `keyId`, `requireUserVerification?` = `true`, `preferStrongBox?` = `true`, `shareable?` = `false`, `exportable?` = `false`, `keySizeBits?`, `keyBacking?`, `rpId?`, `rpName?`, `userId?`, `userName?`, `userDisplayName?`, `isDiscoverable?` = `false` | `keyId`, `publicKeyDer?`, `publicKeyCose?`, `algorithm`, `keySizeBits`, `securityLevel` (`software`, `strongbox` or `tee`) | `INVALID_PARAMS`, `KEY_EXISTS`, `INVALID_ALGORITHM`, `FEATURE_UNAVAILABLE`, `KEY_GENERATION_FAILED`, `STRONGBOX_UNAVAILABLE` | [hardware-backed-keys](../hardware-backed-keys/architecture.md), [pqc-keys](../pqc-keys/architecture.md), [exportable-symmetric-keys](../exportable-symmetric-keys/architecture.md) |
-| `local.sign` | in | `keyId`, `data`, `algorithm?`, `userVerificationRequired?` = `true` | `signature`, `algorithm`, `userVerified` | `INVALID_PARAMS`, `KEY_NOT_FOUND`, `INVALID_ALGORITHM`, `OPERATION_DENIED`, `DEVICE_ATTESTATION_REQUIRED`, `SIGNING_FAILED` | [hardware-backed-keys](../hardware-backed-keys/architecture.md) |
-| `local.decrypt` | in | `keyId`, `ciphertext` | `plaintext` | `INVALID_PARAMS`, `DEVICE_ATTESTATION_REQUIRED`, `DECRYPTION_FAILED` | [hardware-backed-keys](../hardware-backed-keys/architecture.md) |
-| `local.symmetricEncrypt` | in | `keyId`, `plaintext` (or the older name `data`), `aad?` | `ciphertext`, `data` (the same value) | `INVALID_PARAMS`, `KEY_NOT_FOUND`, `DEVICE_ATTESTATION_REQUIRED`, `ENCRYPTION_FAILED` | [hardware-backed-keys](../hardware-backed-keys/architecture.md) |
-| `local.symmetricDecrypt` | in | `keyId`, `ciphertext` (or the older name `data`), `aad?` | `plaintext`, `data` (the same value) | `INVALID_PARAMS`, `KEY_NOT_FOUND`, `DEVICE_ATTESTATION_REQUIRED`, `DECRYPTION_FAILED` | [hardware-backed-keys](../hardware-backed-keys/architecture.md) |
-| `local.hmac` | in | `keyId`, `data` | `mac` | `INVALID_PARAMS`, `KEY_NOT_FOUND`, `DEVICE_ATTESTATION_REQUIRED`, `HMAC_FAILED` | [hardware-backed-keys](../hardware-backed-keys/architecture.md) |
-| `local.ecdh` | in | `keyId`, `peerPublicKey` | `sharedSecret` | `INVALID_PARAMS`, `DEVICE_ATTESTATION_REQUIRED`, `ECDH_FAILED` | [hardware-backed-keys](../hardware-backed-keys/architecture.md) |
+| `local.sign` | in | `keyId`, `data`, `algorithm?`, `userVerificationRequired?` = `true` (a key that needs approval prompts also with `false`) | `signature`, `algorithm`, `userVerified` | `INVALID_PARAMS`, `KEY_NOT_FOUND`, `INVALID_ALGORITHM`, `OPERATION_DENIED`, `DEVICE_ATTESTATION_REQUIRED`, `SIGNING_FAILED` | [hardware-backed-keys](../hardware-backed-keys/architecture.md) |
+| `local.decrypt` | in | `keyId`, `ciphertext` | `plaintext` | `INVALID_PARAMS`, `OPERATION_DENIED`, `DEVICE_ATTESTATION_REQUIRED`, `DECRYPTION_FAILED` | [hardware-backed-keys](../hardware-backed-keys/architecture.md) |
+| `local.symmetricEncrypt` | in | `keyId`, `plaintext` (or the older name `data`), `aad?` | `ciphertext`, `data` (the same value) | `INVALID_PARAMS`, `KEY_NOT_FOUND`, `OPERATION_DENIED`, `DEVICE_ATTESTATION_REQUIRED`, `ENCRYPTION_FAILED` | [hardware-backed-keys](../hardware-backed-keys/architecture.md) |
+| `local.symmetricDecrypt` | in | `keyId`, `ciphertext` (or the older name `data`), `aad?` | `plaintext`, `data` (the same value) | `INVALID_PARAMS`, `KEY_NOT_FOUND`, `OPERATION_DENIED`, `DEVICE_ATTESTATION_REQUIRED`, `DECRYPTION_FAILED` | [hardware-backed-keys](../hardware-backed-keys/architecture.md) |
+| `local.hmac` | in | `keyId`, `data` | `mac` | `INVALID_PARAMS`, `KEY_NOT_FOUND`, `OPERATION_DENIED`, `DEVICE_ATTESTATION_REQUIRED`, `HMAC_FAILED` | [hardware-backed-keys](../hardware-backed-keys/architecture.md) |
+| `local.ecdh` | in | `keyId`, `peerPublicKey` | `sharedSecret` | `INVALID_PARAMS`, `OPERATION_DENIED`, `DEVICE_ATTESTATION_REQUIRED`, `ECDH_FAILED` | [hardware-backed-keys](../hardware-backed-keys/architecture.md) |
 | `local.getPublicKey` | in | `keyId`, `format?` = `der` (`der`, `pem`, `ssh` or `cose`; ML-DSA keys: `der` or `pem`) | `publicKey` (base64 for `der` and `cose`, text for `pem` and `ssh`), `format`, `algorithm` | `INVALID_PARAMS`, `KEY_NOT_FOUND`, `UNSUPPORTED_FORMAT`, `EXPORT_FAILED`, `DEVICE_ATTESTATION_REQUIRED` | [hardware-backed-keys](../hardware-backed-keys/architecture.md) |
 | `local.listKeys` | in | `keyType?`, `source?` | `keys` (the fields of `local.getKeyInfo`), `count` | none | [hardware-backed-keys](../hardware-backed-keys/architecture.md) |
 | `local.getKeyInfo` | in | `keyId` | `keyId`, `keyType`, `algorithm`, `label`, `keySizeBits`, `strongBoxBacked`, `shareable`, `source`, `useCount`, `createdAt`, `lastUsedAt`, `rpId?`, `rpName?`, `userName?`, `userDisplayName?`, `isDiscoverable`, `signCount` | `INVALID_PARAMS`, `KEY_NOT_FOUND` | [hardware-backed-keys](../hardware-backed-keys/architecture.md) |
@@ -101,6 +126,14 @@ The desktop uses what the phone holds.
 | `local.shareSymmetric` | in | `wrapped_key`, `label?`, `key_id?`, `algorithm?` = `AES`, `key_size?` (default: the key's length in bits) | `accepted`, `import_id` (the id the key is stored under: `label`, else `key_id`, else a generated one) | `INVALID_PARAMS`, `KEY_EXISTS`, `OPERATION_DENIED` | [key-sharing](../key-sharing/architecture.md) |
 | `local.importSharedKey` | in | `key_id` | `algorithm`, `key_type`, `exportable`, `wrapped_key?`, `key_size?`, `public_key_pem?` (PEM text) | `INVALID_PARAMS`, `KEY_NOT_FOUND`, `OPERATION_DENIED` | [key-sharing](../key-sharing/architecture.md) |
 
+For a key held in the software key store, `local.symmetricEncrypt`,
+`local.symmetricDecrypt` and `local.hmac` answer a cancelled or failed user
+check with `OPERATION_DENIED`.
+
+`local.sign` refuses a passkey with `OPERATION_DENIED`. `listKeys`,
+`local.listKeys` and `local.listFido2Credentials` leave out passkeys this
+desktop may not use. `local.getPublicKey` answers `KEY_NOT_FOUND` for them.
+
 ### Device, attestation and policy
 
 | Method | Direction | Parameters | Result | Errors | Detail |
@@ -108,11 +141,11 @@ The desktop uses what the phone holds.
 | `local.getCapabilities` | in | none | `version`, `deviceName`, `supportedAlgorithms`, `strongBoxAvailable`, `maxKeys`, `currentKeyCount`, `supportedFormats`, `attestationSupport`, `algorithms`, `keyTypes`, `hasStrongBox`, `hasBiometrics`, `supportsAttestation`, `supportsECDH`, `supportsSymmetric`, `supportsHMAC`, `hardwareAlgorithms` | none | [hardware-backed-keys](../hardware-backed-keys/architecture.md) |
 | `local.attestKey` | in | `keyId`, `nonce` | `certificateChain`, `securityLevel`, `nonce` | `INVALID_PARAMS`, `ATTESTATION_FAILED`, `DEVICE_ATTESTATION_REQUIRED` | [device-attestation](../device-attestation/architecture.md) |
 | `local.attestDevice` | in | `protocolVersion` (`2`), `nonce` (32 bytes), `purpose` (`pair` or `reattest`) | `protocolVersion`, `format`, `certificateChain`, `securityLevel`, `nonce`, `purpose`, `signature`, `signatureAlgorithm`, `bootState`, `deviceLocked`, `verifiedBootKey`, `verifiedBootHash` | `INVALID_PARAMS`, `ATTEST_PROTOCOL_DOWNGRADE`, `ATTESTATION_FAILED` | [device-attestation](../device-attestation/architecture.md) |
-| `local.verifyUser` | in | `protocolVersion`, `nonce` | `protocolVersion`, `certificateChain`, `signature`, `signatureAlgorithm` | `INVALID_PARAMS`, `ATTESTATION_FAILED`, `SIGNING_FAILED`, `BIOMETRIC_FAILED` | [user-verification](../user-verification/architecture.md) |
-| `local.setPolicy` | in | `envelope` (at most 64 KiB), `soKeySpki?` | `applied`, `policySerial`, `keyRotated`, `unchanged` | `INVALID_PARAMS`, `FEATURE_UNAVAILABLE`, `OPERATION_DENIED` | [enterprise-policy](../enterprise-policy/architecture.md) |
-| `local.getDeviceEnrollmentRequest` | in | `nonce`, `subject?` | `format`, `csr`, `attestationChain`, `securityLevel`, `platformModel?`, `platformSerial?` | `INVALID_PARAMS`, `ATTESTATION_FAILED` | [trusted-computing-enrollment](../trusted-computing-enrollment/architecture.md) |
+| `local.verifyUser` | in | `protocolVersion` (`2`), `nonce` (32 bytes) | `protocolVersion`, `certificateChain`, `signature`, `signatureAlgorithm` | `INVALID_PARAMS`, `ATTESTATION_FAILED`, `SIGNING_FAILED`, `BIOMETRIC_FAILED` | [user-verification](../user-verification/architecture.md) |
+| `local.setPolicy` | in | `envelope` (at most 64 KiB), `soKeySpki?` | `applied`, `policySerial?`, `keyRotated?` (only when applied), `unchanged?` (only when nothing changes) | `INVALID_PARAMS`, `FEATURE_UNAVAILABLE`, `OPERATION_DENIED` | [enterprise-policy](../enterprise-policy/architecture.md) |
+| `local.getDeviceEnrollmentRequest` | in | `nonce`, `subject?` | `format`, `csr`, `attestationChain`, `securityLevel`, `platformModel?` | `INVALID_PARAMS`, `ATTESTATION_FAILED` | [trusted-computing-enrollment](../trusted-computing-enrollment/architecture.md) |
 | `local.storeDeviceCredential` | in | `certificate`, `chain?` | `stored`, `fingerprint`, `notAfter` | `INVALID_PARAMS` | [trusted-computing-enrollment](../trusted-computing-enrollment/architecture.md) |
-| `local.biometricPending` | out | `operation`, `rpName?`, `timeoutSecs` | none: a notification | none | [user-verification](../user-verification/architecture.md) |
+| `local.biometricPending` | out | `operation`, `rpName?`, `timeoutSecs` | none: the phone reads no answer, although the message carries an `id`. Sent only while the phone is locked | none | [user-verification](../user-verification/architecture.md) |
 
 `local.attestDevice` is also the one method the phone answers on a BLE
 connection it opened itself; any other request there gets `METHOD_NOT_FOUND`.
@@ -134,7 +167,7 @@ and read no parameters.
 | Method | Direction | Parameters | Result | Errors | Detail |
 |--------|-----------|------------|--------|--------|--------|
 | `local.listFido2Credentials` | in | `rpId` | `credentials`: `credentialId`, `rpId`, `rpName?`, `userId?`, `userName?`, `userDisplayName?`, `isDiscoverable`, `createdAt` | `INVALID_PARAMS` | [fido2-phone-backend](../fido2-phone-backend/architecture.md) |
-| `local.signFido2Assertion` | in | `credentialId`, `clientDataHash`, `rpId`, `userVerificationRequired?` = `true` | `authenticatorData`, `signature`, `userHandle?`, `signCount` | `INVALID_PARAMS`, `KEY_NOT_FOUND`, `OPERATION_DENIED`, `BIOMETRIC_FAILED` | [fido2-phone-backend](../fido2-phone-backend/architecture.md) |
+| `local.signFido2Assertion` | in | `credentialId`, `clientDataHash`, `rpId`, `userVerificationRequired?` = `true` (with `false` the user still confirms on the phone) | `authenticatorData`, `signature`, `userHandle?`, `signCount` | `INVALID_PARAMS`, `KEY_NOT_FOUND`, `OPERATION_DENIED`, `BIOMETRIC_FAILED` | [fido2-phone-backend](../fido2-phone-backend/architecture.md) |
 
 ### OATH
 
@@ -149,9 +182,9 @@ and read no parameters.
 
 | Method | Direction | Parameters | Result | Errors | Detail |
 |--------|-----------|------------|--------|--------|--------|
-| `local.syncTrustStore` | in | `certificates` | `added`, `skipped`, `remote` | `INTERNAL_ERROR` | [store-sync](../store-sync/architecture.md) |
-| `local.syncOATH` | in | `credentials` | `added`, `updated`, `skipped`, `remote` | `INTERNAL_ERROR` | [store-sync](../store-sync/architecture.md) |
-| `local.syncPasswords` | in | `passwords` | `added`, `updated`, `skipped`, `remote` | `PASSWORD_STORE_LOCKED`, `INTERNAL_ERROR` | [store-sync](../store-sync/architecture.md) |
+| `local.syncTrustStore` | in | `certificates?` = empty | `added`, `skipped`, `remote` | `INTERNAL_ERROR` | [store-sync](../store-sync/architecture.md) |
+| `local.syncOATH` | in | `credentials?` = empty | `added`, `updated`, `skipped`, `remote` | `INTERNAL_ERROR` | [store-sync](../store-sync/architecture.md) |
+| `local.syncPasswords` | in | `passwords?` = empty | `added`, `updated`, `skipped`, `remote` | `PASSWORD_STORE_LOCKED`, `INTERNAL_ERROR` | [store-sync](../store-sync/architecture.md) |
 | `local.syncStatus` | in | none | `last_sync`, `device_id`, `store_checksums` | `INTERNAL_ERROR` | [store-sync](../store-sync/architecture.md) |
 | `local.createBackup` | in | `backup_data`, `label?` | `success`, `backup_id`, `message?` (only with a `label`) | `INVALID_PARAMS`, `OPERATION_DENIED`, `INTERNAL_ERROR` | [desktop-backup-store](../desktop-backup-store/architecture.md) |
 | `local.restoreBackup` | in | `backup_id?` (default: the newest backup) | `backup_data`, `backup_id`, `created_at` | `INVALID_PARAMS`, `INTERNAL_ERROR` | [desktop-backup-store](../desktop-backup-store/architecture.md) |
@@ -195,7 +228,8 @@ phone itself raises `INTERNAL_ERROR` when the connection is lost or no reply
 arrives in time, and the code in the Errors column when it refuses the reply.
 The three backup methods raise the types of `RemoteBackupException` in
 `remote/RemoteBackupClient.kt` instead; a timeout or an unreadable reply has no
-code there.
+code there. The share and OATH clients refuse invalid input with
+`INVALID_PARAMS` before sending anything.
 
 ### Keys
 
@@ -247,7 +281,7 @@ the PEM text.
 | `remote.syncTrustStore` | out | `certificates` | `added`, `updated`, `local` | the desktop's | [store-sync](../store-sync/architecture.md) |
 | `remote.syncOATH` | out | `credentials` | `added`, `updated`, `local` | the desktop's | [store-sync](../store-sync/architecture.md) |
 | `remote.syncPasswords` | out | `passwords` | `added`, `updated`, `local` | the desktop's | [store-sync](../store-sync/architecture.md) |
-| `remote.syncStatus` | out | none | `last_sync?`, `device_id`, `store_checksums` | `INTERNAL_ERROR` | [store-sync](../store-sync/architecture.md) |
+| `remote.syncStatus` | out | none | `last_sync?`, `device_id`, `store_checksums?` | `INTERNAL_ERROR` | [store-sync](../store-sync/architecture.md) |
 | `remote.createBackup` | out | `include_trust_store`, `include_oath`, `include_passwords`, `include_ca`, `label?`, `password` | `backup_data`, `backup_id`, `item_count` | the desktop's | [remote-backup-password](../remote-backup-password/architecture.md) |
 | `remote.restoreBackup` | out | `backup_data`, `password` | `success`, `restored`, `message?`, `items`: `item`, `restored`, `quarantined`, `skipped`, `errors` | the desktop's | [remote-backup-password](../remote-backup-password/architecture.md) |
 | `remote.listBackups` | out | none | `backups`: `backup_id`, `created_at`, `label?`, `size` | the desktop's | [desktop-backup-store](../desktop-backup-store/architecture.md) |
@@ -268,7 +302,7 @@ The phone answers both methods and sends neither.
 
 | Method | Direction | Parameters | Result | Errors | Detail |
 |--------|-----------|------------|--------|--------|--------|
-| `cosign.request` | in | `hash`, `hashAlgorithm`, `keyId` | `signature`, `keyFingerprint`, `algorithm`, `signerName` | `INVALID_PARAMS`, `KEY_NOT_FOUND`, `OPERATION_DENIED`, `BIOMETRIC_FAILED`, `SIGNING_FAILED` | [co-signing](../co-signing/architecture.md) |
+| `cosign.request` | in | `hash` (hex), `hashAlgorithm?` = `SHA-256` (`SHA-256`, `SHA-384` or `SHA-512`), `keyId?` (default: the newest key that can co-sign) | `signature`, `keyFingerprint` (hex SHA-256), `algorithm`, `signerName` | `INVALID_PARAMS`, `KEY_NOT_FOUND`, `OPERATION_DENIED`, `BIOMETRIC_FAILED`, `SIGNING_FAILED` | [co-signing](../co-signing/architecture.md) |
 | `cosign.response` | in | `signature`, `keyFingerprint` | `status` | `INVALID_PARAMS` | [co-signing](../co-signing/architecture.md) |
 
 ## USB store methods
@@ -281,8 +315,17 @@ These have no prefix and are answered only over
   `PasswordDelete`, `PasswordStoreUnlock`, `PasswordStoreLock`,
   `PasswordStoreStatus`, `PasswordGenerate`. Fields and errors are in
   [password-vault-rpcs](../password-vault-rpcs/engineering.md).
-- Sealed secrets: `SealStorePut`, `SealStoreGet`, `SealStoreDelete`,
-  `SealStoreList`, `SealStoreReseal`, `SealStoreStatus`.
+- Sealed secrets: the methods in the table below. `name` is at most 1024 bytes
+  in `SealStorePut`.
+
+| Method | Direction | Parameters | Result | Errors |
+|--------|-----------|------------|--------|--------|
+| `SealStorePut` | in | `name`, `secret` | empty | `INVALID_PARAMS` (also when the secret does not fit one reply), `INTERNAL_ERROR` |
+| `SealStoreGet` | in | `name` | `name`, `secret` | `INVALID_PARAMS`, `KEY_NOT_FOUND`, `INTERNAL_ERROR` |
+| `SealStoreDelete` | in | `name` | empty | `INVALID_PARAMS`, `KEY_NOT_FOUND`, `INTERNAL_ERROR` |
+| `SealStoreList` | in | `page?` = `0` (all names that fit, `page_size` is ignored; pages count from 1), `page_size?` = `0` (25 names) | `names`, `page`, `page_size`, `total`, `has_more` | `INVALID_PARAMS`, `INTERNAL_ERROR` |
+| `SealStoreReseal` | in | `name` | empty | `INVALID_PARAMS`, `KEY_NOT_FOUND`, `INTERNAL_ERROR` |
+| `SealStoreStatus` | in | none | `available`, `sealer_id`, `secret_count`, `secret_names?` (as many as fit) | `INTERNAL_ERROR` |
 
 ## Names without a method
 

@@ -139,6 +139,17 @@ lock itself never reads it.
 The password vault passphrase uses the same clock-safe rule and backoff, but
 without the permanent block, which would make the vault unrecoverable.
 
+## Reset a locked User PIN
+
+1. Open Settings and tap "Manage PINs".
+2. Tap "Reset Lockout". It shows only while the User PIN is locked.
+3. Enter the SO PIN and tap "Reset".
+
+The User PIN stays the same. To set a new one on the phone, tap "Change User
+PIN" and enter the current User PIN. If it is forgotten, a paired desktop can set
+a new one with `local.pinSet` and the SO PIN. A blocked SO PIN is cleared only by
+clearing the app's storage, which deletes all of the app's data.
+
 ## Errors and refusals
 
 | Condition | Error code |
