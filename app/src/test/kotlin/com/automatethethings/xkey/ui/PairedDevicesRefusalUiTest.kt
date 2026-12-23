@@ -45,6 +45,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import java.time.Duration
 
 /**
  * A desktop that trusted computing refused loses its paired record, so it has
@@ -210,6 +211,71 @@ class PairedDevicesRefusalUiTest {
             assertTrue("the refused desktop is listed; shown: $texts", REFUSED_NAME in texts)
             assertTrue("its refusal case is named; shown: $texts", refusedCase in texts)
             assertTrue("no device is counted as paired; shown: $texts", "0" in texts)
+        }
+    }
+
+    @Test
+    fun `an open list follows a refusal and an unpairing made elsewhere`() {
+        enrolled.clear()
+        paired.addDevice(publicKeyHex = PAIRED_KEY, deviceName = PAIRED_NAME)
+
+        onScreen { activity ->
+            val before = shownTexts(activity)
+            assertTrue("shown: $before", PAIRED_NAME in before && "1" in before)
+            assertTrue("nothing is refused yet; shown: $before", refusedCase !in before)
+
+            // As the ceremony does it: the refusal first, then the unpairing.
+            refuse(PAIRED_KEY, PAIRED_NAME)
+            paired.removeDevice(PAIRED_KEY)
+            shadowOf(Looper.getMainLooper()).idle()
+
+            val refused = shownTexts(activity)
+            assertTrue("the refusal is listed; shown: $refused", refusedCase in refused)
+            assertTrue("no device is counted as paired; shown: $refused", "0" in refused)
+
+            enrolled.clearRefusal(PAIRED_KEY)
+            shadowOf(Looper.getMainLooper()).idle()
+
+            val empty = shownTexts(activity)
+            assertTrue("shown: $empty", activity.getString(R.string.paired_devices_empty_title) in empty)
+            assertTrue("the entry is gone; shown: $empty", refusedCase !in empty)
+        }
+    }
+
+    @Test
+    fun `dismissing an entry keeps a newer refusal of the same desktop`() {
+        onScreen { activity ->
+            // Recorded after the entry was drawn, and not drawn yet itself.
+            enrolled.recordRefusal(
+                EnrollmentRefusalRecord(
+                    deviceId = REFUSED_KEY,
+                    deviceName = REFUSED_NAME,
+                    refusal = EnrollmentRefusal.QuoteInvalid("newer"),
+                    refusedAt = System.currentTimeMillis()
+                )
+            )
+            click(activity, dismissDescription)
+            shadowOf(Looper.getMainLooper()).idle()
+
+            assertEquals("newer", enrolled.lastRefusal(REFUSED_KEY)?.refusal?.detail)
+        }
+    }
+
+    @Test
+    fun `an empty list fades in once, not on every reload`() {
+        enrolled.clear()
+
+        onScreen { activity ->
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(1))
+            val title = shown(activity).filterIsInstance<TextView>()
+                .single { it.text.toString() == activity.getString(R.string.paired_devices_empty_title) }
+            val emptyState = title.parent as View
+            assertEquals("the empty state has faded in", 1f, emptyState.alpha, 0f)
+
+            enrolled.clear()
+            shadowOf(Looper.getMainLooper()).idle()
+
+            assertEquals("a reload leaves it in place", 1f, emptyState.alpha, 0f)
         }
     }
 }

@@ -49,6 +49,7 @@ import io.mockk.mockkObject
 import io.mockk.mockkStatic
 import io.mockk.slot
 import io.mockk.verify
+import io.mockk.verifyOrder
 import kotlinx.coroutines.runBlocking
 import org.bouncycastle.asn1.x500.X500Name
 import org.bouncycastle.jce.provider.BouncyCastleProvider
@@ -323,6 +324,43 @@ class TcgEnrollmentCeremonyTest {
             )
         }
         verify(exactly = 1) { enrolledRepo.recordRefusal(match { it.deviceId == DEVICE_KEY }) }
+    }
+
+    @Test
+    fun `with onboarding required an unexpected failure stores the refusal before unpairing`() {
+        every {
+            pairedRepo.updateDeviceIDevID(any(), any(), any(), any(), any(), any())
+        } throws IllegalStateException("store unavailable")
+
+        try {
+            runBlocking { ceremony(SoftwareTpm(), onboardingRequired = true).run(DEVICE_KEY, DEVICE_NAME) }
+            fail("expected the failure to propagate")
+        } catch (_: IllegalStateException) {
+        }
+
+        // Removing the enrolled record clears a refusal, so it comes first.
+        verifyOrder {
+            enrolledRepo.removeDevice(DEVICE_KEY)
+            enrolledRepo.recordRefusal(match { it.deviceId == DEVICE_KEY })
+            pairedRepo.removeDevice(DEVICE_KEY)
+        }
+    }
+
+    @Test
+    fun `with onboarding required a desktop is unpaired also when its refusal cannot be stored`() {
+        every {
+            pairedRepo.updateDeviceIDevID(any(), any(), any(), any(), any(), any())
+        } throws IllegalStateException("store unavailable")
+        every { enrolledRepo.recordRefusal(any()) } throws IllegalStateException("refusals unavailable")
+
+        try {
+            runBlocking { ceremony(SoftwareTpm(), onboardingRequired = true).run(DEVICE_KEY, DEVICE_NAME) }
+            fail("expected the failure to propagate")
+        } catch (e: IllegalStateException) {
+            assertEquals("the ceremony's own failure is the one reported", "store unavailable", e.message)
+        }
+
+        verify(exactly = 1) { pairedRepo.removeDevice(DEVICE_KEY) }
     }
 
     @Test

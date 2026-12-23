@@ -506,35 +506,44 @@ class TcgEnrollmentCeremony(
             Log.i(TAG, "Enrollment completed for $deviceName")
         } catch (e: EnrollmentRefusedException) {
             Log.e(TAG, "Enrollment refused for $deviceName: ${e.message}")
-            // Every refusal precedes the enrolled write, and is already audited.
-            if (onboardingRequired) refuseDesktop(publicKeyHex, deviceName, enrolled)
+            // Every refusal precedes the enrolled write, and is already
+            // audited and recorded.
+            if (onboardingRequired) unpairRefused(publicKeyHex, deviceName)
             throw e
         } catch (e: Exception) {
             // Cancellation included: a ceremony that never completes refuses
             // the desktop all the same. The original exception is rethrown.
             Log.e(TAG, "Enrollment failed for $deviceName", e)
             if (onboardingRequired) {
-                refuseDesktop(publicKeyHex, deviceName, enrolled)
-                recordRefusal(
-                    enrolledRepo, publicKeyHex, deviceName,
-                    EnrollmentRefusal.ActivationUnsupported(
-                        "the enrollment ceremony did not complete: " +
-                            (e.message ?: e.javaClass.simpleName).take(DESKTOP_MESSAGE_LIMIT)
+                // Removing the enrolled record clears the device's refusal, so
+                // it goes first; the unpairing goes last, so a screen that
+                // follows the paired devices finds the reason. Neither write
+                // failing may leave the desktop paired.
+                try {
+                    if (enrolled) enrolledRepo.removeDevice(publicKeyHex)
+                    recordRefusal(
+                        enrolledRepo, publicKeyHex, deviceName,
+                        EnrollmentRefusal.ActivationUnsupported(
+                            "the enrollment ceremony did not complete: " +
+                                (e.message ?: e.javaClass.simpleName).take(DESKTOP_MESSAGE_LIMIT)
+                        )
                     )
-                )
+                } catch (storeFailure: Exception) {
+                    Log.e(TAG, "The refusal of $deviceName could not be recorded", storeFailure)
+                } finally {
+                    unpairRefused(publicKeyHex, deviceName)
+                }
             }
             throw e
         }
     }
 
     /**
-     * Leaves no record of a desktop that trusted computing refuses because
-     * its ceremony did not complete: the enrolled record, if [enrolled], and
-     * the paired record, whose removal also ends the desktop's live session.
+     * Removes the paired record of a desktop that trusted computing refuses
+     * because its ceremony did not complete, which also ends its live session.
      */
-    private fun refuseDesktop(publicKeyHex: String, deviceName: String, enrolled: Boolean) {
+    private fun unpairRefused(publicKeyHex: String, deviceName: String) {
         Log.w(TAG, "Trusted computing requires a completed enrollment; unpairing $deviceName")
-        if (enrolled) enrolledRepo.removeDevice(publicKeyHex)
         pairedRepo?.removeDevice(publicKeyHex)
     }
 
