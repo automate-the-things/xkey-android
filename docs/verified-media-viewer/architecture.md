@@ -76,9 +76,9 @@ same text.
 
 1. The stored content hash must match the file
    (`MediaHasher.contentHashMatchesUri`). A block from the file itself or
-   from the private store must match the canonical hash. A sidecar found beside the file may match the canonical
-   hash or the whole-file hash. If neither matches, every signer fails: the
-   signatures cover other content.
+   from the private store must match the canonical hash. A sidecar found
+   beside the file may match the canonical hash or the whole-file hash. If
+   neither matches, every signer fails: the signatures cover other content.
 2. The public key comes from the contact whose fingerprint equals the
    entry's `keyFingerprint`. With no such contact, it comes from the local key
    whose public key DER hashes to that fingerprint. The signature is then

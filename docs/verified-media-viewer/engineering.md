@@ -39,9 +39,9 @@ shown as an image.
 `showImage` decodes on `Dispatchers.IO` in two passes. The first reads only
 the bounds. `calculateInSampleSize` then picks the largest power of two that
 keeps both decoded dimensions at or above 2048 px (`MAX_BITMAP_DIMENSION`), or
-1 when none does, and the second pass decodes at that sample size. A 4000x3000 photo decodes at full
-size; an 8000x6000 photo decodes at 4000x3000. A decode failure is logged and
-the image area stays empty.
+1 when none does, and the second pass decodes at that sample size. A 4000x3000
+photo decodes at full size; an 8000x6000 photo decodes at 4000x3000. A decode
+failure is logged and the image area stays empty.
 
 ## Video rendering
 
@@ -82,7 +82,8 @@ row. The row does not show the signature algorithm.
 After the rows are shown, the viewer calls
 `AuditLogger.logFileVerified(fileName, signerCount, verified)`, which writes a
 `FILE_VERIFIED` entry. `fileName` is the URI's last path segment. `verified`
-becomes the entry's `success` and is true only when every signer verified. Nothing is logged when no signatures were found or the check threw.
+becomes the entry's `success` and is true only when every signer verified.
+Nothing is logged when no signatures were found or the check threw.
 
 ## Dependencies
 
