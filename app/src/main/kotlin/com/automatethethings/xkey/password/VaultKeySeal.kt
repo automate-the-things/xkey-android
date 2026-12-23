@@ -117,7 +117,7 @@ object VaultKeySeal {
      * checked, since holding the private key is what opens the factor.
      *
      * Only the one DER encoding of a key is taken (named curve, uncompressed
-     * point), so a key has one [fingerprint].
+     * point), so a key has one [fingerprint]; a certificate must be DER too.
      *
      * @throws VaultCredentialInvalidException if the key is malformed or is
      *   not RSA of [MIN_RSA_BITS] or more, P-256, P-384 or P-521.
@@ -132,7 +132,9 @@ object VaultKeySeal {
                 val info = SubjectPublicKeyInfo.getInstance(ASN1Primitive.fromByteArray(publicKey))
                 factorKey(info, publicKey, field)
             } else {
-                val info = Certificate.getInstance(ASN1Primitive.fromByteArray(certificate)).subjectPublicKeyInfo
+                val parsed = Certificate.getInstance(ASN1Primitive.fromByteArray(certificate))
+                if (!parsed.getEncoded(ASN1Encoding.DER).contentEquals(certificate)) throw malformed(field)
+                val info = parsed.subjectPublicKeyInfo
                 factorKey(info, info.encoded, field)
             }
         } catch (e: IOException) {

@@ -151,13 +151,14 @@ class PasswordVaultCredentialTest {
     fun `each key factor enrolls with public_key and key_ref`() {
         for (factor in listOf("piv", "certificate", "tpm")) {
             val credential = enroll(
-                """{"factor":"$factor","public_key":"${b64(der)}","key_ref":"slot-9a","label":"card"}"""
+                """{"factor":"$factor","public_key":"${b64(der)}",""" +
+                    """"key_ref":{"backend":"tpm2","key_id":"0x81000001","tpm_policy":"pcr"},"label":"card"}"""
             ) as PasswordVaultCredential.Key
 
             assertEquals(factor, credential.factor)
             assertArrayEquals(der, credential.publicKey)
             assertNull(credential.certificate)
-            assertEquals("slot-9a", credential.keyRef)
+            assertEquals(VaultKeyRef("tpm2", "0x81000001", "pcr"), credential.keyRef)
             assertEquals("card", credential.label)
             assertNull(credential.keyFingerprint)
             assertNull(credential.secret)
@@ -174,6 +175,51 @@ class PasswordVaultCredentialTest {
         assertNull(credential.publicKey)
         assertNull(credential.keyRef)
         assertNull(credential.label)
+    }
+
+    @Test
+    fun `the desktop's enroll key factor request parses`() {
+        val vectors = JSONObject(
+            checkNotNull(javaClass.getResourceAsStream("/usb-vault/usb_vault_vectors.json"))
+                .use { it.readBytes() }.toString(Charsets.UTF_8)
+        )
+        val requests = vectors.getJSONArray("requests")
+        val request = (0 until requests.length()).map { requests.getJSONObject(it) }
+            .single { it.getString("name") == "enroll key factor" }
+        val params = JSONObject(request.getString("json")).getJSONObject("params")
+
+        val credential = PasswordVaultCredential.fromJson(params, enrolling = true) as PasswordVaultCredential.Key
+
+        assertEquals("piv", credential.factor)
+        assertEquals("piv 9d", credential.label)
+        assertEquals(VaultKeyRef("piv", "9d", null), credential.keyRef)
+        assertEquals(params.getString("public_key"), b64(credential.publicKey!!))
+        assertEquals(params.getJSONObject("key_ref").toString(), credential.keyRef!!.toJson().toString())
+    }
+
+    @Test
+    fun `a key_ref that is absent, null or empty is null`() {
+        for (ref in listOf("null", "{}", """{"backend":"","key_id":null}""")) {
+            val credential = enroll("""{"factor":"piv","public_key":"${b64(der)}","key_ref":$ref}""")
+
+            assertNull(ref, (credential as PasswordVaultCredential.Key).keyRef)
+        }
+    }
+
+    @Test
+    fun `a key_ref that is not an object of strings is invalid`() {
+        fun refusal(ref: String) =
+            invalid("""{"factor":"piv","public_key":"${b64(der)}","key_ref":$ref}""", enrolling = true)
+
+        for (ref in listOf(""""slot-9a"""", """""""", "[]", "7")) {
+            val e = refusal(ref)
+            assertEquals("key_ref must be an object", e.message)
+            assertNoValue(e, "slot-9a")
+        }
+        for (field in listOf("backend", "key_id", "tpm_policy")) {
+            assertEquals("key_ref.$field must be a string", refusal("""{"$field":42}""").message)
+            assertEquals("key_ref.$field must be a string", refusal("""{"$field":{}}""").message)
+        }
     }
 
     // Refusals
@@ -244,7 +290,7 @@ class PasswordVaultCredentialTest {
     @Test
     fun `a key factor enrolled with neither public_key nor certificate is invalid`() {
         for (factor in listOf("piv", "certificate", "tpm")) {
-            val e = invalid("""{"factor":"$factor","key_ref":"slot-9a"}""", enrolling = true)
+            val e = invalid("""{"factor":"$factor","key_ref":{"key_id":"9a"}}""", enrolling = true)
 
             assertEquals("public_key or certificate is required", e.message)
         }
