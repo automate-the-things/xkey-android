@@ -173,12 +173,14 @@ class PairedDeviceRepositoryTest {
         repository.addDevice(primaryKey, primaryName)
         val before = System.currentTimeMillis()
 
-        repository.updateDeviceAttestation(
-            publicKeyHex = primaryKey,
-            bootHashHex = "deadbeef",
-            securityLevel = "strongbox",
-            bootStateVerified = true,
-            deviceFingerprint = "fingerprint-$suffix"
+        assertTrue(
+            repository.updateDeviceAttestation(
+                publicKeyHex = primaryKey,
+                bootHashHex = "deadbeef",
+                securityLevel = "strongbox",
+                bootStateVerified = true,
+                deviceFingerprint = "fingerprint-$suffix"
+            )
         )
 
         val device = repository.getDevice(primaryKey)!!
@@ -192,7 +194,7 @@ class PairedDeviceRepositoryTest {
 
     @Test
     fun updateDeviceAttestation_ignoresAnUnknownKey() {
-        repository.updateDeviceAttestation(primaryKey, "deadbeef", "tee", true, "fp")
+        assertFalse(repository.updateDeviceAttestation(primaryKey, "deadbeef", "tee", true, "fp"))
 
         assertNull(repository.getDevice(primaryKey))
     }
