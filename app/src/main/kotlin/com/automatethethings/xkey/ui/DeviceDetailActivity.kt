@@ -55,7 +55,6 @@ import com.automatethethings.xkey.ble.PairingConfirmationCallback
 import com.automatethethings.xkey.protocol.AttestationHelper
 import com.automatethethings.xkey.ble.XKeyGattService
 import com.automatethethings.xkey.ca.EnrolledDeviceRepository
-import com.automatethethings.xkey.ca.EnrollmentRefusal
 import com.automatethethings.xkey.settings.PairedDeviceData
 import com.automatethethings.xkey.settings.PairedDeviceRepository
 import com.automatethethings.xkey.settings.TrustedComputingSettingsRepository
@@ -69,6 +68,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -254,6 +254,14 @@ class DeviceDetailActivity : AppCompatActivity() {
                 desktopSessionUp(publicKeyHex, { gattService?.desktopSessionPeer() }).collect { up ->
                     desktopKeysButton.visibility = if (up) View.VISIBLE else View.GONE
                 }
+            }
+        }
+
+        // The service attests, refuses and unpairs the device while it is shown.
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                combine(PairedDeviceRepository.storeChanges, EnrolledDeviceRepository.refusalChanges) { _, _ -> }
+                    .collect { loadDevice() }
             }
         }
     }
@@ -1074,6 +1082,9 @@ class DeviceDetailActivity : AppCompatActivity() {
      * Loads device data from the repository and updates the UI.
      */
     private fun loadDevice() {
+        // A closing screen has nothing left to show, least of all a refusal
+        // dialog for the device the user has just unpaired.
+        if (isFinishing) return
         isInitializing = true
 
         device = repository.getDevice(publicKeyHex) ?: run {
@@ -1113,8 +1124,12 @@ class DeviceDetailActivity : AppCompatActivity() {
      * entry, so the very next settings change wrote five minutes over whatever
      * the device actually had. Such a value now gets its own "Other" entry: it
      * is visible, it is selected, and saving preserves it.
+     *
+     * A spinner already at [minutes] is left alone: a new adapter posts a
+     * selection event, and this runs on every store change.
      */
     private fun applyGracePeriod(minutes: Int) {
+        if (gracePeriodSpinner.adapter != null && selectedGracePeriod() == minutes) return
         gracePeriodOptions = gracePeriodOptionsFor(minutes)
         gracePeriodSpinner.adapter = ArrayAdapter(
             this,
@@ -1124,6 +1139,10 @@ class DeviceDetailActivity : AppCompatActivity() {
         val index = gracePeriodOptions.indexOfFirst { it.second == minutes }
         gracePeriodSpinner.setSelection(if (index >= 0) index else 0)
     }
+
+    /** The minutes of the selected grace-period entry, or null when none is selected. */
+    private fun selectedGracePeriod(): Int? =
+        gracePeriodOptions.getOrNull(gracePeriodSpinner.selectedItemPosition)?.second
 
     /** The presets, plus an "Other" entry when [minutes] is not one of them. */
     private fun gracePeriodOptionsFor(minutes: Int): List<Pair<String, Int>> =
@@ -1324,7 +1343,7 @@ class DeviceDetailActivity : AppCompatActivity() {
         enrollmentRefusedWhenRow.visibility = visibility
         if (record == null) return
 
-        enrollmentRefusedCaseText.text = refusalCaseLabel(record.refusal)
+        enrollmentRefusedCaseText.text = getString(record.refusal.labelRes)
         enrollmentRefusedCaseText.setTextColor(
             UIHelpers.resolveThemeColor(this, androidx.appcompat.R.attr.colorError)
         )
@@ -1346,32 +1365,11 @@ class DeviceDetailActivity : AppCompatActivity() {
         if (refusalDialogShown) return
         refusalDialogShown = true
         MaterialAlertDialogBuilder(this)
-            .setTitle(refusalCaseLabel(record.refusal))
+            .setTitle(getString(record.refusal.labelRes))
             .setMessage(record.refusal.detail)
             .setPositiveButton(android.R.string.ok, null)
             .setOnDismissListener { finish() }
             .show()
-    }
-
-    /** The label for a refusal case. */
-    private fun refusalCaseLabel(refusal: EnrollmentRefusal): String = when (refusal) {
-        is EnrollmentRefusal.SigningKeyNotCertified ->
-            getString(R.string.device_enrollment_refused_signing_key_not_certified)
-
-        is EnrollmentRefusal.MalformedPackage ->
-            getString(R.string.device_enrollment_refused_malformed_package)
-
-        is EnrollmentRefusal.UntrustedEndorsement ->
-            getString(R.string.device_enrollment_refused_untrusted_endorsement)
-
-        is EnrollmentRefusal.ActivationMismatch ->
-            getString(R.string.device_enrollment_refused_activation_mismatch)
-
-        is EnrollmentRefusal.ActivationUnsupported ->
-            getString(R.string.device_enrollment_refused_activation_unsupported)
-
-        is EnrollmentRefusal.QuoteInvalid ->
-            getString(R.string.device_enrollment_refused_quote_invalid)
     }
 
     // -------------------------------------------------------------------------
@@ -1399,10 +1397,15 @@ class DeviceDetailActivity : AppCompatActivity() {
      * Saves the current settings to the repository.
      */
     private fun saveSettings() {
-        val gracePeriod = gracePeriodOptions
-            .getOrNull(gracePeriodSpinner.selectedItemPosition)
-            ?.second
-            ?: return
+        val gracePeriod = selectedGracePeriod() ?: return
+
+        // The spinner also reports a selection it was given on load. Writing
+        // back what is stored would announce a change that did not happen.
+        val stored = repository.getDevice(publicKeyHex) ?: return
+        if (stored.requireAttestationForKeyUse == requireKeyUseSwitch.isChecked &&
+            stored.requireAttestationForKeyAttestation == requireKeyAttestSwitch.isChecked &&
+            stored.attestationGracePeriodMinutes == gracePeriod
+        ) return
 
         repository.updateDeviceSettings(
             publicKeyHex = publicKeyHex,
@@ -1719,13 +1722,15 @@ class DeviceDetailActivity : AppCompatActivity() {
             .setTitle(getString(R.string.device_unpair_title))
             .setMessage(getString(R.string.device_unpair_message, device?.deviceName ?: ""))
             .setPositiveButton(getString(R.string.device_unpair_confirm)) { _, _ ->
+                // Closing first: the removal reloads this screen, which would
+                // otherwise show an earlier refusal to the user who unpaired.
+                finish()
                 repository.removeDevice(publicKeyHex)
                 Snackbar.make(
                     rootLayout,
                     getString(R.string.device_unpaired),
                     Snackbar.LENGTH_SHORT
                 ).show()
-                finish()
             }
             .setNegativeButton(getString(R.string.button_cancel), null)
             .show()
