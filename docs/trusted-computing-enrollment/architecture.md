@@ -1,6 +1,6 @@
 # Trusted computing enrollment architecture
 
-> **Status: REFERENCE** · Last verified: 2026-12-23
+> **Status: REFERENCE** · Scope: TCG enrollment with the phone as CA · Last verified: 2026-12-23
 > How the phone, acting as the certificate authority of a freshly paired desktop, runs TCG IAK and IDevID enrollment against the desktop's TPM, how it refuses, and why the phone's own `local.*` TCG methods answer `NOT_APPLICABLE`.
 
 ## Summary
