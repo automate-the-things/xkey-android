@@ -70,7 +70,7 @@ import org.robolectric.shadows.ShadowDialog
  * before it is drawn.
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34], application = Application::class)
+@Config(sdk = [36], application = Application::class)
 class DeviceDetailRefusalAfterUnpairUiTest {
 
     private companion object {

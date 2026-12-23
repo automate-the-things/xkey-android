@@ -29,7 +29,7 @@ import org.robolectric.annotation.Config
 
 /** Which refused managed policies are handed to the store again, and which are remembered. */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34], application = Application::class)
+@Config(sdk = [36], application = Application::class)
 class ManagedConfigRetryTest {
 
     @get:Rule

@@ -36,7 +36,7 @@ import org.robolectric.annotation.GraphicsMode
  * when the row is too narrow, never cut off, at font scale 1 and 1.5.
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34], application = Application::class, qualifiers = "w360dp-h740dp")
+@Config(sdk = [36], application = Application::class, qualifiers = "w360dp-h740dp")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class DetailValueRowLayoutTest {
 

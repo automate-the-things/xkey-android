@@ -74,7 +74,7 @@ import org.robolectric.annotation.Config
  * stubbed so that constructing a handler touches no device storage.
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(application = Application::class, sdk = [34])
+@Config(application = Application::class, sdk = [36])
 class XKeyCredentialServiceTest {
 
     private val credentialDao = mockk<CredentialMetadataDao>(relaxed = true)

@@ -56,7 +56,7 @@ import org.robolectric.util.ReflectionHelpers
  * in StrongBox.
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(application = Application::class, sdk = [34])
+@Config(application = Application::class, sdk = [36])
 class KeystoreManagerStrongBoxFallbackTest {
 
     private val ecKeyPair: KeyPair =

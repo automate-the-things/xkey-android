@@ -45,7 +45,7 @@ import java.util.concurrent.atomic.AtomicReference
  * screen's code stays whole on a 320dp screen at the largest font scale.
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34], application = Application::class, qualifiers = "w320dp-h700dp")
+@Config(sdk = [36], application = Application::class, qualifiers = "w320dp-h700dp")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class OathScreensLayoutTest {
 
