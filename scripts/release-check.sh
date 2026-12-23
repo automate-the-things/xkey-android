@@ -125,29 +125,13 @@ signers=$(awk '/^Signer #[0-9]+ certificate SHA-256 digest:/ { print $NF }' "$ou
 [ "$signers" = "$expected" ] \
 	|| fail "$apk is signed by certificate $signers, not the throwaway $expected"
 
-java -jar "$bundletool" validate --bundle="$aab" > "$out/bundletool-validate.txt" 2>&1 \
-	|| { cat "$out/bundletool-validate.txt" >&2; fail "bundletool validate failed for $aab"; }
-code=$(java -jar "$bundletool" dump manifest --bundle="$aab" --xpath=/manifest/@android:versionCode 2> "$out/bundletool-dump.err") \
-	|| { cat "$out/bundletool-dump.err" >&2; fail "bundletool dump manifest failed for $aab"; }
+verified=$(scripts/release-bundle-verify.sh "$aab" "$bundletool") \
+	|| fail "the App Bundle $aab did not verify (above)"
+code=$(printf '%s\n' "$verified" | awk -F= '$1 == "versionCode" { print $2 }')
+bundle_signer=$(printf '%s\n' "$verified" | awk -F= '$1 == "signer" { print $2 }')
 [ "$code" = "$version_code" ] \
 	|| fail "$aab has versionCode '$code', not $version_code from $tag"
-
-# An App Bundle is JAR-signed (v1): jarsigner checks every entry, and the
-# signer's certificate must be the throwaway one.
-# Not -strict: bundletool writes META-INF/MANIFEST.MF after the entries, and
-# -strict turns the resulting "signed in JarFile but not in JarInputStream"
-# warnings into a failure. Without -strict an unsigned jar also exits 0, so
-# the "jar verified." line is required.
-jarsigner -verify "$aab" > "$out/jarsigner.txt" 2>&1 \
-	|| { cat "$out/jarsigner.txt" >&2; fail "jarsigner -verify failed for $aab"; }
-[ "$(awk '$0 == "jar verified." { n++ } END { print n + 0 }' "$out/jarsigner.txt")" = 1 ] \
-	|| { cat "$out/jarsigner.txt" >&2; fail "jarsigner did not verify $aab (unsigned or partly signed)"; }
-keytool -printcert -jarfile "$aab" > "$out/aab-certs.txt" 2>&1 \
-	|| { cat "$out/aab-certs.txt" >&2; fail "keytool -printcert failed for $aab"; }
-bundle_signers=$(awk '/SHA256:/ { gsub(":", "", $2); print tolower($2) }' "$out/aab-certs.txt")
-[ "$(printf '%s\n' "$bundle_signers" | awk 'NF' | wc -l)" -eq 1 ] \
-	|| { cat "$out/aab-certs.txt" >&2; fail "expected exactly one signer in $aab"; }
-[ "$bundle_signers" = "$expected" ] \
-	|| fail "$aab is signed by certificate $bundle_signers, not the throwaway $expected"
+[ "$bundle_signer" = "$expected" ] \
+	|| fail "$aab is signed by certificate '$bundle_signer', not the throwaway $expected"
 
 echo "release-check: $apk and $aab (versionCode $code, $tag) verify, signed by the throwaway certificate $expected"
