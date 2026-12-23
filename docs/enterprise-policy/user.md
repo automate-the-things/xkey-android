@@ -1,0 +1,232 @@
+# Administrator guide
+
+> **Status: REFERENCE** · Last verified: 2026-12-23
+> How to deploy the app in an organization: managed configuration, the signed policy, the settings to know, backup and upgrades.
+
+The app takes its rules from one policy file signed by a security officer (SO).
+The managed configuration, a file and a paired desktop only carry that file. The
+app applies it only if the signature verifies. [design.md](design.md) describes
+the design behind it.
+
+## Managed configuration keys
+
+The app declares three keys in `app/src/main/res/xml/app_restrictions.xml`. All
+are strings and none has a default.
+
+| Key | Value | Effect |
+|---|---|---|
+| `so_policy` | The signed policy file as JSON text | The policy to apply. Blank or absent delivers nothing and removes nothing |
+| `so_key_pin` | SHA-256 of the SO public key (SubjectPublicKeyInfo, DER), 64 hex digits | The only SO key the app accepts from managed configuration |
+| `so_key` | The SO public key (SubjectPublicKeyInfo, DER) in standard padded base64, at most 1024 bytes | The key itself. The first policy needs it |
+
+There is no managed configuration key for a single app setting. Settings are
+controlled only through the fields of the signed policy.
+
+A pin that is not 64 hex digits is refused with `PIN_MISMATCH`. A key that is
+not valid base64 is refused with `BAD_FORMAT`.
+
+The app reads the managed configuration when its process starts and when Android
+reports a change while the process runs. It handles the same three values only
+once, except after `STORE_UNREADABLE` or `STORE_WRITE_FAILED`, which it tries
+again.
+
+## The signed policy file
+
+The file is one JSON object with exactly four members, at most 65536 bytes:
+
+| Member | Value |
+|---|---|
+| `payload` | The policy, a JSON object |
+| `alg` | `ES256` |
+| `kid` | SHA-256 of the signing key's SubjectPublicKeyInfo, 64 lowercase hex digits |
+| `sig` | The 64-byte `r \|\| s` signature in unpadded base64url |
+
+The signature covers the payload in RFC 8785 canonical form. The SO key is a
+P-256 key. The app verifies policies; it has no function to create or sign one.
+
+### Payload fields that identify the policy
+
+| Field | Type | Required | Meaning |
+|---|---|---|---|
+| `policy_version` | positive integer | yes | Format version of the policy |
+| `policy_serial` | positive integer | yes | Must be higher than the serial in force |
+| `org_id` | non-blank string | yes | Identifier of the organization |
+| `not_before` | time | yes | The policy is refused before this time |
+| `expires` | time, after `not_before` | yes | The policy is refused from this time on |
+| `organization_name` | string | no | Name shown to the user |
+| `next_so_key_spki` | unpadded base64url | no | Next SO key (P-256). Once this policy applies, the app accepts only that key |
+
+Times are RFC 3339 in UTC, for example `2030-01-01T00:00:00Z`. The validity
+dates are checked when a policy is applied. A policy already in force stays in
+force after `expires`.
+
+### Payload fields that set rules
+
+Every field below is optional. A field that is absent or `null` sets no rule.
+Durations are strings of hours, minutes and seconds in that order, such as
+`1h`, `5m`, `30s` or `1h30m`, and must be longer than zero.
+
+| Field | Type | Effect |
+|---|---|---|
+| `phone_allow_tcp_transport` | boolean | `false` turns the TCP pairing server off and refuses to turn it on |
+| `phone_allow_native_usb` | boolean | `false` turns native USB off and refuses to turn it on |
+| `phone_allow_ble` | boolean | `false` stops Bluetooth LE advertising and the Bluetooth LE server |
+| `phone_allowed_key_algorithms` | list of strings | New keys may use only these algorithms. Case, `-` and `_` are ignored. An empty list allows none |
+| `phone_require_strongbox` | boolean | `true` refuses to create a key outside StrongBox |
+| `phone_allow_key_export` | boolean | `false` refuses to export a key and to create an exportable key |
+| `phone_allowed_sharing_policies` | list of strings | A key may be given only these sharing policies. `PRIVATE` is always allowed |
+| `phone_allow_store_sync` | boolean | `false` refuses store sync |
+| `phone_allow_desktop_backup` | boolean | `false` refuses to store a desktop backup on the phone. A stored one can still be fetched |
+| `phone_trusted_boot_keys` | list of 64-digit hex strings | When set, even to an empty list, requires a locked bootloader. A phone with a self-signed operating system passes only if its boot key is listed |
+| `attestation_mode` | string | Any value other than `auto`, `software` or the empty string turns on "require full attestation" and "require trusted IDevID" |
+| `pairing_allow_unattestable_devices` | boolean | `false` turns "trust new devices" off |
+| `fido2_always_uv` | boolean | `true` forces user verification on |
+| `phone_attestation_biometric_policy` | string | `always`, `paired_devices_skip` or `never`, in any case. Any other value counts as `always` |
+| `phone_auth_time_window_max` | duration | Longest time one user verification may serve further operations. Below 30 seconds every operation is verified. Has no effect while user verification is not required, so set `fido2_always_uv` too |
+| `phone_max_idle_timeout` | duration, 1 to 60 minutes | Longest idle time before the app locks. A shorter user value stays |
+| `phone_lock_on_screen_off` | boolean | `true` makes the app lock when the screen turns off. `false` does not turn the user's setting off |
+| `phone_seal_timeout` | duration or `on_reboot` | Longest time without use before the app seals. Any value also seals the app after a reboot. Must not be shorter than `phone_max_idle_timeout` |
+| `phone_allow_requests_while_locked` | boolean | `true` lets a paired desktop read stored secrets while the app is locked, each read with its own prompt |
+| `user_can_view_audit_log` | boolean | `false` hides the audit log screen |
+
+These fields are read and checked for their type, but the app does not act on
+them: `min_pin_length` (positive integer), `pin_max_attempts` (positive
+integer), `phone_sync_allow_secret_export` (boolean) and every field that starts
+with `lock_` (boolean).
+
+A known field with the wrong type, or a `phone_` field the app does not know,
+makes the app refuse the whole policy. Other unknown fields are ignored.
+
+A policy covers the user's choice and does not overwrite it. In Settings,
+a control for user verification, attestation, new devices, native USB or the TCP
+server that the policy decides is disabled and shows "Set by your organisation".
+
+## Deliver a policy
+
+### Through managed configuration
+
+1. Set `so_key_pin`, `so_key` and `so_policy` for the app.
+2. The app applies the policy the next time it reads the configuration.
+
+With a pin set, the app accepts only the key that matches it. If the stored key
+does not match and `so_key` does, `so_key` replaces the stored key. To update
+the policy, set `so_policy` to a file with a higher `policy_serial`.
+
+After a policy with `next_so_key_spki` applies, set `so_key_pin` and `so_key` to
+the new key together with the next policy. Until then the pin names the old key,
+and managed configuration cannot deliver a policy signed with the new key.
+
+### By file or QR code
+
+The user can import a policy file in Settings under "Organization policy" with
+"Import policy file" or "Scan policy QR", or by opening or sharing the file to
+the app. The app shows the organization, the organization ID, the serial and the
+signing key, and applies the policy after the user confirms.
+
+This works only on a phone that already has an SO key. The first policy must
+come through managed configuration or from a paired desktop.
+
+### From a paired desktop
+
+A paired desktop can send the policy with the `local.setPolicy` method, with the
+text of the policy file in `envelope`. The first policy also needs the SO public
+key in `soKeySpki` (SubjectPublicKeyInfo, DER, in standard base64); a phone that
+already has an SO key ignores it. The phone answers a refused policy with
+`OPERATION_DENIED` and the text "Policy refused:" followed by the reason.
+
+### When a policy is refused
+
+A refused policy changes nothing: the policy in force stays.
+
+| Reason | Cause |
+|---|---|
+| `BAD_FORMAT` | The file, a field or the key is malformed |
+| `BAD_ALG` | `alg` is not `ES256` |
+| `BAD_SIGNATURE` | The signature does not verify |
+| `WRONG_KEY` | The policy is signed with another key than the accepted one |
+| `NO_KEY` | The phone has no SO key and none was delivered |
+| `PIN_MISMATCH` | No available key matches `so_key_pin`, or the pin is malformed |
+| `LOW_SERIAL` | `policy_serial` is not higher than the one in force |
+| `NOT_YET_VALID` | `not_before` is in the future |
+| `EXPIRED` | `expires` has passed |
+| `STORE_UNREADABLE` | The stored policy cannot be read |
+| `STORE_WRITE_FAILED` | The policy could not be stored |
+
+Applied and refused policies are recorded in the
+[audit log](../audit-log/architecture.md).
+
+## Remove a policy
+
+The app has no function to remove a policy. Clearing the managed configuration
+keys leaves the policy in force. To relax a rule, deliver a policy with a higher
+serial that leaves the field out. To remove the policy, clear the app's storage
+or uninstall the app. Both also delete everything else the app stores on the
+phone.
+
+If the stored policy cannot be read, the app applies its strictest rules and
+refuses every new policy. Settings then says that the app's storage must be
+cleared.
+
+## App settings to know
+
+These are the values before a user or a policy changes them.
+
+| Setting | Default | Policy field |
+|---|---|---|
+| Native USB | off | `phone_allow_native_usb` |
+| TCP pairing server | off | `phone_allow_tcp_transport` |
+| Bluetooth LE | allowed, no setting | `phone_allow_ble` |
+| User verification | required, for each operation | `fido2_always_uv`, `phone_auth_time_window_max` |
+| Biometric for attestation | always | `phone_attestation_biometric_policy` |
+| Lock after idle time | 5 minutes (1 to 60) | `phone_max_idle_timeout` |
+| Lock when the screen turns off | on | `phone_lock_on_screen_off` |
+| Seal after time without use | off (1 to 24 hours) | `phone_seal_timeout` |
+| Seal after a reboot | off | `phone_seal_timeout` |
+| Trusted computing | off | none |
+| Require full attestation | off | `attestation_mode` |
+| Require trusted IDevID | off | `attestation_mode` |
+| Trust new devices | on | `pairing_allow_unattestable_devices` |
+| Credential provider | off | none |
+| Automatic trust store bootstrap | on | none |
+| SO PIN and user PIN | not set | none |
+| Failed PIN attempts before lockout | 5 | none |
+| First PIN lockout | 300 seconds, each later one doubles up to 24 hours | none |
+
+The TCP pairing server also stays stopped while USB debugging is off on the
+phone. [App lock](../app-lock/README.md) describes the lock and the seal,
+[USB transport](../usb-transport/architecture.md) native USB,
+[PIN](../pin/architecture.md) the PINs, and
+[trust store bootstrap](../trust-store-bootstrap/architecture.md) the bootstrap
+methods.
+
+## Backup
+
+Android does not back up the app. Its manifest turns backup off, and its data
+extraction rules exclude all app data from cloud backup and from device-to-device
+transfer. After a reinstall or on a new phone the app starts empty, with no keys,
+no pairings, no settings and no policy.
+
+The app can hold encrypted backups that belong to a paired desktop, see
+[desktop backup store](../desktop-backup-store/architecture.md). They are not a
+backup of the phone, and they are deleted with the app's storage.
+
+## App upgrades
+
+The release build has the application ID `com.automatethethings.xkey` and needs
+Android 9 (API 28) or later. Android installs an upgrade over the app only if
+both are signed with the same key; see
+[release signing](../release-signing/architecture.md). The debug build has the
+application ID `com.automatethethings.xkey.debug` and is a separate app with
+separate data.
+
+The build file sets version code 1 and version name 1.0.0, and the release
+workflow does not change them, so these values do not tell two releases apart.
+
+An upgrade keeps the app's storage and its Android Keystore keys: keys,
+pairings, settings, the audit log, and the policy with its SO key and serial.
+The app moves its database to the new format when it first opens it. There is no
+move back to an older format, so an older app cannot open the database of a
+newer one that changed the format.
+
+After an upgrade the app opens locked and reads the managed configuration at its
+next start.
