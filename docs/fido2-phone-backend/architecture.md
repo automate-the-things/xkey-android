@@ -1,45 +1,42 @@
 # FIDO2 phone backend architecture
 
-> Status: reference. Last checked against main on 2026-11-23 (names spot-checked).
-> This page describes how a paired desktop (`xkey fido2 --backend phone`) discovers and uses passkeys held on the phone, and of the phone's CTAP2 BLE authenticator.
+> **Status: REFERENCE** · Scope: phone passkeys as a FIDO2 backend · Last verified: 2026-12-23
+> How a paired desktop (`xkey fido2 --backend phone`) discovers and uses passkeys held on the phone, and how the phone serves the same passkeys as a CTAP2 authenticator over BLE.
 
 ## Overview
 
-The desktop authenticator speaks CTAP2 to the browser; the phone does not parse
-CTAP2 frames. For the phone backend it serves two JSON-RPC methods over the
-paired, Noise-encrypted session (the same `RequestHandler` serves BLE, TCP and
-USB): `local.listFido2Credentials` to discover which passkeys the desktop may
-use for a relying party, and `local.signFido2Assertion` to produce a WebAuthn
-assertion with one of them. Each credential's sharing policy decides whether the
-connected desktop may see and use it. When the request asks for user
-verification, the phone raises a biometric prompt before signing, and the UV
-flag in the signed authenticator data reports only verification that actually
-happened.
+For the phone backend the desktop authenticator speaks CTAP2 to the browser,
+and the phone serves two JSON-RPC methods over the paired, Noise-encrypted
+session (the same `RequestHandler` serves BLE, TCP and USB):
+`local.listFido2Credentials` to discover which passkeys the desktop may use for
+a relying party, and `local.signFido2Assertion` to produce a WebAuthn assertion
+with one of them. Each credential's sharing policy decides whether the
+connected desktop may see and use it. The phone prompts for every assertion,
+and the UV flag in the signed authenticator data reports only verification that
+actually happened.
 
-The phone is also a standard CTAP2 authenticator over BLE (#281): the FIDO
-GATT service 0xFFFD (see [ble-transport](../ble-transport/architecture.md))
-carries authenticatorGetInfo, authenticatorGetAssertion and
-authenticatorMakeCredential to `Ctap2Authenticator`, over the same passkey
-store, sign counter, sharing policy and user verification rules. See
-[CTAP2 over BLE](#ctap2-over-ble). On a Pixel 9 Pro Fold
-(Android 17, API level 37), `Ctap2KeystoreRoundTripTest` passed (1 of 1
-test; the whole `com.automatethethings.xkey.ble.fido` instrumented package,
-1 of 1): MakeCredential, then allowList and discoverable GetAssertion,
-signed with the real AndroidKeyStore key. It has not yet been verified on a
-device against a CTAP2 BLE client.
+The phone is also a CTAP2 authenticator over BLE: the FIDO GATT service 0xFFFD
+(see [ble-transport](../ble-transport/architecture.md)) carries
+authenticatorGetInfo, authenticatorGetAssertion and authenticatorMakeCredential
+to `Ctap2Authenticator`, over the same passkey store, sign counter and sharing
+policy. See [CTAP2 over BLE](#ctap2-over-ble). It is not verified on a device
+against a CTAP2 BLE client.
 
 ## Components
 
 | Class | File | Role |
 |-------|------|------|
-| `RequestHandler` (`handleLocalListFido2Credentials`, `handleLocalSignFido2Assertion`, `canShareKeyWithPeer`) | `app/src/main/kotlin/com/automatethethings/xkey/protocol/Handler.kt` | Serves both RPCs; applies the sharing policy; builds and signs authenticator data |
+| `RequestHandler` (`handleLocalListFido2Credentials`, `handleLocalSignFido2Assertion`, `canShareKeyWithPeer`) | `app/src/main/kotlin/com/automatethethings/xkey/protocol/Handler.kt` | Serves both RPCs; applies the sharing policy; prompts; builds and signs authenticator data |
 | `LocalListFido2CredentialsParams`, `Fido2CredentialInfo`, `LocalListFido2CredentialsResult`, `LocalSignFido2AssertionParams`, `LocalSignFido2AssertionResult` | `app/src/main/kotlin/com/automatethethings/xkey/protocol/Messages.kt` | Wire params and results; `MethodNames.LOCAL_LIST_FIDO2_CREDENTIALS`, `MethodNames.LOCAL_SIGN_FIDO2_ASSERTION` |
-| `KeyDao` (`getFido2ByRpId`, `getByKeyId`, `updateSignCount`) | `app/src/main/kotlin/com/automatethethings/xkey/storage/dao/KeyDao.kt` | Credential lookup and signature counter |
-| `KeySharingPolicyDao` (`isKeySharedWithPeer`) | `app/src/main/kotlin/com/automatethethings/xkey/storage/dao/KeySharingPolicyDao.kt` | Per-peer grants for `SELECTED_PEERS` credentials |
-| `SessionAuthManager` (`isBiometricRequired`, `recordAuthentication`) | `app/src/main/kotlin/com/automatethethings/xkey/auth/SessionAuthManager.kt` | Decides whether this session needs a fresh biometric |
-| `BiometricActivityLauncher` (`requestAuthentication`) | `app/src/main/kotlin/com/automatethethings/xkey/auth/BiometricActivityLauncher.kt` | Raises the biometric prompt from the service |
+| `Fido2WireIds` (`encode`, `resolve`, `wireId`) | `app/src/main/kotlin/com/automatethethings/xkey/protocol/Fido2WireIds.kt` | Converts stored ids to wire bytes and back |
+| `SharePermission` (`canShare`) | `app/src/main/kotlin/com/automatethethings/xkey/protocol/SharePermission.kt` | The sharing decision for both transports |
+| `KeyDao` (`getFido2ByRpId`, `getByKeyId`) | `app/src/main/kotlin/com/automatethethings/xkey/storage/dao/KeyDao.kt` | Credential lookup |
+| `KeySharingPolicyDao` (`isPeerGranted`) | `app/src/main/kotlin/com/automatethethings/xkey/storage/dao/KeySharingPolicyDao.kt` | Per-peer grants for `SELECTED_PEERS` credentials |
+| `PasskeySignCounter` (`next`) | `app/src/main/kotlin/com/automatethethings/xkey/credential/PasskeySignCounter.kt` | The one signature counter for every path that signs with a passkey |
+| `SessionAuthManager` (`recordAuthentication`) | `app/src/main/kotlin/com/automatethethings/xkey/auth/SessionAuthManager.kt` | Records a passed prompt; a recorded approval never replaces the prompt of an assertion |
+| `BiometricActivityLauncher` (`requestAuthentication`, `requestAccountChoice`, `requestCryptoSignatureOnTurn`) | `app/src/main/kotlin/com/automatethethings/xkey/auth/BiometricActivityLauncher.kt` | Raises the prompt from the service |
 | `UserVerificationCompliance` (`enforce`, `flags`) | `app/src/main/kotlin/com/automatethethings/xkey/credential/UserVerificationCompliance.kt` | Refuses a required-UV ceremony that did not verify; computes the authenticator-data flags |
-| `KeystoreManager` (`signWithoutBiometric`) | `app/src/main/kotlin/com/automatethethings/xkey/crypto/KeystoreManager.kt` | Signs with the credential key |
+| `KeystoreManager` (`isPerOperationKey`, `signApproved`, `signApprovedOnTurn`) | `app/src/main/kotlin/com/automatethethings/xkey/crypto/KeystoreManager.kt` | Signs with the credential key |
 | `AuditLogger` (`logFido2Authentication`) | `app/src/main/kotlin/com/automatethethings/xkey/audit/AuditLogger.kt` | Records `AuditOperationType.FIDO2_AUTHENTICATION` |
 
 ## Wire methods served
@@ -70,35 +67,46 @@ step (Keystore alias, counter, audit, log) uses the stored id. Two stored
 passkeys with the same bytes answer `KEY_NOT_FOUND`, as neither is offered
 over BLE.
 
-`userVerificationRequired`. The desktop omits the field when it is false
-(`omitempty`). The phone reads a missing field as `true`, the stricter
-reading, so a desktop that wants no verification is still verified when the
-owner's settings require it.
+`userVerificationRequired`. The phone reads a missing field as `true`, the
+stricter reading.
 
-Sharing policy (`KeyEntity.sharingPolicy`), applied by `canShareKeyWithPeer` to
-both methods:
+Sharing policy (`KeyEntity.sharingPolicy`). `canShareKeyWithPeer` asks
+`SharePermission.canShare` for both methods, which decides on the policy
+`KeyPolicyStore.enforcedPolicy` returns:
 
 | `SharingPolicyType` | Visible to the connected desktop |
 |---------------------|----------------------------------|
 | `PRIVATE` | Never |
 | `ALL_PEERS` | Always |
-| `SELECTED_PEERS` | Only if `KeySharingPolicyDao.isKeySharedWithPeer` grants the connected device's public key; refused when that key is unknown |
+| `SELECTED_PEERS` | Only if `KeySharingPolicyDao.isPeerGranted` finds a grant for the connected device's public key; refused when that key is unknown or its revocation is pending |
+
+A desktop whose access to the passkey is still being withdrawn is refused under
+every policy.
+
+User check. Every assertion takes its own prompt, whether or not the desktop
+requires verification. An approval cached by `SessionAuthManager` never skips
+it. The passkey and the owner's settings (`uvPolicy`, default `REQUIRED`;
+`strictUserVerification`, default `true`) choose the prompt:
+
+| Case | Prompt | Flags |
+|------|--------|-------|
+| The Keystore key needs the user for every use (`KeystoreManager.isPerOperationKey`) | `requestCryptoSignatureOnTurn`: one prompt checks the user and authorizes the signature | UP and UV |
+| Any other key, `uvPolicy` is `UserVerificationPolicy.DISABLED`, and verification is not required or `strictUserVerification` is off | `requestAccountChoice` with the single entry "Confirm": presence only | UP |
+| Otherwise | `requestAuthentication` | UP and UV |
 
 The authenticator data is 37 bytes: `SHA-256(rpId)` (32) `|| flags` (1)
 `|| signCount` (4, big-endian). The signature is over
 `authenticatorData || clientDataHash`, made with SHA256withECDSA, which
-hashes it once (`ApprovedKey.signWebAuthn` passes it unhashed). UP is always
-set, AT never.
+hashes it once (`ApprovedKey.signWebAuthn` passes it unhashed). AT is never
+set.
 
-The passkey provider serves the same passkeys, so both paths take the
-counter from one `PasskeySignCounter`
-(`app/src/main/kotlin/com/automatethethings/xkey/credential/PasskeySignCounter.kt`).
-`next(credentialId)` holds a per-credential mutex shared across the process,
-reads `keys.sign_count` and `credential_metadata.sign_count`, and writes
-max + 1 to both before it returns the value. Stores that disagree continue
-from the larger value. The counter advances before signing, so a failed
-signature leaves a gap. A relying party accepts a gap, and no value is ever
-signed twice. The handler does not write `sign_count` itself.
+The passkey provider serves the same passkeys, so every path takes the counter
+from `PasskeySignCounter`. `next(credentialId)` holds a per-credential mutex
+shared across the process, reads `keys.sign_count` and
+`credential_metadata.sign_count`, and writes max + 1 to both before it returns
+the value. The counter advances before signing, so a failed signature leaves a
+gap and no value is signed twice. For a per-operation key it advances just
+before the prompt shows, so declining that prompt leaves a gap too.
 
 ## Main flow
 
@@ -106,8 +114,7 @@ signed twice. The handler does not write `sign_count` itself.
 sequenceDiagram
     participant Desk as Desktop (xkey fido2 --backend phone)
     participant H as RequestHandler
-    participant DB as KeyDao / KeySharingPolicyDao
-    participant SA as SessionAuthManager
+    participant DB as Key and grant storage
     participant BL as BiometricActivityLauncher
     actor User
     participant KM as KeystoreManager
@@ -118,18 +125,24 @@ sequenceDiagram
     H-->>Desk: {credentials[]}
 
     Desk->>H: local.signFido2Assertion {credentialId, clientDataHash, rpId, userVerificationRequired}
-    H->>DB: getByKeyId(credentialId)
-    H->>H: check keyType FIDO2, rpId match, sharing policy
-    alt userVerificationRequired
-        H->>SA: isBiometricRequired(settings, session)
-        H->>BL: requestAuthentication (notification if locked)
+    H->>DB: getFido2ByRpId(rpId)
+    H->>H: Fido2WireIds.resolve, canShareKeyWithPeer
+    alt per-operation key
+        H->>H: UserVerificationCompliance.enforce
+        H->>H: canShareKeyWithPeer again
+        H->>DB: PasskeySignCounter.next (both stores)
+        H->>KM: signApprovedOnTurn(authData || clientDataHash)
+        KM->>BL: requestCryptoSignatureOnTurn
         User->>BL: biometric
-        H->>SA: recordAuthentication(session)
+    else any other key
+        H->>BL: requestAuthentication, or requestAccountChoice for presence only
+        User->>BL: approval
+        H->>H: UserVerificationCompliance.enforce
+        H->>H: canShareKeyWithPeer again
+        H->>DB: PasskeySignCounter.next (both stores)
+        H->>KM: signApproved(authData || clientDataHash)
     end
-    H->>H: UserVerificationCompliance.enforce
-    H->>DB: PasskeySignCounter.next (both stores)
-    H->>H: authData = rpIdHash || flags || signCount
-    H->>KM: signApproved(authData || clientDataHash) via ApprovedKey.signWebAuthn
+    H->>H: canShareKeyWithPeer again, before release
     H->>H: AuditLogger.logFido2Authentication
     H-->>Desk: {authenticatorData, signature, userHandle, signCount}
 ```
@@ -138,21 +151,17 @@ sequenceDiagram
 
 | Condition | Outcome |
 |-----------|---------|
-| Missing params, `rpId`, `credentialId` or `clientDataHash` | `ProtocolException`, `ErrorCodes.INVALID_PARAMS` |
-| Unknown credential | `ProtocolException`, `ErrorCodes.KEY_NOT_FOUND` |
-| Key is not `KeyTypes.FIDO2`; stored `rpId` differs from the request | `ProtocolException`, `ErrorCodes.KEY_NOT_FOUND` ("Credential not found"): the lookup offers only FIDO2 passkeys of the requested `rpId`, so such a key cannot be named |
-| Sharing policy refuses this peer | `ProtocolException`, `ErrorCodes.OPERATION_DENIED` (list omits the credential instead) |
-| UV required but not performed, with strict user verification on | `UserVerificationRequiredException` from `UserVerificationCompliance.enforce`; `RequestHandler.dispatch` answers `ErrorCodes.BIOMETRIC_FAILED` (-32002) with the exception's message |
-
-When the relying party requires user verification and none was performed, both
-`local.listFido2Credentials` and `local.signFido2Assertion` return
-`ErrorCodes.BIOMETRIC_FAILED`, through the one mapping in
-[`UserVerificationWireError.kt`](../../app/src/main/kotlin/com/automatethethings/xkey/protocol/UserVerificationWireError.kt)
-(only the sign path calls `enforce` today).
-
-If UV is required but `SessionAuthManager` reports no fresh biometric is needed,
-or no `BiometricActivityLauncher` is set, no prompt is shown and the UV flag is
-clear; whether the ceremony then proceeds depends on `strictUserVerification`.
+| Missing params, `rpId`, `credentialId` or `clientDataHash`; `credentialId` empty or not standard padded base64 | `ErrorCodes.INVALID_PARAMS` (-32602) |
+| No FIDO2 passkey of the requested `rpId` has that id, or its key is not in the Keystore | `ErrorCodes.KEY_NOT_FOUND` (-32000) |
+| Sharing policy refuses this peer, before the prompt or after it | `ErrorCodes.OPERATION_DENIED` (-32011) (list omits the credential instead) |
+| The passkey changed while the prompt was open | `ErrorCodes.OPERATION_DENIED` |
+| No `BiometricActivityLauncher` is set | `ErrorCodes.OPERATION_DENIED`; nothing is signed and the counter does not move |
+| The user cancels the prompt | `ErrorCodes.USER_CANCELLED` |
+| Biometric lockout | `ErrorCodes.BIOMETRIC_LOCKOUT` |
+| The prompt fails, or no biometric is enrolled | `ErrorCodes.BIOMETRIC_FAILED` (-32002) |
+| UV required but not performed, with strict user verification on | `UserVerificationRequiredException` from `UserVerificationCompliance.enforce`, answered as `ErrorCodes.BIOMETRIC_FAILED` by [`UserVerificationWireError`](../../app/src/main/kotlin/com/automatethethings/xkey/protocol/UserVerificationWireError.kt) |
+| The app is sealed | `ErrorCodes.OPERATION_DENIED` |
+| Trusted computing requires attestation and the desktop is not onboarded | `ErrorCodes.DEVICE_ATTESTATION_REQUIRED` |
 
 ## CTAP2 over BLE
 
@@ -160,56 +169,69 @@ clear; whether the ceremony then proceeds depends on `strictUserVerification`.
 
 | Class | File | Role |
 |-------|------|------|
-| `FidoGattServer`, `BiometricFidoUserPrompt` | `app/src/main/kotlin/com/automatethethings/xkey/ble/fido/FidoGattServer.kt` | The 0xFFFD GATT service; the phone's biometric or device-credential prompt |
+| `FidoGattServer`, `BiometricFidoUserPrompt` | `app/src/main/kotlin/com/automatethethings/xkey/ble/fido/FidoGattServer.kt` | The 0xFFFD GATT service; the phone's strong-biometric prompt (no device credential) |
 | `FidoBleSession` | `app/src/main/kotlin/com/automatethethings/xkey/ble/fido/FidoBleSession.kt` | One client's request loop: PING, MSG, CANCEL, KEEPALIVE |
 | `FidoBle`, `FidoBleReassembler` | `app/src/main/kotlin/com/automatethethings/xkey/ble/fido/FidoBleFraming.kt` | CMD/CONT framing |
-| `Ctap2Authenticator` | `app/src/main/kotlin/com/automatethethings/xkey/ble/fido/Ctap2Authenticator.kt` | The one choke point: parses the three commands, refuses, prompts, builds authenticator data |
+| `Ctap2Requests` | `app/src/main/kotlin/com/automatethethings/xkey/ble/fido/Ctap2Requests.kt` | Parses and validates the requests |
+| `Ctap2Authenticator` | `app/src/main/kotlin/com/automatethethings/xkey/ble/fido/Ctap2Authenticator.kt` | Serves the three commands: refuses, prompts, builds authenticator data |
 | `AndroidFidoCredentialBackend` | `app/src/main/kotlin/com/automatethethings/xkey/ble/fido/AndroidFidoCredentialBackend.kt` | Passkeys by sharing policy, `PasskeySignCounter`, Keystore signing and key creation |
+| `FidoKeyRows` (`passkey`) | `app/src/main/kotlin/com/automatethethings/xkey/ble/fido/FidoKeyRows.kt` | Builds the `keys` row of a new passkey |
+| `PendingKeyDeletions` | `app/src/main/kotlin/com/automatethethings/xkey/ble/fido/PendingKeyDeletions.kt` | Records Keystore keys that are left to delete |
 | `CborEncoder.encode`, `CborDecoder` | `app/src/main/kotlin/com/automatethethings/xkey/crypto/CborEncoder.kt` | Canonical CTAP2 CBOR; the decoder refuses indefinite lengths, tags, duplicate keys, trailing bytes, nesting over 8 and invalid UTF-8 |
 
 ### Commands
 
 | Command | Behaviour |
 |---------|-----------|
-| authenticatorGetInfo (0x04) | versions `FIDO_2_0`; AAGUID all zeros (as the passkey provider); options `rk`, `up`, `uv` (a strong biometric is enrolled: the prompt accepts nothing else), `plat` false, no `clientPin`; maxMsgSize 1024; transports `ble`; algorithms ES256 |
-| authenticatorGetAssertion (0x02) | the first passkey in the allowList, or without one the discoverable passkey the sharing policy shows (with several, the owner picks the account on the phone); prompt; counter from `PasskeySignCounter`; `authData \|\| clientDataHash` signed once with SHA256withECDSA in Keystore (never pre-hashed); a per-operation passkey signs behind a prompt bound to that signature; returns credential, authData, signature, user id |
-| authenticatorMakeCredential (0x01) | ES256 only; prompt; a new Keystore P-256 key (not auth-bound, as on the JSON-RPC path, since the prompt gates every use); stored in `keys`, then `credential_metadata`, with sign count 0; any failure or cancellation deletes the metadata, the key row and the Keystore key; attestation `none` with AT set |
+| authenticatorGetInfo (0x04) | versions `FIDO_2_0`; AAGUID all zeros (as the passkey provider); options `rk`, `up`, `uv` (a strong biometric is enrolled), `plat` false, no `clientPin`; maxMsgSize 1024; transports `ble`; algorithms ES256 |
+| authenticatorGetAssertion (0x02) | the first stored passkey that the allowList names, or without an allowList the discoverable passkey the sharing policy shows (with several, the owner picks the account on the phone); prompt; counter from `PasskeySignCounter`; `authData \|\| clientDataHash` signed once with SHA256withECDSA in Keystore (never pre-hashed); returns credential, authData, signature, user id |
+| authenticatorMakeCredential (0x01) | ES256 only; prompt; a random 32-byte credential id; a new Keystore P-256 key (not auth-bound: the prompt gates every use), in StrongBox when available, else the TEE; stored as `ALL_PEERS` with sign count 0; attestation `none` with AT set |
 
 The BLE client is not a paired desktop and has no Noise static key, so
 `SharePermission.canShare(entity, null)` decides: `ALL_PEERS` passkeys are
-offered, `PRIVATE` and `SELECTED_PEERS` never. The policy is read again just
-before signing, so a passkey made private while its prompt was open is
-refused (CTAP2_ERR_NO_CREDENTIALS) before the counter moves. A passkey made
-over BLE is stored as `ALL_PEERS` so that client can use it again; paired
-desktops see it too.
+offered, `PRIVATE` and `SELECTED_PEERS` never. Only ES256 passkeys whose
+Keystore key exists are offered. A passkey made over BLE is stored as
+`ALL_PEERS` so that client can use it again; paired desktops see it too.
 
-A passkey's stored key ID is never rewritten. The ID a BLE client sees is the
-stored ID's bytes when it is base64 (URL-safe or standard, padded or not),
-else its UTF-8 bytes; one lookup (`offered`) maps that wire ID back to the
-stored ID for the counter and Keystore, for listing and signing alike.
+Credential ids on the wire follow the `Fido2WireIds` rule in
+[Wire methods served](#wire-methods-served). The stored id is never rewritten.
+
+The policy is read again around every signature. A passkey that is gone or no
+longer shared when signing starts answers CTAP2_ERR_NO_CREDENTIALS, before the
+counter moves. One that changes later, up to the release of the signature,
+answers CTAP2_ERR_OPERATION_DENIED.
 
 Every GetAssertion and MakeCredential prompts on the phone, so UP and UV are
-set only by a prompt the user passed. On a locked phone both prompts take the
-path the JSON-RPC approvals take: shown over the lock screen, with a
-notification that opens that request's own prompt, taken down when it ends.
-The sharing policy is checked once more after every signature and before it
-is released: a passkey made private, narrowed or deleted while its prompt was
-up answers CTAP2_ERR_OPERATION_DENIED.
+set only by a prompt the user passed. After it, a passkey whose Keystore key
+needs the user for every use signs behind a second prompt bound to that
+signature, and a time-window key whose window has closed prompts again. On a
+locked phone each prompt shows over the lock screen, with a notification that opens
+that request's own prompt and is taken down when it ends.
 
 With no allowList and more than one discoverable passkey the policy shows
-for the RP, the owner picks the account on the phone before anything signs:
-one list screen shows every account in order, each named by display name
-and user name ("Alice (alice)") as plain text, with the RP as subtitle and a
-Cancel button. Tapping one picks it; Cancel, back or dismissing the list
-declines (CTAP2_ERR_OPERATION_DENIED). The list takes its turn in the same
-prompt queue as every approval, shows over the lock screen with its own
-notification on a locked phone, and goes away if the client cancels. It
-verifies nobody: the usual user check prompt follows the choice. A single
-passkey, or an allowList, needs no choice.
+for the RP, one list screen shows every account in order, each named by display
+name and user name ("Alice (alice)") as plain text, with the RP as subtitle and
+a Cancel button. Cancel, back or dismissing the list declines
+(CTAP2_ERR_OPERATION_DENIED). The list takes its turn in the same prompt queue
+as every approval, shows over the lock screen with its own notification on a
+locked phone, and goes away if the client cancels. It verifies nobody: the
+usual user check prompt follows the choice.
 
-The 0xFFFD service sits beside the xkey service. Every FIDO characteristic
-needs an encrypted, MITM-protected link, and fidoServiceRevisionBitfield
-accepts only the FIDO2 revision.
+MakeCredential writes the `keys` row and the `credential_metadata` row in one
+transaction (`KeyDao.completePasskeyRegistration`). A failure or cancellation
+before the commit writes neither row and deletes the new Keystore key; a key
+that cannot be deleted is recorded in `PendingKeyDeletions` and tried again at a
+later registration. A cancellation after the commit does not undo it. A
+discoverable registration replaces the discoverable passkeys of the same
+account (same `rpId` and user handle) that BLE clients can see.
+
+While the app is sealed, every request answers CTAP2_ERR_OPERATION_DENIED
+without a prompt.
+
+The 0xFFFD service runs on its own GATT server beside the xkey service.
+Control point writes, the fidoStatus subscription and both service values need
+an encrypted, MITM-protected link, and fidoServiceRevisionBitfield accepts only
+the FIDO2 revision.
 
 fidoControlPointLength is per client: min(512, ATT MTU − 3), 20 until the
 client negotiates a larger MTU; longer control point writes are refused.
@@ -244,7 +266,12 @@ response carries only the public COSE key and signatures.
 | MakeCredential with `up` false | CTAP2_ERR_INVALID_OPTION (0x2C) |
 | MakeCredential without ES256 | CTAP2_ERR_UNSUPPORTED_ALGORITHM (0x26) |
 | excludeList names a passkey the client may see | CTAP2_ERR_CREDENTIAL_EXCLUDED (0x19), after the prompt |
-| Malformed CBOR / wrong types / missing parameters | CTAP2_ERR_INVALID_CBOR, CBOR_UNEXPECTED_TYPE, MISSING_PARAMETER |
+| Malformed CBOR | CTAP2_ERR_INVALID_CBOR (0x12) |
+| A value of the wrong type | CTAP2_ERR_CBOR_UNEXPECTED_TYPE (0x11) |
+| A missing parameter | CTAP2_ERR_MISSING_PARAMETER (0x14) |
+| Empty `rpId`; user handle empty or over 64 bytes; credential id empty or over 1023 bytes; clientDataHash not 32 bytes | CTAP2_ERR_INVALID_LENGTH (0x03) |
+| MakeCredential refused by enterprise policy (`EnterprisePolicyGate`) | CTAP2_ERR_OPERATION_DENIED |
+| The app is sealed | CTAP2_ERR_OPERATION_DENIED |
 | Client sends CANCEL, even before the request starts | CTAP2_ERR_KEEPALIVE_CANCEL (0x2D), exactly one response per MSG |
 | Request fails unexpectedly | CTAP2_ERR_OTHER (0x7F) |
 | Request frames stop before the message is whole (3 s) | ERROR ERR_REQ_TIMEOUT (0x05); the partial message is dropped |
@@ -254,15 +281,11 @@ response carries only the public COSE key and signatures.
 | Passkey no longer shared (or gone) once it has signed | CTAP2_ERR_OPERATION_DENIED, signature dropped |
 | MSG while another, even a cancelled one still unwinding, is in flight | BLE ERROR frame (ERR_BUSY) |
 | Client lets 96 notification frames queue unsent | BLE ERROR frame (ERR_OTHER), queue dropped, session closed |
-| Any other command | CTAP1_ERR_INVALID_COMMAND |
+| Any other command | CTAP1_ERR_INVALID_COMMAND (0x01) |
 
 Not implemented: clientPin, authenticatorGetNextAssertion,
 credential management, extensions, U2F, and silent (`up` false)
 assertions.
-
-Done on a device: `Ctap2KeystoreRoundTripTest` passed on a Pixel 9 Pro Fold
-(Android 17, API level 37), 1 of 1 test. Left: check on a device against a
-CTAP2 BLE client and against `xkey fido2 --backend phone`.
 
 ## Tests
 
@@ -284,6 +307,18 @@ CTAP2 BLE client and against `xkey fido2 --backend phone`.
 | `app/src/test/kotlin/com/automatethethings/xkey/protocol/ProtocolConstantsTest.kt` | Method name constants |
 | `app/src/test/kotlin/com/automatethethings/xkey/protocol/UserVerificationWireErrorTest.kt` | Missing user verification answers `BIOMETRIC_FAILED` on both methods |
 | `app/src/test/kotlin/com/automatethethings/xkey/protocol/Fido2WireEncodingTest.kt` | Listed `credentialId` and `userId` decode as standard padded base64 to the stored bytes, a non-base64 stored id as its UTF-8 bytes; the listed id signs and `userHandle` decodes the same way; a non-standard id answers `INVALID_PARAMS`, an unknown one `KEY_NOT_FOUND`; the raw stored id and an id two passkeys share do not sign; a passkey of another `rpId` and a non-FIDO2 key with the same bytes answer `KEY_NOT_FOUND`; a source scan keeps the device test's listing reads in its wire-ID helpers |
+| `app/src/test/kotlin/com/automatethethings/xkey/protocol/Fido2AssertionUserCheckTest.kt` | Every assertion prompts, also inside an approved session; presence only with verification turned off; the key-bound prompt; a cancelled prompt or no launcher signs nothing |
+| `app/src/test/kotlin/com/automatethethings/xkey/protocol/Fido2AssertionUserCheckBypassTest.kt` | A source scan: flags, enforcement, prompts and signing of an assertion happen in one function, which reads no cached approval |
+| `app/src/test/kotlin/com/automatethethings/xkey/protocol/PostPromptSharingRecheckTest.kt` | A passkey made private, or whose grant is withdrawn, while the prompt is open is refused |
+| `app/src/test/kotlin/com/automatethethings/xkey/credential/PasskeySignCounterTest.kt` | The counter rises across both paths and concurrent use, writes both stores, continues from the larger value |
+| `app/src/test/kotlin/com/automatethethings/xkey/ble/fido/Ctap2RequestsTest.kt` | Each field of both requests: missing, wrong type, invalid length, ignored unknown keys |
+| `app/src/test/kotlin/com/automatethethings/xkey/ble/fido/Ctap2RequestValidationTest.kt` | A malformed request is refused before any prompt or lookup |
+| `app/src/test/kotlin/com/automatethethings/xkey/ble/fido/Ctap2MalformedMessageTest.kt` | Malformed CBOR answers CTAP2_ERR_INVALID_CBOR and the session serves the next request |
+| `app/src/test/kotlin/com/automatethethings/xkey/ble/fido/FidoGattServerLifecycleTest.kt` | A stop or destroy during start leaves no server open |
+| `app/src/test/kotlin/com/automatethethings/xkey/ble/fido/FidoGattServerSealTest.kt` | A sealed app denies each request without a prompt |
+| `app/src/test/kotlin/com/automatethethings/xkey/ble/fido/PasskeyReplacedWhileSigningTest.kt` | A passkey recreated while its assertion waits yields no assertion |
+| `app/src/test/kotlin/com/automatethethings/xkey/ble/fido/IncompleteRegistrationTest.kt` | A registration that stops part way leaves no visible row |
+| `app/src/test/kotlin/com/automatethethings/xkey/ble/fido/PendingKeyDeletionsTest.kt` | Recorded deletions survive a new instance and go once forgotten |
 
 ## Related features
 

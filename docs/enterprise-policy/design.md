@@ -1,7 +1,10 @@
 # Enterprise policy design
 
-> **Status: PLANNED** · Last verified: 2026-12-02
-> One signed security-officer policy file for the xkey desktop and this app: how it is signed, delivered, pinned and applied, what it locks, and the transport defaults it can lock. No implementation starts until testing of the current code is complete.
+> **Status: REFERENCE** · Scope: how the enterprise policy is signed, delivered, pinned and applied, and what it locks · Last verified: 2026-12-23
+
+The phone side of the signed policy is built: the envelope check, the store,
+the three carriers, the locks and the TCP gate. Desktop work is named as such.
+The [work items](README.md) link each part to its SPEC.md row.
 
 ## Summary
 
@@ -13,20 +16,19 @@ ways: Android managed configuration from an EMM, an import by the user, or a
 push from a paired desktop. Each route is only a carrier: the phone trusts the
 signature, never the route.
 
-Today the app has no enterprise layer. There is no `RestrictionsManager`,
-`app_restrictions` resource, `DevicePolicyManager` use or SO concept in
-`app/src/main`. Every policy-like setting is user-owned:
+The policy sits over these user settings. The user's stored choice is kept, and
+the policy decides the value in force:
 
 | Setting | File |
 |---|---|
 | `UserVerificationPolicy`, `BiometricAuthMode`, `AttestationBiometricPolicy`, `AuthTimeWindow` | `app/src/main/kotlin/com/automatethethings/xkey/settings/BiometricSettings.kt` |
-| `requireFullAttestation`, `requireTrustedIDevID`, `trustNewDevices` and the DEFAULT, PERMISSIVE and STRICT presets | `app/src/main/kotlin/com/automatethethings/xkey/settings/TrustedComputingSettings.kt` |
+| `requireFullAttestation`, `requireTrustedIDevID`, `trustNewDevices` and the `DEFAULT`, `PERMISSIVE` and `STRICT` presets | `app/src/main/kotlin/com/automatethethings/xkey/settings/TrustedComputingSettings.kt` |
 | Per-key sharing policy | [key-sharing](../key-sharing/architecture.md) |
 | Native USB and TCP transports | `app/src/main/kotlin/com/automatethethings/xkey/usb/UsbHsmSettings.kt` |
 
-Backup is already off: `android:allowBackup="false"` and
-`android:fullBackupContent="false"` (`app/src/main/AndroidManifest.xml:56,58`),
-and the data extraction rules exclude every domain.
+Backup is off: `android:allowBackup="false"` and
+`android:fullBackupContent="false"` (`app/src/main/AndroidManifest.xml`), and
+the data extraction rules exclude every domain.
 
 ## The desktop today
 
@@ -46,74 +48,126 @@ That design does not carry over to a phone:
 - There is no anti-rollback: an old file with its old HMAC still verifies.
 - There is no import: each machine is provisioned by hand.
 
-So there is no signed SO file the phone could reuse, and one is defined here
-(E1), on the desktop first. The desktop keeps its PIN-keyed sealing as its
-local at-rest check: `xkey policy import <file>` verifies the signature, then
-seals the section as it does today (or replaces the HMAC), with no SO PIN and
-no wizard run per machine.
+So the phone does not reuse the desktop's sealed section. It takes the signed
+file defined here (E1). Signing and importing that file on the desktop is
+desktop work: the desktop keeps its PIN-keyed sealing as its local at-rest
+check, and `xkey policy import <file>` is to verify the signature, then seal
+the section as it does today (or replace the HMAC), with no SO PIN and no
+wizard run per machine.
 
 ## Signed policy envelope (E1)
 
 ```
-{ "payload": <canonical JSON of the policy section>,
+{ "payload": <the policy section>,
   "alg": "ES256", "kid": <SO key id>, "sig": <signature> }
 ```
 
-- The payload is the canonical JSON of the shared `policy:` block, plus
-  `policy_serial` (a monotonic integer, distinct from the schema
-  `policy_version`), `org_id`, `not_before`, `expires` and the `phone_*`
-  fields below.
-- `alg` is ES256: ECDSA P-256 with SHA-256. The SO key may be held on a
-  hardware security key, in a phone's StrongBox or on the key server.
-- The desktop gains `xkey policy sign` and `xkey policy import`.
+- The payload is the shared `policy:` block, plus `policy_serial` (a monotonic
+  integer, distinct from the schema `policy_version`), `org_id`, `not_before`,
+  `expires` and the `phone_*` fields below. The phone requires
+  `policy_version`, `policy_serial`, `org_id`, `not_before` and `expires`; the
+  two times are RFC 3339 UTC, and `expires` is after `not_before`.
+  `organization_name` and `next_so_key_spki` are optional.
+- The signature covers the RFC 8785 canonical JSON of the payload. The phone
+  makes the canonical form itself, so the payload in the file may be laid out
+  freely.
+- `alg` is ES256: ECDSA P-256 with SHA-256. `sig` is the unpadded base64url of
+  the 64-byte `r || s`. The SO key may be held on a hardware security key, in a
+  phone's StrongBox or on the key server.
+- `kid` is the hex SHA-256 of the SO key's SubjectPublicKeyInfo (SPKI).
+- A policy file is at most 65536 bytes of UTF-8.
+- The phone parses and verifies the envelope with `PolicyEnvelope`,
+  `PolicyPayload`, `CanonicalJson` and `PolicySignature` (`policy/`) and
+  `PolicyEnvelopeVerifier` (`enterprise/`).
+- The commands `xkey policy sign` and `xkey policy import` are desktop work.
 
 ## Pinning, downgrade and removal
 
 - **Pin at first import.** The first policy the phone accepts pins its SO
-  public key. A managed-configuration `so_key_pin` (SHA-256 of the SO key's
-  SubjectPublicKeyInfo), when present, is used instead and beats
-  trust-on-first-use.
+  public key. The file names its signer only by `kid`, so the carrier must also
+  bring the key; without it the first import is refused `NO_KEY`. A
+  managed-configuration `so_key_pin` (SHA-256 of the SO key's SPKI), when
+  present, is used instead and beats trust-on-first-use.
 - **Monotonic serial.** Every later policy must verify under the pinned key
   and carry a `policy_serial` greater than the stored one. A lower or equal
-  serial is refused, so an old policy can never be replayed.
+  serial is refused, so an old policy can never be replayed. The exact bytes
+  already in force are reported as unchanged and are not stored again.
+- **Validity.** A policy is refused before `not_before` and from `expires` on.
+  A policy already applied stays in force after it expires.
 - **Key rotation.** A policy signed by the current SO key may name the next
-  one; the phone moves its pin only through such a policy.
-- **Storage.** The pin, the serial and the applied policy live in app-private
-  storage sealed by a Keystore-wrapped key.
+  one in `next_so_key_spki` (unpadded base64url of a P-256 SPKI); the phone
+  then moves its pin to it. The only other way to move the pin is a managed
+  configuration whose `so_key_pin` names another key and whose `so_key` brings
+  that key, with a policy signed by it.
+- **Storage.** The pin, the serial and the applied policy live in the
+  app-private file `enterprise_policy.bin`, sealed with AES-256-GCM under an
+  Android Keystore key. The file is separate from the app lock's seal, so the
+  policy is in force while the app is sealed.
+- **Unreadable store.** A stored policy that cannot be read counts as in force
+  with the strictest values, not as absent. New policies are refused
+  `STORE_UNREADABLE`.
 - **Removal.** Only by wiping the app (clear data or uninstall), which also
   destroys every Keystore key the app holds. A user cannot drop to personal
   mode and keep the keys, which is stronger than the desktop, where deleting
   the HMAC file keeps them.
-- **Audit.** Every apply and every refusal (bad signature, wrong key, low
-  serial, expired) is an [audit-log](../audit-log/architecture.md) event.
+- **Audit.** Every apply, key rotation, pin replacement and refused policy is
+  an [audit-log](../audit-log/architecture.md) event.
+
+A refusal has one reason (`RefusalReason`):
+
+| Reason | Meaning |
+|---|---|
+| `BAD_FORMAT` | Not a policy file, or a payload the phone cannot read |
+| `BAD_ALG` | `alg` is not `ES256` |
+| `BAD_SIGNATURE` | The signature does not verify |
+| `WRONG_KEY` | `kid` does not name the trusted key |
+| `NO_KEY` | No key is pinned and none was brought |
+| `LOW_SERIAL` | The serial is not above the stored one |
+| `NOT_YET_VALID`, `EXPIRED` | Outside `not_before` to `expires` |
+| `PIN_MISMATCH` | The key does not match `so_key_pin`, or `so_key_pin` is malformed |
+| `STORE_UNREADABLE`, `STORE_WRITE_FAILED` | The stored policy cannot be read, or the new one cannot be saved |
 
 ## Delivery routes (E4, E5)
 
 | Route | Carrier | Notes |
 |---|---|---|
-| Managed configuration | `RestrictionsManager` string keys `so_policy` and optional `so_key_pin`, declared in `app_restrictions.xml` | Needs an EMM whose device policy controller is the device or profile owner; the app enrols nothing itself. Absent on unmanaged phones |
-| User import | A file from the Share sheet, or a QR code | Works on any phone, verifiable offline |
+| Managed configuration | `RestrictionsManager` string keys `so_policy`, optional `so_key_pin` (64 hex characters) and optional `so_key` (the SO key's SPKI DER in standard base64), declared in `app/src/main/res/xml/app_restrictions.xml` | Read at start and on every change. `so_key` is needed for the first import. Removing `so_policy` clears nothing. Needs an EMM whose device policy controller is the device or profile owner; the app enrols nothing itself. Absent on unmanaged phones |
+| User import | A file from the Share sheet or from "Import policy file" in Settings, or a QR code from "Scan policy QR" | Shows the organization, serial and signing key, and applies on confirmation. Brings no key, so it works on a phone that already has a pinned SO key and is refused `NO_KEY` on any other. Verifiable offline |
 | Desktop push | `local.setPolicy` over the paired Noise session | Convenient for desktop-led fleets; the desktop is not a trust root, it only forwards the signed file |
 
 All three hand the same bytes to one verifier (E3). A route that delivers an
 unsigned or wrongly signed policy changes nothing.
 
+`local.setPolicy` takes `envelope` (the file as a string) and an optional
+`soKeySpki` (the SO key's SPKI DER in standard base64), which counts only while
+no key is pinned.
+
+| Outcome | Answer |
+|---|---|
+| Applied | `applied` true, `policySerial`, `keyRotated` |
+| Already in force | `applied` false, `unchanged` true, `policySerial` |
+| Refused | Error `OPERATION_DENIED`, "Policy refused: " and the reason |
+| Bad parameters | Error `INVALID_PARAMS` |
+| Peer not paired | Error `PAIRING_REQUIRED` |
+
 ## What it locks
 
 Each phone field has a `lock_*` partner where the user would otherwise choose.
-When a field is locked, the matching Settings control shows the enforced value
-and is disabled.
+The phone needs no `lock_*` key to apply a field. When a field is locked, the
+matching Settings control shows the enforced value, is disabled and carries
+the line "Set by your organisation". A refused write or operation throws
+`PolicyLockedException` and is audited; over the wire it is `OPERATION_DENIED`.
 
 | Area | Fields | Effect on the phone |
 |---|---|---|
-| Transports | `phone_allow_tcp_transport`, `phone_allow_native_usb`, `phone_allow_ble` | `false` forces the transport off and hides its switch |
-| Algorithms | `phone_allowed_key_algorithms`, `phone_require_strongbox` | Key creation refuses other algorithms; StrongBox required also refuses exportable symmetric keys |
-| Attestation | `attestation_mode`, `pairing_allow_unattestable_devices` | Mapped to `requireFullAttestation` and `requireTrustedIDevID`; pairing refuses unattestable desktops when false |
-| User verification | `fido2_always_uv`, `phone_attestation_biometric_policy`, `phone_auth_time_window_max` | `fido2_always_uv` sets `UserVerificationPolicy.REQUIRED`; the time window is capped |
-| PIN | `min_pin_length`, `pin_max_attempts` | Applied to the `local.pin*` family |
-| Backup and export | `phone_allow_desktop_backup`, `phone_allow_key_export`, `phone_allowed_sharing_policies` | Refuses backup storage, export, or sharing policies outside the list |
-| Sync | `phone_sync_allow_secret_export`, `lock_phone_sync_policy` (desktop), `phone_allow_store_sync` (phone) | Store sync off when not allowed |
-| Audit | `user_can_view_audit_log` | Hides the audit screen |
+| Transports | `phone_allow_tcp_transport`, `phone_allow_native_usb`, `phone_allow_ble` | `false` forces the transport off and disables its switch; BLE has no switch, and `false` stops its advertising |
+| Algorithms | `phone_allowed_key_algorithms`, `phone_require_strongbox` | Key creation refuses other algorithms; names are compared without case, `-` or `_`. StrongBox required refuses every new key outside StrongBox, so also software and exportable keys |
+| Attestation | `attestation_mode`, `pairing_allow_unattestable_devices` | `attestation_mode` turns `requireFullAttestation` and `requireTrustedIDevID` on, unless it is `auto`, `software` or empty. `pairing_allow_unattestable_devices` `false` turns `trustNewDevices` off. What each setting refuses is in [trusted-computing-enrollment](../trusted-computing-enrollment/architecture.md) |
+| User verification | `fido2_always_uv`, `phone_attestation_biometric_policy`, `phone_auth_time_window_max` | `fido2_always_uv` `true` sets `UserVerificationPolicy.REQUIRED`; `phone_attestation_biometric_policy` sets `AttestationBiometricPolicy` (`paired_devices_skip`, `never`, any other value is `ALWAYS`); the time window is capped |
+| PIN | `min_pin_length`, `pin_max_attempts` | PIN rules meant for the `local.pin*` family |
+| Backup and export | `phone_allow_desktop_backup`, `phone_allow_key_export`, `phone_allowed_sharing_policies` | Refuses backup storage, export and the creation of exportable keys, or sharing policies outside the list; `PRIVATE` is always allowed |
+| Sync | `phone_sync_allow_secret_export`, `lock_phone_sync_policy` (desktop), `phone_allow_store_sync` (phone) | `phone_allow_store_sync` `false` turns store sync off |
+| Audit | `user_can_view_audit_log` | `false` hides the audit log |
 | Verified boot | `phone_trusted_boot_keys` | See below |
 | App lock | `phone_max_idle_timeout`, `phone_seal_timeout`, `phone_lock_on_screen_off`, `phone_allow_requests_while_locked` | See [app-lock](../app-lock/design.md) (L4) |
 
@@ -124,9 +178,14 @@ the operating system. Stock Android reports `VERIFIED`. An alternate operating
 system such as GrapheneOS, installed with a locked bootloader and its own
 verified-boot key, reports `SELF_SIGNED`. The policy field
 `phone_trusted_boot_keys` lists the SHA-256 digests of the boot keys the SO
-accepts. A `SELF_SIGNED` state is accepted only when the attestation reports a
-locked bootloader and the reported boot key is in the list; an unlocked
-bootloader is never accepted. With the list empty only `VERIFIED` passes.
+accepts, each as 64 hex characters. A `SELF_SIGNED` state is accepted only when
+the attestation reports a locked bootloader and the reported boot key is in the
+list; an unlocked bootloader is never accepted. With the list empty only
+`VERIFIED` passes. With the field not set there is no restriction.
+
+The phone checks its own boot state when a desktop calls `local.attestDevice`,
+and answers `ATTESTATION_FAILED` when the state is not accepted
+(`BootStateGate`).
 
 ## One YAML block for both sides
 
@@ -137,6 +196,8 @@ policy:
   policy_version: 2
   policy_serial: 17
   org_id: example-org
+  not_before: "2030-01-01T00:00:00Z"
+  expires: "2031-01-01T00:00:00Z"
   organization_name: Example Org
   min_pin_length: 8
   pin_max_attempts: 5
@@ -151,13 +212,18 @@ policy:
   phone_max_idle_timeout: 5m
 ```
 
-The desktop ignores the `phone_*` fields. The phone ignores desktop-only fields
-(`allowed_backends`, `storage_type`, `extension_*`, `api_explorer_*`). Shared
-fields such as the PIN rules, `fido2_always_uv` and `attestation_mode` apply on
-both. The phone refuses a policy with an unknown `phone_*` field, because a
+The desktop is to ignore the `phone_*` fields. The phone ignores desktop-only
+fields (`allowed_backends`, `storage_type`, `extension_*`, `api_explorer_*`).
+Shared fields such as the PIN rules, `fido2_always_uv` and `attestation_mode`
+are meant for both. The phone refuses a policy with an unknown `phone_*` field, because a
 restriction it cannot enforce must not pass as applied; other unknown fields
-are ignored on both sides, so either side can add its own fields first. E2 keeps the two parsers in step: one golden fixture, parsed by a unit
-test in each repository.
+are ignored on both sides, so either side can add its own fields first.
+Durations are hours, minutes and seconds in that order, such as `5m`, `30s` or
+`1h30m`; zero is refused.
+
+E2 keeps the two parsers in step: one golden fixture, parsed by a unit test in
+each repository. The phone has the fixture and its test,
+`PolicyGoldenFixtureTest`; the desktop's copy and test are desktop work.
 
 The fixture is `app/src/test/resources/enterprise-policy/golden-policy.json`:
 the canonical JSON (RFC 8785) of a payload that sets every phone and shared
@@ -170,23 +236,21 @@ repositories with the new hash.
 
 ### TCP over adb: off by default on both sides
 
-- The setting defaults to false:
-  `app/src/main/kotlin/com/automatethethings/xkey/usb/UsbHsmSettings.kt:70-71`.
-- Only two things write it: the user's "TCP Pairing (ADB)" switch in the
-  Developer Options section of Settings
-  (`app/src/main/kotlin/com/automatethethings/xkey/ui/SettingsActivity.kt:1631`),
-  and instrumentation helpers that run only in the device test suites
-  (`app/src/androidTest/kotlin/com/automatethethings/xkey/e2e/TcpHsmSettingEnabler.kt:54`,
-  `app/src/androidTest/kotlin/com/automatethethings/xkey/tcp/EnableTcpPairingHelper.kt:50`).
-  There is no debug source set, first-run code or build config field that
-  turns it on.
+- The setting defaults to false: `tcpHsmEnabled` in
+  `app/src/main/kotlin/com/automatethethings/xkey/usb/UsbHsmSettings.kt`.
+- In the app only the user's "TCP Pairing (ADB)" switch writes it, under
+  Developer Options in Settings
+  (`app/src/main/kotlin/com/automatethethings/xkey/ui/SettingsActivity.kt`).
+  Device tests under `app/src/androidTest` write it too, for example
+  `TcpHsmSettingEnabler` and `EnableTcpPairingHelper`. There is no debug source
+  set, first-run code or build config field that turns it on.
 - A backup or device transfer cannot restore it as true, since backup is off
   (above).
 - The service applies the setting, together with USB debugging, on start and
   on every change of either (`observeTcpTransport`,
-  `app/src/main/kotlin/com/automatethethings/xkey/ble/XKeyGattService.kt:937`),
+  `app/src/main/kotlin/com/automatethethings/xkey/ble/XKeyGattService.kt`),
   and the server binds loopback only
-  (`app/src/main/kotlin/com/automatethethings/xkey/tcp/TcpHsmServer.kt:158`),
+  (`app/src/main/kotlin/com/automatethethings/xkey/tcp/TcpHsmServer.kt`),
   reachable from a desktop only through `adb forward`.
 - The desktop never runs adb itself. Its TCP pairing transport is used only by
   its development conformance probe, which does not ship, and its relay
@@ -198,23 +262,28 @@ only while the setting is on and `Settings.Global.ADB_ENABLED` is 1
 a missing or unreadable value is off). USB debugging turned off stops a
 running server whatever the setting says, and turned back on restarts it when
 the setting is on. The setting stays the user's choice: the gate never writes
-it, and the switch keeps showing it. Every enable is an audit event; a gate
-refusal is not (one log line per transition). Every start and stop goes
-through one serialized entry, and the service stops the server as it is
-destroyed. T2 makes the desktop side explicit: a
+it, and the switch keeps showing it. Every change of the setting is an audit
+event; a gate refusal is not (one log line per transition). A policy with
+`phone_allow_tcp_transport` `false` keeps the server off. Every start and stop
+goes through one serialized entry, and the service stops the server as it is
+destroyed.
+
+T2 is planned desktop work that makes the desktop side explicit: a
 `phone.tcp_transport_enabled` key (default false) or an `--enable-tcp` flag is
-required, with `phone_allow_tcp_transport` and `lock_phone_transport_policy`
-in the policy. Nothing flips a default, because nothing is on today.
+to be required, with `phone_allow_tcp_transport` and
+`lock_phone_transport_policy` in the policy. No default changes.
 
 ### Native USB: off by default, the supported cable transport
 
 The phone side is complete ([usb-transport](../usb-transport/architecture.md)):
 the accessory is ignored unless Native USB Mode is on
-(`app/src/main/kotlin/com/automatethethings/xkey/ble/XKeyGattService.kt:787`),
+(`app/src/main/kotlin/com/automatethethings/xkey/ble/XKeyGattService.kt`),
 and it needs no adb or developer option. The desktop's AOA host and its Noise
 transport exist in its SDK, but the desktop CLI does not use them yet.
 
-For an end-to-end live run (U1 to U3):
+An end-to-end live run (U1 to U3) is planned. U1 and U3 are desktop work; the
+procedure and the results table for U2 are in
+[live-run](../usb-transport/live-run.md). It needs:
 
 1. A host driver: a USB mode of the desktop conformance probe, built with USB
    support, running the same checks as its TCP mode (U1).
@@ -232,19 +301,29 @@ For an end-to-end live run (U1 to U3):
 
 | Component | Role |
 |---|---|
-| `PolicyEnvelopeVerifier` | Parses the envelope, checks ES256 over the canonical payload, `kid`, the pinned key, serial, `not_before` and `expires` |
-| `EnterprisePolicyStore` | Holds the pin, serial and applied policy under a Keystore-wrapped key; exposes the effective policy as a flow |
-| `PolicySource` | One interface per carrier: managed configuration, user import, desktop push |
+| `PolicyEnvelopeVerifier` | Checks the format, `alg`, `kid`, the ES256 signature over the canonical payload, the trusted key, the serial, `not_before` and `expires` |
+| `EnterprisePolicyStore` | Holds the pin, serial and applied policy under a Keystore key; exposes the effective policy as a flow (`None`, `Unreadable` or `Applied`) |
+| `PolicyIntake` | The one path from every carrier to the store; refuses what is not a policy file |
+| `ManagedConfigPolicySource`, `ManagedConfigWatcher` | The managed configuration carrier |
+| `PolicyImportActivity`, `EnterprisePolicySection.kt` | The user import carrier: preview and confirmation, and the Settings card |
+| `DesktopPushPolicySource` | The desktop push carrier; implements `PolicySource` and records the pushing desktop in the audit entry |
 | Settings enforcement | Each settings repository reads the effective policy and refuses writes to a locked field |
-| Audit events | Apply, refuse and rotate events |
+| `EnterprisePolicyGate` | The locks on key creation, sharing, export, store sync and desktop backup |
+| `BootStateGate` | The trusted verified-boot keys |
+| Audit events | Apply, refuse, rotate and pin replacement events |
+
+The components are in
+`app/src/main/kotlin/com/automatethethings/xkey/enterprise/`, except the two
+import screens, which are in `ui/`. The payload parser is in `policy/`.
 
 ## Testing
 
 - Never set device owner or profile owner, and never do domain enrolment, on a
   personal phone.
-- Managed configuration is covered by unit tests that inject a restrictions
-  `Bundle` behind the `PolicySource` interface; an emulator-only test DPC job
+- Managed configuration is covered by unit tests that pass a restrictions
+  `Bundle` to `ManagedConfigPolicySource`; an emulator-only test DPC job
   is added only if it is ever needed.
-- Live device tests use only user import, with a throwaway SO test key.
+- Device tests use user import (`PolicyImportFlowTest`) and desktop push
+  (`TcpSetPolicyTest`), with a throwaway SO test key.
 - Envelope tests cover a good signature, a wrong key, a tampered payload, a
   lower serial, an expired policy and a key rotation.

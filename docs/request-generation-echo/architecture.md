@@ -1,7 +1,7 @@
 # Request generation echo architecture
 
-> **Status: REFERENCE** · Last verified: 2026-11-23
-> How the phone copies a request's top-level `generation` into every response it sends. This is the phone half of the go-xkms#128 change.
+> **Status: REFERENCE** · Last verified: 2026-12-23
+> How the phone copies a request's top-level `generation` into its response. This is the phone half of the go-xkms#128 change.
 
 ## Summary
 
@@ -16,39 +16,44 @@ The value is read from the message text by `readGeneration`, not from a parsed
 written back as a `Long` when it fits, otherwise as a `BigInteger`, so the
 digits round-trip exactly up to `18446744073709551615`.
 
-Each path applies the echo in one place; method handlers do not. The places
-are `RequestHandler.handleRequest` for every method the shared handler serves,
+Method handlers do not apply the echo. The code that routes a request does:
+`RequestHandler.handleRequest` for every method the shared handler serves,
 `StreamPairingSession.routeTransportMethod` for the USB-only store families,
-and each refusal a transport builds itself before routing.
+and each place where a transport builds an answer itself. One transport answer
+carries no generation; see [Errors and refusals](#errors-and-refusals).
 
 ## Components
 
-Paths are relative to ``.
+Paths are relative to `app/src/main/kotlin/com/automatethethings/xkey/`.
 
 | Component | File | Role |
 |-----------|------|------|
 | `Request.generation`, `Request.fromJson` | `protocol/Messages.kt` | `generation: ULong?`; `fromJson` fills it from `readGeneration(json)` |
-| `Response.generation`, `Response.success` / `Response.error` | same file | Optional `generation` argument; `toJsonString` writes it only when non-null. `BleClient` imports it as `ProtocolResponse` |
+| `Response.generation`, `Response.success` / `Response.error` | same file | Optional `generation` argument; `toJsonString` writes it only when non-null. The transports import `Response` as `ProtocolResponse` |
 | `readGeneration`, `GENERATION_KEY` | same file | Walks the top-level members with a `JSONTokener` and returns the `generation` literal if it matches `0` or `[1-9][0-9]*` and fits a `ULong`; otherwise null |
-| `RequestHandler.handleRequest` / `handleRawRequest` | `protocol/Handler.kt` | `dispatch(request).copy(generation = request.generation)`; a request that fails to parse still gets `readGeneration(json)` on its error |
-| `BidirectionalMessageRouter` | `remote/BidirectionalMessageRouter.kt` | Passes inbound requests to `RequestHandler.handleRawRequest` |
-| `StreamPairingSession.routeTransportMethod`, `rejectUnpaired`, `handlePairingConfirm`, `confirmAlreadyPaired` | `transport/StreamPairingSession.kt` | USB/TCP: echo on the store families, on `PAIRING_REQUIRED`, and on `pairing.confirm` answers |
-| `GattServer.rejectUnpaired`, `handlePairingConfirmIfNeeded` | `ble/GattServer.kt` | BLE GATT: the same refusals and `pairing.confirm` answers |
+| `RequestHandler.handleRequest` / `handleRawRequest` | `protocol/Handler.kt` | `dispatch(request).copy(generation = request.generation)`; a request that `Request.fromJson` refuses still gets `readGeneration(json)` on its error |
+| `BidirectionalMessageRouter.processMessage` | `remote/BidirectionalMessageRouter.kt` | Parses the message as JSON, then passes inbound requests to `RequestHandler.handleRawRequest` |
+| `StreamPairingSession.routeTransportMethod` | `transport/StreamPairingSession.kt` | USB: echo on the answers of `PasswordStoreMethods` and `SealStoreMethods`, and on the refusal while the app is locked |
+| `StreamPairingSession.rejectUnpaired`, `handlePairingConfirm`, `refuseRepeatedConfirm` | same file | USB and TCP: echo on `PAIRING_REQUIRED` and on `pairing.confirm` answers |
+| `StreamPairingSession.deniedReply`, `fitOneFrame` | same file | USB and TCP: echo on the error sent in place of a reply that was refused or is too large for one frame |
+| `confirmAlreadyPaired` | same file | Top-level function: the `pairing.confirm` answer on a confirmed session, for USB, TCP and BLE GATT |
+| `GattServer.rejectUnpaired`, `handlePairingConfirmIfNeeded`, `deniedReply` | `ble/GattServer.kt` | BLE GATT: the same refusals and `pairing.confirm` answers |
 | `BleClient.dispatchInboundRequest` | `ble/BleClient.kt` | Phone-initiated sessions: echo on its own refusals |
 | `FrameBudget.GENERATION_RESERVE` | `usb/FrameBudget.kt` | Reserves `,"generation":18446744073709551615` in `RESULT_BUDGET` so a USB store result still fits one frame |
 
 ## Wire methods and Android entry points
 
-- No method of its own. The member applies to every JSON-RPC request on every
+- No method of its own. The member applies to JSON-RPC requests on every
   transport: BLE GATT, TCP, USB and phone-initiated BLE sessions.
 - Request: `{"id":7,"generation":42,"method":"...","params":{...}}`.
   Response: `{"id":7,"generation":42,"result":{...}}` or with `error`.
 - Only the top-level member counts; a `generation` inside `params` is not the
   request's.
-- No code that sets `generation` on the phone's own outbound `remote.*`
-  requests was found in `remote/`.
+- The phone does not set `generation` on its own outbound requests.
 
 ## Main flow
+
+The flow on a session the desktop opened:
 
 ```mermaid
 sequenceDiagram
@@ -58,49 +63,81 @@ sequenceDiagram
     participant RH as RequestHandler
 
     Desk->>SPS: encrypted {"id":7,"generation":42,"method":...}
-    alt not yet paired
+    alt not yet paired, not pairing.confirm
         SPS-->>Desk: PAIRING_REQUIRED, generation = readGeneration(text)
+    else pairing.confirm
+        SPS-->>Desk: result or PAIRING_REJECTED, generation = readGeneration(text)
     else USB store family
-        SPS->>SPS: routeTransportMethod: family.handle(request).copy(generation)
+        SPS->>SPS: routeTransportMethod: family.handle(request), then copy(generation)
         SPS-->>Desk: response with generation 42
     else every other method
         SPS->>Router: processMessage(plaintext)
         Router->>RH: handleRawRequest(plaintext)
         RH->>RH: Request.fromJson (readGeneration)
         RH->>RH: dispatch(request).copy(generation = request.generation)
-        RH-->>SPS: {"id":7,"generation":42,...}
+        RH-->>Router: {"id":7,"generation":42,...}
+        Router-->>SPS: the same bytes
         SPS-->>Desk: encrypted response
     end
 ```
 
+On a phone-initiated session `BleClient.dispatchInboundRequest` passes
+`local.attestDevice` to `RequestHandler.handleRawRequest` without the router
+and refuses every other method itself.
+
 ## Errors and refusals
 
-- A request that does not parse: the error has `id` 0 and still carries the
-  generation if it can be read. A message malformed only after the
+- A `generation` that is a string or null, is negative, has a sign, a leading
+  zero, a fraction or an exponent, or is above the uint64 range is treated as
+  absent.
+- `handleRawRequest` answers a request it cannot parse with an error that
+  carries the generation if it can be read, and the request's `id`, or a null
+  `id` when that cannot be read. A message malformed only after the
   `generation` member keeps it; one malformed before it, or text that is not
   JSON, gets an error without one.
-- A `generation` that is negative, has a sign, a leading zero, a fraction, an
-  exponent, or is above the uint64 range is treated as absent.
-- Refusals echo it too: `PAIRING_REQUIRED` (-32051), `PAIRING_REJECTED`
-  (-32017), `METHOD_NOT_FOUND` (-32601) and `INTERNAL_ERROR` (-32603) from
+- `BidirectionalMessageRouter.processMessage` throws on text that is not valid
+  JSON, so on a paired session such text does not reach `handleRawRequest`.
+  `GattServer` then answers `INTERNAL_ERROR` through
+  `RequestHandler.createErrorResponse(id, code, message)`, which takes no
+  generation and builds a response without one. A USB or TCP session ends
+  without an answer.
+- Before pairing, a message that is not valid JSON or has no `method` gets no
+  answer.
+- Refusals that echo the generation: `PAIRING_REQUIRED` (-32051),
+  `PAIRING_REJECTED` (-32017), `OPERATION_DENIED` (-32011) for a USB store
+  method while the app is locked and for a reply whose key sharing permission
+  was revoked before it was sent, `INTERNAL_ERROR` (-32603) for a USB or TCP
+  reply over one frame, `METHOD_NOT_FOUND` (-32601) and `INTERNAL_ERROR` from
   `BleClient`, and every handler error.
-- `RequestHandler.createErrorResponse(id, code, message)` takes no generation
-  and builds a response without one.
 - `FrameBudget` keeps the reserve for every response, whether or not the
   request sent a generation.
 
 ## Tests
 
-- JVM: `GenerationEchoTest`
-  (`app/src/test/kotlin/com/automatethethings/xkey/protocol/`): success and
-  error paths, `0`, `Long.MAX_VALUE` and the largest uint64, a generation after
-  `params`, inside `params`, a missing id, truncated and malformed text, and
-  `readGeneration` itself. `FrameBudgetTest`
-  (`app/src/test/kotlin/com/automatethethings/xkey/usb/`): the reserve and the
-  frame budget with the widest generation.
+JVM tests, under `app/src/test/kotlin/com/automatethethings/xkey/`:
+
+- `protocol/GenerationEchoTest.kt`: success and error paths, `0`,
+  `Long.MAX_VALUE` and the largest uint64, a generation after `params`, inside
+  `params`, a missing id, truncated and malformed text, and `readGeneration`
+  itself.
+- `transport/StreamGenerationEchoTest.kt`: `PAIRING_REQUIRED`,
+  `pairing.confirm` answers and transport methods on a stream session.
+- `transport/StreamOversizedReplyTest.kt`: the error for a reply over one
+  frame.
+- `ble/GattServerGenerationEchoTest.kt`: `PAIRING_REQUIRED` and
+  `pairing.confirm` answers over BLE GATT.
+- `ble/BleClientGenerationEchoTest.kt`: the refusals on a phone-initiated
+  session.
+- `usb/FrameBudgetTest.kt`: the reserve and the frame budget with the widest
+  generation.
+
+Instrumented test:
+`app/src/androidTest/kotlin/com/automatethethings/xkey/e2e/ProtocolIntegrationTest.kt`
+checks the echo on several method families, on errors and across the uint64
+range.
 
 ## Related features
 
-- [usb-transport](../usb-transport/architecture.md) and [tcp-pairing](../tcp-pairing/architecture.md): the stream sessions and USB store families that echo it.
+- [usb-transport](../usb-transport/architecture.md) and [tcp-pairing](../tcp-pairing/architecture.md): the stream sessions and the USB store families.
 - [phone-initiated-pairing](../phone-initiated-pairing/architecture.md): `BleClient` refusals.
 - [device-attestation](../device-attestation/architecture.md): `local.attestDevice` answers carry it like any method.
