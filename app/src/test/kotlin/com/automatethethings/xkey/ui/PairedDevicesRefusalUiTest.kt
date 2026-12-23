@@ -52,7 +52,7 @@ import org.robolectric.annotation.Config
  * which is the user's way to the reason.
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34], application = Application::class, qualifiers = "w411dp-h1600dp")
+@Config(sdk = [36], application = Application::class, qualifiers = "w411dp-h1600dp")
 class PairedDevicesRefusalUiTest {
 
     private companion object {
