@@ -1,7 +1,9 @@
 # App lock
 
-> **Status: REFERENCE** · Last verified: 2026-12-23
-> App lock and seal for the phone: the app opens locked, locks again when idle, on screen-off and on demand, and can be sealed so that it serves nothing until the user unseals it.
+> **Status: REFERENCE** · Scope: app lock and seal on the phone · Last verified: 2026-12-23
+
+The app opens locked. It locks again when idle, on screen-off and on demand,
+and can be sealed so that it serves nothing until the user unseals it.
 
 - [design.md](design.md): the lock and seal states, what each hides, wipes and
   refuses, how paired-desktop requests behave while locked, and the policy
