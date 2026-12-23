@@ -22,6 +22,7 @@ import org.json.JSONObject
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.IOException
+import java.security.GeneralSecurityException
 import java.security.KeyStore
 import java.security.MessageDigest
 import java.security.cert.CertPathValidator
@@ -214,6 +215,35 @@ public class TrustStoreRepository(
     }
 
     /**
+     * The path to validate below [anchors] for the sent chain [certs].
+     *
+     * The validator looks for the anchor that issued the last certificate, so
+     * a trusted intermediate that is itself sent last must not be in the path.
+     * It is dropped when it is one of the anchors, byte for byte. A last
+     * certificate that an anchor did issue, as every root did itself, validates
+     * where it is and stays, with its extensions checked. The path is never
+     * emptied.
+     */
+    private fun pathBelowAnchor(
+        certs: List<X509Certificate>,
+        anchors: List<X509Certificate>
+    ): List<X509Certificate> {
+        val last = certs.last()
+        if (certs.size == 1 || anchors.none { it.encoded.contentEquals(last.encoded) }) return certs
+        return if (anchors.any { issued(it, last) }) certs else certs.dropLast(1)
+    }
+
+    /** Whether [issuer] is the certificate [cert] names as its issuer and signed it. */
+    private fun issued(issuer: X509Certificate, cert: X509Certificate): Boolean =
+        issuer.subjectX500Principal == cert.issuerX500Principal &&
+            try {
+                cert.verify(issuer.publicKey)
+                true
+            } catch (e: GeneralSecurityException) {
+                false
+            }
+
+    /**
      * Verify an IDevID certificate chain. A stored certificate anchors it only
      * when [canAnchor] accepts it; with no such certificate the result is
      * [VerificationResult.NoTrustAnchors].
@@ -266,7 +296,9 @@ public class TrustStoreRepository(
                     isRevocationEnabled = false
                 }
 
-                val certPath = certFactory.generateCertPath(certs)
+                val certPath = certFactory.generateCertPath(
+                    pathBelowAnchor(certs, trustAnchors.map { it.trustedCert })
+                )
                 CertPathValidator.getInstance("PKIX").validate(certPath, pkixParams)
 
                 VerificationResult.Valid(determineTrustLevel(certs))
