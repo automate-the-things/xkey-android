@@ -1,9 +1,6 @@
 # Key sharing architecture
 
-> **Status: REFERENCE** · Last verified: 2026-12-23
-> This page describes how a key's sharing policy is stored and enforced, and how
-> the phone sends keys to a paired desktop. The full Room schema is in
-> [hardware-backed keys](../hardware-backed-keys/architecture.md#data-model).
+> **Status: REFERENCE** · Scope: how a key's sharing policy is stored and enforced, and how the phone sends keys to a paired desktop · Last verified: 2026-12-23
 
 Source paths on this page are relative to
 `app/src/main/kotlin/com/automatethethings/xkey/` unless they start with `app/`.
@@ -74,6 +71,25 @@ peer's pairing:
 | (primary key) | `key_id, peer_public_key_hex` | Yes | Policy lookup |
 | `index_key_sharing_policies_key_id` | `key_id` | No | All grants for a key |
 | `index_key_sharing_policies_peer_public_key_hex` | `peer_public_key_hex` | No | All keys granted to a peer |
+
+### Schema version and migrations
+
+The sharing tables are in the xKey Room database (`storage/XKeyDatabase.kt`,
+schema version 16). These migrations concern them:
+
+- `MIGRATION_3_4` adds `keys.sharing_policy` (default `PRIVATE`), sets it to
+  `ALL_PEERS` for keys marked `shareable`, and creates `key_sharing_policies`.
+- `MIGRATION_12_13` adds `keys.policy_revision` and the trigger that only lets
+  it move forward.
+- `migration14To15` creates `key_policies`, which holds one row of policy state
+  per key: the stored policy, a narrowing whose write failed, the denial
+  enforced until the next policy write, and whether the key's grants must still
+  be deleted.
+
+The full schema is in
+[hardware-backed keys](../hardware-backed-keys/architecture.md#data-model), and all
+migrations are listed in its
+[migration history](../hardware-backed-keys/architecture.md#migration-history).
 
 ### Audit
 
