@@ -211,14 +211,22 @@ class AttestationHelper(
  * challenge and verifies the answer, and records what it came to with
  * [recordDesktopAttestation]. The pairing the record is for is read before
  * [exchange] starts, so an answer never reaches a pairing made while the
- * desktop was being asked. Every path that attests a desktop goes through here.
+ * desktop was being asked. When it cannot be read, nothing could be stored, so
+ * the desktop is not asked and the result is a failure that says so. Every
+ * path that attests a desktop goes through here.
  */
 suspend fun attestPairedDesktop(
     repository: PairedDeviceRepository?,
     publicKeyHex: String,
     exchange: suspend () -> AttestationHelper.AttestationResult
 ): AttestationHelper.AttestationResult {
-    val pairing = repository?.pairingGeneration(publicKeyHex)
+    val pairing = try {
+        repository?.pairingGeneration(publicKeyHex)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        return storeFailure("the pairing records could not be read", e)
+    }
     return recordDesktopAttestation(repository, publicKeyHex, pairing, exchange())
 }
 
@@ -228,7 +236,9 @@ suspend fun attestPairedDesktop(
  * attestation came to: [outcome] itself, or a
  * [AttestationHelper.AttestationResult.Failure] when a verified outcome could
  * not be stored because there is no [repository], or because [pairing], the
- * generation read before the desktop was asked, is not its current pairing.
+ * generation read before the desktop was asked, is not its current pairing, or
+ * because the store refused the write. A store that throws is a failure here
+ * and not an error of the connection the answer came over.
  *
  * Recording refreshes the device's attestation time, which key use can be
  * gated on, so a not-verified answer or a failure records nothing. What is
@@ -250,13 +260,19 @@ fun recordDesktopAttestation(
             "the attestation could not be stored: the pairing records are not available"
         )
     }
-    val stored = repository.updateDeviceAttestation(
-        publicKeyHex = publicKeyHex,
-        pairing = pairing,
-        bootHashHex = outcome.pcrDigestHex,
-        securityLevel = "hardware",
-        bootStateVerified = false
-    )
+    val stored = try {
+        repository.updateDeviceAttestation(
+            publicKeyHex = publicKeyHex,
+            pairing = pairing,
+            bootHashHex = outcome.pcrDigestHex,
+            securityLevel = "hardware",
+            bootStateVerified = false
+        )
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        return storeFailure("the pairing records could not be updated", e)
+    }
     return if (stored) {
         outcome
     } else {
@@ -264,6 +280,13 @@ fun recordDesktopAttestation(
             "the attestation could not be stored: the desktop was paired again or is no longer paired"
         )
     }
+}
+
+/** Logs only what kind of error it was: a store's message can quote what is stored. */
+private fun storeFailure(what: String, e: Exception): AttestationHelper.AttestationResult.Failure {
+    val kinds = generateSequence<Throwable>(e) { it.cause }.take(4).joinToString(" from ") { it.javaClass.name }
+    Log.e("AttestationHelper", "Attestation not stored, $what: $kinds")
+    return AttestationHelper.AttestationResult.Failure("the attestation could not be stored: $what")
 }
 
 /**

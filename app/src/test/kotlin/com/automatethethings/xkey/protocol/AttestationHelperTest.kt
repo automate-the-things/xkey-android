@@ -646,6 +646,78 @@ class AttestationHelperTest : DesktopQuotes() {
         assertNull(repository.getDevice("aa")!!.lastAttestationTime)
     }
 
+    @Test
+    fun `a store that throws on a verified answer is a storage failure`() = runTest {
+        val prefs = InMemorySharedPreferences()
+        val failing = FailingPreferences(prefs)
+        val repository = pairedRepository(failing)
+        for (failure in listOf<FailingPreferences.() -> Unit>({ failStrings = true }, { failEdits = true })) {
+            respondWith { nonce -> tpmResult(nonce).also { failing.failure() } }
+
+            val outcome = attestPairedDesktop(repository, "aa") { helper.requestLaptopAttestation(client) }
+
+            assertEquals(notUpdated, outcome)
+            assertNull(PairedDeviceRepository(prefs).getDevice("aa")!!.lastAttestationTime)
+            failing.failStrings = false
+            failing.failEdits = false
+        }
+    }
+
+    @Test
+    fun `a store that throws before the challenge is a storage failure and sends none`() = runTest {
+        val failing = FailingPreferences()
+        val repository = pairedRepository(failing)
+        failing.failSets = true
+        respondWith { tpmResult(it) }
+
+        val outcome = attestPairedDesktop(repository, "aa") { helper.requestLaptopAttestation(client) }
+
+        assertEquals(
+            AttestationHelper.AttestationResult.Failure(
+                "the attestation could not be stored: the pairing records could not be read"
+            ),
+            outcome
+        )
+        assertTrue("no challenge is sent", sentRequests.isEmpty())
+    }
+
+    @Test
+    fun `a store error is logged by its kind alone`() {
+        val lines = mutableListOf<String>()
+        every { Log.e(any(), capture(lines)) } returns 0
+        val repository = mockk<PairedDeviceRepository>()
+        every { repository.updateDeviceAttestation(any(), any(), any(), any(), any(), any()) } throws
+            SecurityException("record of aa", IllegalStateException("secret"))
+
+        assertEquals(notUpdated, recordDesktopAttestation(repository, "aa", 0L, verified))
+
+        assertEquals(
+            listOf(
+                "Attestation not stored, the pairing records could not be updated: " +
+                    "java.lang.SecurityException from java.lang.IllegalStateException"
+            ),
+            lines
+        )
+    }
+
+    @Test
+    fun `cancellation in the store is passed on, not reported as a storage failure`() = runTest {
+        val repository = mockk<PairedDeviceRepository>()
+        val cancelled = CancellationException("screen closed")
+        every { repository.pairingGeneration(any()) } throws cancelled
+        every { repository.updateDeviceAttestation(any(), any(), any(), any(), any(), any()) } throws cancelled
+
+        val reading = runCatching { attestPairedDesktop(repository, "aa") { verified } }.exceptionOrNull()
+        val writing = runCatching { recordDesktopAttestation(repository, "aa", 0L, verified) }.exceptionOrNull()
+
+        assertTrue("$reading", reading is CancellationException)
+        assertTrue("$writing", writing is CancellationException)
+    }
+
+    private val notUpdated = AttestationHelper.AttestationResult.Failure(
+        "the attestation could not be stored: the pairing records could not be updated"
+    )
+
     private val notThisPairing = AttestationHelper.AttestationResult.Failure(
         "the attestation could not be stored: the desktop was paired again or is no longer paired"
     )
@@ -979,6 +1051,21 @@ class DesktopAttestationServiceTest : DesktopQuotes() {
     }
 
     @Test
+    fun `a store that throws on a verified answer, or before the challenge, is a storage failure`() = runBlocking {
+        val failing = FailingPreferences(prefs)
+        setField("pairedDeviceRepository", PairedDeviceRepository(failing))
+        answerWith { nonce -> tpmResult(nonce).also { failing.failEdits = true } }
+
+        assertStoreFailure(service.attestDesktop(peer))
+        assertEquals("the challenge was sent", 1, sender.sent.size)
+
+        failing.failSets = true
+        assertStoreFailure(service.attestDesktop(peer))
+        assertEquals("no challenge is sent", 1, sender.sent.size)
+        assertNull(storedDevice().lastAttestationTime)
+    }
+
+    @Test
     fun `a cancelled attestation is cancelled, not a failure`() = runBlocking {
         sender.neverReply()
         var outcome: AttestationHelper.AttestationResult? = null
@@ -1007,6 +1094,30 @@ class DesktopAttestationServiceTest : DesktopQuotes() {
 
     private fun setField(name: String, value: Any?) =
         XKeyGattService::class.java.getDeclaredField(name).apply { isAccessible = true }.set(service, value)
+}
+
+/** Preferences that throw when told to, as encrypted ones do when their key is lost. */
+private class FailingPreferences(
+    private val stored: SharedPreferences = InMemorySharedPreferences()
+) : SharedPreferences by stored {
+    var failStrings = false
+    var failSets = false
+    var failEdits = false
+
+    override fun getString(key: String, defValue: String?): String? {
+        if (failStrings) throw SecurityException("could not decrypt")
+        return stored.getString(key, defValue)
+    }
+
+    override fun getStringSet(key: String, defValues: Set<String>?): Set<String>? {
+        if (failSets) throw SecurityException("could not decrypt")
+        return stored.getStringSet(key, defValues)
+    }
+
+    override fun edit(): SharedPreferences.Editor {
+        if (failEdits) throw SecurityException("could not encrypt")
+        return stored.edit()
+    }
 }
 
 /** The keys, certificates and quotes of a desktop that attests itself with a TPM. */
