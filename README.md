@@ -6,11 +6,10 @@ and in the TEE otherwise. The desktop never holds them: it sends a request over
 an encrypted pairing session, you confirm with a fingerprint or face unlock on
 the phone, and the phone sends back a signature, a decrypted block or a code.
 
-The desktop side is the `xkey` CLI and the `xkmsd` daemon from go-xkms. `xkey`
-pairs with the phone (`xkey device pair`), and `xkmsd` can use a paired phone as
-a key backend (`BackendType "phone"`). The two projects share a wire protocol,
-not code: `go-xkms/xkey/pkg/pairing` is the desktop half and this app is the
-phone half. A change to one side has to be made on the other by hand.
+The desktop side is the `xkey` CLI from the go-xkey repository. `xkey` pairs with
+the phone (`xkey device pair`). The two projects share a wire protocol, not code:
+`pkg/pairing` in go-xkey is the desktop half and this app is the phone half. A
+change to one side has to be made on the other by hand.
 
 The phone also works on its own. It is a passkey provider for Android apps and
 browsers, an OATH authenticator, a password manager, and it signs, encrypts and
@@ -51,15 +50,16 @@ StrongBox and then fail to generate a key in it; in that case the key is made
 in the TEE instead, unless the caller asked for StrongBox only. Each key records
 where it ended up (`software`, `tee` or `strongbox`, the `securityLevel` on the
 wire), read from the key's own `KeyInfo` rather than from what was requested.
-A key is kept in software only when its material is meant to leave the phone,
-such as an exportable symmetric key the desktop asks for.
+Two kinds of key are kept in software: symmetric keys the desktop asks for as
+exportable, and post-quantum (ML-DSA) keys that are not made in Keystore.
 
-**Biometrics.** Prompts and auth-bound keys accept Class 3 (`BIOMETRIC_STRONG`)
-biometrics only. Class 2 face unlock on many phones does not qualify. The
-passkey screens also accept the device PIN, pattern or password
-(`DEVICE_CREDENTIAL`). A phone with no strong biometric enrolled can still run
-the app with user verification set to Disabled, but it cannot create auth-bound
-keys.
+**Biometrics.** Requests from the desktop and the keys bound to them accept
+Class 3 (`BIOMETRIC_STRONG`) biometrics only. Class 2 face unlock does not
+qualify. The app unlock prompt, the Audit Log and the passkey screens also accept
+the device PIN, pattern or password (`DEVICE_CREDENTIAL`), and unsealing the app
+accepts only that. A phone with no strong biometric enrolled can still run the
+app with user verification turned off, but it cannot create keys that need a
+Class 3 biometric.
 
 **USB.** Native USB uses Android Open Accessory: the desktop is the USB host and
 the phone is the accessory. No ADB is involved.
@@ -70,7 +70,8 @@ versus TEE for keys.
 
 ## Installing
 
-There is no store listing. Build the debug APK and install it over ADB:
+There is no published release and no store listing. Build the debug APK and
+install it over ADB:
 
 ```bash
 make install    # builds, then adb install -r app/build/outputs/apk/debug/app-debug.apk
@@ -93,7 +94,8 @@ the app is in the background will not show.
 Every transport runs the same protocol: a short identity exchange, then a
 `Noise_XX_25519_ChaChaPoly_SHA256` handshake, then JSON-RPC 2.0 inside the Noise
 session. The first time a desktop connects, the phone shows a pairing dialog and
-nothing happens until you approve it. Paired desktops are listed under Paired
+nothing happens until you approve it. With Trust New Devices turned off in
+Settings, a new desktop is refused. Paired desktops are listed under Paired
 Devices, where you can revoke them.
 
 **Bluetooth.** Turn on the BLE switch on the home screen. A foreground service
@@ -113,8 +115,11 @@ are served over USB only.
 
 **TCP, for development.** TCP Pairing (ADB) in Settings starts a server on
 loopback port 8444. It exists for emulators and the end-to-end suites: forward
-the port with `adb forward tcp:8444 tcp:8444` and point the desktop at it. It
-needs ADB enabled on the phone, which is why it is not the production path.
+the port with `adb forward tcp:8444 tcp:8444` and point the desktop at it. The
+server stays stopped while USB debugging is off on the phone. The desktop has its
+TCP transport off by default: turn it on with the key
+`phone.tcp_transport_enabled`, or with `--enable-tcp` on the commands that have
+the flag.
 
 ## Features
 
@@ -122,25 +127,41 @@ Each feature has a folder under `docs/` with the detail.
 
 **Hardware-backed keys.** The `local.*` crypto methods generate, sign, decrypt,
 encrypt, run ECDH and HMAC, and report key info and attestation. The algorithms
-are ES256, ES384, ES512, RS256, RS384, RS512, AES-128, AES-256, HMAC-SHA256 and
-HMAC-SHA512. Keys are managed from the Keys screen.
+are ES256, ES384, ES512, RS256, RS384, RS512, AES-128, AES-192, AES-256,
+HMAC-SHA256, HMAC-SHA384, HMAC-SHA512, ML-DSA-44, ML-DSA-65, ML-DSA-87 and, on
+Android 13 (API 33) and later, EdDSA. Keys are managed from the Key
+Management screen.
 [docs/hardware-backed-keys](docs/hardware-backed-keys/architecture.md),
-[docs/exportable-symmetric-keys](docs/exportable-symmetric-keys/architecture.md)
+[docs/exportable-symmetric-keys](docs/exportable-symmetric-keys/architecture.md),
+[docs/pqc-keys](docs/pqc-keys/architecture.md)
 
 **Key sharing.** A key's public half can be shared with a paired desktop, and
-exportable symmetric keys can be shared or synced. Each key has a per-desktop
-sharing policy set from its detail screen. Private halves of hardware keys never
-leave the phone. [docs/key-sharing](docs/key-sharing/architecture.md)
+exportable symmetric keys can be shared or synced. The detail screen of a FIDO2 key
+sets which paired desktops may use it: none, all or selected ones. Private halves
+of hardware keys never leave the phone. [docs/key-sharing](docs/key-sharing/architecture.md)
 
 **User verification.** Settings chooses when the phone asks for a biometric:
 per operation, once per time window, or once per session. A session is one
 connection: a desktop approved in that mode stays approved while its
 connection is up, even with the app in the background or closed, and a
-disconnect clears the approvals. User verification can also be turned off for phones without an
-enrolled biometric. [docs/user-verification](docs/user-verification/architecture.md),
+disconnect clears the approvals. User verification can also be turned off for
+phones without an enrolled biometric.
+[docs/user-verification](docs/user-verification/architecture.md),
 [docs/fido2-built-in-uv](docs/fido2-built-in-uv/architecture.md)
 
-**Passkey provider.** On Android 14, xKey registers as a credential provider.
+**App lock and seal.** The app opens locked and unlocks with a biometric or the
+device credential. It locks again after an idle timeout (5 minutes by default),
+when the screen turns off, and from the Lock action or the quick-settings tile.
+Sealing goes further: a sealed app serves no request until you unseal it with the
+device PIN, pattern or password. [docs/app-lock](docs/app-lock/README.md)
+
+**Organization policy.** The phone verifies a signed policy file, pins the
+organization's signing key and applies the policy's locks. A policy arrives by
+Android managed configuration, by import from a file or QR code, or from a
+paired desktop over `local.setPolicy`.
+[docs/enterprise-policy](docs/enterprise-policy/README.md)
+
+**Passkey provider.** On Android 14 and later, xKey registers as a credential provider.
 Apps and Chrome can create and use passkeys whose keys stay in xKey's Keystore.
 [docs/passkey-provider](docs/passkey-provider/architecture.md)
 
@@ -150,8 +171,8 @@ phone's passkeys over the paired session (`local.listFido2Credentials`,
 tested but not yet verified on a device.
 [docs/fido2-phone-backend](docs/fido2-phone-backend/architecture.md)
 
-**PIN.** A user PIN with lockout after failed attempts, managed on the PIN
-Management screen and over `local.pin*`. [docs/pin](docs/pin/architecture.md)
+**PIN.** A security officer (SO) PIN and a user PIN with lockout after failed
+attempts, managed on the PIN Management screen and over `local.pin*`. [docs/pin](docs/pin/architecture.md)
 
 **PIV.** The PIV slots of NIST SP 800-73 (9A, 9C, 9D, 9E, the attestation slot
 F9 and the twenty retired slots 82 to 95) each hold a Keystore key and an
@@ -173,14 +194,19 @@ desktop. [docs/store-sync](docs/store-sync/architecture.md),
 [docs/remote-backup-password](docs/remote-backup-password/architecture.md)
 
 **Desktop keys from the phone.** The phone can call `remote.*` methods on the
-paired desktop and use the keys behind xkmsd. They show up under Desktop Keys on
-a paired device's screen. [docs/remote-key-access](docs/remote-key-access/architecture.md)
+paired desktop and use the keys it holds. They are listed under Desktop keys,
+opened from the paired device's screen. [docs/remote-key-access](docs/remote-key-access/architecture.md)
 
 **Certificates and trust store.** A local CA on the phone issues X.509 and SSH
 certificates by profile. The trust store fetches the platform CA bundle and
 verifies IDevID certificates.
 [docs/certificate-authority](docs/certificate-authority/architecture.md),
 [docs/trust-store-bootstrap](docs/trust-store-bootstrap/architecture.md)
+
+**Trusted computing enrollment.** As the certificate authority of a newly paired
+desktop, the phone can enroll the desktop's TPM (IAK and IDevID). It is built and
+tested against a software TPM fixture, not against a real TPM.
+[docs/trusted-computing-enrollment](docs/trusted-computing-enrollment/architecture.md)
 
 **Contacts.** Other people's public keys, imported by QR code or file, used to
 encrypt to them and to verify their signatures. [docs/contacts](docs/contacts/architecture.md)
@@ -224,7 +250,9 @@ make integration-test   # every instrumented test on a connected device or emula
 make protocol-test      # the wire-protocol suite only
 make webauthn-test      # passkey ceremonies against the go-xkms relying party
 make e2e-setup          # prepare a device for the go-xkey e2eprobe (checks $GOXKMS first)
-make e2e-device         # prepare a device for a probe run from go-xkms/xkey (no checkout check)
+make e2e-device         # the same device setup, without the checkout check
+make e2e-setup-usb      # like e2e-setup, with Native USB Mode on and no adb forward
+make e2e-device-usb     # like e2e-device, with Native USB Mode on and no adb forward
 make docker-build       # build the toolchain and integration images
 make it-jvm-test        # the unit suite inside the integration image
 make clean              # remove build output
@@ -237,7 +265,7 @@ make clean              # remove build output
 | Unit | `make test` | Codecs, crypto helpers, protocol shapes, handlers with fakes |
 | Instrumented | `make integration-test` | Activities, Room, Keystore and the wire protocol on a device |
 | Wire protocol | `make protocol-test` | The real pairing stack driven by a Kotlin copy of the desktop initiator |
-| Live E2E | `make e2e-device`, then `go run ./cmd/e2eprobe` in go-xkms/xkey (or `make e2e-setup` for go-xkey) | Interop with the real go-xkms initiator |
+| Live E2E | `make e2e-setup`, then the probe command it prints | Interop with the real go-xkey initiator |
 | WebAuthn | `make webauthn-test` | Passkey ceremonies verified by the go-xkms relying party |
 
 CI (`.github/workflows/ci.yml`) has no device. It runs lint, the build and the
@@ -245,12 +273,13 @@ unit tests with coverage in the devcontainer image and `make lint-gates`, and
 ends in the `CI Gate` job that branch protection requires. The unit suite runs
 again inside the hardened integration image on the full tier: the merge queue
 run, a push to main, a manual dispatch, and a pull request labelled `ci:full`.
-A pull request that is a draft, conflicts with main or carries `needs-owner`
-is held: no job runs and `CI Gate` reports it held, a pass only where the
-repository requires the merge queue (`CI_MERGE_QUEUE` is `true`) and a
-failure otherwise. The trivy scan runs from
-`scans.yml`. Run the instrumented and end-to-end suites yourself before merging
-a change to the Keystore code, Room or the wire protocol.
+A pull request that changes only documentation runs neither the build nor the
+unit tests. A pull request that is a draft, conflicts with main or carries
+`needs-owner` is held and none of these jobs run. For a held pull request
+`CI Gate` fails, unless the repository requires the merge queue (`CI_MERGE_QUEUE`
+is `true`): then it passes, and does not run at all on a draft. The trivy scan
+runs from `scans.yml`. Run the instrumented and end-to-end suites yourself before
+merging a change to the Keystore code, Room or the wire protocol.
 
 ### Instrumented tests on a physical device
 
@@ -297,21 +326,20 @@ checks that hardware keys never export private material.
 
 ### Live E2E probe
 
-`go-xkms/xkey/cmd/e2eprobe` runs the same sweep from the real Go initiator over
-an adb-forwarded socket, and verifies the results on the Go side (ECDSA
-signatures, ECDH agreement, TOTP codes, certificate and backup round trips).
+`cmd/e2eprobe` in go-xkey drives the phone from the real Go initiator over an
+adb-forwarded socket.
 
 ```bash
-make e2e-device                 # installs, turns on TCP pairing, forwards :8444
+make e2e-setup                  # installs, turns on TCP pairing, forwards :8444
 # open the app and turn BLE on
-cd go-xkms/xkey && go run ./cmd/e2eprobe   # from a go-xkms checkout
+cd ~/sources/go-xkey && go run ./cmd/e2eprobe --enable-tcp localhost:8444
 # approve the pairing dialog on the phone
 ```
 
-`make e2e-device` sets the phone up only and needs no desktop checkout.
-`make e2e-setup` does the same after checking that `GOXKMS` (default
-`~/sources/go-xkey`) is a go-xkey checkout, and prints the probe command to run
-from it. Both also set user verification to Disabled, because an emulator
+`make e2e-setup` first checks that `GOXKMS` (default `~/sources/go-xkey`) is a
+go-xkey checkout, and prints the probe command to run from it, with
+`--enable-tcp` when that checkout has the flag. `make e2e-device` sets the phone
+up only and needs no desktop checkout. Both also set user verification to Disabled, because an emulator
 has no enrolled biometric and Keystore will not create auth-bound keys without
 one. On a real phone with a fingerprint enrolled, turn it back on and approve
 each prompt.
@@ -380,8 +408,8 @@ protocol version 2 the phone proves itself with a Device Attestation Key
 attested to the Android hardware root
 ([docs/device-attestation](docs/device-attestation/architecture.md)).
 
-Signing with an auth-bound key needs a Class 3 biometric on the phone, at the
-frequency set in Settings. Android backup is off (`allowBackup="false"` and data
+Signing for a desktop with an auth-bound key needs a Class 3 biometric on the
+phone, at the frequency set in Settings. Android backup is off (`allowBackup="false"` and data
 extraction rules), so the app's data does not go to cloud backup or
 device-to-device transfer. `NoiseSession` zeroes key material once it is done
 with it, which on a garbage-collected heap reduces copies but cannot rule them
