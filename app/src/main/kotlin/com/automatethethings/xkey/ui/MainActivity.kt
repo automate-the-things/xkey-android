@@ -107,6 +107,9 @@ class MainActivity : AppCompatActivity() {
     private var gattService: XKeyGattService? = null
     private var serviceBound = false
 
+    // An attached USB accessory that arrived before the service was bound
+    private var waitingUsbAccessory: UsbAccessory? = null
+
     // The Sync Now card's running sync, if any
     private var syncJob: Job? = null
 
@@ -153,6 +156,8 @@ class MainActivity : AppCompatActivity() {
 
             // Start observing service state
             observeServiceState()
+
+            forwardWaitingUsbAccessory()
         }
 
         override fun onServiceDisconnected(name: ComponentName?) {
@@ -245,6 +250,9 @@ class MainActivity : AppCompatActivity() {
 
     /**
      * Handles USB_ACCESSORY_ATTACHED intents by forwarding to XKeyGattService.
+     *
+     * Binding is asynchronous, so while the service is not bound the accessory
+     * waits for [forwardWaitingUsbAccessory]; a newer one replaces an older one.
      */
     private fun handleUsbAccessoryIntent(intent: Intent?) {
         if (intent?.action == UsbManager.ACTION_USB_ACCESSORY_ATTACHED) {
@@ -252,13 +260,39 @@ class MainActivity : AppCompatActivity() {
             val accessory = intent.getParcelableExtra<UsbAccessory>(UsbManager.EXTRA_ACCESSORY)
             if (accessory != null) {
                 Log.d("MainActivity", "USB accessory attached: ${accessory.manufacturer} ${accessory.model}")
-                // Ensure service is started before forwarding
-                if (!serviceBound) {
+                val service = gattService
+                if (service != null) {
+                    service.onUsbAccessoryAttached(accessory)
+                } else {
+                    waitingUsbAccessory = accessory
                     startGattService()
                 }
-                gattService?.onUsbAccessoryAttached(accessory)
             }
         }
+    }
+
+    /**
+     * Forwards the accessory that waited for the service, once. It may be gone
+     * by now, and a recreated activity sees its old attach intent again, so only
+     * an accessory that is still attached is forwarded.
+     */
+    private fun forwardWaitingUsbAccessory() {
+        val accessory = waitingUsbAccessory ?: return
+        waitingUsbAccessory = null
+        if (!isUsbAccessoryAttached(accessory)) {
+            Log.w("MainActivity", "USB accessory no longer attached, not forwarding it")
+            return
+        }
+        gattService?.onUsbAccessoryAttached(accessory)
+    }
+
+    /** Whether [accessory] is attached now; one this app may not read counts as not attached. */
+    private fun isUsbAccessoryAttached(accessory: UsbAccessory): Boolean = try {
+        // equals can read the serial number, which needs the accessory permission.
+        getSystemService(UsbManager::class.java)?.accessoryList?.any { it == accessory } == true
+    } catch (e: SecurityException) {
+        Log.w("MainActivity", "No permission for the USB accessory", e)
+        false
     }
 
     /**

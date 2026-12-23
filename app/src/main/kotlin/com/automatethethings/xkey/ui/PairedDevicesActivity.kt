@@ -48,10 +48,10 @@ import com.google.android.material.card.MaterialCardView
 import com.automatethethings.xkey.R
 import com.automatethethings.xkey.ble.XKeyGattService
 import com.automatethethings.xkey.ca.EnrolledDeviceRepository
-import com.automatethethings.xkey.ca.EnrollmentRefusal
 import com.automatethethings.xkey.ca.EnrollmentRefusalRecord
 import com.automatethethings.xkey.settings.PairedDeviceData
 import com.automatethethings.xkey.settings.PairedDeviceRepository
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -124,6 +124,14 @@ class PairedDevicesActivity : AppCompatActivity() {
             serviceConnection,
             0
         )
+
+        // The service pairs, unpairs and refuses desktops while the list is open.
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                combine(PairedDeviceRepository.storeChanges, EnrolledDeviceRepository.refusalChanges) { _, _ -> }
+                    .collect { loadDevices() }
+            }
+        }
     }
 
     override fun onResume() {
@@ -366,8 +374,9 @@ class PairedDevicesActivity : AppCompatActivity() {
         refusedAdapter = RefusedDeviceAdapter(
             onClick = { record -> openDeviceDetail(record.deviceId) },
             onDismiss = { record ->
-                enrolledDeviceRepository.clearRefusal(record.deviceId)
-                loadDevices()
+                // The refusal flow reloads the list, with a newer refusal of
+                // the same desktop if one was recorded meanwhile.
+                enrolledDeviceRepository.clearRefusal(record)
             }
         )
         recyclerView.adapter = ConcatAdapter(adapter, refusedAdapter)
@@ -513,8 +522,11 @@ class PairedDevicesActivity : AppCompatActivity() {
         // Update list visibility
         if (devices.isEmpty() && refusals.isEmpty()) {
             recyclerView.visibility = View.GONE
-            emptyStateContainer.visibility = View.VISIBLE
-            animateEmptyState()
+            // Only on becoming empty: a reload of an empty list changes nothing.
+            if (emptyStateContainer.visibility != View.VISIBLE) {
+                emptyStateContainer.visibility = View.VISIBLE
+                animateEmptyState()
+            }
         } else {
             recyclerView.visibility = View.VISIBLE
             emptyStateContainer.visibility = View.GONE
@@ -530,7 +542,7 @@ class PairedDevicesActivity : AppCompatActivity() {
      */
     private fun unpairedRefusals(paired: List<PairedDeviceData>): List<EnrollmentRefusalRecord> =
         enrolledDeviceRepository.getAllRefusals().filter { record ->
-            paired.none { it.publicKeyHex.equals(record.deviceId, ignoreCase = true) }
+            paired.none { EnrolledDeviceRepository.sameKey(it.publicKeyHex, record.deviceId) }
         }
 
     /**
@@ -1023,7 +1035,7 @@ class RefusedDeviceAdapter(
         val record = getItem(position)
         val context = holder.itemView.context
         val name = record.deviceName.ifBlank { record.deviceId.take(24) + "..." }
-        val case = context.getString(caseLabel(record.refusal))
+        val case = context.getString(record.refusal.labelRes)
 
         holder.nameText.text = name
         holder.caseText.text = context.getString(R.string.paired_devices_refused_case, case)
@@ -1034,17 +1046,6 @@ class RefusedDeviceAdapter(
 
         holder.card.setOnClickListener { onClick(record) }
         holder.dismissButton.setOnClickListener { onDismiss(record) }
-    }
-
-    /** The words for a refusal case, the same as on the device screen. */
-    private fun caseLabel(refusal: EnrollmentRefusal): Int = when (refusal) {
-        is EnrollmentRefusal.MalformedPackage -> R.string.device_enrollment_refused_malformed_package
-        is EnrollmentRefusal.UntrustedEndorsement -> R.string.device_enrollment_refused_untrusted_endorsement
-        is EnrollmentRefusal.ActivationMismatch -> R.string.device_enrollment_refused_activation_mismatch
-        is EnrollmentRefusal.ActivationUnsupported -> R.string.device_enrollment_refused_activation_unsupported
-        is EnrollmentRefusal.QuoteInvalid -> R.string.device_enrollment_refused_quote_invalid
-        is EnrollmentRefusal.SigningKeyNotCertified ->
-            R.string.device_enrollment_refused_signing_key_not_certified
     }
 
     /** DiffUtil callback for efficient list updates. */

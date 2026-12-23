@@ -15,18 +15,23 @@
 package com.automatethethings.xkey.ui
 
 import android.app.Application
+import android.app.Dialog
 import android.content.Context
 import android.content.Intent
 import android.os.Looper
 import android.view.View
 import android.view.ViewGroup
 import android.widget.TextView
+import androidx.appcompat.app.AlertDialog
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
+import com.automatethethings.xkey.R
 import com.automatethethings.xkey.audit.AuditLogger
 import com.automatethethings.xkey.ble.EnrollmentRefusedException
 import com.automatethethings.xkey.ble.TcgEnrollmentCeremony
 import com.automatethethings.xkey.ca.EnrolledDeviceRepository
+import com.automatethethings.xkey.ca.EnrollmentRefusal
+import com.automatethethings.xkey.ca.EnrollmentRefusalRecord
 import com.automatethethings.xkey.protocol.ErrorCodes
 import com.automatethethings.xkey.protocol.ProtocolException
 import com.automatethethings.xkey.protocol.Response
@@ -44,6 +49,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Before
@@ -160,7 +166,103 @@ class DeviceDetailRefusalAfterUnpairUiTest {
                     shown.any { it == activity.getString(com.automatethethings.xkey.R.string.device_enrollment_refused_activation_unsupported) }
                 )
                 assertFalse("the screen stays until the user has seen the refusal", activity.isFinishing)
+
+                dismissAndIdle(dialog)
+                assertTrue("dismissing the refusal closes the screen", activity.isFinishing)
             }
+        }
+    }
+
+    private fun dismissAndIdle(dialog: Dialog) {
+        dialog.dismiss()
+        shadowOf(Looper.getMainLooper()).idle()
+    }
+
+    private fun refuse(deviceId: String) = enrolled.recordRefusal(
+        EnrollmentRefusalRecord(
+            deviceId = deviceId,
+            deviceName = DEVICE_NAME,
+            refusal = EnrollmentRefusal.ActivationUnsupported(DETAIL),
+            refusedAt = System.currentTimeMillis()
+        )
+    )
+
+    /** Opens the device screen of [DEVICE_KEY] and runs [block] on it once it has settled. */
+    private fun onScreen(block: (DeviceDetailActivity) -> Unit) {
+        val intent = Intent(context, DeviceDetailActivity::class.java)
+            .putExtra(DeviceDetailActivity.EXTRA_PUBLIC_KEY_HEX, DEVICE_KEY)
+        ActivityScenario.launch<DeviceDetailActivity>(intent).use { scenario ->
+            shadowOf(Looper.getMainLooper()).idle()
+            scenario.onActivity(block)
+        }
+    }
+
+    @Test
+    fun `a refusal recorded in another case of the key is shown`() {
+        refuse(DEVICE_KEY.uppercase())
+
+        onScreen { activity ->
+            val shown = shownTexts(activity.window.decorView)
+            assertTrue("the refusal is shown; shown: $shown", DETAIL in shown)
+        }
+    }
+
+    @Test
+    fun `an open screen shows a new refusal, and closes with it when the desktop is removed`() {
+        onScreen { activity ->
+            assertFalse(DETAIL in shownTexts(activity.window.decorView))
+
+            refuse(DEVICE_KEY)
+            shadowOf(Looper.getMainLooper()).idle()
+            val shown = shownTexts(activity.window.decorView)
+            assertTrue("the refusal is shown without a resume; shown: $shown", DETAIL in shown)
+
+            paired.removeDevice(DEVICE_KEY)
+            shadowOf(Looper.getMainLooper()).idle()
+            val dialog = requireNotNull(ShadowDialog.getLatestDialog()) { "no refusal dialog" }
+            assertTrue(dialog.isShowing)
+            val inDialog = shownTexts(requireNotNull(dialog.window).decorView)
+            assertTrue("the dialog names the refusal; shown: $inDialog", DETAIL in inDialog)
+            assertFalse(activity.isFinishing)
+
+            dismissAndIdle(dialog)
+            assertTrue("dismissing the refusal closes the screen", activity.isFinishing)
+        }
+    }
+
+    @Test
+    fun `opening the screen writes nothing to the store it follows`() {
+        // A period outside the presets, so the spinner gets its extra entry.
+        paired.updateDeviceSettings(
+            publicKeyHex = DEVICE_KEY,
+            requireAttestationForKeyUse = false,
+            requireAttestationForKeyAttestation = false,
+            attestationGracePeriodMinutes = 45
+        )
+        val before = PairedDeviceRepository.storeChanges.value
+
+        onScreen {
+            assertEquals(before, PairedDeviceRepository.storeChanges.value)
+            assertEquals(45, paired.getDevice(DEVICE_KEY)?.attestationGracePeriodMinutes)
+        }
+    }
+
+    @Test
+    fun `a user who unpairs a refused desktop is not shown the refusal again`() {
+        refuse(DEVICE_KEY)
+
+        onScreen { activity ->
+            val label = activity.getString(R.string.device_unpair_button)
+            views(activity.window.decorView).filterIsInstance<TextView>()
+                .single { it.text.toString() == label && it.isClickable }
+                .performClick()
+            val confirm = ShadowDialog.getLatestDialog() as AlertDialog
+            confirm.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+            shadowOf(Looper.getMainLooper()).idle()
+
+            assertNull(paired.getDevice(DEVICE_KEY))
+            assertTrue("the screen closes", activity.isFinishing)
+            assertSame("no further dialog is shown", confirm, ShadowDialog.getLatestDialog())
         }
     }
 }
