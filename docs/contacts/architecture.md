@@ -1,8 +1,8 @@
 # Contacts architecture
 
-> **Status: REFERENCE** · Last verified: 2026-11-24
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > The `contacts` table and how a contact gets into it. The table is in the
-> xKey Room schema (`XKeyDatabase.kt`, version 13); `MIGRATION_6_7` added it.
+> xKey Room schema (`XKeyDatabase.kt`, version 16); `MIGRATION_6_7` added it.
 > The full schema and migration history are in
 > [hardware-backed-keys](../hardware-backed-keys/architecture.md#migration-history).
 
@@ -23,8 +23,8 @@ sequenceDiagram
     participant DB as ContactDao
 
     Other->>OApp: Contacts, menu "Show My Public Key QR"
-    OApp->>OApp: Pick one of their keys
-    OApp->>OApp: KeystoreManager.getPublicKeyPEM(keyId)
+    OApp->>OApp: KeystoreManager.readOwnPublicKey for each key
+    OApp->>OApp: Pick a key (skipped when there is only one)
     OApp->>OApp: Render the JSON envelope as a QR code (ZXing)
     Note over OApp: type=xkey-contact, v=1, label,<br/>algorithm, key_id, public_key_pem
 
@@ -55,7 +55,7 @@ sequenceDiagram
 | `name` | TEXT | |
 | `public_key_der` | BLOB | DER-encoded SubjectPublicKeyInfo |
 | `public_key_fingerprint` | TEXT | Lowercase hex SHA-256 of `public_key_der`, unique |
-| `algorithm` | TEXT | `ES256`, `ES384`, `ES512` or `RS256` for keys imported in the app |
+| `algorithm` | TEXT | `ES256`, `ES384`, `ES512` or `RS256` for keys imported on the phone; a desktop push stores the value it sent, or `unknown` |
 | `imported_at` | INTEGER | Epoch milliseconds |
 | `source` | TEXT | `file`, `qr`, `paste` or `shared` |
 | `notes` | TEXT | Nullable; only a desktop push fills it (its `backend`) |
@@ -65,5 +65,5 @@ sequenceDiagram
 | Index | Columns | Unique | Purpose |
 |-------|---------|--------|---------|
 | `index_contacts_public_key_fingerprint` | `public_key_fingerprint` | Yes | No duplicates; signer lookup |
-| `index_contacts_name` | `name` | No | Name search |
-| `index_contacts_algorithm` | `algorithm` | No | Filter by algorithm |
+| `index_contacts_name` | `name` | No | Lists ordered by name |
+| `index_contacts_algorithm` | `algorithm` | No | No query filters by algorithm |
