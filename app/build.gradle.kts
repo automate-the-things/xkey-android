@@ -1,11 +1,26 @@
 import java.util.Properties
+import org.cyclonedx.model.Component
+import org.cyclonedx.model.ExternalReference
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+
+// As in the root build file, for the CycloneDX plugin's own classpath.
+buildscript {
+    dependencies {
+        constraints {
+            // guava 33.7.1-jre (CVE-2026-102554), from maven-core 3.10.0
+            classpath(libs.guava.jre)
+        }
+    }
+}
 
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
     kotlin("kapt")
     jacoco
+    // Applied here and not in the root project, so its libraries stay off the
+    // classpath the Android and Kotlin plugins run with.
+    alias(libs.plugins.cyclonedx.bom)
 }
 
 /**
@@ -436,6 +451,27 @@ tasks.register<JacocoReport>("coverageReportWithDevice") {
         html.required.set(true)
         xml.required.set(true)
     }
+}
+
+// `make sbom`: the CycloneDX JSON SBOM of what the release APK ships, read from
+// the resolved releaseRuntimeClasspath; no test, kapt, lint or plugin dependency.
+tasks.cyclonedxDirectBom {
+    includeConfigs = listOf("releaseRuntimeClasspath")
+    // Without this a dependency that does not resolve is left out of the SBOM.
+    failOnUnresolvedDependencies = true
+    projectType = Component.Type.APPLICATION
+    componentGroup = "com.automatethethings"
+    componentName = "xkey-android"
+    componentVersion = provider { android.defaultConfig.versionName }
+    // Named here because the plugin otherwise records the clone's own Git remote.
+    externalReferences = listOf(
+        ExternalReference().apply {
+            type = ExternalReference.Type.VCS
+            url = "https://github.com/automate-the-things/xkey-android"
+        }
+    )
+    jsonOutput = layout.buildDirectory.file("reports/sbom/xkey-release.cdx.json")
+    xmlOutput.convention(null as RegularFile?)
 }
 
 // Refuse to produce an unsigned release artifact. Without this the release tasks
