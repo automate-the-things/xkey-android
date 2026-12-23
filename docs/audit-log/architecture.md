@@ -2,25 +2,27 @@
 
 > **Status: REFERENCE** · Last verified: 2026-11-24
 > How the `audit_logs` table in the xKey Room database (`XKeyDatabase`,
-> schema version 13) is written, kept and shown.
+> schema version 16) is written, kept and shown.
 
 ## The entity
 
 ### AuditLogEntity (`audit_logs`)
 
-The phone's security event log. `AuditOperationType` has 65 values: key
+The phone's security event log. `AuditOperationType` has 76 values: key
 lifecycle and key use, FIDO2, pairing and connections (device attestation
-and enrollment included), settings and the trust store, biometric and policy
-denials, service start and stop, certificates, files and media, contacts,
-OATH, password and OATH sync, co-signing, PINs, PIV slots, password entries,
-desktop backups and the audit log's own clearing and pruning. `AuditLog.kt`
+and enrollment included), settings and the trust store, biometric results and
+policy denials, service start and stop, certificates, files and media,
+contacts, OATH, the OATH, password and trust-store syncs, co-signing, PINs,
+PIV slots, password entries, desktop backups, the audit log's own clearing and
+pruning, app lock, app seal and the security-officer policy. `AuditLog.kt`
 holds the list.
 
-Key attestation is among the recorded events: every `local.attestKey` the
-phone answers writes one `KEY_ATTESTED` entry with the key id, label, type,
-the attestation security level and the duration, and a keystore that returns
-no certificate chain writes one failed `KEY_ATTESTED` entry before the
-`ATTESTATION_FAILED` reply. A request refused before the keystore is asked
+Key attestation is among the recorded events: every `local.attestKey` that
+reaches the keystore writes one `KEY_ATTESTED` entry with the key id, label,
+type (`unknown` for a key with no stored row), the attestation security level
+and the duration. The entry is a failed one when the keystore throws, returns
+no certificate chain (the reply is then `ATTESTATION_FAILED`) or returns a
+chain that cannot be read. A request refused before the keystore is asked
 (missing parameters, a stale device attestation, a refused user-presence
 check) records none.
 
@@ -33,6 +35,8 @@ MAC, shared secret, peer key) are never logged:
 | `local.sign` | `SIGNING_REQUEST` | `AuditLogger.logSigningRequest` |
 | `local.hmac` (Keystore and software keys) | `HMAC_REQUEST` | `AuditLogger.logHmacRequest` |
 | `local.ecdh` | `KEY_DERIVATION_REQUEST` | `AuditLogger.logKeyDerivationRequest` |
+| `local.decrypt`, `local.symmetricDecrypt` (Keystore and software keys) | `DECRYPTION_REQUEST` | `AuditLogger.logDecryptionRequest` |
+| `local.symmetricEncrypt` (Keystore and software keys) | `ENCRYPTION_REQUEST` | `AuditLogger.logEncryptionRequest` |
 
 The entry's `keyType` is the type the key is stored with, never the
 operation: the operation type already names the operation, and the audit
@@ -72,7 +76,7 @@ No entry carries key material.
 
 | Method | Operation type | Details |
 |--------|----------------|---------|
-| `local.importSharedKey` (a key leaves the phone) | `KEY_EXPORTED` | `format`: `raw` (software material), `metadata` (software key, no material), `public` (hardware key, public key only). A sharing-policy refusal records `success = false`. Granted or refused, `keyType` is the key's stored type (`RequestHandler.auditKeyType`), never the format. An unknown key records nothing. |
+| `local.importSharedKey` (a key leaves the phone) | `KEY_EXPORTED` | `format`: `raw` (software material), `metadata` (software key, no material), `public` (hardware key, public key only). A refusal by the sharing policy or by the enterprise policy's export lock records `success = false`; so does a sharing permission revoked before the reply is sent, as a second entry after the successful one. Granted or refused, `keyType` is the key's stored type (`RequestHandler.auditKeyType`), never the format. An unknown key records nothing. |
 | `local.shareSymmetric` (material arrives) | `KEY_CREATED` | `algorithm`, `strongBox = false`, `source = shared`. A refused duplicate id records nothing. |
 | `local.sharePublicKey` (a public key arrives) | `CONTACT_IMPORTED` | `name`, `fingerprint`, `source = shared`. A key already in contacts records nothing. |
 
@@ -93,16 +97,24 @@ so a new type needs no migration.
 |----------------|--------|---------------|---------|
 | `OATH_SYNC_PERFORMED` | `AuditLogger.logOathSyncPerformed` | each `local.syncOATH` (`RequestHandler.handleSyncOATH`) and `remote.syncOATH` (`RemoteSyncClient.syncOath`) | `direction` (`inbound` / `outbound`), `credentialCount` (sent to the peer), `added`, `updated`, `skipped` |
 | `PASSWORD_SYNC_PERFORMED` | `AuditLogger.logPasswordSyncPerformed` | each `local.syncPasswords` (`RequestHandler.handleSyncPasswords`) and `remote.syncPasswords` (`RemoteSyncClient.syncPasswords`) | `direction`, `passwordCount` (sent to the peer), `added`, `updated`, `skipped`; never a password, site or user name |
+| `TRUST_STORE_SYNC_PERFORMED` | `AuditLogger.logTrustStoreSyncPerformed` | each `local.syncTrustStore` (`RequestHandler.handleSyncTrustStore`) and `remote.syncTrustStore` (`RemoteSyncClient.syncTrustStore`) | `direction`, `certificateCount` (sent to the peer), `added`, `skipped` |
 
 A failed sync, a locked password vault included, records one entry with
 `success = false` and `error_message` set, and zero merge counts. Its count is
 0 when nothing reached the peer; an outbound sync whose local merge fails after
-the desktop answered keeps the count the desktop acknowledged. `device_id` and `device_name` name
-the desktop. Both inbound handlers audit through one path
-(`RequestHandler.auditedInboundSync`): the id is the peer of the request's own
-connection, never the phone's last served desktop, so two desktops syncing at
-once each get their own entry; and `device_name` is null when the paired-device store cannot be read, so the
-sync still runs and is audited. See [store-sync](../store-sync/architecture.md#audit).
+the desktop answered keeps the count the desktop acknowledged. A sync the
+enterprise policy forbids records one `POLICY_DENIED` entry and no sync entry.
+An OATH credential whose merge conflicts records its own failed
+`OATH_SYNC_PERFORMED` entry (`AuditLogger.logOathSyncConflict`) with the
+credential's id in `key_id`, besides the sync's entry.
+
+`device_id` and `device_name` name the desktop. The inbound OATH and password
+handlers audit through one path (`RequestHandler.auditedInboundSync`): the id
+is the peer of the request's own connection, never the phone's last served
+desktop, so two desktops syncing at once each get their own entry; and
+`device_name` is null when the paired-device store cannot be read, so the sync
+still runs and is audited. See
+[store-sync](../store-sync/architecture.md#audit).
 
 Trust store events: `TrustStoreRepository` records `TRUST_STORE_IMPORT` (subject, fingerprint, source: `manual`, `url:<url>`, `internal-ca`, ...) for each stored certificate and `TRUST_STORE_DELETE` (subject, fingerprint) for each removed one, `clearAll` included; duplicates and refused certificates record nothing.
 
@@ -124,7 +136,9 @@ Trust store events: `TrustStoreRepository` records `TRUST_STORE_IMPORT` (subject
 ### Audit screen (`AuditLogActivity`)
 
 The full log: search, operation and key-type filters, date range, export to
-JSON or CSV, and deletion. The date range limits the list and both exports.
+JSON or CSV, and deletion. The operation filter, the key-type filter and the
+date range limit the list and both exports. The search matches the key label
+or the device name and limits the list only.
 
 #### Export
 
@@ -201,19 +215,20 @@ Neither limit is configurable.
 The audit log screen (`AuditLogActivity`) has two manual deletions, both
 separate from the 90-day policy and neither changing its limits:
 
-| Action | DAO call | Recorded as |
-|--------|----------|-------------|
-| Delete older | `deleteOlderThan(now - 30 days)` | `AUDIT_LOG_PRUNED` |
-| Clear all | `deleteAll()` | `AUDIT_LOG_CLEARED` |
+| Action | Deletes | Call | Recorded as |
+|--------|---------|------|-------------|
+| Delete older | entries older than 30 days | `AuditLogger.pruneAuditLog` (`AuditLogDao.deleteOlderThanAndRecord`) | `AUDIT_LOG_PRUNED` |
+| Clear all | every entry | `AuditLogger.clearAuditLog` (`AuditLogDao.deleteAllAndRecord`) | `AUDIT_LOG_CLEARED` |
 
 Each action asks for confirmation in a dialog, then for the user's
-biometric or screen lock. A refused or cancelled prompt deletes nothing.
-After the delete, one entry of the type above is written with the number
-deleted, and the screen waits for it, so a cleared log always holds the
-record of its clearing. The screen shows the number deleted. The prompt step
-is swappable so instrumented tests (`AuditLogMenuTest`, `AuditLogFlowTest`)
-can confirm or refuse it. Operation types are stored by name, so the two
-new types needed no migration.
+biometric or device credential. A refused or cancelled prompt deletes nothing.
+The delete and its entry are one database transaction: both commit or neither
+does, so a cleared log always holds the record of its clearing. The entry's
+details hold the number deleted (`deleted`) and, for Delete older, the cutoff
+(`olderThan`). The screen shows the number deleted after Delete older only.
+The prompt step (`AuditLogActivity.deleteConfirmation`) is swappable so
+instrumented tests (`AuditLogMenuTest`, `AuditLogFlowTest`) can confirm or
+refuse it.
 
 ### Tests
 
