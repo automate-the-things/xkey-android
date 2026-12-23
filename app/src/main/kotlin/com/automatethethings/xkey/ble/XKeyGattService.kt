@@ -28,6 +28,7 @@ import com.automatethethings.xkey.ble.fido.FidoGattServer
 import com.automatethethings.xkey.ble.fido.FilePendingKeyDeletions
 import com.automatethethings.xkey.credential.PasskeySignCounter
 import com.automatethethings.xkey.protocol.AttestationHelper
+import com.automatethethings.xkey.protocol.DesktopAttestationAnchors
 import com.automatethethings.xkey.protocol.DesktopAttestationEvidence
 import com.automatethethings.xkey.protocol.DesktopAttestationVerifier
 import com.automatethethings.xkey.protocol.RequestHandler
@@ -78,6 +79,7 @@ import com.automatethethings.xkey.truststore.IDevIDVerifier
 import com.automatethethings.xkey.truststore.TrustStoreRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -100,6 +102,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import java.util.Date
 import java.util.concurrent.atomic.AtomicLong
 
 /**
@@ -220,6 +223,14 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
      */
     @VisibleForTesting
     internal var promptHost: PromptHost = PromptActivityTracker
+
+    /** What [attestDesktop] anchors a chain in; null, except in a test, for the phone's trust store. */
+    @VisibleForTesting
+    internal var attestationAnchors: DesktopAttestationAnchors? = null
+
+    /** The time [attestDesktop] holds certificates valid at. */
+    @VisibleForTesting
+    internal var attestationClock: () -> Date = { Date() }
 
     // Service state
     private val _serviceState = MutableStateFlow<ServiceState>(ServiceState.Stopped)
@@ -1353,16 +1364,19 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
                 quoteData = result.quoteData,
                 quoteSignature = result.quoteSignature
             )
-            val anchors = TrustStoreAttestationAnchors(TrustStoreRepository(this))
-            val outcome = DesktopAttestationVerifier.verify(evidence, nonce, anchors, java.util.Date())
+            val anchors = attestationAnchors ?: TrustStoreAttestationAnchors(TrustStoreRepository(this))
+            val verdict = DesktopAttestationVerifier.verify(evidence, nonce, anchors, attestationClock())
 
             // Records only a verified quote, and never deviceFingerprint: that
             // is the phone's own attested-key SPKI bound at pairing and echoed
-            // on reconnect (#93).
-            pairedDeviceRepository?.let { recordDesktopAttestation(it, publicKeyHex, outcome) }
+            // on reconnect (#93). A verified quote that could not be stored
+            // comes back as a failure.
+            val outcome = recordDesktopAttestation(pairedDeviceRepository, publicKeyHex, verdict)
 
             Log.i(TAG, "Device attestation outcome: ${outcome::class.simpleName}")
             outcome
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e(TAG, "Device attestation failed", e)
             AttestationHelper.AttestationResult.Failure(e.message ?: "attestation failed")

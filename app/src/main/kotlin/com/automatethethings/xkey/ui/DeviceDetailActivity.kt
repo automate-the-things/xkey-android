@@ -1489,11 +1489,14 @@ class DeviceDetailActivity : AppCompatActivity() {
                 ).show()
 
                 val attestationHelper = AttestationHelper(this@DeviceDetailActivity)
-                val attestResult = attestationHelper.requestLaptopAttestation(client)
+                val attestResult = try {
+                    attestationHelper.requestLaptopAttestation(client)
+                } finally {
+                    // Also when leaving the screen cancels the request.
+                    client.disconnect()
+                }
 
-                client.disconnect()
-
-                showAttestationOutcome(attestResult, record = true)
+                showAttestationOutcome(recordDesktopAttestation(repository, publicKeyHex, attestResult))
         }
     }
 
@@ -1569,7 +1572,9 @@ class DeviceDetailActivity : AppCompatActivity() {
             try {
                 val outcome = service.attestDesktop(publicKeyHex)
                 snackbar.dismiss()
-                showAttestationOutcome(outcome, record = false)
+                showAttestationOutcome(outcome)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 snackbar.dismiss()
                 Snackbar.make(
@@ -1583,16 +1588,13 @@ class DeviceDetailActivity : AppCompatActivity() {
 
     /**
      * Says what a desktop attestation came to: success only for a quote the
-     * phone verified, the reason otherwise. With [record], a verified outcome
-     * is stored here; the service path stores its own. Only the phone's own
-     * findings are stored, and deviceFingerprint is left alone (#93).
+     * phone verified and stored, the reason otherwise. [outcome] is what
+     * [recordDesktopAttestation] returned, here or in the service.
      */
-    private fun showAttestationOutcome(outcome: AttestationHelper.AttestationResult, record: Boolean) {
+    private fun showAttestationOutcome(outcome: AttestationHelper.AttestationResult) {
         val message = when (outcome) {
-            is AttestationHelper.AttestationResult.Verified -> {
-                if (record) recordDesktopAttestation(repository, publicKeyHex, outcome)
+            is AttestationHelper.AttestationResult.Verified ->
                 getString(R.string.device_reattest_success)
-            }
             is AttestationHelper.AttestationResult.NotVerified ->
                 getString(R.string.device_reattest_not_verified, outcome.reason)
             is AttestationHelper.AttestationResult.Failure ->
