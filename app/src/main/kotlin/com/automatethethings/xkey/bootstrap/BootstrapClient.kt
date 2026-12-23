@@ -254,7 +254,10 @@ class BootstrapClient(
                 requireDnssec = config.requireDnssec
             ).lookupTlsa(host, port)
         } catch (e: Exception) {
-            throw DANEException("TLSA lookup failed for $host:$port", e)
+            throw DANEException(
+                TlsPolicy.failureMessage("TLSA lookup failed for $host:$port", e, server = "the DNS server"),
+                e
+            )
         }
         Log.i(TAG, "DANE: resolved ${records.size} TLSA record(s) for _$port._tcp.$host")
 
@@ -268,7 +271,7 @@ class BootstrapClient(
         val response = try {
             daneClient.newCall(request).execute()
         } catch (e: Exception) {
-            throw DANEException("Network error fetching from $url", e)
+            throw DANEException(TlsPolicy.failureMessage("Network error fetching from $url", e), e)
         }
 
         response.use { resp ->
@@ -449,7 +452,7 @@ class BootstrapClient(
                 .filterIsInstance<SPKIException>()
                 .firstOrNull()
                 ?.let { throw it }
-            throw DirectException("SPKI fetch failed from $url", cause = e)
+            throw DirectException(TlsPolicy.failureMessage("SPKI fetch failed from $url", e), cause = e)
         }
 
         response.use { resp ->
@@ -493,7 +496,7 @@ class BootstrapClient(
         val response = try {
             httpClient.newCall(request).execute()
         } catch (e: Exception) {
-            throw DirectException("Network error fetching from $url", cause = e)
+            throw DirectException(TlsPolicy.failureMessage("Network error fetching from $url", e), cause = e)
         }
 
         response.use { resp ->

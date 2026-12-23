@@ -148,7 +148,10 @@ class CABundleFetcher(
         val response = try {
             httpClient.newCall(request).execute()
         } catch (e: Exception) {
-            throw CABundleFetchException("Network error fetching CA bundle from $url", e)
+            throw CABundleFetchException(
+                TlsPolicy.failureMessage("Network error fetching CA bundle from $url", e),
+                e
+            )
         }
 
         response.use { resp ->
