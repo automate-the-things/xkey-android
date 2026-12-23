@@ -14,13 +14,16 @@
  */
 package com.automatethethings.xkey.password
 
+import java.io.FileDescriptor
 import java.io.FileNotFoundException
 import java.io.IOException
+import java.io.SyncFailedException
 import java.nio.file.DirectoryNotEmptyException
 import java.nio.file.Files
 import java.nio.file.Path
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -69,7 +72,9 @@ class VaultFilesTest {
         val rename = assertThrows(IOException::class.java) { VaultFiles.replace(file, temporary, new, ::recordSync) }
         val noSync = IOException("no sync")
 
-        val error = assertThrows(IOException::class.java) { VaultFiles.replace(file, temporary, new) { throw noSync } }
+        val error = assertThrows(IOException::class.java) {
+            VaultFiles.replace(file, temporary, new, syncDirectory = { throw noSync })
+        }
 
         assertEquals(rename.toString(), error.toString())
         assertEquals(listOf(noSync), error.suppressed.toList())
@@ -112,14 +117,49 @@ class VaultFilesTest {
         val noSync = IOException("no sync")
         var calls = 0
         val error = assertThrows(IOException::class.java) {
-            VaultFiles.replace(file, temporary, "newer".toByteArray()) {
+            VaultFiles.replace(file, temporary, "newer".toByteArray(), syncDirectory = {
                 calls++
                 throw noSync
-            }
+            })
         }
 
         assertEquals(noSync, error)
         assertEquals(1, calls)
         assertEquals("newer", String(Files.readAllBytes(file)))
+    }
+
+    @Test
+    fun `the temporary file is synced whole, before it is renamed`() {
+        Files.write(file, "old content".toByteArray())
+        val steps = mutableListOf<String>()
+
+        VaultFiles.replace(file, temporary, new, { steps += "directory" }) { descriptor ->
+            assertTrue(descriptor.valid())
+            assertEquals("new content", String(Files.readAllBytes(temporary)))
+            assertEquals("old content", String(Files.readAllBytes(file)))
+            steps += "file"
+        }
+
+        assertEquals(listOf("file", "directory"), steps)
+        assertEquals("new content", String(Files.readAllBytes(file)))
+    }
+
+    @Test
+    fun `a failed sync of the temporary file leaves the old file in place`() {
+        Files.write(file, "old content".toByteArray())
+        val noSync = IOException("no sync")
+
+        val error = assertThrows(IOException::class.java) {
+            VaultFiles.replace(file, temporary, new, ::recordSync) { throw noSync }
+        }
+
+        assertEquals(noSync, error)
+        assertEquals("old content", String(Files.readAllBytes(file)))
+        assertEquals(listOf(directory to listOf("factors.json")), syncs)
+    }
+
+    @Test
+    fun `the default sync of a file refuses an invalid descriptor`() {
+        assertThrows(SyncFailedException::class.java) { VaultFiles.syncFile(FileDescriptor()) }
     }
 }
