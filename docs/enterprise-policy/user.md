@@ -85,7 +85,7 @@ Durations are strings of hours, minutes and seconds in that order, such as
 | `phone_auth_time_window_max` | duration | Longest time one user verification may serve further operations. Below 30 seconds every operation is verified. Has no effect while user verification is not required, so set `fido2_always_uv` too |
 | `phone_max_idle_timeout` | duration, 1 to 60 minutes | Longest idle time before the app locks. A shorter user value stays |
 | `phone_lock_on_screen_off` | boolean | `true` makes the app lock when the screen turns off. `false` does not turn the user's setting off |
-| `phone_seal_timeout` | duration or `on_reboot` | Longest time without use before the app seals. Any value also seals the app after a reboot. Must not be shorter than `phone_max_idle_timeout` |
+| `phone_seal_timeout` | duration or `on_reboot` | Longest time without use before the app seals. Any value also makes the app start sealed every time it starts, not only after a reboot; `on_reboot` sets only that. Must not be shorter than `phone_max_idle_timeout` |
 | `phone_allow_requests_while_locked` | boolean | `true` lets a paired desktop read stored secrets while the app is locked, each read with its own prompt |
 | `user_can_view_audit_log` | boolean | `false` hides the audit log screen |
 
@@ -198,7 +198,7 @@ These are the values before a user or a policy changes them.
 | Lock after idle time | 5 minutes (1 to 60) | `phone_max_idle_timeout` |
 | Lock when the screen turns off | on | `phone_lock_on_screen_off` |
 | Seal after time without use | off (1 to 24 hours) | `phone_seal_timeout` |
-| Seal after a reboot | off | `phone_seal_timeout` |
+| Seal on restart | off | `phone_seal_timeout` |
 | Trusted computing | off | none |
 | Require full attestation | off | `attestation_mode` |
 | Require trusted IDevID | off | `attestation_mode` |
