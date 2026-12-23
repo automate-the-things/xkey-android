@@ -1,10 +1,13 @@
 # USB live run
 
-> **Status: PLANNED** · Last verified: 2026-12-03
+> **Status: PLANNED** · Last verified: 2026-12-23
 > The procedure and the results of a live run of the desktop conformance probe over the USB accessory (AOA) transport, on a dedicated test phone, never a personal phone.
 
-The run drives the desktop conformance probe, `go-xkms/xkey/cmd/e2eprobe`,
-over [the USB accessory transport](architecture.md) against a real phone. No
+The run cannot be done today: the probe has no USB mode. The phone side is in
+place.
+
+The run drives the desktop conformance probe, `cmd/e2eprobe` in the go-xkey
+repository, over [the USB accessory transport](architecture.md) against a real phone. No
 emulator speaks AOA, so this run is manual; every phone-side fault it finds
 gets its own regression test without hardware. The plan is
 [docs/plans/444.md](../plans/444.md).
@@ -27,18 +30,23 @@ gets its own regression test without hardware. The plan is
 
 ## Prerequisites
 
-The probe's USB mode, its flags (`-transport usb`, `-usb-open-timeout`,
-default 60 s, `-usb-serial`, `-usb-enum-timeout`), the udev rule file
-`70-xkey-aoa.rules`, the phone-side `NativeUsbSettingEnabler` and the
-`make e2e-setup-usb` target come from the usb-host-probe row
-([docs/plans/443.md](../plans/443.md)) and are not merged yet: the run cannot
-start until that row has merged. The names below are the ones that plan
-gives; check them against what merged before the run, and record any
-difference in the results.
+These desktop parts do not exist yet; [docs/plans/443.md](../plans/443.md)
+plans them, and the names on this page are the ones that plan gives:
 
-- **Desktop:** a Linux host with libusb, a checkout of `go-xkms` at a known
-  commit, and the probe built with the USB build tag (`<usb tag>`, as merged
-  in the usb-host-probe row).
+- the probe's USB mode and its build tag, written `<usb tag>` below;
+- its flags `-transport usb`, `-usb-open-timeout` (default 60 s),
+  `-usb-serial` and `-usb-enum-timeout`;
+- the udev rule file `70-xkey-aoa.rules`.
+
+Check the names against the probe before the run, and record any difference in
+the results. The phone-side `NativeUsbSettingEnabler` and the
+`make e2e-device-usb` and `make e2e-setup-usb` targets exist in this
+repository.
+
+The run needs:
+
+- **Desktop:** a Linux host with libusb, a checkout of go-xkey at a known
+  commit, and the probe built with the USB build tag.
 - **udev rule:** `70-xkey-aoa.rules` from the desktop repository copied to
   `/etc/udev/rules.d/`, with the commented template line filled in with the
   phone's normal vendor and product ID (from `lsusb`), then
@@ -58,16 +66,18 @@ difference in the results.
    make e2e-device-usb
    ```
    It needs no desktop checkout (`make e2e-setup-usb` does the same after
-   checking a go-xkey checkout at `GOXKMS`). It installs both APKs and runs `NativeUsbSettingEnabler`, which turns on
-   Native USB Mode through `UsbHsmSettingsRepository.setNativeUsbEnabled` (an
-   audited write) and sets user verification to Disabled for the run, as
-   `make e2e-setup` does for TCP. It forwards no port.
+   checking a go-xkey checkout at `GOXKMS`). It installs both APKs and runs
+   `NativeUsbSettingEnabler`, which turns on Native USB Mode through
+   `UsbHsmSettingsRepository.setNativeUsbEnabled` (an audited write) and, for
+   the run, sets the user verification policy to `DISABLED` and the attestation
+   biometric policy to `NEVER`. It forwards no port. Note both policies before
+   this step, so that the teardown can restore them.
 3. Open the app and check that Settings shows **Native USB Mode** on.
 4. Unplug the cable.
 
 ## Host run
 
-1. From `go-xkms/xkey` on the host:
+1. From the go-xkey checkout on the host:
    ```bash
    go run -tags <usb tag> ./cmd/e2eprobe -transport usb 2>&1 | tee probe-run1.txt
    ```
@@ -125,7 +135,8 @@ expected result is in the results table.
 Tick each step in the results.
 
 - Native USB Mode off in the app's Settings (check 4 leaves it off; confirm).
-- User verification set back to what it was before the run.
+- The user verification and attestation biometric policies set back to what
+  they were before the run.
 - The desktop's pairing removed in the app.
 - The debug app and its test APK uninstalled if the phone is handed back
   (`adb uninstall com.automatethethings.xkey.debug.test` then
@@ -143,14 +154,14 @@ Tick each step in the results.
 | Date | - |
 | App commit | - |
 | App versionName | - |
-| Desktop commit (go-xkms) | - |
+| Desktop commit (go-xkey) | - |
 | Probe build tag | - |
 | Phone model | - |
 | Android version | - |
 | Host OS (distribution and kernel version only) | - |
 
-Probe families, as the probe's own sections name them (desktop main
-73bee4ad, `conformance` in `xkey/cmd/e2eprobe/main.go`):
+Probe families, by the probe's own sections (go-xkey `cmd/e2eprobe`; check the
+names against the probe before the run):
 
 | Family | Checks | Expected | Result | Note |
 |--------|--------|----------|--------|------|
@@ -172,7 +183,7 @@ Probe families, as the probe's own sections name them (desktop main
 | Error handling | Error responses | Passes over USB as over TCP | - | - |
 | Cleanup | Keys and state the sweep created removed | Passes over USB as over TCP | - | - |
 
-USB-only checks (planned in the usb-host-probe row):
+USB-only checks (not in the probe yet; planned in [docs/plans/443.md](../plans/443.md)):
 
 | Family | Checks | Expected | Result | Note |
 |--------|--------|----------|--------|------|
@@ -205,7 +216,7 @@ Evidence:
 Teardown:
 
 - [ ] Native USB Mode off
-- [ ] User verification restored
+- [ ] User verification and attestation biometric policies restored
 - [ ] Desktop pairing removed in the app
 - [ ] Debug app and test APK uninstalled (or phone kept for a re-run: say so)
 - [ ] Developer options and USB debugging as found
