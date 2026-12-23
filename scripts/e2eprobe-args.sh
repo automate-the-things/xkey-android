@@ -18,10 +18,10 @@ if [ ! -r "${src}" ]; then
 	exit 0
 fi
 
-# code_has <go file> <regex>: true when a line of the file matches outside its
-# comments. String and rune literals are followed, so a comment marker inside one
-# is text; their text is matched too, except that of a backquoted string spanning
-# lines, which is dropped.
+# code_has <go file> <regex>: true when a line of the file, without its comments
+# and literals, matches. A string literal on one line whose whole value is
+# enable-tcp is matched as "enable-tcp", quoted or backquoted; every other string
+# or rune literal is matched as _, so its text never counts.
 code_has() {
 	local line code rest head state=''
 	# The rest of a "..." or '...' literal, up to its unescaped closing quote.
@@ -40,7 +40,6 @@ code_has() {
 			raw)
 				[[ ${rest} == *'`'* ]] || break
 				rest=${rest#*'`'}
-				code+='`'
 				state=''
 				continue
 				;;
@@ -64,10 +63,14 @@ code_has() {
 				rest=${rest:1}
 				if [[ ${rest} == *'`'* ]]; then
 					head=${rest%%'`'*}
-					code+="\`${head}\`"
+					if [ "${head}" = enable-tcp ]; then
+						code+='"enable-tcp"'
+					else
+						code+=_
+					fi
 					rest=${rest:${#head}+1}
 				else
-					code+='`'
+					code+=_
 					state=raw
 					break
 				fi
@@ -77,11 +80,15 @@ code_has() {
 				rest=${rest:1}
 				if { [ "${head}" = '"' ] && [[ ${rest} =~ ${dq} ]]; } ||
 					{ [ "${head}" = "'" ] && [[ ${rest} =~ ${rq} ]]; }; then
-					code+=${head}${BASH_REMATCH[1]}
+					if [ "${head}${BASH_REMATCH[1]}" = '"enable-tcp"' ]; then
+						code+='"enable-tcp"'
+					else
+						code+=_
+					fi
 					rest=${rest:${#BASH_REMATCH[1]}}
 				else
 					# Unterminated: the literal ends with the line.
-					code+=${head}${rest}
+					code+=_
 					break
 				fi
 				;;
@@ -94,8 +101,8 @@ code_has() {
 	return 1
 }
 
-# The flag is defined by the Go string literal, as in
-# flag.Bool("enable-tcp", ...), or by the constant tcpoptin.FlagName when
+# The flag is defined by a whole Go string literal, as in
+# flag.Bool("enable-tcp", ...), or by the constant tcpoptin.FlagName in code when
 # internal/tcpoptin/tcpoptin.go of the same checkout gives it that value.
 if code_has "${src}" '"enable-tcp"'; then
 	echo "--enable-tcp ${addr}"
