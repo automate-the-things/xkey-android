@@ -418,7 +418,7 @@ still passes without it.
 ### Release signing
 
 Release builds are signed with credentials kept out of the repository.
-`assembleRelease` and `bundleRelease` stop with an error naming what is missing
+`assembleRelease` and `bundleRelease` stop with an error that lists the four credentials
 instead of producing an unsigned APK. For a local release build, create
 `keystore.properties` at the repository root (it is in `.gitignore`):
 
