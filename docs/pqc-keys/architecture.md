@@ -10,7 +10,7 @@ key has one of two backings:
   has it.
 - **Hardware**: an Android Keystore key, from API 37, on devices whose Keystore
   makes the parameter set in the TEE or StrongBox. The Keystore backend is
-  described in [hardware.md](hardware.md).
+  described in [engineering.md](engineering.md).
 
 An ML-DSA key is never exportable and never a FIDO2 credential, whatever its
 backing.

@@ -24,7 +24,7 @@ implementation plan per issue, named by issue number.
 ## Keys and verification
 
 - [hardware-backed-keys](hardware-backed-keys/architecture.md): the `local.*` crypto methods, the key hierarchy, algorithms and signing flows. It also has the app overview, the component map and the Room schema (version 16, declared in `XKeyDatabase.kt`).
-- [pqc-keys](pqc-keys/): [architecture](pqc-keys/architecture.md) (ML-DSA signing keys and how software keys are sealed), [hardware](pqc-keys/hardware.md) (ML-DSA keys made in Android Keystore).
+- [pqc-keys](pqc-keys/): [architecture](pqc-keys/architecture.md) (ML-DSA signing keys and how software keys are sealed), [engineering](pqc-keys/engineering.md) (ML-DSA keys made in Android Keystore).
 - [exportable-symmetric-keys](exportable-symmetric-keys/architecture.md): software-backed symmetric keys the desktop may share or sync.
 - [key-sharing](key-sharing/architecture.md): `local.sharePublicKey`, `local.shareSymmetric`, `local.importSharedKey` and the per-key sharing policies.
 - [user-verification](user-verification/architecture.md): authentication modes, the UV policy and the biometric prompt from the background service.
