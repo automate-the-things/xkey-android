@@ -99,7 +99,8 @@ class DnsTlsaResolver(
     dnsServer: String,
     private val dnsOverTls: Boolean = false,
     private val requireDnssec: Boolean = true,
-    private val timeoutMs: Int = 5000
+    private val timeoutMs: Int = 5000,
+    private val tlsSocketFactory: SSLSocketFactory = SSLSocketFactory.getDefault() as SSLSocketFactory
 ) {
     private val serverHost: String
     private val serverPort: Int
@@ -245,11 +246,13 @@ class DnsTlsaResolver(
      * identification so the DNS server's certificate is checked against
      * [serverHost] — without it an SSLSocket validates the chain but not the
      * name, which leaves DoT open to any host holding a valid certificate
-     * (RFC 8310 Section 8.1) — and restricts the connection to TLS 1.2+ to
-     * match go-truststrap's resolver `tls.Config`.
+     * (RFC 8310 Section 8.1) — and restricts the connection to TLS 1.3 only
+     * ([TlsPolicy]). A socket that cannot speak TLS 1.3 (Android 9 has none in
+     * its platform provider) fails closed with a [DaneTlsaException] before any
+     * connection is made; there is no fallback to TLS 1.2.
      */
     private fun exchangeTls(query: ByteArray): ByteArray {
-        val socket = SSLSocketFactory.getDefault().createSocket() as SSLSocket
+        val socket = tlsSocketFactory.createSocket() as SSLSocket
         socket.use { tls ->
             tls.soTimeout = timeoutMs
             tls.sslParameters = tls.sslParameters.apply {
@@ -259,8 +262,12 @@ class DnsTlsaResolver(
                     serverNames = listOf<SNIServerName>(SNIHostName(serverHost))
                 }
             }
-            val modern = tls.supportedProtocols.filter { it == "TLSv1.2" || it == "TLSv1.3" }
-            if (modern.isNotEmpty()) tls.enabledProtocols = modern.toTypedArray()
+            if (TlsPolicy.TLS_1_3 !in tls.supportedProtocols) {
+                throw DaneTlsaException(
+                    "DNS-over-TLS needs TLS 1.3, which this device does not support"
+                )
+            }
+            tls.enabledProtocols = arrayOf(TlsPolicy.TLS_1_3)
             tls.connect(InetSocketAddress(serverHost, serverPort), timeoutMs)
             tls.startHandshake()
             return exchangeStream(tls, query)
