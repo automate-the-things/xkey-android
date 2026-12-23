@@ -33,8 +33,8 @@ For such a TPM the desktop answers `remote.getTCGCSRIDevID` with the JSON-RPC
 error `-32010` (`ATTESTATION_UNSUPPORTED`), as
 `remote.getTCGCSRIDevID.error.attestation-unsupported.json` shows (the whole
 response, since an error has no `result`), and never with a success that
-leaves `ekCert` out. That error reply is the contract from the desktop release
-after the one pinned above. The phone stops enrollment at that reply, sends no
+leaves `ekCert` out. The desktop release pinned above answers this way, with
+that message, and its error reply echoes the request's `generation`. The phone stops enrollment at that reply, sends no
 further request, and records the refusal with the desktop's code and message,
 which the device screen shows. `remote.getTCGCSRIDevID.result.without-ekCert.json`
 stays as the shape of a success without `ekCert`: the phone parses it and then

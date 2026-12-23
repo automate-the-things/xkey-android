@@ -70,7 +70,8 @@ class DeviceDetailRefusalAfterUnpairUiTest {
         const val DEVICE_NAME = "desk"
         const val FIXTURE = "tcg-enrollment/remote.getTCGCSRIDevID.error.attestation-unsupported.json"
         const val DETAIL =
-            "remote.getTCGCSRIDevID: desktop answered -32010 (attestation unsupported): TPM has no EK certificate"
+            "remote.getTCGCSRIDevID: desktop answered -32010 (attestation unsupported): " +
+                "the TPM has no endorsement key certificate"
     }
 
     private val context = ApplicationProvider.getApplicationContext<Context>()

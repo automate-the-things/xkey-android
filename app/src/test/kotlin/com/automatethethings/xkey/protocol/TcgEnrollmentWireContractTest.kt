@@ -150,23 +150,25 @@ class TcgEnrollmentWireContractTest {
     fun `a TPM without an EK certificate is answered attestation unsupported`() {
         // The desktop's answer to remote.getTCGCSRIDevID for a TPM with no EK
         // certificate: JSON-RPC error -32010, never a success without ekCert.
+        // The error reply echoes the request's generation.
         val text = fixtureText("remote.getTCGCSRIDevID.error.attestation-unsupported.json")
         val json = JSONObject(text)
-        assertEquals(setOf("jsonrpc", "id", "error"), json.keySet())
+        assertEquals(setOf("jsonrpc", "id", "error", "generation"), json.keySet())
         assertEquals(setOf("code", "message"), json.getJSONObject("error").keySet())
 
         val response = Response.fromJson(text)
         assertNull(response.result)
+        assertEquals(1UL, response.generation)
         val error = requireNotNull(response.error)
         assertEquals(ErrorCodes.ATTESTATION_UNSUPPORTED, error.code)
-        assertEquals("TPM has no EK certificate", error.message)
+        assertEquals("the TPM has no endorsement key certificate", error.message)
 
         // What the phone's request path throws for that reply, and the detail
         // the refusal records and the device screen shows.
         val thrown = ProtocolException("Remote error: ${error.message}", errorCode = error.code)
         assertEquals(
             "remote.getTCGCSRIDevID: desktop answered -32010 (attestation unsupported): " +
-                "TPM has no EK certificate",
+                "the TPM has no endorsement key certificate",
             TcgEnrollmentCeremony.describeFailedRequest(MethodNames.REMOTE_GET_TCG_CSR_IDEVID, thrown)
         )
     }

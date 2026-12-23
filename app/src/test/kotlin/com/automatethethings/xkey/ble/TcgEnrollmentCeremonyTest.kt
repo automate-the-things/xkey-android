@@ -574,7 +574,7 @@ class TcgEnrollmentCeremonyTest {
         // and its reason.
         assertEquals(
             "remote.getTCGCSRIDevID: desktop answered -32010 (attestation unsupported): " +
-                "TPM has no EK certificate",
+                "the TPM has no endorsement key certificate",
             refusal.detail
         )
         // Nothing after the first request: no challenge, no quote, no store.
