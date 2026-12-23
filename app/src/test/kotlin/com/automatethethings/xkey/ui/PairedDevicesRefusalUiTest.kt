@@ -41,6 +41,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -49,6 +50,35 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import java.time.Duration
+import java.util.concurrent.TimeUnit
+
+/**
+ * The encrypted prefs file [name], seen from below its encryption. A broken
+ * value does not decrypt, as after the loss of the key it was written with.
+ */
+internal class BreakableStore(context: Context, name: String) {
+    private val raw = context.getSharedPreferences(name, Context.MODE_PRIVATE)
+    private val saved = HashMap<String, String>()
+
+    fun breakValues() {
+        val values = raw.all.filterKeys { !it.startsWith("__androidx_security_crypto_") }
+        check(values.isNotEmpty()) { "nothing is stored" }
+        val editor = raw.edit()
+        values.forEach { (key, value) ->
+            saved[key] = value as String
+            editor.putString(key, "AAAA".repeat(16))
+        }
+        editor.apply()
+    }
+
+    /** Puts the values back; does nothing for a store that was not broken. */
+    fun restore() {
+        val editor = raw.edit()
+        saved.forEach { (key, value) -> editor.putString(key, value) }
+        editor.apply()
+        saved.clear()
+    }
+}
 
 /**
  * A desktop that trusted computing refused loses its paired record, so it has
@@ -69,6 +99,7 @@ class PairedDevicesRefusalUiTest {
     private val context = ApplicationProvider.getApplicationContext<Context>()
     private lateinit var paired: PairedDeviceRepository
     private lateinit var enrolled: EnrolledDeviceRepository
+    private val refusalStore = BreakableStore(context, "xkey_enrolled_devices")
 
     @Before
     fun setUp() {
@@ -82,6 +113,7 @@ class PairedDevicesRefusalUiTest {
 
     @After
     fun tearDown() {
+        refusalStore.restore()
         paired.removeDevice(REFUSED_KEY)
         paired.removeDevice(PAIRED_KEY)
         enrolled.clear()
@@ -118,6 +150,26 @@ class PairedDevicesRefusalUiTest {
 
     private fun shownTexts(activity: PairedDevicesActivity): List<String> =
         shown(activity).filterIsInstance<TextView>().map { it.text.toString() }
+
+    /**
+     * Idles the main looper until [condition] holds for the shown texts, and
+     * fails with what was shown when it never does. A second list handed to an
+     * adapter is compared on another thread, so one idle may come too early.
+     */
+    private fun awaitShown(
+        activity: PairedDevicesActivity,
+        expected: String,
+        condition: (List<String>) -> Boolean
+    ) {
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20)
+        while (true) {
+            shadowOf(Looper.getMainLooper()).idle()
+            val texts = shownTexts(activity)
+            if (condition(texts)) return
+            if (System.nanoTime() > deadline) throw AssertionError("expected $expected; shown: $texts")
+            Thread.sleep(5)
+        }
+    }
 
     /** Clicks the one shown view with this content description. */
     private fun click(activity: PairedDevicesActivity, description: String) {
@@ -198,11 +250,9 @@ class PairedDevicesRefusalUiTest {
     fun `dismissing the last refusal brings the empty state back`() {
         onScreen { activity ->
             click(activity, dismissDescription)
-            shadowOf(Looper.getMainLooper()).idle()
-
-            val texts = shownTexts(activity)
-            assertTrue("the entry is gone; shown: $texts", REFUSED_NAME !in texts)
-            assertTrue("shown: $texts", activity.getString(R.string.paired_devices_empty_title) in texts)
+            awaitShown(activity, "the empty state without the entry") { texts ->
+                REFUSED_NAME !in texts && activity.getString(R.string.paired_devices_empty_title) in texts
+            }
         }
         assertNull(enrolled.lastRefusal(REFUSED_KEY))
     }
@@ -230,18 +280,14 @@ class PairedDevicesRefusalUiTest {
             // As the ceremony does it: the refusal first, then the unpairing.
             refuse(PAIRED_KEY, PAIRED_NAME)
             paired.removeDevice(PAIRED_KEY)
-            shadowOf(Looper.getMainLooper()).idle()
-
-            val refused = shownTexts(activity)
-            assertTrue("the refusal is listed; shown: $refused", refusedCase in refused)
-            assertTrue("no device is counted as paired; shown: $refused", "0" in refused)
+            awaitShown(activity, "the refusal, and no device counted as paired") { texts ->
+                refusedCase in texts && "0" in texts
+            }
 
             enrolled.clearRefusal(PAIRED_KEY)
-            shadowOf(Looper.getMainLooper()).idle()
-
-            val empty = shownTexts(activity)
-            assertTrue("shown: $empty", activity.getString(R.string.paired_devices_empty_title) in empty)
-            assertTrue("the entry is gone; shown: $empty", refusedCase !in empty)
+            awaitShown(activity, "the empty state without the entry") { texts ->
+                refusedCase !in texts && activity.getString(R.string.paired_devices_empty_title) in texts
+            }
         }
     }
 
@@ -258,10 +304,74 @@ class PairedDevicesRefusalUiTest {
                 )
             )
             click(activity, dismissDescription)
-            shadowOf(Looper.getMainLooper()).idle()
 
             assertEquals("newer", enrolled.lastRefusal(REFUSED_KEY)?.refusal?.detail)
+            val newerCase = activity.getString(
+                R.string.paired_devices_refused_case,
+                activity.getString(EnrollmentRefusal.QuoteInvalid("newer").labelRes)
+            )
+            awaitShown(activity, "the newer refusal in place of the older") { texts ->
+                newerCase in texts && refusedCase !in texts
+            }
         }
+    }
+
+    /** Makes the stored refusals undecryptable, and checks that a direct read then fails. */
+    private fun breakRefusals() {
+        refusalStore.breakValues()
+        assertThrows(SecurityException::class.java) { enrolled.getAllRefusals() }
+    }
+
+    private val unreadableLine: String
+        get() = context.getString(R.string.paired_devices_refused_unreadable)
+
+    @Test
+    fun `a list opened over unreadable refusals says so and recovers`() {
+        breakRefusals()
+
+        onScreen { activity ->
+            awaitShown(activity, "the line about unreadable refusals") { unreadableLine in it }
+
+            // A change of the paired devices reloads the list.
+            paired.addDevice(publicKeyHex = PAIRED_KEY, deviceName = PAIRED_NAME)
+            awaitShown(activity, "the paired device beside the line") { texts ->
+                PAIRED_NAME in texts && "1" in texts && unreadableLine in texts
+            }
+
+            refusalStore.restore()
+            paired.removeDevice(PAIRED_KEY)
+            awaitShown(activity, "the refusal, and no line about unreadable ones") { texts ->
+                refusedCase in texts && unreadableLine !in texts
+            }
+        }
+    }
+
+    @Test
+    fun `an open list keeps its refusals when the store becomes unreadable`() {
+        onScreen { activity ->
+            val before = shownTexts(activity)
+            assertTrue("shown: $before", refusedCase in before && unreadableLine !in before)
+
+            breakRefusals()
+            paired.addDevice(publicKeyHex = PAIRED_KEY, deviceName = PAIRED_NAME)
+            awaitShown(activity, "the paired device, the known refusal and the line") { texts ->
+                PAIRED_NAME in texts && refusedCase in texts && unreadableLine in texts
+            }
+        }
+    }
+
+    @Test
+    fun `a dismissal that cannot read the store keeps the entry and says so`() {
+        onScreen { activity ->
+            breakRefusals()
+            click(activity, dismissDescription)
+            awaitShown(activity, "the entry and the line") { texts ->
+                refusedCase in texts && unreadableLine in texts
+            }
+        }
+
+        refusalStore.restore()
+        assertNotNull("the refusal is still stored", enrolled.lastRefusal(REFUSED_KEY))
     }
 
     @Test
