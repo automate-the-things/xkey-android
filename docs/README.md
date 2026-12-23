@@ -6,8 +6,9 @@
 its folder. Most folders below are named after a SPEC feature; `app-lock`,
 `enterprise-policy` and `oidc` each hold a group of features. `architecture.md`
 describes the design, components and data flow; `engineering.md`, where a
-folder has one, is the implementation contract. A group folder has a `README.md`
-that lists its work items and a `design.md`. [plans](plans/) holds one
+folder has one, is the implementation contract. The `architecture.md` of a group
+folder also lists its work items. [reference](reference/README.md) lists the
+implemented standards. [plans](plans/) holds one
 implementation plan per issue, named by issue number.
 
 ## Pairing and transports
