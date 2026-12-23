@@ -1427,7 +1427,7 @@ jobs:
           HEAD: ${{ github.event.pull_request.head.sha }}
           EVENT: ${{ github.event_name }}
           MERGE_QUEUE: ${{ vars.CI_MERGE_QUEUE }}   # v1.84.0
-          RELEASE_PATTERN: '^(\.github/workflows/release(-on-push)?\.yml|Makefile|scripts/release-check\.sh|(app/)?build\.gradle\.kts|settings\.gradle\.kts|gradle\.properties|gradle/.*|build/docker/devcontainer/Dockerfile)$'
+          RELEASE_PATTERN: '^(\.github/workflows/release(-on-push)?\.yml|Makefile|scripts/(release-(check|version|bundle-verify)|tool-pins)\.sh|(app/)?build\.gradle\.kts|settings\.gradle\.kts|gradle\.properties|gradle/.*|build/docker/devcontainer/Dockerfile)$'
         run: |
           # v1.76: integration_paths is false only on a ci:full PR whose
           # changed files all miss INTEGRATION_PATTERN; any doubt (the diff
@@ -1516,7 +1516,8 @@ jobs:
             integration_paths=false
           fi
           # The release build scope: a pull request whose diff touches the
-          # release workflows, the Makefile, release-check, the Gradle build
+          # release workflows, the Makefile, release-check, release-version,
+          # release-bundle-verify, the tool pins (bundletool), the Gradle build
           # or the toolchain Dockerfile runs make release-check in the build
           # job. An unreadable or empty diff runs it too.
           release_paths=false
@@ -2204,11 +2205,26 @@ jobs:
         if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' }}
         run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make build"
 
+      # release-check verifies the App Bundle with bundletool, and its container
+      # has no network, so the runner fetches the pinned jar (version and
+      # SHA-256 from scripts/tool-pins.sh) into the checkout first.
+      - name: Fetch the pinned bundletool
+        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && github.event_name == 'pull_request' && needs.preflight.outputs.release_paths == 'true' }}
+        shell: bash
+        run: |
+          source scripts/tool-pins.sh
+          mkdir -p build/release-check-tools
+          build/docker/devcontainer/fetch.sh \
+            "https://github.com/google/bundletool/releases/download/$BUNDLETOOL_VERSION/bundletool-all-$BUNDLETOOL_VERSION.jar" \
+            "build/release-check-tools/bundletool-all-$BUNDLETOOL_VERSION.jar" \
+            "$BUNDLETOOL_SHA256"
+
       # The offline release build (minify and resource shrinking) and real
-      # signing, in the toolchain image the release job uses, without the
-      # network: release-check makes a throwaway key inside the container,
-      # signs with it, checks the signer with apksigner and deletes the key.
-      # No repository secret is read.
+      # signing of the APK and the App Bundle, in the toolchain image the
+      # release job uses, without the network: release-check makes a throwaway
+      # key inside the container, signs with it, checks the APK's signer with
+      # apksigner and the bundle with the bundletool jar fetched above, and
+      # deletes the key. No repository secret is read.
       - name: make release-check
         if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && github.event_name == 'pull_request' && needs.preflight.outputs.release_paths == 'true' }}
         run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make release-check"
