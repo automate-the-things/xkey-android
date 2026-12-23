@@ -334,14 +334,17 @@ class ReleaseOnPushTest(unittest.TestCase):
         git("update-ref", "refs/remotes/origin/main", "HEAD")
         return repo, shas, git
 
-    def reconcile(self, tmp, repo, head, ci_runs=(), releases=(), release_runs=None, **overrides):
-        """Run the reconcile step against a stubbed gh; returns (result, gh calls)."""
+    def reconcile(self, tmp, repo, head, ci_runs=(), releases=(), release_runs=None, ci_proof=(), **overrides):
+        """Run the reconcile step against a stubbed gh; returns (result, gh calls).
+
+        ci_runs answers the listing of green pushes, ci_proof the query for one head_sha."""
         fix = Path(tmp) / "fix"
         fix.mkdir(exist_ok=True)
         (fix / "ci-runs").write_text("".join(f"{line}\n" for line in ci_runs))
         (fix / "releases").write_text("".join(f"{line}\n" for line in releases))
-        for tag, statuses in (release_runs or {}).items():
-            (fix / f"release-runs-{tag}").write_text("".join(f"{s}\n" for s in statuses))
+        (fix / "ci-proof").write_text("".join(f"{line}\n" for line in ci_proof))
+        (fix / "release-runs").write_text("".join(
+            f"{tag} {status}\n" for tag, statuses in (release_runs or {}).items() for status in statuses))
         log = Path(tmp) / "gh.log"
         log.write_text("")
         stub(fix / "gh", 'printf "%s\\n" "$*" >> "$GH_LOG"\n'
@@ -349,9 +352,9 @@ class ReleaseOnPushTest(unittest.TestCase):
                          '  "api --method POST "*) exit "${POST_STATUS:-0}" ;;\n'
                          '  "workflow run "*) exit "${DISPATCH_STATUS:-0}" ;;\n'
                          '  *"/releases?"*) cat "$FIX/releases" ;;\n'
+                         '  *"/ci.yml/runs?head_sha="*) cat "$FIX/ci-proof"; exit "${PROOF_STATUS:-0}" ;;\n'
                          '  *"/ci.yml/runs?"*) cat "$FIX/ci-runs" ;;\n'
-                         '  *"/release.yml/runs?branch="*) t="$*"; t=${t#*branch=}; t=${t%%&*}\n'
-                         '    if [[ -f "$FIX/release-runs-$t" ]]; then cat "$FIX/release-runs-$t"; fi ;;\n'
+                         '  *"/release.yml/runs?created="*) cat "$FIX/release-runs" ;;\n'
                          '  *) echo "unexpected gh call: $*" >&2; exit 9 ;;\n'
                          'esac\n')
         env = dict(GIT_ENV, PATH=f"{fix}:{os.environ['PATH']}", GH_LOG=str(log), FIX=str(fix),
@@ -371,8 +374,10 @@ class ReleaseOnPushTest(unittest.TestCase):
         return f"ref=refs/tags/{tag} -f sha={sha}"
 
     @staticmethod
-    def published(*tags):
-        return [f"{t} SHA256SUMS" for t in tags] + [f"{t} xkey-android-{t}.apk" for t in tags]
+    def published(*tags, draft="false", state="uploaded"):
+        """The release listing: one line per asset, `tag draft asset-state asset-name`."""
+        return [f"{t} {draft} {state} {name}" for t in tags
+                for name in (f"xkey-android-{t}.apk", "SHA256SUMS", "signer-cert-sha256.txt")]
 
     def test_version_bump(self):
         cases = [
@@ -541,13 +546,20 @@ class ReleaseOnPushTest(unittest.TestCase):
 
     def test_resume_tag_awaiting_publication(self):
         # c1 was tagged v0.1.1-alpha, but its release never published.
+        complete = self.published("v0.1.1-alpha")
         cases = [
             ("no release, no run", [], None, True),
-            ("release without the APK", ["v0.1.1-alpha SHA256SUMS"], None, True),
-            ("another tag's APK", ["v0.1.1-alpha xkey-android-v0.1.0-alpha.apk"], None, True),
+            ("release without the APK", complete[1:], None, True),
+            ("release without SHA256SUMS", complete[:1] + complete[2:], None, True),
+            ("release without the signer digest", complete[:2], None, True),
+            ("draft with all assets", self.published("v0.1.1-alpha", draft="true"), None, True),
+            ("an asset not uploaded", ["v0.1.1-alpha false starter xkey-android-v0.1.1-alpha.apk"] + complete[1:],
+             None, True),
+            ("another tag's APK", ["v0.1.1-alpha false uploaded xkey-android-v0.1.0-alpha.apk"] + complete[1:],
+             None, True),
             ("one failed run", [], ["completed"], True),
             ("two failed runs", [], ["completed", "completed"], True),
-            ("published", self.published("v0.1.1-alpha"), None, False),
+            ("published", complete, None, False),
             ("queued", [], ["queued"], False),
             ("running", [], ["completed", "in_progress"], False),
             ("resume limit", [], ["completed"] * 3, False),
@@ -565,10 +577,72 @@ class ReleaseOnPushTest(unittest.TestCase):
                 self.assertEqual(git("rev-parse", "v0.1.1-alpha"), shas[1])
                 expected = ["v0.1.1-alpha", "v0.1.2-alpha"] if resumes else ["v0.1.2-alpha"]
                 self.assertEqual(self.dispatches(calls), expected)
-                # A published tag needs no look at its release runs.
-                self.assertFalse(any("branch=v0.1.0-alpha" in c for c in calls))
+                # Release runs are listed only when a tag awaits publication.
+                self.assertEqual(sum("/release.yml/runs?" in c for c in calls), 0 if name == "published" else 1)
+                # The listing of green pushes already proves the tagged commit.
+                self.assertFalse(any("head_sha=" in c for c in calls))
                 if name == "resume limit":
                     self.assertIn("::warning::Tag v0.1.1-alpha is unpublished after 3", result.stdout)
+
+    def test_resume_needs_ci_proof_for_the_tagged_commit(self):
+        cases = [
+            ("no run", "", "0", False),
+            ("pull request run", "{sha} success pull_request main", "0", False),
+            ("another commit", "{other} success push main", "0", False),
+            ("another branch", "{sha} success push fork", "0", False),
+            ("failed run", "{sha} failure push main", "0", False),
+            ("dispatched run", "{sha} success workflow_dispatch main", "0", True),
+            ("push run", "{sha} success push main", "0", True),
+            ("API error", "{sha} success push main", "1", None),
+        ]
+        for name, line, status, resumes in cases:
+            with self.subTest(name), tempfile.TemporaryDirectory() as tmp:
+                repo, shas, _ = self.git_repo(tmp, [["v0.1.0-alpha"], ["v0.1.1-alpha"], ["v0.1.2-alpha"]])
+                result, calls = self.reconcile(
+                    tmp, repo, shas[2], releases=self.published("v0.1.0-alpha", "v0.1.2-alpha"),
+                    ci_proof=[line.format(sha=shas[1], other=shas[0])], PROOF_STATUS=status)
+                self.assertIn(f"api repos/{self.REPO}/actions/workflows/ci.yml/runs?head_sha={shas[1]}"
+                              "&branch=main&status=success&per_page=100", "\n".join(calls))
+                self.assertEqual(self.dispatches(calls), ["v0.1.1-alpha"] if resumes else [])
+                if resumes is None:
+                    self.assertNotEqual(result.returncode, 0)
+                    continue
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual("::warning::Tag v0.1.1-alpha is unpublished and its commit" in result.stdout,
+                                 not resumes)
+
+    def test_resume_is_bounded(self):
+        # Without signing secrets every release run fails: RESUME_LIMIT runs, then no more.
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, shas, _ = self.git_repo(tmp, [["v0.1.0-alpha"]])
+            runs = []
+            for expected in (1, 2, 3, 3, 3, 3):
+                result, calls = self.reconcile(tmp, repo, shas[0], release_runs={"v0.1.0-alpha": runs})
+                self.assertEqual(result.returncode, 0, result.stderr)
+                runs += ["completed"] * len(self.dispatches(calls))
+                self.assertEqual(len(runs), expected)
+            self.assertIn("::warning::Tag v0.1.0-alpha is unpublished after 3", result.stdout)
+
+        # Tags outside the window are left alone; the rest share one listing.
+        with tempfile.TemporaryDirectory() as tmp:
+            tags = [f"v0.1.{i}-alpha" for i in range(8)]
+            repo, shas, _ = self.git_repo(tmp, [[t] for t in tags], ages=[30, 15] + [13] * 6)
+            result, calls = self.reconcile(tmp, repo, shas[-1], ci_runs=[f"{s} success push main" for s in shas])
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(self.dispatches(calls), tags[2:])
+            self.assertNotIn("::warning::", result.stdout)
+            for tag in tags[:2]:
+                self.assertIn(f"Tag {tag} is unpublished and its commit is over 14 days old", result.stdout)
+            listings = [c for c in calls if "/release.yml/runs?" in c]
+            self.assertEqual(len(listings), 1)
+            self.assertIn(f"api --paginate repos/{self.REPO}/actions/workflows/release.yml/runs?created=%3E%3D",
+                          listings[0])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, shas, _ = self.git_repo(tmp, [["v0.1.0-alpha"]], ages=[30])
+            result, calls = self.reconcile(tmp, repo, shas[0])
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertFalse(any("/release.yml/runs?" in c or "head_sha=" in c for c in calls))
 
     def test_dispatch_failure_then_rerun_resumes_the_tag(self):
         # The tag is created, the dispatch fails: the run fails, and the re-run
