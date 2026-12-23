@@ -1,0 +1,85 @@
+/*
+ * Copyright (c) 2025 Jeremy Hahn
+ * Copyright (c) 2025 Automate The Things, LLC
+ *
+ * This file is part of xKey.
+ *
+ * xKey is dual-licensed:
+ *
+ * 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+ *    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+ *
+ * 2. Commercial License
+ *    Contact licensing@automatethethings.com for commercial licensing options.
+ */
+package com.automatethethings.xkey.password
+
+import android.app.Application
+import java.io.File
+import kotlinx.coroutines.runBlocking
+import org.json.JSONException
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+/**
+ * The vault's files read through Android's own `org.json`, which is another
+ * implementation than the one the plain JVM tests use: it ignores what
+ * follows a value, and takes comments for whitespace.
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], application = Application::class)
+class VaultFilesAndroidJsonTest {
+
+    @get:Rule
+    val folder = TemporaryFolder()
+
+    /** [file] holds a text with the label "example label", which [labels] reads. */
+    private fun assertStrict(file: File, labels: suspend () -> List<String?>) {
+        val whole = file.readBytes()
+        fun refused(what: String, content: ByteArray) {
+            file.writeBytes(content)
+            assertThrows(what, PasswordVaultFactorsUnreadableException::class.java) { runBlocking { labels() } }
+        }
+        for (tail in listOf("x", "{}", "[]", "# x", "// x", "/* x */", "\u0000", "\n\u0000\u0000")) {
+            refused("followed by $tail", whole + tail.toByteArray())
+        }
+        val label = String(whole, Charsets.UTF_8).indexOf("example label")
+        refused("not UTF-8", whole.clone().also { it[label] = 0xff.toByte() })
+        refused("cut short", whole.copyOf(whole.size - 1))
+        refused("empty", ByteArray(0))
+        for (tail in listOf("", "\n", " \t\r\n")) {
+            file.writeBytes(whole + tail.toByteArray())
+            assertEquals(listOf("example label"), runBlocking { labels() })
+        }
+    }
+
+    @Test
+    fun `the parser under test is Android's`() {
+        assertFalse(RuntimeException::class.java.isAssignableFrom(JSONException::class.java))
+    }
+
+    @Test
+    fun `a keyring record is read whole or not at all`() = runBlocking {
+        val keyring = VaultKeyring(folder.root, "tenant-a", "ab".repeat(32))
+        val record = keyring.wrapRecovery(ByteArray(32), ByteArray(32))
+            .run { VaultFactorRecord(id, type, "example label", createdAt, key, salt, wrappedDek) }
+        keyring.put(record)
+
+        assertStrict(File(folder.root, "${"ab".repeat(32)}/${record.id}.json")) { keyring.list().map { it.label } }
+    }
+
+    @Test
+    fun `the factor file is read whole or not at all`() = runBlocking {
+        val store = FilePasswordVaultFactorStore(folder.root)
+        store.add(PasswordVaultFactorRecord("factor-1", "passphrase", "example label", 5, ByteArray(16), ByteArray(32)))
+
+        assertStrict(File(folder.root, "factors.json")) { store.list().map { it.label } }
+    }
+}

@@ -18,7 +18,11 @@ import com.automatethethings.xkey.pin.Argon2KatVectors
 import com.automatethethings.xkey.pin.Argon2MemoryException
 import com.automatethethings.xkey.pin.PinHasher
 import java.io.File
+import java.io.IOException
 import java.math.BigInteger
+import java.nio.file.Files
+import java.nio.file.NoSuchFileException
+import java.nio.file.Path
 import java.security.KeyPair
 import java.security.KeyPairGenerator
 import java.security.spec.ECGenParameterSpec
@@ -78,8 +82,17 @@ class VaultKeyringTest {
         tenant: String = TENANT,
         subject: String = SUBJECT,
         at: Instant = NOW,
-        derivation: CoroutineDispatcher = Dispatchers.Default
-    ) = VaultKeyring(root, tenant, subject, derivation, Clock.fixed(at, ZoneOffset.UTC))
+        derivation: CoroutineDispatcher = Dispatchers.Default,
+        root: File = this.root,
+        sync: (Path) -> Unit = VaultFiles::syncDirectory
+    ) = VaultKeyring(root, tenant, subject, derivation, Clock.fixed(at, ZoneOffset.UTC), sync)
+
+    /** Each directory synced through [recordSync], in order, with the names it held at that moment. */
+    private val syncs = mutableListOf<Pair<File, Set<String>>>()
+
+    private fun recordSync(directory: Path) {
+        syncs += directory.toFile().let { it to it.list().orEmpty().toSet() }
+    }
 
     private fun ascending(first: Int, size: Int) = ByteArray(size) { (first + it).toByte() }
 
@@ -339,6 +352,83 @@ class VaultKeyringTest {
     }
 
     @Test
+    fun `every put syncs the directories above the record, then the record's own after the rename`() = runBlocking {
+        val record = keyring().wrapRecovery(dek, ByteArray(32))
+        val expected = listOf(
+            folder.root to setOf(root.name),
+            root to setOf(SUBJECT),
+            directory to setOf("${record.id}.json")
+        )
+
+        keyring(sync = ::recordSync).put(record)
+        assertEquals(expected, syncs)
+
+        // A crash may have cut the first put short of a sync: the next one repeats them all.
+        syncs.clear()
+        keyring(sync = ::recordSync).put(record)
+        assertEquals(expected, syncs)
+    }
+
+    @Test
+    fun `a put syncs the parent of every directory it made`() = runBlocking {
+        val deep = File(folder.root, "a/b/vaults")
+
+        keyring(root = deep, sync = ::recordSync).put(keyring().wrapRecovery(dek, ByteArray(32)))
+
+        assertEquals(
+            listOf(folder.root, File(folder.root, "a"), File(folder.root, "a/b"), deep, File(deep, SUBJECT)),
+            syncs.map { it.first }
+        )
+    }
+
+    @Test
+    fun `a removal unlinks the record and its own leftover, then syncs`() = runBlocking {
+        val record = keyring().wrapRecovery(dek, ByteArray(32))
+        val other = "$FACTOR_ID.json.tmp"
+        assertFalse(keyring(sync = ::recordSync).remove(record.id))
+        assertEquals("nothing to sync", emptyList<Any>(), syncs)
+
+        keyring().put(record)
+        File(directory, "${record.id}.json.tmp").writeText("{")
+        File(directory, other).writeText("{")
+
+        assertTrue(keyring(sync = ::recordSync).remove(record.id))
+        assertEquals(listOf(directory to setOf(other)), syncs)
+
+        // Only the record counts as a factor, and a removal is synced even when it is gone already.
+        assertFalse(keyring(sync = ::recordSync).remove(FACTOR_ID))
+        assertFalse(keyring(sync = ::recordSync).remove(FACTOR_ID))
+        assertEquals(listOf(setOf(other), emptySet(), emptySet()), syncs.map { it.second })
+    }
+
+    @Test
+    fun `a failed sync reaches the caller, and the call can be repeated`() = runBlocking {
+        val record = keyring().wrapRecovery(dek, ByteArray(32))
+        for (failing in listOf(folder.root, root, directory)) {
+            val error = refused<IOException>("put, ${failing.name}") {
+                keyring(sync = { if (it.toFile() == failing) throw IOException("no sync") }).put(record)
+            }
+            assertEquals("no sync", error.message)
+            assertEquals(failing == directory, recordFile(record.id).exists())
+        }
+        keyring(sync = ::recordSync).put(record)
+        assertEquals(record.id, keyring().list().single().id)
+
+        val error = refused<IOException>("remove") { keyring(sync = { throw IOException("no sync") }).remove(record.id) }
+        assertEquals("no sync", error.message)
+        syncs.clear()
+        assertFalse(keyring(sync = ::recordSync).remove(record.id))
+        assertEquals(listOf(directory to emptySet<String>()), syncs)
+    }
+
+    @Test
+    fun `the default sync takes a directory and refuses a missing one`() {
+        VaultFiles.syncDirectory(folder.root.toPath())
+
+        assertThrows(NoSuchFileException::class.java) { VaultFiles.syncDirectory(root.toPath()) }
+    }
+
+    @Test
     fun `a malformed subject or factor id is refused before any file access`() = runBlocking {
         for (subject in listOf("", "ab", "AB".repeat(32), "../" + "ab".repeat(32), "ab".repeat(32) + "\n")) {
             assertThrows(subject, IllegalArgumentException::class.java) { keyring(subject = subject) }
@@ -388,6 +478,69 @@ class VaultKeyringTest {
     }
 
     @Test
+    fun `a challenge its key's algorithm cannot have made is unreadable`() = runBlocking {
+        fun challenge(bytes: ByteArray) = "key_challenge" to Base64.getEncoder().encodeToString(bytes)
+        val ecdh = keyring().wrap(dek, enrollment("piv", publicKey = EC.public.encoded))
+        assertUnreadable(
+            ecdh,
+            listOf(
+                challenge(ByteArray(91) { 7 }),
+                challenge(RSA.public.encoded),
+                challenge(checkNotNull(ecdh.key).challenge + 0.toByte()),
+                "key_algorithm" to VaultKeySeal.ALGORITHM_RSA
+            )
+        )
+        val rsa = keyring().wrap(dek, enrollment("tpm", publicKey = RSA.public.encoded))
+        assertUnreadable(
+            rsa,
+            listOf(challenge(ByteArray(255) { 7 }), "key_algorithm" to VaultKeySeal.ALGORITHM_ECDH)
+        )
+    }
+
+    @Test
+    fun `the records of every kind of key load`() = runBlocking {
+        val pairs = listOf("secp256r1", "secp384r1", "secp521r1").map { curve ->
+            KeyPairGenerator.getInstance("EC").apply { initialize(ECGenParameterSpec(curve)) }.generateKeyPair()
+        } + RSA
+        val ids = pairs.map { pair ->
+            keyring().run { wrap(dek, enrollment("piv", publicKey = pair.public.encoded)).also { put(it) }.id }
+        }
+
+        assertEquals(ids.toSet(), keyring().list().map { it.id }.toSet())
+    }
+
+    @Test
+    fun `a passphrase under the minimum is refused before any derivation`() = runBlocking {
+        fun credential(text: String) = PasswordVaultCredential.Passphrase(text.toByteArray())
+        var derivations = 0
+        val generate = PinHasher.generator
+        try {
+            PinHasher.generator = { _, input, out ->
+                derivations++
+                input.copyInto(out)
+            }
+            val short = fixtureSecret(1).take(7)
+            val refusal = refused<VaultCredentialInvalidException> { keyring().wrap(dek, credential(short)) }
+            assertEquals("passphrase must be at least 8 UTF-8 bytes", refusal.message)
+            assertEquals(0, derivations)
+
+            // Bytes count, not characters.
+            for (text in listOf(fixtureSecret(1).take(8), "é".repeat(4))) {
+                val record = keyring().wrap(dek, credential(text))
+                assertArrayEquals(dek, keyring().unwrap(record, credential(text)))
+            }
+            assertEquals(4, derivations)
+            val record = keyring().wrap(dek, passphrase(1))
+            refused<VaultCredentialRejectedException>("an unlock has no minimum") {
+                keyring().unwrap(record, credential(short))
+            }
+        } finally {
+            PinHasher.generator = generate
+        }
+        Unit
+    }
+
+    @Test
     fun `a file that is not a whole record under its own name is unreadable`() = runBlocking {
         val record = keyring().wrapRecovery(dek, ByteArray(32))
         keyring().put(record)
@@ -409,6 +562,55 @@ class VaultKeyringTest {
         directory.writeText(whole)
         refused<PasswordVaultFactorsUnreadableException>("no directory") { keyring().list() }
         Unit
+    }
+
+    @Test
+    fun `a record followed by anything but whitespace, or not UTF-8, is unreadable`() = runBlocking {
+        val template = keyring().wrapRecovery(dek, ByteArray(32))
+        val record = template.run { VaultFactorRecord(id, type, "example label", createdAt, key, salt, wrappedDek) }
+        keyring().put(record)
+        val file = recordFile(record.id)
+        val whole = file.readBytes()
+
+        for (tail in listOf("x", "{}", " {}", ",", "]", "\"", "# x", "// x", "\u0000", "\u0000\u0000\u0000", "\n\u0000")) {
+            file.writeBytes(whole + tail.toByteArray())
+            refused<PasswordVaultFactorsUnreadableException>("followed by $tail") { keyring().list() }
+        }
+        val label = String(whole, Charsets.UTF_8).indexOf("example label")
+        // A byte UTF-8 never uses, a lone continuation byte, and a character cut short.
+        for (bad in listOf(0xff, 0x80, 0xc3)) {
+            file.writeBytes(whole.clone().also { it[label] = bad.toByte() })
+            refused<PasswordVaultFactorsUnreadableException>("byte $bad") { keyring().list() }
+        }
+        for (tail in listOf(" ", "\n", " \t\r\n")) {
+            file.writeBytes(whole + tail.toByteArray())
+            assertEquals("example label", keyring().list().single().label)
+        }
+    }
+
+    @Test
+    fun `only the temporary file of a put is passed over, and nothing is deleted`() = runBlocking {
+        val record = keyring().wrapRecovery(dek, ByteArray(32))
+        keyring().put(record)
+        val whole = recordFile(record.id).readText()
+        val leftover = "$FACTOR_ID.json.tmp"
+
+        for (name in listOf(".tmp", "foo.tmp", "$FACTOR_ID.tmp", "AABBCCDDEEFF0011.json.tmp", "$leftover.tmp")) {
+            val entry = File(directory, name).apply { writeText(whole) }
+            refused<PasswordVaultFactorsUnreadableException>(name) { keyring().list() }
+            assertTrue(name, entry.delete())
+        }
+        val entry = File(directory, leftover)
+        assertTrue(entry.mkdir())
+        refused<PasswordVaultFactorsUnreadableException>("a directory") { keyring().list() }
+        assertTrue(entry.delete())
+        Files.createSymbolicLink(entry.toPath(), recordFile(record.id).toPath())
+        refused<PasswordVaultFactorsUnreadableException>("a link") { keyring().list() }
+        assertTrue(entry.delete())
+
+        entry.writeText("{")
+        assertEquals(record.id, keyring().list().single().id)
+        assertTrue(entry.exists())
     }
 
     @Test

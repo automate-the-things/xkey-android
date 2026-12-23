@@ -148,8 +148,8 @@ class PasswordVaultCredentialTest {
     }
 
     @Test
-    fun `each key factor enrolls with public_key and key_ref`() {
-        for (factor in listOf("piv", "certificate", "tpm")) {
+    fun `piv and tpm enroll with public_key and key_ref`() {
+        for (factor in listOf("piv", "tpm")) {
             val credential = enroll(
                 """{"factor":"$factor","public_key":"${b64(der)}",""" +
                     """"key_ref":{"backend":"tpm2","key_id":"0x81000001","tpm_policy":"pcr"},"label":"card"}"""
@@ -166,15 +166,40 @@ class PasswordVaultCredentialTest {
     }
 
     @Test
-    fun `a key factor enrolls with a certificate`() {
+    fun `each key factor enrolls with a certificate`() {
+        for (factor in listOf("piv", "certificate", "tpm")) {
+            val credential = enroll(
+                """{"factor":"$factor","certificate":"${b64(der)}"}"""
+            ) as PasswordVaultCredential.Key
+
+            assertEquals(factor, credential.factor)
+            assertArrayEquals(der, credential.certificate)
+            assertNull(credential.publicKey)
+            assertNull(credential.keyRef)
+            assertNull(credential.label)
+        }
+    }
+
+    @Test
+    fun `the certificate factor enrolls with key_ref and label`() {
         val credential = enroll(
-            """{"factor":"certificate","certificate":"${b64(der)}"}"""
+            """{"factor":"certificate","certificate":"${b64(der)}",""" +
+                """"key_ref":{"backend":"tpm2","key_id":"0x81000001","tpm_policy":"pcr"},"label":"card"}"""
         ) as PasswordVaultCredential.Key
 
-        assertArrayEquals(der, credential.certificate)
-        assertNull(credential.publicKey)
-        assertNull(credential.keyRef)
-        assertNull(credential.label)
+        assertEquals(VaultKeyRef("tpm2", "0x81000001", "pcr"), credential.keyRef)
+        assertEquals("card", credential.label)
+        assertNull(credential.keyFingerprint)
+        assertNull(credential.secret)
+    }
+
+    @Test
+    fun `the certificate factor without a certificate is invalid`() {
+        for (key in listOf("", ""","public_key":"${b64(der)}"""", ""","certificate":""""")) {
+            val e = invalid("""{"factor":"certificate","key_ref":{"key_id":"9a"}$key}""", enrolling = true)
+
+            assertEquals(key, "certificate is required", e.message)
+        }
     }
 
     @Test
@@ -288,8 +313,8 @@ class PasswordVaultCredentialTest {
     }
 
     @Test
-    fun `a key factor enrolled with neither public_key nor certificate is invalid`() {
-        for (factor in listOf("piv", "certificate", "tpm")) {
+    fun `piv and tpm enrolled with neither public_key nor certificate are invalid`() {
+        for (factor in listOf("piv", "tpm")) {
             val e = invalid("""{"factor":"$factor","key_ref":{"key_id":"9a"}}""", enrolling = true)
 
             assertEquals("public_key or certificate is required", e.message)
