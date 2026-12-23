@@ -27,10 +27,16 @@ import io.mockk.mockk
 import io.mockk.mockkObject
 import io.mockk.mockkStatic
 import io.mockk.slot
+import io.mockk.verify
+import com.automatethethings.xkey.audit.AuditLogger
 import com.automatethethings.xkey.testing.releaseMocks
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -38,7 +44,10 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import java.util.Collections
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Unit tests for [PinManager].
@@ -130,30 +139,90 @@ class PinManagerTest {
     @Test
     fun `PIN hashing and verification run off the calling thread`() {
         // Stands in for the main thread: the PIN screen calls PinManager from it.
-        val callerName = "pin-screen-main"
-        val caller = Executors.newSingleThreadExecutor { Thread(it, callerName) }
-        val derivedOn = Collections.synchronizedList(mutableListOf<String>())
+        // The thread is compared by identity, not by name: a coroutine debug
+        // suffix renames a thread while a coroutine runs on it.
+        val callerRef = AtomicReference<Thread>()
+        val caller = Executors.newSingleThreadExecutor { r ->
+            Thread(r, "pin-screen-main").also { callerRef.set(it) }
+        }
+        val derivedOn = Collections.synchronizedList(mutableListOf<Pair<String, Thread>>())
         every { PinHasher.hashPin(any(), any()) } answers {
-            derivedOn += Thread.currentThread().name
+            derivedOn += "hash ${firstArg<String>()}" to Thread.currentThread()
             fixedHash
         }
         every { PinHasher.verifyPin(any(), any(), any()) } answers {
-            derivedOn += Thread.currentThread().name
+            derivedOn += "verify ${firstArg<String>()}" to Thread.currentThread()
             true
         }
 
         try {
             runBlocking(caller.asCoroutineDispatcher()) {
-                pinManager.setSOPIN(currentSOPIN = null, newSOPIN = "correct-so-pin")
-                pinManager.changeSOPIN(currentSOPIN = "correct-so-pin", newSOPIN = "another-so-pin")
+                // Every call that derives: the SO set and change, and the User set and change.
+                pinManager.setSOPIN(currentSOPIN = null, newSOPIN = "so-pin-1")
+                pinManager.changeSOPIN(currentSOPIN = "so-pin-1", newSOPIN = "so-pin-2")
+                pinManager.setUserPIN(soPIN = "so-pin-2", newUserPIN = "user-pin-1")
+                pinManager.changeUserPIN(currentUserPIN = "user-pin-1", newUserPIN = "user-pin-2")
             }
         } finally {
             caller.shutdownNow()
         }
 
-        // setSOPIN hashes; changeSOPIN verifies, then hashes.
-        assertEquals(derivedOn.toString(), 3, derivedOn.size)
-        assertFalse("a derivation ran on the caller's thread: $derivedOn", derivedOn.contains(callerName))
+        val callerThread = callerRef.get()
+        assertEquals(
+            listOf(
+                "hash so-pin-1",
+                "verify so-pin-1", "hash so-pin-2",
+                "verify so-pin-2", "hash user-pin-1",
+                "verify user-pin-1", "hash user-pin-2"
+            ),
+            derivedOn.map { it.first }
+        )
+        val onCaller = derivedOn.filter { it.second === callerThread }.map { it.first }
+        assertTrue("derivations ran on the caller's thread: $onCaller", onCaller.isEmpty())
+    }
+
+    @Test
+    fun `a wrong PIN is counted once when the caller is cancelled during derivation`() {
+        currentSettings = userPinProvisioned(backoffEnabled = false)
+        mockkObject(AuditLogger)
+        every { AuditLogger.logPinVerificationFailed(any(), any()) } just Runs
+        val deriving = CountDownLatch(1)
+        val finish = CountDownLatch(1)
+        val callerSaw = AtomicReference<Throwable>()
+        every { PinHasher.verifyPin(any(), any(), any()) } answers {
+            deriving.countDown()
+            // Hold the derivation until the caller has been cancelled, as when a
+            // rotated PIN dialog cancels its lifecycle scope mid-derivation.
+            finish.await(10, TimeUnit.SECONDS)
+            false
+        }
+
+        runBlocking {
+            val attempt = launch(Dispatchers.Default) {
+                try {
+                    pinManager.verifyUserPIN("wrong-user-pin")
+                } catch (t: Throwable) {
+                    callerSaw.set(t)
+                    throw t
+                }
+            }
+            assertTrue(withContext(Dispatchers.IO) { deriving.await(10, TimeUnit.SECONDS) })
+            attempt.cancel()
+            finish.countDown()
+            attempt.join()
+            assertTrue(attempt.isCancelled)
+        }
+        // The cancelled caller sees its cancellation, not the outcome it left.
+        assertTrue("caller saw ${callerSaw.get()}", callerSaw.get() is CancellationException)
+
+        assertEquals(1, currentSettings.failedUserPinAttempts)
+        verify(exactly = 1) { AuditLogger.logPinVerificationFailed(any(), any()) }
+        verify(exactly = 1) { AuditLogger.logPinVerificationFailed(PinType.USER_PIN.auditName, 1) }
+
+        // The PIN lock was released and the count goes on from there.
+        every { PinHasher.verifyPin(any(), any(), any()) } returns false
+        assertTrue(runBlocking { wrongUserPin() } is PinIncorrectException)
+        assertEquals(2, currentSettings.failedUserPinAttempts)
     }
 
     // -------------------------------------------------------------------------
