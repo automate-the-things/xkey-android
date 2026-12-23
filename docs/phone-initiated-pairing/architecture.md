@@ -137,7 +137,9 @@ record through `attestPairedDesktop`. It reads the desktop's pairing
 generation before the challenge is sent, and `updateDeviceAttestation`
 compares it under the store lock with the write. An answer that arrives after
 the desktop was removed, or removed and paired again, stores nothing and is a
-failure.
+failure. So is a verified answer the pairing store throws on: the reason says
+the attestation could not be stored, not that the connection failed. When the
+generation cannot be read, no challenge is sent.
 
 ## Errors and refusals
 
