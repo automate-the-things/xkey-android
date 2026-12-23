@@ -310,7 +310,9 @@ class ReleasePublishExistingTest(unittest.TestCase):
                        GITHUB_REPOSITORY="org/xkey-android")
             env.update(overrides)
             result = run_bash(script, cwd=work, env=env)
-            return result, [c for c in log.read_text().splitlines() if c.startswith("release ")]
+            calls = log.read_text().splitlines()
+            self.listings = sum("/releases?per_page=100 " in c for c in calls)
+            return result, [c for c in calls if c.startswith("release ")]
 
     @staticmethod
     def held(*names, state="uploaded"):
@@ -334,6 +336,7 @@ class ReleasePublishExistingTest(unittest.TestCase):
                 result, calls = self.publish(releases)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual([c.split()[1] for c in calls], ["create"])
+                self.assertEqual(self.listings, 1)
 
     def test_complete_published_release_is_left_alone(self):
         result, calls = self.publish([f"{self.TAG} 7 false"], self.held(*self.ASSETS))
@@ -827,7 +830,15 @@ class CiReleaseSelectionTest(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             return dict(line.split("=", 1) for line in output.read_text().splitlines())
 
-    def test_release_workflow_change_selects_release_paths_only(self):
+    def build_selected(self, outputs):
+        """The paths term of the build job's if:, evaluated for the diff step's outputs."""
+        build = self.workflow.split("\n  build:\n", 1)[1].split("\n    steps:\n", 1)[0]
+        condition = re.search(r"^    if: \$\{\{ (.*) \}\}$", build, re.M).group(1)
+        term, = (t for t in condition.split(" && ") if "code_paths" in t)
+        term = re.sub(r"needs\.preflight\.outputs\.(\w+)", lambda m: repr(outputs[m.group(1)]), term)
+        return eval(term.replace("||", "or"), {"__builtins__": {}})
+
+    def test_release_workflow_change_selects_the_build_job(self):
         for path, release_paths in [
             (".github/workflows/release.yml", "true"),
             (".github/workflows/release-on-push.yml", "true"),
@@ -838,6 +849,7 @@ class CiReleaseSelectionTest(unittest.TestCase):
                 self.assertEqual(outputs["docs_only"], "false")
                 self.assertEqual(outputs["code_paths"], "false")
                 self.assertEqual(outputs["release_paths"], release_paths)
+                self.assertEqual(self.build_selected(outputs), release_paths == "true")
 
     def test_build_job_runs_for_code_or_release_paths(self):
         build = self.workflow.split("\n  build:\n", 1)[1].split("\n    steps:\n", 1)[0]
