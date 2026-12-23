@@ -35,15 +35,18 @@ USB `Password*` methods are described in
 | `PasswordRepository`, `PasswordRecord`, `PasswordPatch`, `PasswordScope` | `app/src/main/kotlin/com/automatethethings/xkey/password/PasswordRepository.kt` | Encrypting repository: `list`, `listInTenant`, `listWithoutSecrets`, `get`, `getWithoutSecret`, `upsert`, `insertIfAbsent`, `insertIfAbsentUnlessDeleted`, `updateFields`, `delete`, `pruneDeletions`, `reencryptAll` and others; `PasswordUpdateConflictException`, `PasswordNotNewerException`, `PasswordNotSyncableException` |
 | `PasswordEntryLimit`, `PasswordEntryTooLargeException` | `app/src/main/kotlin/com/automatethethings/xkey/password/PasswordEntryLimit.kt` | Every write is held to `MAX_ENTRY_SIZE`, so go-xkms can read each entry back |
 | `PasswordVault` | `app/src/main/kotlin/com/automatethethings/xkey/password/PasswordVault.kt` | `isInitialized`, `isUnlocked`, `isLocked`, `unlock`, `lock`, `enrollPassphrase` |
-| `PasswordVaultFactorStore`, `FilePasswordVaultFactorStore` | same file | Enrolled factors in `filesDir/password_vault/factors.json` (`PasswordVault.FACTOR_DIR`), written through a temporary file and a rename |
+| `PasswordVaultFactorStore`, `FilePasswordVaultFactorStore` | same file | Enrolled factors in `filesDir/password_vault/factors.json` (`PasswordVault.FACTOR_DIR`), written to a temporary file, synced, renamed, and the directory synced, so an added factor survives a power loss once `add` returns |
+| `VaultFiles` | `app/src/main/kotlin/com/automatethethings/xkey/password/VaultFiles.kt` | File access shared by the factor store and the keyring: replaces a file durably, creates directories durably, and reads JSON strictly (UTF-8, no repeated field name, and only whitespace after the value) |
 | `PasswordVaultFactorRecord` | same file | One factor: id, factor type, label, salt, Argon2id verifier |
 | `Argon2PassphraseHasher`, `PassphraseHasher` | same file | Argon2id, 64 MiB, 3 iterations, 4 lanes, 32-byte output |
 | `VaultUnlockAttemptStore`, `PinSettingsVaultUnlockAttemptStore` | same file | Persisted failed-unlock counter, held to the PIN's `maxPinAttempts`, `lockoutDurationSeconds` and backoff on the same monotonic clock ([PIN lockout](../pin/architecture.md#lockout)), without the permanent block |
 | `SessionPasswordVault` | same file | Coroutine-context element naming the session's vault for code below the transport |
 | `requirePasswordStoreUnlocked` | same file | The lock check used by every path without a vault of its own |
 | `PasswordVaultCredential` | `app/src/main/kotlin/com/automatethethings/xkey/password/PasswordVaultCredential.kt` | Credential types `Passphrase`, `Passkey`, `Key` |
-| `VaultKeySeal` | `app/src/main/kotlin/com/automatethethings/xkey/password/VaultKeySeal.kt` | Seals a key factor's secret to its public key: ECDH-ES and HKDF-SHA256 on P-256, P-384 or P-521, or RSA-OAEP-256 (at least 2048 bits). No other app code calls it yet |
-| `VaultRecoveryCode` | `app/src/main/kotlin/com/automatethethings/xkey/password/VaultRecoveryCode.kt` | A recovery code: 20 random bytes in unpadded base32, in groups of four joined by "-". No other app code calls it yet |
+| `VaultKeyRef` | same file | The optional `key_ref` object of a key factor's enroll body: `backend`, `key_id` and `tpm_policy`, all optional strings. A `key_ref` that is not an object is refused. A key factor's enroll body carries exactly one of `public_key` and `certificate`; a `certificate` factor must send `certificate` |
+| `VaultKeySeal` | `app/src/main/kotlin/com/automatethethings/xkey/password/VaultKeySeal.kt` | Seals a key factor's secret to its public key: ECDH-ES and HKDF-SHA256 on P-256, P-384 or P-521, or RSA-OAEP-256 (at least 2048 bits). `VaultKeyring` calls it |
+| `VaultRecoveryCode` | `app/src/main/kotlin/com/automatethethings/xkey/password/VaultRecoveryCode.kt` | A recovery code: 20 random bytes in unpadded base32, in groups of four joined by "-". `VaultKeyring` uses only its size; no app code makes a code yet |
+| `VaultKeyring`, `VaultFactorRecord` | `app/src/main/kotlin/com/automatethethings/xkey/password/VaultKeyring.kt` | Keeps one record file per factor in `<root>/<subject>/`. Each record wraps the vault's data key with AES-256-GCM, under a key from Argon2id of a passphrase, HKDF-SHA256 of a key factor's secret, or HKDF-SHA256 of the recovery code; a passkey is refused. A stored or removed record survives a power loss once `put` or `remove` returns. A failed sync is an `IOException`, and the call can be repeated. No app code calls the keyring yet |
 | `PasswordSync` | `app/src/main/kotlin/com/automatethethings/xkey/sync/PasswordSync.kt` | Sync gather and merge behind the lock |
 | `PasswordStoreMethods` | `app/src/main/kotlin/com/automatethethings/xkey/usb/PasswordStoreMethods.kt` | USB `Password*` methods; `routingContext()` adds `SessionPasswordVault` to every USB request |
 | `XKeyGattService` | `app/src/main/kotlin/com/automatethethings/xkey/ble/XKeyGattService.kt` | Builds one `PasswordVault` per USB accessory attach, and only when "Native USB Mode" is on; BLE and TCP get no vault |
@@ -136,11 +139,11 @@ not per entry: see [store-sync](../store-sync/architecture.md).
 | Exception | Meaning |
 |-----------|---------|
 | `PasswordStoreLockedException` | The store is locked. `local.syncPasswords` answers `ErrorCodes.PASSWORD_STORE_LOCKED` (-32057); `RemoteSyncClient.syncAll()` skips the password leg |
-| `PasswordVaultFactorsUnreadableException` | The factor file exists but cannot be read; never taken as "no factor", so every gate stays shut |
+| `PasswordVaultFactorsUnreadableException` | The factor file, or a record `VaultKeyring.list` reads, exists but cannot be read, is empty or is malformed; never taken as "no factor", so every gate stays shut |
 | `VaultNotInitializedException` | `unlock` or `lock` with no factor enrolled |
 | `VaultCredentialRejectedException` | No enrolled factor matched; the failure is counted. Carries no detail |
 | `VaultUnlockLockedOutException` | Too many failed unlocks; refused without checking the credential until the vault's own lockout ends |
-| `VaultCredentialInvalidException` | A malformed credential, or an empty passphrase to `enrollPassphrase` |
+| `VaultCredentialInvalidException` | A malformed credential, or a passphrase under 8 UTF-8 bytes at enrollment; unlocking has no minimum |
 
 A successful unlock clears the failure counter. `lock()` withdraws access
 before it reads the factors, so a lock that throws never leaves the store open.
@@ -153,6 +156,10 @@ before it reads the factors, so a lock that throws never leaves the store open.
 | `PinSettingsVaultUnlockAttemptStoreTest` (`app/src/test/.../password/`) | Persisted unlock counter |
 | `VaultKeySealTest` (`app/src/test/.../password/`) | Sealing a key factor's secret, against the shared vectors in `app/src/test/resources/usb-vault/usb_vault_vectors.json` |
 | `VaultRecoveryCodeTest` (`app/src/test/.../password/`) | Size, alphabet, grouping and normal form of a recovery code |
+| `VaultKeyringTest` (`app/src/test/.../password/`) | Wrapping, unwrapping, storing and removing factor records, known answers, malformed records, directory syncs |
+| `VaultFilesTest` (`app/src/test/.../password/`) | Replacing a file when a rename or a sync fails |
+| `VaultFilesAndroidJsonTest` (`app/src/test/.../password/`) | Strict reading of both kinds of factor file with Android's JSON parser |
+| `VaultKeyringInstrumentedTest` (`app/src/androidTest/.../password/`) | Storing, listing and removing a factor on Android's file system |
 | `PasswordRepositoryTest`, `PasswordRepositoryPolicyTest`, `PasswordRepositoryUpdateTest`, `PasswordEntityTest` (`app/src/test/.../password/`) | Repository, policy fields, updates, entity |
 | `PasswordDeletionsRoomTest`, `PasswordRepositoryHelpersTest` (`app/src/test/.../password/`) | Deletion records; repository helpers |
 | `UsbVaultLockWipeTest` (`app/src/test/.../ble/`) | An app lock locks the session vault |
