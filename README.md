@@ -1,5 +1,7 @@
 # xKey Android
 
+> **Status: REFERENCE** · Scope: what the app does, and how to install, build and test it · Last verified: 2026-12-23
+
 xKey turns an Android phone into a hardware security module for a desktop. The
 keys live in Android Keystore on the phone, in StrongBox when the phone has one
 and in the TEE otherwise. The desktop never holds them: it sends a request over
@@ -50,8 +52,8 @@ StrongBox and then fail to generate a key in it; in that case the key is made
 in the TEE instead, unless the caller asked for StrongBox only. Each key records
 where it ended up (`software`, `tee` or `strongbox`, the `securityLevel` on the
 wire), read from the key's own `KeyInfo` rather than from what was requested.
-Two kinds of key are kept in software: symmetric keys the desktop asks for as
-exportable, and post-quantum (ML-DSA) keys that are not made in Keystore.
+Two kinds of usable key are kept in software: exportable symmetric
+keys, and post-quantum (ML-DSA) keys that are not made in Keystore.
 
 **Biometrics.** Requests from the desktop and the keys bound to them accept
 Class 3 (`BIOMETRIC_STRONG`) biometrics only. Class 2 face unlock does not
@@ -64,23 +66,59 @@ Class 3 biometric.
 **USB.** Native USB uses Android Open Accessory: the desktop is the USB host and
 the phone is the accessory. No ADB is involved.
 
-**NPU.** The app does not use the NPU, GPU or any ML accelerator. Nothing in the
-code picks a compute backend; the only hardware choice it makes is StrongBox
-versus TEE for keys.
+**NPU.** The app's own code does not use the NPU, GPU or any ML accelerator and
+picks no compute backend; the only hardware choice it makes is StrongBox versus
+TEE for keys. QR codes are read with the ML Kit barcode scanner, which the app
+uses without choosing a backend for it.
 
 ## Installing
 
-There is no published release and no store listing. Build the debug APK and
-install it over ADB:
+There is no store listing. Install the app from source, or from a release when
+the repository's Releases page lists one.
+
+### From source
+
+Build the debug APK and install it over ADB:
 
 ```bash
 make install    # builds, then adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
 `make install` finds `adb` through `ADB=`, `$ANDROID_HOME`, `$ANDROID_SDK_ROOT`,
-`sdk.dir` in `local.properties`, then your `PATH`, and stops early if no device
-is connected. Release builds need signing credentials; see
-[Release signing](#release-signing).
+`sdk.dir` in `local.properties`, your `PATH`, then
+`~/Android/Sdk/platform-tools/adb`, and stops early if no device is connected.
+Release builds need signing credentials; see [Release signing](#release-signing).
+
+### From a release
+
+The release workflow (`.github/workflows/release.yml`) builds a signed APK for a
+`v*-alpha*` tag and publishes it as a GitHub pre-release with three files:
+
+| File | Content |
+|---|---|
+| `xkey-android-<tag>.apk` | the signed release APK |
+| `SHA256SUMS` | SHA-256 checksums of the other two files |
+| `signer-cert-sha256.txt` | SHA-256 digest of the certificate that signed the APK |
+
+Download all three into one directory, then check them before installing, with
+`<tag>` replaced by the release's tag:
+
+```bash
+sha256sum -c SHA256SUMS
+apksigner verify --print-certs xkey-android-<tag>.apk
+cat signer-cert-sha256.txt
+adb install xkey-android-<tag>.apk
+```
+
+`sha256sum` must report `OK` for both files, and the certificate SHA-256 digest
+that `apksigner` (in the Android SDK build-tools) prints must equal the one in
+`signer-cert-sha256.txt`. The three files come from the same place, so these
+checks catch a damaged or mismatched download, not a replaced release. For an
+update, use `adb install -r`; Android refuses an APK signed with a different
+certificate from the installed app's. The release app and the debug app have
+different package names, so both can be installed at once.
+
+### Permissions
 
 Starting the BLE service asks for the Nearby devices permission (Bluetooth) on
 Android 12 and later. The camera permission is asked for the first time you scan
@@ -134,6 +172,17 @@ Management screen.
 [docs/hardware-backed-keys](docs/hardware-backed-keys/architecture.md),
 [docs/exportable-symmetric-keys](docs/exportable-symmetric-keys/architecture.md),
 [docs/pqc-keys](docs/pqc-keys/architecture.md)
+
+**Device attestation.** The phone proves which device it is with
+`local.attestDevice`. To attest a paired desktop again from its detail screen,
+the phone can open the Bluetooth session itself, after you compare a short code
+shown on both sides.
+[docs/device-attestation](docs/device-attestation/architecture.md),
+[docs/phone-initiated-pairing](docs/phone-initiated-pairing/architecture.md)
+
+**Request matching.** Every response repeats the `generation` number its request
+carried, so the desktop can match the two.
+[docs/request-generation-echo](docs/request-generation-echo/architecture.md)
 
 **Key sharing.** A key's public half can be shared with a paired desktop, and
 exportable symmetric keys can be shared or synced. The detail screen of a FIDO2 key
@@ -233,7 +282,8 @@ target inside the image. Tool versions and checksums are pinned in
 
 ### Available targets
 
-`make help` prints every target. The ones you will use:
+`make help` prints the targets that have a description, except the `e2e-*` ones,
+which its pattern does not match. The ones you will use:
 
 ```bash
 make build              # debug APK (./gradlew assembleDebug)
@@ -353,7 +403,8 @@ phone, through Android's credential manager into xKey, against the go-xkms
 example relying party. The server checks the attestation and the assertion, so
 a pass means the backend accepted real output.
 
-`scripts/webauthn-backend.sh` builds `go-xkms/examples/webauthn/server`, runs it
+`scripts/webauthn-backend.sh` builds `examples/webauthn/server` from the go-xkms
+checkout in `GO_XKMS` (default `~/sources/go-xkms`), runs it
 over plain HTTP, and uses `adb reverse` so the phone sees it at
 `http://localhost`. WebAuthn treats localhost as a secure context, so no
 certificate has to be installed on the phone.
