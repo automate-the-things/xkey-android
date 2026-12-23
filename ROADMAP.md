@@ -101,6 +101,7 @@ Work on these begins only after the testing of the current work above is complet
 - **oidc-phone-passkey** — O1: identity-provider sign-in with the phone's passkey, documentation — [docs/oidc/](docs/oidc/), [#451](../../issues/451) — planned
 - **oidc-dpop-signer** — O2: DPoP proofs through a generic signer, TPM DPoP key on the desktop — [docs/oidc/](docs/oidc/), [#452](../../issues/452) — planned: depends on the desktop project's DPoP signer change
 - **oidc-phone-gated-refresh** — O4: optional refresh token wrapped to a phone key — [docs/oidc/](docs/oidc/), [#454](../../issues/454) — planned: on demand only
+- **continual-attestation** — the phone answers a server's attestation challenge, carried by the paired desktop, at every interval the server states — [#663](../../issues/663) — planned
 
 ## Later
 
