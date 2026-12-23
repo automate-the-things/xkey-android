@@ -64,7 +64,7 @@ AndroidKeyStore wrap key (`KeystoreWrapKeyring`). When an `AppSealKeyring` is
 installed, the cipher first encrypts the plaintext with AES-256-GCM under the
 app data key (`"XKS2" | IV | ciphertext`), inside the Keystore layer. While
 the app is sealed, encrypt and decrypt throw `AppSealedException`, so no
-record opens (see [../app-lock/design.md](../app-lock/design.md)).
+record opens (see [../app-lock/architecture.md](../app-lock/architecture.md)).
 `PqcSoftwareKeyStore.reencryptAll` seals existing records again with the
 inner layer.
 

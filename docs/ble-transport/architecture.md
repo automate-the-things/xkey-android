@@ -181,7 +181,7 @@ the connection is ended.
 
 While the app is sealed, every CTAP request is answered
 CTAP2_ERR_OPERATION_DENIED with no prompt (see
-[app-lock](../app-lock/README.md)).
+[app-lock](../app-lock/architecture.md)).
 
 ## The foreground service
 

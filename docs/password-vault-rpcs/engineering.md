@@ -43,7 +43,7 @@ sorts descending.
 
 ### App lock
 
-While the [app is locked](../app-lock/design.md), `StreamPairingSession`
+While the [app is locked](../app-lock/architecture.md), `StreamPairingSession`
 answers every password-store and seal-store method with `OPERATION_DENIED`
 "phone app is locked", except `PasswordStoreStatus`, `PasswordStoreLock` and
 `SealStoreStatus`. When the enterprise policy sets

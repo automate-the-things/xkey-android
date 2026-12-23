@@ -190,7 +190,7 @@ policy, calls the store's merge on a `SyncEngine`, then its gather, then
   `local.syncPasswords` answer `ErrorCodes.OPERATION_DENIED`, unless policy
   allows requests while locked. `local.syncTrustStore` and `local.syncStatus`
   are still served. A sealed app refuses every method. See
-  [app-lock](../app-lock/README.md).
+  [app-lock](../app-lock/architecture.md).
 - `RemoteSyncClient` throws `ProtocolException` when the desktop returns an
   error, or with `ErrorCodes.INTERNAL_ERROR` when no reply arrives within
   `requestTimeoutMs` (30 s by default) or a `remote.syncStatus` reply is

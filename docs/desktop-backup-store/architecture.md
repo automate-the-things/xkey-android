@@ -48,7 +48,7 @@ generates the id; the `label` is only echoed in the message.
 
 - A sealed app refuses both methods, and a locked app refuses
   `local.createBackup`, even when the policy allows requests while locked. See
-  [app-lock](../app-lock/design.md).
+  [app-lock](../app-lock/architecture.md).
 - When trusted computing requires enrollment, both methods are refused to a
   desktop that has not completed it.
 - `local.createBackup` is refused when the enterprise policy sets

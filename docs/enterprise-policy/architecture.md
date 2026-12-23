@@ -169,7 +169,7 @@ the line "Set by your organisation". A refused write or operation throws
 | Sync | `phone_sync_allow_secret_export`, `lock_phone_sync_policy` (desktop), `phone_allow_store_sync` (phone) | `phone_allow_store_sync` `false` turns store sync off |
 | Audit | `user_can_view_audit_log` | `false` hides the audit log |
 | Verified boot | `phone_trusted_boot_keys` | See below |
-| App lock | `phone_max_idle_timeout`, `phone_seal_timeout`, `phone_lock_on_screen_off`, `phone_allow_requests_while_locked` | See [app-lock](../app-lock/design.md) (L4) |
+| App lock | `phone_max_idle_timeout`, `phone_seal_timeout`, `phone_lock_on_screen_off`, `phone_allow_requests_while_locked` | See [app-lock](../app-lock/architecture.md) (L4) |
 
 ### Trusted verified-boot keys
 

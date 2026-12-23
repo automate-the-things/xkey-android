@@ -203,7 +203,7 @@ it is being entered.
 **Lock and screenshots.** The list, the details screen and their dialogs are
 protected by `SecureScreens`, which keeps them out of screenshots. When the app
 locks, the list is emptied and computes no codes until the app is unlocked, and
-the details screen closes. See [app lock](../app-lock/README.md).
+the details screen closes. See [app lock](../app-lock/architecture.md).
 
 ## Errors and refusals
 
@@ -237,7 +237,7 @@ secrets (see [store sync](../store-sync/architecture.md)).
 - [PIN](../pin/architecture.md)
 - [PIV](../piv/architecture.md)
 - [Audit log](../audit-log/architecture.md)
-- [App lock](../app-lock/README.md)
+- [App lock](../app-lock/architecture.md)
 - [Device attestation](../device-attestation/architecture.md)
 - [Store sync](../store-sync/architecture.md): `local.syncOATH`.
 - [Noise pairing](../noise-pairing/architecture.md): the channel synced and copied secrets cross.

@@ -193,7 +193,7 @@ These are the values before a user or a policy changes them.
 | First PIN lockout | 300 seconds, each later one doubles up to 24 hours | none |
 
 The TCP pairing server also stays stopped while USB debugging is off on the
-phone. [App lock](../app-lock/README.md) describes the lock and the seal,
+phone. [App lock](../app-lock/architecture.md) describes the lock and the seal,
 [USB transport](../usb-transport/architecture.md) native USB,
 [PIN](../pin/architecture.md) the PINs, and
 [trust store bootstrap](../trust-store-bootstrap/architecture.md) the bootstrap

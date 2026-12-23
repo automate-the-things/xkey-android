@@ -1,4 +1,4 @@
-# App lock design
+# App lock architecture
 
 > **Status: REFERENCE** · Scope: app lock and seal states, what each hides, wipes and refuses, and the policy fields · Last verified: 2026-12-23
 
@@ -17,6 +17,17 @@ Keystore keys stay bound to user authentication as each key's own policy says
 ([user-verification](../user-verification/architecture.md)). The lock adds UI
 and memory protection; it never opens a weaker key path, and an unlocked app
 still asks for the prompt a key requires.
+
+## Work items
+
+Work items, each a shipped [SPEC.md](../SPEC.md) row:
+
+| Item | Feature | Content |
+|---|---|---|
+| L1 | app-lock | App lock with an idle timeout, screen-off lock, a Lock action and a quick-settings tile |
+| L2 | app-lock-memory-wipe | Wipe in-memory secrets on lock; `FLAG_SECURE` on every screen with secrets |
+| L3 | app-seal | Seal state and unseal with the device credential |
+| L4 | app-lock-policy | Fields of the [enterprise policy](../enterprise-policy/architecture.md): max idle timeout, seal timeout, lock on screen-off, allow requests while locked |
 
 ## States
 

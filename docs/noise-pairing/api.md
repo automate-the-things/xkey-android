@@ -34,7 +34,7 @@ The phone checks these before a method runs, in this order:
 | Trusted computing is required and the desktop is not enrolled; `ping`, `local.getCapabilities`, `local.attestDevice` and the five TPM methods are exempt | `DEVICE_ATTESTATION_REQUIRED` |
 | The key named by `keyId`, `credentialId` or `key_id` is being deleted; the methods that generate, delete or share a key do their own check | `KEY_NOT_FOUND` |
 
-See [app-lock](../app-lock/README.md) and
+See [app-lock](../app-lock/architecture.md) and
 [trusted-computing-enrollment](../trusted-computing-enrollment/architecture.md).
 
 A request the [enterprise policy](../enterprise-policy/README.md) forbids gets

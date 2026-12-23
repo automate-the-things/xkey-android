@@ -202,7 +202,7 @@ phones without an enrolled biometric.
 device credential. It locks again after an idle timeout (5 minutes by default),
 when the screen turns off, and from the Lock action or the quick-settings tile.
 Sealing goes further: a sealed app serves no request until you unseal it with the
-device PIN, pattern or password. [docs/app-lock](docs/app-lock/README.md)
+device PIN, pattern or password. [docs/app-lock](docs/app-lock/architecture.md)
 
 **Organization policy.** The phone verifies a signed policy file, pins the
 organization's signing key and applies the policy's locks. A policy arrives by

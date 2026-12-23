@@ -34,7 +34,7 @@ implementation plan per issue, named by issue number.
 
 ## App lock and policy
 
-- [app-lock](app-lock/README.md): the app lock, the seal and what each refuses; [design](app-lock/design.md).
+- [app-lock](app-lock/architecture.md): the app lock, the seal and what each refuses.
 - [enterprise-policy](enterprise-policy/README.md): the signed organization policy, its delivery and the transport defaults it can lock; [design](enterprise-policy/design.md).
 
 ## Passkeys and FIDO2
