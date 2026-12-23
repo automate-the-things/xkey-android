@@ -205,6 +205,25 @@ probe slashslash '	u := "http://host"; flag.Bool("enable-tcp", false, "")'
 probe rawclose '	p := `a
 	//` + "b"; flag.Bool("enable-tcp", false, "")'
 
+# Only a whole literal is the flag's name, and the constant counts only as code.
+HELP='	usage := `See https://example.org for "enable-tcp" support`'
+probe rawhelp "${HELP}"
+probe escquoted '	usage := "say \"enable-tcp\" here"'
+tree strconst "${CONST_MAIN//tcpoptin.FlagName, false/\"see tcpoptin.FlagName\", false}"
+optin strconst "${OPTIN}"
+tree rawvalue "${CONST_MAIN}"
+optin rawvalue 'package tcpoptin
+
+const FlagName = `the flag is "enable-tcp"`'
+probe helpthenflag "${HELP}
+	flag.Bool(\"enable-tcp\", false, usage)"
+probe helpsameline "${HELP}"'; flag.Bool("enable-tcp", false, usage)'
+probe rawflag '	flag.Bool(`enable-tcp`, false, "")'
+tree rawconst "${CONST_MAIN}"
+optin rawconst 'package tcpoptin
+
+const FlagName = `enable-tcp`'
+
 mkdir -p "${T}/nomain/cmd/e2eprobe"
 
 # run <dir> <addr>: the helper; sets RC, OUT and ERR.
@@ -256,6 +275,15 @@ done
 for name in slashstar rawslashstar slashslash rawclose; do
 	run "${T}/${name}" localhost:8444
 	check "(m) ${name}: the flag before the address" eq "${RC}/${OUT}" "0/--enable-tcp localhost:8444"
+done
+
+for name in rawhelp escquoted strconst rawvalue; do
+	run "${T}/${name}" localhost:8444
+	check "(n) ${name}: the address alone" eq "${RC}/${OUT}" "0/localhost:8444"
+done
+for name in helpthenflag helpsameline rawflag rawconst; do
+	run "${T}/${name}" localhost:8444
+	check "(n) ${name}: the flag before the address" eq "${RC}/${OUT}" "0/--enable-tcp localhost:8444"
 done
 
 run "${T}/absent" localhost:8444
