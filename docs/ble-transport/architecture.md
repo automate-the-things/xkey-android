@@ -55,9 +55,9 @@ responder:
 | USB accessory (AOA) | `UsbAccessoryServer` -> `StreamPairingSession` | `StreamMessageFraming`, 2-byte big-endian length |
 | TCP loopback `:8444` | `TcpHsmServer` -> `StreamPairingSession` | `StreamMessageFraming`, 2-byte big-endian length |
 
-All three run the pre-handshake identity exchange before Noise_XX. BLE
-requires it. USB and TCP also accept a desktop that skips it: a first frame
-that is not an identity message is taken as the first Noise message.
+All three run the pre-handshake identity exchange before Noise_XX. All
+three also accept a desktop that skips it: a first message that is not an
+identity message is taken as the first Noise message.
 
 The TCP server runs only while its setting (`tcpHsmEnabled`, off by default)
 and USB debugging are both on.
