@@ -1,5 +1,7 @@
 # Post-quantum ML-DSA keys
 
+> **Status: REFERENCE** · Last verified: 2026-12-23
+
 xKey makes ML-DSA-44, ML-DSA-65 and ML-DSA-87 (FIPS 204) signing keys. Each
 key has one of two backings:
 
@@ -20,9 +22,8 @@ ECDH combines the phone's private key with a peer public key the caller
 sends, while ML-KEM decapsulation needs a ciphertext the peer encapsulated
 to the phone's key, not a peer public key.
 
-Hardware ML-DSA is confirmed only once `KeystorePqcBackendDeviceTest` runs
-on an API 37 device that makes ML-DSA keys; until then the JVM tests cover
-the backend through injected probes and generators.
+`KeystorePqcBackendDeviceTest` is the only test of the hardware backend
+against a real Keystore. The JVM tests use injected probes and generators.
 
 ## Parameter sets
 
@@ -56,48 +57,64 @@ The wrap key id is 32 lowercase hex characters (16 random bytes), fresh for
 each key. `sealed` is
 `KeystoreAeadCipher("xkey_pqc_wrap_" + wrap key id).encrypt(plaintext)`
 (AES-256-GCM, IV prepended): every record has its own non-exportable
-AndroidKeyStore wrap key (`KeystoreWrapKeyring`). The plaintext is
-`int len | alias | int len | set name | int len | SPKI DER | long generation | int auth policy | PKCS#8 private key`.
-Records in the earlier `XPQ1` and `XPQ2` formats (never released; `XPQ2`
-used one shared `xkey_pqc_wrap` key) do not open and are not migrated.
+AndroidKeyStore wrap key (`KeystoreWrapKeyring`). When an `AppSealKeyring` is
+installed, the cipher first encrypts the plaintext with AES-256-GCM under the
+app data key (`"XKS2" | IV | ciphertext`), inside the Keystore layer. While
+the app is sealed, encrypt and decrypt throw `AppSealedException`, so no
+record opens (see [../app-lock/design.md](../app-lock/design.md)).
+`PqcSoftwareKeyStore.reencryptAll` seals existing records again with the
+inner layer.
 
-- Deleting or replacing a key removes its `xkey_pqc_wrap_<id>` key first. A
-  record whose wrap key is gone is refused with `PqcKeyRecordException` ("ML-DSA
-  key was deleted") before any key is opened, so a copy of the old record put
-  back never signs. If the wrap key cannot be removed, the record is written
-  back and the delete fails with `IOException`, so the key stays usable.
+The plaintext is
+`int len | alias | int len | set name | int len | SPKI DER | long generation | int auth policy | PKCS#8 private key`.
+Records that start with `XPQ1` or `XPQ2` do not open and are not migrated.
+
+- `delete` removes the record file, then its `xkey_pqc_wrap_<id>` key, then
+  advances `.gen`. `generate` deletes the key under the alias the same way
+  before it writes the new one. A record whose wrap key is gone is refused
+  with `PqcKeyRecordException` ("ML-DSA key was deleted"), so a copy of the
+  old record put back never signs.
+- If the wrap key cannot be removed, the store tries to write the record back
+  and `delete` throws `IOException`. If `.gen` cannot be advanced, `delete`
+  also throws `IOException`, but the key no longer signs.
 - A record whose sealed generation is below the alias's `.gen` value is
-  refused, as is a record with no `.gen` file.
+  refused, as is a record whose `.gen` file is missing, unreadable or not 8
+  bytes long.
 - `xkey_pqc_wrap` (`PqcSoftwareKeyStore.WRAP_KEY_ALIAS`) seals no record. It
-  stays in `KeystoreAeadCipher.INTERNAL_ALIASES`, so a key left under it by an
-  earlier build is never listed or deleted as a user key, and tests use it as
-  the single injected cipher. `xkey_pqc_wrap_<id>` aliases are internal too.
+  is in `KeystoreAeadCipher.INTERNAL_ALIASES`, so a key under it is never
+  listed or deleted as a user key, and tests use it as the single injected
+  cipher. `xkey_pqc_wrap_<id>` aliases are internal too.
 - No private key byte is written unsealed or logged. Every plaintext copy the
   store makes (the PKCS#8 encoding, the sealed plaintext, the opened
   plaintext) is zeroed after use.
 - A record is read only under the alias it names. A file copied under another
   alias is ignored.
-- Before it signs, the store checks that the sealed alias, set and public key
-  match the record and that the private key is an ML-DSA key of that set whose
-  public key is the record's. A record that holds another record's sealed blob
-  is refused with `PqcKeyRecordException`.
-- The size fields are capped at 64 KiB, and trailing bytes are refused.
+- `openRecord` is the one place a record is opened. It needs a `KeyUsePermit`
+  for the alias, except in `reencryptAll`, which never uses the key.
+  `recordedPublicKeyDer` reads the clear public key without opening the record.
+- Before a key is used, the store checks that the sealed alias, set and public
+  key match the record and that the private key is an ML-DSA key of that set
+  whose public key is the record's. A record that holds another record's
+  sealed blob is refused with `PqcKeyRecordException`.
+- The size fields of the record are capped at 64 KiB, and trailing bytes are
+  refused.
 
 The auth policy is the `authDurationSeconds` the key was made with, sealed
 with the private key so no caller can drop it: -1 is no user authentication,
 0 is per use, and a positive value is a window in seconds. `sign` takes the
 time of the caller's last user authentication
-(`PqcSoftwareKeyStore.userAuthenticationTime()`, elapsed-realtime) and
-refuses with `BiometricRequiredException` before it opens the private key
-when that time is missing, in the future, or older than the window (a
-per-use key allows 30 seconds, the time between the prompt and the
-signature). `local.sign` prompts for every software key whose policy is not
--1, whatever the request's flags, and passes the prompt's time. One store
-serves the process: only `PqcSoftwareKeyStore.registerShared` builds one,
-and `KeystoreAeadCipher` creates the wrap key under a process-wide lock per
-alias, so two first uses never make two wrap keys and orphan a record. A
-full sync keeps a row whose record is live (`keyMaterialExists`), and
-deleting a row deletes its record.
+(`PqcSoftwareKeyStore.userAuthenticationTime()`, elapsed-realtime). It opens
+the record to read the policy, and throws `BiometricRequiredException`
+before it signs when that time is missing, in the future, or older than the
+window. A per-use key allows 30 seconds, the time between the prompt and the
+signature. `local.sign` prompts for every software key whose policy is not
+-1, whatever the request's flags, and passes the prompt's time.
+
+One store serves the process: app code builds it only in
+`PqcSoftwareKeyStore.registerShared`. `KeystoreAeadCipher` creates a wrap key
+under a process-wide lock per alias, so two first uses never make two wrap
+keys. A full sync (`KeyStoreSyncManager`) keeps a row whose record is present
+(`KeystoreManager.holdsAnyKey`), and deleting a key's row deletes its record.
 
 ## Backing rules
 
@@ -128,10 +145,18 @@ key is made, because the backend can change in between.
 - `deleteGeneralKey`
 - `signApprovedMlDsa`
 
-A software key reports `securityLevel` `software`. A hardware key reports its
-Keystore level. Delete removes the key from either backing and audits it.
-`signApprovedMlDsa` runs under the alias gate, and it refuses a key whose
-public key changed since approval, or whose set is not the requested set.
+A software key reports `securityLevel` `software`. A hardware key reports
+`strongbox` or `tee`. Deleting a key removes it from either backing and
+audits it.
+
+The app makes general ML-DSA keys through `generateMlDsaKeyAndCommit`
+(`crypto/MlDsaKeyCommit.kt`). It audits the new key once the row is stored,
+and discards the key when storing the row fails.
+
+`signApprovedMlDsa` refuses a key whose public key changed since approval, or
+whose set is not the requested set. It signs under the alias gate, except for
+a per-use hardware key: that key signs through the prompt's `CryptoObject`,
+and the signature is checked against the approved public key.
 
 ## Wire
 
@@ -142,10 +167,19 @@ public key changed since approval, or whose set is not the requested set.
 | `local.getPublicKey` | `der` or `pem` SubjectPublicKeyInfo. `ssh` and `cose` are `UNSUPPORTED_FORMAT` |
 | `local.deleteKey` | Deletes and audits either backing |
 | `local.getCapabilities` | `algorithms` lists the three names. `hardwareAlgorithms` lists the sets the backend makes |
-| `local.pivGenerateKey` | `algorithm` `ML-DSA-44/65/87`. Optional `keyBacking`, with the rules above |
-| `local.pivSign`, `local.pivListSlots` | Sign with, and report the public key of, either backing of the slot key. The PIV screens also delete it |
+| `local.pivGenerateKey` | `algorithm` `ML-DSA-44/65/87`. Optional `keyBacking`, with the rules above. Returns the `keyBacking` used |
+| `local.pivSign`, `local.pivListSlots` | Sign with, and report the public key of, either backing of the slot key |
 
-PIV slot keys use the slot's alias (`xkey_piv_<slot>`). SP 800-78 has no
+`local.generateKey` trims `keyBacking` and ignores its case.
+`local.pivGenerateKey` takes only the exact strings. In both, a JSON null
+counts as no `keyBacking`.
+
+A desktop peer must know the ML-DSA names, `keyBacking` and
+`hardwareAlgorithms` to send or read them.
+
+PIV slot keys use the slot's alias (`xkey_piv_<slot>`, the slot's two-character
+hex id). ML-DSA slot keys are made with no user authentication. The slot
+detail screen deletes either backing. SP 800-78 has no
 ML-DSA algorithm id, so peers name these keys only by wire name (see
 [../piv/architecture.md](../piv/architecture.md)).
 
@@ -165,12 +199,8 @@ follows an ML-DSA pick with the same choice, and skips it when software is
 the only option. A hardware option never appears for a set the backend does
 not report.
 
-## Open questions
+## Bouncy Castle
 
-- The desktop (go-xkms `xkey/pkg/pairing`) must learn the ML-DSA names,
-  `keyBacking` and `hardwareAlgorithms` before it sends or reads them. The
-  phone change is additive.
-- Bouncy Castle 1.87 keeps the lightweight ML-DSA classes in
-  `org.bouncycastle.crypto.{generators,params,signers,util}`. The store uses
-  those classes, so it needs no JCA provider and no R8 keep rule. If a later
-  version moves them, the JCA fallback and its keep rules apply.
+The store uses the lightweight ML-DSA classes of Bouncy Castle 1.87 in
+`org.bouncycastle.crypto.{generators,params,signers,util}`. It uses no JCA
+provider, and `app/proguard-rules.pro` has no Bouncy Castle keep rule.
