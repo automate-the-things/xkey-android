@@ -1,7 +1,7 @@
 # OIDC
 
-> **Status: PLANNED** · Last verified: 2026-12-02
-> How the phone helps the xkey desktop's OIDC logins: as the user's passkey at the identity provider and, optionally, as a hardware-held DPoP proof key. Design only: nothing here is built yet.
+> **Status: PLANNED** · Last verified: 2026-12-23
+> How the phone helps the xkey desktop's OIDC logins: as the user's passkey at the identity provider and, optionally, as a hardware-held DPoP proof key. Built so far: only the check of a DPoP proof's signing input (part of O3), which no request uses yet.
 
 - [design.md](design.md): what the desktop does today, why the phone does not
   hold or export refresh tokens for the desktop, and the recommended roles.

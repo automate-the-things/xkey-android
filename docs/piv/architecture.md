@@ -1,19 +1,22 @@
 # PIV architecture
 
-> **Status: REFERENCE** · Last verified: 2026-11-23
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > As-built description of the phone's PIV slots: the `local.piv*` wire family, the Keystore keys behind each slot, the `piv_slots` table, and the `remote.piv*` calls that show the paired desktop's slots.
 
 ## Summary
 
 The phone emulates PIV smart-card slots. Each slot (`PivSlot`: the primary
-slots 9A, 9C, 9D, 9E, F9 and the retired slots 82 to 95) can hold one
-Android Keystore key pair under the alias `xkey_piv_<hexId>`, plus an optional
-imported X.509 certificate. Metadata (algorithm, public key DER, certificate,
-created / last-used time, use count) lives in the Room table `piv_slots`
+slots 9A, 9C, 9D, 9E, F9 and the retired slots 82 to 95) can hold one key pair
+under the alias `xkey_piv_<hexId>`, plus an optional imported X.509
+certificate. Metadata (algorithm, public key DER, certificate, created /
+last-used time, use count) lives in the Room table `piv_slots`
 (`PivSlotEntity`, `PivSlotDao`). Keys are ECDSA P-256, ECDSA P-384, RSA 2048,
-RSA 3072, RSA 4096, Ed25519 or X25519
-(`PivAlgorithm`). PIV keys never ask for StrongBox, so every size is made in
-the TEE.
+RSA 3072, RSA 4096, Ed25519, X25519, ML-DSA-44, ML-DSA-65 or ML-DSA-87
+(`PivAlgorithm`).
+
+EC, RSA, Ed25519 and X25519 keys are Android Keystore keys and are never
+requested in StrongBox. An ML-DSA key is a software key or an Android Keystore
+key; a Keystore ML-DSA key is requested in StrongBox first.
 
 ### PIV algorithms
 
@@ -44,8 +47,8 @@ An ML-DSA slot key is held in software (`PqcSoftwareKeyStore`, under the
 slot's alias) or in the Android Keystore through `PqcHardware.backend`.
 `local.pivGenerateKey` takes an optional `keyBacking` (`hardware` or
 `software`; absent picks hardware when the device makes the set); `hardware`
-the device does not make is `FEATURE_UNAVAILABLE`, and `keyBacking` on an EC
-or RSA slot key is `INVALID_PARAMS`. Sign, public key export and delete reach
+the device does not make is `FEATURE_UNAVAILABLE`, and `keyBacking` with any
+other algorithm, or with any other value, is `INVALID_PARAMS`. Sign, public key export and delete reach
 either backing. See [../pqc-keys/architecture.md](../pqc-keys/architecture.md).
 
 The desktop drives the slots through `local.piv*`. All transports share the
@@ -53,26 +56,30 @@ one `RequestHandler` built in `XKeyGattService` with
 `PivKeyManager(XKeyDatabase.getInstance(this).pivSlotDao())`, used by the BLE
 (`GattServer`), TCP (`TcpHsmServer`) and USB (`UsbAccessoryServer`) servers.
 On the phone, `PivActivity` and `PivSlotDetailActivity` use their own
-`PivKeyManager`.
+`PivKeyManager`. The generate dialog offers the algorithms from
+`availableAlgorithms()` that the enterprise policy allows, then a storage
+choice for an ML-DSA key.
 
 The PIV screens also show the paired desktop's slots while a desktop is
 connected. `PivActivity` lists them in a separate read-only section from
-`remote.pivListSlots`. Opening one shows `PivSlotDetailActivity` in desktop
-mode: the certificate comes from `remote.pivGetCert` and the "sign test"
-action sends `remote.pivSign`. That view has no delete or export. A desktop
-slot id is sent back exactly as the desktop gave it and is never mapped onto
-the phone's own slots. When no desktop is connected, or the desktop errors,
-the list shows only the phone's slots and no error.
+`remote.pivListSlots`. A desktop slot with a key or a certificate opens
+`PivSlotDetailActivity` in desktop mode: the certificate comes from
+`remote.pivGetCert` and, when the slot has a key, the "sign test" action sends
+`remote.pivSign`. That view has no delete or export. A desktop slot id is sent
+back exactly as the desktop gave it and is never mapped onto the phone's own
+slots. When no desktop is connected, or the desktop errors, the list shows only
+the phone's slots and no error. The detail view shows a message instead: that no
+desktop is connected, or why the certificate could not be loaded.
 
 ## Components
 
 | Component | File | Role |
 |-----------|------|------|
 | `RequestHandler` (`handlePivListSlots`, `handlePivGenerateKey`, `handlePivImportCert`, `handlePivSign`, `handlePivGetCert`, `pivSlotId`, `pivAlgorithmOf`) | `app/src/main/kotlin/com/automatethethings/xkey/protocol/Handler.kt` | Wire handlers; accept go-xkms field and algorithm spellings alongside the older Android ones |
-| `PivKeyManager`, `PivSlotInfo`, `PivAlgorithmUnavailableException`, `PivAlgorithmMismatchException` | `app/src/main/kotlin/com/automatethethings/xkey/piv/PivKeyManager.kt` | `generateKey`, `importCertificate`, `listSlots`, `sign`, `agree`, `getCertificate`, `getPublicKey`, `deleteKey`; audit via `AuditLogger.logKeyCreated`, `AuditLogger.logSigningRequest`, `AuditLogger.logKeyUsed` (operation `key agreement`) and, after a stored import, `AuditLogger.logPivCertImported` (slot and subject) |
-| `PivSlot`, `PivAlgorithm` | `app/src/main/kotlin/com/automatethethings/xkey/piv/PivSlot.kt` | Slot ids, labels, `keystoreAlias`, `isPrimarySlot`, `fromHexId` (case-insensitive); algorithms `ES256`, `ES384`, `RS2048`, `RS3072`, `RS4096`, `ED25519`, `X25519` with `pivAlgorithmId`, `canSign`, `canAgree`, `minSdk`, `isAvailableOn`, `fromPivAlgorithmId`, `fromStoredName`; `PivAlgorithm.fromWireName` parses wire names |
-| `PivPublicKeyEncoding` | `app/src/main/kotlin/com/automatethethings/xkey/piv/PivPublicKeyEncoding.kt` | The PIV tag 0x86 public key value from a SubjectPublicKeyInfo (raw 32 bytes for Ed25519/X25519, `04 || X || Y` for P-256/P-384); builds the X25519/Ed25519 SPKI from a raw key |
-| `PivSlotEntity`, `PivSlotDao` | `app/src/main/kotlin/com/automatethethings/xkey/piv/PivSlotEntity.kt`, `PivSlotDao.kt` | Room table `piv_slots`; `upsert`, `getBySlotId`, `getAll`, `recordUsage`, `deleteBySlotId`, observers for the UI |
+| `PivKeyManager`, `PivSlotInfo`, `PivSlotLocks`, `PivAlgorithmUnavailableException`, `PivAlgorithmMismatchException`, `PivSlotEmptyException`, `PivCertificateRejectedException` (`PivCertificateNotParseableException`, `PivCertificateKeyMismatchException`) | `app/src/main/kotlin/com/automatethethings/xkey/piv/PivKeyManager.kt` | `availableAlgorithms`, `defaultBacking`, `generateKey`, `importCertificate`, `listSlots`, `sign`, `agree`, `getCertificate`, `getPublicKey`, `deleteKey`; audit via `AuditLogger.logKeyCreated`, `AuditLogger.logSigningRequest`, `AuditLogger.logKeyUsed` (operation `key agreement`), `AuditLogger.logKeyDeleted` and, after a stored import, `AuditLogger.logPivCertImported` (slot and subject) |
+| `PivSlot`, `PivAlgorithm` | `app/src/main/kotlin/com/automatethethings/xkey/piv/PivSlot.kt` | Slot ids, labels, `keystoreAlias`, `isPrimarySlot`, `fromHexId` (case-insensitive); the algorithms above with `pivAlgorithmId`, `mlDsaSet`, `isCurve25519`, `canSign`, `canAgree`, `minSdk`, `isAvailableOn`, `fromPivAlgorithmId`, `fromStoredName`; `PivAlgorithm.fromWireName` parses wire names |
+| `PivPublicKeyEncoding` | `app/src/main/kotlin/com/automatethethings/xkey/piv/PivPublicKeyEncoding.kt` | The PIV tag 0x86 public key value from a SubjectPublicKeyInfo (raw 32 bytes for Ed25519/X25519, `04 \|\| X \|\| Y` for P-256/P-384); builds the X25519/Ed25519 SPKI from a raw key |
+| `PivSlotEntity`, `PivSlotDao` | `app/src/main/kotlin/com/automatethethings/xkey/piv/PivSlotEntity.kt`, `PivSlotDao.kt` | Room table `piv_slots`; `upsert`, `getBySlotId`, `getAll`, `recordUsage`, `deleteBySlotId`, `countPopulated`, and the observers `observeAll`, `observePopulatedSlots`, `observePopulatedCount` |
 | `PivActivity`, `PivSlotDetailActivity` | `app/src/main/kotlin/com/automatethethings/xkey/ui/` | On-phone slot list and slot detail screens, for the phone's slots and the desktop's |
 | `DesktopPivSlots`, `desktopPivSlots`, `desktopSessions` | `app/src/main/kotlin/com/automatethethings/xkey/ui/PivActivity.kt` | Load the desktop's slots for each desktop session; any failure gives an empty list |
 | `DesktopPivSlotActions`, `desktopPivSlotDetail` | `app/src/main/kotlin/com/automatethethings/xkey/ui/PivSlotDetailActivity.kt` | The desktop slot's certificate (none on `PIV_SLOT_NOT_FOUND`) and the test sign |
@@ -80,13 +87,14 @@ the list shows only the phone's slots and no error.
 
 ## Algorithms
 
-| `PivAlgorithm` | PIV id | Keystore key | Purposes | Sign | Minimum API |
-|----------------|--------|--------------|----------|------|-------------|
-| `ES256` | `0x11` | EC P-256 | SIGN, VERIFY | `SHA256withECDSA` | 28 |
-| `ES384` | `0x14` | EC P-384 | SIGN, VERIFY | `SHA384withECDSA` | 28 |
-| `RS2048` | `0x07` | RSA 2048, PKCS1 | SIGN, VERIFY | `SHA256withRSA` | 28 |
-| `ED25519` | `0xE0` | EC `ed25519`, `DIGEST_NONE` | SIGN, VERIFY | `Ed25519` over the raw message | 33 |
-| `X25519` | `0xE1` | EC `x25519` | AGREE_KEY | none: cannot sign | 33 |
+| `PivAlgorithm` | Key | Purposes | Sign | Minimum API |
+|----------------|-----|----------|------|-------------|
+| `ES256` | EC P-256 | SIGN, VERIFY | `SHA256withECDSA` | 28 |
+| `ES384` | EC P-384 | SIGN, VERIFY | `SHA384withECDSA` | 28 |
+| `RS2048`, `RS3072`, `RS4096` | RSA of that size, PKCS1 | SIGN, VERIFY | `SHA256withRSA` | 28 |
+| `ED25519` | EC `ed25519`, `DIGEST_NONE` | SIGN, VERIFY | `Ed25519` over the raw message | 33 |
+| `X25519` | EC `x25519` | AGREE_KEY | none: cannot sign | 33 |
+| `ML_DSA_44`, `ML_DSA_65`, `ML_DSA_87` | ML-DSA, software or Keystore | sign | ML-DSA, by the backing that holds the key | 28 in software; hardware when `PqcHardware.supported()` has the set |
 
 `piv_slots.algorithm` stores the enum name, so the names never change.
 
@@ -109,8 +117,8 @@ there). `PivKeyManager` never falls back to a software key:
    row and certificate. `availableAlgorithms()` (API level plus this probe)
    is the only source of the algorithms the PIV screen offers.
 3. A Keystore that cannot create the curve under the slot's alias fails the
-   generator; that is reported as the same exception and the slot keeps its
-   key.
+   generator; that is reported as the same exception. The slot then follows
+   the failed replacement rule below.
 4. Backstop: after generation, inside `SharePermissionLedger.revoking` and
    before the row upsert, the key's security level is read from its `KeyInfo`
    (`KeystoreManager.securityLevelOf`). Anything but TEE or StrongBox,
@@ -119,12 +127,21 @@ there). `PivKeyManager` never falls back to a software key:
    after a passing probe, so this backstop empties the slot if the Keystore
    makes a software key right after a hardware probe.
 
-`sign`, `agree` and `getCertificate` run inside `PivSlotLocks.withSlot`,
-from the row read through the Keystore read, the operation and the usage
-record, so a use that starts while a generation has replaced the Keystore
-key but not yet written its row waits and answers for the new key.
+### Replacing and using a slot key
 
-`sign(slot, data, algorithm = null)` uses the slot's recorded algorithm; a
+A replacement of any algorithm that fails or is cancelled after it starts
+leaves the slot in one of two states. If the live key is still the one the row
+describes, the slot keeps that key, its row and its certificate. Otherwise the
+slot is emptied. A successful replacement drops the imported certificate.
+
+Every `PivKeyManager` operation on a slot runs inside `PivSlotLocks.withSlot`.
+`sign`, `agree` and `getCertificate` hold it from the row read through the key
+read, the operation and any usage record, so a use that starts while a
+generation has replaced the key but not yet written its row waits and answers
+for the new key.
+
+`sign(slot, data, algorithm = null)` uses the slot's recorded algorithm. If the
+row records none it uses the caller's, else ES256. A
 caller-supplied algorithm that differs is refused with
 `PivAlgorithmMismatchException`, and an X25519 slot is refused with
 "X25519 keys cannot sign". `agree(slot, peerPublicKeyRaw32)` runs X25519
@@ -138,25 +155,23 @@ key that cannot sign carries no valid signature.
 
 | Method | Constant | Params | Result |
 |--------|----------|--------|--------|
-| `local.pivListSlots` | `MethodNames.LOCAL_PIV_LIST_SLOTS` | none | `slots[]`: `slot`/`slotId`, `label`, `description`, `has_key`/`hasKey`, `has_certificate`/`hasCertificate`, `algorithm`, `public_key_der`/`publicKey`, `createdAt`, `lastUsedAt`, `useCount`. Only slots with a `piv_slots` row are listed |
-| `local.pivGenerateKey` | `LOCAL_PIV_GENERATE_KEY` | `slot` (or `slotId`), `algorithm` (default `ES256`) | `slot`, `algorithm`, `has_key`, `public_key_der` (SPKI, base64). Overwrites a key already in the slot |
-| `local.pivImportCert` | `LOCAL_PIV_IMPORT_CERT` | `slot`, `certificate_der` (or `certificate`), base64 | `success: true`. The bytes must be exactly one DER X.509 certificate whose SubjectPublicKeyInfo equals the slot key's public key; a refusal stores nothing and an earlier certificate stays |
-| `local.pivSign` | `LOCAL_PIV_SIGN` | `slot`, `data` (base64), `algorithm` (default `ES256`) | `signature` (base64), signed with the slot's recorded algorithm; a request algorithm other than the slot's fails |
-| `local.pivGetCert` | `LOCAL_PIV_GET_CERT` | `slot` | `certificate_der`/`certificate`: the imported certificate, else the Keystore's self-signed certificate for the alias (none for an X25519 slot) |
+| `local.pivListSlots` | `MethodNames.LOCAL_PIV_LIST_SLOTS` | none | `slots[]`: `slot`/`slotId`, `label`, `description`, `has_key`/`hasKey`, `has_certificate`/`hasCertificate`, `algorithm`, `public_key_der`/`publicKey`, `createdAt`, `lastUsedAt`, `useCount`. Only slots with a `piv_slots` row are listed; `has_key` and the public key come from the live key, not the row |
+| `local.pivGenerateKey` | `LOCAL_PIV_GENERATE_KEY` | `slot` (or `slotId`), `algorithm` (default `ES256`), optional `keyBacking` (ML-DSA only) | `slot`, `algorithm`, `has_key`, `public_key_der` (SPKI, base64), and `keyBacking` for an ML-DSA key. Overwrites a key already in the slot and drops its certificate |
+| `local.pivImportCert` | `LOCAL_PIV_IMPORT_CERT` | `slot`, `certificate_der` (or `certificate`), base64 | `success: true`. The bytes must be exactly one DER X.509 certificate whose SubjectPublicKeyInfo equals the live slot key's; a refusal stores nothing and an earlier certificate stays |
+| `local.pivSign` | `LOCAL_PIV_SIGN` | `slot`, `data` (base64), optional `algorithm` | `signature` (base64), signed with the slot's recorded algorithm; a request algorithm other than the slot's is `INVALID_ALGORITHM` |
+| `local.pivGetCert` | `LOCAL_PIV_GET_CERT` | `slot` | `certificate_der`/`certificate`: the imported certificate, else the Keystore's certificate for the alias (none for an X25519 slot or a software ML-DSA key) |
 
-Accepted algorithm names: the enum names (`ES256`, `ES384`, `RS2048`,
-`ED25519`, `X25519`), `ECDSA-P256`, `EC-P256`, `P256`, `ECDSA-P384`,
-`EC-P384`, `P384`, `RSA-2048`, `RSA2048`, `Ed25519`, `EdDSA`, and the PIV
-algorithm id in hex (`0x11`, `0xE0`; case and `_`/`-` folded).
+Accepted algorithm names are in [PIV algorithms](#piv-algorithms). Replies give
+`algorithm` as the display name, such as `ECDSA P-256`.
 
 `local.pivListSlots` and `local.pivGenerateKey` also answer `algorithm_id`
-(the PIV algorithm id) and, for an Ed25519 or X25519 key, `public_key_raw`
-(the raw 32-byte public key, base64). An algorithm the phone cannot make is
-`FEATURE_UNAVAILABLE`; `local.pivSign` on an X25519 slot is
-`INVALID_ALGORITHM` "X25519 keys cannot sign". `PivHandlerTest` pins this.
+(the PIV algorithm id, absent for ML-DSA) and, for an Ed25519 or X25519 key,
+`public_key_raw` (the raw 32-byte public key, base64). `PivHandlerTest` pins
+both.
 
-Each result also carries the older Android spellings (`slotId`, `hasKey`,
-`hasCertificate`, `publicKey`, `certificate`) next to the go-xkms names.
+The list, generate and get-certificate results also carry the older Android
+spellings (`slotId`, `hasKey`, `hasCertificate`, `publicKey`, `certificate`)
+next to the go-xkms names. Every method that takes `slot` also accepts `slotId`.
 
 ## Wire methods sent
 
@@ -188,8 +203,8 @@ sequenceDiagram
 
     D->>H: local.pivImportCert {slot 9A, certificate_der}
     H->>P: importCertificate
-    P->>DB: getBySlotId
-    P->>P: parse X.509 DER, SPKI == slot publicKeyDer
+    P->>KS: read the live public key of xkey_piv_9A
+    P->>P: parse X.509 DER, SPKI == live public key
     P->>DB: upsert(certificateDer)
     H-->>D: {success: true}
 
@@ -209,25 +224,38 @@ sequenceDiagram
 | Missing params, missing certificate or data | `INVALID_PARAMS` |
 | Unknown slot id | `PIV_INVALID_SLOT` |
 | Unknown algorithm name | `INVALID_ALGORITHM` |
-| Key generation throws | `KEY_GENERATION_FAILED` |
-| Signing throws (including no key in the slot) | `PIV_SIGN_FAILED` |
+| `local.pivGenerateKey` refused by the enterprise policy | `OPERATION_DENIED` |
+| `local.pivGenerateKey`: unknown `keyBacking`, or `keyBacking` with a non-ML-DSA algorithm | `INVALID_PARAMS` |
+| `local.pivGenerateKey`: an algorithm or `keyBacking` the phone cannot make | `FEATURE_UNAVAILABLE` |
+| Any other key generation failure | `KEY_GENERATION_FAILED` |
+| `local.pivSign` with an algorithm other than the slot's, or on an X25519 slot | `INVALID_ALGORITHM` |
+| Any other signing failure (including no key in the slot, or data that is not base64) | `PIV_SIGN_FAILED` |
 | `local.pivGetCert` on a slot with no certificate | `PIV_SLOT_NOT_FOUND` |
 | `local.pivImportCert`: certificate not base64, not one DER certificate, or for another key | `INVALID_PARAMS` (nothing stored) |
 | `local.pivImportCert` into a slot with no key | `PIV_SLOT_NOT_FOUND` |
 | Any other import failure, list or get-cert failure | `INTERNAL_ERROR` |
+
+The enterprise policy is checked before the slot is touched, on the wire and in
+`PivActivity`. PIV keys count as not StrongBox and not exportable, so a policy
+that requires StrongBox refuses every PIV key. See
+[Enterprise policy](../enterprise-policy/README.md).
+
+`RequestHandler` refuses every `local.piv*` method while the app is sealed
+(`OPERATION_DENIED`), and from a desktop that trusted computing has not
+onboarded when that is required (`DEVICE_ATTESTATION_REQUIRED`).
 
 The `local.piv*` handlers and `PivKeyManager` do not check a PIN or prompt the
 user.
 
 ## Tests
 
-- Unit (`app/src/test`): `PivKeyManagerTest`, `PivSlotTest`, `PivPublicKeyEncodingTest`, `PivSlotEntityTest`, `PivHandlerTest`, `ProtocolConstantsTest`, `KeystoreManagerPivAliasTest`, `RemoteKeyClientPivTest`, `DesktopPivSlotsTest`, `DesktopPivSessionTest`.
-- Instrumented (`app/src/androidTest`): `PivSlotDaoTest`, `PivCurve25519KeystoreTest` (real Keystore, Bouncy Castle checks, skipped without Android 13 secure hardware), `PivActivityUiTest`, `PivFlowTest`, `PivSlotDetailActivityUiTest`, `PivSlotDetailFlowTest`.
+- Unit (`app/src/test`): `PivKeyManagerTest`, `PivSlotReplaceFailureTest`, `PivSlotTest`, `PivAlgorithmWireNameTest`, `PivPublicKeyEncodingTest`, `PivSlotEntityTest`, `PivHandlerTest`, `ProtocolConstantsTest`, `KeystoreManagerPivAliasTest`, `RemoteKeyClientPivTest`, `DesktopPivSlotsTest`, `DesktopPivSessionTest`, `KeyCreationPolicyTest`.
+- Instrumented (`app/src/androidTest`): `PivSlotDaoTest`, `PivCurve25519KeystoreTest` (real Keystore, Bouncy Castle checks; the tests that make a curve 25519 key are skipped without Android 13 secure hardware), `PivActivityUiTest`, `PivFlowTest`, `PivSlotDetailActivityUiTest`, `PivSlotDetailFlowTest`, `ProtocolIntegrationTest`, `RequestHandlerErrorPathTest`, `RequestHandlerPinAndDataFamilyTest`, `RequestHandlerRefusalDetailTest`.
 
 ## Related features
 
 - [PIN](../pin/architecture.md): the other smart-card style family on the same handler.
 - [Hardware-backed keys](../hardware-backed-keys/architecture.md): the general Keystore key path.
 - [Remote key access](../remote-key-access/architecture.md): the `remote.*` client and router.
-- [Certificate authority](../certificate-authority/)
+- [Certificate authority](../certificate-authority/architecture.md)
 - [Audit log](../audit-log/architecture.md)

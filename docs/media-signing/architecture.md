@@ -1,19 +1,24 @@
 # Media signing architecture
 
-> **Status: REFERENCE** · Last verified: 2026-11-23
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > How `MediaSigningService` signs new photos and videos as they appear in `MediaStore`.
 
 ## Parts
 
+Paths are under `app/src/main/kotlin/com/automatethethings/xkey/`.
+
 | Part | Where | Job |
 |------|-------|-----|
-| `MediaSigningService` | `media/` | Foreground service that watches `MediaStore` and signs new items |
+| `MediaSigningService` | `media/MediaSigningService.kt` | Foreground service that watches `MediaStore` and signs new items |
+| `AutoSignQueue` | `media/MediaSigningService.kt` | Starts one signing job per URI for a burst of change events |
 | `AutoSignHash` | `media/MediaSigningService.kt` | The content hash the service signs, with a size limit for JPEG |
-| `MediaHasher` | `media/` | SHA-256 hashes: canonical for JPEG, whole-file for anything else |
-| `KeystoreManager.signApproved` | `crypto/` | Signs under the general key alias, checking the public key first |
-| `XmpMetadataHelper.writeSignature` | `media/` | EXIF `UserComment` for a JPEG, a `<path>.xkeysig` sidecar for anything else |
+| `MediaHasher` | `media/MediaHasher.kt` | Decides what is a JPEG. SHA-256 hashes: canonical for JPEG, whole-file for anything else |
+| `KeyPolicyStore.withUsableKey` | `storage/KeyPolicyStore.kt` | Refuses a deleted key and holds off a delete while the key signs |
+| `KeystoreManager.signApproved` | `crypto/KeystoreManager.kt` | Signs under the general key alias, checking the public key first |
+| `XmpMetadataHelper` | `media/XmpMetadataHelper.kt` | `writeSignature` writes EXIF `UserComment` for a JPEG, a `<path>.xkeysig` sidecar for anything else. `persistSignature` falls back to the private store |
+| `PrivateSignatureStore` | `media/XmpMetadataHelper.kt` | Signatures for media the app may not write to, in app-private storage |
 | `MediaSigningSettingsRepository` | `settings/MediaSigningSettings.kt` | DataStore settings read by the service and the settings screen |
-| `AuditLogger` | `audit/` | `MEDIA_AUTO_SIGNED` on success, a failed key use when a JPEG is too large |
+| `AuditLogger` | `audit/AuditLogger.kt` | `MEDIA_AUTO_SIGNED` on success, a failed key use when a capture is refused or fails |
 
 ## Starting and stopping
 
@@ -49,48 +54,53 @@ sequenceDiagram
     participant AL as AuditLogger
 
     MS->>Svc: onChange(uri)
-    Note over Svc: Skip a URI already signed
+    Note over Svc: Skip a URI AutoSignQueue already holds
     Svc->>Svc: delay(500 ms)
     Svc->>Svc: Read settings: autoSignEnabled, signPhotos or signVideos, signingKeyId
     Svc->>Svc: KeyDao.getByKeyId(signingKeyId)
-    Svc->>AH: contentHashUri(contentResolver, uri)
+    Svc->>MS: Query the DATA column for a file path
+    Svc->>AH: contentHashUri(contentResolver, uri, mimeType)
     Note over AH: JPEG: canonical hash, refused above 32 MiB<br/>Other: whole-file hash, streamed
     AH-->>Svc: Content hash (hex)
-    Svc->>KM: publicKeyDERAt(generalKeyAlias(keyId))
+    Note over Svc,KM: Inside KeyPolicyStore.withUsableKey
+    Svc->>KM: publicKeyDERAt(generalKeyAlias(keyId), permit)
     Svc->>KM: signApproved(alias, publicKeyDer, hashBytes, JCA algorithm)
     KM-->>Svc: Signature
     Svc->>Svc: SignatureEntry(role CREATOR), fingerprint = SHA-256(publicKeyDer)
-    Svc->>MS: Query the DATA column for a file path
-    Svc->>XMP: writeSignature(filePath, data)
+    Svc->>XMP: persistSignature(data), which tries writeSignature first
+    XMP-->>Svc: IN_FILE or PRIVATE_STORE
     Svc->>AL: logMediaAutoSigned(keyId, label, uri)
 ```
 
 The service returns without signing, and without an audit entry, when:
 
 - auto-sign is off, or the item's type (photo or video) is switched off;
-- no signing key is set, or the key's row is gone.
+- no signing key is set, or the key's row is gone;
+- the item has no file path and its MIME type is not JPEG;
+- the content cannot be read yet (a pending capture).
 
-The URI is not marked as done, so a later change event for it tries again.
-The same holds when the content cannot be read yet (a pending capture).
+The URI is released, so a later change event for it tries again.
 
-A JPEG over 32 MiB is refused. Any later failure (signing, or storing the
-signature) is final for that capture too. In both cases the service logs a
-failed `media_auto_sign` key use in the audit log and marks the URI as done.
+A JPEG over 32 MiB is refused. Any failure after hashing (a deleted key,
+signing, or storing the signature) is final for that capture too. In both
+cases the service logs a failed `media_auto_sign` key use in the audit log and
+does not try the URI again.
 
 The key signs with no prompt. `signApproved` checks that the public key under
-the alias is the one it just read and holds the alias gate while it signs;
-see [co-signing](../co-signing/architecture.md). A key that needs user
+the alias is the one just read and holds the alias gate while it signs; see
+[co-signing](../co-signing/architecture.md). A key that needs user
 authentication for each use cannot sign from the background, so such a key
-leaves new media unsigned.
+leaves new media unsigned. A key whose authentication lasts for a set time
+signs only within that time.
 
 ## Where the signature goes
 
-`XmpMetadataHelper.writeSignature` picks the storage from the file path's
-extension:
+`XmpMetadataHelper.writeSignature` picks the storage with
+`MediaHasher.isJpegFile`:
 
-| Extension | Storage |
-|-----------|---------|
-| `.jpg`, `.jpeg` | EXIF `UserComment` = `XKEY_SIG:` + JSON, written with `ExifInterface.saveAttributes` |
+| File | Storage |
+|------|---------|
+| Name ends in `.jpg` or `.jpeg`, or content starts with the JPEG bytes `FF D8 FF` | EXIF `UserComment` = `XKEY_SIG:` + JSON, written with `ExifInterface.saveAttributes` |
 | Anything else (PNG, WebP, HEIC, MP4, MOV, MKV and others) | A `<path>.xkeysig` JSON file next to the media |
 
 The hash the service stores is the one each place can be checked against
@@ -98,12 +108,12 @@ later. For a JPEG it is the canonical hash, which skips the `APPn` and `COM`
 segments, so writing the EXIF block does not change it. For anything else it
 is the whole-file hash, which the sidecar leaves untouched.
 
-Without a file path, a JPEG is written through the `ContentResolver`, and
-other media have nowhere to go in the file.
+Without a file path, a JPEG is written through the `ContentResolver`.
 
-On API 30+ the app may not write to another app's media, so the in-file
-write is refused. The signature is then kept in app-private storage
-(`noBackupFilesDir/media-signatures/<content hash>.json`).
+The app declares no permission to write shared storage, and on API 30+ it may
+not write to another app's media. When the write is refused with an
+`IOException` or a `SecurityException`, `persistSignature` keeps the signature
+in app-private storage (`noBackupFilesDir/media-signatures/<content hash>.json`).
 `readSignatureFromUri` hashes the content it is shown and looks the hash up
 there when the file carries no signature. Such a signature is verifiable on
 this device only; it does not travel with a shared copy of the file.
