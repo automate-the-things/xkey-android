@@ -1,4 +1,4 @@
-# OIDC design
+# OIDC architecture
 
 > **Status: REFERENCE** · Scope: the phone's roles in the xkey desktop's OIDC logins · Last verified: 2026-12-23
 
@@ -16,6 +16,19 @@ The app has no OIDC or OAuth client code, and nothing in it calls an
 OIDC-protected API. Its only DPoP code is `DpopProofInput`, the proof check
 described under [O3](#o2-and-o3-the-phone-as-a-dpop-key-holder); no request
 handler calls it.
+
+## Work items
+
+Work items, each a [SPEC.md](../SPEC.md) row, which holds the status. A
+desktop item, and the desktop side of an item for both, is work in the desktop
+repository.
+
+| Item | Feature | Side | Content |
+|---|---|---|---|
+| O1 | oidc-phone-passkey | docs | Sign in to the identity provider with the phone's passkey (hybrid over BLE) |
+| O2 | oidc-dpop-signer | desktop | The desktop's DPoP code signs through a generic signer; a TPM-held DPoP key on the desktop |
+| O3 | oidc-phone-dpop-key | both | A StrongBox DPoP key on the phone for refresh-time proofs; needs O2 |
+| O4 | oidc-phone-gated-refresh | both | Optional, on demand: the desktop's refresh token wrapped to a phone key |
 
 ## The desktop today
 

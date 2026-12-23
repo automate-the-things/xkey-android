@@ -41,7 +41,7 @@ implementation plan per issue, named by issue number.
 
 - [passkey-provider](passkey-provider/architecture.md): the Android Credential Provider service for create and get requests.
 - [fido2-phone-backend](fido2-phone-backend/architecture.md): passkeys for `xkey fido2 --backend phone`, over the paired session and CTAP2 over BLE.
-- [oidc](oidc/README.md): how the phone is to help the desktop's OIDC logins; no request uses it yet; [design](oidc/design.md).
+- [oidc](oidc/architecture.md): how the phone is to help the desktop's OIDC logins; no request uses it yet.
 
 ## Stores and sync
 
