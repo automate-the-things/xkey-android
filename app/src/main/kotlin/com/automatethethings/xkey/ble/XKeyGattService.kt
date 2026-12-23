@@ -930,7 +930,7 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
                 throw e
             } ?: run {
                 LockWipeRegistry.unregister(vaultWipe)
-                Log.w(TAG, "USB accessory server already active, ignoring attach")
+                Log.w(TAG, "USB accessory not served: its open was refused, or a server is already active")
                 return@launch
             }
             serviceScope.launch { UsbVaultLockWipe.unregisterOnClose(vaultWipe, server) }
