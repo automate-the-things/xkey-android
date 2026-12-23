@@ -32,6 +32,17 @@ with its needs' results substituted.
       a skipped code job fails.
   G4  CI Gate, ci:full PR under the queue, docs-only: a skipped Integration
       passes as `full` on integration_paths false.
+  R1  (xkey-android) queue, a PR that changes one release path only:
+      release_paths=true and docs_only=false, and the build job's paths term
+      holds (a release workflow alone leaves code_paths false), so the job
+      runs release-check. With both outputs false the term does not hold.
+  R2  merge_group, a release path between the group's base and head:
+      release_paths=true.
+  R3  merge_group, no release path: release_paths=false.
+  R4  merge_group, an unreadable diff: release_paths=true.
+  R5  push: release_paths=false.
+  R6  the bundletool and release-check steps run on a pull request and a
+      merge_group run when release_paths is true, and only then.
 
 Adapted for xkey-android (the handbook's copy, changed only where this
 ci.yml differs): S0 accepts any CODE_PATTERN value (this repository narrows
@@ -122,8 +133,11 @@ def scenario(files, event="pull_request", full="false", queue="true", code=r"\.g
         git(d, "commit", "-qm", "head")
         head = subprocess.run(["git", "-C", d, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
         out = os.path.join(d, "out")
-        env = dict(os.environ, BASE=("0" * 40 if bad_base else base), HEAD=head, EVENT=event,
-                   CI_FULL_LABEL=full, MERGE_QUEUE=queue, GITHUB_OUTPUT=out, CODE_PATTERN=code,
+        # As in ci.yml: a merge_group run has only the group's base and head.
+        names = ("MQ_BASE", "MQ_HEAD") if event == "merge_group" else ("BASE", "HEAD")
+        env = dict(os.environ, BASE="", HEAD="", MQ_BASE="", MQ_HEAD="")
+        env.update(zip(names, (("0" * 40 if bad_base else base), head)))
+        env.update(EVENT=event, CI_FULL_LABEL=full, MERGE_QUEUE=queue, GITHUB_OUTPUT=out, CODE_PATTERN=code,
                    DOCS_ONLY_PATTERN=r"(\.md$|^docs/)", LINT_GATES_PATTERN=r"^scripts/",
                    INTEGRATION_PATTERN=integ)
         r = subprocess.run(["bash", "-e", "-c", DIFF], cwd=d, env=env, capture_output=True, text=True)
@@ -166,6 +180,53 @@ check(rc == 0 and o.get("docs_only") == "false" and o.get("code_paths") == "true
       "F3 no queue, ci:full, docs-only: every scope off (v1.41)")
 rc, o = scenario(["docs/plan.md"], queue="")
 check(rc == 0 and o.get("docs_only") == "true", "F4 no queue, no label, docs-only: docs_only=true (v1.24)")
+
+# The release build scope (xkey-android), with this workflow's own patterns.
+def pattern(name):
+    return re.search(r"\n +" + name + r": '([^'\n]*)'\n", TEXT).group(1)
+
+
+def release_scenario(files, event, **kw):
+    os.environ["RELEASE_PATTERN"] = pattern("RELEASE_PATTERN")
+    try:
+        return scenario(files, event=event, code=pattern("CODE_PATTERN"), **kw)
+    finally:
+        del os.environ["RELEASE_PATTERN"]
+
+
+def holds(cond, event, release_paths, code_paths=""):
+    """A build condition, evaluated for an event and the two paths outputs."""
+    for old, new in (("!cancelled()", "True"), ("env.TOOLCHAIN_IMAGE", "'image'"),
+                     ("needs.preflight.outputs.code_paths", repr(code_paths)),
+                     ("github.event_name", repr(event)), ("needs.preflight.outputs.release_paths", repr(release_paths)),
+                     ("&&", "and"), ("||", "or")):
+        cond = cond.replace(old, new)
+    return eval(cond, {"__builtins__": {}})
+
+
+build_if = re.search(r"\n    if: \$\{\{(.*)\}\}\n", job_block("build")).group(1)
+build_paths, = (t for t in build_if.split(" && ") if "code_paths" in t)
+check(not holds(build_paths, "pull_request", "false", "false"), "R1 queue, PR with neither path: no build job")
+for f in (".github/workflows/release.yml", ".github/workflows/release-on-push.yml", "Makefile",
+          "scripts/release-check.sh", "scripts/release-version.sh", "scripts/release-bundle-verify.sh",
+          "scripts/tool-pins.sh", "app/build.gradle.kts", "build.gradle.kts", "settings.gradle.kts",
+          "gradle.properties", "gradle/verification-metadata.txt", "build/docker/devcontainer/Dockerfile"):
+    rc, o = release_scenario([f], "pull_request")
+    check(rc == 0 and o.get("release_paths") == "true" and o.get("docs_only") == "false" and
+          holds(build_paths, "pull_request", o["release_paths"], o.get("code_paths")),
+          f"R1 queue, PR with only {f}: release_paths=true and the build job runs")
+rc, o = release_scenario([".github/workflows/release.yml"], "merge_group")
+check(rc == 0 and o.get("release_paths") == "true", "R2 merge_group, a release path: release_paths=true")
+rc, o = release_scenario(["app/src/main/kotlin/Main.kt"], "merge_group")
+check(rc == 0 and o.get("release_paths") == "false", "R3 merge_group, no release path: release_paths=false")
+rc, o = release_scenario(["app/src/main/kotlin/Main.kt"], "merge_group", bad_base=True)
+check(rc == 0 and o.get("release_paths") == "true", "R4 merge_group, an unreadable diff: release_paths=true")
+rc, o = release_scenario([".github/workflows/release.yml"], "push")
+check(rc == 0 and o.get("release_paths") == "false", "R5 push: release_paths=false")
+for step in ("Fetch the pinned bundletool", "make release-check"):
+    cond = re.search(r"\n      - name: " + step + r"\n        if: \$\{\{(.*)\}\}\n", job_block("build")).group(1).strip()
+    for ev in ("pull_request", "merge_group"):
+        check(holds(cond, ev, "true") and not holds(cond, ev, "false"), f"R6 {step}, {ev}: runs on release_paths alone")
 
 GATE = step_script(gate, "Fail closed on any non-success")
 
