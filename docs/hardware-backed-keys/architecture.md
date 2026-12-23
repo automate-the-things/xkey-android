@@ -1,7 +1,6 @@
 # Hardware-backed keys architecture
 
-> **Status: REFERENCE** · Last verified: 2026-11-23
-> As-built description of xKey's key hierarchy and signing flows, followed by the app's component map and Room schema, which the key code depends on.
+> **Status: REFERENCE** · Scope: xKey's key hierarchy and signing flows, the app's component map and the Room schema · Last verified: 2026-12-23
 
 This document covers the keys xKey holds: which algorithms it supports, where
 each key lives, how a key is generated, used and deleted, and the `local.*`
@@ -734,7 +733,9 @@ Every caller gets the database from `XKeyDatabase.getInstance(context)`.
 
 # Data model
 
-The Room schema is `storage/XKeyDatabase.kt`, version 16.
+The Room schema is declared in `storage/XKeyDatabase.kt`, version 16, in the
+database file `xkey_credentials.db`. [Migration history](#migration-history)
+lists every migration.
 
 ## Entity-relationship diagram
 
@@ -941,6 +942,12 @@ copy, which would otherwise put an old revision back.
 
 ## Migration history
 
+This is the full list of the migrations in `XKeyDatabase`. `buildDatabase`
+registers all of them, so a database of any earlier version is migrated step by
+step to version 16. There is no destructive fallback. The exported schemas are in
+`app/schemas/com.automatethethings.xkey.storage.XKeyDatabase/`, for versions 3
+to 14 and 16.
+
 ```mermaid
 graph LR
     V1["v1<br/>credential_metadata"] --> V2["v2<br/>+ keys table<br/>+ data migration"]
@@ -960,23 +967,23 @@ graph LR
     V15 --> V16["v16<br/>+ key_deletions"]
 ```
 
-| Migration | Changes |
-|-----------|---------|
-| v1 -> v2 | Created unified `keys` table. Migrated `credential_metadata` rows into `keys` with `key_type = 'fido2'`. Added indices on `key_id`, `key_type`, `algorithm`, `source`, `rp_id`. |
-| v2 -> v3 | Added `is_system_key` column (default `0`). Renamed `key_type` values: `ssh` -> `signing`, `symmetric` -> `secret`. Marked framework keys as system keys. |
-| v3 -> v4 | Added `sharing_policy` column (default `PRIVATE`). Created `key_sharing_policies` table with composite PK and foreign key to `keys.key_id`. Migrated `shareable = true` to `ALL_PEERS`. |
-| v4 -> v5 | Created `audit_logs` table with indices on `timestamp`, `operation_type`, `key_id`, `key_type`, `device_id`, `success`. |
-| v5 -> v6 | Created `certificates` table with indices on `serial_number` (unique), `profile`, `key_id`, `revoked`, `not_after`, `is_ca`, `fingerprint`. |
-| v6 -> v7 | Created `contacts` table with unique index on `public_key_fingerprint` and indices on `name` and `algorithm`. |
-| v7 -> v8 | Created `oath_credentials` table (defaults: `digits` 6, `period_seconds` 30, `counter` 0, `source` `local`, `use_count` 0) with unique index on `oath_id` and indices on `issuer` and `source`. |
-| v8 -> v9 | Created `piv_slots` table (`has_key` and `use_count` default `0`) with unique index on `slot_id` and index on `has_key`. |
-| v9 -> v10 | Created `passwords` table (`source` default `local`) with unique index on `password_id` and indices on `name` and `source`. |
-| v10 -> v11 | Data only: renamed the `keys.source` value `keychaind` to `xkmsd`, matching the renamed go-xkms daemon. |
-| v11 -> v12 | Added `passwords` columns `expires_at` (nullable text), `shared` (default `0`) and `tenant_id` (default `''`, the default tenant). Existing entries become personal entries of the default tenant. |
-| v12 -> v13 | Added `keys.policy_revision` (default `0`) and the `keys_policy_revision_forward` trigger, which moves the revision forward when an update would leave it in place or take it back. A fresh install creates the trigger in an `onCreate` callback (`CREATE_TRIGGERS`), since Room's schema does not carry triggers. |
-| v13 -> v14 | Created `password_deletions` and `oath_deletions`, each an id with a `deleted_at` time. Both start empty. |
-| v14 -> v15 | Created `key_policies` with a unique index on `key_instance` and a cascading foreign key to `keys.id`, and gave every key a row with its stored policy. Policy denials recorded in the paired-device store move into it; if those records cannot be read, every key is denied to every peer until its next policy write. |
-| v15 -> v16 | Created `key_deletions`, the tombstones that let a failed or interrupted material delete be replayed. |
+| Versions | Migration | Changes |
+|----------|-----------|---------|
+| v1 -> v2 | `MIGRATION_1_2` | Created unified `keys` table. Copied each `credential_metadata` row into `keys` with `key_type` `fido2`, `algorithm` `ES256` and `source` `local`; the `credential_metadata` table stays. Added indices on `key_id`, `key_type`, `algorithm`, `source`, `rp_id`. |
+| v2 -> v3 | `MIGRATION_2_3` | Added `keys.is_system_key` (default `0`). Renamed `key_type` values: `ssh` -> `signing`, `symmetric` -> `secret`. Marked framework keys (`key_id` starting with `_androidx_`) as system keys. |
+| v3 -> v4 | `MIGRATION_3_4` | Added `keys.sharing_policy` (default `PRIVATE`). Created `key_sharing_policies` table with primary key `(key_id, peer_public_key_hex)`, a cascading foreign key to `keys.key_id` and an index on each of the two columns. Keys with `shareable` set got `ALL_PEERS`. |
+| v4 -> v5 | `MIGRATION_4_5` | Created `audit_logs` table with indices on `timestamp`, `operation_type`, `key_id`, `key_type`, `device_id`, `success`. |
+| v5 -> v6 | `MIGRATION_5_6` | Created `certificates` table with indices on `serial_number` (unique), `profile`, `key_id`, `revoked`, `not_after`, `is_ca`, `fingerprint`. |
+| v6 -> v7 | `MIGRATION_6_7` | Created `contacts` table with unique index on `public_key_fingerprint` and indices on `name` and `algorithm`. |
+| v7 -> v8 | `MIGRATION_7_8` | Created `oath_credentials` table (defaults: `digits` 6, `period_seconds` 30, `counter` 0, `source` `local`, `use_count` 0) with unique index on `oath_id` and indices on `issuer` and `source`. |
+| v8 -> v9 | `MIGRATION_8_9` | Created `piv_slots` table (`has_key` and `use_count` default `0`) with unique index on `slot_id` and index on `has_key`. |
+| v9 -> v10 | `MIGRATION_9_10` | Created `passwords` table (`source` default `local`) with unique index on `password_id` and indices on `name` and `source`. |
+| v10 -> v11 | `MIGRATION_10_11` | Data only: renamed the `keys.source` value `keychaind` to `xkmsd`, matching the renamed go-xkms daemon. |
+| v11 -> v12 | `MIGRATION_11_12` | Added `passwords` columns `expires_at` (nullable text), `shared` (default `0`) and `tenant_id` (default `''`, the default tenant). Existing entries become personal entries of the default tenant. |
+| v12 -> v13 | `MIGRATION_12_13` | Added `keys.policy_revision` (default `0`) and the `keys_policy_revision_forward` trigger, which moves the revision forward when an update would leave it in place or take it back. A fresh install creates the trigger in an `onCreate` callback (`CREATE_TRIGGERS`), since Room's schema does not carry triggers. |
+| v13 -> v14 | `MIGRATION_13_14` | Created `password_deletions` and `oath_deletions`, each an id with a `deleted_at` time. Both start empty. |
+| v14 -> v15 | `migration14To15` | Created `key_policies` with a unique index on `key_instance` and a cascading foreign key to `keys.id`, and gave every key a row with its stored policy. Policy denials recorded in the paired-device store move into it; a record that names another key row than the stored one is dropped. If those records cannot be read, every key is denied to every peer, and owes the deletion of its grants, until its next policy write. `MIGRATION_14_15` is the same migration with no recorded denials; the app does not register it. |
+| v15 -> v16 | `MIGRATION_15_16` | Created `key_deletions` (`key_id`, `key_instance`, `source`, `generation`), the tombstones that let a failed or interrupted material delete be replayed. It starts empty. |
 
 ## Index strategy
 

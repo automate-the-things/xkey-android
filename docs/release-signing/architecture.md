@@ -1,6 +1,6 @@
 # Release signing architecture
 
-> **Status: REFERENCE** · Last verified: 2026-12-23
+> **Status: REFERENCE** · Scope: signing of release builds · Last verified: 2026-12-23
 > As-built description of how `assembleRelease` and `bundleRelease` are signed from credentials kept outside version control, and how the release workflow supplies them.
 
 ## Summary
