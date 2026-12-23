@@ -360,20 +360,58 @@ class AttestationHelperTest : DesktopQuotes() {
     }
 
     @Test
-    fun `an endorsement key certificate among the path's own is left out of it`() = runTest {
-        for (chain in listOf(listOf(ekCertificate, leaf, root), listOf(leaf, ekCertificate, root))) {
-            anchorAsked.clear()
+    fun `an endorsement key certificate sent first is not verified, whichever key signed`() = runTest {
+        // The attestation key signed and its good path follows: still not taken for the first certificate.
+        for (signer in listOf(akKeys, ekKeys)) {
+            for (chain in listOf(listOf(ekCertificate, leaf, root), listOf(ekCertificate, ekCertificate))) {
+                respondWith { nonce ->
+                    val quote = quote(nonce)
+                    tpmResult(nonce, quote = quote, signature = sign(signer.private, quote), chain = chain)
+                }
+
+                assertNotVerified(
+                    "the desktop sent an endorsement key certificate first, where its attestation key's belongs"
+                )
+            }
+        }
+        assertTrue("no anchor is consulted", anchorAsked.isEmpty())
+    }
+
+    @Test
+    fun `an endorsement key certificate before the end of the chain, or a second one, is a failure`() = runTest {
+        val chains = listOf(
+            listOf(leaf, ekCertificate, root),
+            listOf(leaf, ekCertificate, ekCertificate),
+            listOf(leaf, ekCertificate, root, ekCertificate)
+        )
+        for (chain in chains) {
             respondWith { tpmResult(it, chain = chain) }
 
-            val result = helper.requestLaptopAttestation(client)
+            assertFailure("certificate 1 of the chain is an endorsement key certificate and not the last")
+        }
+        assertTrue("no anchor is consulted", anchorAsked.isEmpty())
+    }
 
-            assertTrue("$result", result is AttestationHelper.AttestationResult.Verified)
-            assertEquals(listOf(hex(leaf), hex(root)), anchorAsked.single().map { hex(it) })
-            assertEquals(
-                "the fingerprint is the attestation key's",
-                AttestedKeyFingerprint.hexOf(leaf),
-                (result as AttestationHelper.AttestationResult.Verified).deviceFingerprint
-            )
+    @Test
+    fun `an endorsement key certificate may follow the whole path while it is valid, and only then`() = runTest {
+        respondWith { tpmResult(it, chain = listOf(leaf, root, ekCertificate)) }
+        val result = helper.requestLaptopAttestation(client)
+        assertTrue("$result", result is AttestationHelper.AttestationResult.Verified)
+        assertEquals(listOf(hex(leaf), hex(root)), anchorAsked.single().map { hex(it) })
+
+        val makerKey = ecKeys().private
+        val expired = certificate(
+            "CN=Test TPM EK", ekKeys, "CN=Test TPM Maker CA", makerKey, purpose = EK_CERTIFICATE_PURPOSE,
+            notBefore = Date(now.time - 10 * day), notAfter = Date(now.time - day)
+        )
+        val early = certificate(
+            "CN=Test TPM EK", ekKeys, "CN=Test TPM Maker CA", makerKey, purpose = EK_CERTIFICATE_PURPOSE,
+            notBefore = Date(now.time + day)
+        )
+        for (ek in listOf(expired, early)) {
+            respondWith { tpmResult(it, chain = listOf(leaf, root, ek)) }
+
+            assertFailure("certificate 2 of the chain is not valid now")
         }
     }
 
