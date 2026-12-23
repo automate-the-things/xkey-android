@@ -111,7 +111,7 @@ private key, which a software key satisfies.
 
 ## The desktop counterpart and interoperability
 
-The desktop side of the ceremony is go-xkms release `xkey/v0.66.0-alpha`: its
+The desktop side of the ceremony is go-xkey release `v0.67.1-alpha`: its
 handlers in `xkey/pkg/pairing/bridge_attestation.go` answer the four
 `remote.*` requests from the desktop's TPM. The shapes of the four requests
 and results, and the enrollment error codes, are those of that release.

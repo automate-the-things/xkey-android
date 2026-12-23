@@ -31,16 +31,15 @@ import org.robolectric.annotation.Config
 
 /**
  * The four TCG enrollment messages the phone sends, and the four results it
- * reads, against the JSON the desktop (go-xkms `xkey/pkg/pairing`,
- * `xkey/v0.66.0-alpha`) writes and reads.
+ * reads, against the JSON the desktop (go-xkey `pkg/pairing`,
+ * `v0.67.1-alpha`) writes and reads.
  *
  * The JSON lives in fixture files under `app/src/test/resources/tcg-enrollment/`,
  * one file per message; the README there names the desktop release they are
- * pinned to, and [DESKTOP_RELEASE] must name the same one. This test is the
- * only reader of the files today. The desktop's integration suite, which is to
- * drive the desktop's enrollment handlers with the same files over TCP pairing
- * with a software TPM, is the planned proof of interoperability: it is not
- * built yet, and the row does not ship until it runs.
+ * pinned to, and [DESKTOP_RELEASE] must name the same one. This test
+ * holds the phone to the files. The desktop's own tests at that release drive
+ * its enrollment handlers with a copy of them against a software TPM; that copy
+ * does not have the `attestation-unsupported` error file yet.
  *
  * Go's encoding/json writes every `[]byte` as standard base64 with padding,
  * a `map[int][]byte` as an object with decimal string keys, and leaves an
@@ -54,8 +53,8 @@ import org.robolectric.annotation.Config
 class TcgEnrollmentWireContractTest {
 
     private companion object {
-        /** The desktop release the fixtures are pinned to; the fixtures' README names it too. */
-        const val DESKTOP_RELEASE = "xkey/v0.66.0-alpha"
+        /** The go-xkey release the fixtures are pinned to; the fixtures' README names it too. */
+        const val DESKTOP_RELEASE = "v0.67.1-alpha"
         const val FIXTURES = "tcg-enrollment"
 
         // Bytes whose standard base64 needs both '+' and '/' and padding, so a
@@ -109,7 +108,7 @@ class TcgEnrollmentWireContractTest {
 
     @Test
     fun `the fixtures are pinned to the desktop release this test names`() {
-        val pinned = Regex("^Pinned desktop release: `([^`]+)`\$", RegexOption.MULTILINE)
+        val pinned = Regex("^Pinned desktop release: go-xkey `([^`]+)`\$", RegexOption.MULTILINE)
             .find(fixtureText("README.md"))
         assertTrue("the fixtures' README.md names no pinned desktop release", pinned != null)
         assertEquals(DESKTOP_RELEASE, pinned!!.groupValues[1])
