@@ -25,6 +25,7 @@ import java.io.IOException
 import java.security.KeyStore
 import java.security.MessageDigest
 import java.security.cert.CertPathValidator
+import java.security.cert.CertificateException
 import java.security.cert.CertificateFactory
 import java.security.cert.PKIXParameters
 import java.security.cert.TrustAnchor
@@ -196,7 +197,26 @@ public class TrustStoreRepository(
         }
 
     /**
-     * Verify an IDevID certificate chain.
+     * Whether [cert] may anchor a chain: a CA that may sign certificates and is
+     * valid now. The path validator never checks an anchor's own dates, and not
+     * every provider checks its extensions, so the store decides here.
+     */
+    private fun canAnchor(cert: X509Certificate): Boolean {
+        if (cert.basicConstraints < 0) return false
+        val keyUsage = cert.keyUsage
+        if (keyUsage != null && !keyUsage[KEY_USAGE_CERT_SIGN]) return false
+        return try {
+            cert.checkValidity()
+            true
+        } catch (e: CertificateException) {
+            false
+        }
+    }
+
+    /**
+     * Verify an IDevID certificate chain. A stored certificate anchors it only
+     * when [canAnchor] accepts it; with no such certificate the result is
+     * [VerificationResult.NoTrustAnchors].
      *
      * @param chain List of DER-encoded certificates (leaf first, root last)
      * @return VerificationResult indicating validity
@@ -231,7 +251,7 @@ public class TrustStoreRepository(
                     val cert = certFactory.generateCertificate(
                         certFile.inputStream()
                     ) as X509Certificate
-                    TrustAnchor(cert, null)
+                    if (canAnchor(cert)) TrustAnchor(cert, null) else null
                 } catch (e: Exception) {
                     null
                 }
@@ -688,6 +708,9 @@ public class TrustStoreRepository(
 
         /** Source of a certificate a paired desktop sent through sync; never a trust anchor. */
         const val SOURCE_SYNC = "sync"
+
+        /** The keyCertSign bit of [X509Certificate.getKeyUsage]. */
+        const val KEY_USAGE_CERT_SIGN = 5
 
         fun isSyncedSource(source: String?): Boolean =
             source == SOURCE_SYNC || source?.startsWith("$SOURCE_SYNC:") == true
