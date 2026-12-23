@@ -1,9 +1,10 @@
 # User verification architecture
 
-> Status: reference. Last checked against main on 2026-11-23.
-> This page describes how xKey raises the biometric prompt from a background
-> service, how prompts share the one screen, and how the session time window
-> is measured.
+> **Status: REFERENCE** · Last verified: 2026-12-23
+>
+> This page describes when xKey asks for a biometric, how it raises the prompt
+> from a background service, how prompts share the one screen, and how the
+> session time window is measured.
 
 ## Overview
 
@@ -13,13 +14,42 @@ xKey screen is open. The service then starts a transparent activity that shows
 The `local.verifyUser` RPC and its user verification key are covered in
 [FIDO2 built-in UV](../fido2-built-in-uv/architecture.md).
 
+## Policy and authentication modes
+
+`BiometricSettingsRepository` in `settings/BiometricSettings.kt` stores these
+settings in the DataStore named `biometric_settings`:
+
+| Key | Values | Default |
+|---|---|---|
+| `uv_policy` | `REQUIRED`, `DISABLED` | `REQUIRED` |
+| `auth_mode` | `PER_OPERATION`, `TIME_WINDOW`, `PER_SESSION` | `PER_OPERATION` |
+| `time_window_seconds` | seconds; Settings offers 30, 60, 120, 300 and 600 | 120 |
+
+`SessionAuthManager.isBiometricRequired` decides whether a request needs a
+prompt:
+
+- `uv_policy` `DISABLED`: no prompt is required.
+- `PER_OPERATION`: every operation prompts.
+- `TIME_WINDOW`: a prompt is required once the window has passed.
+- `PER_SESSION`: each connection prompts until it is approved. At most 64
+  connections stay approved; past that the oldest approval is dropped.
+
+A signing request still prompts when no prompt was required but the Keystore
+refuses to sign without one.
+
+An enterprise policy can override these values without changing what is
+stored; its fields are listed in
+[Enterprise policy](../enterprise-policy/design.md).
+
 ## Inter-process communication
 
 ### XKeyGattService to TransparentBiometricActivity
 
-When the BLE service needs biometric authentication and no activity is in the
-foreground, it uses `BiometricActivityLauncher` to start a transparent overlay
-activity:
+`XKeyGattService` gives its `RequestHandler` a `BiometricActivityLauncher`.
+When a request needs a generic biometric prompt, the handler uses it to start
+a transparent overlay activity, whether or not an xKey screen is open. A
+prompt bound to one signature goes the same way through
+`CryptoSigningActivity`.
 
 ```mermaid
 sequenceDiagram
@@ -42,36 +72,45 @@ sequenceDiagram
 There is one screen, so `PromptOwnership.process` holds one queue entry per
 approval and lets one be ACTIVE at a time; the rest wait QUEUED in arrival
 order. Every prompt in the app is raised from an ACTIVE entry, and
-`PromptEntryPointsTest` fails on any raiser that is not listed below.
+`PromptEntryPointsTest` fails on any raiser outside the files these entry
+points live in.
 
 | Entry point | Queue key | How it waits for its turn |
 |---|---|---|
-| `BiometricActivityLauncher` (generic, crypto) | `approval-<id>`, `signature-<id>` | starts its activity from the entry's `onActive` |
-| `TransparentBiometricActivity` | the intent's id | shows a prompt only while `accept` finds that key ACTIVE |
-| `CryptoSigningActivity` | `signature-<id>` | `CryptoSigningController.attach` prompts only for the ACTIVE entry |
-| `BiometricHelper.authenticate*` | `wake-biometric-<n>` | runs inside `PromptOwnership.turn`; `onTurn` posts the wake notification |
+| `BiometricActivityLauncher` (generic, crypto) | `approval-<id>`, `signature-<id>` | starts its activity once the entry is ACTIVE |
+| `TransparentBiometricActivity` | `approval-<id>` for a numeric intent id, otherwise the intent's id | shows a prompt only while `accept` finds that key ACTIVE |
+| `CryptoSigningActivity` | `signature-<id>` | `CryptoSigningController.start` finishes the activity unless the entry is ACTIVE |
+| `BiometricHelper.authenticate*` | `wake-biometric-<n>` | runs inside `PromptOwnership.turn`; `onTurn` gets the key first, so the caller can post the wake notification |
+| `BiometricHelper.inOneTurn` | `wake-<operation>-<n>` | holds one turn for several prompts; `authenticate*` inside it takes no turn of its own |
 | `local.verifyUser` injected prompt | `wake-verifyUser-<n>` | runs inside `PromptOwnership.turn` with its wake notification |
-| `CredentialSelectorActivity` | `wake-credentialSelector-<n>` | `enqueue`s and prompts from `onActive`; ends the entry on answer or destroy |
+| `CredentialSelectorActivity` | `wake-credentialSelector-<n>` | `enqueue`s and prompts from `onActive`; ends the entry on answer or destroy, but keeps it over a configuration change |
 | `BiometricNotificationHelper.showBiometricRequiredNotification` | the caller's key | refuses (throws) any key that is not ACTIVE |
-| `CredentialPendingIntentHelper` | none | pending intents for the system Credential Manager; the activity they open waits its turn |
+| `CredentialPendingIntentHelper` | `wake-credentialSelector-<n>` | only puts the key in the pending intent; the activity it opens enqueues under that key |
 
 A turn that has not come within the queue deadline (120 s) settles expired
-and raises nothing; the caller gets `BiometricPrompt.ERROR_TIMEOUT`. The value
-is `PendingAuthentications.QUEUE_DEADLINE_MILLIS` in
-`auth/BiometricActivityLauncher.kt`. A launched request whose prompt has not
-come up within `ACTIVE_DEADLINE_MILLIS` (60 s) also settles with a timeout.
-That is longer than the 30 s lock-screen notification and shorter than the
-queue deadline.
+and raises nothing. Callers of `BiometricActivityLauncher`, `BiometricHelper`
+and `local.verifyUser` get `BiometricPrompt.ERROR_TIMEOUT`;
+`CredentialSelectorActivity` ends its request as interrupted. The value is
+`PendingAuthentications.QUEUE_DEADLINE_MILLIS` in
+`auth/BiometricActivityLauncher.kt`. A launcher request whose prompt has not
+come up within `ACTIVE_DEADLINE_MILLIS` (60 s) of its launch also settles with
+`ERROR_TIMEOUT`. That is longer than the 30 s lock-screen notification and
+shorter than the queue deadline.
 
 ## The time window and its clock
 
-In the `TIME_WINDOW` auth mode, `SessionAuthManager` skips the prompt until
-the window chosen in Settings (`timeWindowSeconds`) has passed since the last
-successful authentication. It measures the window on
+In the `TIME_WINDOW` auth mode, `SessionAuthManager` requires no prompt until
+the window chosen in Settings has passed since the last successful
+authentication. It reads the window as `effectiveTimeWindowSeconds`, which
+keeps the stored value between 30 and 600 seconds. It measures the window on
 `SystemClock.elapsedRealtime()`: milliseconds since boot, monotonic, and not
 moved when the user or the network sets the wall clock. The window is
-half-open: the prompt returns once `timeWindowSeconds` have passed. Before the
-first authentication, and after `invalidateAuth`, there is no recorded reading
-and the prompt is owed, even just after boot. A reading below the recorded one
-counts as expired. The window is in memory only; `clearSession` (a BLE
-disconnect) keeps it.
+half-open: the prompt returns once exactly that many seconds have passed.
+Before the first authentication, and after `invalidateAuth`, there is no
+recorded reading and the prompt is owed, even just after boot. A reading below
+the recorded one counts as expired.
+
+The window and the `PER_SESSION` approvals are in memory only. When a BLE
+connection ends, `clearSession` drops the `PER_SESSION` approvals of every
+connection and keeps the window. When the app seals, `invalidateAuth` drops
+both.
