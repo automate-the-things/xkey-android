@@ -1,6 +1,6 @@
 # Trusted computing enrollment architecture
 
-> **Status: REFERENCE** · Last verified: 2026-12-10
+> **Status: REFERENCE** · Scope: TCG enrollment with the phone as CA · Last verified: 2026-12-23
 > How the phone, acting as the certificate authority of a freshly paired desktop, runs TCG IAK and IDevID enrollment against the desktop's TPM, how it refuses, and why the phone's own `local.*` TCG methods answer `NOT_APPLICABLE`.
 
 ## Summary
@@ -49,7 +49,7 @@ All paths are under `app/src/main/kotlin/com/automatethethings/xkey/`.
 - `protocol/Messages.kt`: the four `remote.*` request and result types,
   `MethodNames` and `ErrorCodes`.
 - `protocol/Handler.kt`: `refuseTpmOnlyMethod`, the `local.*` refusal, and
-  `isOnboardedUnderTrustedComputing`, the policy's request gate.
+  `requireOnboarded`, the policy's request gate.
 - `settings/TrustedComputingSettings.kt`: `TrustedComputingSettingsData`.
 - `settings/TrustedComputingPolicy.kt`: what each policy setting refuses.
 - `ble/NewDevicePairingGate.kt`: `trustNewDevices` before the pairing prompt.
@@ -76,7 +76,7 @@ trusted computing disabled all three are ignored, whatever their values.
 
 | Setting | Enforced in | Refusal |
 |---------|-------------|---------|
-| `trustNewDevices` = false | Before the pairing prompt, for a desktop the paired-device store does not know: `GattServer.handlePairingConfirm` (BLE) asks `NewDevicePairingGate.refuses`; the TCP and USB transports get the prompt wrapped by `NewDevicePairingGate.guarding` in `XKeyGattService`; a connection the phone opens (`BleClient`) to a desktop the paired-device store does not know asks the gate before it dials or writes anything. Only desktops already paired may connect: the trust store holds CA certificates only, and a desktop pairing for the first time presents none, so a new desktop cannot be pre-provisioned. | The pairing is answered `PAIRING_REJECTED` (BLE) or refused like a declined prompt (TCP, USB); a connection the phone opens fails. No prompt, no key material, no paired record, no ceremony. One `logPairingDenied` row with reason `new_devices_not_trusted`. |
+| `trustNewDevices` = false | Before the pairing prompt, for a desktop the paired-device store does not know: `GattServer.handlePairingConfirmIfNeeded` (BLE) asks `NewDevicePairingGate.refuses`; the TCP and USB transports get the prompt wrapped by `NewDevicePairingGate.guarding` in `XKeyGattService`; a connection the phone opens (`BleClient`) to a desktop the paired-device store does not know asks the gate before it dials or writes anything. Only desktops already paired may connect: the trust store holds CA certificates only, and a desktop pairing for the first time presents none, so a new desktop cannot be pre-provisioned. | The pairing is answered `PAIRING_REJECTED` (BLE) or refused like a declined prompt (TCP, USB); a connection the phone opens fails. No prompt, no key material, no paired record, no ceremony. One `logPairingDenied` row with reason `new_devices_not_trusted`. |
 | `requireTrustedIDevID` = true | `RequestHandler` dispatch, once per request, after the app lock and before the key gate, for every method except `RequestHandler.ONBOARDING_EXEMPT_METHODS` (the liveness check, capabilities, device attestation and the `local.*` TPM family, which pairing and the ceremony need). | Until the ceremony has completed for the desktop (its paired record holds the IDevID the ceremony issued, at trust level `full-attestation`), each such request is answered `DEVICE_ATTESTATION_REQUIRED`, with one `logDeviceEnrollmentRefused` row, case `requireTrustedIDevID`. |
 | `requireFullAttestation` = true | The same gate, and the ceremony (`TcgEnrollmentCeremony` with `onboardingRequired`, set by `performPostPairingEnrollment`). | As above, with case `requireFullAttestation`. Any failure of the ceremony also refuses the desktop: its paired record (and an enrolled record, if one was written) is removed, which ends its session. A failure that is not already a refusal is audited and recorded once as `ActivationUnsupported` ("the enrollment ceremony did not complete"). When the ceremony cannot run at all (`caSource` is not `THIS_DEVICE`, or no CA is configured), the desktop is refused and unpaired the same way. |
 
@@ -124,21 +124,21 @@ desktop's `omitempty` cases (`remote.getTCGCSRIDevID.result.without-ekCert.json`
 `remote.storeEnrollmentCerts.result.not-stored.json`), and `error-codes.json`.
 The `README.md` beside them names the desktop release they are pinned to.
 
-One suite reads the files today:
+In this repository one suite reads the files:
 
-- this repository's `protocol.TcgEnrollmentWireContractTest` (JVM, in CI): the
+- `protocol.TcgEnrollmentWireContractTest` (JVM, in CI): the
   phone parses every result file, builds every request file exactly, its
   `ErrorCodes` match `error-codes.json`, and the release the README names
   equals the release the test is pinned to. It pins the phone's messages to
   the files; it does not run the desktop.
 
-The proof that the phone and the desktop interoperate is planned and not
-built yet: the desktop's integration suite is to pair over TCP with a
-software TPM and drive the desktop's enrollment handlers with these
-fixtures. The desktop repository has no reader for them today, and the row
-does not ship until that suite runs green against the release the README
-names. A desktop release that changes the wire changes the README's release
-line, the test's constant and the fixtures together.
+The desktop's side is tested in the desktop repository: go-xkey
+`v0.67.1-alpha` drives its enrollment handlers with copies of these fixtures
+against a software TPM. The row does not ship until the desktop's integration
+suite, pairing over TCP with a software TPM, runs green with these fixtures
+against the release the README names. A desktop release that changes the wire
+changes the README's release line, the test's constant and the fixtures
+together.
 
 ## Refusals
 
@@ -225,18 +225,19 @@ These are the current behaviour, not plans:
 - Enrollment against an xkms server (`CertificateAuthoritySource.XKMS`) is out
   of scope; the phone does not run the ceremony then.
 - The phone side is proven against a software TPM fixture and the pinned wire
-  fixtures; the run against the desktop's handlers is to be the desktop's
-  integration suite, with its own software TPM, which is not built yet.
-  Neither the phone's tests nor that planned suite runs a hardware TPM.
+  fixtures; the desktop's handlers are tested in the desktop repository with
+  copies of those fixtures and a software TPM. The phone's tests run no
+  hardware TPM.
 
 ## Tests
 
 Unit tests (JVM, `app/src/test`), run in CI:
 
 - `ble.TcgEnrollmentCeremonyTest`: the whole ceremony against `SoftwareTpm`,
-  every refusal above, desktop error answers and missing replies, the step 7
-  cases, unpairing during the ceremony, and a failed ceremony with onboarding
-  required.
+  at least one refusal of every case except `UntrustedEndorsement` (see
+  `ble.GattServerEndorsementVerifierTest`), desktop error answers and missing
+  replies, the step 7 cases, unpairing during the ceremony, and a failed
+  ceremony with onboarding required.
 - `settings.TrustedComputingPolicyTest`: what each policy setting refuses and
   allows, and that trusted computing off ignores them.
 - `ble.NewDevicePairingGateTest`: `trustNewDevices` before the pairing prompt.
@@ -264,8 +265,9 @@ Unit tests (JVM, `app/src/test`), run in CI:
   `SoftwareTpm.activateCredential`.
 - `protocol.HandlerTpmOnlyRefusalTest`: the five `local.*` methods answer
   `NOT_APPLICABLE`.
-- `ble.GattServerEndorsementVerifierTest`: the EK certificate checks of
-  `verifyEndorsementKey`.
+- `ble.GattServerEndorsementVerifierTest`: how the ceremony's
+  `verifyEndorsementKey` answers a trusted, an untrusted and a self-signed
+  chain, a check that fails and a missing `IDevIDVerifier`.
 
 ```
 ./gradlew :app:testDebugUnitTest --tests '*TcgEnrollmentCeremonyTest' \
@@ -274,8 +276,10 @@ Unit tests (JVM, `app/src/test`), run in CI:
   --tests '*GattServerEndorsementVerifierTest'
 ```
 
-Instrumented tests (`app/src/androidTest`, `make integration-test` on an
-emulator; no CI job runs them): `ble.GattServerTcgEnrollmentTest`,
-`ble.GattServerEnrollmentRefusalTest` and `ble.GattServerEnrollmentTest`
-cover the settings gate and the first request; `ca.TcgEnrollmentIssuerTest`
-covers issuance over real Keystore keys.
+Instrumented tests (`app/src/androidTest`, `make integration-test` on a device
+or emulator; no CI job runs them):
+
+- `ble.GattServerTcgEnrollmentTest` and `ble.GattServerEnrollmentTest`: the
+  settings gate and the first request.
+- `ble.GattServerEnrollmentRefusalTest`: how a refusal is audited and recorded.
+- `ca.TcgEnrollmentIssuerTest`: issuance over real Keystore keys.
