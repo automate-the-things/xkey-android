@@ -157,8 +157,10 @@ them.
 | `phone_lock_on_screen_off` | `true` forces screen-off lock on |
 | `phone_allow_requests_while_locked` | `true` lets stored-secret reads from a paired desktop through while locked (each still with its prompt) |
 
-A value out of range refuses the whole policy. The policy only tightens the
-user's settings, which stay stored and apply again when the policy is removed.
+A value out of range refuses the whole policy.
+`phone_allow_requests_while_locked` `true` relaxes the lock; the other fields only
+tighten the user's settings. The user's settings stay stored and apply again when
+a later policy leaves the field out.
 Settings shows "Set by your organization" where the policy caps the idle
 timeout or forces the screen-off lock; the seal settings show the user's own
 values.

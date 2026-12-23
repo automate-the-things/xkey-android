@@ -23,7 +23,7 @@ There is no managed configuration key for a single app setting. Settings are
 controlled only through the fields of the signed policy.
 
 A pin that is not 64 hex digits is refused with `PIN_MISMATCH`. A key that is
-not valid base64 is refused with `BAD_FORMAT`.
+not valid base64, or is longer than 1024 bytes, is refused with `BAD_FORMAT`.
 
 The app reads the managed configuration when its process starts and when Android
 reports a change while the process runs. It handles the same three values only
@@ -77,7 +77,7 @@ Durations are strings of hours, minutes and seconds in that order, such as
 | `phone_allowed_sharing_policies` | list of strings | A key may be given only these sharing policies. `PRIVATE` is always allowed |
 | `phone_allow_store_sync` | boolean | `false` refuses store sync |
 | `phone_allow_desktop_backup` | boolean | `false` refuses to store a desktop backup on the phone. A stored one can still be fetched |
-| `phone_trusted_boot_keys` | list of 64-digit hex strings | When set, even to an empty list, requires a locked bootloader. A phone with a self-signed operating system passes only if its boot key is listed |
+| `phone_trusted_boot_keys` | list of 64-digit hex strings | When set, even to an empty list, requires a locked bootloader. A phone with a self-signed operating system passes only if its boot key is listed. Checked only when a desktop asks the phone to attest itself (`local.attestDevice`) |
 | `attestation_mode` | string | Any value other than `auto`, `software` or the empty string turns on "require full attestation" and "require trusted IDevID" |
 | `pairing_allow_unattestable_devices` | boolean | `false` turns "trust new devices" off |
 | `fido2_always_uv` | boolean | `true` forces user verification on |
@@ -102,6 +102,23 @@ a control for user verification, attestation, new devices, native USB or the TCP
 server that the policy decides is disabled and shows "Set by your organisation".
 
 ## Deliver a policy
+
+### Prepare the key and the file
+
+1. Create a P-256 key and keep it off the phone:
+   `openssl ecparam -name prime256v1 -genkey -noout -out so-key.pem`.
+2. Get the value of `so_key`:
+   `openssl ec -in so-key.pem -pubout -outform DER | base64 -w0`.
+3. Get the value of `so_key_pin`:
+   `openssl ec -in so-key.pem -pubout -outform DER | sha256sum`. Use the 64 hex
+   digits. They are also the `kid`.
+4. Write the payload and put it in RFC 8785 canonical form.
+5. Sign the canonical bytes with ES256. Convert the signature to the 64-byte
+   `r || s` form and encode it in unpadded base64url. `openssl dgst -sha256 -sign`
+   writes the signature in DER form, which the app does not accept.
+6. Put `payload`, `alg`, `kid` and `sig` in one JSON object.
+
+The app has no tool for steps 4 to 6.
 
 ### Through managed configuration
 
@@ -210,6 +227,22 @@ The app can hold encrypted backups that belong to a paired desktop, see
 [desktop backup store](../desktop-backup-store/architecture.md). They are not a
 backup of the phone, and they are deleted with the app's storage.
 
+To back up the desktop's data:
+
+1. Connect the paired desktop.
+2. On the main screen, tap "Desktop Backup", then "Create backup".
+3. Enter the backup password twice and choose the items.
+4. Tap "Back up". The phone stores the encrypted backup.
+
+To restore it to the desktop:
+
+1. Connect the paired desktop.
+2. On the main screen, tap "Desktop Backup", then "Restore latest backup".
+3. Enter the password the backup was created with and tap "Restore".
+
+The phone always restores the latest backup it stores. The app cannot recover a
+lost password.
+
 ## App upgrades
 
 The release build has the application ID `com.automatethethings.xkey` and needs
@@ -230,3 +263,12 @@ newer one that changed the format.
 
 After an upgrade the app opens locked and reads the managed configuration at its
 next start.
+
+To upgrade:
+
+1. Download the APK, `SHA256SUMS` and `signer-cert-sha256.txt` of the release.
+2. Check them as described in [From a release](../../README.md#from-a-release).
+3. Run `adb install -r xkey-android-<tag>.apk`.
+4. Open the app and unlock it.
+
+Do not uninstall the old app first. That deletes its keys and data.
