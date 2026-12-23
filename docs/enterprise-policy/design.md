@@ -1,7 +1,10 @@
 # Enterprise policy design
 
-> **Status: PARTIAL** · Last verified: 2026-12-02
-> One signed security-officer policy file for the xkey desktop and this app: how it is signed, delivered, pinned and applied, what it locks, and the transport defaults it can lock. The phone's policy store, its three carriers and the TCP gate are built; the rest is planned (see the [work items](README.md)).
+> **Status: REFERENCE** · Scope: how the enterprise policy is signed, delivered, pinned and applied, and what it locks · Last verified: 2026-12-23
+
+The phone side of the signed policy is built: the envelope check, the store,
+the three carriers, the locks and the TCP gate. Desktop work is named as such.
+The [work items](README.md) link each part to its SPEC.md row.
 
 ## Summary
 
@@ -45,11 +48,12 @@ That design does not carry over to a phone:
 - There is no anti-rollback: an old file with its old HMAC still verifies.
 - There is no import: each machine is provisioned by hand.
 
-So there is no signed SO file the phone could reuse, and one is defined here
-(E1), on the desktop first. The desktop keeps its PIN-keyed sealing as its
-local at-rest check: `xkey policy import <file>` verifies the signature, then
-seals the section as it does today (or replaces the HMAC), with no SO PIN and
-no wizard run per machine.
+So the phone does not reuse the desktop's sealed section. It takes the signed
+file defined here (E1). Signing and importing that file on the desktop is
+desktop work: the desktop keeps its PIN-keyed sealing as its local at-rest
+check, and `xkey policy import <file>` is to verify the signature, then seal
+the section as it does today (or replace the HMAC), with no SO PIN and no
+wizard run per machine.
 
 ## Signed policy envelope (E1)
 
@@ -72,7 +76,10 @@ no wizard run per machine.
   phone's StrongBox or on the key server.
 - `kid` is the hex SHA-256 of the SO key's SubjectPublicKeyInfo (SPKI).
 - A policy file is at most 65536 bytes of UTF-8.
-- The desktop gains `xkey policy sign` and `xkey policy import`.
+- The phone parses and verifies the envelope with `PolicyEnvelope`,
+  `PolicyPayload`, `CanonicalJson` and `PolicySignature` (`policy/`) and
+  `PolicyEnvelopeVerifier` (`enterprise/`).
+- The commands `xkey policy sign` and `xkey policy import` are desktop work.
 
 ## Pinning, downgrade and removal
 
@@ -157,9 +164,9 @@ the line "Set by your organisation". A refused write or operation throws
 | Algorithms | `phone_allowed_key_algorithms`, `phone_require_strongbox` | Key creation refuses other algorithms; names are compared without case, `-` or `_`. StrongBox required refuses every new key outside StrongBox, so also software and exportable keys |
 | Attestation | `attestation_mode`, `pairing_allow_unattestable_devices` | `attestation_mode` turns `requireFullAttestation` and `requireTrustedIDevID` on, unless it is `auto`, `software` or empty. `pairing_allow_unattestable_devices` `false` turns `trustNewDevices` off. What each setting refuses is in [trusted-computing-enrollment](../trusted-computing-enrollment/architecture.md) |
 | User verification | `fido2_always_uv`, `phone_attestation_biometric_policy`, `phone_auth_time_window_max` | `fido2_always_uv` `true` sets `UserVerificationPolicy.REQUIRED`; `phone_attestation_biometric_policy` sets `AttestationBiometricPolicy` (`paired_devices_skip`, `never`, any other value is `ALWAYS`); the time window is capped |
-| PIN | `min_pin_length`, `pin_max_attempts` | Applied to the `local.pin*` family |
+| PIN | `min_pin_length`, `pin_max_attempts` | PIN rules meant for the `local.pin*` family |
 | Backup and export | `phone_allow_desktop_backup`, `phone_allow_key_export`, `phone_allowed_sharing_policies` | Refuses backup storage, export and the creation of exportable keys, or sharing policies outside the list; `PRIVATE` is always allowed |
-| Sync | `phone_sync_allow_secret_export`, `lock_phone_sync_policy` (desktop), `phone_allow_store_sync` (phone) | Store sync off when not allowed |
+| Sync | `phone_sync_allow_secret_export`, `lock_phone_sync_policy` (desktop), `phone_allow_store_sync` (phone) | `phone_allow_store_sync` `false` turns store sync off |
 | Audit | `user_can_view_audit_log` | `false` hides the audit log |
 | Verified boot | `phone_trusted_boot_keys` | See below |
 | App lock | `phone_max_idle_timeout`, `phone_seal_timeout`, `phone_lock_on_screen_off`, `phone_allow_requests_while_locked` | See [app-lock](../app-lock/design.md) (L4) |
@@ -205,17 +212,18 @@ policy:
   phone_max_idle_timeout: 5m
 ```
 
-The desktop ignores the `phone_*` fields. The phone ignores desktop-only fields
-(`allowed_backends`, `storage_type`, `extension_*`, `api_explorer_*`). Shared
-fields such as the PIN rules, `fido2_always_uv` and `attestation_mode` apply on
-both. The phone refuses a policy with an unknown `phone_*` field, because a
+The desktop is to ignore the `phone_*` fields. The phone ignores desktop-only
+fields (`allowed_backends`, `storage_type`, `extension_*`, `api_explorer_*`).
+Shared fields such as the PIN rules, `fido2_always_uv` and `attestation_mode`
+are meant for both. The phone refuses a policy with an unknown `phone_*` field, because a
 restriction it cannot enforce must not pass as applied; other unknown fields
 are ignored on both sides, so either side can add its own fields first.
 Durations are hours, minutes and seconds in that order, such as `5m`, `30s` or
 `1h30m`; zero is refused.
 
 E2 keeps the two parsers in step: one golden fixture, parsed by a unit test in
-each repository. On the phone it is `PolicyGoldenFixtureTest`.
+each repository. The phone has the fixture and its test,
+`PolicyGoldenFixtureTest`; the desktop's copy and test are desktop work.
 
 The fixture is `app/src/test/resources/enterprise-policy/golden-policy.json`:
 the canonical JSON (RFC 8785) of a payload that sets every phone and shared
@@ -258,10 +266,12 @@ it, and the switch keeps showing it. Every change of the setting is an audit
 event; a gate refusal is not (one log line per transition). A policy with
 `phone_allow_tcp_transport` `false` keeps the server off. Every start and stop
 goes through one serialized entry, and the service stops the server as it is
-destroyed. T2 makes the desktop side explicit: a
+destroyed.
+
+T2 is planned desktop work that makes the desktop side explicit: a
 `phone.tcp_transport_enabled` key (default false) or an `--enable-tcp` flag is
-required, with `phone_allow_tcp_transport` and `lock_phone_transport_policy`
-in the policy. No default changes.
+to be required, with `phone_allow_tcp_transport` and
+`lock_phone_transport_policy` in the policy. No default changes.
 
 ### Native USB: off by default, the supported cable transport
 
@@ -271,7 +281,9 @@ the accessory is ignored unless Native USB Mode is on
 and it needs no adb or developer option. The desktop's AOA host and its Noise
 transport exist in its SDK, but the desktop CLI does not use them yet.
 
-For an end-to-end live run (U1 to U3):
+An end-to-end live run (U1 to U3) is planned. U1 and U3 are desktop work; the
+procedure and the results table for U2 are in
+[live-run](../usb-transport/live-run.md). It needs:
 
 1. A host driver: a USB mode of the desktop conformance probe, built with USB
    support, running the same checks as its TCP mode (U1).
