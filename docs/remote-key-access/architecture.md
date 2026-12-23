@@ -178,6 +178,6 @@ sequenceDiagram
 
 A client waits up to its request timeout for the answer: 30 seconds, or 60
 for `RemoteBackupClient`. A timeout is a `ProtocolException` with
-`INTERNAL_ERROR`. When a session ends, `cancelAllPending` answers every
-waiting request with `INTERNAL_ERROR` "Connection lost". On TCP and USB this
-happens only when the ending connection is still the active one.
+`INTERNAL_ERROR`; `RemoteBackupClient` throws `RemoteBackupException.TimedOut`
+instead. When a session ends, `cancelAllPending` answers every waiting
+request with `INTERNAL_ERROR` "Connection lost". On TCP and USB this happens only when the ending connection is still the active one.
