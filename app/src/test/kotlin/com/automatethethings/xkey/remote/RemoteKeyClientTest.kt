@@ -19,7 +19,11 @@ import com.automatethethings.xkey.protocol.ProtocolException
 import com.automatethethings.xkey.protocol.Request
 import com.automatethethings.xkey.protocol.RequestHandler
 import com.automatethethings.xkey.protocol.RpcId
+import android.util.Log
+import io.mockk.every
 import io.mockk.mockk
+import io.mockk.mockkStatic
+import io.mockk.unmockkStatic
 import com.automatethethings.xkey.testing.releaseMocks
 import kotlinx.coroutines.test.runTest
 import org.json.JSONObject
@@ -480,6 +484,28 @@ class RemoteKeyClientTest {
         assertFalse(result.bootStateVerified)
         assertNull(result.bootHashHex)
         assertNull(result.firmwareVersion)
+    }
+
+    @Test
+    fun `attestDevice logs an answer as accepted for checking, never as verified`() = runTest {
+        val logged = mutableListOf<String>()
+        mockkStatic(Log::class)
+        try {
+            every { Log.d(any(), any<String>()) } answers { logged += secondArg<String>(); 0 }
+            every { Log.i(any(), any<String>()) } answers { logged += secondArg<String>(); 0 }
+            succeedWith(
+                """{"format":"software","certificateChain":[],"securityLevel":"claimed-level",
+                    "nonce":"$NONCE","bootStateVerified":false}"""
+            )
+
+            client.attestDevice(NONCE)
+        } finally {
+            unmockkStatic(Log::class)
+        }
+
+        assertTrue("$logged", logged.any { it.contains("accepted for checking") })
+        assertFalse("$logged", logged.any { it.contains("verified", ignoreCase = true) })
+        assertFalse("the claimed level is not repeated: $logged", logged.any { it.contains("claimed-level") })
     }
 
     @Test
