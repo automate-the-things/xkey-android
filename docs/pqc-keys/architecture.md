@@ -1,6 +1,6 @@
 # Post-quantum ML-DSA keys
 
-> **Status: REFERENCE** · Last verified: 2026-12-23
+> **Status: REFERENCE** · Scope: ML-DSA signing keys, software and hardware · Last verified: 2026-12-23
 
 xKey makes ML-DSA-44, ML-DSA-65 and ML-DSA-87 (FIPS 204) signing keys. Each
 key has one of two backings:
@@ -8,9 +8,12 @@ key has one of two backings:
 - **Software**: generated and used with Bouncy Castle, and stored only wrapped
   by its own non-exportable Android Keystore AES-256-GCM key. Every device
   has it.
-- **Hardware**: an Android Keystore key, on devices whose Keystore makes the
-  parameter set in the TEE or StrongBox. The Keystore backend is described in
-  [hardware.md](hardware.md).
+- **Hardware**: an Android Keystore key, from API 37, on devices whose Keystore
+  makes the parameter set in the TEE or StrongBox. The Keystore backend is
+  described in [hardware.md](hardware.md).
+
+An ML-DSA key is never exportable and never a FIDO2 credential, whatever its
+backing.
 
 ML-KEM is out of scope: no app path decapsulates (`local.decrypt` is
 RSA-OAEP, `local.ecdh` is ECDH, `.xkeyenc` is ECIES), and a wire method only
