@@ -77,12 +77,12 @@ Release-readiness checklist for [Dev complete](../../milestone/23), done; none o
 ## Now
 
 - **argon2-bouncycastle** — PIN and vault Argon2 through Bouncy Castle, without `org.signal:argon2` (GPL-3.0); existing PIN hashes and vaults verify unchanged; first priority — [#648](../../issues/648) — in progress: built and unit tested, device timings left
-- **fido2-phone-backend** — CTAP2 over BLE for `xkey fido2 --backend phone`; `local.listFido2Credentials` and `local.signFido2Assertion` over the paired Noise session ship today — [#281](../../issues/281) — in progress: CTAP2 over BLE built and unit tested, device verification left
+- **fido2-phone-backend** — CTAP2 over BLE for `xkey fido2 --backend phone`; `local.listFido2Credentials` and `local.signFido2Assertion` over the paired Noise session ship today — [#281](../../issues/281) — in progress: CTAP2 over BLE built and unit tested, `Ctap2KeystoreRoundTripTest` passed on a device; the check against a CTAP2 BLE client and `xkey fido2 --backend phone` left
 - **maintenance** — standing row for dependency updates and CI configuration; never gates a release — [#317](../../issues/317)
 - **trusted-computing-enrollment** — Android initiators for the TCG IDevID, credential-activation, quote and certificate-storage methods of the go-xkms pairing wire contract — [docs/trusted-computing-enrollment/](docs/trusted-computing-enrollment/), [#459](../../issues/459), PR #595 — in progress: built and tested against a software TPM fixture, proof against a real TPM left
 - **password-vault-rpcs** — password store and seal store RPCs handled; the desktop-sent `Password*`/`SealStore*` handlers shipped in PR #42 (#12); the USB PasswordVault verbs wait on go-xkms serving them — [#55](../../issues/55), PR #574, PR #575 — in progress
 - **signed-policy-envelope** — E1: signed security-officer policy file (ES256, serial, `phone_*` fields) — [docs/enterprise-policy/](docs/enterprise-policy/), [#446](../../issues/446), PR #502 — in progress: parsed and verified here, desktop side left
-- **policy-golden-fixture** — E2: shared golden policy fixture parsed on both sides — [docs/enterprise-policy/](docs/enterprise-policy/), [#447](../../issues/447), PR #542 — in progress: parsed here, desktop side left
+- **policy-golden-fixture** — E2: shared golden policy fixture parsed on both sides — [docs/enterprise-policy/](docs/enterprise-policy/), [#447](../../issues/447), PR #542 — in progress: parsed here, desktop side left (open issue [#446](../../issues/446))
 - **oidc-phone-dpop-key** — O3: StrongBox DPoP key on the phone for refresh-time proofs — [docs/oidc/](docs/oidc/), [#453](../../issues/453), PR #504 — in progress: the proof input check is built and not called yet; depends on the desktop project's DPoP signer change (O2)
 - **docs-match-main** — the SPEC statuses, every `docs/<feature>/` folder, the README, the API and SDK reference and the operator guides describe what main does today; [Dev complete](../../milestone/23) — [#666](../../issues/666) — planned
 
@@ -97,8 +97,8 @@ Work on these begins only after the testing of the current work above is complet
 - **desktop-tcp-opt-in** — T2: desktop relay and TCP transport explicitly opt-in, with a policy lock — [docs/enterprise-policy/](docs/enterprise-policy/), [#442](../../issues/442) — planned: desktop side
 - **usb-host-probe** — U1: USB mode of the desktop conformance probe and a udev rule for the AOA IDs — [docs/enterprise-policy/](docs/enterprise-policy/), [#443](../../issues/443) — planned: desktop side
 - **usb-live-run** — U2: live AOA run on a dedicated test phone — [docs/enterprise-policy/](docs/enterprise-policy/), [#444](../../issues/444) — planned: needs U1
-- **usb-desktop-scheme** — U3: `usb://` scheme in the desktop CLI for the store methods — [docs/enterprise-policy/](docs/enterprise-policy/), [#445](../../issues/445) — planned: desktop side
-- **oidc-phone-passkey** — O1: identity-provider sign-in with the phone's passkey, documentation — [docs/oidc/](docs/oidc/), [#451](../../issues/451) — planned
+- **usb-desktop-scheme** — U3: `usb://` scheme in the desktop CLI for the store methods — [docs/enterprise-policy/](docs/enterprise-policy/), [#445](../../issues/445) — planned: phone side built, the desktop's `usb://` scheme and a live check left
+- **oidc-phone-passkey** — O1: identity-provider sign-in with the phone's passkey, documentation — [docs/oidc/](docs/oidc/), [#451](../../issues/451), open issue [#453](../../issues/453) — planned
 - **oidc-dpop-signer** — O2: DPoP proofs through a generic signer, TPM DPoP key on the desktop — [docs/oidc/](docs/oidc/), [#452](../../issues/452) — planned: depends on the desktop project's DPoP signer change
 - **oidc-phone-gated-refresh** — O4: optional refresh token wrapped to a phone key — [docs/oidc/](docs/oidc/), [#454](../../issues/454) — planned: on demand only
 - **continual-attestation** — the phone answers a server's attestation challenge, carried by the paired desktop, at every interval the server states — [#663](../../issues/663) — planned
