@@ -46,7 +46,7 @@ The sections below follow the status of each feature in [docs/SPEC.md](docs/SPEC
 - **release-signing** — Release builds signed with credentials held outside version control. [docs/release-signing/](docs/release-signing/)
 - **remote-backup-password** — The phone sends the password that remote backup create and restore require. [docs/remote-backup-password/](docs/remote-backup-password/)
 - **phone-initiated-pairing** — The phone answers `local.attestDevice` on sessions it opens and shows the pairing SAS. [docs/phone-initiated-pairing/](docs/phone-initiated-pairing/)
-- **request-generation-echo** — Every pairing response echoes the generation of its request. [docs/request-generation-echo/](docs/request-generation-echo/)
+- **request-generation-echo** — Pairing responses echo the generation of their request. [docs/request-generation-echo/](docs/request-generation-echo/)
 - **fido2-built-in-uv** — `local.verifyUser`, a biometric-gated user verification for the desktop authenticator. [docs/fido2-built-in-uv/](docs/fido2-built-in-uv/)
 - **protected-memory** — Noise keys are zeroed after use, as best-effort hygiene on the managed heap. [docs/protected-memory/](docs/protected-memory/)
 - **key-algorithm-parity** — RSA 3072 and 4096, P-521, AES-192 and HMAC-SHA384 keys, on a par with the desktop. [docs/piv/architecture.md](docs/piv/architecture.md)
@@ -57,7 +57,7 @@ The sections below follow the status of each feature in [docs/SPEC.md](docs/SPEC
 - **policy-desktop-push** — A paired desktop pushes the signed policy with `local.setPolicy`. [docs/enterprise-policy/](docs/enterprise-policy/)
 - **app-lock** — The app opens locked and locks again after an idle timeout, on screen-off, from a Lock action and from a quick-settings tile. [docs/app-lock/](docs/app-lock/)
 - **app-lock-memory-wipe** — Locking hides the secret screens and wipes in-memory secrets, and a locked app refuses desktop reads of stored secrets. [docs/app-lock/](docs/app-lock/)
-- **app-seal** — A sealed app serves nothing until the user unseals it with the device credential. [docs/app-lock/](docs/app-lock/)
+- **app-seal** — A sealed app serves no key operation and no stored secret until the user unseals it with the device credential. [docs/app-lock/](docs/app-lock/)
 - **app-lock-policy** — Policy fields for the idle timeout, the seal timeout, the screen-off lock and requests while locked. [docs/app-lock/](docs/app-lock/)
 
 ## Now
@@ -73,7 +73,7 @@ The sections below follow the status of each feature in [docs/SPEC.md](docs/SPEC
 - **usb-desktop-scheme** — A `usb://` scheme in the desktop CLI for the store methods. The phone side is built; the desktop scheme and a live check are left. [docs/enterprise-policy/](docs/enterprise-policy/), [#445](../../issues/445)
 - **oidc-phone-dpop-key** — A StrongBox DPoP key on the phone signs the desktop's token-refresh proofs. The check of the proof input is built, but no request handler calls it; the rest depends on oidc-dpop-signer. [docs/oidc/](docs/oidc/), [#453](../../issues/453)
 - **sbom** — A signed CycloneDX SBOM for each released artifact, and a licence check on every pull request. `make sbom` writes the SBOM and `docs/licence-allowlist` lists the allowed licences; attaching a signed SBOM to a release and the pull request check are left. [docs/SPEC.md](docs/SPEC.md#features), [#650](../../issues/650)
-- **play-prerelease** — A signed App Bundle from the release workflow, and the store listing, data-safety and privacy drafts for a Google Play testing track. `bundleRelease` signs a bundle with the release credentials; the bundle in the release workflow, a `versionCode` that rises with each release, the `targetSdk` Google Play requires and the drafts are left. [docs/SPEC.md](docs/SPEC.md#features), [#655](../../issues/655)
+- **play-prerelease** — A signed App Bundle from the release workflow, and the store listing, data-safety and privacy drafts for a Google Play testing track. The bundle in the release workflow, the `versionCode` from the release tag, the target API level and the drafts are built; the owner's Play Console steps and the first upload are left. [docs/play-store/](docs/play-store/), [docs/SPEC.md](docs/SPEC.md#features), [#655](../../issues/655)
 - **docs-match-main** — The SPEC statuses, the feature folders, the README, the API and SDK reference and the operator guides describe what main does. [docs/README.md](docs/README.md), [#666](../../issues/666)
 - **maintenance** — Dependency updates and CI configuration, as continuous work outside the release milestone. [docs/SPEC.md](docs/SPEC.md#features), [#317](../../issues/317)
 
@@ -95,6 +95,6 @@ None.
 
 ## Dependencies
 
-- Up: none pinned (not a Go module); wire-compatible with the go-xkms pairing contract, `go-xkms/xkey/pkg/pairing`.
+- Up: none pinned (not a Go module); wire-compatible with the desktop pairing contract, `pkg/pairing` in go-xkey.
 - Up: the go-xkms `local.verifyUser` wire; the desktop verifier and the pinUvAuthToken issued through it belong to go-xkms.
 - Down: go-xkms xkmsd `phone` key backend, `xkey device *` pairing and `xkey fido2 --backend phone`.

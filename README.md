@@ -114,16 +114,18 @@ Release builds need signing credentials; see [Release signing](#release-signing)
 
 ### From a release
 
-The release workflow (`.github/workflows/release.yml`) builds a signed APK for a
-`v*-alpha*` tag and publishes it as a GitHub pre-release with three files:
+The release workflow (`.github/workflows/release.yml`) builds a signed APK
+and a signed App Bundle for a `v*-alpha*` tag and publishes them as a GitHub
+pre-release with four files:
 
 | File | Content |
 |---|---|
 | `xkey-android-<tag>.apk` | the signed release APK |
-| `SHA256SUMS` | SHA-256 checksums of the other two files |
-| `signer-cert-sha256.txt` | SHA-256 digest of the certificate that signed the APK |
+| `xkey-android-<tag>.aab` | the signed App Bundle, for Google Play; it cannot be installed with adb |
+| `SHA256SUMS` | SHA-256 checksums of the other three files |
+| `signer-cert-sha256.txt` | SHA-256 digest of the certificate that signed the APK and the App Bundle |
 
-When a release is published, download all three into one directory, then check
+When a release is published, download all four into one directory, then check
 them before installing, with `<tag>` replaced by the release's tag:
 
 ```bash
@@ -136,9 +138,10 @@ cat signer-cert-sha256.txt
 `apksigner` needs a JDK and the `build-tools;36.0.0` SDK package. `adb` comes from
 the `platform-tools` package. The setup in [From source](#from-source) installs both.
 
-`sha256sum` must report `OK` for both files, and the certificate SHA-256 digest
+`sha256sum` must report `OK` for all three files, and the certificate SHA-256 digest
 that `apksigner` prints must equal the one in
-`signer-cert-sha256.txt`. The three files come from the same place, so these
+`signer-cert-sha256.txt`. If you did not download the `.aab`, the check fails
+unless you add `--ignore-missing`. The four files come from the same place, so these
 checks catch a damaged or mismatched download, not a replaced release. For an
 update, use `adb install -r`; Android refuses an APK signed with a different
 certificate from the installed app's. The release app and the debug app have
@@ -227,8 +230,9 @@ shown on both sides.
 [docs/device-attestation](docs/device-attestation/architecture.md),
 [docs/phone-initiated-pairing](docs/phone-initiated-pairing/architecture.md)
 
-**Request matching.** Every response repeats the `generation` number its request
-carried, so the desktop can match the two.
+**Request matching.** A response repeats the `generation` number its request
+carried, so the desktop can match the two. Only the Bluetooth error for a message
+the app could not process leaves it out.
 [docs/request-generation-echo](docs/request-generation-echo/architecture.md)
 
 **Key sharing.** A key's public half can be shared with a paired desktop, and
@@ -248,8 +252,10 @@ phones without an enrolled biometric.
 **App lock and seal.** The app opens locked and unlocks with a biometric or the
 device credential. It locks again after an idle timeout (5 minutes by default),
 when the screen turns off, and from the Lock action or the quick-settings tile.
-Sealing goes further: a sealed app serves no request until you unseal it with the
-device PIN, pattern or password. [docs/app-lock](docs/app-lock/architecture.md)
+Sealing goes further: a sealed app gives out no key operation and no stored
+secret until you unseal it with the device PIN, pattern or password. A paired
+desktop can still confirm its pairing and, over USB, ask for the status of the
+password and seal stores and lock the password store. [docs/app-lock](docs/app-lock/architecture.md)
 
 **Organization policy.** The phone verifies a signed policy file, pins the
 organization's signing key and applies the policy's locks. A policy arrives by
@@ -346,7 +352,11 @@ make lint-gates         # actionlint and the tests of the repository's own scrip
 make security           # trivy fs scan; make install-tools installs the pinned trivy
 make ci-fast            # lint, lint-gates, build, test
 make ci                 # ci-fast plus security
-make release-check      # release APK signed with a throwaway key, checked with apksigner
+make release-check      # release APK and App Bundle signed with a throwaway key, checked with
+                        # apksigner, jarsigner and bundletool
+make release-version-test        # the release tag to versionName/versionCode mapping (in lint-gates)
+make release-bundle-verify-test  # the App Bundle check, with stubbed tools (in lint-gates)
+make store-graphics     # redraw the Play store graphics drafts from the app
 make sbom               # CycloneDX JSON SBOM of the release APK's dependencies
 make install            # build and install the debug APK over adb
 make integration-test   # every instrumented test on a connected device or emulator
@@ -368,8 +378,10 @@ Some targets need more than the Android SDK:
   install them. The devcontainer image has them all.
 - `make install-tools` puts trivy in `~/.local/bin`. Add that directory to your
   `PATH` before `make security` or `make ci`.
-- `make release-check` needs `keytool` on your `PATH` and `ANDROID_HOME` set. It
-  stops if `keystore.properties` exists.
+- `make release-check` needs `keytool`, `jarsigner` and `java` on your `PATH` and
+  `ANDROID_HOME` set. Its first run downloads the bundletool version pinned in
+  `scripts/tool-pins.sh`, which needs `curl` and network access, unless you give
+  `BUNDLETOOL=<jar>`. It stops if `keystore.properties` exists.
 - `make sbom` needs `jq` on your `PATH`.
 
 ### Test layers
@@ -432,7 +444,7 @@ phone with a fingerprint or face enrolled, with the reason in the report.
 `make protocol-test` runs `ProtocolIntegrationTest`. It starts the app's own
 pairing stack (`TcpHsmServer`, `StreamPairingSession`, `RequestHandler`) inside
 the test process and drives it from `ProtocolTestClient`, a Kotlin version of
-the go-xkms initiator that does the identity exchange, Noise XX and encrypted
+the go-xkey initiator that does the identity exchange, Noise XX and encrypted
 JSON-RPC. It covers the base methods, key lifecycle with signatures verified
 off the device, symmetric crypto, ECDH checked against a locally computed
 secret, PIN, PIV, OATH, sync, backup, key sharing and attestation. It also
@@ -514,6 +526,7 @@ create the keystore, see
 |----------|------|
 | Debug APK | `app/build/outputs/apk/debug/app-debug.apk` |
 | Release APK | `app/build/outputs/apk/release/app-release.apk` |
+| Release App Bundle | `app/build/outputs/bundle/release/app-release.aab` |
 | Unit test reports | `app/build/reports/tests/testDebugUnitTest/` |
 | Instrumented test reports | `app/build/reports/androidTests/connected/` |
 | Lint report | `app/build/reports/lint-results-debug.html` |
