@@ -124,4 +124,23 @@ class ManagedConfigRetryTest {
             handedAgain.toSet(),
         )
     }
+
+    @Test
+    fun `a digest stored under the old name does not stop a policy and is removed`() {
+        val bundle = bundle()
+        val store = RecordingStoreImport()
+        val source = ManagedConfigPolicySource(PolicyIntake(store.call, audit), prefs)
+        runBlocking { source.syncRestrictions(bundle) }
+        val digest = prefs.getString(ManagedConfigPolicySource.PREF_LAST_HANDLED, null)
+        assertTrue("a handled policy leaves its digest", digest != null)
+
+        // As an older version left it: it stored the digest of a policy refused for its time window.
+        prefs.edit().clear().putString("last_handled_sha256", digest).commit()
+        runBlocking { source.syncRestrictions(bundle) }
+        assertEquals("handed over once more", 2, store.calls.size)
+        assertEquals(mapOf(ManagedConfigPolicySource.PREF_LAST_HANDLED to digest), prefs.all)
+
+        assertNull(runBlocking { source.syncRestrictions(bundle) })
+        assertEquals(2, store.calls.size)
+    }
 }

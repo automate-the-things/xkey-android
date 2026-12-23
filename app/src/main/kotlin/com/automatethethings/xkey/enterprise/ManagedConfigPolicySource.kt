@@ -60,7 +60,10 @@ class ManagedConfigPolicySource(
             is ManagedConfigResult.Deliver -> intake.submitPolicy(KIND, found.delivery)
         }
         if (!(result is ApplyResult.Refused && result.reason.mayPassLater)) {
-            prefs.edit(commit = true) { putString(PREF_LAST_HANDLED, digest) }
+            prefs.edit(commit = true) {
+                putString(PREF_LAST_HANDLED, digest)
+                remove(PREF_LAST_HANDLED_OLD)
+            }
         }
         result
     }
@@ -73,7 +76,13 @@ class ManagedConfigPolicySource(
 
         /** The app-private preferences that remember the last handled values. */
         const val PREFS_NAME = "enterprise_managed_config"
-        const val PREF_LAST_HANDLED = "last_handled_sha256"
+        const val PREF_LAST_HANDLED = "last_handled_sha256_v2"
+
+        /**
+         * The name an older version used. It also remembered refusals for the
+         * policy's time window, so its value is never read, only removed.
+         */
+        private const val PREF_LAST_HANDLED_OLD = "last_handled_sha256"
 
         private val KIND = PolicySourceKind.MANAGED_CONFIGURATION
 
