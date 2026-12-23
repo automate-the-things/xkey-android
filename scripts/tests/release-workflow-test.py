@@ -1,6 +1,7 @@
 """Offline regression tests for the release, release-on-push and toolchain publish workflows."""
 
 import base64
+import hashlib
 import os
 from pathlib import Path
 import re
@@ -13,6 +14,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOWS = ROOT / ".github/workflows"
 SECRETS = ("XKEY_KEYSTORE_BASE64", "XKEY_KEYSTORE_PASSWORD", "XKEY_KEY_ALIAS", "XKEY_KEY_PASSWORD")
+BUNDLETOOL_FIXTURE = b"bundletool fixture"
 # Git in the fixtures must not read the agent's config (signing, hooks).
 GIT_ENV = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1",
                GIT_AUTHOR_NAME="fixture", GIT_AUTHOR_EMAIL="fixture@example.com",
@@ -108,13 +110,33 @@ class ReleaseWorkflowTest(unittest.TestCase):
         return env
 
     def build_fixture(self, tmp):
-        for sub in ("bin", "runner", "src"):
+        for sub in ("bin", "runner", "src", "src/scripts"):
             (Path(tmp) / sub).mkdir()
+        scripts = Path(tmp) / "src/scripts"
+        version = scripts / "release-version.sh"
+        version.write_text((ROOT / "scripts/release-version.sh").read_text())
+        version.chmod(0o755)
+        # The pin is the fixture jar's digest; BUNDLETOOL_TEXT changes what curl fetches.
+        pin = hashlib.sha256(BUNDLETOOL_FIXTURE).hexdigest()
+        (scripts / "tool-pins.sh").write_text(f"BUNDLETOOL_VERSION=1.18.3\nBUNDLETOOL_SHA256={pin}\n")
+        stub(Path(tmp) / "bin/curl",
+             'while (( $# )); do if [[ "$1" == -o ]]; then out=$2; fi; shift; done\n'
+             f'printf "%s" "${{BUNDLETOOL_TEXT-{BUNDLETOOL_FIXTURE.decode()}}}" > "$out"\n')
         stub(Path(tmp) / "bin/make", 'touch "$RUNNER_TEMP/make-called"\necho image-fixture\n')
+        # The container builds both packages and verifies the bundle; the stub
+        # records its arguments and the versionCode it was given.
         stub(Path(tmp) / "bin/docker",
+             'printf "%s\\n" "$*" > "$RUNNER_TEMP/docker-args"\n'
+             'printf "%s" "$XKEY_VERSION_NAME $XKEY_VERSION_CODE" > "$RUNNER_TEMP/docker-version"\n'
              'out=app/build/outputs/apk/release\nmkdir -p "$out"\n'
              'printf "signed APK fixture" > "$out/app-release.apk"\n'
-             'printf "%s\\n" "$CERTS_TEXT" > "$out/apksigner-certs.txt"\n')
+             'printf "%s\\n" "$CERTS_TEXT" > "$out/apksigner-certs.txt"\n'
+             'bundle=app/build/outputs/bundle/release\nmkdir -p "$bundle"\n'
+             'printf "signed AAB fixture" > "$bundle/app-release.aab"\n'
+             'if [[ "${BUNDLE_VERIFIED:-1}" == 1 ]]; then\n'
+             '  printf "versionCode=%s\\nsigner=%s\\n" "${BUNDLE_CODE-$XKEY_VERSION_CODE}" "$BUNDLE_SIGNER"'
+             ' > "$bundle/bundle-verify.txt"\n'
+             'fi\n')
 
     def test_signing_refuses_missing_or_invalid_keystore(self):
         script = step_script(self.workflow, "Build and verify signed release APK")
@@ -149,22 +171,68 @@ class ReleaseWorkflowTest(unittest.TestCase):
             with self.subTest(certs=certs), tempfile.TemporaryDirectory() as tmp:
                 self.build_fixture(tmp)
                 runner = Path(tmp) / "runner"
-                result = run_bash(script, cwd=f"{tmp}/src", env=self.build_env(tmp, CERTS_TEXT=certs))
+                result = run_bash(script, cwd=f"{tmp}/src",
+                                  env=self.build_env(tmp, CERTS_TEXT=certs, BUNDLE_SIGNER=digest))
                 self.assertEqual(list(runner.glob("xkey-release.*")), [])
                 if succeeds:
                     self.assertEqual(result.returncode, 0, result.stderr)
                     release = runner / "release"
                     self.assertEqual((release / "signer-cert-sha256.txt").read_text(), digest + "\n")
                     self.assertEqual((release / "xkey-android-v0.1.1-alpha.apk").read_bytes(), b"signed APK fixture")
+                    self.assertEqual((release / "xkey-android-v0.1.1-alpha.aab").read_bytes(), b"signed AAB fixture")
                     check = subprocess.run(["sha256sum", "-c", "SHA256SUMS"], cwd=release,
                                            capture_output=True, text=True, timeout=10)
                     self.assertEqual(check.returncode, 0, check.stdout)
                     self.assertIn("signer-cert-sha256.txt: OK", check.stdout)
                     self.assertIn("xkey-android-v0.1.1-alpha.apk: OK", check.stdout)
+                    self.assertIn("xkey-android-v0.1.1-alpha.aab: OK", check.stdout)
                 else:
                     self.assertNotEqual(result.returncode, 0)
                     self.assertIn("no signer certificate sha-256 digest", result.stderr.lower())
                     self.assertFalse((runner / "release").exists())
+
+    def test_bundle_is_built_from_the_tag_and_verified(self):
+        script = step_script(self.workflow, "Build and verify signed release APK")
+        self.assertIn("assembleRelease bundleRelease", script)
+        self.assertIn('-Pxkey.versionName="$XKEY_VERSION_NAME" -Pxkey.versionCode="$XKEY_VERSION_CODE"', script)
+        self.assertIn("scripts/release-bundle-verify.sh app/build/outputs/bundle/release/app-release.aab"
+                      " /run/bundletool.jar", script)
+        digest = "0123456789abcdef" * 4
+        certs = f"Signer #1 certificate SHA-256 digest: {digest}"
+        # (overrides, error or None): v0.1.1-alpha is versionCode 1001000.
+        cases = [
+            ({}, None),
+            ({"BUNDLE_CODE": "1001001"}, "App Bundle versionCode '1001001' is not 1001000"),
+            ({"BUNDLE_CODE": ""}, "App Bundle versionCode '' is not 1001000"),
+            ({"BUNDLE_SIGNER": "f" * 64}, "is not the APK signer"),
+            ({"BUNDLE_VERIFIED": "0"}, "App Bundle was not verified"),
+            ({"BUNDLETOOL_TEXT": "tampered"}, "does not match its pinned SHA-256"),
+            ({"TAG": "v0.1.1-alpha.900"}, "Cannot derive versionName/versionCode from release tag v0.1.1-alpha.900"),
+        ]
+        for overrides, error in cases:
+            with self.subTest(overrides=overrides), tempfile.TemporaryDirectory() as tmp:
+                self.build_fixture(tmp)
+                runner = Path(tmp) / "runner"
+                env = self.build_env(tmp, CERTS_TEXT=certs, BUNDLE_SIGNER=digest)
+                env.update(overrides)
+                result = run_bash(script, cwd=f"{tmp}/src", env=env)
+                self.assertEqual(list(runner.glob("xkey-release.*")), [])
+                if error is None:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual((runner / "docker-version").read_text(), "0.1.1-alpha 1001000")
+                    args = (runner / "docker-args").read_text()
+                    self.assertIn("--env XKEY_VERSION_NAME --env XKEY_VERSION_CODE", args)
+                    self.assertRegex(args, r"type=bind,src=\S+/bundletool-all-1\.18\.3\.jar,"
+                                           r"dst=/run/bundletool\.jar,readonly")
+                    self.assertTrue((runner / "release/xkey-android-v0.1.1-alpha.aab").exists())
+                else:
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(error, result.stderr)
+                    self.assertIn("nothing is published", result.stderr)
+                    self.assertFalse((runner / "release").exists())
+                    if overrides.keys() & {"BUNDLETOOL_TEXT", "TAG"}:
+                        # Refused before the toolchain build and the keystore.
+                        self.assertFalse((runner / "make-called").exists())
 
     def test_publish_checks_assets_and_tag(self):
         script = step_script(self.workflow, "Publish APK and checksums")
@@ -174,6 +242,7 @@ class ReleaseWorkflowTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             work = Path(tmp)
             apk = work / f"xkey-android-{tag}.apk"
+            aab = work / f"xkey-android-{tag}.aab"
             signer = work / "signer-cert-sha256.txt"
             log = work / "gh.log"
             stub(work / "gh", 'printf "%s\\n" "$*" >> "$GH_LOG"\n'
@@ -189,15 +258,19 @@ class ReleaseWorkflowTest(unittest.TestCase):
                 ("refs/tags/v9.9.9-alpha", sha, True, digest, False),
                 (f"refs/tags/{tag}", sha, False, digest, False),
                 (f"refs/tags/{tag}", sha, True, "", False),
+                (f"refs/tags/{tag}", sha, "aab", digest, False),
             ]
             for ref, target, intact, signer_text, succeeds in cases:
                 with self.subTest(ref=ref, target=target, intact=intact, signer=signer_text):
                     apk.write_bytes(b"signed APK fixture")
+                    aab.write_bytes(b"signed AAB fixture")
                     signer.write_text(signer_text + "\n")
                     with (work / "SHA256SUMS").open("w") as checksums:
-                        subprocess.run(["sha256sum", apk.name, signer.name], cwd=work, check=True,
+                        subprocess.run(["sha256sum", apk.name, aab.name, signer.name], cwd=work, check=True,
                                        timeout=10, stdout=checksums)
-                    if not intact:
+                    if intact == "aab":
+                        aab.write_bytes(b"corrupted")
+                    elif not intact:
                         apk.write_bytes(b"corrupted")
                     log.write_text("")
                     result = run_bash(script, cwd=work, env=dict(env, GITHUB_REF=ref, TAG_SHA=target))
@@ -206,13 +279,16 @@ class ReleaseWorkflowTest(unittest.TestCase):
                     self.assertEqual("release create" in calls, succeeds)
                     self.assertNotIn("--method", calls)
                     if succeeds:
-                        self.assertIn(f"release create {tag} {apk.name} SHA256SUMS signer-cert-sha256.txt", calls)
+                        self.assertIn(f"release create {tag} {apk.name} {aab.name} SHA256SUMS signer-cert-sha256.txt",
+                                      calls)
                         self.assertIn("--verify-tag --prerelease", calls)
                         self.assertIn(f"Signer certificate SHA-256: {digest}", calls)
                         apk_sha = subprocess.run(["sha256sum", apk.name], cwd=work, capture_output=True,
                                                  text=True, check=True, timeout=10).stdout.split()[0]
                         self.assertIn(f"APK SHA-256: {apk_sha}", calls)
-                    if not intact or ref != f"refs/tags/{tag}":
+                        aab_sha = hashlib.sha256(aab.read_bytes()).hexdigest()
+                        self.assertIn(f"AAB SHA-256: {aab_sha}", calls)
+                    if intact is not True or ref != f"refs/tags/{tag}":
                         self.assertEqual(calls, "")
 
 
