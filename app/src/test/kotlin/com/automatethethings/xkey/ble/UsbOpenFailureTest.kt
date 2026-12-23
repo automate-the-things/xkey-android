@@ -72,7 +72,7 @@ import java.util.concurrent.CopyOnWriteArrayList
  * so a test decides what is attached when the open runs.
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34], application = Application::class)
+@Config(sdk = [36], application = Application::class)
 class UsbOpenFailureTest {
 
     private val app = ApplicationProvider.getApplicationContext<Application>()
