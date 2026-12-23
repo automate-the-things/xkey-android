@@ -90,6 +90,83 @@ func main() {
 	fmt.Println(os.Args[1]) // pass --enable-tcp later: "enable-tcp"
 }'
 
+# The released desktop's spelling: the flag's name is a constant of another package.
+CONST_MAIN='package main
+
+import (
+	"flag"
+	"fmt"
+	"os"
+
+	"example.com/go-xkey/internal/tcpoptin"
+)
+
+func main() {
+	fs := flag.NewFlagSet("e2eprobe", flag.ExitOnError)
+	enableTCP := fs.Bool(tcpoptin.FlagName, false, "allow the TCP transport")
+	_ = fs.Parse(os.Args[1:])
+	fmt.Println(*enableTCP, fs.Arg(0))
+}'
+
+# optin <name> <tcpoptin.go body>: adds internal/tcpoptin/tcpoptin.go to a tree.
+optin() {
+	mkdir -p "${T}/$1/internal/tcpoptin"
+	printf '%s\n' "$2" > "${T}/$1/internal/tcpoptin/tcpoptin.go"
+}
+
+OPTIN='// Package tcpoptin holds the TCP opt-in.
+package tcpoptin
+
+// FlagName is the flag that allows TCP.
+const FlagName = "enable-tcp"'
+
+tree const "${CONST_MAIN}"
+optin const "${OPTIN}"
+
+tree constgroup "${CONST_MAIN}"
+optin constgroup 'package tcpoptin
+
+const (
+	EnvName         = "EXAMPLE_ENABLE_TCP"
+	FlagName string = "enable-tcp" // the flag
+)'
+
+# The constant is defined, but main.go names it only in comments.
+tree constcomment 'package main
+
+import (
+	"fmt"
+	"os"
+)
+
+// A later version registers tcpoptin.FlagName.
+/*
+	fs.Bool(tcpoptin.FlagName, false, "")
+	fs.Bool("enable-tcp", false, "")
+*/
+func main() {
+	/* tcpoptin.FlagName */
+	fmt.Println(os.Args[1]) // tcpoptin.FlagName
+}'
+optin constcomment "${OPTIN}"
+
+# main.go uses another constant whose name starts the same.
+tree constother "${CONST_MAIN//tcpoptin.FlagName/tcpoptin.FlagNameOld}"
+optin constother "${OPTIN}"
+
+tree constnofile "${CONST_MAIN}"
+
+tree constvalue "${CONST_MAIN}"
+optin constvalue 'package tcpoptin
+
+// FlagName was "enable-tcp"; const FlagName = "enable-tcp"
+/*
+const FlagName = "enable-tcp"
+*/
+const FlagName = "allow-tcp"
+
+const OldFlagName = "enable-tcp"'
+
 mkdir -p "${T}/nomain/cmd/e2eprobe"
 
 # run <dir> <addr>: the helper; sets RC, OUT and ERR.
@@ -116,6 +193,23 @@ check "(c) old probe: the address passed through" eq "${RC}/${OUT}" "0/localhost
 
 run "${T}/comment" localhost:8444
 check "(d) enable-tcp only in comments: no flag" eq "${RC}/${OUT}" "0/localhost:8444"
+
+for name in const constgroup; do
+	run "${T}/${name}" localhost:9000
+	check "(l) ${name}: the flag before the address" eq "${RC}/${OUT}" "0/--enable-tcp localhost:9000"
+	check "(l) ${name}: nothing on stderr" eq "${ERR}" ""
+done
+for name in constcomment constother; do
+	run "${T}/${name}" localhost:8444
+	check "(l) ${name}: the address alone" eq "${RC}/${OUT}" "0/localhost:8444"
+	check "(l) ${name}: nothing on stderr" eq "${ERR}" ""
+done
+for name in constnofile constvalue; do
+	run "${T}/${name}" localhost:8444
+	check "(l) ${name}: the address alone" eq "${RC}/${OUT}" "0/localhost:8444"
+	check "(l) ${name}: one stderr line" eq "$(printf '%s\n' "${ERR}" | wc -l)" 1
+	check "(l) ${name}: names the constant's file" has "${ERR}" "${T}/${name}/internal/tcpoptin/tcpoptin.go"
+done
 
 run "${T}/absent" localhost:8444
 check "(e) missing directory: the address alone" eq "${RC}/${OUT}" "0/localhost:8444"
