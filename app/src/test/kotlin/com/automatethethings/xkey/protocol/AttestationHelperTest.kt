@@ -369,6 +369,11 @@ class AttestationHelperTest : DesktopQuotes() {
 
             assertTrue("$result", result is AttestationHelper.AttestationResult.Verified)
             assertEquals(listOf(hex(leaf), hex(root)), anchorAsked.single().map { hex(it) })
+            assertEquals(
+                "the fingerprint is the attestation key's",
+                AttestedKeyFingerprint.hexOf(leaf),
+                (result as AttestationHelper.AttestationResult.Verified).deviceFingerprint
+            )
         }
     }
 
