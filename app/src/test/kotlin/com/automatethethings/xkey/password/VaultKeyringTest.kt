@@ -20,6 +20,7 @@ import com.automatethethings.xkey.pin.PinHasher
 import java.io.File
 import java.io.IOException
 import java.math.BigInteger
+import java.nio.file.Files
 import java.nio.file.NoSuchFileException
 import java.nio.file.Path
 import java.security.KeyPair
@@ -498,6 +499,55 @@ class VaultKeyringTest {
         directory.writeText(whole)
         refused<PasswordVaultFactorsUnreadableException>("no directory") { keyring().list() }
         Unit
+    }
+
+    @Test
+    fun `a record followed by anything but whitespace, or not UTF-8, is unreadable`() = runBlocking {
+        val template = keyring().wrapRecovery(dek, ByteArray(32))
+        val record = template.run { VaultFactorRecord(id, type, "example label", createdAt, key, salt, wrappedDek) }
+        keyring().put(record)
+        val file = recordFile(record.id)
+        val whole = file.readBytes()
+
+        for (tail in listOf("x", "{}", " {}", ",", "]", "\"", "# x", "// x", "\u0000", "\u0000\u0000\u0000", "\n\u0000")) {
+            file.writeBytes(whole + tail.toByteArray())
+            refused<PasswordVaultFactorsUnreadableException>("followed by $tail") { keyring().list() }
+        }
+        val label = String(whole, Charsets.UTF_8).indexOf("example label")
+        // A byte UTF-8 never uses, a lone continuation byte, and a character cut short.
+        for (bad in listOf(0xff, 0x80, 0xc3)) {
+            file.writeBytes(whole.clone().also { it[label] = bad.toByte() })
+            refused<PasswordVaultFactorsUnreadableException>("byte $bad") { keyring().list() }
+        }
+        for (tail in listOf(" ", "\n", " \t\r\n")) {
+            file.writeBytes(whole + tail.toByteArray())
+            assertEquals("example label", keyring().list().single().label)
+        }
+    }
+
+    @Test
+    fun `only the temporary file of a put is passed over, and nothing is deleted`() = runBlocking {
+        val record = keyring().wrapRecovery(dek, ByteArray(32))
+        keyring().put(record)
+        val whole = recordFile(record.id).readText()
+        val leftover = "$FACTOR_ID.json.tmp"
+
+        for (name in listOf(".tmp", "foo.tmp", "$FACTOR_ID.tmp", "AABBCCDDEEFF0011.json.tmp", "$leftover.tmp")) {
+            val entry = File(directory, name).apply { writeText(whole) }
+            refused<PasswordVaultFactorsUnreadableException>(name) { keyring().list() }
+            assertTrue(name, entry.delete())
+        }
+        val entry = File(directory, leftover)
+        assertTrue(entry.mkdir())
+        refused<PasswordVaultFactorsUnreadableException>("a directory") { keyring().list() }
+        assertTrue(entry.delete())
+        Files.createSymbolicLink(entry.toPath(), recordFile(record.id).toPath())
+        refused<PasswordVaultFactorsUnreadableException>("a link") { keyring().list() }
+        assertTrue(entry.delete())
+
+        entry.writeText("{")
+        assertEquals(record.id, keyring().list().single().id)
+        assertTrue(entry.exists())
     }
 
     @Test

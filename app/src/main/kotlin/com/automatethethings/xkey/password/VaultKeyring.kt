@@ -19,6 +19,7 @@ import java.io.File
 import java.io.IOException
 import java.nio.file.DirectoryIteratorException
 import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.nio.file.NoSuchFileException
 import java.nio.file.Path
 import java.security.SecureRandom
@@ -39,7 +40,6 @@ import org.bouncycastle.crypto.digests.SHA256Digest
 import org.bouncycastle.crypto.generators.HKDFBytesGenerator
 import org.bouncycastle.crypto.params.HKDFParameters
 import org.bouncycastle.util.encoders.Hex
-import org.json.JSONException
 import org.json.JSONObject
 
 /**
@@ -223,9 +223,10 @@ class VaultKeyring(
 
     /**
      * Every enrolled factor, oldest first, then by id: empty only when the
-     * directory is not there or holds no record.
+     * directory is not there or holds no record. The temporary file of a [put]
+     * that was cut short is passed over; every other entry has to be a record.
      *
-     * @throws PasswordVaultFactorsUnreadableException if any record cannot be read.
+     * @throws PasswordVaultFactorsUnreadableException if any record cannot be read whole.
      */
     suspend fun list(): List<VaultFactorRecord> = withContext(Dispatchers.IO) {
         val entries = try {
@@ -236,9 +237,7 @@ class VaultKeyring(
             throw PasswordVaultFactorsUnreadableException(e)
         }
         try {
-            entries.use { paths ->
-                paths.filterNot { it.fileName.toString().endsWith(TEMPORARY_SUFFIX) }.map(::read)
-            }.sortedWith(compareBy({ it.createdAt }, { it.id }))
+            entries.use { paths -> paths.filterNot(::isLeftover).map(::read) }.sortedWith(compareBy({ it.createdAt }, { it.id }))
         } catch (e: IOException) {
             throw PasswordVaultFactorsUnreadableException(e)
         } catch (e: DirectoryIteratorException) {
@@ -446,15 +445,13 @@ class VaultKeyring(
 
     private fun temporaryOf(file: Path): Path = file.resolveSibling(file.fileName.toString() + TEMPORARY_SUFFIX)
 
+    /** Whether [entry] is what a [put] that was cut short leaves behind, and no record. */
+    private fun isLeftover(entry: Path): Boolean =
+        LEFTOVER.matches(entry.fileName.toString()) && Files.isRegularFile(entry, LinkOption.NOFOLLOW_LINKS)
+
     /** The record in [file], whose name must be the record's id. */
     private fun read(file: Path): VaultFactorRecord {
-        val json = try {
-            JSONObject(String(Files.readAllBytes(file), Charsets.UTF_8))
-        } catch (e: JSONException) {
-            // The parser's message quotes the record: leave it out.
-            throw IOException("vault factor record is not JSON")
-        }
-        val record = VaultFactorRecord.fromJson(json)
+        val record = VaultFactorRecord.fromJson(VaultFiles.readObject(file))
         if (file.fileName.toString() != record.id + RECORD_SUFFIX) {
             throw IOException("vault factor record is stored under another id")
         }
@@ -492,6 +489,7 @@ class VaultKeyring(
         private const val TEMPORARY_SUFFIX = ".tmp"
 
         private val SUBJECT = Regex("[0-9a-f]{64}")
+        private val LEFTOVER = Regex("""[0-9a-f]{16}\.json\.tmp""")
 
         /** The KEK of the key factor whose key has [fingerprint]. */
         fun keyFactorKek(secret: ByteArray, salt: ByteArray, fingerprint: String): ByteArray =

@@ -15,11 +15,18 @@
 package com.automatethethings.xkey.password
 
 import java.io.FileOutputStream
+import java.io.IOException
+import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
+import java.nio.charset.CharacterCodingException
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
 import java.nio.file.StandardOpenOption
+import org.json.JSONArray
+import org.json.JSONException
+import org.json.JSONObject
+import org.json.JSONTokener
 
 /** File access the vault's factor stores share. */
 internal object VaultFiles {
@@ -28,7 +35,7 @@ internal object VaultFiles {
      * Makes the entries of [directory] durable: a file renamed into it or
      * unlinked from it stays so after a power loss.
      *
-     * @throws java.io.IOException if it cannot be synced.
+     * @throws IOException if it cannot be synced.
      */
     fun syncDirectory(directory: Path) {
         FileChannel.open(directory, StandardOpenOption.READ).use { it.force(true) }
@@ -66,4 +73,41 @@ internal object VaultFiles {
         }
         syncDirectory(file.parent)
     }
+
+    /**
+     * The JSON object that is all of [file].
+     *
+     * @throws IOException if the file cannot be read or holds anything else.
+     *   The message carries nothing of the content.
+     */
+    fun readObject(file: Path): JSONObject =
+        readValue(file) as? JSONObject ?: throw IOException("vault file is not a JSON object")
+
+    /** The JSON array that is all of [file]; as [readObject] otherwise. */
+    fun readArray(file: Path): JSONArray =
+        readValue(file) as? JSONArray ?: throw IOException("vault file is not a JSON array")
+
+    private fun readValue(file: Path): Any {
+        val text = try {
+            Charsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(Files.readAllBytes(file))).toString()
+        } catch (e: CharacterCodingException) {
+            throw IOException("vault file is not UTF-8")
+        }
+        // The parser takes a NUL for the end of the text.
+        if ('\u0000' in text) throw IOException("vault file holds a NUL character")
+        return try {
+            val tokener = JSONTokener(text)
+            val value = tokener.nextValue()
+            // nextClean() would pass over a comment on Android.
+            while (tokener.more()) {
+                if (tokener.next() !in JSON_WHITESPACE) throw IOException("vault file goes on after its JSON value")
+            }
+            value
+        } catch (e: JSONException) {
+            // The parser's message quotes the file: leave it out.
+            throw IOException("vault file is not JSON")
+        }
+    }
+
+    private const val JSON_WHITESPACE = " \t\r\n"
 }
