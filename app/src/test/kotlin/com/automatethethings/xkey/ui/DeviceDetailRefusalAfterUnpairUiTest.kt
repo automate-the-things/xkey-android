@@ -1,0 +1,166 @@
+/*
+ * Copyright (c) 2025 Jeremy Hahn
+ * Copyright (c) 2025 Automate The Things, LLC
+ *
+ * This file is part of xKey.
+ *
+ * xKey is dual-licensed:
+ *
+ * 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+ *    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+ *
+ * 2. Commercial License
+ *    Contact licensing@automatethethings.com for commercial licensing options.
+ */
+package com.automatethethings.xkey.ui
+
+import android.app.Application
+import android.content.Context
+import android.content.Intent
+import android.os.Looper
+import android.view.View
+import android.view.ViewGroup
+import android.widget.TextView
+import androidx.test.core.app.ActivityScenario
+import androidx.test.core.app.ApplicationProvider
+import com.automatethethings.xkey.audit.AuditLogger
+import com.automatethethings.xkey.ble.EnrollmentRefusedException
+import com.automatethethings.xkey.ble.TcgEnrollmentCeremony
+import com.automatethethings.xkey.ca.EnrolledDeviceRepository
+import com.automatethethings.xkey.protocol.ErrorCodes
+import com.automatethethings.xkey.protocol.ProtocolException
+import com.automatethethings.xkey.protocol.Response
+import com.automatethethings.xkey.settings.PairedDeviceRepository
+import com.automatethethings.xkey.storage.XKeyDatabase
+import com.automatethethings.xkey.testing.releaseMocks
+import io.mockk.every
+import io.mockk.just
+import io.mockk.mockk
+import io.mockk.mockkObject
+import io.mockk.runs
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowDialog
+
+/**
+ * When trusted computing requires onboarding, a desktop whose TPM has no EK
+ * certificate is answered -32010 and the ceremony removes its paired record.
+ * The device screen then has no device to show; the refusal must still be in
+ * front of the user, with the desktop's code, rather than the screen closing
+ * before it is drawn.
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], application = Application::class)
+class DeviceDetailRefusalAfterUnpairUiTest {
+
+    private companion object {
+        const val DEVICE_KEY = "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00"
+        const val DEVICE_NAME = "desk"
+        const val FIXTURE = "tcg-enrollment/remote.getTCGCSRIDevID.error.attestation-unsupported.json"
+        const val DETAIL =
+            "remote.getTCGCSRIDevID: desktop answered -32010 (attestation unsupported): " +
+                "the TPM has no endorsement key certificate"
+    }
+
+    private val context = ApplicationProvider.getApplicationContext<Context>()
+    private lateinit var paired: PairedDeviceRepository
+    private lateinit var enrolled: EnrolledDeviceRepository
+
+    @Before
+    fun setUp() {
+        FakeAndroidKeyStore.install()
+        mockkObject(AuditLogger)
+        every { AuditLogger.logDeviceUnpaired(any(), any()) } just runs
+        every {
+            AuditLogger.logDeviceEnrollmentRefused(
+                deviceId = any(), deviceName = any(), refusalCase = any(), detail = any()
+            )
+        } just runs
+        paired = PairedDeviceRepository(context)
+        enrolled = EnrolledDeviceRepository(context)
+        paired.addDevice(publicKeyHex = DEVICE_KEY, deviceName = DEVICE_NAME)
+    }
+
+    @After
+    fun tearDown() {
+        paired.removeDevice(DEVICE_KEY)
+        enrolled.removeDevice(DEVICE_KEY)
+        releaseMocks()
+        XKeyDatabase.closeAndClear()
+        FakeAndroidKeyStore.clear()
+    }
+
+    private fun views(root: View): Sequence<View> = sequence {
+        yield(root)
+        if (root is ViewGroup) for (i in 0 until root.childCount) yieldAll(views(root.getChildAt(i)))
+    }
+
+    private fun shownTexts(root: View): List<String> =
+        views(root).filterIsInstance<TextView>()
+            .filter { it.isShown }
+            .map { it.text.toString() }
+            .toList()
+
+    /** Runs the onboarding ceremony against a desktop that answers the -32010 fixture. */
+    private fun runCeremonyAgainstTpmWithoutEkCert() {
+        val text = requireNotNull(javaClass.classLoader!!.getResourceAsStream(FIXTURE)) { "missing error fixture" }
+            .use { it.readBytes().toString(Charsets.UTF_8) }
+        val error = requireNotNull(Response.fromJson(text).error)
+        assertEquals(ErrorCodes.ATTESTATION_UNSUPPORTED, error.code)
+
+        val ceremony = TcgEnrollmentCeremony(
+            requester = { _, _ -> throw ProtocolException("Remote error: ${error.message}", errorCode = error.code) },
+            ca = mockk(),
+            enrolledRepo = enrolled,
+            pairedRepo = paired,
+            idevidVerifier = mockk(),
+            isCurrent = { true },
+            onboardingRequired = true
+        )
+        try {
+            runBlocking { ceremony.run(DEVICE_KEY, DEVICE_NAME) }
+            fail("the ceremony must refuse a desktop answering -32010")
+        } catch (expected: EnrollmentRefusedException) {
+        }
+    }
+
+    @Test
+    fun `the refusal stays visible after the paired record is removed`() {
+        runCeremonyAgainstTpmWithoutEkCert()
+        // The removal itself is unchanged: the desktop is no longer paired.
+        assertNull(paired.getDevice(DEVICE_KEY))
+        assertNotNull(enrolled.lastRefusal(DEVICE_KEY))
+
+        val intent = Intent(context, DeviceDetailActivity::class.java)
+            .putExtra(DeviceDetailActivity.EXTRA_PUBLIC_KEY_HEX, DEVICE_KEY)
+        ActivityScenario.launch<DeviceDetailActivity>(intent).use { scenario ->
+            shadowOf(Looper.getMainLooper()).idle()
+            scenario.onActivity { activity ->
+                val dialog = ShadowDialog.getLatestDialog()
+                val shown = shownTexts(activity.window.decorView) +
+                    (dialog?.takeIf { it.isShowing }?.window?.decorView?.let(::shownTexts) ?: emptyList())
+                assertTrue(
+                    "the refusal with the desktop's code is shown; shown: $shown",
+                    shown.any { DETAIL in it }
+                )
+                assertTrue(
+                    "the refusal case is named; shown: $shown",
+                    shown.any { it == activity.getString(com.automatethethings.xkey.R.string.device_enrollment_refused_activation_unsupported) }
+                )
+                assertFalse("the screen stays until the user has seen the refusal", activity.isFinishing)
+            }
+        }
+    }
+}

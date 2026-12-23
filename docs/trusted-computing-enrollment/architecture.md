@@ -111,8 +111,8 @@ private key, which a software key satisfies.
 
 ## The desktop counterpart and interoperability
 
-The desktop side of the ceremony is go-xkms release `xkey/v0.66.0-alpha`: its
-handlers in `xkey/pkg/pairing/bridge_attestation.go` answer the four
+The desktop side of the ceremony is go-xkey release `v0.67.1-alpha`: its
+handlers in `pkg/pairing/bridge_attestation.go` (in go-xkey) answer the four
 `remote.*` requests from the desktop's TPM. The shapes of the four requests
 and results, and the enrollment error codes, are those of that release.
 
@@ -121,24 +121,29 @@ They are kept as fixture files in this repository, under
 method and direction (for example `remote.activateCredential.request.json`
 and `remote.activateCredential.result.json`), two result variants for the
 desktop's `omitempty` cases (`remote.getTCGCSRIDevID.result.without-ekCert.json`,
-`remote.storeEnrollmentCerts.result.not-stored.json`), and `error-codes.json`.
-The `README.md` beside them names the desktop release they are pinned to.
+`remote.storeEnrollmentCerts.result.not-stored.json`), the desktop's error
+reply for a TPM with no EK certificate
+(`remote.getTCGCSRIDevID.error.attestation-unsupported.json`), and
+`error-codes.json`. The `README.md` beside them names the desktop release they
+are pinned to.
 
-One suite reads the files today:
+Two suites use the files, one on each side:
 
 - this repository's `protocol.TcgEnrollmentWireContractTest` (JVM, in CI): the
-  phone parses every result file, builds every request file exactly, its
-  `ErrorCodes` match `error-codes.json`, and the release the README names
-  equals the release the test is pinned to. It pins the phone's messages to
-  the files; it does not run the desktop.
+  phone parses every result file and the error file, builds every request file
+  exactly, its `ErrorCodes` match `error-codes.json`, and the release the
+  README names equals the release the test is pinned to. It pins the phone's
+  messages to the files; it does not run the desktop.
+- the desktop's software-TPM suite in go-xkey `v0.67.1-alpha`
+  (`pkg/pairing`): it drives the desktop's enrollment handlers with its own
+  copy of these files, and `TestBridge_TCGEnrollmentInterop_PairedOverTCP`
+  drives the enrollment over a TCP pairing. The copy does not have the error
+  file yet, so no desktop test checks that file.
 
-The proof that the phone and the desktop interoperate is planned and not
-built yet: the desktop's integration suite is to pair over TCP with a
-software TPM and drive the desktop's enrollment handlers with these
-fixtures. The desktop repository has no reader for them today, and the row
-does not ship until that suite runs green against the release the README
-names. A desktop release that changes the wire changes the README's release
-line, the test's constant and the fixtures together.
+Neither suite runs a hardware TPM. The row ships only with the desktop's suite
+green against the release the README names. A desktop release that changes the
+wire changes the README's release line, the test's constant and the fixtures
+together.
 
 ## Refusals
 
@@ -225,9 +230,9 @@ These are the current behaviour, not plans:
 - Enrollment against an xkms server (`CertificateAuthoritySource.XKMS`) is out
   of scope; the phone does not run the ceremony then.
 - The phone side is proven against a software TPM fixture and the pinned wire
-  fixtures; the run against the desktop's handlers is to be the desktop's
-  integration suite, with its own software TPM, which is not built yet.
-  Neither the phone's tests nor that planned suite runs a hardware TPM.
+  fixtures; the desktop's handlers are run by the desktop's own suite in
+  go-xkey `v0.67.1-alpha`, with its own software TPM. Neither the phone's
+  tests nor that suite runs a hardware TPM.
 
 ## Tests
 

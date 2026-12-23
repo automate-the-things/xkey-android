@@ -38,13 +38,18 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
+import androidx.recyclerview.widget.ConcatAdapter
 import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.ListAdapter
 import androidx.recyclerview.widget.RecyclerView
+import com.google.android.material.button.MaterialButton
 import com.google.android.material.card.MaterialCardView
 import com.automatethethings.xkey.R
 import com.automatethethings.xkey.ble.XKeyGattService
+import com.automatethethings.xkey.ca.EnrolledDeviceRepository
+import com.automatethethings.xkey.ca.EnrollmentRefusal
+import com.automatethethings.xkey.ca.EnrollmentRefusalRecord
 import com.automatethethings.xkey.settings.PairedDeviceData
 import com.automatethethings.xkey.settings.PairedDeviceRepository
 import kotlinx.coroutines.launch
@@ -61,6 +66,8 @@ import java.util.Locale
  * - Glass-effect summary card with connection statistics
  * - Premium device cards with trust level indicators
  * - Elegant empty state
+ * - Desktops refused by trusted computing and no longer paired, listed below
+ *   the paired devices with the reason and not counted as paired
  *
  * Tapping a device opens [DeviceDetailActivity] for detailed information
  * and device-specific settings.
@@ -68,7 +75,9 @@ import java.util.Locale
 class PairedDevicesActivity : AppCompatActivity() {
 
     private lateinit var repository: PairedDeviceRepository
+    private lateinit var enrolledDeviceRepository: EnrolledDeviceRepository
     private lateinit var adapter: PairedDeviceAdapter
+    private lateinit var refusedAdapter: RefusedDeviceAdapter
     private lateinit var recyclerView: RecyclerView
     private lateinit var emptyStateContainer: LinearLayout
     private lateinit var rootLayout: LinearLayout
@@ -107,6 +116,7 @@ class PairedDevicesActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
 
         repository = PairedDeviceRepository(this)
+        enrolledDeviceRepository = EnrolledDeviceRepository(this)
         buildPremiumLayout()
 
         serviceBindRequested = bindService(
@@ -352,13 +362,22 @@ class PairedDevicesActivity : AppCompatActivity() {
             setPadding(0, 0, 0, UIHelpers.dpToPxInt(context, 16))
         }
 
-        adapter = PairedDeviceAdapter { device ->
-            val intent = Intent(this, DeviceDetailActivity::class.java)
-            intent.putExtra(DeviceDetailActivity.EXTRA_PUBLIC_KEY_HEX, device.publicKeyHex)
-            startActivity(intent)
-        }
-        recyclerView.adapter = adapter
+        adapter = PairedDeviceAdapter { device -> openDeviceDetail(device.publicKeyHex) }
+        refusedAdapter = RefusedDeviceAdapter(
+            onClick = { record -> openDeviceDetail(record.deviceId) },
+            onDismiss = { record ->
+                enrolledDeviceRepository.clearRefusal(record.deviceId)
+                loadDevices()
+            }
+        )
+        recyclerView.adapter = ConcatAdapter(adapter, refusedAdapter)
         rootLayout.addView(recyclerView)
+    }
+
+    private fun openDeviceDetail(publicKeyHex: String) {
+        val intent = Intent(this, DeviceDetailActivity::class.java)
+        intent.putExtra(DeviceDetailActivity.EXTRA_PUBLIC_KEY_HEX, publicKeyHex)
+        startActivity(intent)
     }
 
     /**
@@ -487,17 +506,32 @@ class PairedDevicesActivity : AppCompatActivity() {
             getString(R.string.paired_devices_no_connections)
         }
 
+        val refusals = unpairedRefusals(devices)
+        adapter.submitList(devices)
+        refusedAdapter.submitList(refusals)
+
         // Update list visibility
-        if (devices.isEmpty()) {
+        if (devices.isEmpty() && refusals.isEmpty()) {
             recyclerView.visibility = View.GONE
             emptyStateContainer.visibility = View.VISIBLE
             animateEmptyState()
         } else {
             recyclerView.visibility = View.VISIBLE
             emptyStateContainer.visibility = View.GONE
-            adapter.submitList(devices)
         }
     }
+
+    /**
+     * The recorded refusals of devices that are not in [paired].
+     *
+     * When trusted computing requires onboarding, a refused desktop loses its
+     * paired record, so it has no row of its own to reach the reason from. A
+     * refused device that is still paired shows its refusal on its own screen.
+     */
+    private fun unpairedRefusals(paired: List<PairedDeviceData>): List<EnrollmentRefusalRecord> =
+        enrolledDeviceRepository.getAllRefusals().filter { record ->
+            paired.none { it.publicKeyHex.equals(record.deviceId, ignoreCase = true) }
+        }
 
     /**
      * Shows how many of [devices] currently hold a session, hiding the badge
@@ -897,6 +931,128 @@ class PairedDeviceAdapter(
             old.publicKeyHex == new.publicKeyHex
 
         override fun areContentsTheSame(old: PairedDeviceData, new: PairedDeviceData): Boolean =
+            old == new
+    }
+}
+
+/**
+ * Lists desktops whose enrollment was refused and that are no longer paired:
+ * the device name, the refusal case and a dismiss button.
+ *
+ * @param onClick Callback invoked when an entry is tapped.
+ * @param onDismiss Callback invoked when an entry's dismiss button is tapped.
+ */
+class RefusedDeviceAdapter(
+    private val onClick: (EnrollmentRefusalRecord) -> Unit,
+    private val onDismiss: (EnrollmentRefusalRecord) -> Unit
+) : ListAdapter<EnrollmentRefusalRecord, RefusedDeviceAdapter.ViewHolder>(DiffCallback()) {
+
+    /** ViewHolder for a refused desktop. */
+    class ViewHolder(
+        val card: MaterialCardView,
+        val nameText: TextView,
+        val caseText: TextView,
+        val dismissButton: MaterialButton
+    ) : RecyclerView.ViewHolder(card)
+
+    override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): ViewHolder {
+        val context = parent.context
+        val padding = UIHelpers.dpToPxInt(context, 16)
+        val verticalMargin = UIHelpers.dpToPxInt(context, 6)
+
+        val card = PremiumCardFactory.createElevatedCard(context).apply {
+            layoutParams = RecyclerView.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                setMargins(padding, verticalMargin, padding, verticalMargin)
+            }
+        }
+
+        val row = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(padding, padding, padding, padding)
+            gravity = Gravity.CENTER_VERTICAL
+        }
+
+        val infoColumn = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+
+        val nameText = TextView(context).apply {
+            setTextAppearance(com.google.android.material.R.style.TextAppearance_Material3_TitleMedium)
+            setTextColor(
+                UIHelpers.resolveThemeColor(context, com.google.android.material.R.attr.colorOnSurface)
+            )
+            maxLines = 1
+        }
+        infoColumn.addView(nameText)
+
+        val caseText = TextView(context).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = UIHelpers.dpToPxInt(context, 4)
+            }
+            setTextAppearance(com.google.android.material.R.style.TextAppearance_Material3_BodySmall)
+            setTextColor(UIHelpers.resolveThemeColor(context, androidx.appcompat.R.attr.colorError))
+        }
+        infoColumn.addView(caseText)
+        row.addView(infoColumn)
+
+        val dismissButton = MaterialButton(
+            context,
+            null,
+            androidx.appcompat.R.attr.borderlessButtonStyle
+        ).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+            setText(R.string.paired_devices_refused_dismiss)
+        }
+        row.addView(dismissButton)
+
+        card.addView(row)
+        return ViewHolder(card, nameText, caseText, dismissButton)
+    }
+
+    override fun onBindViewHolder(holder: ViewHolder, position: Int) {
+        val record = getItem(position)
+        val context = holder.itemView.context
+        val name = record.deviceName.ifBlank { record.deviceId.take(24) + "..." }
+        val case = context.getString(caseLabel(record.refusal))
+
+        holder.nameText.text = name
+        holder.caseText.text = context.getString(R.string.paired_devices_refused_case, case)
+        holder.card.contentDescription =
+            context.getString(R.string.paired_devices_refused_description, name, case)
+        holder.dismissButton.contentDescription =
+            context.getString(R.string.paired_devices_refused_dismiss_description, name)
+
+        holder.card.setOnClickListener { onClick(record) }
+        holder.dismissButton.setOnClickListener { onDismiss(record) }
+    }
+
+    /** The words for a refusal case, the same as on the device screen. */
+    private fun caseLabel(refusal: EnrollmentRefusal): Int = when (refusal) {
+        is EnrollmentRefusal.MalformedPackage -> R.string.device_enrollment_refused_malformed_package
+        is EnrollmentRefusal.UntrustedEndorsement -> R.string.device_enrollment_refused_untrusted_endorsement
+        is EnrollmentRefusal.ActivationMismatch -> R.string.device_enrollment_refused_activation_mismatch
+        is EnrollmentRefusal.ActivationUnsupported -> R.string.device_enrollment_refused_activation_unsupported
+        is EnrollmentRefusal.QuoteInvalid -> R.string.device_enrollment_refused_quote_invalid
+        is EnrollmentRefusal.SigningKeyNotCertified ->
+            R.string.device_enrollment_refused_signing_key_not_certified
+    }
+
+    /** DiffUtil callback for efficient list updates. */
+    class DiffCallback : DiffUtil.ItemCallback<EnrollmentRefusalRecord>() {
+        override fun areItemsTheSame(old: EnrollmentRefusalRecord, new: EnrollmentRefusalRecord): Boolean =
+            old.deviceId == new.deviceId
+
+        override fun areContentsTheSame(old: EnrollmentRefusalRecord, new: EnrollmentRefusalRecord): Boolean =
             old == new
     }
 }
