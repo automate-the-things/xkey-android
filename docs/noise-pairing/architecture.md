@@ -1,7 +1,7 @@
 # Noise pairing architecture
 
 > **Status: REFERENCE** · Scope: Noise pairing and message framing · Last verified: 2026-12-23
-> How xKey runs the Noise_XX handshake, frames its JSON-RPC messages and pairs with a desktop. The wire contract lives in `go-xkms/xkey/pkg/pairing`.
+> How xKey runs the Noise_XX handshake, frames its JSON-RPC messages and pairs with a desktop. The wire contract lives in `pkg/pairing` in go-xkey.
 
 The same responder code runs on every transport. BLE drives it from
 `ble/GattServer.kt`; USB and TCP drive it from

@@ -68,8 +68,11 @@ These methods ask the user on the phone:
 - `generateKey`, `local.generateKey`: when `requireUserVerification` is true
   and user verification is not disabled in the settings.
 - `sign`: when user verification applies.
-- `local.sign`: when the key itself needs approval, or
+- `local.sign`: when the key needs an approval for each use, when it is a
+  software ML-DSA key that requires user authentication, or when
   `userVerificationRequired` is true and the last approval no longer counts.
+  In any other case a key the Keystore will not use without a new approval
+  answers `BIOMETRIC_FAILED`, without a prompt.
 - `local.decrypt`, `local.symmetricEncrypt`, `local.symmetricDecrypt`,
   `local.hmac`, `local.ecdh`: when the key needs approval and the last one no
   longer counts.
@@ -111,7 +114,7 @@ The desktop uses what the phone holds.
 | Method | Direction | Parameters | Result | Errors | Detail |
 |--------|-----------|------------|--------|--------|--------|
 | `local.generateKey` | in | `keyId`, `algorithm`, `keyType?` (derived from `algorithm`), `label?` = `keyId`, `requireUserVerification?` = `true`, `preferStrongBox?` = `true`, `shareable?` = `false`, `exportable?` = `false`, `keySizeBits?`, `keyBacking?`, `rpId?`, `rpName?`, `userId?`, `userName?`, `userDisplayName?`, `isDiscoverable?` = `false` | `keyId`, `publicKeyDer?`, `publicKeyCose?`, `algorithm`, `keySizeBits`, `securityLevel` (`software`, `strongbox` or `tee`) | `INVALID_PARAMS`, `KEY_EXISTS`, `INVALID_ALGORITHM`, `FEATURE_UNAVAILABLE`, `KEY_GENERATION_FAILED`, `STRONGBOX_UNAVAILABLE` | [hardware-backed-keys](../hardware-backed-keys/architecture.md), [pqc-keys](../pqc-keys/architecture.md), [exportable-symmetric-keys](../exportable-symmetric-keys/architecture.md) |
-| `local.sign` | in | `keyId`, `data`, `algorithm?`, `userVerificationRequired?` = `true` (a key that needs approval prompts also with `false`) | `signature`, `algorithm`, `userVerified` | `INVALID_PARAMS`, `KEY_NOT_FOUND`, `INVALID_ALGORITHM`, `OPERATION_DENIED`, `DEVICE_ATTESTATION_REQUIRED`, `SIGNING_FAILED` | [hardware-backed-keys](../hardware-backed-keys/architecture.md) |
+| `local.sign` | in | `keyId`, `data`, `algorithm?`, `userVerificationRequired?` = `true` (a key that needs an approval for each use, and a software ML-DSA key that requires user authentication, prompt also with `false`) | `signature`, `algorithm`, `userVerified` | `INVALID_PARAMS`, `KEY_NOT_FOUND`, `INVALID_ALGORITHM`, `OPERATION_DENIED`, `DEVICE_ATTESTATION_REQUIRED`, `BIOMETRIC_FAILED`, `SIGNING_FAILED` | [hardware-backed-keys](../hardware-backed-keys/architecture.md) |
 | `local.decrypt` | in | `keyId`, `ciphertext` | `plaintext` | `INVALID_PARAMS`, `OPERATION_DENIED`, `DEVICE_ATTESTATION_REQUIRED`, `DECRYPTION_FAILED` | [hardware-backed-keys](../hardware-backed-keys/architecture.md) |
 | `local.symmetricEncrypt` | in | `keyId`, `plaintext` (or the older name `data`), `aad?` | `ciphertext`, `data` (the same value) | `INVALID_PARAMS`, `KEY_NOT_FOUND`, `OPERATION_DENIED`, `DEVICE_ATTESTATION_REQUIRED`, `ENCRYPTION_FAILED` | [hardware-backed-keys](../hardware-backed-keys/architecture.md) |
 | `local.symmetricDecrypt` | in | `keyId`, `ciphertext` (or the older name `data`), `aad?` | `plaintext`, `data` (the same value) | `INVALID_PARAMS`, `KEY_NOT_FOUND`, `OPERATION_DENIED`, `DEVICE_ATTESTATION_REQUIRED`, `DECRYPTION_FAILED` | [hardware-backed-keys](../hardware-backed-keys/architecture.md) |

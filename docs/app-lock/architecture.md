@@ -11,7 +11,8 @@ The app opens locked and unlocks with a biometric or the device credential.
 It locks again after an inactivity timeout, when the screen turns off, and on
 demand. While it is locked no secret is shown and in-memory secrets are wiped.
 A stronger state, sealed, also drops the app's data key, so a sealed app
-can serve nothing until the user unseals it with the device credential.
+can serve no key operation and no stored secret until the user unseals it with
+the device credential.
 
 Keystore keys stay bound to user authentication as each key's own policy says
 ([user-verification](../user-verification/architecture.md)). The lock adds UI
@@ -35,7 +36,7 @@ Work items, each a shipped [SPEC.md](../SPEC.md) row:
 |---|---|---|---|---|
 | Unlocked | Unlock or unseal | Idle timeout, screen-off, Lock action, tile, or a seal | Everything | Yes, with the prompt each key requires |
 | Locked | App start, idle timeout, screen-off, Lock action, quick-settings tile | Biometric or device credential | Lock screen only | Key operations with the prompt each key requires; stored-secret reads refused unless policy allows |
-| Sealed | Seal timeout, app start with seal on restart in force, or the Seal action | Device credential only | Unseal screen only | Nothing |
+| Sealed | Seal timeout, app start with seal on restart in force, or the Seal action | Device credential only | Unseal screen only | Only the requests listed under [Paired-desktop requests while locked](#paired-desktop-requests-while-locked) |
 
 `AppLockMachine` (`lock/AppLock.kt`) holds the lock state and `AppSealState`
 (`lock/AppSealState.kt`) the seal state. Sealing also locks.
@@ -94,7 +95,9 @@ Requests from a paired desktop still arrive while the app is locked:
 - Requests that read stored secrets (password vault, OATH) are refused with
   `OPERATION_DENIED` (-32011) and the message "phone app is locked", until the
   user unlocks, unless the policy sets `phone_allow_requests_while_locked`.
-- While sealed, every request is refused.
+- While sealed, every request of a paired desktop is refused except
+  `PasswordStoreStatus`, `PasswordStoreLock` and `SealStoreStatus` over USB,
+  and `pairing.confirm`.
 
 | Methods | Locked | Locked, with `phone_allow_requests_while_locked` |
 |---|---|---|
@@ -136,6 +139,9 @@ While sealed, `RequestHandler` answers `OPERATION_DENIED` with the message
 - Removing the phone's screen lock while the app is sealed makes the data key,
   and the stores under it, unrecoverable. While the screen lock is removed from
   an unsealed app, the app refuses to seal and stays unsealed.
+  With seal on restart on there may then be no other copy of the data key: if
+  the app's process ends or the phone restarts before a screen lock is set
+  again and the app is sealed, the stores cannot be opened again.
 - A seal, and a sealed start after a reboot, is the audit event `APP_SEALED`
   with its reason; an unseal is `APP_UNSEALED`.
 
@@ -155,7 +161,7 @@ them.
 | `phone_max_idle_timeout` | Caps the user's idle timeout (1 to 60 minutes) |
 | `phone_seal_timeout` | A duration, not shorter than `phone_max_idle_timeout`: seals after this much idle time and at every app start; `on_reboot` seals at every app start only |
 | `phone_lock_on_screen_off` | `true` forces screen-off lock on |
-| `phone_allow_requests_while_locked` | `true` lets stored-secret reads from a paired desktop through while locked (each still with its prompt) |
+| `phone_allow_requests_while_locked` | `true` lets stored-secret reads from a paired desktop through while locked, as listed under [Paired-desktop requests while locked](#paired-desktop-requests-while-locked). These reads show no prompt, locked or unlocked; key operations ask when the key requires it |
 
 A value out of range refuses the whole policy.
 `phone_allow_requests_while_locked` `true` relaxes the lock; the other fields only

@@ -34,8 +34,9 @@ prompt:
 - `PER_SESSION`: each connection prompts until it is approved. At most 64
   connections stay approved; past that the oldest approval is dropped.
 
-A signing request still prompts when no prompt was required but the Keystore
-refuses to sign without one.
+A `sign` request still prompts when no prompt was required but the Keystore
+refuses to sign without one. `local.sign` does not: it answers
+`BIOMETRIC_FAILED`.
 
 An enterprise policy can override these values without changing what is
 stored; its fields are listed in

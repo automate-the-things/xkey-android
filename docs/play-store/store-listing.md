@@ -1,6 +1,6 @@
 # Store listing draft
 
-> **Status: DRAFT** · Last verified: 2026-12-23
+> **Status: DRAFT** · Scope: the text of the Google Play store listing · Last verified: 2026-12-23
 > The Google Play store listing for xKey, for the owner to review and enter in
 > the Play Console (Grow → Store presence → Main store listing). Placeholders
 > are in angle brackets.
@@ -10,18 +10,18 @@
 | Field | Limit | Draft |
 |---|---|---|
 | App name | 30 characters | `xKey: Hardware Security Key` |
-| Short description | 80 characters | `Your phone as a hardware security key: passkeys, OTP, PIV and an offline vault.` |
+| Short description | 80 characters | `Your phone as a hardware security key: passkeys, OTP, PIV, password vault.` |
 | Default language | | English (United States), `en-US` |
 | App or game | | App |
 | Category | | Tools (alternative: Productivity) |
 | Tags | up to 5 | Security, Password manager, Authenticator |
 | Free or paid | | Free (cannot change from free to paid later) |
 
-The app name is 27 characters and the short description 79.
+The app name is 27 characters and the short description 74.
 
 ## Full description
 
-4000 characters at most; this draft is about 1900.
+4000 characters at most; this draft is about 2600.
 
 ```text
 xKey turns your Android phone into a hardware security key. Keys are created
@@ -33,35 +33,48 @@ computers. The app stores those encrypted under a key held in the Android
 Keystore.
 
 PASSKEYS AND SECURITY KEYS
-• Sign in with passkeys in apps and browsers on the phone (Android Credential
-  Manager provider).
-• Use the phone as a FIDO2 security key for a paired computer over Bluetooth.
+• Sign in with passkeys in apps and browsers on the phone, on Android 14 or
+  later (Android Credential Manager provider).
+• Use the phone as a FIDO2 security key for a computer over Bluetooth, with
+  standard Bluetooth pairing and encryption.
 
 ONE-TIME CODES
-• TOTP and HOTP codes for two-factor sign-in, added by scanning a QR code.
+• TOTP and HOTP codes for two-factor sign-in, added by QR code, by hand or by
+  sync.
 
 KEYS FOR YOUR COMPUTER
 • Pair the phone with the xKey desktop app and use its keys for signing,
   encryption and PIV smart-card operations, over Bluetooth, USB or an
   adb-forwarded local connection.
-• Every pairing is end-to-end encrypted (Noise protocol) and must be approved
-  on the phone.
+• Pairing with the xKey desktop app is end-to-end encrypted (Noise protocol)
+  and approved on the phone.
+• Sync passwords, one-time-password secrets and trusted certificates with your
+  own paired computer.
 
 PASSWORD VAULT AND CONTACTS
-• An encrypted password vault on the phone.
+• A password vault on the phone. Passwords are encrypted under a Keystore key;
+  usernames, web addresses and notes are kept in the app's private storage.
 • Store other people's public keys to encrypt files for them and verify their
   signatures.
 
+PHOTOS AND VIDEOS
+• Sign new photos and videos automatically (off by default), co-sign them with
+  other phones, and view media with the check of each signature.
+
 PRIVATE BY DESIGN
-• No account, no sign-up, no ads, no tracking.
-• Keys, the vault and contacts stay on the phone, unless you share a key with
-  your own paired computer. Backups are encrypted with your password by that
-  computer and kept in the app's private storage on the phone.
-• App lock with a PIN or biometrics, and an audit log of every key operation.
+• No account, no sign-up, no ads. The QR scanner's Google library (ML Kit)
+  sends diagnostics to Google.
+• Keys and contacts stay on the phone, unless you share a key with your own
+  paired computer. A sync copies vault entries and one-time-password secrets
+  to that computer. Backups are encrypted with your password by that computer
+  and kept in the app's private storage on the phone.
+• App lock with biometrics or your phone's screen lock, and an audit log of
+  key use, pairing and sync.
 
 FOR ORGANISATIONS
-• Enterprise policy through managed configuration, and certificate
-  enrolment against your own certificate authority.
+• Enterprise policy through managed configuration, and CA certificates
+  downloaded from your own server.
+• The phone as a certificate authority that issues certificates.
 
 xKey is open source under the GNU AGPL v3, with a commercial licence
 available.

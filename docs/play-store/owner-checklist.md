@@ -1,6 +1,6 @@
 # Google Play pre-release: owner checklist
 
-> **Status: REFERENCE** · Last verified: 2026-12-22
+> **Status: REFERENCE** · Scope: the owner's steps for a Google Play testing track · Last verified: 2026-12-23
 > The steps only the owner can take to put xKey on a Google Play testing
 > track. No agent creates an account, accepts an agreement, generates or holds
 > the upload key, or uploads anything to Play.
@@ -36,14 +36,32 @@ The owner's Play Console account already exists; the steps start from it.
   | `XKEY_KEY_ALIAS` | the alias of the key in the keystore |
   | `XKEY_KEY_PASSWORD` | the key's password |
 
+  First check whether the four secrets are already set, or whether an APK
+  signed with a release key was ever handed out. If so, keep that key: it can
+  also be the upload key. Compare its certificate SHA-256 with
+  `signer-cert-sha256.txt` of a release, or with
+  `apksigner verify --print-certs <apk>`. Make a new key only when no release
+  key is in use. After the first GitHub release the key must not change:
+  phones with the old APK could not update, and uninstalling deletes their
+  keys.
+
   A keystore can be made with the JDK's `keytool` (RSA 4096, valid 30 years
-  or more):
+  or more). Make the key in a private directory outside any source checkout,
+  and pass it to the secret without printing it:
 
   ```sh
-  keytool -genkeypair -storetype PKCS12 -keystore upload.p12 -alias upload \
-    -keyalg RSA -keysize 4096 -validity 11000 -dname "CN=<developer name>"
-  base64 -w0 upload.p12   # the value of XKEY_KEYSTORE_BASE64
+  umask 077
+  mkdir -p "$HOME/xkey-upload-key"
+  keytool -genkeypair -storetype PKCS12 -keystore "$HOME/xkey-upload-key/upload.p12" \
+    -alias upload -keyalg RSA -keysize 4096 -validity 11000 -dname "CN=<developer name>"
+  base64 -w0 "$HOME/xkey-upload-key/upload.p12" | gh secret set XKEY_KEYSTORE_BASE64 --repo <owner>/<repo>
   ```
+
+  Set `XKEY_KEYSTORE_PASSWORD`, `XKEY_KEY_ALIAS` (`upload`) and
+  `XKEY_KEY_PASSWORD` with `gh secret set <name> --repo <owner>/<repo>`, which
+  asks for the value. A PKCS12 keystore has one password, so both password
+  secrets hold the same value. Enter the passwords when asked, never on the
+  command line. Move the directory to offline storage afterwards.
 
   Keep an offline copy of the keystore and its passwords. If the upload key is
   lost, Play can reset it on request, but it takes days.

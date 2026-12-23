@@ -52,7 +52,7 @@ non-exportable and non-shareable. It gets no `KeyEntity` row.
 | `local.importSharedKey` | `LOCAL_IMPORT_SHARED_KEY` | Returns `wrapped_key` (base64 material), `key_size` and `exportable: true` when export is allowed; otherwise `exportable: false` and no material. Both carry `algorithm` and `key_type` |
 | `local.shareSymmetric` | `LOCAL_SHARE_SYMMETRIC` | Stores peer material as a `SoftwareKey` with `exportable = false`, `shareable = false`; returns `accepted` and `import_id` |
 
-The desktop side of the contract is `go-xkms/xkey/pkg/pairing` (per the SPEC
+The desktop side of the contract is `pkg/pairing` in go-xkey (per the SPEC
 row; not in this repository). Material crosses the Noise-encrypted pairing
 channel as-is, with no extra wrapping layer, although the field is named
 `wrapped_key`.

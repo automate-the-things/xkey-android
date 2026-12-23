@@ -1,6 +1,6 @@
 # Release versions and the target API
 
-> **Status: REFERENCE** · Last verified: 2026-12-22
+> **Status: REFERENCE** · Scope: the release version mapping and the target API level · Last verified: 2026-12-22
 > How a release tag becomes the app's `versionName` and `versionCode`, and
 > which API level the app targets for Google Play.
 

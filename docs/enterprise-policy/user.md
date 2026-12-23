@@ -86,7 +86,7 @@ Durations are strings of hours, minutes and seconds in that order, such as
 | `phone_max_idle_timeout` | duration, 1 to 60 minutes | Longest idle time before the app locks. A shorter user value stays |
 | `phone_lock_on_screen_off` | boolean | `true` makes the app lock when the screen turns off. `false` does not turn the user's setting off |
 | `phone_seal_timeout` | duration or `on_reboot` | Longest time without use before the app seals. Any value also makes the app start sealed every time it starts, not only after a reboot; `on_reboot` sets only that. Must not be shorter than `phone_max_idle_timeout` |
-| `phone_allow_requests_while_locked` | boolean | `true` lets a paired desktop read stored secrets while the app is locked, each read with its own prompt |
+| `phone_allow_requests_while_locked` | boolean | `true` lets a paired desktop read stored secrets while the app is locked: one-time passwords, one-time-password and password sync, and reads of the password and seal stores over USB. These requests show no prompt on the phone, locked or unlocked. Key operations ask when the key requires it. Backups stay refused while locked |
 | `user_can_view_audit_log` | boolean | `false` hides the audit log screen |
 
 These fields are read and checked for their type, but the app does not act on
@@ -215,6 +215,12 @@ phone. [App lock](../app-lock/architecture.md) describes the lock and the seal,
 [PIN](../pin/architecture.md) the PINs, and
 [trust store bootstrap](../trust-store-bootstrap/architecture.md) the bootstrap
 methods.
+
+**Warning:** do not remove the phone's screen lock while seal on restart is
+on, whether the user or `phone_seal_timeout` turned it on. If xKey stops or
+the phone restarts afterwards, its stored secrets may be lost for good. If the
+screen lock was removed, set a new one and use the Seal action in xKey before
+restarting the phone.
 
 ## Backup
 

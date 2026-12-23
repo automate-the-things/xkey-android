@@ -18,7 +18,7 @@ implementation plan per issue, named by issue number.
 - [noise-pairing](noise-pairing/architecture.md): the identity exchange, the Noise_XX handshake, the JSON-RPC base methods and the pairing approval flow; [api](noise-pairing/api.md).
 - [device-attestation](device-attestation/architecture.md): protocol version 2, the Device Attestation Key and the device fingerprint.
 - [phone-initiated-pairing](phone-initiated-pairing/architecture.md): sessions the phone opens, `local.attestDevice` and the pairing SAS.
-- [request-generation-echo](request-generation-echo/architecture.md): the per-request `generation` echoed in every response.
+- [request-generation-echo](request-generation-echo/architecture.md): the per-request `generation` echoed in responses.
 - [protected-memory](protected-memory/architecture.md): how `NoiseSession` zeroes key material, and the limits of that on Android.
 - [ble-transport](ble-transport/architecture.md): the GATT service, the fragment protocol and the foreground service.
 - [usb-transport](usb-transport/architecture.md): the USB accessory (AOA) transport and its length-prefixed framing. [engineering](usb-transport/engineering.md) is the procedure for a run on a test phone.
