@@ -1,6 +1,7 @@
 import java.util.Properties
 import org.cyclonedx.model.Component
 import org.cyclonedx.model.ExternalReference
+import org.gradle.api.tasks.testing.logging.TestExceptionFormat
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 // As in the root build file, for the CycloneDX plugin's own classpath.
@@ -311,6 +312,8 @@ tasks.withType<Test>().configureEach {
     systemProperty("robolectric.offline", "true")
     systemProperty("robolectric.dependency.dir", robolectricDependencyDir.get().asFile.absolutePath)
     maxParallelForks = testForks
+    // A failed test's whole message and causes in the log, not its class and line alone.
+    testLogging { exceptionFormat = TestExceptionFormat.FULL }
 }
 
 // Test sharding: -PtestShards=<n> -PtestShard=<i> (0 <= i < n) runs only the

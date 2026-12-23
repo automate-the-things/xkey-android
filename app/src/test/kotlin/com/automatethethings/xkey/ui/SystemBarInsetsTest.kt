@@ -33,10 +33,15 @@ import androidx.core.view.WindowInsetsCompat.Type
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.automatethethings.xkey.R
+import com.automatethethings.xkey.ca.CertificateEntity
 import com.automatethethings.xkey.lock.AppLock
 import com.automatethethings.xkey.lock.AppLockGate
+import com.automatethethings.xkey.piv.PivSlot
+import com.automatethethings.xkey.piv.PivSlotEntity
 import com.automatethethings.xkey.storage.XKeyDatabase
+import com.automatethethings.xkey.storage.entity.KeyEntity
 import com.google.android.material.appbar.AppBarLayout
+import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -52,7 +57,6 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.w3c.dom.Element
 import java.io.File
-import java.util.concurrent.atomic.AtomicReference
 import javax.xml.parsers.DocumentBuilderFactory
 
 /**
@@ -75,16 +79,48 @@ class SystemBarInsetsTest {
         val database = Room.inMemoryDatabaseBuilder(app, XKeyDatabase::class.java)
             .allowMainThreadQueries()
             .build()
-        @Suppress("UNCHECKED_CAST")
-        val field = XKeyDatabase::class.java.getDeclaredField("instanceRef").apply { isAccessible = true }
-        (field.get(null) as AtomicReference<XKeyDatabase?>).set(database)
+        addDetailRecords(database)
+        XKeyDatabase.installForTest(database)
         AppLock.resetForTest()
         app.registerActivityLifecycleCallbacks(SystemBarInsets)
     }
 
+    /**
+     * The records [intentFor] names. A detail screen looks its record up in
+     * the background as soon as it is created and closes when there is none,
+     * at once on a slow machine and after the check on a fast one.
+     */
+    private fun addDetailRecords(database: XKeyDatabase) = runBlocking {
+        database.certificateDao().insert(
+            CertificateEntity(
+                serialNumber = SERIAL_NUMBER,
+                subjectDN = "CN=device",
+                issuerDN = "CN=Example CA",
+                notBefore = 1L,
+                notAfter = 2L,
+                profile = "tls-server",
+                fingerprint = "ab".repeat(32),
+                certificatePEM = "-----BEGIN CERTIFICATE-----"
+            )
+        )
+        database.keyDao().insert(
+            KeyEntity(
+                keyId = KEY_ID,
+                keyType = "fido2",
+                algorithm = "ES256",
+                label = "Example",
+                keySizeBits = 256,
+                // Held by a paired desktop: the key list deletes a phone key's row with no key behind it.
+                source = "xkmsd",
+                rpId = "example.com"
+            )
+        )
+        database.pivSlotDao().upsert(PivSlotEntity(slotId = PIV_SLOT.hexId))
+    }
+
     @After
     fun tearDown() {
-        controllers.forEach { runCatching { it.stop().destroy() } }
+        releaseActivities()
         app.unregisterActivityLifecycleCallbacks(SystemBarInsets)
         app.unregisterActivityLifecycleCallbacks(AppLockGate)
         AppLock.resetForTest()
@@ -103,8 +139,12 @@ class SystemBarInsetsTest {
         val failures = names.filter { it !in excluded }.mapNotNull { name ->
             val problem = try {
                 paddingProblem(started(activityClass(name)))
+            } catch (e: VirtualMachineError) {
+                throw e // The test JVM's trouble, not the activity's.
             } catch (e: Throwable) {
                 "did not start: $e"
+            } finally {
+                releaseActivities()
             }
             problem?.let { "$name: $it" }
         }
@@ -297,25 +337,45 @@ class SystemBarInsetsTest {
     /** [type] created with what it needs to stay open, started and attached. */
     private fun <A : Activity> started(type: Class<A>): A {
         val controller = track(Robolectric.buildActivity(type, intentFor(type)).create())
-        assertFalse("${type.simpleName} finished in onCreate: give it its extra", controller.get().isFinishing)
+        assertFalse(
+            "${type.simpleName} finished when created: give it its extra and the record it names",
+            controller.get().isFinishing
+        )
         return controller.start().visible().get()
     }
 
     private fun <A : Activity> track(controller: ActivityController<A>) = controller.also { controllers += it }
+
+    /** Stops and destroys every tracked activity, which cancels its background work, and lets go of it. */
+    private fun releaseActivities() {
+        controllers.forEach { controller ->
+            // One that failed to start may refuse either; its check has reported it.
+            try {
+                controller.stop()
+            } catch (_: Exception) {
+            }
+            try {
+                controller.destroy()
+            } catch (_: Exception) {
+            }
+        }
+        controllers.clear()
+    }
 
     private fun intentFor(type: Class<out Activity>): Intent {
         val intent = Intent(app, type)
         val file = Uri.parse("content://com.example.files/1")
         return when (type) {
             CertificateDetailActivity::class.java ->
-                intent.putExtra(CertificateDetailActivity.EXTRA_SERIAL_NUMBER, "01")
+                intent.putExtra(CertificateDetailActivity.EXTRA_SERIAL_NUMBER, SERIAL_NUMBER)
             DeviceDetailActivity::class.java ->
                 intent.putExtra(DeviceDetailActivity.EXTRA_PUBLIC_KEY_HEX, "ab".repeat(32))
-            KeyDetailActivity::class.java -> intent.putExtra(KeyDetailActivity.EXTRA_KEY_ID, "key-1")
+            KeyDetailActivity::class.java -> intent.putExtra(KeyDetailActivity.EXTRA_KEY_ID, KEY_ID)
             OathCredentialDetailActivity::class.java ->
                 intent.putExtra(OathCredentialDetailActivity.EXTRA_OATH_ID, "oath-1")
-            PasskeyDetailActivity::class.java -> intent.putExtra(PasskeyDetailActivity.EXTRA_KEY_ID, "key-1")
-            PivSlotDetailActivity::class.java -> intent.putExtra(PivSlotDetailActivity.EXTRA_SLOT_ID, "9a")
+            PasskeyDetailActivity::class.java -> intent.putExtra(PasskeyDetailActivity.EXTRA_KEY_ID, KEY_ID)
+            PivSlotDetailActivity::class.java ->
+                intent.putExtra(PivSlotDetailActivity.EXTRA_SLOT_ID, PIV_SLOT.hexId)
             FileOperationActivity::class.java ->
                 intent.setAction(Intent.ACTION_SEND).putExtra(Intent.EXTRA_STREAM, file)
             VerifiedMediaViewerActivity::class.java -> intent.setDataAndType(file, "image/png")
@@ -382,5 +442,10 @@ class SystemBarInsetsTest {
         const val CUTOUT = 20
         const val WIDTH = 200
         const val HEIGHT = 1000
+
+        // The records behind the detail screens.
+        const val SERIAL_NUMBER = "01"
+        const val KEY_ID = "key-1"
+        val PIV_SLOT = PivSlot.AUTHENTICATION
     }
 }
