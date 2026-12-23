@@ -44,10 +44,13 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import org.bouncycastle.asn1.ASN1Integer
+import org.bouncycastle.asn1.ASN1ObjectIdentifier
 import org.bouncycastle.asn1.ASN1Sequence
 import org.bouncycastle.asn1.x500.X500Name
 import org.bouncycastle.asn1.x509.BasicConstraints
+import org.bouncycastle.asn1.x509.ExtendedKeyUsage
 import org.bouncycastle.asn1.x509.Extension
+import org.bouncycastle.asn1.x509.KeyPurposeId
 import org.bouncycastle.cert.jcajce.JcaX509CertificateConverter
 import org.bouncycastle.cert.jcajce.JcaX509v3CertificateBuilder
 import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder
@@ -333,6 +336,102 @@ class AttestationHelperTest : DesktopQuotes() {
         val otherKeys = ecKeys()
         val otherRoot = certificate("CN=Other Root", otherKeys, "CN=Other Root", otherKeys.private, ca = true)
         respondWith { tpmResult(it, chain = listOf(leaf, otherRoot)) }
+
+        assertFailure("certificate 0 of the chain was not issued by the next")
+    }
+
+    // -------------------------------------------------------------------------
+    // What a desktop sends: its attestation key certificate and, beside it,
+    // its endorsement key certificate, which issued nothing
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun `the desktop's attestation and endorsement key certificates with a bare signature are verified`() = runTest {
+        respondWith { tpmResult(it, chain = listOf(leaf, ekCertificate)) }
+
+        val result = helper.requestLaptopAttestation(client)
+
+        assertTrue("$result", result is AttestationHelper.AttestationResult.Verified)
+        assertEquals(
+            AttestedKeyFingerprint.hexOf(leaf),
+            (result as AttestationHelper.AttestationResult.Verified).deviceFingerprint
+        )
+        assertEquals("the anchor is asked about the path only", listOf(hex(leaf)), anchorAsked.single().map { hex(it) })
+    }
+
+    @Test
+    fun `an endorsement key certificate among the path's own is left out of it`() = runTest {
+        for (chain in listOf(listOf(ekCertificate, leaf, root), listOf(leaf, ekCertificate, root))) {
+            anchorAsked.clear()
+            respondWith { tpmResult(it, chain = chain) }
+
+            val result = helper.requestLaptopAttestation(client)
+
+            assertTrue("$result", result is AttestationHelper.AttestationResult.Verified)
+            assertEquals(listOf(hex(leaf), hex(root)), anchorAsked.single().map { hex(it) })
+        }
+    }
+
+    @Test
+    fun `an endorsement key certificate does not anchor an unanchored attestation key`() = runTest {
+        // The phone trusts whoever issued the endorsement key certificate, not
+        // the attestation key's issuer.
+        helper = AttestationHelper(
+            mockk(relaxed = true),
+            anchors = { chain ->
+                if (chain.any { hex(it) == hex(ekCertificate) }) AnchorCheck.Anchored else AnchorCheck.NotAnchored("no")
+            },
+            clock = { now }
+        )
+        respondWith { tpmResult(it, chain = listOf(leaf, ekCertificate)) }
+
+        assertNotVerified("no")
+    }
+
+    @Test
+    fun `a tampered quote in the desktop's real shape is a failure`() = runTest {
+        respondWith { nonce ->
+            val signed = quote(nonce)
+            val tampered = signed.copyOf().also { it[it.size - 1] = (it.last().toInt() xor 1).toByte() }
+            tpmResult(
+                nonce, quote = tampered, signature = sign(akKeys.private, signed), chain = listOf(leaf, ekCertificate)
+            )
+        }
+
+        assertFailure("the quote signature does not verify under the attestation key")
+    }
+
+    @Test
+    fun `an endorsement key certificate alone is not verified, even when its key signed`() = runTest {
+        for (signer in listOf(akKeys, ekKeys)) {
+            respondWith { nonce ->
+                val quote = quote(nonce)
+                tpmResult(nonce, quote = quote, signature = sign(signer.private, quote), chain = listOf(ekCertificate))
+            }
+
+            assertNotVerified("the desktop sent only an endorsement key certificate, none for its attestation key")
+        }
+        assertTrue("no anchor is consulted", anchorAsked.isEmpty())
+    }
+
+    @Test
+    fun `a CA that carries the endorsement key purpose stays in the path`() = runTest {
+        val keys = ecKeys()
+        val ca = certificate(
+            "CN=Other CA", keys, "CN=Other CA", keys.private, ca = true, purpose = EK_CERTIFICATE_PURPOSE
+        )
+        respondWith { tpmResult(it, chain = listOf(leaf, ca)) }
+
+        assertFailure("certificate 0 of the chain was not issued by the next")
+    }
+
+    @Test
+    fun `an unrelated certificate with another purpose is a failure`() = runTest {
+        val keys = ecKeys()
+        val extra = certificate(
+            "CN=Other Key", keys, "CN=Test TPM Root CA", rootKeys.private, purpose = "1.3.6.1.5.5.7.3.2"
+        )
+        respondWith { tpmResult(it, chain = listOf(leaf, extra)) }
 
         assertFailure("certificate 0 of the chain was not issued by the next")
     }
@@ -722,6 +821,26 @@ class DesktopAttestationServiceTest : DesktopQuotes() {
     }
 
     @Test
+    fun `an answer with the endorsement key certificate beside the attestation key's is stored`() = runBlocking {
+        answerWith { tpmResult(it, chain = listOf(leaf, ekCertificate)) }
+
+        val outcome = service.attestDesktop(peer)
+
+        assertTrue("$outcome", outcome is AttestationHelper.AttestationResult.Verified)
+        assertTrue(storedDevice().lastAttestationTime!! > 0)
+    }
+
+    @Test
+    fun `an answer with only an endorsement key certificate stores nothing`() = runBlocking {
+        answerWith { tpmResult(it, chain = listOf(ekCertificate)) }
+
+        val outcome = service.attestDesktop(peer)
+
+        assertTrue("$outcome", outcome is AttestationHelper.AttestationResult.NotVerified)
+        assertNull(storedDevice().lastAttestationTime)
+    }
+
+    @Test
     fun `a tampered quote is refused and stores nothing`() = runBlocking {
         answerWith { nonce ->
             val signed = quote(nonce)
@@ -799,6 +918,11 @@ abstract class DesktopQuotes {
     protected val root =
         certificate("CN=Test TPM Root CA", rootKeys, "CN=Test TPM Root CA", rootKeys.private, ca = true)
     protected val leaf = certificate("CN=Test Attestation Key", akKeys, "CN=Test TPM Root CA", rootKeys.private)
+
+    /** The TPM's endorsement key certificate, issued by a TPM maker's CA the desktop does not send. */
+    protected val ekKeys = ecKeys()
+    protected val ekCertificate =
+        certificate("CN=Test TPM EK", ekKeys, "CN=Test TPM Maker CA", ecKeys().private, purpose = EK_CERTIFICATE_PURPOSE)
 
     protected val pcrs = mapOf(
         0 to sha256("firmware".toByteArray()),
@@ -908,7 +1032,8 @@ abstract class DesktopQuotes {
         issuerKey: PrivateKey,
         ca: Boolean = false,
         notBefore: Date = Date(now.time - day),
-        notAfter: Date = Date(now.time + 365 * day)
+        notAfter: Date = Date(now.time + 365 * day),
+        purpose: String? = null
     ): ByteArray {
         val builder = JcaX509v3CertificateBuilder(
             X500Name(issuer),
@@ -918,6 +1043,10 @@ abstract class DesktopQuotes {
             X500Name(subject),
             keys.public
         ).addExtension(Extension.basicConstraints, true, BasicConstraints(ca))
+        purpose?.let {
+            val usage = ExtendedKeyUsage(KeyPurposeId.getInstance(ASN1ObjectIdentifier(it)))
+            builder.addExtension(Extension.extendedKeyUsage, false, usage)
+        }
         val signer = JcaContentSignerBuilder("SHA256withECDSA").build(issuerKey)
         return JcaX509CertificateConverter().getCertificate(builder.build(signer)).encoded
     }
@@ -927,4 +1056,8 @@ abstract class DesktopQuotes {
     protected fun sha256(bytes: ByteArray): ByteArray = MessageDigest.getInstance("SHA-256").digest(bytes)
 
     protected fun hex(bytes: ByteArray): String = bytes.joinToString("") { "%02x".format(it) }
+
+    protected companion object {
+        const val EK_CERTIFICATE_PURPOSE = "2.23.133.8.1"
+    }
 }

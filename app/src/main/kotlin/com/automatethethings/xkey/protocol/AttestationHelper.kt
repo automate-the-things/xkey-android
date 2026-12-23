@@ -37,6 +37,7 @@ import java.security.PublicKey
 import java.security.SecureRandom
 import java.security.Signature
 import java.security.cert.CertificateFactory
+import java.security.cert.CertificateParsingException
 import java.security.cert.X509Certificate
 import java.security.interfaces.ECPublicKey
 import java.security.interfaces.RSAPublicKey
@@ -253,7 +254,7 @@ fun recordDesktopAttestation(
  */
 class DesktopAttestationEvidence(
     val format: String,
-    /** DER certificates, leaf (the attestation key) first. */
+    /** DER certificates: the attestation key's chain, leaf first, and any endorsement key certificate. */
     val certificateChain: List<ByteArray>,
     /** PCR index to value, as reported beside the quote (unsigned). */
     val platformPcrs: Map<Int, ByteArray>,
@@ -348,6 +349,12 @@ class TrustStoreAttestationAnchors(private val store: TrustStoreRepository) : De
  * 6. every certificate in the chain is in date and signed by the next;
  * 7. the chain ends at an anchor the phone trusts ([DesktopAttestationAnchors]).
  *
+ * The chain is the attestation key's: its certificate, then the CAs above it.
+ * A desktop also sends its TPM's endorsement key certificate when it can read
+ * it. That one issued nothing, so it is left out of the chain and takes no
+ * part in the verdict; on its own it verifies nothing. Any other certificate
+ * that is not the issuer of the one before it breaks the chain.
+ *
  * A software attestation, a missing quote or chain, or an unanchored chain is
  * [AttestationHelper.AttestationResult.NotVerified]; a malformed quote, wrong
  * nonce, bad signature, PCR mismatch or broken chain is a
@@ -360,6 +367,9 @@ class TrustStoreAttestationAnchors(private val store: TrustStoreRepository) : De
 object DesktopAttestationVerifier {
 
     private const val FORMAT_TPM2 = "tpm2"
+
+    /** tcg-kp-EKCertificate, the extended key usage of a TPM endorsement key certificate. */
+    private const val EK_CERTIFICATE_PURPOSE = "2.23.133.8.1"
 
     /** The hashes a bare quote signature may have been made with. */
     private val BARE_SIGNATURE_DIGESTS = listOf("SHA-256", "SHA-384", "SHA-512")
@@ -386,7 +396,10 @@ object DesktopAttestationVerifier {
         }
 
         return try {
-            val chain = parseChain(evidence.certificateChain)
+            val chain = parseChain(evidence.certificateChain).filterNot { it.isEndorsementKeyCertificate() }
+            if (chain.isEmpty()) {
+                return notVerified("the desktop sent only an endorsement key certificate, none for its attestation key")
+            }
             val attest = try {
                 TpmAttest.parse(evidence.quoteData)
             } catch (e: TpmQuoteException) {
@@ -399,11 +412,11 @@ object DesktopAttestationVerifier {
             checkPcrs(attest, evidence.platformPcrs, digestName)
             checkChain(chain, now)
 
-            when (val anchored = anchors.check(evidence.certificateChain)) {
+            when (val anchored = anchors.check(chain.map { it.encoded })) {
                 AnchorCheck.Anchored -> AttestationHelper.AttestationResult.Verified(
                     format = format,
                     pcrDigestHex = attest.pcrDigest.toHex(),
-                    deviceFingerprint = AttestedKeyFingerprint.hexOf(evidence.certificateChain.first())
+                    deviceFingerprint = AttestedKeyFingerprint.hexOf(chain.first().encoded)
                 )
                 is AnchorCheck.NotAnchored -> notVerified(anchored.reason)
             }
@@ -422,6 +435,18 @@ object DesktopAttestationVerifier {
             }
         }
     }
+
+    /**
+     * Whether this is a TPM endorsement key's own certificate: it carries the
+     * TCG key purpose for one and is not a CA. The endorsement key issues no
+     * certificate, so its certificate is part of no path here.
+     */
+    private fun X509Certificate.isEndorsementKeyCertificate(): Boolean = basicConstraints == -1 &&
+        try {
+            extendedKeyUsage?.contains(EK_CERTIFICATE_PURPOSE) == true
+        } catch (e: CertificateParsingException) {
+            false
+        }
 
     /** Each certificate in date and signed by the one after it. */
     private fun checkChain(chain: List<X509Certificate>, now: Date) {
