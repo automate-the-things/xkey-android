@@ -1,6 +1,6 @@
 # Verified media viewer architecture
 
-> **Status: REFERENCE** · Last verified: 2026-11-23
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > How `VerifiedMediaViewerActivity` finds a file's signatures, checks each signer, and shows the result over the image or video.
 
 The viewer is `ui/VerifiedMediaViewerActivity.kt`. Gallery and file manager
@@ -23,8 +23,8 @@ sequenceDiagram
     VMA->>VMA: Show the image (BitmapFactory) or play the video (ExoPlayer)
 
     VMA->>XMP: readSignatureFromUri(uri, mimeType)
-    Note over VMA: JPEG: EXIF UserComment block (in-band)
-    alt No in-band block
+    Note over XMP: JPEG: EXIF UserComment block (in-band)<br/>Otherwise the app's private signature store
+    alt No block
         VMA->>VMA: readSidecarBesideMedia(uri): "<name>.xkeysig" next to the file
     end
     alt Still nothing
@@ -34,7 +34,7 @@ sequenceDiagram
     VMA->>MH: contentHashMatchesUri(uri, contentHash, source)
     loop Each SignatureEntry
         VMA->>VMA: ContactDao.getByFingerprint(fp), or every KeyDao row when no contact
-        VMA->>SV: verify(entry, contentHashMatches, contact, localKeys)
+        VMA->>SV: verify(entry, storedContentHash, contentHashMatches, contact, localKeys)
         SV-->>VMA: Result(status, displayName, claimedName)
     end
     VMA-->>User: One row per signer on the overlay
@@ -43,18 +43,24 @@ sequenceDiagram
 
 ## Finding the signature block
 
-The viewer tries three places in order and stops at the first block it
-finds:
+The viewer tries four places in order and stops at the first block it
+finds. `XmpMetadataHelper.readSignatureFromUri` covers the first two.
 
-1. **In-band.** For a JPEG, `XmpMetadataHelper.readSignatureFromUri` reads
-   the EXIF `UserComment` from the stream and accepts it when it starts with
-   `XKEY_SIG:`.
-2. **Sidecar beside the file.** `readSidecarBesideMedia` opens
+1. **In-band.** For a JPEG, it reads the EXIF `UserComment` from the stream
+   and accepts it when it starts with `XKEY_SIG:`. The content is a JPEG when
+   its MIME type or its first three bytes say so (`MediaHasher.isJpeg`).
+2. **Private store.** It hashes the content with `AutoSignHash.contentHashUri`
+   and looks the hash up in `PrivateSignatureStore`, the app-private directory
+   `media-signatures`. The media signing service keeps a signature there when
+   it may not write to the media. A JPEG over 32 MiB is not looked up.
+3. **Sidecar beside the file.** `readSidecarBesideMedia` opens
    `<name>.xkeysig` next to the media. It can do this only for a `file://`
-   URI, or for a document URI whose provider gives the sibling an ID made by
-   adding `.xkeysig`. For any other URI, such as a `content://media/` URI from
-   a gallery, it finds nothing.
-3. **Temp copy.** The viewer copies the file to `cacheDir/verify_temp.<ext>`
+   URI, or for a document URI inside a granted tree
+   (`content://<authority>/tree/<id>/document/<id>`) whose provider gives the
+   sibling an ID made by adding `.xkeysig`. For any other URI, such as a
+   `content://media/` URI from a gallery or a document URI without a tree, it
+   finds nothing.
+4. **Temp copy.** The viewer copies the file to `cacheDir/verify_temp.<ext>`
    and calls `readSignature` on it, then deletes the copy. This reads the
    EXIF block of a JPEG by path. It cannot find a real sidecar, because it
    looks next to the temp copy.
@@ -69,15 +75,16 @@ same text.
 [file operations](../file-operations/architecture.md) uses the same function.
 
 1. The stored content hash must match the file
-   (`MediaHasher.contentHashMatchesUri`). An in-band block must match the
-   canonical hash. A sidecar found beside the file may match the canonical
+   (`MediaHasher.contentHashMatchesUri`). A block from the file itself or
+   from the private store must match the canonical hash. A sidecar found beside the file may match the canonical
    hash or the whole-file hash. If neither matches, every signer fails: the
    signatures cover other content.
 2. The public key comes from the contact whose fingerprint equals the
    entry's `keyFingerprint`. With no such contact, it comes from the local key
    whose public key DER hashes to that fingerprint. The signature is then
-   checked against it (`SignatureVerifier`): valid is verified, invalid is
-   failed.
+   checked against it (`SignatureVerifier.verifyEntry`): valid is verified,
+   invalid is failed. The algorithms checked are ES256, ES384, ES512, RS256,
+   RS384 and RS512. A signature with any other algorithm fails.
 3. A signer with no public key the phone holds is unknown, never verified. A
    local key row without public key material never matches, even when its
    key ID equals the fingerprint, because the fingerprint comes from the file
@@ -94,7 +101,7 @@ from the file (`SignerVerification.Result.displayName`):
 |---|---|---|
 | Verified or failed, contact matched | Contact name | Embedded name, if it differs |
 | Verified or failed, local key matched | Local key label | Embedded name, if it differs |
-| Unknown, or failed with no match | Embedded name, else the first 16 fingerprint characters | None |
+| Unknown, or failed with no match | Embedded name, else the first 16 fingerprint characters and `...` | None |
 
 A file signed by contact "Bob" that embeds signerName "Alice" shows a
 verified row for "Bob" with "Claims: Alice" under it
