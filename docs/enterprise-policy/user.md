@@ -1,6 +1,6 @@
 # Administrator guide
 
-> **Status: IN PROGRESS** · Last verified: 2026-12-23
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > How to deploy the app in an organization: managed configuration, the signed policy, the settings to know, backup and upgrades.
 
 The app takes its rules from one policy file signed by a security officer (SO).
@@ -70,19 +70,19 @@ Durations are strings of hours, minutes and seconds in that order, such as
 |---|---|---|
 | `phone_allow_tcp_transport` | boolean | `false` turns the TCP pairing server off and refuses to turn it on |
 | `phone_allow_native_usb` | boolean | `false` turns native USB off and refuses to turn it on |
-| `phone_allow_ble` | boolean | `false` stops Bluetooth LE advertising |
-| `phone_allowed_key_algorithms` | list of strings | Only these algorithms may be used for new keys. Case, `-` and `_` are ignored. An empty list allows none |
-| `phone_require_strongbox` | boolean | `true` refuses keys that are not made in StrongBox |
-| `phone_allow_key_export` | boolean | `false` refuses key export and the creation of exportable keys |
-| `phone_allowed_sharing_policies` | list of strings | Only these sharing policies may be used. `PRIVATE` is always allowed |
+| `phone_allow_ble` | boolean | `false` stops Bluetooth LE advertising and the Bluetooth LE server |
+| `phone_allowed_key_algorithms` | list of strings | New keys may use only these algorithms. Case, `-` and `_` are ignored. An empty list allows none |
+| `phone_require_strongbox` | boolean | `true` refuses to create a key outside StrongBox |
+| `phone_allow_key_export` | boolean | `false` refuses to export a key and to create an exportable key |
+| `phone_allowed_sharing_policies` | list of strings | A key may be given only these sharing policies. `PRIVATE` is always allowed |
 | `phone_allow_store_sync` | boolean | `false` refuses store sync |
-| `phone_allow_desktop_backup` | boolean | `false` refuses the desktop backup store |
+| `phone_allow_desktop_backup` | boolean | `false` refuses to store a desktop backup on the phone. A stored one can still be fetched |
 | `phone_trusted_boot_keys` | list of 64-digit hex strings | When set, even to an empty list, requires a locked bootloader. A phone with a self-signed operating system passes only if its boot key is listed |
 | `attestation_mode` | string | Any value other than `auto`, `software` or the empty string turns on "require full attestation" and "require trusted IDevID" |
 | `pairing_allow_unattestable_devices` | boolean | `false` turns "trust new devices" off |
 | `fido2_always_uv` | boolean | `true` forces user verification on |
 | `phone_attestation_biometric_policy` | string | `always`, `paired_devices_skip` or `never`, in any case. Any other value counts as `always` |
-| `phone_auth_time_window_max` | duration | Longest time one user verification may serve further operations. Below 30 seconds every operation is verified |
+| `phone_auth_time_window_max` | duration | Longest time one user verification may serve further operations. Below 30 seconds every operation is verified. Has no effect while user verification is not required, so set `fido2_always_uv` too |
 | `phone_max_idle_timeout` | duration, 1 to 60 minutes | Longest idle time before the app locks. A shorter user value stays |
 | `phone_lock_on_screen_off` | boolean | `true` makes the app lock when the screen turns off. `false` does not turn the user's setting off |
 | `phone_seal_timeout` | duration or `on_reboot` | Longest time without use before the app seals. Any value also seals the app after a reboot. Must not be shorter than `phone_max_idle_timeout` |
@@ -97,9 +97,9 @@ with `lock_` (boolean).
 A known field with the wrong type, or a `phone_` field the app does not know,
 makes the app refuse the whole policy. Other unknown fields are ignored.
 
-A policy covers the user's choice and does not overwrite it. In Settings a
-control that the policy decides is disabled and shows "Set by your
-organisation".
+A policy covers the user's choice and does not overwrite it. In Settings,
+a control for user verification, attestation, new devices, native USB or the TCP
+server that the policy decides is disabled and shows "Set by your organisation".
 
 ## Deliver a policy
 
@@ -111,6 +111,10 @@ organisation".
 With a pin set, the app accepts only the key that matches it. If the stored key
 does not match and `so_key` does, `so_key` replaces the stored key. To update
 the policy, set `so_policy` to a file with a higher `policy_serial`.
+
+After a policy with `next_so_key_spki` applies, set `so_key_pin` and `so_key` to
+the new key together with the next policy. Until then the pin names the old key,
+and managed configuration cannot deliver a policy signed with the new key.
 
 ### By file or QR code
 
@@ -124,9 +128,11 @@ come through managed configuration or from a paired desktop.
 
 ### From a paired desktop
 
-A paired desktop can send the policy with the `local.setPolicy` method. The
-first policy also needs the SO public key in `soKeySpki`; a phone that already
-has an SO key ignores it.
+A paired desktop can send the policy with the `local.setPolicy` method, with the
+text of the policy file in `envelope`. The first policy also needs the SO public
+key in `soKeySpki` (SubjectPublicKeyInfo, DER, in standard base64); a phone that
+already has an SO key ignores it. The phone answers a refused policy with
+`OPERATION_DENIED` and the text "Policy refused:" followed by the reason.
 
 ### When a policy is refused
 
@@ -169,7 +175,7 @@ These are the values before a user or a policy changes them.
 |---|---|---|
 | Native USB | off | `phone_allow_native_usb` |
 | TCP pairing server | off | `phone_allow_tcp_transport` |
-| Bluetooth LE | on, no user switch | `phone_allow_ble` |
+| Bluetooth LE | allowed, no setting | `phone_allow_ble` |
 | User verification | required, for each operation | `fido2_always_uv`, `phone_auth_time_window_max` |
 | Biometric for attestation | always | `phone_attestation_biometric_policy` |
 | Lock after idle time | 5 minutes (1 to 60) | `phone_max_idle_timeout` |
@@ -180,17 +186,47 @@ These are the values before a user or a policy changes them.
 | Require full attestation | off | `attestation_mode` |
 | Require trusted IDevID | off | `attestation_mode` |
 | Trust new devices | on | `pairing_allow_unattestable_devices` |
+| Credential provider | off | none |
+| Automatic trust store bootstrap | on | none |
+| SO PIN and user PIN | not set | none |
+| Failed PIN attempts before lockout | 5 | none |
+| First PIN lockout | 300 seconds, each later one doubles up to 24 hours | none |
 
 The TCP pairing server also stays stopped while USB debugging is off on the
-phone. [App lock](../app-lock/README.md) describes the lock and the seal, and
-[USB transport](../usb-transport/architecture.md) describes native USB.
+phone. [App lock](../app-lock/README.md) describes the lock and the seal,
+[USB transport](../usb-transport/architecture.md) native USB,
+[PIN](../pin/architecture.md) the PINs, and
+[trust store bootstrap](../trust-store-bootstrap/architecture.md) the bootstrap
+methods.
 
 ## Backup
 
 Android does not back up the app. Its manifest turns backup off, and its data
 extraction rules exclude all app data from cloud backup and from device-to-device
-transfer. A new phone starts empty: it has no keys, no pairings and no policy.
+transfer. After a reinstall or on a new phone the app starts empty, with no keys,
+no pairings, no settings and no policy.
+
+The app can hold encrypted backups that belong to a paired desktop, see
+[desktop backup store](../desktop-backup-store/architecture.md). They are not a
+backup of the phone, and they are deleted with the app's storage.
 
 ## App upgrades
 
-An upgrade installs over the existing app.
+The release build has the application ID `com.automatethethings.xkey` and needs
+Android 9 (API 28) or later. Android installs an upgrade over the app only if
+both are signed with the same key; see
+[release signing](../release-signing/architecture.md). The debug build has the
+application ID `com.automatethethings.xkey.debug` and is a separate app with
+separate data.
+
+The build file sets version code 1 and version name 1.0.0, and the release
+workflow does not change them, so these values do not tell two releases apart.
+
+An upgrade keeps the app's storage and its Android Keystore keys: keys,
+pairings, settings, the audit log, and the policy with its SO key and serial.
+The app moves its database to the new format when it first opens it. There is no
+move back to an older format, so an older app cannot open the database of a
+newer one that changed the format.
+
+After an upgrade the app opens locked and reads the managed configuration at its
+next start.
