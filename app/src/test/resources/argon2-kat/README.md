@@ -2,8 +2,8 @@
 
 `vectors.json` pins the exact bytes that xKey's Argon2id derivations produce,
 so that a change of Argon2 implementation cannot silently change a stored PIN
-hash or password-vault verifier. `Argon2KnownAnswerTest` and
-`PasswordVaultTest` read it.
+hash or password-vault verifier. `Argon2KnownAnswerTest`,
+`ExistingInstallUpgradeTest` and `PasswordVaultTest` read it.
 
 All vectors are Argon2id, version 1.3 (0x13). The PIN and vault vectors use
 the parameters `PinHasher` and `Argon2PassphraseHasher` use: 65536 KiB of

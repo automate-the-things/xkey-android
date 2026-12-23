@@ -52,9 +52,9 @@ import java.util.concurrent.atomic.AtomicReference
 /**
  * Unit tests for [PinManager].
  *
- * Uses [mockkObject] to mock the [PinHasher] singleton (which requires Signal
- * Argon2 JNI at runtime) and a mocked [PinSettingsRepository] for DataStore
- * persistence.
+ * Uses [mockkObject] to mock the [PinHasher] singleton (a real derivation is
+ * slow; [ExistingInstallUpgradeTest] runs them) and a mocked
+ * [PinSettingsRepository] for DataStore persistence.
  */
 class PinManagerTest {
 
