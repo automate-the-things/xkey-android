@@ -138,8 +138,11 @@ The rules the code enforces:
   request. A `pairing.confirm` whose `publicKeyHex` differs from the
   handshake's static key is refused with `-32017` and logged as
   `public_key_mismatch`.
-- With trusted computing on and `trustNewDevices` off, a new desktop is
-  refused with `-32017` before any dialog, on every transport; see
+- On a session that is already confirmed, `pairing.confirm` succeeds without
+  this check and changes nothing.
+- With trusted computing on and `trustNewDevices` off, or when the settings
+  cannot be read, a new desktop is refused with `-32017` before any dialog, on
+  every transport; see
   [trusted-computing-enrollment](../trusted-computing-enrollment/architecture.md).
 - The dialog shows the desktop's name, the first 16 hex characters of its
   static key and the short authentication string, the `NNNN-NNNN-NNNN`
