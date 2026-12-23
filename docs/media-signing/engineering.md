@@ -30,7 +30,9 @@ and signed at the same time. `onDestroy` cancels all of them.
 | Set size | When it passes 1000 entries, 500 are removed in iteration order. The set is hash-based, so these are not the oldest |
 
 The set lives in memory only. A restarted service can sign a URI again if
-`MediaStore` reports a change for it.
+`MediaStore` reports a change for it. The new block holds only the service's own
+`CREATOR` entry and replaces the old block, so co-signatures in the old block
+are lost.
 
 ## Hashing
 
