@@ -22,7 +22,8 @@ Nothing on the wire changes; Deny, or no one to ask, refuses the session.
 The one caller on main is device re-attestation in `DeviceDetailActivity`:
 when the desktop is not already connected and its BLE address is known, the
 phone opens a session, asks the desktop `remote.attestDevice` through
-`AttestationHelper`, disconnects, and records the result.
+`AttestationHelper`, disconnects, and verifies the answer before it says
+anything or records anything (see "Verifying the desktop's attestation").
 
 ## Components
 
@@ -39,7 +40,9 @@ Paths are relative to ``.
 | `XKeyGattService.phoneInitiatedRequestHandler` | `ble/XKeyGattService.kt` | Wraps `RequestHandler.handleRawRequest(request, binding, peerPublicKeyHex)`; null until the handler exists |
 | `RequestHandler.handleRawRequest` (3-argument form) | `protocol/Handler.kt` | Runs the request under a `CallerSession` with `served = false`, so attestation reads this session's binding and peer |
 | `DeviceDetailActivity.requestReattest` / `initiatePhoneConnection` / `sasConfirmation` | `ui/DeviceDetailActivity.kt` | The re-attest entry point that opens the session, and the SAS dialog it passes (`pairing_dialog_message_sas`, the text the accepted sessions show) |
-| `AttestationHelper.requestLaptopAttestation` | `protocol/AttestationHelper.kt` | Sends `remote.attestDevice` over the open `BleClient` |
+| `AttestationHelper.requestLaptopAttestation` | `protocol/AttestationHelper.kt` | Sends `remote.attestDevice` over the open `BleClient` and returns the verifier's outcome |
+| `DesktopAttestationVerifier` / `TrustStoreAttestationAnchors` / `attestPairedDesktop` / `recordDesktopAttestation` | `protocol/AttestationHelper.kt` | Checks the desktop's TPM quote and chain; anchors the chain in the phone's trust store; runs one attestation for the pairing current before it; records only a verified outcome |
+| `XKeyGattService.attestDesktop` | `ble/XKeyGattService.kt` | The same request and verification over a desktop session that is already connected |
 
 ## Wire methods and Android entry points
 
@@ -81,9 +84,62 @@ sequenceDiagram
     DDA->>AH: requestLaptopAttestation(client)
     AH->>Desk: remote.attestDevice
     Desk-->>AH: result
+    AH->>AH: DesktopAttestationVerifier.verify (quote, nonce, PCRs, chain, trust store)
+    AH-->>DDA: Verified, NotVerified or Failure
     DDA->>BC: disconnect()
-    DDA->>DDA: PairedDeviceRepository.updateDeviceAttestation (deviceFingerprint untouched)
+    DDA->>DDA: Verified only: PairedDeviceRepository.updateDeviceAttestation (deviceFingerprint untouched)
 ```
+
+## Verifying the desktop's attestation
+
+The desktop's `remote.attestDevice` result is its own account of itself until
+the phone checks it. The phone reports the desktop as verified, and records
+an attestation, only when all of these hold:
+
+1. `format` is `tpm2`;
+2. `quoteData` parses as a TPM-generated quote (TPM_GENERATED_VALUE, type
+   quote);
+3. the quote's signed extraData equals the nonce this phone sent (the echoed
+   `nonce` field is unsigned and only checked first to name a replay);
+4. `quoteSignature` verifies over `quoteData` under the key of the first
+   certificate in `certificateChain`, in TPMT_SIGNATURE or bare form;
+5. the quote selects one PCR bank, `platformPcrs` names exactly the PCRs it
+   selects, and their values hash to the quote's PCR digest;
+6. every certificate in the chain is in date, and every one of the attestation
+   key's path is signed by the next one;
+7. that path ends at a CA in the phone's own certificate trust store
+   (`TrustStoreRepository.verifyIDevIDChain`, the same anchors used for a
+   desktop's TPM endorsement and device identity certificates). Certificates
+   that reached the store by sync never anchor, so the desktop cannot supply
+   its own root; an empty store anchors nothing.
+
+The first certificate in `certificateChain` is the attestation key's, and no
+other takes its place; the CAs above it follow. One endorsement key
+certificate (extended key usage 2.23.133.8.1, not a CA) may end the chain. It
+must be in date, is no part of the path, and takes no other part in the
+verdict. Sent first, there is no attestation key certificate and the answer is
+"could not be verified"; anywhere else, or a second time, it breaks the chain.
+
+A `software` (or any non-`tpm2`) result, a result with no quote or no chain,
+and a chain that does not end at a trusted CA are shown as "could not be
+verified" with the reason. A malformed quote, a quote over another nonce, a
+bad signature, PCR values that do not match, and a broken or expired chain are
+failures. Neither is recorded, so neither refreshes the attestation time that
+key use can be gated on. The desktop's `bootStateVerified`, `securityLevel`
+and `bootHashHex` are claims and are never stored or shown as verified. On a
+verified quote the phone stores its own findings: the PCR digest the TPM
+signed, `hardware`, and `bootStateVerified` false, since a quote proves which
+measurements the TPM holds, not that they are a known-good boot. The
+paired device's `deviceFingerprint` is never touched.
+
+Both paths, the session the phone opens and one already connected, attest and
+record through `attestPairedDesktop`. It reads the desktop's pairing
+generation before the challenge is sent, and `updateDeviceAttestation`
+compares it under the store lock with the write. An answer that arrives after
+the desktop was removed, or removed and paired again, stores nothing and is a
+failure. So is a verified answer the pairing store throws on: the reason says
+the attestation could not be stored, not that the connection failed. When the
+generation cannot be read, no challenge is sent.
 
 ## Errors and refusals
 
@@ -105,6 +161,8 @@ sequenceDiagram
   `PairingConfirmationCallback`, fails `connect` with a `BleClientException`
   and disconnects; the desktop's requests on that session are never served or
   answered, `sendRequest` refuses, and the re-attest flow records nothing.
+- A desktop attestation that is not verified, or fails, is shown with its
+  reason and records nothing (see "Verifying the desktop's attestation").
 - The SAS prompt runs under the connection's own job and outside
   `stateMutex`: the link dropping, `disconnect()` or `destroy()` ends a prompt
   that is still open, without waiting for the user, and `connect` returns

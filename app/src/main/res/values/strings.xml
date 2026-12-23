@@ -382,6 +382,7 @@
     <string name="device_reattest_in_progress">Requesting device attestation…</string>
     <string name="device_reattest_success">Device attestation verified successfully</string>
     <string name="device_reattest_failed">Device attestation failed</string>
+    <string name="device_reattest_not_verified">Device answered, but its attestation could not be verified: %1$s</string>
     <string name="device_require_attest_key_use">Require attestation for key use</string>
     <string name="device_require_attest_key_attest">Require attestation for key attestation</string>
     <string name="device_grace_period_label">Grace Period</string>

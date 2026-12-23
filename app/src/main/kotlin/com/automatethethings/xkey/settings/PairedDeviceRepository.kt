@@ -18,6 +18,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.util.Base64
 import android.util.Log
+import androidx.annotation.VisibleForTesting
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 import com.automatethethings.xkey.audit.AuditLogger
@@ -64,7 +65,9 @@ data class PairedDeviceData(
     val idevidVerifiedAt: Long? = null,              // When IDevID was verified
     val idevidTrustLevel: String? = null,            // "android-ca", "external-ca", "untrusted"
     val idevidSubjectDN: String? = null,             // Certificate subject DN
-    val idevidNotAfter: Long? = null                 // Certificate expiry timestamp
+    val idevidNotAfter: Long? = null,                // Certificate expiry timestamp
+    // The check an attestation above passed; an older one is dropped on load
+    val attestationVersion: Int = CURRENT_ATTESTATION_VERSION
 ) {
     /**
      * Returns true if this device has a verified IDevID certificate.
@@ -90,6 +93,7 @@ data class PairedDeviceData(
             bootHashHex?.let { put("bootHashHex", it) }
             put("bootStateVerified", bootStateVerified)
             securityLevel?.let { put("securityLevel", it) }
+            put("attestationVersion", attestationVersion)
             deviceFingerprint?.let { put("deviceFingerprint", it) }
             put("requireAttestationForKeyUse", requireAttestationForKeyUse)
             put("requireAttestationForKeyAttestation", requireAttestationForKeyAttestation)
@@ -149,6 +153,7 @@ data class PairedDeviceData(
         if (idevidTrustLevel != other.idevidTrustLevel) return false
         if (idevidSubjectDN != other.idevidSubjectDN) return false
         if (idevidNotAfter != other.idevidNotAfter) return false
+        if (attestationVersion != other.attestationVersion) return false
 
         return true
     }
@@ -176,11 +181,28 @@ data class PairedDeviceData(
         result = 31 * result + (idevidTrustLevel?.hashCode() ?: 0)
         result = 31 * result + (idevidSubjectDN?.hashCode() ?: 0)
         result = 31 * result + (idevidNotAfter?.hashCode() ?: 0)
+        result = 31 * result + attestationVersion
         return result
     }
 
     companion object {
+        /**
+         * The attestation check in force. Version 1 is the first that checks
+         * the quote and its certificates; records without a version predate it.
+         * Raise it when the check becomes stricter: a record of an older
+         * version loses its attestation on load, and the desktop attests again.
+         */
+        const val CURRENT_ATTESTATION_VERSION = 1
+
+        /**
+         * Reads a stored record. An attestation recorded by an older check is
+         * dropped (time, boot hash, boot state and security level); the pairing,
+         * its settings and [PairedDeviceData.deviceFingerprint] stay.
+         */
         fun fromJson(obj: JSONObject): PairedDeviceData {
+            val attestationVersion = obj.optInt("attestationVersion", 0)
+            val attested = attestationVersion >= CURRENT_ATTESTATION_VERSION
+
             // Parse IDevID certificate chain if present
             val chainArray = obj.optJSONArray("idevidCertificateChain")
             val chain: List<ByteArray>? = if (chainArray != null) {
@@ -204,10 +226,14 @@ data class PairedDeviceData(
                 deviceName = obj.getString("deviceName"),
                 pairedAt = obj.getLong("pairedAt"),
                 bleAddress = obj.getStringOrNull("bleAddress"),
-                lastAttestationTime = if (obj.has("lastAttestationTime")) obj.getLong("lastAttestationTime") else null,
-                bootHashHex = obj.getStringOrNull("bootHashHex"),
-                bootStateVerified = obj.optBoolean("bootStateVerified", false),
-                securityLevel = obj.getStringOrNull("securityLevel"),
+                lastAttestationTime = if (attested && obj.has("lastAttestationTime")) {
+                    obj.getLong("lastAttestationTime")
+                } else {
+                    null
+                },
+                bootHashHex = if (attested) obj.getStringOrNull("bootHashHex") else null,
+                bootStateVerified = attested && obj.optBoolean("bootStateVerified", false),
+                securityLevel = if (attested) obj.getStringOrNull("securityLevel") else null,
                 deviceFingerprint = obj.getStringOrNull("deviceFingerprint"),
                 requireAttestationForKeyUse = obj.optBoolean("requireAttestationForKeyUse", false),
                 requireAttestationForKeyAttestation = obj.optBoolean("requireAttestationForKeyAttestation", true),
@@ -219,7 +245,9 @@ data class PairedDeviceData(
                 idevidVerifiedAt = if (obj.has("idevidVerifiedAt")) obj.getLong("idevidVerifiedAt") else null,
                 idevidTrustLevel = obj.getStringOrNull("idevidTrustLevel"),
                 idevidSubjectDN = obj.getStringOrNull("idevidSubjectDN"),
-                idevidNotAfter = if (obj.has("idevidNotAfter")) obj.getLong("idevidNotAfter") else null
+                idevidNotAfter = if (obj.has("idevidNotAfter")) obj.getLong("idevidNotAfter") else null,
+                // With the older attestation gone, the record meets the current version
+                attestationVersion = maxOf(attestationVersion, CURRENT_ATTESTATION_VERSION)
             )
         }
     }
@@ -417,21 +445,33 @@ class PairedDeviceRepository internal constructor(private val prefs: SharedPrefe
         }
     }
 
+    /**
+     * Records an attestation the current check verified, for the pairing
+     * generation [pairing] that [pairingGeneration] gave before the desktop
+     * was asked. A key removed and paired again in between has another
+     * generation, and the new pairing does not get the old one's attestation.
+     *
+     * @return whether a record was changed: false when [pairing] is null or is
+     *     not the current pairing of [publicKeyHex]
+     */
     fun updateDeviceAttestation(
         publicKeyHex: String,
+        pairing: Long?,
         bootHashHex: String,
         securityLevel: String,
         bootStateVerified: Boolean,
         deviceFingerprint: String? = null
-    ) = synchronized(storeLock) {
+    ): Boolean = synchronized(storeLock) {
         val devices = storedDevices().toMutableList()
         val idx = devices.indexOfFirst { it.publicKeyHex == publicKeyHex }
-        if (idx >= 0) {
+        val found = idx >= 0 && pairing != null && currentPairing(publicKeyHex) == pairing
+        if (found) {
             devices[idx] = devices[idx].copy(
                 lastAttestationTime = System.currentTimeMillis(),
                 bootHashHex = bootHashHex,
                 securityLevel = securityLevel,
                 bootStateVerified = bootStateVerified,
+                attestationVersion = PairedDeviceData.CURRENT_ATTESTATION_VERSION,
                 // The reconnect binding is the phone's OWN attested-key SPKI,
                 // captured at pairing (see updateDeviceFingerprint). A null here
                 // preserves it: verifying the PEER's attestation (`remote.attestDevice`)
@@ -440,6 +480,24 @@ class PairedDeviceRepository internal constructor(private val prefs: SharedPrefe
             )
             saveDevices(devices)
         }
+        found
+    }
+
+    /**
+     * [updateDeviceAttestation] for whatever pairing is current: device tests
+     * seed an attested device with it. The app names the pairing it asked.
+     */
+    @VisibleForTesting(otherwise = VisibleForTesting.NONE)
+    fun updateDeviceAttestation(
+        publicKeyHex: String,
+        bootHashHex: String,
+        securityLevel: String,
+        bootStateVerified: Boolean,
+        deviceFingerprint: String? = null
+    ): Boolean = synchronized(storeLock) {
+        updateDeviceAttestation(
+            publicKeyHex, pairingGeneration(publicKeyHex), bootHashHex, securityLevel, bootStateVerified, deviceFingerprint
+        )
     }
 
     /**

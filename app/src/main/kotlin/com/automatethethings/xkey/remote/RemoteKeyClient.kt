@@ -397,7 +397,7 @@ class RemoteKeyClient(
         val response = sendRequest(MethodNames.REMOTE_ATTEST_DEVICE, params.toJson())
         val result = RemoteAttestDeviceResult.fromJson(response.result!!)
 
-        verifyDeviceAttestationResult(result, nonce)
+        requireWellFormedDeviceAttestation(result, nonce)
 
         return result
     }
@@ -624,17 +624,16 @@ class RemoteKeyClient(
     }
 
     /**
-     * Verifies basic integrity of a device attestation result from the laptop.
+     * Checks that a device attestation answer is well formed and echoes the
+     * nonce. This verifies nothing the laptop claims: the quote and its
+     * certificates are checked by the caller. The certificate chain is optional
+     * for software-only laptops.
      *
-     * Device attestation is simpler than key attestation - it verifies nonce
-     * freshness and validates the format. Certificate chain is optional for
-     * software-only laptops.
-     *
-     * @param result The device attestation result to verify.
+     * @param result The device attestation answer to check.
      * @param expectedNonce The nonce that was sent in the request.
-     * @throws ProtocolException if verification fails.
+     * @throws ProtocolException if the answer is malformed or answers another request.
      */
-    private fun verifyDeviceAttestationResult(result: RemoteAttestDeviceResult, expectedNonce: String) {
+    private fun requireWellFormedDeviceAttestation(result: RemoteAttestDeviceResult, expectedNonce: String) {
         // 1. Nonce freshness: the echoed nonce must match what we sent
         if (result.nonce != expectedNonce) {
             throw ProtocolException(
@@ -661,7 +660,7 @@ class RemoteKeyClient(
             )
         }
 
-        Log.d(TAG, "Device attestation verified: format=$format, securityLevel=$securityLevel")
+        Log.d(TAG, "Device attestation answer accepted for checking")
     }
 }
 

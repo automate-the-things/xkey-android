@@ -81,6 +81,7 @@ Release-readiness checklist for [Dev complete](../../milestone/23), done; none o
 - **maintenance** — standing row for dependency updates and CI configuration; never gates a release (owner decision 1234) — [#317](../../issues/317)
 - **trusted-computing-enrollment** — Android initiators for the TCG IDevID, credential-activation and quote methods of the go-xkms pairing wire contract — [#459](../../issues/459), PR #595 — in progress
 - **password-vault-rpcs** — password store and seal store RPCs handled; the desktop-sent `Password*`/`SealStore*` handlers shipped in PR #42 (#12); the USB PasswordVault verbs wait on go-xkms serving them — [#55](../../issues/55), PR #574, PR #575 — in progress
+- **desktop-attestation-verify** — the desktop's TPM quote, nonce, PCR values and certificate chain checked against the phone's own trust store before the phone reports or records it as verified — [#663](../../issues/663) — in progress
 
 ## Next
 

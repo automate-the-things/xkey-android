@@ -22,9 +22,11 @@ import org.json.JSONObject
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.IOException
+import java.security.GeneralSecurityException
 import java.security.KeyStore
 import java.security.MessageDigest
 import java.security.cert.CertPathValidator
+import java.security.cert.CertificateException
 import java.security.cert.CertificateFactory
 import java.security.cert.PKIXParameters
 import java.security.cert.TrustAnchor
@@ -196,7 +198,55 @@ public class TrustStoreRepository(
         }
 
     /**
-     * Verify an IDevID certificate chain.
+     * Whether [cert] may anchor a chain: a CA that may sign certificates and is
+     * valid now. The path validator never checks an anchor's own dates, and not
+     * every provider checks its extensions, so the store decides here.
+     */
+    private fun canAnchor(cert: X509Certificate): Boolean {
+        if (cert.basicConstraints < 0) return false
+        val keyUsage = cert.keyUsage
+        if (keyUsage != null && !keyUsage[KEY_USAGE_CERT_SIGN]) return false
+        return try {
+            cert.checkValidity()
+            true
+        } catch (e: CertificateException) {
+            false
+        }
+    }
+
+    /**
+     * The path to validate below [anchors] for the sent chain [certs].
+     *
+     * The validator looks for the anchor that issued the last certificate, so
+     * a trusted intermediate that is itself sent last must not be in the path.
+     * It is dropped when it is one of the anchors, byte for byte. A last
+     * certificate that an anchor did issue, as every root did itself, validates
+     * where it is and stays, with its extensions checked. The path is never
+     * emptied.
+     */
+    private fun pathBelowAnchor(
+        certs: List<X509Certificate>,
+        anchors: List<X509Certificate>
+    ): List<X509Certificate> {
+        val last = certs.last()
+        if (certs.size == 1 || anchors.none { it.encoded.contentEquals(last.encoded) }) return certs
+        return if (anchors.any { issued(it, last) }) certs else certs.dropLast(1)
+    }
+
+    /** Whether [issuer] is the certificate [cert] names as its issuer and signed it. */
+    private fun issued(issuer: X509Certificate, cert: X509Certificate): Boolean =
+        issuer.subjectX500Principal == cert.issuerX500Principal &&
+            try {
+                cert.verify(issuer.publicKey)
+                true
+            } catch (e: GeneralSecurityException) {
+                false
+            }
+
+    /**
+     * Verify an IDevID certificate chain. A stored certificate anchors it only
+     * when [canAnchor] accepts it; with no such certificate the result is
+     * [VerificationResult.NoTrustAnchors].
      *
      * @param chain List of DER-encoded certificates (leaf first, root last)
      * @return VerificationResult indicating validity
@@ -228,10 +278,10 @@ public class TrustStoreRepository(
             val trustAnchors = trustedCAs.mapNotNull { trustedCA ->
                 try {
                     val certFile = getCertificateFile(trustedCA.fingerprint)
-                    val cert = certFactory.generateCertificate(
-                        certFile.inputStream()
-                    ) as X509Certificate
-                    TrustAnchor(cert, null)
+                    val cert = certFile.inputStream().use {
+                        certFactory.generateCertificate(it)
+                    } as X509Certificate
+                    if (canAnchor(cert)) TrustAnchor(cert, null) else null
                 } catch (e: Exception) {
                     null
                 }
@@ -246,7 +296,9 @@ public class TrustStoreRepository(
                     isRevocationEnabled = false
                 }
 
-                val certPath = certFactory.generateCertPath(certs)
+                val certPath = certFactory.generateCertPath(
+                    pathBelowAnchor(certs, trustAnchors.map { it.trustedCert })
+                )
                 CertPathValidator.getInstance("PKIX").validate(certPath, pkixParams)
 
                 VerificationResult.Valid(determineTrustLevel(certs))
@@ -688,6 +740,9 @@ public class TrustStoreRepository(
 
         /** Source of a certificate a paired desktop sent through sync; never a trust anchor. */
         const val SOURCE_SYNC = "sync"
+
+        /** The keyCertSign bit of [X509Certificate.getKeyUsage]. */
+        const val KEY_USAGE_CERT_SIGN = 5
 
         fun isSyncedSource(source: String?): Boolean =
             source == SOURCE_SYNC || source?.startsWith("$SOURCE_SYNC:") == true
