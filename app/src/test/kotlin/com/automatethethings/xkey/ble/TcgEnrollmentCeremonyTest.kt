@@ -41,6 +41,7 @@ import com.automatethethings.xkey.testing.releaseMocks
 import com.automatethethings.xkey.truststore.IDevIDVerificationResult
 import com.automatethethings.xkey.truststore.IDevIDVerifier
 import io.mockk.Runs
+import io.mockk.clearMocks
 import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.just
@@ -59,6 +60,7 @@ import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Before
@@ -382,6 +384,99 @@ class TcgEnrollmentCeremonyTest {
                 deviceId = any(), deviceName = any(), refusalCase = any(), detail = any()
             )
         }
+    }
+
+    /** Runs [ceremony], which must fail with an [IllegalStateException], and returns that failure. */
+    private fun failureOf(ceremony: TcgEnrollmentCeremony): IllegalStateException =
+        assertThrows(IllegalStateException::class.java) {
+            runBlocking { ceremony.run(DEVICE_KEY, DEVICE_NAME) }
+        }
+
+    /** The refusal is audited once and handed to the store once. */
+    private fun assertRefusedOnce(detail: String) {
+        verify(exactly = 1) {
+            AuditLogger.logDeviceEnrollmentRefused(
+                deviceId = DEVICE_KEY, deviceName = DEVICE_NAME, refusalCase = any(),
+                detail = match { it.contains(detail) }
+            )
+        }
+        verify(exactly = 1) {
+            enrolledRepo.recordRefusal(match { it.deviceId == DEVICE_KEY && it.refusal.detail.contains(detail) })
+        }
+    }
+
+    @Test
+    fun `an enrolled record that cannot be removed does not cost the refusal or the unpairing`() {
+        every {
+            pairedRepo.updateDeviceIDevID(any(), any(), any(), any(), any(), any())
+        } throws IllegalStateException("store unavailable")
+        every { enrolledRepo.removeDevice(any()) } throws SecurityException("devices unreadable")
+
+        val failure = failureOf(ceremony(SoftwareTpm(), onboardingRequired = true))
+
+        assertEquals("store unavailable", failure.message)
+        assertRefusedOnce("store unavailable")
+        verify(exactly = 1) { pairedRepo.removeDevice(DEVICE_KEY) }
+    }
+
+    @Test
+    fun `with onboarding required an enrollment that cannot be stored is refused and unpaired`() {
+        every { enrolledRepo.enroll(any()) } throws IllegalStateException("devices unreadable")
+
+        val failure = failureOf(ceremony(SoftwareTpm(), onboardingRequired = true))
+
+        assertEquals("devices unreadable", failure.message)
+        assertRefusedOnce("devices unreadable")
+        // enroll stored nothing, so there is no record to remove.
+        verify(exactly = 0) { enrolledRepo.removeDevice(any()) }
+        verify(exactly = 1) { pairedRepo.removeDevice(DEVICE_KEY) }
+    }
+
+    @Test
+    fun `a refusal that cannot be stored still ends enrollment as a refusal, audited once`() {
+        every { enrolledRepo.recordRefusal(any()) } throws SecurityException("refusals unreadable")
+
+        for (onboardingRequired in listOf(false, true)) {
+            clearMocks(pairedRepo, answers = false)
+            clearMocks(enrolledRepo, answers = false)
+            clearMocks(AuditLogger, answers = false)
+
+            val refused = assertThrows(EnrollmentRefusedException::class.java) {
+                runBlocking {
+                    ceremony(SoftwareTpm(), stored = false, onboardingRequired = onboardingRequired)
+                        .run(DEVICE_KEY, DEVICE_NAME)
+                }
+            }
+
+            assertTrue(refused.refusal.detail, refused.refusal.detail.contains("did not store"))
+            verify(exactly = 1) {
+                AuditLogger.logDeviceEnrollmentRefused(
+                    deviceId = any(), deviceName = any(), refusalCase = any(), detail = any()
+                )
+            }
+            assertRefusedOnce("did not store")
+            verify(exactly = if (onboardingRequired) 1 else 0) { pairedRepo.removeDevice(DEVICE_KEY) }
+        }
+    }
+
+    @Test
+    fun `a desktop that cannot be unpaired does not replace the ceremony's own failure`() {
+        val unpairing = SecurityException("paired devices unreadable")
+        every { pairedRepo.removeDevice(any()) } throws unpairing
+
+        val refused = assertThrows(EnrollmentRefusedException::class.java) {
+            runBlocking {
+                ceremony(SoftwareTpm(), stored = false, onboardingRequired = true).run(DEVICE_KEY, DEVICE_NAME)
+            }
+        }
+        assertEquals(listOf<Throwable>(unpairing), refused.suppressed.toList())
+
+        every {
+            pairedRepo.updateDeviceIDevID(any(), any(), any(), any(), any(), any())
+        } throws IllegalStateException("store unavailable")
+        val failure = failureOf(ceremony(SoftwareTpm(), onboardingRequired = true))
+        assertEquals("store unavailable", failure.message)
+        assertEquals(listOf<Throwable>(unpairing), failure.suppressed.toList())
     }
 
     @Test
