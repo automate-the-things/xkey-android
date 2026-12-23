@@ -98,6 +98,9 @@ class VaultFactorRecord internal constructor(
 
         private const val KEY_CHECK_SIZE = 32
 
+        /** An RSA challenge is as long as the modulus, which the record does not hold. */
+        private const val MIN_RSA_CHALLENGE_SIZE = VaultKeySeal.MIN_RSA_BITS / 8
+
         /** The costs [PinHasher.derive] runs, the only ones a record may name. */
         private val ARGON_COSTS = mapOf("argon_time" to 3, "argon_memory_kib" to 65536, "argon_threads" to 4)
 
@@ -137,23 +140,39 @@ class VaultFactorRecord internal constructor(
             )
         }
 
-        private fun factorKey(json: JSONObject) = VaultFactorKey(
-            fingerprint = json.required("key_fingerprint")
-                .also { if (!FINGERPRINT.matches(it)) throw malformed("key_fingerprint") },
-            algorithm = json.required("key_algorithm").also {
-                if (it != VaultKeySeal.ALGORITHM_ECDH && it != VaultKeySeal.ALGORITHM_RSA) {
-                    throw malformed("key_algorithm")
-                }
-            },
-            challenge = json.bytes("key_challenge"),
-            check = json.bytes("key_check", KEY_CHECK_SIZE),
-            ref = try {
-                VaultKeyRef.fromField(json)
-            } catch (e: VaultCredentialInvalidException) {
-                throw malformed(VaultKeyRef.FIELD)
-            },
-            certificateSubject = json.optional("certificate_subject")
-        )
+        private fun factorKey(json: JSONObject): VaultFactorKey {
+            val algorithm = json.required("key_algorithm")
+            val challenge = json.bytes("key_challenge")
+            when (algorithm) {
+                VaultKeySeal.ALGORITHM_ECDH -> if (!isEphemeralKey(challenge)) throw malformed("key_challenge")
+                VaultKeySeal.ALGORITHM_RSA -> if (challenge.size < MIN_RSA_CHALLENGE_SIZE) throw malformed("key_challenge")
+                else -> throw malformed("key_algorithm")
+            }
+            return VaultFactorKey(
+                fingerprint = json.required("key_fingerprint")
+                    .also { if (!FINGERPRINT.matches(it)) throw malformed("key_fingerprint") },
+                algorithm = algorithm,
+                challenge = challenge,
+                check = json.bytes("key_check", KEY_CHECK_SIZE),
+                ref = try {
+                    VaultKeyRef.fromField(json)
+                } catch (e: VaultCredentialInvalidException) {
+                    throw malformed(VaultKeyRef.FIELD)
+                },
+                certificateSubject = json.optional("certificate_subject")
+            )
+        }
+
+        /**
+         * Whether [challenge] is an EC public key the seal could have made.
+         * Whether it is on the enrolled key's curve is not known here: the
+         * record names that key by its fingerprint only.
+         */
+        private fun isEphemeralKey(challenge: ByteArray): Boolean = try {
+            VaultKeySeal.parsePublicKey(challenge).algorithm == VaultKeySeal.ALGORITHM_ECDH
+        } catch (e: VaultCredentialInvalidException) {
+            false
+        }
 
         private fun base64(bytes: ByteArray): String = Base64.getEncoder().encodeToString(bytes)
 
@@ -292,14 +311,18 @@ class VaultKeyring(
      * caller's to zero.
      *
      * @throws VaultCredentialInvalidException if the credential cannot be
-     *   enrolled: a passkey, an unlock body, a `certificate` factor without a
-     *   certificate, or a key [VaultKeySeal.parsePublicKey] refuses.
+     *   enrolled: a passkey, an unlock body, a passphrase under
+     *   [PasswordVaultCredential.MIN_PASSPHRASE_BYTES], a `certificate` factor
+     *   without a certificate, or a key [VaultKeySeal.parsePublicKey] refuses.
      */
     suspend fun wrap(dek: ByteArray, credential: PasswordVaultCredential): VaultFactorRecord =
         withContext(derivation) {
             when (credential) {
-                is PasswordVaultCredential.Passphrase -> newRecord(dek, credential.factor, credential.label) { salt ->
-                    PinHasher.derive(credential.passphraseBytes, salt, PASSPHRASE_DERIVATION)
+                is PasswordVaultCredential.Passphrase -> {
+                    PasswordVaultCredential.requirePassphraseLength(credential.passphraseBytes)
+                    newRecord(dek, credential.factor, credential.label) { salt ->
+                        PinHasher.derive(credential.passphraseBytes, salt, PASSPHRASE_DERIVATION)
+                    }
                 }
                 is PasswordVaultCredential.Key -> wrapKey(dek, credential)
                 is PasswordVaultCredential.Passkey -> throw passkeyRefused()

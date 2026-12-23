@@ -413,6 +413,9 @@ class PasswordVault(
      *
      * Not reachable over any transport yet: the vault enroll verb is go-xkms'
      * to send (issue #15's remaining scope).
+     *
+     * @throws VaultCredentialInvalidException if [passphrase] is empty or
+     *   under [PasswordVaultCredential.MIN_PASSPHRASE_BYTES].
      */
     suspend fun enrollPassphrase(
         passphrase: String,
@@ -420,6 +423,12 @@ class PasswordVault(
         now: Long = System.currentTimeMillis()
     ): PasswordVaultFactorRecord = mutex.withLock {
         if (passphrase.isEmpty()) throw VaultCredentialInvalidException("passphrase is required")
+        val bytes = passphrase.toByteArray(Charsets.UTF_8)
+        try {
+            PasswordVaultCredential.requirePassphraseLength(bytes)
+        } finally {
+            bytes.fill(0)
+        }
         val salt = ByteArray(SALT_LENGTH).also { random.nextBytes(it) }
         val record = PasswordVaultFactorRecord(
             id = UUID.randomUUID().toString(),

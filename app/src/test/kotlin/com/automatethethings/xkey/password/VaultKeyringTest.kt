@@ -478,6 +478,69 @@ class VaultKeyringTest {
     }
 
     @Test
+    fun `a challenge its key's algorithm cannot have made is unreadable`() = runBlocking {
+        fun challenge(bytes: ByteArray) = "key_challenge" to Base64.getEncoder().encodeToString(bytes)
+        val ecdh = keyring().wrap(dek, enrollment("piv", publicKey = EC.public.encoded))
+        assertUnreadable(
+            ecdh,
+            listOf(
+                challenge(ByteArray(91) { 7 }),
+                challenge(RSA.public.encoded),
+                challenge(checkNotNull(ecdh.key).challenge + 0.toByte()),
+                "key_algorithm" to VaultKeySeal.ALGORITHM_RSA
+            )
+        )
+        val rsa = keyring().wrap(dek, enrollment("tpm", publicKey = RSA.public.encoded))
+        assertUnreadable(
+            rsa,
+            listOf(challenge(ByteArray(255) { 7 }), "key_algorithm" to VaultKeySeal.ALGORITHM_ECDH)
+        )
+    }
+
+    @Test
+    fun `the records of every kind of key load`() = runBlocking {
+        val pairs = listOf("secp256r1", "secp384r1", "secp521r1").map { curve ->
+            KeyPairGenerator.getInstance("EC").apply { initialize(ECGenParameterSpec(curve)) }.generateKeyPair()
+        } + RSA
+        val ids = pairs.map { pair ->
+            keyring().run { wrap(dek, enrollment("piv", publicKey = pair.public.encoded)).also { put(it) }.id }
+        }
+
+        assertEquals(ids.toSet(), keyring().list().map { it.id }.toSet())
+    }
+
+    @Test
+    fun `a passphrase under the minimum is refused before any derivation`() = runBlocking {
+        fun credential(text: String) = PasswordVaultCredential.Passphrase(text.toByteArray())
+        var derivations = 0
+        val generate = PinHasher.generator
+        try {
+            PinHasher.generator = { _, input, out ->
+                derivations++
+                input.copyInto(out)
+            }
+            val short = fixtureSecret(1).take(7)
+            val refusal = refused<VaultCredentialInvalidException> { keyring().wrap(dek, credential(short)) }
+            assertEquals("passphrase must be at least 8 UTF-8 bytes", refusal.message)
+            assertEquals(0, derivations)
+
+            // Bytes count, not characters.
+            for (text in listOf(fixtureSecret(1).take(8), "é".repeat(4))) {
+                val record = keyring().wrap(dek, credential(text))
+                assertArrayEquals(dek, keyring().unwrap(record, credential(text)))
+            }
+            assertEquals(4, derivations)
+            val record = keyring().wrap(dek, passphrase(1))
+            refused<VaultCredentialRejectedException>("an unlock has no minimum") {
+                keyring().unwrap(record, credential(short))
+            }
+        } finally {
+            PinHasher.generator = generate
+        }
+        Unit
+    }
+
+    @Test
     fun `a file that is not a whole record under its own name is unreadable`() = runBlocking {
         val record = keyring().wrapRecovery(dek, ByteArray(32))
         keyring().put(record)

@@ -177,13 +177,21 @@ sealed class PasswordVaultCredential {
                 throw VaultCredentialInvalidException("passphrase is required")
             }
             val bytes = passphrase.toByteArray(Charsets.UTF_8)
-            if (enrolling && bytes.size < MIN_PASSPHRASE_BYTES) {
-                bytes.fill(0)
-                throw VaultCredentialInvalidException(
-                    "passphrase must be at least $MIN_PASSPHRASE_BYTES UTF-8 bytes"
-                )
-            }
+            if (enrolling) zeroOnRefusal(bytes) { requirePassphraseLength(bytes) }
             return Passphrase(bytes, label)
+        }
+
+        /**
+         * Refuses to enroll a [passphrase], in UTF-8, shorter than
+         * [MIN_PASSPHRASE_BYTES]. For every enrollment, before any derivation;
+         * an unlock has no minimum.
+         *
+         * @throws VaultCredentialInvalidException if it is too short.
+         */
+        internal fun requirePassphraseLength(passphrase: ByteArray) {
+            if (passphrase.size < MIN_PASSPHRASE_BYTES) {
+                throw VaultCredentialInvalidException("passphrase must be at least $MIN_PASSPHRASE_BYTES UTF-8 bytes")
+            }
         }
 
         private fun passkey(params: JSONObject, enrolling: Boolean, label: String?): Passkey {

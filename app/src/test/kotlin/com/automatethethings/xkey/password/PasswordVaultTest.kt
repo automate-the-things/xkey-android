@@ -225,6 +225,27 @@ class PasswordVaultTest {
     }
 
     @Test
+    fun `a passphrase under the minimum is not enrolled, and is not hashed`() = runTest {
+        val store = InMemoryFactorStore()
+        val vault = vault(store)
+
+        val refusals = listOf("", fixtureSecret(1).take(7)).map { short ->
+            runCatching { vault.enrollPassphrase(short) }.exceptionOrNull()
+        }
+
+        assertEquals(
+            listOf("passphrase is required", "passphrase must be at least 8 UTF-8 bytes"),
+            refusals.map { (it as? VaultCredentialInvalidException)?.message }
+        )
+        assertEquals(0, hashes)
+        assertTrue(store.list().isEmpty())
+
+        // Bytes count, not characters.
+        for (text in listOf(fixtureSecret(1).take(8), "é".repeat(4))) vault.enrollPassphrase(text)
+        assertEquals(2, store.list().size)
+    }
+
+    @Test
     fun `a stored Argon2id verifier from the known-answer vector unlocks with the real hasher`() = runTest {
         val v = Argon2KatVectors.ofKind("passphrase").single()
         val store = InMemoryFactorStore().apply {
