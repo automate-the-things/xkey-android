@@ -19,25 +19,73 @@ if [ ! -r "${src}" ]; then
 fi
 
 # code_has <go file> <regex>: true when a line of the file matches outside its
-# comments. A /* after a quote on its line is taken as part of a string.
+# comments. String and rune literals are followed, so a comment marker inside one
+# is text; their text is matched too, except that of a backquoted string spanning
+# lines, which is dropped.
 code_has() {
-	local line code rest in_block=0
+	local line code rest head state=''
+	# The rest of a "..." or '...' literal, up to its unescaped closing quote.
+	local dq='^(([^"\\]|\\.)*")' rq='^(([^'\''\\]|\\.)*'\'')'
 	while IFS= read -r line || [ -n "${line}" ]; do
 		code=''
 		rest=${line}
 		while [ -n "${rest}" ]; do
-			if [ "${in_block}" = 1 ]; then
+			case ${state} in
+			block)
 				[[ ${rest} == *'*/'* ]] || break
 				rest=${rest#*'*/'}
-				in_block=0
-			elif [[ ${rest%%//*} == *'/*'* && ${rest%%'/*'*} != *[\"\`]* ]]; then
-				code+="${rest%%'/*'*} "
-				rest=${rest#*'/*'}
-				in_block=1
-			else
-				code+=${rest%%//*}
-				break
-			fi
+				state=''
+				continue
+				;;
+			raw)
+				[[ ${rest} == *'`'* ]] || break
+				rest=${rest#*'`'}
+				code+='`'
+				state=''
+				continue
+				;;
+			esac
+			head=${rest%%[\"\'\`/]*}
+			code+=${head}
+			rest=${rest:${#head}}
+			case ${rest} in
+			'') ;;
+			//*) break ;;
+			'/*'*)
+				code+=' '
+				rest=${rest:2}
+				state=block
+				;;
+			/*)
+				code+=/
+				rest=${rest:1}
+				;;
+			'`'*)
+				rest=${rest:1}
+				if [[ ${rest} == *'`'* ]]; then
+					head=${rest%%'`'*}
+					code+="\`${head}\`"
+					rest=${rest:${#head}+1}
+				else
+					code+='`'
+					state=raw
+					break
+				fi
+				;;
+			*)
+				head=${rest:0:1}
+				rest=${rest:1}
+				if { [ "${head}" = '"' ] && [[ ${rest} =~ ${dq} ]]; } ||
+					{ [ "${head}" = "'" ] && [[ ${rest} =~ ${rq} ]]; }; then
+					code+=${head}${BASH_REMATCH[1]}
+					rest=${rest:${#BASH_REMATCH[1]}}
+				else
+					# Unterminated: the literal ends with the line.
+					code+=${head}${rest}
+					break
+				fi
+				;;
+			esac
 		done
 		if [[ ${code} =~ $2 ]]; then
 			return 0
