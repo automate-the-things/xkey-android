@@ -14,6 +14,8 @@
  */
 package com.automatethethings.xkey.ui
 
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
 import android.app.Application
 import android.content.Context
 import android.os.Looper
@@ -36,6 +38,7 @@ import io.mockk.mockkObject
 import io.mockk.runs
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -272,10 +275,17 @@ class PairedDevicesRefusalUiTest {
             val emptyState = title.parent as View
             assertEquals("the empty state has faded in", 1f, emptyState.alpha, 0f)
 
+            // idle() plays a whole animation, so its start is what tells.
+            var restarted = false
+            emptyState.animate().setListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationStart(animation: Animator) {
+                    restarted = true
+                }
+            })
             enrolled.clear()
             shadowOf(Looper.getMainLooper()).idle()
 
-            assertEquals("a reload leaves it in place", 1f, emptyState.alpha, 0f)
+            assertFalse("a reload leaves it in place", restarted)
         }
     }
 }
