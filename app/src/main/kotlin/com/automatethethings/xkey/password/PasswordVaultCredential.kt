@@ -137,7 +137,7 @@ sealed class PasswordVaultCredential {
         /** Shortest passphrase enrollment takes, in UTF-8 bytes. */
         const val MIN_PASSPHRASE_BYTES = 8
 
-        private val KEY_FACTORS = setOf(FACTOR_PIV, FACTOR_CERTIFICATE, FACTOR_TPM)
+        internal val KEY_FACTORS = setOf(FACTOR_PIV, FACTOR_CERTIFICATE, FACTOR_TPM)
 
         /**
          * Parses a credential from request params: the unlock body, or with
