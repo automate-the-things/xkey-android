@@ -1,6 +1,6 @@
 # BLE transport architecture
 
-> **Status: REFERENCE** · Last verified: 2026-11-23
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > How xKey carries the pairing protocol over Bluetooth LE. The wire contract lives in `go-xkms/xkey/pkg/pairing`.
 
 The phone is a GATT peripheral. A desktop running go-xkms scans for the xkey
@@ -55,7 +55,12 @@ responder:
 | USB accessory (AOA) | `UsbAccessoryServer` -> `StreamPairingSession` | `StreamMessageFraming`, 2-byte big-endian length |
 | TCP loopback `:8444` | `TcpHsmServer` -> `StreamPairingSession` | `StreamMessageFraming`, 2-byte big-endian length |
 
-All three run the pre-handshake identity exchange before Noise_XX.
+All three run the pre-handshake identity exchange before Noise_XX. BLE
+requires it. USB and TCP also accept a desktop that skips it: a first frame
+that is not an identity message is taken as the first Noise message.
+
+The TCP server runs only while its setting (`tcpHsmEnabled`, off by default)
+and USB debugging are both on.
 
 ## The xkey GATT service
 
@@ -64,7 +69,7 @@ All three run the pre-handshake identity exchange before Noise_XX.
 | Service | `f1d0f1d0-f1d0-f1d0-f1d0-f1d0f1d0f1d0` | primary | |
 | Control point | `f1d0f1d0-f1d0-f1d0-f1d0-f1d0f1d00001` | write, write without response | Desktop writes identity, handshake and request frames |
 | Response | `f1d0f1d0-f1d0-f1d0-f1d0-f1d0f1d00002` | notify, read | Phone notifies handshake and response frames |
-| Status | `f1d0f1d0-f1d0-f1d0-f1d0-f1d0f1d00003` | read, notify | Status |
+| Status | `f1d0f1d0-f1d0-f1d0-f1d0-f1d0f1d00003` | read, notify | One byte: 0x00 disconnected, 0x01 connecting, 0x02 connected |
 
 The characteristics use plain read and write permissions, not the encrypted
 ones. Noise encrypts at the application layer; BLE link encryption would need
@@ -76,7 +81,9 @@ notifications. A send waits up to 5 seconds for that write and then gives up.
 The advertisement is connectable, `ADVERTISE_MODE_BALANCED`, medium TX
 power, with no timeout. It carries the 128-bit xkey service UUID and the
 16-bit FIDO UUID `0xFFFD`; the device name and TX power go in the scan
-response.
+response. If the Bluetooth stack refuses it with
+`ADVERTISE_FAILED_DATA_TOO_LARGE`, the advertiser tries once more without the
+device name.
 
 ## Fragments
 
@@ -98,12 +105,12 @@ A message that fits in one fragment has flags `0x03`.
 |-----------|-------|
 | Payload per fragment | `min(MTU - 3, 512) - 7` |
 | Default payload (`Fragmenter.DEFAULT_PAYLOAD_SIZE`) | 237 bytes (MTU 247) |
-| Smallest payload | 20 bytes, so the MTU must be at least 30 |
+| Smallest payload size when sending (`Fragmenter.MIN_PAYLOAD_SIZE`) | 20 bytes, so the MTU must be at least 30 |
 | Largest message | 1 MB |
 | Most fragments | 1000 |
 | Reassembly timeout | 30 seconds |
 
-The server tracks the MTU per connection. At the BLE default MTU of 23 there
+The server tracks the MTU per connection and clamps it to 23..517. At the BLE default MTU of 23 there
 are only 13 bytes per fragment, below the floor, so the server logs the
 problem and sends nothing; the desktop must negotiate a larger MTU first.
 `BleClient` asks for 517.
@@ -117,13 +124,14 @@ Fragment 2: flags=0x02 seq=2 total=3 len=126 [126 bytes payload]
 ```
 
 The reassembler drops a half-built message when a new first fragment
-arrives or when 30 seconds pass.
+arrives. There is no timer: a message still incomplete after 30 seconds is
+dropped when the next fragment arrives.
 
 ## FIDO GATT service (0xFFFD)
 
 The phone is also a standard CTAP2 BLE authenticator (CTAP 2.1, Bluetooth
 transport). It has its own `BluetoothGattServer` (`ble/fido/FidoGattServer.kt`),
-so the xkey service's table, callbacks, queues and framing do not change.
+with a table, callbacks, queues and framing separate from the xkey service's.
 `XKeyGattService` starts it after the xkey GATT server and stops it with that
 server. It is best effort: the xkey service runs without it. Flags (3 bytes),
 the 128-bit xkey UUID list (18) and the 16-bit list (4) fit the 31-byte
@@ -131,10 +139,13 @@ advertising PDU.
 
 | Characteristic | UUID | Properties | Permissions | Value |
 |----------------|------|------------|-------------|-------|
-| fidoControlPoint | `F1D0FFF1-DEAF-ADDA-1234-56789ABCDEF0` | write | write, encrypted MITM | request frames, at most 512 bytes |
+| fidoControlPoint | `F1D0FFF1-DEAF-ADDA-1234-56789ABCDEF0` | write | write, encrypted MITM | request frames, at most fidoControlPointLength bytes |
 | fidoStatus | `F1D0FFF2-DEAF-ADDA-1234-56789ABCDEF0` | notify (CCCD read/write, encrypted MITM) | none | response frames |
-| fidoControlPointLength | `F1D0FFF3-DEAF-ADDA-1234-56789ABCDEF0` | read | read, encrypted MITM | 512, 2 bytes big-endian |
+| fidoControlPointLength | `F1D0FFF3-DEAF-ADDA-1234-56789ABCDEF0` | read | read, encrypted MITM | the client's ATT MTU less 3, clamped to 20..512, 2 bytes big-endian |
 | fidoServiceRevisionBitfield | `F1D0FFF4-DEAF-ADDA-1234-56789ABCDEF0` | read, write | read/write, encrypted MITM | 0x20 (FIDO2 only); a write of anything else is refused |
+
+fidoControlPointLength is 20 until the MTU changes. A longer write to
+fidoControlPoint is refused with `GATT_INVALID_ATTRIBUTE_LENGTH`.
 
 Unlike the xkey service, these need an authenticated, encrypted bond, so a
 client pairs with the phone over Bluetooth first.
@@ -142,13 +153,15 @@ client pairs with the phone over Bluetooth first.
 Framing (`ble/fido/FidoBleFraming.kt`) is CTAP's, not the 7-byte xkey header:
 a CMD frame `CMD | HLEN | LLEN | DATA`, then CONT frames `SEQ | DATA` with SEQ
 0..0x7F wrapping. The commands are PING 0x81 (echoed), KEEPALIVE 0x82, MSG
-0x83, CANCEL 0xBE and ERROR 0xBF. `FidoBleReassembler` answers framing faults
-with an ERROR frame:
+0x83, CANCEL 0xBE and ERROR 0xBF. A framing fault is answered with an ERROR
+frame. `FidoBleReassembler` finds the first two, `FidoBleSession` the others:
 
 - INVALID_SEQ for a CONT without a CMD, a wrong SEQ, or a new CMD mid-message;
-- INVALID_LEN for a message over 1024 bytes, or a frame carrying more than its
-  CMD declared;
-- INVALID_CMD for an unknown command.
+- INVALID_LEN for an empty frame, a CMD frame under 3 bytes, a message over
+  1024 bytes, or a frame carrying more than its CMD declared;
+- INVALID_CMD for an unknown command;
+- REQ_TIMEOUT for a request that is not whole within 3 seconds of its first
+  frame; the partial request is dropped.
 
 Each connected client gets one `FidoBleSession`. A MSG goes to
 `Ctap2Authenticator` (see
@@ -158,8 +171,17 @@ prompts the user. CANCEL stops the request, which answers
 CTAP2_ERR_KEEPALIVE_CANCEL. A second MSG while one runs gets ERROR BUSY.
 Replies are fragmented to the ATT MTU less 3 (20 bytes until the MTU changes)
 and notified one at a time; the next frame goes out on `onNotificationSent`.
-Frames go out only while the client has notifications on. A disconnect closes
-the session and cancels its request.
+Frames go out only while the client has notifications on; turning them off
+drops the queued frames. A disconnect closes the session and cancels its
+request.
+
+Each client's queue holds 96 frames. On overflow the queue is dropped, one
+ERROR OTHER is queued and the session closes. A frame is tried 3 times, then
+the connection is ended.
+
+While the app is sealed, every CTAP request is answered
+CTAP2_ERR_OPERATION_DENIED with no prompt (see
+[app-lock](../app-lock/README.md)).
 
 ## The foreground service
 
@@ -172,13 +194,19 @@ server and the TCP server.
 | Foreground service type | `connectedDevice` |
 | Notification channel | `XKeyApplication.NOTIFICATION_CHANNEL_ID` |
 | Restart policy | `START_STICKY`; a restart with no intent starts advertising again |
-| Wake lock | Partial (`xKey:BLEService`), taken in `startAdvertising()` and released in `stopAdvertising()` and `onDestroy()` |
+| Wake lock | Partial (`xKey:BLEService`), taken in `startAdvertising()`; released in `stopAdvertising()` and `onDestroy()`, and when policy refuses BLE or the GATT server will not start |
 | State | `serviceState: StateFlow<ServiceState>` |
 
-`startAdvertising()` checks that Bluetooth is on, starts the GATT server
-(retrying once after 500 ms), starts the FIDO server, then starts
-advertising. A `stopAdvertising()` that lands while a start is still waiting
-on the Bluetooth stack wins, and the start publishes nothing.
+`startAdvertising()` checks that Bluetooth is on and that enterprise policy
+allows BLE, starts the GATT server (retrying once after 500 ms), starts the
+FIDO server, then starts advertising. A `stopAdvertising()` that lands while a
+start is still waiting on the Bluetooth stack wins, and the start publishes
+nothing.
+
+If the `phone_allow_ble` policy refuses BLE, the start opens nothing and
+records a `POLICY_DENIED` audit entry. The service also stops BLE when the
+policy turns it off or cannot be read. Allowing it again does not restart
+advertising. See [enterprise-policy](../enterprise-policy/design.md).
 
 ```mermaid
 stateDiagram-v2
@@ -186,16 +214,20 @@ stateDiagram-v2
     Stopped --> Ready: onCreate
     Ready --> Advertising: startAdvertising()
     Advertising --> Connecting: desktop connects
-    Connecting --> Connected: connection established
+    Connecting --> Connected: Noise handshake complete
+    Connecting --> Advertising: disconnect, still advertising
+    Connecting --> Ready: disconnect, not advertising, or stopAdvertising()
     Connected --> Advertising: disconnect, still advertising
-    Connected --> Ready: disconnect, not advertising
+    Connected --> Ready: disconnect, not advertising, or stopAdvertising()
     Advertising --> Ready: stopAdvertising()
-    Connected --> Ready: stopAdvertising()
 
     Ready --> Error: Bluetooth off, or GATT server will not start
     Error --> Advertising: startAdvertising()
     Error --> Ready: stopAdvertising()
 ```
+
+`onDestroy()` sets `Stopped` from any state. `startAdvertising()` also sets
+`Error` when the service's components are not initialized.
 
 A failed `startAdvertising` call on the advertiser is logged but does not
 change the state, because the GATT server is still running.
@@ -207,28 +239,37 @@ Activities bind to the service to reach it:
 | Mechanism | Direction | Purpose |
 |-----------|-----------|---------|
 | `bindService()` | Activity -> service | Get the `LocalBinder` |
-| `startService(ACTION_START_ADVERTISING)` | Activity -> service | Start BLE advertising |
-| `startService(ACTION_STOP_ADVERTISING)` | Activity -> service | Stop BLE advertising |
+| `startForegroundService()` with `ACTION_START_ADVERTISING` | Activity -> service | Start the service and BLE advertising |
+| `startAdvertising()`, `stopAdvertising()` | Activity -> service | Start or stop BLE on the bound service |
 | `serviceState` | Service -> activity | Observe state changes |
-| `setActivity(activity)` | Activity -> service | Give the service an activity for biometric prompts |
 
-`MainActivity` starts the service with `ACTION_START_ADVERTISING`, binds to
-it, and passes itself to `setActivity` while it is in the foreground:
+`onStartCommand` also handles `ACTION_STOP_ADVERTISING`; no screen sends it.
+
+`MainActivity` starts the service with `ACTION_START_ADVERTISING` and binds to
+it. Turning its BLE switch off stops advertising, unbinds and stops the
+service. In outline:
 
 ```kotlin
-val connection = object : ServiceConnection {
-    override fun onServiceConnected(name: ComponentName, service: IBinder) {
+private val serviceConnection = object : ServiceConnection {
+    override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
         val binder = service as XKeyGattService.LocalBinder
         gattService = binder.getService()
-        gattService?.setActivity(this@MainActivity)
+        observeServiceState()
     }
 }
-bindService(intent, connection, BIND_AUTO_CREATE)
+bindService(intent, serviceConnection, Context.BIND_AUTO_CREATE)
 
-lifecycleScope.launch {
-    gattService?.serviceState?.collect { state -> updateUI(state) }
+private fun observeServiceState() {
+    lifecycleScope.launch {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            gattService?.serviceState?.collectLatest { state -> handleServiceStateChange(state) }
+        }
+    }
 }
 ```
+
+Prompts that need an activity use the screen in front, which
+`PromptActivityTracker` (`ui/PromptActivityTracker.kt`) follows.
 
 Other screens (paired devices, device detail, desktop keys, OATH, PIV, key
 sharing) bind the same way to reach the connected desktop.
