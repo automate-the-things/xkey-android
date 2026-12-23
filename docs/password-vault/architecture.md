@@ -42,6 +42,8 @@ USB `Password*` methods are described in
 | `SessionPasswordVault` | same file | Coroutine-context element naming the session's vault for code below the transport |
 | `requirePasswordStoreUnlocked` | same file | The lock check used by every path without a vault of its own |
 | `PasswordVaultCredential` | `app/src/main/kotlin/com/automatethethings/xkey/password/PasswordVaultCredential.kt` | Credential types `Passphrase`, `Passkey`, `Key` |
+| `VaultKeySeal` | `app/src/main/kotlin/com/automatethethings/xkey/password/VaultKeySeal.kt` | Seals a key factor's secret to its public key: ECDH-ES and HKDF-SHA256 on P-256, P-384 or P-521, or RSA-OAEP-256 (at least 2048 bits). No other app code calls it yet |
+| `VaultRecoveryCode` | `app/src/main/kotlin/com/automatethethings/xkey/password/VaultRecoveryCode.kt` | A recovery code: 20 random bytes in unpadded base32, in groups of four joined by "-". No other app code calls it yet |
 | `PasswordSync` | `app/src/main/kotlin/com/automatethethings/xkey/sync/PasswordSync.kt` | Sync gather and merge behind the lock |
 | `PasswordStoreMethods` | `app/src/main/kotlin/com/automatethethings/xkey/usb/PasswordStoreMethods.kt` | USB `Password*` methods; `routingContext()` adds `SessionPasswordVault` to every USB request |
 | `XKeyGattService` | `app/src/main/kotlin/com/automatethethings/xkey/ble/XKeyGattService.kt` | Builds one `PasswordVault` per USB accessory attach, and only when "Native USB Mode" is on; BLE and TCP get no vault |
@@ -149,6 +151,8 @@ before it reads the factors, so a lock that throws never leaves the store open.
 |------------|--------|
 | `PasswordVaultTest`, `PasswordVaultCredentialTest` (`app/src/test/.../password/`) | Unlock, lock, enrollment, lockout; credential parsing |
 | `PinSettingsVaultUnlockAttemptStoreTest` (`app/src/test/.../password/`) | Persisted unlock counter |
+| `VaultKeySealTest` (`app/src/test/.../password/`) | Sealing a key factor's secret, against the shared vectors in `app/src/test/resources/usb-vault/usb_vault_vectors.json` |
+| `VaultRecoveryCodeTest` (`app/src/test/.../password/`) | Size, alphabet, grouping and normal form of a recovery code |
 | `PasswordRepositoryTest`, `PasswordRepositoryPolicyTest`, `PasswordRepositoryUpdateTest`, `PasswordEntityTest` (`app/src/test/.../password/`) | Repository, policy fields, updates, entity |
 | `PasswordDeletionsRoomTest`, `PasswordRepositoryHelpersTest` (`app/src/test/.../password/`) | Deletion records; repository helpers |
 | `UsbVaultLockWipeTest` (`app/src/test/.../ble/`) | An app lock locks the session vault |

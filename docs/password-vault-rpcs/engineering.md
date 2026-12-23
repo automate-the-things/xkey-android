@@ -218,5 +218,5 @@ name a policy field therefore keeps the value stored at the write.
 
 ## Tests
 
-- Unit (`app/src/test`): `PasswordStoreMethodsTest`, `SealStoreMethodsTest`, `FrameBudgetTest`, `UsbWireContractTest`, `PasswordVaultTest`, `PasswordVaultCredentialTest`, `WebAuthnPrfTest`, `PinSettingsVaultUnlockAttemptStoreTest`, `StreamPairingSessionLockedTest`, `UsbVaultLockWipeTest`, `SealStoreConcurrencyTest`, `PasswordRepositoryPolicyTest`, `PasswordSyncTest`.
+- Unit (`app/src/test`): `PasswordStoreMethodsTest`, `SealStoreMethodsTest`, `FrameBudgetTest`, `UsbWireContractTest`, `PasswordVaultTest`, `PasswordVaultCredentialTest`, `VaultKeySealTest`, `VaultRecoveryCodeTest`, `WebAuthnPrfTest`, `PinSettingsVaultUnlockAttemptStoreTest`, `StreamPairingSessionLockedTest`, `UsbVaultLockWipeTest`, `SealStoreConcurrencyTest`, `PasswordRepositoryPolicyTest`, `PasswordSyncTest`.
 - Instrumented (`app/src/androidTest`): `SealStoreFrameBudgetTest`, `PasswordDaoTest`.
