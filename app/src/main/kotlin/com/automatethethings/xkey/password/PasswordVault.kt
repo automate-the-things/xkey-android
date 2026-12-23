@@ -140,7 +140,14 @@ interface PasswordVaultFactorStore {
      */
     suspend fun list(): List<PasswordVaultFactorRecord>
 
-    /** Appends an enrolled factor. */
+    /**
+     * Appends an enrolled factor.
+     *
+     * @throws PasswordVaultFactorsUnreadableException if the stored factors cannot be read; nothing is added.
+     * @throws IOException if [record] may not be durable. It can already be
+     *   stored, so the vault can be initialized, and a second call stores
+     *   another factor: [list] the factors before trying again.
+     */
     suspend fun add(record: PasswordVaultFactorRecord)
 }
 
@@ -185,7 +192,9 @@ class FilePasswordVaultFactorStore(
      *
      * @throws PasswordVaultFactorsUnreadableException if those cannot be read; the file stays as it is.
      * @throws IOException if the new list may not be durable. The old one
-     *   stays, unless only the last sync failed: then the new one is in place.
+     *   stays, unless only the last sync failed: then the new one is in place,
+     *   so the vault can be initialized, and a second call stores another
+     *   factor. [list] the factors before trying again.
      */
     override suspend fun add(record: PasswordVaultFactorRecord) {
         val records = list() + record
@@ -437,6 +446,10 @@ class PasswordVault(
      *
      * @throws VaultCredentialInvalidException if [passphrase] is empty or
      *   under [PasswordVaultCredential.MIN_PASSPHRASE_BYTES].
+     * @throws PasswordVaultFactorsUnreadableException if the stored factors cannot be read; nothing is enrolled.
+     * @throws IOException if the factor may not be durable. It can already be
+     *   stored, so the vault can be initialized, and a second call stores
+     *   another factor under a new id: list the factors before trying again.
      */
     suspend fun enrollPassphrase(
         passphrase: String,
