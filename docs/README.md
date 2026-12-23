@@ -18,7 +18,7 @@ implementation plan per issue, named by issue number.
 - [request-generation-echo](request-generation-echo/architecture.md): the per-request `generation` echoed in every response.
 - [protected-memory](protected-memory/architecture.md): how `NoiseSession` zeroes key material, and the limits of that on Android.
 - [ble-transport](ble-transport/architecture.md): the GATT service, the fragment protocol and the foreground service.
-- [usb-transport](usb-transport/architecture.md): the USB accessory (AOA) transport and its length-prefixed framing. [live-run](usb-transport/live-run.md) is the procedure for a run on a test phone.
+- [usb-transport](usb-transport/architecture.md): the USB accessory (AOA) transport and its length-prefixed framing. [engineering](usb-transport/engineering.md) is the procedure for a run on a test phone.
 - [tcp-pairing](tcp-pairing/architecture.md): the loopback TCP server on port 8444 for emulators and ADB.
 
 ## Keys and verification

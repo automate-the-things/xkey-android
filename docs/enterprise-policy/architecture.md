@@ -302,7 +302,7 @@ transport exist in its SDK, but the desktop CLI does not use them yet.
 
 An end-to-end live run (U1 to U3) is planned. U1 and U3 are desktop work; the
 procedure and the results table for U2 are in
-[live-run](../usb-transport/live-run.md). It needs:
+[the live run page](../usb-transport/engineering.md). It needs:
 
 1. A host driver: a USB mode of the desktop conformance probe, built with USB
    support, running the same checks as its TCP mode (U1).
