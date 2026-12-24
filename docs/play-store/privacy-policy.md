@@ -1,6 +1,6 @@
 # Privacy policy draft
 
-> **Status: DRAFT** · Last verified: 2026-12-23
+> **Status: DRAFT** · Scope: the text of the app's privacy policy · Last verified: 2026-12-23
 > For the owner to fill in the placeholders (in angle brackets), review and
 > publish at a public URL, then enter that URL in the Play Console. Everything
 > below the line is the policy text. It matches
@@ -18,10 +18,13 @@ This policy describes how the xKey Android app (package
 
 ## Summary
 
-xKey keeps your keys, passwords, one-time-password secrets, contacts and logs
-on your phone. We do not run a server for the app, have no account system and
-receive none of your data. The one exception is anonymous diagnostics that
-Google's ML Kit library sends when you scan a QR code (below).
+xKey keeps your keys, contacts and logs on your phone, unless you share a key
+with a paired computer or export a log. Passwords and one-time-password
+secrets are stored on your phone. They are also copied to a computer you have
+paired when you, or that computer, sync them. We do not run a server for the
+app, have no account system and receive none of your data. Google can receive
+two things: diagnostics that its ML Kit library sends, and the name of a
+server you download CA certificates from (both below).
 
 ## What stays on your phone
 
@@ -37,35 +40,61 @@ Google's ML Kit library sends when you scan a QR code (below).
   - symmetric keys that a paired computer sends to the phone;
   - the key that identifies this phone to your paired computers.
 - **Password vault, one-time-password secrets, passkeys and contacts.** Stored
-  in the app's private storage, with passwords encrypted under a Keystore key.
-  "Contacts" are public keys of other people that you add; the app does not
-  read your phone's address book.
-- **PIN.** Only a salted, one-way hash of your PIN is stored.
-- **Audit log.** A record of key operations, kept on the phone.
+  in the app's private storage. Passwords are encrypted under a Keystore key;
+  usernames, web addresses and notes are kept in the app's private storage.
+  One-time-password secrets are encrypted under a Keystore key too. A passkey's
+  site, user name and display name, and the names and notes of contacts, are
+  stored without encryption by the app. Passwords and one-time-password secrets
+  are also copied to a computer you have paired when you, or that computer,
+  sync them. "Contacts" are public keys of other people that you add; the app
+  does not read your phone's address book.
+- **PIN.** Your PIN is stored only as a salted hash, with the number of failed
+  attempts and the lockout times.
+- **Audit log.** A record of app activity such as key use, pairing and sync,
+  kept for up to 90 days or 10,000 entries. It leaves the phone only if you
+  export it.
 - **Camera.** Used only to scan QR codes. Images are decoded on the phone and
   are never stored or sent.
-- **Photos and videos you choose to sign.** Read on the phone; the signature
-  is saved on the phone.
+- **Photos and videos.** If you turn on Auto-Sign Media, the app reads and
+  signs every new photo and video of the types you select. The signature holds
+  the key's name, the key's fingerprint and the time. Where Android lets the
+  app write, it goes into a JPEG photo, or into an `.xkeysig` file beside any
+  other file, and a signature inside a photo goes with it when you share it. On
+  Android 11 and later the app usually cannot change files made by another app,
+  such as the camera. The signature is then kept in the app's private storage.
 
 Android's cloud backup and device-to-device transfer are turned off for the
-app, so none of this data is copied to Google Drive or a new phone by Android.
+app, so nothing in the app's own storage is copied to Google Drive or a new
+phone by Android.
 
 ## What leaves your phone, and where it goes
 
 - **Your paired computers.** When you pair the phone with the xKey desktop app
   over Bluetooth, USB or a local `adb` connection, requests and answers travel
-  end to end encrypted to that computer only. Every pairing is approved on
-  the phone. When you create a backup, the app sends your backup password to
+  end to end encrypted (Noise) to that computer only, and the pairing is
+  approved on the phone. FIDO2 over Bluetooth uses standard Bluetooth pairing
+  and encryption. While the phone advertises over Bluetooth, it broadcasts its
+  Bluetooth name. A paired computer receives your phone's model, its Android
+  ID, the time of the last sync and checksums of the stores, and it can ask the
+  phone to attest itself and its keys. When you, or that computer, start a
+  sync, your passwords (with user name, address and notes), one-time-password
+  secrets and trusted certificates are copied to it. It can also store named
+  secrets on the phone over USB. When you create a backup, the app sends your backup password to
   that computer over the same encrypted connection. The computer encrypts the
   backup with it and returns it, and the app keeps the encrypted backup in its
   private storage on your phone. To restore, the encrypted backup goes back to
   a paired computer.
-- **Servers you or your organisation configure.** If you set up certificate
-  enrolment, the app downloads a certificate-authority bundle from the server
-  you or your organisation's policy names. The request carries no personal
-  data.
+- **Servers you choose.** If you fetch CA certificates, the app downloads them
+  from the server you enter, over HTTPS or an encrypted Noise connection. The
+  server sees your IP address.
+- **DNS.** When the app checks that server with DANE, which is the default, it
+  looks up the server's name in DNS. By default the lookup goes unencrypted to
+  Google Public DNS, which sees the name and your phone's IP address. For
+  downloads started in Settings you can choose another DNS server or DNS over
+  TLS. Downloads started on the Trust Store screen with DANE always use Google
+  Public DNS.
 - **Google ML Kit diagnostics.** The QR scanner uses Google's ML Kit barcode
-  library, which runs on the phone. When it is used, ML Kit sends Google
+  library, which runs on the phone. ML Kit sends Google
   diagnostic and usage data: device and app information (such as model, OS
   version, app version), a per-installation identifier that is not meant to
   identify you, performance metrics and error codes. It is sent over HTTPS
@@ -78,10 +107,13 @@ of our own.
 
 ## Your choices and deleting your data
 
-All app data is on your phone. Uninstalling the app, or clearing its storage
-in Android settings, deletes it. Keys in the Android Keystore are deleted
-with the app, and so are the encrypted backups the app stores. Anything you
-sent to a paired computer has to be deleted there.
+Uninstalling the app, or clearing its storage in Android settings, deletes the
+data in the app's own storage. Keys in the Android Keystore are deleted
+with the app, and so are the encrypted backups the app stores. Signatures
+written into or beside your photos and videos, and files you exported or saved
+elsewhere, are not deleted. To remove them, delete the `.xkeysig` files, and
+remove the photo's metadata or delete the photo. Copies you shared keep their
+signature. Anything you sent to a paired computer has to be deleted there.
 
 We hold no data about you, so there is nothing for us to delete on request.
 We also cannot delete the diagnostics that Google's ML Kit library has already

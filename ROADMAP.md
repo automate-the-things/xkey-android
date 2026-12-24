@@ -1,7 +1,7 @@
 # xkey-android roadmap
 
-> **Status: REFERENCE** · Owner: xkey-android maintainers · Last verified: 2026-11-09
-> Changes are proposed by docs-only PR. Every item names its feature in [docs/SPEC.md](docs/SPEC.md), and the two agree.
+> **Status: REFERENCE** · Scope: every feature, grouped by its status · Last verified: 2026-12-23
+> Every item names its feature in [docs/SPEC.md](docs/SPEC.md), and the two agree.
 
 ## Mission
 
@@ -11,101 +11,82 @@ Wire-coupled to go-xkms through the pairing contract (Noise-XX + JSON-RPC), not 
 
 ## Milestones
 
-- [Dev complete](../../milestone/23) — target kind RC — due 2026-11-16
+- [Dev complete](../../milestone/23), a release candidate. Its release criteria are in [docs/SPEC.md](docs/SPEC.md#release-criteria).
+
+The sections below follow the status of each feature in [docs/SPEC.md](docs/SPEC.md#features): shipped is Complete, in progress is Now or Next, planned is Later, future is Future.
 
 ## Complete
 
-- **noise-pairing** — Noise-XX responder with identity exchange and JSON-RPC base methods — as built, no closing issue — done
-- **ble-transport** — GATT peripheral with 7-byte fragment framing — as built, no closing issue — done
-- **usb-transport** — USB accessory with 2-byte length framing — as built, no closing issue — done
-- **tcp-pairing** — loopback `:8444` server behind the Settings toggle — as built, no closing issue — done
-- **device-attestation** — pairing fingerprint bound to the attested key's SPKI — [#2](../../issues/2) — done
-- **device-attestation** — DAK rotation surface decided — [#4](../../issues/4) — done
-- **device-attestation** — unused `generateKeyWithAttestationChallenge` removed — [#5](../../issues/5) — done
-- **hardware-backed-keys** — `local.*` crypto in Keystore, StrongBox preferred — as built, no closing issue — done
-- **exportable-symmetric-keys** — software-backed shareable symmetric keys — as built, no closing issue — done
-- **key-sharing** — per-key, per-peer sharing policies — as built, no closing issue — done
-- **user-verification** — biometric auth mode, UV policy and session duration — as built, no closing issue — done
-- **pin** — `local.pin*` over every transport — as built, no closing issue — done
-- **piv** — `local.piv*` and `remote.piv*` — as built, no closing issue — done
-- **oath** — `local.oath*` with TOTP matching the desktop — as built, no closing issue — done
-- **passkey-provider** — Credential Provider service, proven against the go-xkms RP — as built, no closing issue — done
-- **store-sync** — one `SyncEngine` for trust store, OATH and passwords — as built, no closing issue — done
-- **desktop-backup-store** — `local.createBackup` and `local.restoreBackup` round-trip — as built, no closing issue — done
-- **remote-key-access** — `remote.*` to xkmsd backends through the desktop bridge — as built, no closing issue — done
-- **trust-store-bootstrap** — CA bundle fetch and IDevID verification — as built, no closing issue — done
-- **certificate-authority** — local X.509 CA by profile — as built, no closing issue — done
-- **password-vault** — phone password store synced through `syncPasswords` — as built, no closing issue — done
-- **contacts** — recipient public keys — as built, no closing issue — done
-- **file-operations** — Share-sheet sign, verify, encrypt, decrypt — as built, no closing issue — done
-- **media-signing** — automatic signing of new photos and videos — as built, no closing issue — done
-- **co-signing** — multi-party media signing by QR or BLE — as built, no closing issue — done
-- **verified-media-viewer** — media with verification badges — as built, no closing issue — done
-- **audit-log** — security events in Room with an audit screen — as built, no closing issue — done
-- **release-signing** — release builds signed from credentials outside version control — as built, no closing issue — done
-- **phone-initiated-pairing** — phone-initiated attestation and pairing SAS display ([go-xkms#1306](../../../go-xkms/issues/1306)) — [#14](../../issues/14), PR #42 — done
-- **request-generation-echo** — pairing responses echo per-request generation — [#10](../../issues/10), PR #42 — done
-- **remote-backup-password** — password sent on remote backup create and restore ([go-xkms#690](../../../go-xkms/issues/690)) — [#11](../../issues/11), PR #61 — done
-- **fido2-built-in-uv** — biometric-gated verify-user RPC for FIDO2 built-in UV ([go-xkms#1716](../../../go-xkms/pulls/1716)) — [#13](../../issues/13) — done
-- **protected-memory** — Noise static, ephemeral and session keys zeroed with `fill(0)`, documented as best-effort hygiene on the managed heap — [#6](../../issues/6), PR #46 — done
-- **app-lock** — L1: app lock with idle timeout, screen-off lock, Lock action and tile — [docs/app-lock/](docs/app-lock/), [#455](../../issues/455), PR #489 — done
-- **app-lock-memory-wipe** — L2: nothing secret shown while locked, in-memory secrets wiped on lock, `FLAG_SECURE` on secret screens, desktop reads of stored secrets refused while locked — [docs/app-lock/](docs/app-lock/), [#456](../../issues/456), PR #486 — done
-- **policy-carriers** — E4: managed configuration and user import — [docs/enterprise-policy/](docs/enterprise-policy/), [#449](../../issues/449), PR #553 — done
-- **enterprise-policy-store** — E3: verify, pin, anti-rollback and apply the locks — [docs/enterprise-policy/](docs/enterprise-policy/), [#448](../../issues/448), PR #568 — done
-- **policy-desktop-push** — E5: signed policy pushed from a paired desktop — [docs/enterprise-policy/](docs/enterprise-policy/), [#450](../../issues/450), PR #552 — done
-- **tcp-adb-gate** — T1: TCP pairing server stopped while USB debugging is off; default stays off — [docs/enterprise-policy/](docs/enterprise-policy/), [#441](../../issues/441), PR #495 — done
-- **app-seal** — L3: seal state and unseal with the device credential — [docs/app-lock/](docs/app-lock/), [#457](../../issues/457), PR #496 — done
-- **app-lock-policy** — L4: lock and seal policy fields — [docs/app-lock/](docs/app-lock/), [#458](../../issues/458), PR #532, PR #545, PR #569 — done
-- **key-algorithm-parity** — PIV RSA 3072/4096, `keySizeBits` on `local.generateKey`, P-521, RSA 3072, AES-192 and HMAC-SHA384 in Key Management, and the matching capabilities list; post-quantum keys are the pqc-keys row — [#333](../../issues/333), PR #336, PR #436 — done
-- **pqc-keys** — post-quantum ML-DSA-44/65/87 signing keys, software-held (wrapped by a Keystore key) or Android Keystore hardware-backed, over `local.generateKey`, `local.sign`, `local.getPublicKey`, `local.deleteKey`, `local.getCapabilities`, `local.piv*` and the Key Management and PIV dialogs; ML-KEM out of scope — [#338](../../issues/338), PR #339, PR #387, PR #420 — done
-- **ed25519-keys** — Ed25519 general keys in Android Keystore from API 33 (`EdDSA`); legacy software Ed25519 keys listed, refused for signing and deletable — [#390](../../issues/390), PR #400, PR #411 — done
-
-Release-readiness checklist for [Dev complete](../../milestone/23), done; none of these is a SPEC.md feature:
-
-- [x] `docs/` scrubbed for spec review — [#26](../../issues/26) — done
-- [x] SPEC.md feature names in kebab-case — [#32](../../issues/32) — done
-- [x] ROADMAP.md items in one item form — [#33](../../issues/33) — done
-- [x] `docs/` files moved into feature folders — [#34](../../issues/34) — done
-- [x] devcontainer image with JetBrains JDK 21 and the pinned Android platform and build-tools — [#35](../../issues/35) — done
-- [x] CI Gate job on the `ci-gate` runners — [#36](../../issues/36) — done
-- [x] test-suite audit — [#84](../../issues/84), PR #116 — done
-- [x] trivy flags of the lz4-java CVE in the integration image on main — [#98](../../issues/98) — done
-- [x] plain technical text in comments and docs — [#103](../../issues/103), PR #112, PR #117 — done
-- [x] image build downloads retried on transient errors — [#109](../../issues/109), PR #110 — done
-- [x] one preflight job for the changed-files detection and the architecture gates — [#114](../../issues/114), PR #115 — done
+- **noise-pairing** — Noise-XX responder with the identity exchange, the JSON-RPC base methods and user approval of each pairing. [docs/noise-pairing/](docs/noise-pairing/)
+- **ble-transport** — GATT peripheral with 7-byte fragment framing. [docs/ble-transport/](docs/ble-transport/)
+- **usb-transport** — USB accessory (AOA) with 2-byte length framing. [docs/usb-transport/](docs/usb-transport/)
+- **tcp-pairing** — Loopback server on port 8444 behind a Settings toggle. [docs/tcp-pairing/](docs/tcp-pairing/)
+- **device-attestation** — A hardware-attested Device Attestation Key signs each pairing, and the device fingerprint is the SHA-256 of its public key. [docs/device-attestation/](docs/device-attestation/)
+- **hardware-backed-keys** — The `local.*` crypto methods on Android Keystore keys, StrongBox preferred. [docs/hardware-backed-keys/](docs/hardware-backed-keys/)
+- **ed25519-keys** — Ed25519 signing keys in Android Keystore from API 33. [docs/hardware-backed-keys/architecture.md](docs/hardware-backed-keys/architecture.md)
+- **exportable-symmetric-keys** — Software-backed symmetric keys that may be shared or synced. [docs/exportable-symmetric-keys/](docs/exportable-symmetric-keys/)
+- **key-sharing** — Sharing policies per key and per peer. [docs/key-sharing/](docs/key-sharing/)
+- **user-verification** — Biometric authentication mode, user-verification policy and session duration. [docs/user-verification/](docs/user-verification/)
+- **pin** — The `local.pin*` methods over every transport. [docs/pin/](docs/pin/)
+- **piv** — PIV slots through `local.piv*` on the phone and `remote.piv*` on the desktop. [docs/piv/](docs/piv/)
+- **oath** — The `local.oath*` methods, with TOTP codes that match the desktop's. [docs/oath/](docs/oath/)
+- **passkey-provider** — Android Credential Provider service that creates passkeys and signs in with them. [docs/passkey-provider/](docs/passkey-provider/)
+- **store-sync** — One `SyncEngine` for the trust store, OATH and passwords. [docs/store-sync/](docs/store-sync/)
+- **desktop-backup-store** — The phone holds a paired desktop's backups. [docs/desktop-backup-store/](docs/desktop-backup-store/)
+- **remote-key-access** — The phone uses xkmsd keys through the paired desktop with `remote.*`. [docs/remote-key-access/](docs/remote-key-access/)
+- **trust-store-bootstrap** — Fetches the platform CA bundle and verifies IDevID certificates. [docs/trust-store-bootstrap/](docs/trust-store-bootstrap/)
+- **certificate-authority** — A local CA that issues X.509 certificates by profile and tracks their lifecycle. [docs/certificate-authority/](docs/certificate-authority/)
+- **password-vault** — The phone's password store, synced with the desktop. [docs/password-vault/](docs/password-vault/)
+- **contacts** — Recipient public keys for encryption and signature verification. [docs/contacts/](docs/contacts/)
+- **file-operations** — Sign, verify, encrypt and decrypt files from the Android Share sheet. [docs/file-operations/](docs/file-operations/)
+- **media-signing** — Automatic signing of new photos and videos. [docs/media-signing/](docs/media-signing/)
+- **co-signing** — Several phones sign the same media by QR exchange, and the phone answers `cosign.request` from a paired device. [docs/co-signing/](docs/co-signing/)
+- **verified-media-viewer** — Shows media with the verification result of each signer. [docs/verified-media-viewer/](docs/verified-media-viewer/)
+- **audit-log** — Security events recorded on the phone, with an audit screen. [docs/audit-log/](docs/audit-log/)
+- **release-signing** — Release builds signed with credentials held outside version control. [docs/release-signing/](docs/release-signing/)
+- **remote-backup-password** — The phone sends the password that remote backup create and restore require. [docs/remote-backup-password/](docs/remote-backup-password/)
+- **phone-initiated-pairing** — The phone answers `local.attestDevice` on sessions it opens and shows the pairing SAS. [docs/phone-initiated-pairing/](docs/phone-initiated-pairing/)
+- **request-generation-echo** — Pairing responses echo the generation of their request. [docs/request-generation-echo/](docs/request-generation-echo/)
+- **fido2-built-in-uv** — `local.verifyUser`, a biometric-gated user verification for the desktop authenticator. [docs/fido2-built-in-uv/](docs/fido2-built-in-uv/)
+- **protected-memory** — Noise keys are zeroed after use, as best-effort hygiene on the managed heap. [docs/protected-memory/](docs/protected-memory/)
+- **key-algorithm-parity** — RSA 3072 and 4096, P-521, AES-192 and HMAC-SHA384 keys, on a par with the desktop. [docs/piv/architecture.md](docs/piv/architecture.md)
+- **pqc-keys** — ML-DSA-44, ML-DSA-65 and ML-DSA-87 signing keys, in software or in Android Keystore hardware. [docs/pqc-keys/](docs/pqc-keys/)
+- **tcp-adb-gate** — The TCP pairing server stays stopped while USB debugging is off. [docs/enterprise-policy/](docs/enterprise-policy/)
+- **enterprise-policy-store** — Verifies the signed policy, pins its key, refuses a lower serial and applies the locks. [docs/enterprise-policy/](docs/enterprise-policy/)
+- **policy-carriers** — The signed policy arrives by managed configuration, policy file or QR code. [docs/enterprise-policy/](docs/enterprise-policy/)
+- **policy-desktop-push** — A paired desktop pushes the signed policy with `local.setPolicy`. [docs/enterprise-policy/](docs/enterprise-policy/)
+- **app-lock** — The app opens locked and locks again after an idle timeout, on screen-off, from a Lock action and from a quick-settings tile. [docs/app-lock/](docs/app-lock/)
+- **app-lock-memory-wipe** — Locking hides the secret screens and wipes in-memory secrets, and a locked app refuses desktop reads of stored secrets. [docs/app-lock/](docs/app-lock/)
+- **app-seal** — A sealed app serves no key operation and no stored secret until the user unseals it with the device credential. [docs/app-lock/](docs/app-lock/)
+- **app-lock-policy** — Policy fields for the idle timeout, the seal timeout, the screen-off lock and requests while locked. [docs/app-lock/](docs/app-lock/)
 
 ## Now
 
-- **argon2-bouncycastle** — PIN and vault Argon2 through Bouncy Castle, `org.signal:argon2` (GPL-3.0) removed; existing PIN hashes and vaults verify unchanged; first priority (owner ruling 2122) — [#648](../../issues/648) — planned
-- **fido2-phone-backend** — CTAP2 over BLE for `xkey fido2 --backend phone`; `local.listFido2Credentials` and `local.signFido2Assertion` over the paired Noise session ship today — [#281](../../issues/281) — in progress: CTAP2 over BLE built and unit tested, device verification left
-- **maintenance** — standing row for dependency updates and CI configuration; never gates a release (owner decision 1234) — [#317](../../issues/317)
-- **trusted-computing-enrollment** — Android initiators for the TCG IDevID, credential-activation and quote methods of the go-xkms pairing wire contract — [#459](../../issues/459), PR #595 — in progress
-- **password-vault-rpcs** — password store and seal store RPCs handled; the desktop-sent `Password*`/`SealStore*` handlers shipped in PR #42 (#12); the USB PasswordVault verbs wait on go-xkms serving them — [#55](../../issues/55), PR #574, PR #575 — in progress
+- **argon2-bouncycastle** — PIN and password-vault key derivation run Argon2 through Bouncy Castle, and its output is byte-identical to that of Signal's Argon2 library, so PIN hashes and vaults from either verify. Device timings are left. [docs/pin/](docs/pin/), [docs/password-vault/](docs/password-vault/), [#648](../../issues/648)
+- **fido2-phone-backend** — Passkeys on the phone for `xkey fido2 --backend phone`, over the paired session and CTAP2 over BLE. The device check of CTAP2 over BLE against a client and against the desktop command is left. [docs/fido2-phone-backend/](docs/fido2-phone-backend/), [#281](../../issues/281)
+- **password-vault-rpcs** — The phone answers the desktop's `Password*` and `SealStore*` methods over USB. The five `PasswordVault*` verbs are left. [docs/password-vault-rpcs/](docs/password-vault-rpcs/), [#55](../../issues/55)
+- **trusted-computing-enrollment** — The phone, as certificate authority, enrolls the TPM of a paired desktop. It is tested against a software TPM fixture, and proof against a real TPM is left. [docs/trusted-computing-enrollment/](docs/trusted-computing-enrollment/), [#459](../../issues/459)
+- **signed-policy-envelope** — The signed policy file shared with the desktop. The phone parses and verifies it, and the desktop side is left. [docs/enterprise-policy/](docs/enterprise-policy/), [#446](../../issues/446)
+- **policy-golden-fixture** — One shared policy fixture parsed by a unit test on each side. The phone's test exists, and the desktop side is left. [docs/enterprise-policy/](docs/enterprise-policy/), [#446](../../issues/446)
+- **desktop-tcp-opt-in** — The desktop relay and its TCP transport refuse unless explicitly enabled, with a policy field and lock. The phone parses both policy fields and keeps its own TCP server off when the policy forbids it; the desktop side is left. [docs/enterprise-policy/](docs/enterprise-policy/), [#442](../../issues/442)
+- **usb-host-probe** — A USB mode of the desktop conformance probe, and a udev rule for the AOA IDs. The `make` targets that set up the phone for it are built; the desktop side is left. [docs/enterprise-policy/](docs/enterprise-policy/), [#443](../../issues/443)
+- **usb-desktop-scheme** — A `usb://` scheme in the desktop CLI for the store methods. The phone side is built; the desktop scheme and a live check are left. [docs/enterprise-policy/](docs/enterprise-policy/), [#445](../../issues/445)
+- **oidc-phone-dpop-key** — A StrongBox DPoP key on the phone signs the desktop's token-refresh proofs. The check of the proof input is built, but no request handler calls it; the rest depends on oidc-dpop-signer. [docs/oidc/](docs/oidc/), [#453](../../issues/453)
+- **sbom** — A signed CycloneDX SBOM for each released artifact, and a licence check on every pull request. `make sbom` writes the SBOM and `docs/licence-allowlist` lists the allowed licences; attaching a signed SBOM to a release and the pull request check are left. [docs/SPEC.md](docs/SPEC.md#features), [#650](../../issues/650)
+- **play-prerelease** — A signed App Bundle from the release workflow, and the store listing, data-safety and privacy drafts for a Google Play testing track. The bundle in the release workflow, the `versionCode` from the release tag, the target API level and the drafts are built; the owner's Play Console steps and the first upload are left. [docs/play-store/](docs/play-store/), [docs/SPEC.md](docs/SPEC.md#features), [#655](../../issues/655)
+- **docs-match-main** — The SPEC statuses, the feature folders, the README, the API and SDK reference and the operator guides describe what main does. [docs/README.md](docs/README.md), [#666](../../issues/666)
+- **maintenance** — Dependency updates and CI configuration, as continuous work outside the release milestone. [docs/SPEC.md](docs/SPEC.md#features), [#317](../../issues/317)
 
 ## Next
 
 None.
 
-## Planned
-
-Designed, not started: work begins only after the testing of the current work above is complete. In order; no issue yet.
-
-- **desktop-tcp-opt-in** — T2: desktop relay and TCP transport explicitly opt-in, with a policy lock — [docs/enterprise-policy/](docs/enterprise-policy/) — planned: desktop side
-- **usb-host-probe** — U1: USB mode of the desktop conformance probe and a udev rule for the AOA IDs — [docs/enterprise-policy/](docs/enterprise-policy/) — planned: desktop side
-- **usb-live-run** — U2: live AOA run on a dedicated test phone — [docs/enterprise-policy/](docs/enterprise-policy/) — planned: needs U1
-- **usb-desktop-scheme** — U3: `usb://` scheme in the desktop CLI for the store methods — [docs/enterprise-policy/](docs/enterprise-policy/) — planned: desktop side
-- **signed-policy-envelope** — E1: signed security-officer policy file (ES256, serial, `phone_*` fields) — [docs/enterprise-policy/](docs/enterprise-policy/) — planned: depends on the desktop project's signed policy file
-- **policy-golden-fixture** — E2: shared golden policy fixture parsed on both sides — [docs/enterprise-policy/](docs/enterprise-policy/) — planned: needs E1
-- **oidc-phone-passkey** — O1: identity-provider sign-in with the phone's passkey, documentation — [docs/oidc/](docs/oidc/) — planned
-- **oidc-dpop-signer** — O2: DPoP proofs through a generic signer, TPM DPoP key on the desktop — [docs/oidc/](docs/oidc/) — planned: depends on the desktop project's DPoP signer change
-- **oidc-phone-dpop-key** — O3: StrongBox DPoP key on the phone for refresh-time proofs — [docs/oidc/](docs/oidc/) — planned: depends on the desktop project's DPoP signer change (O2)
-- **oidc-phone-gated-refresh** — O4: optional refresh token wrapped to a phone key — [docs/oidc/](docs/oidc/) — planned: on demand only
-
 ## Later
 
-- **sbom** — signed CycloneDX SBOM per released artifact; licence check on every PR against `docs/licence-allowlist` (owner rulings 2121, 2122) — [#650](../../issues/650) — planned
-- **play-prerelease** — signed App Bundle from the release workflow, versionCode from the release, Play target API, store listing, data-safety and privacy policy drafts, owner checklist; nothing uploaded by an agent (owner, 2026-12-22) — #655 — planned
-- nightly CI run — [#91](../../issues/91) — suspended; not a SPEC.md feature
+- **usb-live-run** — A live AOA run on a dedicated test phone; it needs usb-host-probe. [docs/enterprise-policy/](docs/enterprise-policy/), [#444](../../issues/444)
+- **oidc-phone-passkey** — Documentation for signing in at an identity provider with the phone's passkey. [docs/oidc/](docs/oidc/), [#453](../../issues/453)
+- **oidc-dpop-signer** — The desktop makes DPoP proofs through a generic signer, with a TPM-held key on the desktop. [docs/oidc/](docs/oidc/), [#452](../../issues/452)
+- **oidc-phone-gated-refresh** — Optional and built only on demand: the desktop's refresh token wrapped to a phone key, and unwrapped after the user approves. [docs/oidc/](docs/oidc/), [#454](../../issues/454)
 
 ## Future
 
@@ -113,6 +94,6 @@ None.
 
 ## Dependencies
 
-- Up: none pinned (not a Go module); wire-compatible with the go-xkms pairing contract, `go-xkms/xkey/pkg/pairing`.
-- Up: go-xkms `local.verifyUser` wire (go-xkms#1716, main 109f9c16f); the desktop verifier and pinUvAuthToken via UV are go-xkms's.
+- Up: none pinned (not a Go module); wire-compatible with the desktop pairing contract, `pkg/pairing` in go-xkey.
+- Up: the go-xkms `local.verifyUser` wire; the desktop verifier and the pinUvAuthToken issued through it belong to go-xkms.
 - Down: go-xkms xkmsd `phone` key backend, `xkey device *` pairing and `xkey fido2 --backend phone`.

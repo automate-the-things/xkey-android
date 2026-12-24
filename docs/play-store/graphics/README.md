@@ -1,6 +1,6 @@
 # Store listing graphics
 
-> **Status: DRAFT** · Last verified: 2026-12-22
+> **Status: DRAFT** · Scope: the store listing graphics in this folder · Last verified: 2026-12-22
 > The graphics the Play Console asks for on the main store listing, and the
 > state of each draft in this folder.
 
