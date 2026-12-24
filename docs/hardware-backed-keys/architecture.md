@@ -550,7 +550,7 @@ com.automatethethings.xkey
 | Property | Value |
 |----------|-------|
 | `minSdk` | 28 (Android 9) |
-| `targetSdk` | 34 (Android 14) |
+| `targetSdk` | 36 (Android 16) |
 | `compileSdk` | 37 |
 | Required hardware | Bluetooth LE; fingerprint, USB accessory and camera are optional |
 | Database | Room v13 (`xkey_credentials.db`) |

@@ -25,11 +25,32 @@ call with `FEATURE_UNAVAILABLE`.
 |-----------|------|------|
 | `RequestHandler` (`handlePinStatus`, `handlePinVerify`, `handlePinSet`, `handlePinChange`, `handlePinResetLockout`) | `app/src/main/kotlin/com/automatethethings/xkey/protocol/Handler.kt` | Wire handlers; map `PinManager` exceptions to error codes |
 | `PinManager`, `PinType`, `LockoutStatus`, `PinException`, `PinLockedException` | `app/src/main/kotlin/com/automatethethings/xkey/pin/PinManager.kt` | PIN lifecycle and lockout; every read-modify-write runs under one process-wide `pinStateMutex`, shared by all `PinManager` instances |
-| `PinHasher` | `app/src/main/kotlin/com/automatethethings/xkey/pin/PinHasher.kt` | Argon2id (Signal `org.signal.argon2`): 64 MiB, 3 iterations, 4 lanes, 32-byte hash, 16-byte salt; PIN length 6 to 63 UTF-8 bytes (`MIN_PIN_LENGTH`, `MAX_PIN_LENGTH`) |
+| `PinHasher` | `app/src/main/kotlin/com/automatethethings/xkey/pin/PinHasher.kt` | Argon2id v1.3 (Bouncy Castle `Argon2BytesGenerator`, pure Java): 64 MiB, 3 iterations, 4 lanes, 32-byte hash, 16-byte salt; PIN length 6 to 63 UTF-8 bytes (`MIN_PIN_LENGTH`, `MAX_PIN_LENGTH`). `derive` also serves the password vault's passphrase verifier. The 64 MiB matrix lives on the managed heap, so derivations run one at a time process-wide, the app asks for `android:largeHeap`, and a heap that still cannot hold the matrix fails the PIN check or unlock with `Argon2MemoryException` (nothing derived, no attempt counted) |
 | `PinLockout` | `app/src/main/kotlin/com/automatethethings/xkey/pin/PinLockout.kt` | One lockout rule on a monotonic clock, with backoff and a permanent block, also used for the password vault's passphrase (`PasswordVault`, which keeps its counter in the same settings through `PinSettingsVaultUnlockAttemptStore`); see [Lockout](#lockout). Only a success or a reset clears the count |
 | `PinSettingsData`, `PinSettingsRepository` | `app/src/main/kotlin/com/automatethethings/xkey/settings/PinSettings.kt` | Jetpack DataStore persistence of the hashes and salts (Base64, `NO_WRAP`), attempt counters and each PIN's lockout state (time left plus a monotonic anchor, so a lockout survives a restart); defaults `maxPinAttempts = 5`, `lockoutDurationSeconds = 300`, `backoffEnabled = true` |
 | `PinManagementActivity` | `app/src/main/kotlin/com/automatethethings/xkey/ui/PinManagementActivity.kt` | On-phone PIN screen over its own `PinManager` |
 | `AuditLogger` (`logPinSet`, `logPinChanged`, `logPinVerificationSuccess`, `logPinVerificationFailed`, `logPinLockoutReset`) | `app/src/main/kotlin/com/automatethethings/xkey/audit/AuditLogger.kt` | Audit records for every PIN event |
+
+### Argon2id provider and timings
+
+PIN hashes and vault verifiers moved from Signal's Argon2 JNI library 13.1
+to Bouncy Castle with the same parameters, salt and stored format. The bytes
+are unchanged, so an existing install keeps its PIN hashes and vault
+verifiers with no migration and no re-enrolment: the fixtures in
+`app/src/test/resources/argon2-kat/` were reproduced by the Signal 13.1 JNI
+library itself (`scripts/argon2-kat/signal-jni-kat.sh`) and are checked
+against `PinHasher` and `Argon2PassphraseHasher` by `Argon2KnownAnswerTest`
+and `PasswordVaultTest`.
+
+`PinHasherInstrumentedTest.pinHashAndVaultVerifierTimingsOnThisDevice`
+measures one PIN hash and one vault verifier on a device (median of 5 after a
+warm-up) and reports them as instrumentation status (`pinHashMs`,
+`vaultVerifierMs`) and in logcat under `XKeyArgon2Timing`. Record each run
+here; a parameter change from these numbers is an owner decision.
+
+| Device | Android API | PIN hash (ms) | Vault verifier (ms) |
+|--------|-------------|---------------|---------------------|
+| not measured yet | | | |
 
 ## Wire methods served
 

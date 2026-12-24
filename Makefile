@@ -3,9 +3,9 @@
 .PHONY: help build clean test test-shard unit-shard-weights coverage-merge integration-test install \
 	lint lint-gates android-lint actionlint closing-links-test security trivy-fs ci ci-fast install-tools \
 	tools-check tools-check-trivy tools-check-actionlint tools-check-gradle \
-	deps-check deps-check-test docker-build docker-build-toolchain docker-build-it \
+	deps-check deps-check-test sbom sbom-check-test docker-build docker-build-toolchain docker-build-it \
 	docker-run toolchain-image it-image toolchain-image-id it-image-id image-history-check device-check coverage it-jvm-test it-jvm-test-shard \
-	reaper-test revert-red-main-test code-review-test runner-select-test ci-tier-test build-image-test image-build-args-test image-tag-test fetch-test e2eprobe-args-test apt-retry-test in-toolchain-image-test gradle-retry-test ci-verify-signatures-test release-check test-pkgs-test
+	reaper-test revert-red-main-test code-review-test runner-select-test ci-tier-test build-image-test image-build-args-test image-tag-test fetch-test e2eprobe-args-test goxkey-layout e2e-setup e2e-setup-usb e2e-device e2e-device-usb apt-retry-test in-toolchain-image-test gradle-retry-test ci-verify-signatures-test release-check release-version-test release-bundle-verify-test store-graphics test-pkgs-test
 
 .DEFAULT_GOAL := help
 
@@ -33,8 +33,16 @@ GRADLEW ?= ./gradlew
 # The devcontainer sets GRADLE_OFFLINE=true: every dependency comes from the
 # image's read-only cache, nothing downloads at run time.
 GRADLE := $(GRADLEW)$(if $(filter true,$(GRADLE_OFFLINE)), --offline)
-# The desktop checkout the developer scripts build the conformance probe from.
-GOXKMS ?= $(HOME)/sources/go-xkms/xkey
+# The go-xkey desktop checkout the developer scripts build the conformance probe from.
+GOXKMS ?= $(HOME)/sources/go-xkey
+# A command-line GOXKMS=... is a recursively expanded variable: make would
+# expand any $(...) or $$ in the path before exporting it. Keep it literal.
+ifeq ($(origin GOXKMS),command line)
+override GOXKMS := $(value GOXKMS)
+endif
+# Recipes read the checkout path as $$GOXKMS, a quoted shell variable, never as
+# $(GOXKMS) pasted into recipe text: see goxkey-layout.
+export GOXKMS
 TRIVY ?= trivy
 TOOLS_BIN ?= $(HOME)/.local/bin
 
@@ -100,12 +108,17 @@ build: ## Build debug APK
 	@echo "APK: $(DEBUG_APK)"
 
 # A throwaway keystore in build/release-check/ (deleted on exit, never
-# committed) signs the release; the check fails unless apksigner reports that
-# one certificate. RELEASE_CHECK_OMIT=XKEY_KEY_ALIAS (any of the four) builds
-# without that variable, so the target fails: the script exits 1 when the
-# release guard refuses the build with its own message (make reports Error 1),
-# 2 with GUARD BROKEN when it does not (Error 2).
-release-check: ## Build a release APK signed with a throwaway key and verify its signer with apksigner
+# committed) signs the release APK and App Bundle, the bundle with the version
+# of RELEASE_CHECK_TAG (default v0.1.1-alpha, scripts/release-version.sh); the
+# check fails unless apksigner (APK) and jarsigner/keytool (bundle) report that
+# one certificate, bundletool validate passes on the bundle (BUNDLETOOL, or the
+# pinned jar fetched into build/release-check-tools/) and the bundle carries
+# the tag's versionCode. RELEASE_CHECK_OMIT=XKEY_KEY_ALIAS (any of the four)
+# builds without that variable, RELEASE_CHECK_OMIT=VERSION without the version,
+# so the target fails: the script exits 1 when the release guard refuses the
+# build with its own message and left no release artifact it should have
+# refused (make reports Error 1), 2 with GUARD BROKEN when it does not (Error 2).
+release-check: ## Build a release APK and App Bundle signed with a throwaway key; verify the signer (apksigner, jarsigner), bundletool validate and the bundle's versionCode
 	GRADLE="$(GRADLE)" ./scripts/release-check.sh
 
 # build/docker/ is tracked source (the devcontainer image), so the root build/
@@ -199,7 +212,7 @@ lint: android-lint ## Android lint on the debug variant (the repository's own ga
 # of lint: CI's lint-gates job runs `make lint-gates` in parallel with the
 # image job's `make lint`, so nothing runs twice there. It runs without -k,
 # so the first failing gate ends the run.
-lint-gates: actionlint closing-links-test revert-red-main-test runner-select-test ci-tier-test reaper-test build-image-test image-build-args-test image-tag-test fetch-test apt-retry-test in-toolchain-image-test gradle-retry-test deps-check-test code-review-test ci-verify-signatures-test e2eprobe-args-test test-pkgs-test ## actionlint over .github/workflows + GO_TEST_PKGS's narrowing of test and it-jvm-test + the signature check's fixtures + the revert workflow's closing-link and resume fixtures + the review workflow's fixtures + the reaper's fixtures + the concurrent image build fixtures + the image build-argument guard + the image tag's index sums + deps-check's fixtures (offline) + the image download helper's fixtures + the image builds' apt retries + the toolchain image's Gradle download retry + the toolchain launcher's cgroup parent and CPU cap + the desktop probe's arguments in the developer scripts
+lint-gates: actionlint closing-links-test revert-red-main-test runner-select-test ci-tier-test reaper-test build-image-test image-build-args-test image-tag-test fetch-test apt-retry-test in-toolchain-image-test gradle-retry-test deps-check-test sbom-check-test code-review-test ci-verify-signatures-test e2eprobe-args-test test-pkgs-test release-version-test release-bundle-verify-test ## actionlint over .github/workflows + GO_TEST_PKGS's narrowing of test and it-jvm-test + the signature check's fixtures + the revert workflow's closing-link and resume fixtures + the review workflow's fixtures + the reaper's fixtures + the concurrent image build fixtures + the image build-argument guard + the image tag's index sums + deps-check's fixtures (offline) + the SBOM check's fixtures + the image download helper's fixtures + the image builds' apt retries + the toolchain image's Gradle download retry + the toolchain launcher's cgroup parent and CPU cap + the desktop probe's arguments in the developer scripts + the release tag's versionCode mapping + the App Bundle verifier's refusals
 
 android-lint: ## Android lint on the debug variant (abortOnError, see app/build.gradle.kts)
 	$(GRADLE) lintDebug
@@ -222,6 +235,11 @@ revert-red-main-test: ## Test that revert-red-main.yml resumes a partial run, ag
 
 code-review-test: ## Test code-review.yml's twin filter, owner-resume freshness and reconcile, verdict marker, paginated history reads and the review lock's budget-based waits, read out of the workflow and run against stubbed forge reads, clock and flock (bash + jq, offline)
 	./scripts/code-review-test.sh
+
+# CI runs this in the preflight job: the toolchain image has no python3.
+.PHONY: release-workflow-test
+release-workflow-test: ## Test release.yml's tag-only signed publishing, release-on-push.yml's tag and dispatch, and the GHCR owner namespace (offline)
+	python3 -I scripts/tests/release-workflow-test.py
 
 runner-select-test: ## Test ci.yml's runner selection step against a stubbed Actions API, and that preflight and the review scope job reach self-hosted runners only on the events they accept (bash + jq, offline)
 	./scripts/runner-select-test.sh
@@ -250,7 +268,7 @@ image-tag-test: ## Test that the package index sums move the integration image t
 fetch-test: ## Test build/docker/devcontainer/fetch.sh, the image download helper, against a stubbed curl: the primary path, the GitHub API asset fallback among several assets, bad release JSON, API failures, checksum rejection, and redirects to a GitHub release (bash, offline)
 	./scripts/fetch-test.sh
 
-e2eprobe-args-test: ## Test scripts/e2eprobe-args.sh, the desktop probe's arguments, against old and new probe sources, and that dev-interactive.sh and the e2e-setup hint use it (bash, offline)
+e2eprobe-args-test: ## Test scripts/e2eprobe-args.sh, the desktop probe's arguments, against old and new probe sources, scripts/goxkey-layout.sh against fake go-xkey and go-xkms trees, and that dev-interactive.sh and e2e-setup use both, running each against the default go-xkey checkout and a GOXKMS override, and the setup targets against a stubbed Gradle and adb under -j, with a GOXKMS holding shell syntax, and without a checkout (bash, offline)
 	./scripts/e2eprobe-args-test.sh
 
 apt-retry-test: ## Test that every Dockerfile stage running apt-get has build/docker/devcontainer/apt-retries.conf, and that apt-get update with it recovers from HTTP 500s of a loopback stub mirror and still fails on one that always fails (bash, apt-get, java; offline, unprivileged)
@@ -261,6 +279,15 @@ in-toolchain-image-test: ## Test that scripts/in-toolchain-image.sh starts its c
 
 gradle-retry-test: ## Test that the toolchain image's warm stage runs its Gradle dependency download through gradle-retry, and that the script, extracted from the Dockerfile, retries a resolution failure a bounded number of times against a stubbed gradle and still fails closed (bash, offline)
 	./scripts/gradle-retry-test.sh
+
+release-version-test: ## Test scripts/release-version.sh, the release tag to versionName/versionCode mapping: the codes of known tags, a code that rises in semver order, and the refusal of tags outside the mapping (bash, offline)
+	./scripts/release-version-test.sh
+
+release-bundle-verify-test: ## Test scripts/release-bundle-verify.sh with stubbed bundletool, jarsigner and keytool: it passes a validated, verified bundle with one signer and refuses a failed validate, a missing versionCode, an unsigned or partly signed jar and zero or two signers (bash, offline)
+	./scripts/release-bundle-verify-test.sh
+
+store-graphics: ## Redraw the Play store graphics drafts in docs/play-store/graphics (icon, feature graphic, OATH screenshots with example data) from the app via Robolectric
+	XKEY_STORE_GRAPHICS_DIR=$(CURDIR)/docs/play-store/graphics $(GRADLE) testDebugUnitTest --tests '*StoreGraphicsTest' --rerun
 
 security: tools-check-trivy trivy-fs ## Security suite: trivy fs (vuln + secret, CRITICAL/HIGH blocking)
 
@@ -304,6 +331,17 @@ deps-check: ## Latest-version check: fail on a release older than 7 days (needs 
 
 deps-check-test: ## Test deps-check's release-age rule against fixtures (offline)
 	./scripts/deps-check-test.sh
+
+# Generated by the CycloneDX Gradle plugin from the build itself
+# (cyclonedxDirectBom in app/build.gradle.kts). The licences come from each
+# dependency's POM, which an --offline Gradle has only if it fetched it before.
+SBOM := app/build/reports/sbom/xkey-release.cdx.json
+sbom: ## Write the release APK's CycloneDX JSON SBOM, every dependency on releaseRuntimeClasspath with its version and licence, and check its shape (needs jq)
+	$(GRADLE) :app:cyclonedxDirectBom
+	./scripts/sbom-check.sh $(SBOM)
+
+sbom-check-test: ## Test sbom-check.sh, the SBOM's shape check, against a small SBOM and broken copies of it (bash + jq, offline)
+	./scripts/sbom-check-test.sh
 
 docker-build: docker-build-toolchain docker-build-it ## Build the toolchain and integration images (skips a tag the daemon holds)
 
@@ -450,24 +488,48 @@ webauthn-test: device-check ## Run the WebAuthn E2E against the go-xkms relying 
 	@echo ""
 	@echo "Stop the backend with: ./scripts/webauthn-backend.sh stop"
 
-e2e-setup: install ## Configure a connected device/emulator for the go-xkms conformance probe
+# goxkey-layout reads the checkout path from the environment ($$GOXKMS, exported
+# above) as one quoted shell argument: make never pastes it into recipe text,
+# so a quote, $$(...) or backquote in a directory name stays part of the path.
+goxkey-layout:
+	@./scripts/goxkey-layout.sh "$$GOXKMS"
+
+# e2e-device and e2e-device-usb set up the phone only: they need Gradle and adb,
+# not a desktop checkout, so a probe run from go-xkms/xkey uses them directly.
+e2e-device: install ## Configure a connected device/emulator for a conformance probe built elsewhere (TCP pairing on, adb forward :8444; no desktop checkout)
 	$(GRADLE) assembleDebugAndroidTest
 	$(ADB) install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
 	$(ADB) shell am instrument -w \
 		-e class com.automatethethings.xkey.e2e.TcpHsmSettingEnabler \
 		com.automatethethings.xkey.debug.test/com.automatethethings.xkey.XKeyTestRunner
 	$(ADB) forward tcp:8444 tcp:8444
-	@echo ""
-	@echo "Now launch the app and switch BLE on, then run:"
-	@echo "  cd $(GOXKMS) && go run ./cmd/e2eprobe $$(./scripts/e2eprobe-args.sh $(GOXKMS) localhost:8444)"
-	@echo "Approve the pairing dialog on the device when it appears."
 
-e2e-setup-usb: install ## Configure a connected test device for the conformance probe over USB (accessory mode; native USB on, no adb forward)
+e2e-device-usb: install ## Configure a connected test device for a conformance probe built elsewhere, over USB (native USB on, no adb forward; no desktop checkout)
 	$(GRADLE) assembleDebugAndroidTest
 	$(ADB) install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
 	$(ADB) shell am instrument -w \
 		-e class com.automatethethings.xkey.e2e.NativeUsbSettingEnabler \
 		com.automatethethings.xkey.debug.test/com.automatethethings.xkey.XKeyTestRunner
+
+# e2e-setup and e2e-setup-usb are for the probe that builds from $$GOXKMS: the
+# layout check is their only prerequisite and the device setup runs in a
+# sub-make from the recipe, so even under make -j (or -j in MAKEFLAGS) Gradle
+# and adb start only after the check has passed. The printed probe command
+# anchors a relative $$GOXKMS to make's working directory, where the check and
+# the argument helper resolved it, so the pasted cd neither reads a leading '-'
+# as an option nor follows CDPATH to another checkout. The anchor is make's
+# physical directory, kept whole (a trailing newline in its name survives),
+# and the cd is -P: a 'link/..' in $$GOXKMS resolves through the filesystem,
+# as the check and the helper resolved it, not by dropping 'link'.
+e2e-setup: goxkey-layout ## Configure a connected device/emulator for the go-xkey conformance probe
+	@$(MAKE) --no-print-directory e2e-device
+	@echo ""
+	@echo "Now launch the app and switch BLE on, then run:"
+	@printf '  cd -P %s && go run ./cmd/e2eprobe %s\n' "$$(bash -c 'case $$1 in /*) ;; *) d=$$(pwd -P && printf x) && set -- "$${d%?x}/$$1" ;; esac; printf %q "$$1"' goxkms "$$GOXKMS")" "$$(./scripts/e2eprobe-args.sh "$$GOXKMS" localhost:8444)"
+	@echo "Approve the pairing dialog on the device when it appears."
+
+e2e-setup-usb: goxkey-layout ## Configure a connected test device for the conformance probe over USB (accessory mode; native USB on, no adb forward)
+	@$(MAKE) --no-print-directory e2e-device-usb
 	@echo ""
 	@echo "Now launch the app and connect the phone to the desktop by USB."
 	@echo "Accept the USB accessory prompt on the phone when it appears."

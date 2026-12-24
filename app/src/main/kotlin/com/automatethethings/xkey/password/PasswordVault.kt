@@ -16,10 +16,12 @@ package com.automatethethings.xkey.password
 
 import com.automatethethings.xkey.pin.LockoutClock
 import com.automatethethings.xkey.pin.LockoutState
+import com.automatethethings.xkey.pin.PinHasher
 import com.automatethethings.xkey.pin.PinLockout
 import com.automatethethings.xkey.pin.SystemLockoutClock
 import com.automatethethings.xkey.settings.PinSettingsRepository
 import com.automatethethings.xkey.settings.VaultUnlockAttempts
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.sync.Mutex
@@ -27,13 +29,9 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
-import org.signal.argon2.Argon2
-import org.signal.argon2.MemoryCost
-import org.signal.argon2.Type
-import org.signal.argon2.Version
 import java.io.File
 import java.io.IOException
-import java.nio.file.Files
+import java.nio.file.Path
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Base64
@@ -142,7 +140,14 @@ interface PasswordVaultFactorStore {
      */
     suspend fun list(): List<PasswordVaultFactorRecord>
 
-    /** Appends an enrolled factor. */
+    /**
+     * Appends an enrolled factor.
+     *
+     * @throws PasswordVaultFactorsUnreadableException if the stored factors cannot be read; nothing is added.
+     * @throws IOException if [record] may not be durable. It can already be
+     *   stored, so the vault can be initialized, and a second call stores
+     *   another factor: [list] the factors before trying again.
+     */
     suspend fun add(record: PasswordVaultFactorRecord)
 }
 
@@ -150,41 +155,50 @@ interface PasswordVaultFactorStore {
  * [PasswordVaultFactorStore] backed by one JSON file, `factors.json`, in [dir]
  * (app-private storage, like the PIN verifiers in `PinSettings`). Writes go to a
  * temporary file first and are renamed into place, so a crash mid-write leaves
- * the previous list intact.
+ * the previous list intact; an added factor is durable once [add] returns.
+ *
+ * @param syncDirectory makes a directory's entries durable, or throws an [IOException].
  */
-class FilePasswordVaultFactorStore(private val dir: File) : PasswordVaultFactorStore {
+class FilePasswordVaultFactorStore(
+    dir: File,
+    private val syncDirectory: (Path) -> Unit = VaultFiles::syncDirectory
+) : PasswordVaultFactorStore {
 
-    private val file: File get() = File(dir, "factors.json")
+    // Absolute, so that it has the parent its own entry is synced in.
+    private val directory: Path = dir.toPath().toAbsolutePath()
+
+    private val file: Path = directory.resolve("factors.json")
 
     override suspend fun list(): List<PasswordVaultFactorRecord> = withContext(Dispatchers.IO) {
-        // Only a file that is not there means "no factor yet". File.exists()
-        // also answers false when the lookup itself fails, which would read a
-        // locked vault as uninitialized.
-        val bytes = try {
-            Files.readAllBytes(file.toPath())
+        try {
+            val array = VaultFiles.readArray(file)
+            // Nothing writes an empty list, and it would read as "no factor yet".
+            if (array.length() == 0) throw IOException("vault factor list is empty")
+            (0 until array.length()).map { index ->
+                read(array.opt(index) as? JSONObject ?: throw IOException("vault factor record is not an object"))
+            }
         } catch (e: java.nio.file.NoSuchFileException) {
-            return@withContext emptyList()
+            // Only a file that is not there means "no factor yet". File.exists()
+            // also answers false when the lookup itself fails, which would read a
+            // locked vault as uninitialized.
+            emptyList()
         } catch (e: IOException) {
             throw PasswordVaultFactorsUnreadableException(e)
         }
-        val array = JSONArray(String(bytes, Charsets.UTF_8))
-        (0 until array.length()).map { index ->
-            val obj = array.getJSONObject(index)
-            PasswordVaultFactorRecord(
-                id = obj.getString("id"),
-                factor = obj.getString("factor"),
-                label = if (obj.has("label") && !obj.isNull("label")) obj.getString("label") else null,
-                createdAt = obj.getLong("created_at"),
-                salt = Base64.getDecoder().decode(obj.getString("salt")),
-                verifier = Base64.getDecoder().decode(obj.getString("verifier"))
-            )
-        }
     }
 
+    /**
+     * Adds [record] to the stored ones.
+     *
+     * @throws PasswordVaultFactorsUnreadableException if those cannot be read; the file stays as it is.
+     * @throws IOException if the new list may not be durable. The old one
+     *   stays, unless only the last sync failed: then the new one is in place,
+     *   so the vault can be initialized, and a second call stores another
+     *   factor. [list] the factors before trying again.
+     */
     override suspend fun add(record: PasswordVaultFactorRecord) {
         val records = list() + record
         withContext(Dispatchers.IO) {
-            dir.mkdirs()
             val array = JSONArray()
             records.forEach { r ->
                 array.put(
@@ -198,17 +212,31 @@ class FilePasswordVaultFactorStore(private val dir: File) : PasswordVaultFactorS
                     }
                 )
             }
-            val tmp = File(dir, "factors.json.tmp")
-            tmp.writeText(array.toString())
-            if (!tmp.renameTo(file)) {
-                tmp.delete()
-                throw java.io.IOException("failed to persist password vault factors")
-            }
+            VaultFiles.createDirectories(directory, outermost = directory, syncDirectory)
+            VaultFiles.replace(
+                file,
+                directory.resolve("factors.json.tmp"),
+                array.toString().toByteArray(Charsets.UTF_8),
+                syncDirectory
+            )
         }
     }
+
+    private fun read(json: JSONObject) = PasswordVaultFactorRecord(
+        id = json.requiredText("id"),
+        factor = json.requiredText("factor"),
+        label = json.optionalText("label"),
+        createdAt = when (val millis = json.opt("created_at")) {
+            is Int -> millis.toLong()
+            is Long -> millis
+            else -> throw malformedField("created_at")
+        },
+        salt = json.requiredBytes("salt"),
+        verifier = json.requiredBytes("verifier")
+    )
 }
 
-/** Derives a passphrase verifier. A seam so JVM tests need no native Argon2. */
+/** Derives a passphrase verifier. A seam so tests can stand in a fast hasher. */
 fun interface PassphraseHasher {
     fun hash(passphrase: String, salt: ByteArray): ByteArray
 }
@@ -216,19 +244,14 @@ fun interface PassphraseHasher {
 /**
  * Argon2id with the parameters [com.automatethethings.xkey.pin.PinHasher]
  * uses (64 MiB, 3 iterations, 4 lanes, 32-byte output), without the PIN
- * length rule, which does not apply to a passphrase.
+ * length rule, which does not apply to a passphrase. Derived through Bouncy
+ * Castle's Argon2 (Argon2id version 1.3) in [PinHasher.derive], which runs
+ * one derivation at a time and turns a heap that cannot hold the matrix into
+ * [com.automatethethings.xkey.pin.Argon2MemoryException].
  */
 object Argon2PassphraseHasher : PassphraseHasher {
-    override fun hash(passphrase: String, salt: ByteArray): ByteArray {
-        val argon2 = Argon2.Builder(Version.V13)
-            .type(Type.Argon2id)
-            .memoryCost(MemoryCost.KiB(65536))
-            .parallelism(4)
-            .iterations(3)
-            .hashLength(32)
-            .build()
-        return argon2.hash(passphrase.toByteArray(Charsets.UTF_8), salt).hash
-    }
+    override fun hash(passphrase: String, salt: ByteArray): ByteArray =
+        PinHasher.derive(passphrase.toByteArray(Charsets.UTF_8), salt, "vault passphrase verifier")
 }
 
 /**
@@ -290,14 +313,20 @@ suspend fun requirePasswordStoreUnlocked(factors: PasswordVaultFactorStore) {
  * for good, since nothing could reset it without losing its contents. The
  * counter is persisted and only a successful unlock clears it.
  *
+ * A verifier is derived on [hashDispatcher], never on the caller's thread:
+ * Argon2id takes seconds and may wait for the process-wide derivation lock,
+ * so an unlock or enrol called from the main thread would freeze the UI.
+ *
  * @param clock The PIN lockout's monotonic time base.
+ * @param hashDispatcher Where passphrase verifiers are derived.
  */
 class PasswordVault(
     private val factors: PasswordVaultFactorStore,
     private val attempts: VaultUnlockAttemptStore,
     private val hasher: PassphraseHasher = Argon2PassphraseHasher,
     private val random: SecureRandom = SecureRandom(),
-    private val clock: LockoutClock = SystemLockoutClock()
+    private val clock: LockoutClock = SystemLockoutClock(),
+    private val hashDispatcher: CoroutineDispatcher = Dispatchers.Default
 ) {
     companion object {
         private const val SALT_LENGTH = 16
@@ -369,7 +398,7 @@ class PasswordVault(
             val matched = when (credential) {
                 is PasswordVaultCredential.Passphrase -> enrolled
                     .filter { it.factor == PasswordVaultCredential.FACTOR_PASSPHRASE }
-                    .any { MessageDigest.isEqual(hasher.hash(credential.passphrase, it.salt), it.verifier) }
+                    .any { MessageDigest.isEqual(verifierOf(credential.passphrase, it.salt), it.verifier) }
                 // No passkey or key factor can be enrolled on the phone yet.
                 is PasswordVaultCredential.Passkey -> false
                 is PasswordVaultCredential.Key -> false
@@ -414,6 +443,13 @@ class PasswordVault(
      *
      * Not reachable over any transport yet: the vault enroll verb is go-xkms'
      * to send (issue #15's remaining scope).
+     *
+     * @throws VaultCredentialInvalidException if [passphrase] is empty or
+     *   under [PasswordVaultCredential.MIN_PASSPHRASE_BYTES].
+     * @throws PasswordVaultFactorsUnreadableException if the stored factors cannot be read; nothing is enrolled.
+     * @throws IOException if the factor may not be durable. It can already be
+     *   stored, so the vault can be initialized, and a second call stores
+     *   another factor under a new id: list the factors before trying again.
      */
     suspend fun enrollPassphrase(
         passphrase: String,
@@ -421,6 +457,12 @@ class PasswordVault(
         now: Long = System.currentTimeMillis()
     ): PasswordVaultFactorRecord = mutex.withLock {
         if (passphrase.isEmpty()) throw VaultCredentialInvalidException("passphrase is required")
+        val bytes = passphrase.toByteArray(Charsets.UTF_8)
+        try {
+            PasswordVaultCredential.requirePassphraseLength(bytes)
+        } finally {
+            bytes.fill(0)
+        }
         val salt = ByteArray(SALT_LENGTH).also { random.nextBytes(it) }
         val record = PasswordVaultFactorRecord(
             id = UUID.randomUUID().toString(),
@@ -428,9 +470,13 @@ class PasswordVault(
             label = label,
             createdAt = now,
             salt = salt,
-            verifier = hasher.hash(passphrase, salt)
+            verifier = verifierOf(passphrase, salt)
         )
         factors.add(record)
         record
     }
+
+    /** The verifier of [passphrase] under [salt], derived on [hashDispatcher]. */
+    private suspend fun verifierOf(passphrase: String, salt: ByteArray): ByteArray =
+        withContext(hashDispatcher) { hasher.hash(passphrase, salt) }
 }

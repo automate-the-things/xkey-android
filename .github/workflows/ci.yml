@@ -1,4 +1,13 @@
-# ci-template: v1.86.0 — canonical CI for all first-party Go repos.
+# ci-template: v1.86.1 — canonical CI for all first-party Go repos.
+# v1.86.1: one repository variable,
+# CI_RUNNER_POOL, chooses where every movable job runs, with no workflow
+# change: `hosted`, `self-hosted` or `balanced` (overflow both ways; a
+# hosted backlog at CI_HOSTED_SHARE with the self-hosted pools under
+# CI_SELF_HOSTED_BIGDISK and CI_SELF_HOSTED_BIGDISK_DOCKER now goes
+# self-hosted, which v1.86.0 forbade). Any other value fails preflight, and
+# under `balanced` so does a cap or share that is unset, 0 or not a whole
+# number (no default of 150, no silent hosted run). Only `Balanced runner
+# pool` changes. testdata/runner-select-tests.py T, V, C, W.
 # v1.86.0 (owner ruling 1926: ONE template update with every optimisation,
 # rolled out once; rulings 1906, 1910, 1914). Scoped pull-request CI, safe by
 # construction, under the merge queue only: the merge_group run, a push to
@@ -771,8 +780,9 @@ env:
   # and this workflow; any Kotlin, Java, Kotlin script, XML, TOML, ProGuard,
   # Makefile or Dockerfile wherever it is. Left out: docs/ and the markdown
   # (no build or test reads them) and the other .github files (read only by
-  # preflight's suites and lint-gates, which never skip on it). A new top
-  # level path is added here, or no PR touching only it runs the code jobs.
+  # preflight's suites and lint-gates, which never skip on it; for the release
+  # workflows release_paths selects the build job). A new top level path is
+  # added here, or no PR touching only it runs the code jobs.
   CODE_PATTERN: '^(\.github/workflows/ci\.yml$|\.[^/]+$|Makefile$|app/|build/|[^/]+\.gradle\.kts$|gradle\.properties$|gradle/|gradlew(\.bat)?$|scripts/)|\.(kt|kts|java|xml|toml|pro)$|(^|/)(Makefile|Dockerfile[^/]*)$'
   # v1.76: a ci:full pull request runs the Integration job only when a changed
   # file matches this extended regex. CUSTOMIZE: it names what only Integration
@@ -873,6 +883,7 @@ jobs:
       docs_only: ${{ steps.diff.outputs.docs_only }}
       integration_paths: ${{ steps.diff.outputs.integration_paths }}   # v1.76
       code_paths: ${{ steps.diff.outputs.code_paths }}   # v1.84.0: false only on a PR under the merge queue that changes no CODE_PATTERN file
+      release_paths: ${{ steps.diff.outputs.release_paths }}   # true on a PR or merge_group run that changes the release build (RELEASE_PATTERN)
       components: ${{ steps.diff.outputs.components }}   # v1.86.0: ",all," or the CI_COMPONENTS the PR touches (",go," for the root module)
       go_paths: ${{ steps.diff.outputs.go_paths }}       # v1.86.0: false only on a PR under the merge queue whose files are all docs or declared components
       # v1.67: why a pull_request run is held; empty when it is not.
@@ -1105,12 +1116,14 @@ jobs:
       # v1.86.0: a hosted backlog (a hosted job of this
       # repository queued past OW at its share) with no self-hosted backlog
       # keeps the run hosted: GitHub raises the hosted limit only while
-      # hosted jobs wait. Only a self-hosted backlog moves a run between
-      # pools, and only to hosted. Every self-hosted pool carries the
+      # hosted jobs wait (v1.86.1 replaces this: under `balanced` a backlog
+      # moves a run both ways). Every self-hosted pool carries the
       # merge-queue label, so the queue
       # label appended below always names a pair some runner has.
-      # CI_HOSTED_SHARE unset, 0 or not a whole number gives a ::warning
-      # and HS=150 (v1.86.0; 12 before).
+      # CI_HOSTED_SHARE, CI_SELF_HOSTED_BIGDISK or
+      # CI_SELF_HOSTED_BIGDISK_DOCKER unset, 0 or not a whole number fails
+      # preflight under `balanced` (v1.86.1; v1.86.0 gave a ::warning and
+      # HS=150, or hosted for a cap).
       # v1.86.1 (owner order 12-11, ruling 1959): the repository variable
       # CI_RUNNER_POOL picks the pool with no workflow change: `hosted`
       # (every job that can run hosted runs hosted, no count), `self-hosted`
@@ -1122,7 +1135,7 @@ jobs:
       # unset included, fails preflight with an ::error::; under `balanced`
       # so does a cap or share that is unset, 0 or not a whole number. A
       # fork's pull request and an event the self-hosted runners refuse run
-      # hosted under every value; a job pinned in its runs-on keeps its pin.
+      # hosted under every valid value; a job pinned in its runs-on keeps its pin.
       - name: Balanced runner pool
         id: runner
         if: ${{ steps.hold.outputs.reason == '' }}   # v1.67
@@ -1413,8 +1426,11 @@ jobs:
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
           HEAD: ${{ github.event.pull_request.head.sha }}
+          MQ_BASE: ${{ github.event.merge_group.base_sha }}
+          MQ_HEAD: ${{ github.event.merge_group.head_sha }}
           EVENT: ${{ github.event_name }}
           MERGE_QUEUE: ${{ vars.CI_MERGE_QUEUE }}   # v1.84.0
+          RELEASE_PATTERN: '^(\.github/workflows/release(-on-push)?\.yml|Makefile|scripts/(release-(check|version|bundle-verify)|tool-pins)\.sh|(app/)?build\.gradle\.kts|settings\.gradle\.kts|gradle\.properties|gradle/.*|build/docker/devcontainer/Dockerfile)$'
         run: |
           # v1.76: integration_paths is false only on a ci:full PR whose
           # changed files all miss INTEGRATION_PATTERN; any doubt (the diff
@@ -1502,6 +1518,25 @@ jobs:
           if [ "$docs_only" = true ] || [ "$code_paths" = false ] || [ "$go_paths" = false ]; then
             integration_paths=false
           fi
+          # The release build scope: a pull request, or a merge_group run
+          # (from the group's base to its head), whose diff touches the
+          # release workflows, the Makefile, release-check, release-version,
+          # release-bundle-verify, the tool pins (bundletool), the Gradle build
+          # or the toolchain Dockerfile runs make release-check in the build
+          # job. An unreadable or empty diff runs it too. Every other event
+          # leaves it false.
+          release_paths=false release_range=
+          case "$EVENT" in
+            pull_request) release_range="$BASE...$HEAD" ;;
+            merge_group) release_range="$MQ_BASE...$MQ_HEAD" ;;
+          esac
+          if [ -n "$release_range" ]; then
+            if ! files=$(git diff --name-only --no-renames "$release_range") || [ -z "$files" ] ||
+               printf '%s\n' "$files" | grep -qE "$RELEASE_PATTERN"; then
+              release_paths=true
+            fi
+          fi
+          echo "release paths: $release_paths"
           echo "docs only: $docs_only"
           echo "integration paths: $integration_paths; code paths: $code_paths; components: $components; go_paths: $go_paths"
           {
@@ -1510,6 +1545,7 @@ jobs:
             echo "code_paths=$code_paths"
             echo "docs_only=$docs_only"
             echo "integration_paths=$integration_paths"
+            echo "release_paths=$release_paths"
           } >> "$GITHUB_OUTPUT"
 
       # v1.80 (Tenant Agent order 2026-12-03 15:33Z): the merge queue runs
@@ -1808,6 +1844,9 @@ jobs:
       - name: Code review workflow tests (v5.18.0)
         if: ${{ steps.hold.outputs.reason == '' }}   # v1.67
         run: python3 -I scripts/testdata/code-review-v5180-tests.py .github/workflows/code-review.yml
+      - name: Code review workflow tests (v5.20.6)
+        if: ${{ steps.hold.outputs.reason == '' }}   # v1.67
+        run: python3 -I scripts/testdata/code-review-v5206-tests.py .github/workflows/code-review.yml
       - name: Code review Claude fallback tests (code-review-claude v1.2.1)
         if: ${{ steps.hold.outputs.reason == '' }}   # v1.67
         run: python3 -I scripts/testdata/code-review-claude-v111-tests.py .github/workflows/code-review-claude.yml
@@ -1823,6 +1862,11 @@ jobs:
       - name: CI scoped pull request tests (v1.86.0)
         if: ${{ steps.hold.outputs.reason == '' }}   # v1.67
         run: python3 -I scripts/testdata/ci-v186-tests.py
+      # The release workflow tests need python3, which the toolchain image
+      # does not have, so they run here and not in `make lint-gates`.
+      - name: Release workflow tests
+        if: ${{ steps.hold.outputs.reason == '' }}   # v1.67
+        run: make release-workflow-test
 
       # v1.85.0 (Tenant Agent order, rulings 1894 and 1901: a merge queue
       # run that started beside main's publish built the toolchain image in
@@ -2075,15 +2119,19 @@ jobs:
           rm -rf "$RUNNER_TEMP/image-ids" "$RUNNER_TEMP/handoff-toolchain"
 
   # 2026-12-02: make build (the debug APK, assembleDebug) in its own job.
-  # A release build needs signing credentials, which CI is not given. A
-  # docs-only PR skips it.
+  # A release build needs signing credentials, which CI is not given: a pull
+  # request or a merge_group run that changes the release build (preflight's
+  # release_paths) runs make release-check instead, signed with a throwaway
+  # key. A docs-only PR skips the job. A pull request that changes only a
+  # release workflow has code_paths false under the merge queue, so
+  # release_paths selects the job as well.
   build:
     name: Build [toolchain image]
     runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner_docker) || 'bigdisk' }}   # v1.48
     needs: [preflight, toolchain]   # v1.48: reads runner_docker; v1.85.0: the run's one toolchain image
     # v1.80: a merge_group run skips it when a green PR run of the same tree proved it.
     # v1.85.0: it waits for the toolchain job, which skips on a hit.
-    if: ${{ !github.event.pull_request.draft && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.code_paths != 'false' && !contains(needs.preflight.outputs.mq_skip, ',build,') && needs.preflight.outputs.proof == '' && !cancelled() && needs.preflight.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.toolchain.result) }}
+    if: ${{ !github.event.pull_request.draft && needs.preflight.outputs.docs_only != 'true' && (needs.preflight.outputs.code_paths != 'false' || needs.preflight.outputs.release_paths == 'true') && !contains(needs.preflight.outputs.mq_skip, ',build,') && needs.preflight.outputs.proof == '' && !cancelled() && needs.preflight.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.toolchain.result) }}
     timeout-minutes: 75       # a cold toolchain image build, then assembleDebug
     env:
       CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
@@ -2167,6 +2215,30 @@ jobs:
       - name: make build
         if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' }}
         run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make build"
+
+      # release-check verifies the App Bundle with bundletool, and its container
+      # has no network, so the runner fetches the pinned jar (version and
+      # SHA-256 from scripts/tool-pins.sh) into the checkout first.
+      - name: Fetch the pinned bundletool
+        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && (github.event_name == 'pull_request' || github.event_name == 'merge_group') && needs.preflight.outputs.release_paths == 'true' }}
+        shell: bash
+        run: |
+          source scripts/tool-pins.sh
+          mkdir -p build/release-check-tools
+          build/docker/devcontainer/fetch.sh \
+            "https://github.com/google/bundletool/releases/download/$BUNDLETOOL_VERSION/bundletool-all-$BUNDLETOOL_VERSION.jar" \
+            "build/release-check-tools/bundletool-all-$BUNDLETOOL_VERSION.jar" \
+            "$BUNDLETOOL_SHA256"
+
+      # The offline release build (minify and resource shrinking) and real
+      # signing of the APK and the App Bundle, in the toolchain image the
+      # release job uses, without the network: release-check makes a throwaway
+      # key inside the container, signs with it, checks the APK's signer with
+      # apksigner and the bundle with the bundletool jar fetched above, and
+      # deletes the key. No repository secret is read.
+      - name: make release-check
+        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && (github.event_name == 'pull_request' || github.event_name == 'merge_group') && needs.preflight.outputs.release_paths == 'true' }}
+        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make release-check"
 
       - name: Tear down
         if: always()

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Boots an emulator, installs the debug APK, starts the TCP HSM server on :8444, forwards it and runs the go-xkms e2eprobe. Usage: scripts/dev-interactive.sh [--no-emulator] [--no-e2e] [--avd NAME]
+# Boots an emulator, installs the debug APK, starts the TCP HSM server on :8444, forwards it and runs the go-xkey e2eprobe. Usage: scripts/dev-interactive.sh [--no-emulator] [--no-e2e] [--avd NAME]
 # Copyright (c) 2025 Jeremy Hahn / Automate The Things, LLC. AGPL-3.0 or commercial.
 
 set -euo pipefail
@@ -11,7 +11,7 @@ AVD="${AVD:-Medium_Phone_API_36.1}"
 PKG="com.automatethethings.xkey.debug"
 ACTIVITY="$PKG/com.automatethethings.xkey.ui.MainActivity"
 APP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-GOXKMS="${GOXKMS:-$HOME/sources/go-xkms/xkey}"
+GOXKMS="${GOXKMS:-$HOME/sources/go-xkey}"
 PORT=8444
 PORT_HEX="20FC"   # 8444 in hex, as it appears in /proc/net/tcp
 BOOT_EMULATOR=true
@@ -27,6 +27,19 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
+
+# The probe and the pairing command below build from $GOXKMS's go-xkey layout:
+# fail now, before the emulator boots, when it is not there.
+"$APP_DIR/scripts/goxkey-layout.sh" "$GOXKMS"
+# The check and the argument helper resolve $GOXKMS through the filesystem, so
+# every cd into it is -P (a 'link/..' must not drop 'link' and land in another
+# checkout), from a relative path anchored on this directory, kept whole (a
+# bare $(pwd -P) strips a trailing newline): the printed hints then run in the
+# checked tree from any directory, with no leading '-' or CDPATH lookup.
+case $GOXKMS in
+/*) GOXKMS_DIR=$GOXKMS ;;
+*) GOXKMS_DIR=$(pwd -P && printf x) && GOXKMS_DIR="${GOXKMS_DIR%?x}/$GOXKMS" ;;
+esac
 
 say() { printf '\n\033[1;36m==> %s\033[0m\n' "$*"; }
 
@@ -89,20 +102,22 @@ fi
 say "Forwarded localhost:$PORT -> phone:$PORT"
 
 # 7) Backend E2E ----------------------------------------------------------
-say "Building go-xkms e2eprobe"
-( cd "$GOXKMS" && go build -o /tmp/xkey-e2eprobe ./cmd/e2eprobe )
+say "Building go-xkey e2eprobe"
+( cd -P "$GOXKMS_DIR" && go build -o /tmp/xkey-e2eprobe ./cmd/e2eprobe )
 read -r -a PROBE_ARGS < <("$APP_DIR/scripts/e2eprobe-args.sh" "$GOXKMS" "localhost:$PORT")
 if $RUN_E2E; then
   say "Running backend E2E (pair -> getInfo -> generateKey -> encrypt/decrypt -> sync)"
   /tmp/xkey-e2eprobe "${PROBE_ARGS[@]}" || echo "   (E2E reported failures — see above)"
 fi
 
+# The hints are commands to paste: shell-escape the directory, which may hold spaces.
+GOXKMS_Q="$(printf '%q' "$GOXKMS_DIR")"
 cat <<EOF
 
 ────────────────────────────────────────────────────────────────────────
 Interactive session ready. The phone's pairing server is at localhost:$PORT.
-  • Scripted full-flow probe : cd $GOXKMS && go run ./cmd/e2eprobe ${PROBE_ARGS[*]}
-  • Real desktop pairing     : $GOXKMS/xkey device pair
+  • Scripted full-flow probe : cd -P $GOXKMS_Q && go run ./cmd/e2eprobe ${PROBE_ARGS[*]}
+  • Real desktop pairing     : cd -P $GOXKMS_Q && go run ./cmd/xkey device pair
   • App logs                 : $ADB logcat | grep -i xkey
   • Stop the emulator        : $ADB emu kill
 ────────────────────────────────────────────────────────────────────────

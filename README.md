@@ -24,7 +24,7 @@ describes what is on `main`.
 | | |
 |---|---|
 | Minimum | Android 9 (API 28), `minSdk` in `app/build.gradle.kts` |
-| Target | Android 14 (API 34), `targetSdk` |
+| Target | Android 16 (API 36), `targetSdk`: Google Play's requirement for new apps ([docs/play-store/versioning.md](docs/play-store/versioning.md#target-api-level)) |
 | Compile | API 37, `compileSdk` |
 | Package | `com.automatethethings.xkey`; debug builds add `.debug` |
 
@@ -223,7 +223,8 @@ make install            # build and install the debug APK over adb
 make integration-test   # every instrumented test on a connected device or emulator
 make protocol-test      # the wire-protocol suite only
 make webauthn-test      # passkey ceremonies against the go-xkms relying party
-make e2e-setup          # prepare a device for the go-xkms e2eprobe
+make e2e-setup          # prepare a device for the go-xkey e2eprobe (checks $GOXKMS first)
+make e2e-device         # prepare a device for a probe run from go-xkms/xkey (no checkout check)
 make docker-build       # build the toolchain and integration images
 make it-jvm-test        # the unit suite inside the integration image
 make clean              # remove build output
@@ -236,7 +237,7 @@ make clean              # remove build output
 | Unit | `make test` | Codecs, crypto helpers, protocol shapes, handlers with fakes |
 | Instrumented | `make integration-test` | Activities, Room, Keystore and the wire protocol on a device |
 | Wire protocol | `make protocol-test` | The real pairing stack driven by a Kotlin copy of the desktop initiator |
-| Live E2E | `make e2e-setup`, then `go run ./cmd/e2eprobe` in go-xkms | Interop with the real go-xkms initiator |
+| Live E2E | `make e2e-device`, then `go run ./cmd/e2eprobe` in go-xkms/xkey (or `make e2e-setup` for go-xkey) | Interop with the real go-xkms initiator |
 | WebAuthn | `make webauthn-test` | Passkey ceremonies verified by the go-xkms relying party |
 
 CI (`.github/workflows/ci.yml`) has no device. It runs lint, the build and the
@@ -301,13 +302,16 @@ an adb-forwarded socket, and verifies the results on the Go side (ECDSA
 signatures, ECDH agreement, TOTP codes, certificate and backup round trips).
 
 ```bash
-make e2e-setup                  # installs, turns on TCP pairing, forwards :8444
+make e2e-device                 # installs, turns on TCP pairing, forwards :8444
 # open the app and turn BLE on
 cd go-xkms/xkey && go run ./cmd/e2eprobe   # from a go-xkms checkout
 # approve the pairing dialog on the phone
 ```
 
-`make e2e-setup` also sets user verification to Disabled, because an emulator
+`make e2e-device` sets the phone up only and needs no desktop checkout.
+`make e2e-setup` does the same after checking that `GOXKMS` (default
+`~/sources/go-xkey`) is a go-xkey checkout, and prints the probe command to run
+from it. Both also set user verification to Disabled, because an emulator
 has no enrolled biometric and Keystore will not create auth-bound keys without
 one. On a real phone with a fingerprint enrolled, turn it back on and approve
 each prompt.
@@ -336,7 +340,12 @@ still passes without it.
 
 Release builds are signed with credentials kept out of the repository.
 `assembleRelease` and `bundleRelease` stop with an error naming what is missing
-instead of producing an unsigned APK. For a local release build, create
+before anything is packaged or signed, instead of producing an unsigned APK or
+bundle. The App Bundle also needs the release's version,
+`-Pxkey.versionName=<name> -Pxkey.versionCode=<code>`, which
+`scripts/release-version.sh <tag>` prints
+([docs/play-store/versioning.md](docs/play-store/versioning.md)). For a local
+release build, create
 `keystore.properties` at the repository root (it is in `.gitignore`):
 
 ```properties
@@ -401,3 +410,9 @@ not need location permission.
 
 [docs/README.md](docs/README.md) indexes every folder under `docs/`.
 [docs/SPEC.md](docs/SPEC.md) is the feature list with each feature's status.
+
+## Licence
+
+Dual-licensed: GNU Affero General Public License v3.0 ([LICENSE](LICENSE)) or
+a commercial licence ([LICENSE-COMMERCIAL.md](LICENSE-COMMERCIAL.md)). See
+[NOTICE](NOTICE) for third-party components.

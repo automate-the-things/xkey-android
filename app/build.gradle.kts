@@ -1,11 +1,27 @@
 import java.util.Properties
+import org.cyclonedx.model.Component
+import org.cyclonedx.model.ExternalReference
+import org.gradle.api.tasks.testing.logging.TestExceptionFormat
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+
+// As in the root build file, for the CycloneDX plugin's own classpath.
+buildscript {
+    dependencies {
+        constraints {
+            // guava 33.7.1-jre (CVE-2026-102554), from maven-core 3.10.0
+            classpath(libs.guava.jre)
+        }
+    }
+}
 
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
     kotlin("kapt")
     jacoco
+    // Applied here and not in the root project, so its libraries stay off the
+    // classpath the Android and Kotlin plugins run with.
+    alias(libs.plugins.cyclonedx.bom)
 }
 
 /**
@@ -42,6 +58,35 @@ val releaseSigningCredentials: Map<String, String>? = run {
     }
 }
 
+/**
+ * The release's versionName and versionCode, from the Gradle properties
+ * xkey.versionName and xkey.versionCode. scripts/release-version.sh derives both
+ * from the release tag (docs/play-store/versioning.md). Null when neither is set:
+ * a development build keeps the defaults in defaultConfig, and the App Bundle
+ * tasks refuse to run (see the guard at the end of this file). A property that is
+ * set must be valid: one set without the other, a blank value or a versionCode
+ * outside 1..2100000000 (Google Play's limit) fails the build.
+ */
+val releaseVersion: Pair<String, Int>? = run {
+    val name = providers.gradleProperty("xkey.versionName").orNull
+    val code = providers.gradleProperty("xkey.versionCode").orNull
+    if (name == null && code == null) {
+        null
+    } else {
+        if (name == null || code == null || name.isBlank() || code.isBlank()) {
+            throw GradleException(
+                "Set both xkey.versionName and xkey.versionCode, non-blank, or neither " +
+                    "(versionName=${name ?: "unset"}, versionCode=${code ?: "unset"})"
+            )
+        }
+        val parsed = code.toIntOrNull()?.takeIf { it in 1..2_100_000_000 }
+            ?: throw GradleException(
+                "xkey.versionCode=$code is not an integer from 1 to 2100000000 (Google Play's limit)"
+            )
+        name to parsed
+    }
+}
+
 android {
     namespace = "com.automatethethings.xkey"
     compileSdk = 37
@@ -49,9 +94,12 @@ android {
     defaultConfig {
         applicationId = "com.automatethethings.xkey"
         minSdk = 28  // Android 9 - Keystore StrongBox support
-        targetSdk = 34
-        versionCode = 1
-        versionName = "1.0.0"
+        // Google Play's target API requirement for new apps: API 36 since 2026-08-31
+        // (docs/play-store/versioning.md cites the source).
+        targetSdk = 36
+        // A release build takes both from the release tag (releaseVersion above).
+        versionCode = releaseVersion?.second ?: 1
+        versionName = releaseVersion?.first ?: "1.0.0"
 
         // Keeps a real phone awake and animation-free for the run and restores it after.
         testInstrumentationRunner = "com.automatethethings.xkey.XKeyTestRunner"
@@ -185,12 +233,9 @@ dependencies {
     // Networking
     implementation(libs.okhttp)
 
-    // BouncyCastle (X.509 certificate generation)
+    // BouncyCastle (X.509 certificate generation; Argon2id PIN and vault hashing)
     implementation(libs.bouncycastle.bcprov)
     implementation(libs.bouncycastle.bcpkix)
-
-    // Argon2 (PIN hashing)
-    implementation(libs.argon2)
 
     // ExifInterface
     implementation(libs.androidx.exifinterface)
@@ -267,6 +312,8 @@ tasks.withType<Test>().configureEach {
     systemProperty("robolectric.offline", "true")
     systemProperty("robolectric.dependency.dir", robolectricDependencyDir.get().asFile.absolutePath)
     maxParallelForks = testForks
+    // A failed test's whole message and causes in the log, not its class and line alone.
+    testLogging { exceptionFormat = TestExceptionFormat.FULL }
 }
 
 // Test sharding: -PtestShards=<n> -PtestShard=<i> (0 <= i < n) runs only the
@@ -441,20 +488,57 @@ tasks.register<JacocoReport>("coverageReportWithDevice") {
     }
 }
 
+// `make sbom`: the CycloneDX JSON SBOM of what the release APK ships, read from
+// the resolved releaseRuntimeClasspath; no test, kapt, lint or plugin dependency.
+tasks.cyclonedxDirectBom {
+    includeConfigs = listOf("releaseRuntimeClasspath")
+    // Without this a dependency that does not resolve is left out of the SBOM.
+    failOnUnresolvedDependencies = true
+    projectType = Component.Type.APPLICATION
+    componentGroup = "com.automatethethings"
+    componentName = "xkey-android"
+    componentVersion = provider { android.defaultConfig.versionName }
+    // Named here because the plugin otherwise records the clone's own Git remote.
+    externalReferences = listOf(
+        ExternalReference().apply {
+            type = ExternalReference.Type.VCS
+            url = "https://github.com/automate-the-things/xkey-android"
+        }
+    )
+    jsonOutput = layout.buildDirectory.file("reports/sbom/xkey-release.cdx.json")
+    xmlOutput.convention(null as RegularFile?)
+}
+
 // Refuse to produce an unsigned release artifact. Without this the release tasks
 // succeed and emit an -unsigned.apk, which cannot be installed and is easy to
-// mistake for a shippable build.
-tasks.matching { it.name == "assembleRelease" || it.name == "bundleRelease" }.configureEach {
+// mistake for a shippable build. The packaging tasks carry the check as well as
+// the lifecycle tasks: they run before anything is signed (packageRelease signs
+// the APK it writes, signReleaseBundle the bundle packageReleaseBundle wrote), so
+// a build without the credentials stops before any release artifact exists.
+val releaseSigningTasks = setOf(
+    "assembleRelease", "bundleRelease", "packageRelease", "packageReleaseBundle", "signReleaseBundle"
+)
+// The App Bundle is what goes to Google Play, which refuses a reused versionCode,
+// so it is only built with the release's version (releaseVersion above).
+val releaseBundleTasks = setOf("bundleRelease", "packageReleaseBundle", "signReleaseBundle")
+tasks.matching { it.name in releaseSigningTasks }.configureEach {
     // Resolved here, at configuration time, so the execution-time closure captures
-    // a plain Boolean. Referencing the script property directly from doFirst makes
+    // plain values. Referencing the script properties directly from doFirst makes
     // the task unserializable for the configuration cache.
     val signingConfigured = releaseSigningCredentials != null
+    val versionRequired = name in releaseBundleTasks
+    val versionSet = releaseVersion != null
     doFirst {
         check(signingConfigured) {
             "Release signing is not configured. Create keystore.properties at the repository " +
                 "root with storeFile/storePassword/keyAlias/keyPassword, or set XKEY_KEYSTORE_FILE, " +
                 "XKEY_KEYSTORE_PASSWORD, XKEY_KEY_ALIAS and XKEY_KEY_PASSWORD in the environment. " +
                 "Both are excluded from version control."
+        }
+        check(!versionRequired || versionSet) {
+            "Release version is not set. The App Bundle needs -Pxkey.versionName and " +
+                "-Pxkey.versionCode, from scripts/release-version.sh <tag> " +
+                "(docs/play-store/versioning.md)."
         }
     }
 }

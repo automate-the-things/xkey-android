@@ -26,6 +26,26 @@ RUN --mount=type=secret,id=goproxy,required=false \
       go install -ldflags "-X github.com/rhysd/actionlint.version=${ACTIONLINT_VERSION}" \
       "github.com/rhysd/actionlint/cmd/actionlint@v${ACTIONLINT_VERSION}"
 
+# ---- trivy: build-only. Builds the pinned trivy from its tagged module with
+# the pinned Go image and golang.org/x/net at XNET_VERSION (scripts/tool-pins.sh)
+# in a throwaway module, so the binary carries neither the release's Go nor its
+# x/net; module sums are verified by the Go checksum database. The ldflags are
+# the release's (goreleaser.yml); only /go/bin/trivy leaves it. ----
+FROM ${GOLANG_IMAGE} AS trivy
+SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
+COPY scripts/tool-pins.sh /tmp/tool-pins.sh
+RUN --mount=type=secret,id=goproxy,required=false \
+    . /tmp/tool-pins.sh; \
+    goproxy=https://proxy.golang.org,direct; \
+    if [ -s /run/secrets/goproxy ]; then goproxy=$(cat /run/secrets/goproxy); fi; \
+    export GOPROXY="${goproxy}" CGO_ENABLED=0 GOTOOLCHAIN=local GOFLAGS="-trimpath -modcacherw"; \
+    mkdir /tmp/trivy && cd /tmp/trivy; \
+    go mod init build/trivy; \
+    go get "github.com/aquasecurity/trivy/cmd/trivy@v${TRIVY_VERSION}" "golang.org/x/net@v${XNET_VERSION}"; \
+    go build -ldflags "-s -w -X github.com/aquasecurity/trivy/pkg/version/app.ver=${TRIVY_VERSION}" \
+      -o /go/bin/trivy github.com/aquasecurity/trivy/cmd/trivy; \
+    cd / && rm -rf /tmp/trivy
+
 # ---- fetch: build-only. Downloads and verifies; only /opt leaves it. ----
 FROM ${BASE_IMAGE} AS fetch
 ARG TARGETARCH
@@ -43,8 +63,8 @@ COPY scripts/tool-pins.sh /tmp/tool-pins.sh
 COPY --chmod=0755 build/docker/devcontainer/fetch.sh /usr/local/bin/fetch
 RUN . /tmp/tool-pins.sh; \
     case "${TARGETARCH}" in \
-      amd64) jarch=x64 jsum=${JBR_SHA256_X64} tsum=${TRIVY_SHA256_X64} tarch=64bit ;; \
-      arm64) jarch=aarch64 jsum=${JBR_SHA256_AARCH64} tsum=${TRIVY_SHA256_ARM64} tarch=ARM64 ;; \
+      amd64) jarch=x64 jsum=${JBR_SHA256_X64} ;; \
+      arm64) jarch=aarch64 jsum=${JBR_SHA256_AARCH64} ;; \
       *) echo "unsupported TARGETARCH ${TARGETARCH}" >&2; exit 1 ;; \
     esac; \
     cd /tmp; \
@@ -52,13 +72,11 @@ RUN . /tmp/tool-pins.sh; \
     mkdir -p /opt/jbr && tar -xzf jbr.tgz -C /opt/jbr --strip-components=1; \
     fetch "https://services.gradle.org/distributions/gradle-${GRADLE_VERSION}-bin.zip" gradle.zip "${GRADLE_SHA256}"; \
     unzip -q gradle.zip -d /opt && mv "/opt/gradle-${GRADLE_VERSION}" /opt/gradle; \
-    mkdir -p /opt/tools; \
-    fetch "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_Linux-${tarch}.tar.gz" trivy.tgz "${tsum}"; \
-    tar -xzf trivy.tgz -C /opt/tools trivy; \
     rm -f ./*.tgz ./*.zip
 # The SDK: sdkmanager installs it (package.xml and the layout AGP reads), then
 # each installed package is compared file by file with its SHA-256-pinned
-# archive, so the bytes in the image are the pinned ones.
+# archive, so the bytes in the image are the pinned ones. sdkmanager installs the
+# build tools 0744 root, so the last chmod lets the non-root user run them (no write bit).
 ENV JAVA_HOME=/opt/jbr ANDROID_HOME=/opt/android-sdk
 RUN . /tmp/tool-pins.sh; \
     cd /tmp; \
@@ -71,7 +89,8 @@ RUN . /tmp/tool-pins.sh; \
       diff -r -x package.xml -x .installer pkg/* "${ANDROID_HOME}/$3"; rm -rf pkg pkg.zip; }; \
     check "${ANDROID_PLATFORM_ARCHIVE}" "${ANDROID_PLATFORM_SHA256}" "platforms/${ANDROID_PLATFORM}"; \
     check "${ANDROID_BUILD_TOOLS_ARCHIVE}" "${ANDROID_BUILD_TOOLS_SHA256}" "build-tools/${ANDROID_BUILD_TOOLS}"; \
-    rm -rf /tmp/clt clt.zip "${ANDROID_HOME}/.temp"
+    rm -rf /tmp/clt clt.zip "${ANDROID_HOME}/.temp"; \
+    chmod -R a+rX "${ANDROID_HOME}"
 
 # ---- warm: fills and proves the Gradle cache from the build files image-tag.sh hashes (keep the COPY lines equal to its list). ----
 FROM fetch AS warm
@@ -256,6 +275,11 @@ ENV JAVA_HOME=/opt/jbr \
     GRADLEW="gradle --no-daemon --console=plain" \
     PATH=/opt/gradle/bin:/opt/jbr/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 USER 1000
+# The image user must be able to run the pinned build tools (release-check and release.yml run apksigner); tool-pins.sh is bind-mounted, not copied.
+RUN --mount=type=bind,source=scripts/tool-pins.sh,target=/tmp/tool-pins.sh \
+    . /tmp/tool-pins.sh; \
+    t="${ANDROID_HOME}/build-tools/${ANDROID_BUILD_TOOLS}/apksigner"; \
+    [ -x "$t" ] || { echo "$t is not executable by uid $(id -u)" >&2; ls -l "$t" >&2 || true; exit 1; }
 WORKDIR /src
 
 # ---- toolchain: base plus every tool the Makefile uses ----
@@ -265,7 +289,7 @@ RUN --mount=type=secret,id=apt_proxy,required=false \
     if [ -s /run/secrets/apt_proxy ]; then printf 'Acquire::http::Proxy "%s";\n' "$(cat /run/secrets/apt_proxy)" > /etc/apt/apt.conf.d/01proxy; fi \
  && apt-get update && apt-get install -y --no-install-recommends bash curl git jq make openssh-client shellcheck \
  && rm -rf /var/lib/apt/lists/* /etc/apt/apt.conf.d/01proxy
-COPY --from=fetch /opt/tools/trivy /usr/local/bin/
+COPY --from=trivy /go/bin/trivy /usr/local/bin/
 COPY --from=actionlint /go/bin/actionlint /usr/local/bin/
 USER 1000
 
