@@ -34,17 +34,17 @@ the data extraction rules exclude every domain.
 
 Work items, each a [SPEC.md](../SPEC.md) row, which holds the status. A
 desktop item, and the desktop side of an item for both, is work in the desktop
-repository.
+repository, go-xkey.
 
 | Item | Feature | Side | Status | Content |
 |---|---|---|---|---|
 | T1 | tcp-adb-gate | xkey-android | shipped | TCP server stays off while USB debugging is off; default stays false |
-| T2 | desktop-tcp-opt-in | desktop | in progress | The desktop relay and its TCP transport refuse unless explicitly enabled; policy field and lock |
-| U1 | usb-host-probe | desktop | in progress | A USB mode for the desktop conformance probe, and a udev rule for the AOA IDs |
+| T2 | desktop-tcp-opt-in | desktop | phone side shipped; desktop side in [go-xkey issue 39](https://github.com/automate-the-things/go-xkey/issues/39) | The desktop relay and its TCP transport refuse unless explicitly enabled; policy field and lock |
+| U1 | usb-host-probe | desktop | phone side shipped; desktop side in [go-xkey issue 122](https://github.com/automate-the-things/go-xkey/issues/122) | A USB mode for the desktop conformance probe, and a udev rule for the AOA IDs |
 | U2 | usb-live-run | both | planned | Live AOA run on a dedicated test phone, results recorded in [usb-transport](../usb-transport/engineering.md) |
 | U3 | usb-desktop-scheme | desktop | in progress | A `usb://` scheme in the desktop CLI for the store methods |
-| E1 | signed-policy-envelope | both | in progress | The signed envelope format, pinning and anti-rollback, which the phone has; the desktop's sign and import commands |
-| E2 | policy-golden-fixture | both | in progress | One shared golden policy fixture parsed by a unit test on each side; the phone has the fixture and its test |
+| E1 | signed-policy-envelope | both | phone side shipped; desktop side in [go-xkey issue 40](https://github.com/automate-the-things/go-xkey/issues/40) | The signed envelope format, pinning and anti-rollback, which the phone has; the desktop's sign and import commands |
+| E2 | policy-golden-fixture | both | phone side shipped; desktop side in [go-xkey issue 40](https://github.com/automate-the-things/go-xkey/issues/40) | One shared golden policy fixture parsed by a unit test on each side; the phone has the fixture and its test |
 | E3 | enterprise-policy-store | xkey-android | shipped | Verify, pin, enforce the serial, apply the locks, locked UI states, audit |
 | E4 | policy-carriers | xkey-android | shipped | Managed configuration and user import (file or QR) |
 | E5 | policy-desktop-push | both | shipped | Push of the signed file from a paired desktop over the Noise session |
@@ -243,7 +243,8 @@ Durations are hours, minutes and seconds in that order, such as `5m`, `30s` or
 
 E2 keeps the two parsers in step: one golden fixture, parsed by a unit test in
 each repository. The phone has the fixture and its test,
-`PolicyGoldenFixtureTest`; the desktop's copy and test are desktop work.
+`PolicyGoldenFixtureTest`; the desktop's copy and test are desktop work,
+[go-xkey issue 40](https://github.com/automate-the-things/go-xkey/issues/40).
 
 The fixture is `app/src/test/resources/enterprise-policy/golden-policy.json`:
 the canonical JSON (RFC 8785) of a payload that sets every phone and shared
@@ -288,10 +289,12 @@ event; a gate refusal is not (one log line per transition). A policy with
 goes through one serialized entry, and the service stops the server as it is
 destroyed.
 
-T2 is in progress. The phone part is built; the desktop part is left. It makes
-the desktop side explicit: a `phone.tcp_transport_enabled` key (default false) or
-an `--enable-tcp` flag is to be required, with `phone_allow_tcp_transport` and
-`lock_phone_transport_policy` in the policy. No default changes.
+The phone side of T2 is built. The desktop refuses TCP and the relay unless
+`phone.tcp_transport_enabled` (default false) or the `--enable-tcp` flag turns
+them on. Its reading of `phone_allow_tcp_transport` and
+`lock_phone_transport_policy`, with an audit event, is
+[go-xkey issue 39](https://github.com/automate-the-things/go-xkey/issues/39).
+No default changes.
 
 ### Native USB: off by default, the supported cable transport
 
@@ -306,7 +309,8 @@ procedure and the results table for U2 are in
 [the live run page](../usb-transport/engineering.md). It needs:
 
 1. A host driver: a USB mode of the desktop conformance probe, built with USB
-   support, running the same checks as its TCP mode (U1).
+   support, running the same checks as its TCP mode (U1,
+   [go-xkey issue 122](https://github.com/automate-the-things/go-xkey/issues/122)).
 2. Host permissions: a udev rule for the Google AOA vendor ID `0x18d1`,
    product IDs `0x2d00` to `0x2d05`, and for the phone's normal ID, so libusb
    can send the AOA control transfers (U1).

@@ -1,6 +1,6 @@
 # xKey Android
 
-> **Status: REFERENCE** · Scope: what the app does, and how to install, build and test it · Last verified: 2026-12-23
+> **Status: REFERENCE** · Scope: what the app does, and how to install, build and test it · Last verified: 2026-12-24
 
 xKey turns an Android phone into a hardware security module for a desktop. The
 keys live in Android Keystore on the phone, in StrongBox when the phone has one
@@ -197,7 +197,7 @@ xkey device status
 ```
 
 **USB.** Turn on Native USB Mode in Settings and plug the phone into the
-desktop. When go-xkms opens the phone as an accessory, Android hands it to xKey
+desktop. When go-xkey opens the phone as an accessory, Android hands it to xKey
 and the session starts over the cable. Unplugging ends the session; plugging back
 in starts a new one. A few method families (the password store and seal store)
 are served over USB only.

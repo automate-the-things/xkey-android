@@ -1,6 +1,6 @@
 # OIDC architecture
 
-> **Status: REFERENCE** · Scope: the phone's roles in the xkey desktop's OIDC logins · Last verified: 2026-12-23
+> **Status: REFERENCE** · Scope: the phone's roles in the xkey desktop's OIDC logins · Last verified: 2026-12-24
 
 ## Summary
 
@@ -8,8 +8,8 @@ The phone does not store refresh tokens for the desktop, does not export them
 to it, and does not run an OIDC client on the desktop's behalf. Its two roles
 are the user's passkey when they sign in at the identity provider (O1,
 planned), and the holder of a non-exportable StrongBox key that signs DPoP
-proofs when the desktop refreshes (O3, in progress; it needs the planned
-desktop change O2). Phone-gated refresh (O4) is planned, to build only on
+proofs when the desktop refreshes (O3, in progress; it waits for the
+desktop side of O2). Phone-gated refresh (O4) is planned, to build only on
 demand.
 
 The app has no OIDC or OAuth client code, and nothing in it calls an
@@ -26,7 +26,7 @@ repository.
 | Item | Feature | Side | Content |
 |---|---|---|---|
 | O1 | oidc-phone-passkey | docs | Sign in to the identity provider with the phone's passkey (hybrid over BLE) |
-| O2 | oidc-dpop-signer | desktop | The desktop's DPoP code signs through a generic signer; a TPM-held DPoP key on the desktop |
+| O2 | oidc-dpop-signer | desktop | The desktop's DPoP code signs through a generic signer; a TPM-held DPoP key on the desktop, tracked in [go-xkey issue 124](https://github.com/automate-the-things/go-xkey/issues/124) |
 | O3 | oidc-phone-dpop-key | both | A StrongBox DPoP key on the phone for refresh-time proofs; needs O2 |
 | O4 | oidc-phone-gated-refresh | both | Optional, on demand: the desktop's refresh token wrapped to a phone key |
 
@@ -45,8 +45,8 @@ repository.
   refresh it under a per-credential lock, and hand consumers access tokens by
   reference, so a consumer never holds the refresh token. The paired phone does
   not serve that API.
-- **DPoP key.** A software P-256 key, kept as PEM in the session store; the
-  signing code is tied to that concrete key type.
+- **DPoP key.** A software P-256 key, kept as PEM in the session store. The
+  signing code also takes a generic signer, which no login uses yet (O2).
 
 ## Rejected: refresh-token export, and a phone-side client for the desktop
 
@@ -82,9 +82,14 @@ DPoP (RFC 9449) binds a public client's refresh token to a key: redeeming it
 needs a fresh proof signed by that key. If the key cannot leave hardware, a
 stolen refresh token is useless.
 
-- **O2 (desktop).** Planned desktop work: the desktop's DPoP code is to sign
-  through a generic signer instead of a concrete software key, and to gain a
-  TPM-held DPoP key on the desktop. O3 depends on this change.
+- **O2 (desktop).** The DPoP code in go-xkms can sign through a generic signer:
+  `NewDPoPKeyFromSigner` takes a signer with a P-256 key, hands it the whole
+  signing input unhashed, and accepts a DER or a raw `r || s` signature. A key
+  held by a signer cannot be exported. Using it with a key in the desktop's TPM
+  or on the phone is
+  [go-xkey issue 124](https://github.com/automate-the-things/go-xkey/issues/124),
+  which O3 waits for. The phone side is built: `LocalSignJwsContractTest` pins
+  what `local.getPublicKey` and `local.sign` answer.
 - **O3 (both).** The intended design: the desktop keeps the refresh token; the
   DPoP key is a non-exportable StrongBox P-256 key on the phone. Each proof is
   one `local.sign` over the JWS signing input, with user verification as the
