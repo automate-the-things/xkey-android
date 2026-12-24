@@ -7,9 +7,10 @@ conformance probe over the USB accessory (AOA) transport, on a dedicated test
 phone, never a personal phone.
 
 The run is planned: see the `usb-live-run` row of [docs/SPEC.md](../SPEC.md).
-It needs the USB mode of the probe, which is the `usb-host-probe` row. That
-row is in progress: the `make` targets that set up the phone are built, the
-desktop side is left. The phone side is in place.
+It needs the USB mode of the probe, which is
+[go-xkey issue 122](https://github.com/automate-the-things/go-xkey/issues/122).
+The phone side is in place, with the `make` targets that set up the phone (the
+`usb-host-probe` row).
 
 The run drives the desktop conformance probe, `cmd/e2eprobe` in the go-xkey
 repository, over [the USB accessory transport](architecture.md) against a real phone. No
