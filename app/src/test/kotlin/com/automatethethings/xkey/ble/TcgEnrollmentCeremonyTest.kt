@@ -354,6 +354,12 @@ class TcgEnrollmentCeremonyTest {
     fun `a TPM with an RSA 3072 endorsement key is challenged and enrolled`() =
         assertEnrolled(SoftwareTpm(ekRsaBits = 3072))
 
+    @Test
+    fun `a desktop that sends its TPM's TPMT_SIGNATUREs is enrolled`() =
+        // The certification, the CSR self-signature and the quote arrive as
+        // the TPM returned them, not as bare signatures.
+        assertEnrolled(SoftwareTpm(tpmtSignatures = true))
+
     /** Runs the ceremony against [tpm] and checks it activated and was enrolled. */
     private fun assertEnrolled(tpm: SoftwareTpm) {
         val enrolled = slot<EnrolledDevice>()

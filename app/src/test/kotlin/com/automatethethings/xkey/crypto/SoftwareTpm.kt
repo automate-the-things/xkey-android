@@ -58,6 +58,11 @@ import javax.crypto.spec.SecretKeySpec
  * challenge. A size or curve outside those templates is refused by the
  * ceremony before any challenge is put to the device.
  *
+ * With [tpmtSignatures] set, every signature it sends (the IDevID
+ * certification, the CSR self-signature and the quote) is the TPMT_SIGNATURE
+ * a TPM returns rather than the bare signature, as a desktop that forwards
+ * its TPM's output sends it. That is a valid answer, not a misbehaviour.
+ *
  * Each other knob makes the device misbehave in one way the ceremony must refuse:
  * - [wrongActivationSecret]: activation answers with a secret it never recovered.
  * - [quoteNonceOverride]: the quote echoes this nonce instead of the one it was sent.
@@ -77,8 +82,17 @@ class SoftwareTpm(
     val quoteNoPcrs: Boolean = false,
     val certifiedByStranger: Boolean = false,
     val iakAreaDiffers: Boolean = false,
-    val idevidAreaDiffers: Boolean = false
+    val idevidAreaDiffers: Boolean = false,
+    val tpmtSignatures: Boolean = false
 ) {
+    /** [signature] as this TPM sends it: bare, or wrapped as [tpmtSignatures] asks. */
+    private fun sent(sigAlg: Int, signature: ByteArray): ByteArray =
+        if (tpmtSignatures) {
+            TpmTestStructures.tpmtRsaSignature(sigAlg, TpmAlg.SHA256, signature)
+        } else {
+            signature
+        }
+
     /** The vendor root the EK certificate chains to. */
     val rootKeys: KeyPair = TpmTestStructures.generateRsaKeyPair()
     val rootCertificate: X509Certificate =
@@ -121,7 +135,7 @@ class SoftwareTpm(
         } else {
             iakKeys.private
         }
-        return info to TpmTestStructures.signRsaPss(signer, info)
+        return info to sent(TpmAlg.RSAPSS, TpmTestStructures.signRsaPss(signer, info))
     }
 
     /** What remote.getTCGCSRIDevID answers: a CSR self-signed by the IDevID. */
@@ -140,7 +154,7 @@ class SoftwareTpm(
             update(contents)
         }.sign()
         return RemoteGetTCGCSRIDevIDResult(
-            csr = TpmTestStructures.packCsr(contents, selfSignature),
+            csr = TpmTestStructures.packCsr(contents, sent(TpmAlg.RSASSA, selfSignature)),
             ekCert = ekCertificate.encoded,
             iakPublicKey = if (iakAreaDiffers) idevidPublicArea else iakPublicArea,
             idevidPublicKey = if (idevidAreaDiffers) iakPublicArea else idevidPublicArea,
@@ -185,7 +199,7 @@ class SoftwareTpm(
         }
         return RemoteGetAttestationQuoteResult(
             quoted = attest,
-            signature = TpmTestStructures.signRsaPss(iakKeys.private, attest),
+            signature = sent(TpmAlg.RSAPSS, TpmTestStructures.signRsaPss(iakKeys.private, attest)),
             pcrValues = reported,
             pcrBank = bank,
             nonce = quoteNonceOverride ?: nonce

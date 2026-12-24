@@ -14,10 +14,19 @@
  */
 package com.automatethethings.xkey.crypto
 
+import org.bouncycastle.asn1.ASN1Encoding
+import org.bouncycastle.asn1.ASN1Integer
+import org.bouncycastle.asn1.DERSequence
+import java.io.IOException
+import java.math.BigInteger
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.security.MessageDigest
+import java.security.PublicKey
 import java.security.Signature
+import java.security.SignatureException
+import java.security.interfaces.ECPublicKey
+import java.security.interfaces.RSAPublicKey
 import java.security.spec.MGF1ParameterSpec
 import java.security.spec.PSSParameterSpec
 
@@ -178,6 +187,98 @@ class TpmAttest private constructor(
 }
 
 /**
+ * A signature carried beside a TPM structure, read in either encoding a
+ * desktop may send it in.
+ *
+ * TPM2_Quote, TPM2_Certify and TPM2_Sign return a TPMT_SIGNATURE (Part 2,
+ * Table 217): `sigAlg || hash || sig` for RSASSA and RSAPSS, `sig` a
+ * TPM2B_PUBLIC_KEY_RSA, and `sigAlg || hash || signatureR || signatureS` for
+ * ECDSA, each a TPM2B_ECC_PARAMETER. A desktop that forwards what its TPM
+ * returned sends that structure; one that signs through a crypto library
+ * sends the bare form, the RSA signature alone or a DER ECDSA-Sig-Value. The
+ * two cannot be confused: a bare RSA signature is exactly as long as the
+ * modulus, which a TPMT_SIGNATURE never is, and a DER signature starts with
+ * the SEQUENCE tag 0x30, which no TPM_ALG_ID does.
+ *
+ * What a TPMT_SIGNATURE declares is not trusted: its caller checks the scheme
+ * and hash against what the key signs with before anything is verified, so
+ * the structure cannot choose the check it is put to.
+ */
+internal object TpmSignature {
+
+    /**
+     * What a TPMT_SIGNATURE declared, and its signature in the form a JCA
+     * verifier takes.
+     */
+    class Declared(val sigAlg: Int, val hashAlg: Int, val jcaSignature: ByteArray)
+
+    /**
+     * Reads [signature] as a TPMT_SIGNATURE by [key], or returns null when it
+     * is not one: the bare form, or bytes that are neither, which then fail
+     * verification as they are.
+     */
+    fun readTpmt(key: PublicKey, signature: ByteArray): Declared? {
+        val buf = ByteBuffer.wrap(signature).order(ByteOrder.BIG_ENDIAN)
+        return when (key) {
+            is RSAPublicKey -> {
+                if (signature.size == (key.modulus.bitLength() + 7) / 8) return null
+                if (buf.remaining() < 6) return null
+                val sigAlg = buf.short.toInt() and 0xFFFF
+                if (sigAlg != TpmAlg.RSASSA && sigAlg != TpmAlg.RSAPSS) return null
+                val hashAlg = buf.short.toInt() and 0xFFFF
+                val sig = read2BExactly(buf, last = true) ?: return null
+                Declared(sigAlg, hashAlg, sig)
+            }
+
+            is ECPublicKey -> {
+                if (signature.isNotEmpty() && signature[0] == DER_SEQUENCE) return null
+                if (buf.remaining() < 8) return null
+                val sigAlg = buf.short.toInt() and 0xFFFF
+                if (sigAlg != TpmAlg.ECDSA) return null
+                val hashAlg = buf.short.toInt() and 0xFFFF
+                val r = read2BExactly(buf, last = false) ?: return null
+                val s = read2BExactly(buf, last = true) ?: return null
+                val der = try {
+                    DERSequence(
+                        arrayOf(ASN1Integer(BigInteger(1, r)), ASN1Integer(BigInteger(1, s)))
+                    ).getEncoded(ASN1Encoding.DER)
+                } catch (e: IOException) {
+                    return null
+                }
+                Declared(sigAlg, hashAlg, der)
+            }
+
+            else -> null
+        }
+    }
+
+    /** "RSASSA SHA-256" and the like, for a refusal a person reads. */
+    fun describe(sigAlg: Int, hashAlg: Int): String {
+        val scheme = when (sigAlg) {
+            TpmAlg.RSASSA -> "RSASSA"
+            TpmAlg.RSAPSS -> "RSAPSS"
+            TpmAlg.ECDSA -> "ECDSA"
+            else -> "scheme 0x%04x".format(sigAlg)
+        }
+        return "$scheme ${TpmAlg.digestName(hashAlg) ?: "hash 0x%04x".format(hashAlg)}"
+    }
+
+    /**
+     * A TPM2B of at least one byte; with [last], it must also end the
+     * structure. Null when it does not fit.
+     */
+    private fun read2BExactly(buf: ByteBuffer, last: Boolean): ByteArray? {
+        if (buf.remaining() < 2) return null
+        val size = buf.short.toInt() and 0xFFFF
+        if (size == 0 || size > buf.remaining()) return null
+        if (last && size != buf.remaining()) return null
+        return ByteArray(size).also { buf.get(it) }
+    }
+
+    private const val DER_SEQUENCE: Byte = 0x30
+}
+
+/**
  * Verification of a TPM2 attestation quote against the attestation key that
  * claims to have produced it.
  */
@@ -296,7 +397,10 @@ object TpmQuoteVerifier {
      *
      * Shared by quote and certify verification: both are a signature by a
      * restricted attestation key over a TPMS_ATTEST, and the scheme selection
-     * is the fiddly part. [what] names the structure in any failure.
+     * is the fiddly part. [signature] may be the TPMT_SIGNATURE the TPM
+     * returned or the bare signature ([TpmSignature]); a TPMT_SIGNATURE must
+     * declare the key's own scheme and hash. [what] names the structure in any
+     * failure.
      */
     internal fun verifySignature(
         key: TpmPublicArea,
@@ -334,9 +438,32 @@ object TpmQuoteVerifier {
             )
         }
 
+        val declared = TpmSignature.readTpmt(key.publicKey, signature)
+        if (declared != null) {
+            val keySigAlg = when {
+                key.type == TpmAlg.ECC -> TpmAlg.ECDSA
+                key.scheme == TpmAlg.RSAPSS -> TpmAlg.RSAPSS
+                else -> TpmAlg.RSASSA
+            }
+            if (declared.sigAlg != keySigAlg || declared.hashAlg != key.schemeHashAlg) {
+                throw TpmQuoteException(
+                    "$what signature is declared as " +
+                        "${TpmSignature.describe(declared.sigAlg, declared.hashAlg)}, but the attestation " +
+                        "key signs with ${TpmSignature.describe(keySigAlg, key.schemeHashAlg)}"
+                )
+            }
+        }
+
         verifier.initVerify(key.publicKey)
         verifier.update(signed)
-        if (!verifier.verify(signature)) {
+        val verified = try {
+            verifier.verify(declared?.jcaSignature ?: signature)
+        } catch (e: SignatureException) {
+            // A signature of the wrong length or encoding is a refusal like
+            // any other, not a fault for the caller to catch separately.
+            false
+        }
+        if (!verified) {
             throw TpmQuoteException("$what signature does not verify under the attestation key")
         }
     }
