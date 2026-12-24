@@ -106,6 +106,11 @@ class PivActivity : AppCompatActivity() {
     // -------------------------------------------------------------------------
 
     private lateinit var pivKeyManager: PivKeyManager
+    private val policyGate by lazy {
+        com.automatethethings.xkey.enterprise.EnterprisePolicyGate(
+            com.automatethethings.xkey.enterprise.enterprisePolicyFlow(this)
+        )
+    }
     private lateinit var rootLayout: FrameLayout
     private lateinit var contentLayout: LinearLayout
     private lateinit var summaryCard: MaterialCardView
@@ -962,8 +967,18 @@ class PivActivity : AppCompatActivity() {
             // hardware; the manager's list leaves them out on a device that
             // cannot make them there. Its first check may generate a probe
             // key, so it runs off the main thread.
-            val algorithms = withContext(Dispatchers.IO) { pivKeyManager.availableAlgorithms() }
-            if (!isFinishing && !isDestroyed) showGenerateKeyDialog(slot, algorithms.toTypedArray())
+            val available = withContext(Dispatchers.IO) { pivKeyManager.availableAlgorithms() }
+            // Only the algorithms the enterprise policy allows are listed.
+            val policy = policyGate.current()
+            val algorithms = available.filter {
+                com.automatethethings.xkey.enterprise.EnterprisePolicyGate.allowsAlgorithm(policy, it.name)
+            }
+            if (isFinishing || isDestroyed) return@launch
+            if (algorithms.isEmpty()) {
+                Snackbar.make(rootLayout, "Your organisation's policy allows no key algorithm here", Snackbar.LENGTH_LONG).show()
+                return@launch
+            }
+            showGenerateKeyDialog(slot, algorithms.toTypedArray())
         }
     }
 
@@ -1039,6 +1054,9 @@ class PivActivity : AppCompatActivity() {
     private fun generateKey(slot: PivSlot, algorithm: PivAlgorithm, backing: PqcBacking = PqcBacking.SOFTWARE) {
         generateJob = lifecycleScope.launch {
             try {
+                // The enterprise policy decides before the slot is touched; slot
+                // keys are TEE keys, so a StrongBox requirement refuses them.
+                policyGate.checkKeyCreation(algorithm.name, strongBox = false, exportable = false)
                 pivKeyManager.generateKey(slot, algorithm, backing)
                 Snackbar.make(
                     rootLayout,

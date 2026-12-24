@@ -43,6 +43,7 @@ import com.automatethethings.xkey.protocol.RemoteStoreEnrollmentCertsParams
 import com.automatethethings.xkey.protocol.RemoteStoreEnrollmentCertsResult
 import com.automatethethings.xkey.settings.PairedDeviceRepository
 import com.automatethethings.xkey.settings.PeerNotPairedException
+import com.automatethethings.xkey.settings.TrustedComputingPolicy
 import com.automatethethings.xkey.truststore.IDevIDVerificationResult
 import com.automatethethings.xkey.truststore.IDevIDVerifier
 import org.bouncycastle.asn1.x500.X500Name
@@ -58,8 +59,7 @@ import java.security.interfaces.RSAPublicKey
 /**
  * Sends one enrollment request to the desktop being enrolled and returns the
  * result object of its reply. A remote error or a missing reply throws
- * [ProtocolException], which the ceremony records as a refusal (or, for the
- * final certificate hand-back, as certificates the desktop did not store).
+ * [ProtocolException], which the ceremony records as a refusal.
  */
 fun interface EnrollmentRequester {
     suspend fun request(method: String, params: JSONObject): JSONObject
@@ -74,6 +74,12 @@ fun interface EnrollmentRequester {
  * the paired session as against a test double. [isCurrent] answers whether the
  * session the desktop was paired on is still live and its peer still paired;
  * nothing is issued or recorded once it answers false.
+ *
+ * [onboardingRequired] is set when trusted computing requires a trusted IDevID
+ * or full attestation: the desktop is then trusted only once the ceremony has
+ * completed, so any failure of it refuses the desktop. Its paired record (and
+ * an enrolled record, if one was written) is removed, and a failure that is
+ * not already a refusal is audited and recorded as one.
  */
 class TcgEnrollmentCeremony(
     private val requester: EnrollmentRequester,
@@ -81,7 +87,8 @@ class TcgEnrollmentCeremony(
     private val enrolledRepo: EnrolledDeviceRepository,
     private val pairedRepo: PairedDeviceRepository?,
     private val idevidVerifier: IDevIDVerifier?,
-    private val isCurrent: () -> Boolean
+    private val isCurrent: () -> Boolean,
+    private val onboardingRequired: Boolean = false
 ) {
     private fun ByteArray.toHexString(): String = joinToString("") { "%02x".format(it) }
 
@@ -100,7 +107,8 @@ class TcgEnrollmentCeremony(
 
         // Recorded only after credential activation and a verified quote have
         // both passed, which is what separates it from a bare CA signature.
-        internal const val TRUST_LEVEL_FULL_ATTESTATION = "full-attestation"
+        // Trusted computing's policy treats a desktop as onboarded by it.
+        internal const val TRUST_LEVEL_FULL_ATTESTATION = TrustedComputingPolicy.ONBOARDED_TRUST_LEVEL
 
         // The desktop's error message is its own text, shown on the device
         // screen and written to the audit log, so only this much of it is kept.
@@ -140,6 +148,17 @@ class TcgEnrollmentCeremony(
             deviceName: String,
             refusal: EnrollmentRefusal
         ): Nothing {
+            recordRefusal(enrolledRepo, deviceId, deviceName, refusal)
+            throw EnrollmentRefusedException(refusal)
+        }
+
+        /** The two writes of [refuseEnrollment], without ending anything. */
+        private fun recordRefusal(
+            enrolledRepo: EnrolledDeviceRepository?,
+            deviceId: String,
+            deviceName: String,
+            refusal: EnrollmentRefusal
+        ) {
             AuditLogger.logDeviceEnrollmentRefused(
                 deviceId = deviceId,
                 deviceName = deviceName,
@@ -154,7 +173,6 @@ class TcgEnrollmentCeremony(
                     refusedAt = System.currentTimeMillis()
                 )
             )
-            throw EnrollmentRefusedException(refusal)
         }
     }
 
@@ -165,6 +183,7 @@ class TcgEnrollmentCeremony(
      * @throws PeerNotPairedException when the desktop is unpaired before issue
      */
     suspend fun run(publicKeyHex: String, deviceName: String) {
+        var enrolled = false
         try {
             // Step 1: the enrollment package. Both public keys and the EK
             // certificate arrive here, which is why the ceremony needs no
@@ -415,9 +434,9 @@ class TcgEnrollmentCeremony(
             // An error answer, or a reply that does not parse, says nothing
             // about whether the desktop stored the certificates: it is
             // refused and recorded like a fault at steps 1, 3 and 4, and
-            // nothing is enrolled. Only a well-formed reply carrying
-            // stored = false is a stored = false result; whether that should
-            // still enroll is an open question to the owner.
+            // nothing is enrolled. A well-formed reply carrying stored = false
+            // is refused the same way: a desktop that has not provisioned its
+            // certificates is not enrolled.
             val stored = ask(
                 MethodNames.REMOTE_STORE_ENROLLMENT_CERTS,
                 RemoteStoreEnrollmentCertsParams(
@@ -439,9 +458,14 @@ class TcgEnrollmentCeremony(
                 }
             )
             if (!stored) {
-                // The certificates are already signed and are recorded locally
-                // regardless; the desktop simply has not provisioned them.
-                Log.w(TAG, "Desktop did not store the enrollment certificates for $deviceName")
+                // The certificates are signed but the desktop has not
+                // provisioned them, so it holds no IDevID: nothing is enrolled.
+                refuseEnrollment(
+                    publicKeyHex, deviceName,
+                    EnrollmentRefusal.ActivationUnsupported(
+                        "${MethodNames.REMOTE_STORE_ENROLLMENT_CERTS}: the desktop did not store the certificates"
+                    )
+                )
             }
 
             val enrolledDevice = EnrolledDevice(
@@ -462,6 +486,7 @@ class TcgEnrollmentCeremony(
             )
             if (!isCurrent()) throw PeerNotPairedException(publicKeyHex)
             enrolledRepo.enroll(enrolledDevice)
+            enrolled = true
 
             pairedRepo?.updateDeviceIDevID(
                 publicKeyHex = publicKeyHex,
@@ -476,11 +501,36 @@ class TcgEnrollmentCeremony(
             Log.i(TAG, "Enrollment completed for $deviceName")
         } catch (e: EnrollmentRefusedException) {
             Log.e(TAG, "Enrollment refused for $deviceName: ${e.message}")
+            // Every refusal precedes the enrolled write, and is already audited.
+            if (onboardingRequired) refuseDesktop(publicKeyHex, deviceName, enrolled)
             throw e
         } catch (e: Exception) {
+            // Cancellation included: a ceremony that never completes refuses
+            // the desktop all the same. The original exception is rethrown.
             Log.e(TAG, "Enrollment failed for $deviceName", e)
+            if (onboardingRequired) {
+                refuseDesktop(publicKeyHex, deviceName, enrolled)
+                recordRefusal(
+                    enrolledRepo, publicKeyHex, deviceName,
+                    EnrollmentRefusal.ActivationUnsupported(
+                        "the enrollment ceremony did not complete: " +
+                            (e.message ?: e.javaClass.simpleName).take(DESKTOP_MESSAGE_LIMIT)
+                    )
+                )
+            }
             throw e
         }
+    }
+
+    /**
+     * Leaves no record of a desktop that trusted computing refuses because
+     * its ceremony did not complete: the enrolled record, if [enrolled], and
+     * the paired record, whose removal also ends the desktop's live session.
+     */
+    private fun refuseDesktop(publicKeyHex: String, deviceName: String, enrolled: Boolean) {
+        Log.w(TAG, "Trusted computing requires a completed enrollment; unpairing $deviceName")
+        if (enrolled) enrolledRepo.removeDevice(publicKeyHex)
+        pairedRepo?.removeDevice(publicKeyHex)
     }
 
     /** Ends enrollment with [refusal], recorded beside this ceremony's enrollment list. */

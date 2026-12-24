@@ -15,6 +15,9 @@
 
 package com.automatethethings.xkey.protocol
 
+import com.automatethethings.xkey.enterprise.readEnterprisePolicyInline
+import com.automatethethings.xkey.enterprise.withNoEnterprisePolicy
+
 import android.app.KeyguardManager
 import android.app.NotificationManager
 import android.content.Context
@@ -795,14 +798,27 @@ class KeyShareAuditTest {
         fun nameOf(chunk: String) = memberFun.find(chunk)?.groupValues?.get(1)
 
         // One device read, lookupDevice, which keeps "unreadable" apart from
-        // "not paired": the attestation policy reads it to decide (and fails
-        // closed), the audit name best-effort. Nothing reads getDevice, whose
-        // null cannot say which.
+        // "not paired": the attestation policy and the trusted computing gate
+        // read it to decide (and fail closed), the audit name best-effort.
+        // Nothing reads getDevice, whose null cannot say which.
         assertFalse("the handler never reads getDevice", ".getDevice(" in source)
         assertEquals(
-            setOf("auditPeerName", "isDeviceAttestationCurrent"),
+            setOf("auditPeerName", "isDeviceAttestationCurrent", "requireOnboarded"),
             members.filter { ".lookupDevice(" in it }.mapNotNull { nameOf(it) }.toSet()
         )
+        // The gate hands the policy only a paired record: an unreadable store
+        // reaches it as no record, which a requirement refuses, never as a
+        // pass. KeyUseHandlerTest drives the refusal end to end.
+        val gate = members.single { nameOf(it) == "requireOnboarded" }
+        assertTrue(
+            "the trusted computing gate decides on a paired record only",
+            "TrustedComputingPolicy.onboardingRefusal(settings, (found as? DeviceLookup.Paired)?.device)" in gate
+        )
+        assertFalse(
+            "the trusted computing gate never returns early on an unreadable store",
+            Regex("is DeviceLookup\\.Unreadable\\) \\{[^}]*return", RegexOption.DOT_MATCHES_ALL).containsMatchIn(gate)
+        )
+        assertTrue("the trusted computing gate refuses by throwing", "throw NotOnboardedException()" in gate)
         val lookup = members.single { nameOf(it) == "auditPeerName" }
         assertTrue("auditPeerName catches a failed lookup", "catch (e: Exception)" in lookup)
         val attestation = members.single { nameOf(it) == "isDeviceAttestationCurrent" }
@@ -1535,7 +1551,7 @@ class KeyShareAuditTest {
         // The store on in-memory tables: a relaxed database's transaction never ends.
         val tables = com.automatethethings.xkey.storage.FakeKeyPolicyTables()
         mockkObject(com.automatethethings.xkey.storage.KeyPolicyStore.Companion)
-        every { com.automatethethings.xkey.storage.KeyPolicyStore.of(any(), any()) } returns
+        every { com.automatethethings.xkey.storage.KeyPolicyStore.of(any(), any(), any()) } returns
             tables.store(com.automatethethings.xkey.storage.KeyPolicyStore.KeyResolver { id, kind -> keystore.resolveKey(id, kind) })
         handler = RequestHandler(
             context = context,
@@ -1543,7 +1559,10 @@ class KeyShareAuditTest {
             biometricLauncher = null,
             sessionAuthManager = null,
             pairedDeviceRepository = pairedDevices
-        )
+        ).withNoEnterprisePolicy()
+        // The first creation reaches its held generation before the second
+        // arrives: the policy checks run on the test thread.
+        readEnterprisePolicyInline()
         handler.setConnectedDevicePublicKeyHex(PEER)
         val legacy = Request(
             id = 9,

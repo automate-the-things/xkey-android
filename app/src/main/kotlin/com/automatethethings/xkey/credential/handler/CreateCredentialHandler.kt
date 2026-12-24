@@ -32,10 +32,15 @@ import com.automatethethings.xkey.credential.UvRequirement
 import com.automatethethings.xkey.credential.InvalidRequestException
 import com.automatethethings.xkey.credential.RelyingPartyOrigin
 import com.automatethethings.xkey.crypto.KeystoreManager
+import com.automatethethings.xkey.enterprise.EffectivePolicy
+import com.automatethethings.xkey.enterprise.EnterprisePolicyGate
+import com.automatethethings.xkey.enterprise.PolicyLockedException
+import com.automatethethings.xkey.enterprise.enterprisePolicyFlow
 import com.automatethethings.xkey.settings.BiometricSettingsRepository
 import com.automatethethings.xkey.storage.XKeyDatabase
 import com.automatethethings.xkey.storage.entity.CredentialMetadataEntity
 import com.automatethethings.xkey.storage.entity.KeyEntity
+import kotlinx.coroutines.flow.Flow
 import org.json.JSONException
 import org.json.JSONObject
 import java.security.MessageDigest
@@ -57,8 +62,12 @@ class CreateCredentialHandler(
     // Parameters so a unit test can pass fakes: AndroidKeyStore and DataStore
     // do not exist on the JVM.
     private val keystoreManager: KeystoreManager = KeystoreManager(context),
-    private val settingsRepository: BiometricSettingsRepository = BiometricSettingsRepository(context)
+    private val settingsRepository: BiometricSettingsRepository = BiometricSettingsRepository(context),
+    // The enterprise policy in force; its key creation locks apply to every
+    // passkey made here, and a refusal writes its own audit row.
+    enterprisePolicy: Flow<EffectivePolicy> = enterprisePolicyFlow(context)
 ) {
+    private val policyGate = EnterprisePolicyGate(enterprisePolicy)
     private val database = XKeyDatabase.getInstance(context)
     private val credentialDao = database.credentialMetadataDao()
     private val keyDao = database.keyDao()
@@ -273,6 +282,17 @@ class CreateCredentialHandler(
             requestedAuthDuration
         }
 
+        // The enterprise policy's creation locks, before any key material:
+        // the algorithm, and StrongBox when the policy requires it. The row
+        // below is stored PRIVATE, which no sharing lock forbids.
+        refusedByPolicy {
+            policyGate.checkKeyCreation(
+                PASSKEY_ALGORITHM,
+                strongBox = keystoreManager.isStrongBoxAvailable(),
+                exportable = false
+            )
+        }
+
         // Generate key in Android Keystore
         Log.i(TAG, "Generating key: credentialId=$credentialIdBase64, authDuration=$authDurationSeconds")
         val publicKeyCose = try {
@@ -286,6 +306,20 @@ class CreateCredentialHandler(
             throw CredentialCreationException("Failed to generate key", e)
         }
         Log.i(TAG, "Key generated: COSE publicKey size=${publicKeyCose.size}")
+
+        // A key the Keystore placed outside StrongBox (its fallback) when the
+        // policy requires StrongBox is deleted before anything is stored. A
+        // level that cannot be read counts as outside StrongBox.
+        val securityLevel = runCatching { keystoreManager.credentialSecurityLevel(credentialIdBase64) }.getOrNull()
+        refusedByPolicy {
+            policyGate.refuseOutsideStrongBox(PASSKEY_ALGORITHM, securityLevel) {
+                if (keystoreManager.deleteKey(credentialIdBase64, com.automatethethings.xkey.crypto.UserKeyKind.CREDENTIAL) ==
+                    com.automatethethings.xkey.crypto.GeneratedKeyDiscard.FAILED
+                ) {
+                    Log.w(TAG, "A passkey key the enterprise policy refused could not be deleted")
+                }
+            }
+        }
 
         // Store credential metadata
         val credentialMetadata = CredentialMetadataEntity(
@@ -497,8 +531,20 @@ class CreateCredentialHandler(
         return buffer.toByteArray()
     }
 
+    /**
+     * Runs the enterprise policy checks in [block]; a refusal fails the
+     * ceremony as every other creation failure here does.
+     */
+    private inline fun <T> refusedByPolicy(block: () -> T): T = try {
+        block()
+    } catch (e: PolicyLockedException) {
+        Log.w(TAG, "The enterprise policy refused a passkey: ${e.message}")
+        throw CredentialCreationException(e.message ?: "Refused by the enterprise policy", e)
+    }
+
     companion object {
         private const val TAG = "CreateCredentialHandler"
+        private const val PASSKEY_ALGORITHM = "ES256"
         private const val CREDENTIAL_ID_LENGTH = 32
         private const val COSE_ALG_ES256 = -7
 

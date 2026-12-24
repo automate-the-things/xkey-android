@@ -15,6 +15,8 @@
 
 package com.automatethethings.xkey.protocol
 
+import com.automatethethings.xkey.enterprise.withNoEnterprisePolicy
+
 import android.app.KeyguardManager
 import android.app.NotificationManager
 import android.content.Context
@@ -120,7 +122,7 @@ class TrustStoreSyncHandlerTest {
             biometricLauncher = mockk(relaxed = true),
             sessionAuthManager = null,
             pairedDeviceRepository = pairedDevices
-        )
+        ).withNoEnterprisePolicy()
         handler.setConnectedDevicePublicKeyHex(DESK_PEER)
     }
 

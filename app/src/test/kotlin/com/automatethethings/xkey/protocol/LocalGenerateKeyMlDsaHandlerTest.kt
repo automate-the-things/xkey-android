@@ -141,7 +141,7 @@ class LocalGenerateKeyMlDsaHandlerTest {
         every { XKeyDatabase.getInstance(any()) } returns database
         // The store on the policy DAO with a direct transaction: a relaxed database's transaction never ends.
         mockkObject(com.automatethethings.xkey.storage.KeyPolicyStore.Companion)
-        every { com.automatethethings.xkey.storage.KeyPolicyStore.of(any(), any()) } answers {
+        every { com.automatethethings.xkey.storage.KeyPolicyStore.of(any(), any(), any()) } answers {
             com.automatethethings.xkey.storage.KeyPolicyStore(
                 policies,
                 object : com.automatethethings.xkey.storage.KeyPolicyStore.Transactor {

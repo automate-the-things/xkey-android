@@ -24,6 +24,7 @@ import com.automatethethings.xkey.audit.AuditLogEntity
 import com.automatethethings.xkey.audit.AuditLogger
 import com.automatethethings.xkey.audit.AuditOperationType
 import com.automatethethings.xkey.crypto.KeystoreManager
+import com.automatethethings.xkey.enterprise.withNoEnterprisePolicy
 import com.automatethethings.xkey.settings.PairedDeviceData
 import com.automatethethings.xkey.settings.DeviceLookup
 import com.automatethethings.xkey.settings.PairedDeviceRepository
@@ -138,7 +139,7 @@ class BackupHandlerAuditTest {
             sessionAuthManager = null,
             pairedDeviceRepository = repository,
             pinManager = mockk(relaxed = true)
-        )
+        ).withNoEnterprisePolicy()
         handler.setConnectedDevicePublicKeyHex(deviceKeyHex)
         // The app lock starts locked, and locked it refuses these requests.
         unlockAppLockForTest()

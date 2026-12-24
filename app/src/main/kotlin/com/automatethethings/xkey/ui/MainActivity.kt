@@ -64,6 +64,19 @@ import java.time.ZoneId
 import java.util.Locale
 
 /**
+ * Whether the home screen offers the audit log under [policy]: not when the
+ * policy sets `user_can_view_audit_log` false, nor when it cannot be read
+ * (fail closed).
+ */
+internal fun auditLogVisible(policy: com.automatethethings.xkey.enterprise.EffectivePolicy): Boolean =
+    when (policy) {
+        com.automatethethings.xkey.enterprise.EffectivePolicy.None -> true
+        com.automatethethings.xkey.enterprise.EffectivePolicy.Unreadable -> false
+        is com.automatethethings.xkey.enterprise.EffectivePolicy.Applied ->
+            policy.policy.phone.userCanViewAuditLog != false
+    }
+
+/**
  * Main activity for xKey - Premium Security Key Experience.
  *
  * Features a stunning, security-focused home screen with:
@@ -357,6 +370,14 @@ class MainActivity : AppCompatActivity() {
         binding.cardAuditLog.setOnClickListener {
             animateCardPress(it)
             startActivity(Intent(this, AuditLogActivity::class.java))
+        }
+        // The enterprise policy's user_can_view_audit_log hides the entry point.
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                com.automatethethings.xkey.enterprise.enterprisePolicyFlow(this@MainActivity).collect { policy ->
+                    binding.cardAuditLog.visibility = if (auditLogVisible(policy)) View.VISIBLE else View.GONE
+                }
+            }
         }
         observeRecentActivity()
 

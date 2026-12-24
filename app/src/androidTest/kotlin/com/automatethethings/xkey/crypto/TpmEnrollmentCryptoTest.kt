@@ -84,7 +84,7 @@ class TpmEnrollmentCryptoTest {
     fun credentialBlobMatchesTheReferenceCompositionOnAndroidProviders() {
         // If Android resolved AES/CFB to a segment size other than the full
         // block, this is the assertion that would catch it.
-        assertEquals(katIdObject, hex(TpmMakeCredential.idObject(katName, katCredential, katSeed)))
+        assertEquals(katIdObject, hex(TpmMakeCredential.idObject(katName, katCredential, katSeed, TpmAlg.SHA256, 128)))
     }
 
     @Test

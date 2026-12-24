@@ -67,7 +67,7 @@ class MediaHasherTest {
         val files = File(root, "media").listFiles { f -> f.extension == "kt" }!!.toList() +
             File(root, "ui/VerifiedMediaViewerActivity.kt") + File(root, "ui/FileOperationActivity.kt")
         return files.flatMap { file ->
-            val raw = if (override?.first == file.name) override.second else file.readText()
+            val raw = if (override != null && override.first == file.name) override.second else file.readText()
             val text = if (file.name == "MediaHasher.kt") withoutClassifier(raw) else raw
             jpegComparison.findAll(text).map { "${file.name}: ${it.value}" }.toList()
         }

@@ -23,6 +23,7 @@ import android.util.Log
 import com.automatethethings.xkey.auth.BiometricActivityLauncher
 import com.automatethethings.xkey.crypto.KeystoreManager
 import com.automatethethings.xkey.crypto.UserKeyKind
+import com.automatethethings.xkey.enterprise.withNoEnterprisePolicy
 import com.automatethethings.xkey.remote.SharePermissionLedger
 import com.automatethethings.xkey.remote.SharePermissionRevokedException
 import com.automatethethings.xkey.storage.XKeyDatabase
@@ -212,7 +213,7 @@ class LegacyGenerateKeyShareLedgerTest {
         every { context.filesDir } returns Files.createTempDirectory("xkey-files").toFile().apply { deleteOnExit() }
         every { context.getSystemService(NotificationManager::class.java) } returns
             mockk<NotificationManager>(relaxed = true)
-        return RequestHandler(context, keystore, biometricLauncher, sessionAuthManager = null)
+        return RequestHandler(context, keystore, biometricLauncher, sessionAuthManager = null).withNoEnterprisePolicy()
     }
 
     private companion object {

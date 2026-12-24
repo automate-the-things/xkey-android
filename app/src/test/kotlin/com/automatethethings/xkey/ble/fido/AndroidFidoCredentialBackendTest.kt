@@ -41,6 +41,13 @@ import com.automatethethings.xkey.crypto.BiometricRequiredException
 import com.automatethethings.xkey.crypto.KeystoreManager
 import com.automatethethings.xkey.crypto.UserCancelledException
 import com.automatethethings.xkey.protocol.SharePermission
+import com.automatethethings.xkey.audit.AuditLogger
+import com.automatethethings.xkey.crypto.KeySecurityLevel
+import com.automatethethings.xkey.enterprise.EffectivePolicy
+import com.automatethethings.xkey.enterprise.appliedPolicy
+import com.automatethethings.xkey.enterprise.gateOver
+import com.automatethethings.xkey.policy.PhonePolicy
+import io.mockk.mockkObject
 import com.automatethethings.xkey.settings.BiometricSettingsData
 import com.automatethethings.xkey.storage.dao.CredentialMetadataDao
 import com.automatethethings.xkey.storage.dao.KeyDao
@@ -102,7 +109,8 @@ class AndroidFidoCredentialBackendTest {
 
     private fun backend(
         prompt: FidoUserPrompt? = null,
-        pending: PendingKeyDeletions = pendingKeyDeletions
+        pending: PendingKeyDeletions = pendingKeyDeletions,
+        policy: EffectivePolicy = EffectivePolicy.None
     ) = AndroidFidoCredentialBackend(
         keyDao = keyDao,
         credentialDao = credentialDao,
@@ -111,7 +119,8 @@ class AndroidFidoCredentialBackendTest {
         keystoreManager = keystore,
         userPrompt = prompt,
         settings = { BiometricSettingsData() },
-        pendingKeyDeletions = pending
+        pendingKeyDeletions = pending,
+        policyGate = gateOver(policy)
     )
 
     /** One record file per test, shared by every backend it makes, as across a restart. */
@@ -340,6 +349,55 @@ class AndroidFidoCredentialBackendTest {
         assertEquals(SharingPolicyType.ALL_PEERS, stored.captured.sharingPolicy)
         coVerify { keyDao.completePasskeyRegistration(any(), match { it.credentialId == b64(made.id) }, emptyList()) }
         assertTrue("a whole passkey is offered", pendingKeyDeletions.registrations().isEmpty())
+    }
+
+    /**
+     * A registration the enterprise policy refuses answers
+     * CTAP2_ERR_OPERATION_DENIED, writes one POLICY_DENIED row, and leaves
+     * no key, no row and no pending record behind.
+     */
+    private fun assertPolicyRefusesCreate(policy: EffectivePolicy, keyMade: Boolean) {
+        mockkObject(AuditLogger)
+        every { AuditLogger.logPolicyDenied(any(), any(), any(), any(), any(), any()) } returns Unit
+        val (keyRows, metadataRows) = trackStoredRows()
+
+        val e = assertThrows(FidoRefusedException::class.java) {
+            kotlinx.coroutines.runBlocking {
+                backend(policy = policy).create(
+                    CredentialRequest("example.com", "Example", byteArrayOf(7), "alice", "Alice", true)
+                )
+            }
+        }
+
+        assertEquals(Ctap2.ERR_OPERATION_DENIED, e.status)
+        assertEquals("no key row", emptySet<String>(), keyRows)
+        assertEquals("no metadata row", emptySet<String>(), metadataRows)
+        assertTrue("no pending registration", pendingKeyDeletions.registrations().isEmpty())
+        io.mockk.verify(exactly = 1) { AuditLogger.logPolicyDenied(any(), any(), any(), any(), any(), any()) }
+        if (keyMade) {
+            io.mockk.verify(exactly = 1) { keystore.deleteKey(any(), com.automatethethings.xkey.crypto.UserKeyKind.CREDENTIAL) }
+        } else {
+            coVerify(exactly = 0) { keystore.generateKeyWithAuthDuration(any(), any(), any()) }
+        }
+    }
+
+    @Test
+    fun `a BLE passkey whose algorithm the policy does not list is refused before its key is made`() =
+        assertPolicyRefusesCreate(appliedPolicy(PhonePolicy(phoneAllowedKeyAlgorithms = listOf("Ed25519"))), keyMade = false)
+
+    @Test
+    fun `an unreadable policy refuses a BLE passkey before its key is made`() =
+        assertPolicyRefusesCreate(EffectivePolicy.Unreadable, keyMade = false)
+
+    @Test
+    fun `a BLE passkey is refused when the policy does not allow ALL_PEERS sharing`() =
+        assertPolicyRefusesCreate(appliedPolicy(PhonePolicy(phoneAllowedSharingPolicies = listOf("PRIVATE"))), keyMade = false)
+
+    @Test
+    fun `a BLE passkey placed outside StrongBox is deleted when the policy requires StrongBox`() {
+        every { keystore.isStrongBoxAvailable() } returns true
+        every { keystore.credentialSecurityLevel(any()) } returns KeySecurityLevel.TEE
+        assertPolicyRefusesCreate(appliedPolicy(PhonePolicy(phoneRequireStrongbox = true)), keyMade = true)
     }
 
     /** What [KeyDao.deletePasskeyRows] matches: the row as read is the row now, its policy unchanged. */

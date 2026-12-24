@@ -257,7 +257,7 @@ class KeyCreationBypassTest {
         val KEY_PATHS = listOf(
             "protocol/Handler.kt",
             "ui/KeyManagementActivity.kt",
-            "ui/CertificateManagementActivity.kt"
+            "ui/CertificateSigningKey.kt"
         )
         val GENERATORS = listOf(
             "generateKeyForAlgorithm",

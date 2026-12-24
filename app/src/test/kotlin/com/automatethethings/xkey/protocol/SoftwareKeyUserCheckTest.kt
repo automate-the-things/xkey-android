@@ -315,7 +315,7 @@ class SoftwareKeyUserCheckTest {
         // object mock is scoped and ended on the thread that made it.
         val tables = com.automatethethings.xkey.storage.FakeKeyPolicyTables()
         mockkObject(com.automatethethings.xkey.storage.KeyPolicyStore.Companion) {
-            every { com.automatethethings.xkey.storage.KeyPolicyStore.of(any(), any()) } returns
+            every { com.automatethethings.xkey.storage.KeyPolicyStore.of(any(), any(), any()) } returns
                 tables.store(com.automatethethings.xkey.storage.KeyPolicyStore.KeyResolver { id, kind -> keystore.resolveKey(id, kind) })
             runBlocking(Dispatchers.Default) {
                 val answer = call(handler(launcher), MethodNames.LOCAL_GENERATE_KEY, request.toString())
@@ -340,7 +340,7 @@ class SoftwareKeyUserCheckTest {
         val tables = com.automatethethings.xkey.storage.FakeKeyPolicyTables()
         val made = mutableMapOf<String, KeyEntity?>()
         mockkObject(com.automatethethings.xkey.storage.KeyPolicyStore.Companion) {
-            every { com.automatethethings.xkey.storage.KeyPolicyStore.of(any(), any()) } returns
+            every { com.automatethethings.xkey.storage.KeyPolicyStore.of(any(), any(), any()) } returns
                 tables.store(com.automatethethings.xkey.storage.KeyPolicyStore.KeyResolver { id, kind -> keystore.resolveKey(id, kind) })
             runBlocking(Dispatchers.Default) {
                 val maker = handler(launcher).also { it.updateSettings(uvSettings(UserVerificationPolicy.DISABLED)) }

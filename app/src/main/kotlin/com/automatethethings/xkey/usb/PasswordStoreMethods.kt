@@ -305,7 +305,7 @@ class PasswordStoreMethods(
     // -------------------------------------------------------------------------
 
     private suspend fun unlock(params: JSONObject?): JSONObject {
-        vault.unlock(PasswordVaultCredential.fromJson(params))
+        vault.unlock(PasswordVaultCredential.fromJson(params, enrolling = false))
         return JSONObject()
     }
 

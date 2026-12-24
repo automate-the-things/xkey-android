@@ -48,6 +48,7 @@ import com.google.android.material.materialswitch.MaterialSwitch
 import com.google.android.material.snackbar.Snackbar
 import com.automatethethings.xkey.R
 import com.automatethethings.xkey.ble.BleClient
+import com.automatethethings.xkey.ble.NewDevicePairingGate
 import com.automatethethings.xkey.ble.NoiseException
 import com.automatethethings.xkey.ble.NoiseSession
 import com.automatethethings.xkey.ble.PairingConfirmationCallback
@@ -57,6 +58,7 @@ import com.automatethethings.xkey.ca.EnrolledDeviceRepository
 import com.automatethethings.xkey.ca.EnrollmentRefusal
 import com.automatethethings.xkey.settings.PairedDeviceData
 import com.automatethethings.xkey.settings.PairedDeviceRepository
+import com.automatethethings.xkey.settings.TrustedComputingSettingsRepository
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
@@ -1454,11 +1456,15 @@ class DeviceDetailActivity : AppCompatActivity() {
                 }
 
                 // The desktop asks local.attestDevice the moment the handshake
-                // completes and drops a session that cannot answer it.
+                // completes and drops a session that cannot answer it. With no
+                // pinned key the session is a first-time pairing, which
+                // trustNewDevices off refuses.
+                val settings = TrustedComputingSettingsRepository(this@DeviceDetailActivity)
                 val client = BleClient(
                     this@DeviceDetailActivity,
                     gattService?.phoneInitiatedRequestHandler(),
-                    sasConfirmation()
+                    sasConfirmation(),
+                    newDevicePairingGate = NewDevicePairingGate { settings.getSettings() }
                 )
                 val connected = client.connect(
                     address = bleAddress,

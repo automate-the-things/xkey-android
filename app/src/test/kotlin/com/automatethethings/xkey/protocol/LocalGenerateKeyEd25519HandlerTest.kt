@@ -23,6 +23,7 @@ import android.util.Log
 import com.automatethethings.xkey.crypto.KeySecurityLevel
 import com.automatethethings.xkey.crypto.KeystoreManager
 import com.automatethethings.xkey.crypto.UnsupportedAlgorithmException
+import com.automatethethings.xkey.enterprise.withNoEnterprisePolicy
 import com.automatethethings.xkey.storage.XKeyDatabase
 import com.automatethethings.xkey.storage.dao.KeyDao
 import io.mockk.coEvery
@@ -188,7 +189,7 @@ class LocalGenerateKeyEd25519HandlerTest {
         every { database.keyDao() } returns keyDao
         every { database.keyPolicyDao() } returns tables
         mockkObject(com.automatethethings.xkey.storage.KeyPolicyStore.Companion)
-        every { com.automatethethings.xkey.storage.KeyPolicyStore.of(any(), any()) } answers { tables.store() }
+        every { com.automatethethings.xkey.storage.KeyPolicyStore.of(any(), any(), any()) } answers { tables.store() }
         mockkObject(XKeyDatabase.Companion)
         every { XKeyDatabase.getInstance(any()) } returns database
         every { context.getSystemService(Context.KEYGUARD_SERVICE) } returns mockk<KeyguardManager>(relaxed = true)
@@ -198,5 +199,6 @@ class LocalGenerateKeyEd25519HandlerTest {
         every { context.getSystemService(NotificationManager::class.java) } returns
             mockk<NotificationManager>(relaxed = true)
         return RequestHandler(context, keystore, biometricLauncher = null, sessionAuthManager = null)
+            .withNoEnterprisePolicy()
     }
 }

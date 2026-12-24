@@ -112,7 +112,7 @@ class HmacKeyAuthPolicyTest {
         // The store on in-memory tables: a relaxed database's transaction never ends.
         tables = FakeKeyPolicyTables()
         mockkObject(KeyPolicyStore.Companion)
-        every { KeyPolicyStore.of(any(), any()) } returns
+        every { KeyPolicyStore.of(any(), any(), any()) } returns
             tables.store(KeyPolicyStore.KeyResolver { id, kind -> keystore.resolveKey(id, kind) })
 
         val pairedDevices = mockk<PairedDeviceRepository>()

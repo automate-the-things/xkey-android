@@ -22,6 +22,8 @@ import android.content.Context
 import android.os.Looper
 import android.util.Log
 import com.automatethethings.xkey.audit.AuditLogger
+import com.automatethethings.xkey.enterprise.readEnterprisePolicyInline
+import com.automatethethings.xkey.enterprise.withNoEnterprisePolicy
 import com.automatethethings.xkey.settings.InMemorySharedPreferences
 import com.automatethethings.xkey.settings.PairedDeviceRepository
 import com.automatethethings.xkey.storage.FakeKeyPolicyTables
@@ -110,6 +112,9 @@ class KeySharingPendingIntentHandlerTest {
         every { Log.v(any(), any<String>()) } returns 0
         mockkObject(AuditLogger)
         every { AuditLogger.logDeviceUnpaired(any(), any()) } just runs
+        // The policy checks in the handler and the store run on the test
+        // thread, so a detached edit has run when runCurrent() returns.
+        readEnterprisePolicyInline()
 
         otherInstance = tables.addKey(OTHER_KEY, SharingPolicyType.SELECTED_PEERS)
         dao = mockk()
@@ -130,7 +135,7 @@ class KeySharingPendingIntentHandlerTest {
         mockkObject(XKeyDatabase.Companion)
         every { XKeyDatabase.getInstance(any()) } returns database
         mockkObject(KeyPolicyStore.Companion)
-        every { KeyPolicyStore.of(any(), any()) } answers { tables.store() }
+        every { KeyPolicyStore.of(any(), any(), any()) } answers { tables.store() }
         context = mockk(relaxed = true)
         every { context.getSystemService(Context.KEYGUARD_SERVICE) } returns
             mockk<KeyguardManager>(relaxed = true)
@@ -152,7 +157,7 @@ class KeySharingPendingIntentHandlerTest {
         biometricLauncher = null,
         sessionAuthManager = null,
         pairedDeviceRepository = repo
-    )
+    ).withNoEnterprisePolicy()
 
     @After
     fun tearDown() {

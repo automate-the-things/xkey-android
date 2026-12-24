@@ -27,6 +27,7 @@ import com.automatethethings.xkey.crypto.KeystoreManager
 import com.automatethethings.xkey.crypto.SoftwareKeyStore
 import com.automatethethings.xkey.crypto.UserCancelledException
 import com.automatethethings.xkey.crypto.UserKeyKind
+import com.automatethethings.xkey.enterprise.withNoEnterprisePolicy
 import com.automatethethings.xkey.settings.BiometricAuthMode
 import com.automatethethings.xkey.settings.BiometricSettingsData
 import com.automatethethings.xkey.settings.DeviceLookup
@@ -128,7 +129,7 @@ class HmacKeyUseTest {
         every { keystore.publicKeyDERAt(any(), any()) } returns null
 
         mockkObject(KeyPolicyStore.Companion)
-        every { KeyPolicyStore.of(any(), any()) } returns
+        every { KeyPolicyStore.of(any(), any(), any()) } returns
             tables.store(KeyPolicyStore.KeyResolver { id, kind -> keystore.resolveKey(id, kind) })
 
         val pairedDevices = mockk<PairedDeviceRepository>(relaxed = true)
@@ -146,7 +147,7 @@ class HmacKeyUseTest {
             sessionAuthManager = null,
             pairedDeviceRepository = pairedDevices,
             pinManager = mockk(relaxed = true)
-        ).also { it.setConnectedDevicePublicKeyHex(PEER) }
+        ).withNoEnterprisePolicy().also { it.setConnectedDevicePublicKeyHex(PEER) }
     }
 
     @After

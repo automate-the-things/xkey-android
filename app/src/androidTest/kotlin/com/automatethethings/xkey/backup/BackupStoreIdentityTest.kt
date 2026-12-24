@@ -18,6 +18,7 @@ import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.automatethethings.xkey.crypto.SyncCodec
+import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -81,7 +82,7 @@ class BackupStoreIdentityTest {
 
     private fun store(backupId: String, data: ByteArray): String {
         storedIds += backupId
-        val id = store.store(backupId, data)
+        val id = runBlocking { store.store(backupId, data) }
         storedIds += id
         return id
     }

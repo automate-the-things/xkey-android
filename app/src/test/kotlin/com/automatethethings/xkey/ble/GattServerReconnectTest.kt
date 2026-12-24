@@ -36,6 +36,11 @@ import com.automatethethings.xkey.remote.sendOnBoundSession
 import com.automatethethings.xkey.settings.InMemorySharedPreferences
 import com.automatethethings.xkey.settings.PairedDeviceRepository
 import com.automatethethings.xkey.settings.PeerNotPairedException
+import com.automatethethings.xkey.settings.CertificateAuthoritySource
+import com.automatethethings.xkey.settings.TrustedComputingPolicy
+import com.automatethethings.xkey.settings.TrustedComputingSettingsData
+import com.automatethethings.xkey.settings.TrustedComputingSettingsRepository
+import io.mockk.clearMocks
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
@@ -97,6 +102,11 @@ class GattServerReconnectTest {
             .toByteArray()
         val BACKUP_RESPONSE = """{"jsonrpc":"2.0","id":$BACKUP_ID,"result":{"stored":true}}""".toByteArray()
         val GENERATE_KEY = """{"jsonrpc":"2.0","id":5,"method":"local.generateKey","params":{}}""".toByteArray()
+
+        val TC_ENABLED = TrustedComputingSettingsData(
+            enabled = true,
+            caSource = CertificateAuthoritySource.THIS_DEVICE
+        )
 
         fun randomKey(): ByteArray = ByteArray(32).also { SecureRandom().nextBytes(it) }
 
@@ -374,6 +384,124 @@ class GattServerReconnectTest {
         assertEquals(false, getField<Boolean>("pairingConfirmed"))
         assertFalse(repo.isDeviceKnown(keyHex))
         coVerify(exactly = 0) { requestHandler.handleRawRequest(any<ByteArray>()) }
+        // The declined prompt schedules a disconnect; let it run while Log is still mocked.
+        eventually("the declined desktop is disconnected") { getField<BluetoothDevice?>("connectedDevice") == null }
+    }
+
+    /**
+     * Trusted computing on and trustNewDevices off: an unknown desktop's
+     * `pairing.confirm` is answered PAIRING_REJECTED without a prompt, with
+     * one pairing-denied audit row, nothing stored, and the session ended.
+     */
+    @Test
+    fun aFirstTimePairingIsRefusedWithoutAPromptWhileNewDevicesAreNotTrusted() = runBlocking<Unit> {
+        useTrustedComputing(TC_ENABLED.copy(trustNewDevices = false))
+        every { AuditLogger.logPairingDenied(any(), any(), any()) } just runs
+        val desktop = NoiseInitiatorSession(randomKey())
+        val keyHex = desktop.getLocalStaticPublicKey().hex()
+        reconnect(desktop, claimedPeerKeyHex = keyHex)
+        val fragments = captureFragments()
+
+        call("handleApplicationMessage", device, desktop.encrypt(pairingConfirm(keyHex)))
+
+        val answer = JSONObject(String(desktop.decrypt(reassemble(fragments).single())))
+        assertEquals(ErrorCodes.PAIRING_REJECTED, answer.getJSONObject("error").getInt("code"))
+        coVerify(exactly = 0) { callback.onPairingConfirmationRequired(any(), any()) }
+        coVerify(exactly = 0) { callback.onPairingConfirmationRequired(any(), any(), any()) }
+        verify(exactly = 1) { AuditLogger.logPairingDenied(any(), any(), any()) }
+        verify(exactly = 1) {
+            AuditLogger.logPairingDenied(keyHex, "desktop", TrustedComputingPolicy.REASON_NEW_DEVICES_NOT_TRUSTED)
+        }
+        assertFalse(repo.isDeviceKnown(keyHex))
+        assertEquals(false, getField<Boolean>("pairingConfirmed"))
+        eventually("the refused desktop is disconnected") { getField<BluetoothDevice?>("connectedDevice") == null }
+    }
+
+    /** trustNewDevices on, or trusted computing off: the first-time pairing goes to the user as before. */
+    @Test
+    fun aFirstTimePairingGoesToTheUserWhenNewDevicesAreTrustedOrTrustedComputingIsOff() = runBlocking<Unit> {
+        for (settings in listOf(TC_ENABLED.copy(trustNewDevices = true), TC_ENABLED.copy(enabled = false, trustNewDevices = false))) {
+            useTrustedComputing(settings)
+            every { AuditLogger.logPairingDenied(any(), any(), any()) } just runs
+            coEvery { callback.onPairingConfirmationRequired(any(), any(), any()) } returns false
+            val desktop = NoiseInitiatorSession(randomKey())
+            val keyHex = desktop.getLocalStaticPublicKey().hex()
+            reconnect(desktop, claimedPeerKeyHex = keyHex)
+            captureFragments()
+
+            call("handleApplicationMessage", device, desktop.encrypt(pairingConfirm(keyHex)))
+
+            coVerify(exactly = 1) { callback.onPairingConfirmationRequired("desktop", any(), any()) }
+            verify(exactly = 0) {
+                AuditLogger.logPairingDenied(any(), any(), TrustedComputingPolicy.REASON_NEW_DEVICES_NOT_TRUSTED)
+            }
+            // The declined prompt schedules a disconnect; let it run while Log is still mocked.
+            eventually("the declined desktop is disconnected") { getField<BluetoothDevice?>("connectedDevice") == null }
+            clearMocks(callback)
+        }
+    }
+
+    /**
+     * With an onboarding setting on, a paired desktop the enrollment ceremony
+     * cannot run for (another certificate authority, or none configured) is
+     * refused: one enrollment refusal audited, naming the setting, and the
+     * desktop unpaired.
+     */
+    @Test
+    fun aDesktopThatCannotBeOnboardedIsRefusedAuditedAndUnpaired() = runBlocking<Unit> {
+        val cases = listOf(
+            TC_ENABLED.copy(caSource = CertificateAuthoritySource.XKMS, requireTrustedIDevID = true) to
+                TrustedComputingPolicy.SETTING_REQUIRE_TRUSTED_IDEVID,
+            TC_ENABLED.copy(requireFullAttestation = true) to
+                TrustedComputingPolicy.SETTING_REQUIRE_FULL_ATTESTATION
+        )
+        for ((settings, setting) in cases) {
+            useTrustedComputing(settings)
+            every { AuditLogger.logDeviceEnrollmentRefused(any(), any(), any(), any()) } just runs
+            val keyHex = randomKey().hex()
+            repo.addDevice(keyHex, "desktop")
+            val session = NoiseSession().also { it.loadStaticKey(context) }
+
+            try {
+                call("performPostPairingEnrollment", keyHex, "desktop", session)
+                fail("a desktop that cannot be onboarded must be refused ($setting)")
+            } catch (e: EnrollmentRefusedException) {
+                assertTrue(e.refusal.detail, e.refusal.detail.startsWith("$setting: "))
+            }
+
+            verify(exactly = 1) { AuditLogger.logDeviceEnrollmentRefused(any(), any(), any(), any()) }
+            verify(exactly = 1) {
+                AuditLogger.logDeviceEnrollmentRefused(keyHex, "desktop", any(), match { it.startsWith("$setting: ") })
+            }
+            assertFalse("the refused desktop is unpaired ($setting)", repo.isDeviceKnown(keyHex))
+            clearMocks(AuditLogger, answers = false)
+        }
+    }
+
+    /**
+     * With no onboarding setting on, or trusted computing off, the same
+     * desktops are neither refused nor unpaired.
+     */
+    @Test
+    fun aDesktopIsKeptWhenOnboardingIsNotRequiredOrTrustedComputingIsOff() = runBlocking<Unit> {
+        val cases = listOf(
+            TC_ENABLED.copy(caSource = CertificateAuthoritySource.XKMS),
+            TC_ENABLED,
+            TC_ENABLED.copy(enabled = false, caSource = CertificateAuthoritySource.XKMS, requireTrustedIDevID = true),
+            TC_ENABLED.copy(enabled = false, requireFullAttestation = true)
+        )
+        every { AuditLogger.logDeviceEnrollmentRefused(any(), any(), any(), any()) } just runs
+        for (settings in cases) {
+            useTrustedComputing(settings)
+            val keyHex = randomKey().hex()
+            repo.addDevice(keyHex, "desktop")
+            val session = NoiseSession().also { it.loadStaticKey(context) }
+
+            call("performPostPairingEnrollment", keyHex, "desktop", session)
+
+            assertTrue("the desktop stays paired ($settings)", repo.isDeviceKnown(keyHex))
+        }
+        verify(exactly = 0) { AuditLogger.logDeviceEnrollmentRefused(any(), any(), any(), any()) }
     }
 
     /**
@@ -657,6 +785,25 @@ class GattServerReconnectTest {
             CompletableDeferred(Unit)
         getField<MutableStateFlow<ConnectionState>>("_connectionState").value = ConnectionState.Connecting
         return session
+    }
+
+    /**
+     * Rebuilds [server] reading trusted computing [settings], as the service
+     * wires it, so its policy checks run.
+     */
+    private fun useTrustedComputing(settings: TrustedComputingSettingsData) {
+        val trustedComputing = mockk<TrustedComputingSettingsRepository>()
+        coEvery { trustedComputing.getSettings() } returns settings
+        server = GattServer(
+            context,
+            requestHandler,
+            messageRouter = router,
+            pairingCallback = callback,
+            pairedDeviceRepository = repo,
+            trustedComputingSettingsRepository = trustedComputing
+        )
+        setField("gattServer", gatt)
+        setField("responseCharacteristic", mockk<BluetoothGattCharacteristic>(relaxed = true))
     }
 
     /** Completes a handshake with [desktop], its msg3 through the server, and returns the responder. */

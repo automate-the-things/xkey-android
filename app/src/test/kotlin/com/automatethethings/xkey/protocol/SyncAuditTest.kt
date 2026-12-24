@@ -15,6 +15,8 @@
 
 package com.automatethethings.xkey.protocol
 
+import com.automatethethings.xkey.enterprise.withNoEnterprisePolicy
+
 import android.app.KeyguardManager
 import android.app.NotificationManager
 import android.content.Context
@@ -121,7 +123,7 @@ class SyncAuditTest {
             biometricLauncher = mockk(relaxed = true),
             sessionAuthManager = null,
             pairedDeviceRepository = pairedDevices
-        )
+        ).withNoEnterprisePolicy()
         handler.setConnectedDevicePublicKeyHex(DESK_PEER)
         // The app lock starts locked, and locked it refuses these requests.
         unlockAppLockForTest()
@@ -290,7 +292,7 @@ class SyncAuditTest {
             biometricLauncher = mockk(relaxed = true),
             sessionAuthManager = null,
             pairedDeviceRepository = PairedDeviceRepository(prefs)
-        )
+        ).withNoEnterprisePolicy()
         handler.setConnectedDevicePublicKeyHex(DESK_PEER)
 
         assertOathResponseUnchanged(call(MethodNames.LOCAL_SYNC_OATH, "credentials"))

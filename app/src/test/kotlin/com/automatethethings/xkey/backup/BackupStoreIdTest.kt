@@ -27,6 +27,8 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CyclicBarrier
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
@@ -62,7 +64,7 @@ class BackupStoreIdTest {
     private fun backupDir() = File(tmp.root, "backups")
 
     @Test
-    fun `two generated ids in a row are distinct and both load`() {
+    fun `two generated ids in a row are distinct and both load`() = runTest {
         val s = store()
         val a = s.store("", byteArrayOf(1))
         val b = s.store("", byteArrayOf(2))
@@ -75,7 +77,7 @@ class BackupStoreIdTest {
     }
 
     @Test
-    fun `many generated ids in a tight loop are distinct and all load`() {
+    fun `many generated ids in a tight loop are distinct and all load`() = runTest {
         val s = store()
         val ids = (0 until 200).map { i -> s.store("", byteArrayOf(i.toByte(), (i shr 8).toByte())) }
 
@@ -86,7 +88,7 @@ class BackupStoreIdTest {
     }
 
     @Test
-    fun `generated ids from two store instances do not collide`() {
+    fun `generated ids from two store instances do not collide`() = runTest {
         val a = store().store("", byteArrayOf(1))
         val b = store().store("", byteArrayOf(2))
 
@@ -96,7 +98,7 @@ class BackupStoreIdTest {
     }
 
     @Test
-    fun `latestId is the last stored even when mtimes are equal`() {
+    fun `latestId is the last stored even when mtimes are equal`() = runTest {
         val s = store()
         val ids = (0 until 5).map { s.store("", byteArrayOf(it.toByte())) }
         val stamp = 1_700_000_000_000L
@@ -106,7 +108,7 @@ class BackupStoreIdTest {
     }
 
     @Test
-    fun `latestId is the last stored even when it has the oldest mtime`() {
+    fun `latestId is the last stored even when it has the oldest mtime`() = runTest {
         val s = store()
         val first = s.store("first", byteArrayOf(1))
         val second = s.store("second", byteArrayOf(2))
@@ -119,7 +121,7 @@ class BackupStoreIdTest {
     }
 
     @Test
-    fun `storing an explicit id again makes it the latest`() {
+    fun `storing an explicit id again makes it the latest`() = runTest {
         val s = store()
         s.store("a", byteArrayOf(1))
         s.store("b", byteArrayOf(2))
@@ -131,7 +133,7 @@ class BackupStoreIdTest {
     }
 
     @Test
-    fun `createdAtMillis is the creation time, not a later mtime`() {
+    fun `createdAtMillis is the creation time, not a later mtime`() = runTest {
         val before = System.currentTimeMillis()
         val id = store().store("", byteArrayOf(1))
         val after = System.currentTimeMillis()
@@ -161,7 +163,7 @@ class BackupStoreIdTest {
     }
 
     @Test
-    fun `a backup stored after an XKB1 record is the latest even with an older mtime`() {
+    fun `a backup stored after an XKB1 record is the latest even with an older mtime`() = runTest {
         val dir = backupDir().apply { mkdirs() }
         val old = "backup-1690000000000"
         val f = File(dir, "${SyncCodec.sha256Hex(old.toByteArray())}.backup")
@@ -198,7 +200,7 @@ class BackupStoreIdTest {
     private fun fixedClockStore() = BackupStore(context) { fixedMillis }
 
     @Test
-    fun `generated ids in one millisecond are distinct across two instances and keep every payload`() {
+    fun `generated ids in one millisecond are distinct across two instances and keep every payload`() = runTest {
         val first = fixedClockStore()
         val second = fixedClockStore()
         val stored = mutableListOf<Pair<String, ByteArray>>()
@@ -215,7 +217,7 @@ class BackupStoreIdTest {
     }
 
     @Test
-    fun `in one millisecond the latest is the last stored and createdAt is that millisecond`() {
+    fun `in one millisecond the latest is the last stored and createdAt is that millisecond`() = runTest {
         val ids = (0 until 4).map { fixedClockStore().store("", byteArrayOf(it.toByte())) }
         backupDir().listFiles()!!.forEach { it.setLastModified(fixedMillis) }
 
@@ -239,7 +241,8 @@ class BackupStoreIdTest {
                     repeat(rounds) { r ->
                         val payload = byteArrayOf(t.toByte(), r.toByte())
                         barrier.await(30, TimeUnit.SECONDS)
-                        val id = own.store("", payload)
+                        // Each pool thread blocks on its own store, as overlapping callers do.
+                        val id = runBlocking { own.store("", payload) }
                         ids += id
                         stored[id] = payload
                     }
@@ -270,7 +273,7 @@ class BackupStoreIdTest {
     }
 
     @Test
-    fun `an unreadable newest record makes latestId fail instead of picking an older backup`() {
+    fun `an unreadable newest record makes latestId fail instead of picking an older backup`() = runTest {
         val s = store()
         s.store("older", byteArrayOf(1))
         s.store("newest", byteArrayOf(2))
@@ -280,17 +283,18 @@ class BackupStoreIdTest {
     }
 
     @Test
-    fun `an unreadable record makes store fail instead of reusing its sequence`() {
+    fun `an unreadable record makes store fail instead of reusing its sequence`() = runTest {
         val s = store()
         s.store("older", byteArrayOf(1))
         s.store("newest", byteArrayOf(2))
         makeUnreadable("newest")
 
-        assertThrows(IOException::class.java) { store().store("", byteArrayOf(3)) }
+        val failure = runCatching { store().store("", byteArrayOf(3)) }.exceptionOrNull()
+        assertTrue("store must throw IOException, got $failure", failure is IOException)
     }
 
     @Test
-    fun `a truncated or malformed record header is skipped`() {
+    fun `a truncated or malformed record header is skipped`() = runTest {
         val s = store()
         val good = s.store("good", byteArrayOf(1))
         val dir = backupDir()
@@ -311,7 +315,7 @@ class BackupStoreIdTest {
     // -----------------------------------------------------------------
 
     @Test
-    fun `a newest XKB2 record cut short after its header makes latestId fail instead of picking an older backup`() {
+    fun `a newest XKB2 record cut short after its header makes latestId fail instead of picking an older backup`() = runTest {
         store().store("older", byteArrayOf(1))
         recordFile("newest").writeBytes(xkb2CutShort("newest", sequence = 99))
 
@@ -319,7 +323,7 @@ class BackupStoreIdTest {
     }
 
     @Test
-    fun `load of an XKB2 record cut short after its header fails instead of returning null`() {
+    fun `load of an XKB2 record cut short after its header fails instead of returning null`() = runTest {
         store().store("older", byteArrayOf(1))
         recordFile("newest").writeBytes(xkb2CutShort("newest", sequence = 99))
 
@@ -350,7 +354,7 @@ class BackupStoreIdTest {
     }
 
     @Test
-    fun `a store whose write fails partway keeps the earlier record and leaves no temp file`() {
+    fun `a store whose write fails partway keeps the earlier record and leaves no temp file`() = runTest {
         store().store("a", byteArrayOf(1, 2, 3))
         val failing = store().apply {
             writeFile = { file, bytes ->
@@ -359,7 +363,8 @@ class BackupStoreIdTest {
             }
         }
 
-        assertThrows(IOException::class.java) { failing.store("a", ByteArray(64) { 7 }) }
+        val failure = runCatching { failing.store("a", ByteArray(64) { 7 }) }.exceptionOrNull()
+        assertTrue("store must throw IOException, got $failure", failure is IOException)
 
         assertArrayEquals(byteArrayOf(1, 2, 3), store().load("a"))
         assertEquals("a", store().latestId())
@@ -399,6 +404,32 @@ class BackupStoreIdTest {
             .putInt(idBytes.size + 1000)
             .put(idBytes)
             .array()
+    }
+
+    @Test
+    fun `a store built as the request handler builds it refuses a backup the policy forbids`() = runTest {
+        io.mockk.mockkObject(com.automatethethings.xkey.audit.AuditLogger)
+        every {
+            com.automatethethings.xkey.audit.AuditLogger.logPolicyDenied(any(), any(), any(), any(), any(), any())
+        } returns Unit
+        val forbidden = com.automatethethings.xkey.enterprise.policyOf(
+            com.automatethethings.xkey.enterprise.appliedPolicy(
+                com.automatethethings.xkey.policy.PhonePolicy(phoneAllowDesktopBackup = false)
+            )
+        )
+        // The handler's construction: the dispatch writes the audit row.
+        val s = BackupStore(context, forbidden, auditRefusals = false)
+
+        val refused = runCatching { s.store("", byteArrayOf(1)) }
+
+        assertTrue(
+            "got $refused",
+            refused.exceptionOrNull() is com.automatethethings.xkey.enterprise.PolicyLockedException
+        )
+        assertTrue("nothing is written", backupDir().listFiles().isNullOrEmpty())
+        io.mockk.verify(exactly = 0) {
+            com.automatethethings.xkey.audit.AuditLogger.logPolicyDenied(any(), any(), any(), any(), any(), any())
+        }
     }
 
     private fun xkb1(id: String, blob: ByteArray): ByteArray {

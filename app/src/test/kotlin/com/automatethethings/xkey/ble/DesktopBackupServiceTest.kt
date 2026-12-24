@@ -16,6 +16,8 @@ package com.automatethethings.xkey.ble
 
 import android.app.Application
 import com.automatethethings.xkey.backup.BackupStore
+import com.automatethethings.xkey.enterprise.enterprisePolicyFlow
+import com.automatethethings.xkey.enterprise.noEnterprisePolicy
 import com.automatethethings.xkey.protocol.MethodNames
 import com.automatethethings.xkey.protocol.RequestHandler
 import com.automatethethings.xkey.remote.BidirectionalMessageRouter
@@ -26,6 +28,7 @@ import com.automatethethings.xkey.remote.desktopOf
 import com.automatethethings.xkey.tcp.TcpHsmServer
 import io.mockk.every
 import io.mockk.mockk
+import io.mockk.mockkStatic
 import com.automatethethings.xkey.testing.releaseMocks
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -79,6 +82,10 @@ class DesktopBackupServiceTest {
     fun setUp() {
         app = RuntimeEnvironment.getApplication()
         backupsDir().deleteRecursively()
+        // The service reads the enterprise policy store, which cannot open a
+        // Keystore here and so fails closed; these tests run with no policy.
+        mockkStatic("com.automatethethings.xkey.enterprise.EnterprisePolicyFlowKt")
+        every { enterprisePolicyFlow(any()) } returns noEnterprisePolicy()
         service = Robolectric.buildService(XKeyGattService::class.java).get()
         router = BidirectionalMessageRouter(mockk<RequestHandler>())
         sender = ScriptedMessageSender(router)

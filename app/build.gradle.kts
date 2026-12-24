@@ -276,7 +276,17 @@ require(testShards >= 1 && testShard in 0 until testShards) {
     "testShard must be in 0 until testShards: testShard=$testShard testShards=$testShards"
 }
 
+// make's GO_TEST_PKGS narrows `make test`'s testDebugUnitTest with --tests
+// '<pkg>.*' filters and passes -PgoTestPkgs=true with them. A package with no
+// unit tests then holds no matching class: that run passes empty instead of
+// failing "No tests found for given includes". Without -PgoTestPkgs=true a
+// filter that matches nothing still fails.
+val goTestPkgs = providers.gradleProperty("goTestPkgs").orNull == "true"
+
 tasks.withType<Test>().matching { it.name == "testDebugUnitTest" }.configureEach {
+    if (goTestPkgs) {
+        filter.isFailOnNoMatchingTests = false
+    }
     if (testShards > 1) {
         val shards = testShards
         val shard = testShard

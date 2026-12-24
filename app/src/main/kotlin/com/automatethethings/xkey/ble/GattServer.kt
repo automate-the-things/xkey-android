@@ -66,8 +66,11 @@ import com.automatethethings.xkey.settings.PairedDeviceRemovalListener
 import com.automatethethings.xkey.settings.PairedDeviceRepository
 import com.automatethethings.xkey.settings.PeerNotPairedException
 import com.automatethethings.xkey.settings.CertificateAuthoritySource
+import com.automatethethings.xkey.settings.TrustedComputingPolicy
+import com.automatethethings.xkey.settings.TrustedComputingSettingsData
 import com.automatethethings.xkey.settings.TrustedComputingSettingsRepository
 import com.automatethethings.xkey.ca.AndroidCA
+import com.automatethethings.xkey.ca.EnrollmentRefusal
 import com.automatethethings.xkey.ca.EnrolledDeviceRepository
 import com.automatethethings.xkey.truststore.IDevIDVerifier
 import com.automatethethings.xkey.truststore.TrustStoreRepository
@@ -112,6 +115,10 @@ class GattServer(
     /** How long a send waits for the peer to write the CCCD before giving up. */
     private val notificationReadyTimeoutMs: Long = NOTIFICATION_READY_TIMEOUT_MS
 ) {
+    /** Enforces trustNewDevices before the pairing prompt; null without trusted computing settings. */
+    private val newDeviceGate: NewDevicePairingGate? =
+        trustedComputingSettingsRepository?.let { repo -> NewDevicePairingGate { repo.getSettings() } }
+
     // Extension function for hex encoding
     private fun ByteArray.toHexString(): String = joinToString("") { "%02x".format(it) }
 
@@ -1805,7 +1812,24 @@ class GattServer(
             ).toJson()
         }
 
-        val confirmed = if (repo.isDeviceKnown(peerKeyHex)) {
+        val known = repo.isDeviceKnown(peerKeyHex)
+        // Trusted computing with trustNewDevices off: a first-time pairing is
+        // refused before the prompt, so nothing is stored and no enrollment
+        // starts. The gate writes the one audit row of this refusal.
+        if (!known && newDeviceGate?.refuses(peerKeyHex, pairingParams.deviceName) == true) {
+            scope.launch {
+                kotlinx.coroutines.delay(500) // Give time for response to be sent
+                stateMutex.withLock {
+                    val device = connectedDevice
+                    if (device != null && noiseSession === session) handleDeviceDisconnected(device)
+                }
+            }
+            return ProtocolResponse.error(
+                id, ErrorCodes.PAIRING_REJECTED, "This phone does not pair with new devices", generation = generation
+            ).toJson()
+        }
+
+        val confirmed = if (known) {
             Log.i(TAG, "Device is known, auto-accepting pairing")
             true
         } else {
@@ -1871,7 +1895,9 @@ class GattServer(
                     }
                 } catch (e: Exception) {
                     Log.e(TAG, "Post-pairing enrollment failed", e)
-                    // Don't disconnect - enrollment failure shouldn't break pairing
+                    // Don't disconnect - enrollment failure shouldn't break pairing,
+                    // unless trusted computing requires a completed enrollment:
+                    // then the failure has already unpaired the desktop.
                 }
             }
 
@@ -1959,11 +1985,21 @@ class GattServer(
         // Only this phone's own CA can issue during post-pairing enrollment.
         // With xkms selected the desktop drives its own enrollment against that
         // server, and with no authority configured there is nothing to issue.
+        // With a trusted IDevID or full attestation required, a desktop the
+        // ceremony cannot run for can never be onboarded: it is refused here.
+        val onboardingRequired = TrustedComputingPolicy.requiresOnboarding(settings)
+
         if (settings.caSource != CertificateAuthoritySource.THIS_DEVICE) {
             Log.i(
                 TAG,
                 "Certificate authority is ${settings.caSource}; this phone does not issue here"
             )
+            if (onboardingRequired) {
+                refuseUnonboardable(
+                    publicKeyHex, deviceName, settings,
+                    "the certificate authority is ${settings.caSource}, so this phone cannot enroll it"
+                )
+            }
             return
         }
 
@@ -1972,6 +2008,12 @@ class GattServer(
 
         if (ca == null || enrolledRepo == null) {
             Log.w(TAG, "AndroidCA or EnrolledDeviceRepository not configured, skipping enrollment")
+            if (onboardingRequired) {
+                refuseUnonboardable(
+                    publicKeyHex, deviceName, settings,
+                    "this phone's certificate authority is not configured"
+                )
+            }
             return
         }
 
@@ -1983,8 +2025,33 @@ class GattServer(
             enrolledRepo = enrolledRepo,
             pairedRepo = pairedDeviceRepository,
             idevidVerifier = idevidVerifier,
-            isCurrent = { isCurrent(session) }
+            isCurrent = { isCurrent(session) },
+            onboardingRequired = onboardingRequired
         ).run(publicKeyHex, deviceName)
+    }
+
+    /**
+     * Refuses a desktop that trusted computing requires to be onboarded when
+     * the enrollment ceremony cannot run for it ([why]): one refusal is
+     * audited and recorded, and its paired record is removed, which also ends
+     * its session. Throws [EnrollmentRefusedException].
+     */
+    private fun refuseUnonboardable(
+        publicKeyHex: String,
+        deviceName: String,
+        settings: TrustedComputingSettingsData,
+        why: String
+    ): Nothing {
+        val setting = TrustedComputingPolicy.onboardingRefusal(settings, device = null)
+            ?: TrustedComputingPolicy.SETTING_REQUIRE_FULL_ATTESTATION
+        try {
+            TcgEnrollmentCeremony.refuseEnrollment(
+                enrolledDeviceRepository, publicKeyHex, deviceName,
+                EnrollmentRefusal.ActivationUnsupported("$setting: $why")
+            )
+        } finally {
+            pairedDeviceRepository?.removeDevice(publicKeyHex)
+        }
     }
 
     /**

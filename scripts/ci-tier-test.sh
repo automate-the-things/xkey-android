@@ -22,7 +22,8 @@ pass() { echo "PASS: $*"; }
 
 # The integration job's if:.
 tier="(github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full'))"
-want="if: \${{ ${tier} && !github.event.pull_request.draft && needs.preflight.outputs.hold == '' && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.integration_paths != 'false' && needs.preflight.outputs.proof == '' }}"
+# v1.85.2: the status terms after the tier's, so a skipped need never skips it silently.
+want="if: \${{ ${tier} && !github.event.pull_request.draft && needs.preflight.outputs.hold == '' && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.integration_paths != 'false' && needs.preflight.outputs.proof == '' && !cancelled() && needs.preflight.result == 'success' && needs.integration-image.result == 'success' }}"
 got=$(awk '/^  integration:$/ { job = 1; next } job && /^    if:/ { sub(/^    /, ""); print; exit }' "${CI}")
 if [ "${got}" = "${want}" ]; then
 	pass "integration runs on the full tier only, never on a docs-only, draft or held PR"
