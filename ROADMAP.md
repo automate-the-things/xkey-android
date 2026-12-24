@@ -59,7 +59,6 @@ The sections below follow the status of each feature in [docs/SPEC.md](docs/SPEC
 - **app-lock-memory-wipe** — Locking hides the secret screens and wipes in-memory secrets, and a locked app refuses desktop reads of stored secrets. [docs/app-lock/](docs/app-lock/)
 - **app-seal** — A sealed app serves no key operation and no stored secret until the user unseals it with the device credential. [docs/app-lock/](docs/app-lock/)
 - **app-lock-policy** — Policy fields for the idle timeout, the seal timeout, the screen-off lock and requests while locked. [docs/app-lock/](docs/app-lock/)
-- **signed-policy-envelope** — The phone parses and verifies the signed policy file it shares with the desktop. The desktop side is [go-xkey issue 40](https://github.com/automate-the-things/go-xkey/issues/40). [docs/enterprise-policy/](docs/enterprise-policy/)
 - **policy-golden-fixture** — A unit test on the phone parses the policy fixture shared with the desktop. The desktop side is [go-xkey issue 40](https://github.com/automate-the-things/go-xkey/issues/40). [docs/enterprise-policy/](docs/enterprise-policy/)
 - **desktop-tcp-opt-in** — The phone parses both transport policy fields and keeps its TCP server off when the policy forbids it. The desktop side is [go-xkey issue 39](https://github.com/automate-the-things/go-xkey/issues/39). [docs/enterprise-policy/](docs/enterprise-policy/)
 - **usb-host-probe** — The `make` targets that set up the phone for the desktop probe's USB mode. The desktop side is [go-xkey issue 122](https://github.com/automate-the-things/go-xkey/issues/122). [docs/enterprise-policy/](docs/enterprise-policy/)
@@ -67,6 +66,7 @@ The sections below follow the status of each feature in [docs/SPEC.md](docs/SPEC
 
 ## Now
 
+- **signed-policy-envelope** — The policy file becomes a JWS (RFC 7515); the envelope parser and the canonicalizer are replaced. [#695](https://github.com/automate-the-things/xkey-android/issues/695). The desktop side is [go-xkey issue 40](https://github.com/automate-the-things/go-xkey/issues/40). [docs/enterprise-policy/](docs/enterprise-policy/)
 - **argon2-bouncycastle** — PIN and password-vault key derivation run Argon2 through Bouncy Castle, and its output is byte-identical to that of Signal's Argon2 library, so PIN hashes and vaults from either verify. Device timings are left. [docs/pin/](docs/pin/), [docs/password-vault/](docs/password-vault/), [#648](../../issues/648)
 - **fido2-phone-backend** — Passkeys on the phone for `xkey fido2 --backend phone`, over the paired session and CTAP2 over BLE. The device check of CTAP2 over BLE against a client and against the desktop command is left. [docs/fido2-phone-backend/](docs/fido2-phone-backend/), [#281](../../issues/281)
 - **password-vault-rpcs** — The phone answers the desktop's `Password*` and `SealStore*` methods over USB. The five `PasswordVault*` verbs are left. [docs/password-vault-rpcs/](docs/password-vault-rpcs/), [#55](../../issues/55)
