@@ -1,19 +1,23 @@
 # FIDO2 phone backend architecture
 
-> **Status: REFERENCE** · Scope: phone passkeys as a FIDO2 backend · Last verified: 2026-12-23
-> How a paired desktop (`xkey fido2 --backend phone`) discovers and uses passkeys held on the phone, and how the phone serves the same passkeys as a CTAP2 authenticator over BLE.
+> **Status: REFERENCE** · Scope: phone passkeys as a FIDO2 backend · Last verified: 2026-12-24
+> How a paired desktop discovers and uses passkeys held on the phone, and how the phone serves the same passkeys as a CTAP2 authenticator over BLE.
 
 ## Overview
 
-For the phone backend the desktop authenticator speaks CTAP2 to the browser,
-and the phone serves two JSON-RPC methods over the paired, Noise-encrypted
-session (the same `RequestHandler` serves BLE, TCP and USB):
+The phone serves two JSON-RPC methods for passkeys over the paired,
+Noise-encrypted session (the same `RequestHandler` serves BLE, TCP and USB):
 `local.listFido2Credentials` to discover which passkeys the desktop may use for
 a relying party, and `local.signFido2Assertion` to produce a WebAuthn assertion
 with one of them. Each credential's sharing policy decides whether the
 connected desktop may see and use it. The phone prompts for every assertion,
 and the UV flag in the signed authenticator data reports only verification that
 actually happened.
+
+`xkey fido2 --backend phone` does not use these two methods. There the desktop
+is the authenticator the browser talks to, and it keeps the credential record.
+The phone makes and holds the private key: the desktop calls `generateKey`,
+`sign` and `loadKey` over the paired session.
 
 The phone is also a CTAP2 authenticator over BLE: the FIDO GATT service 0xFFFD
 (see [ble-transport](../ble-transport/architecture.md)) carries
@@ -112,7 +116,7 @@ before the prompt shows, so declining that prompt leaves a gap too.
 
 ```mermaid
 sequenceDiagram
-    participant Desk as Desktop (xkey fido2 --backend phone)
+    participant Desk as Paired desktop
     participant H as RequestHandler
     participant DB as Key and grant storage
     participant BL as BiometricActivityLauncher

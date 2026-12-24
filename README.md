@@ -74,7 +74,9 @@ uses without choosing a backend for it.
 
 ## Installing
 
-There is no store listing and no published release. Install the app from source.
+There is no store listing. Signed alpha builds are on the
+[releases page](https://github.com/automate-the-things/xkey-android/releases); see
+[how to check one](#from-a-release) below, or install the app from source.
 
 ### From source
 
@@ -125,7 +127,7 @@ pre-release with four files:
 | `SHA256SUMS` | SHA-256 checksums of the other three files |
 | `signer-cert-sha256.txt` | SHA-256 digest of the certificate that signed the APK and the App Bundle |
 
-When a release is published, download all four into one directory, then check
+Download all four into one directory, then check
 them before installing, with `<tag>` replaced by the release's tag:
 
 ```bash
@@ -267,9 +269,10 @@ paired desktop over `local.setPolicy`.
 Apps and Chrome can create and use passkeys whose keys stay in xKey's Keystore.
 [docs/passkey-provider](docs/passkey-provider/architecture.md)
 
-**FIDO2 for the desktop.** `xkey fido2 --backend phone` lists and signs with the
+**FIDO2 for the desktop.** A paired desktop can list and sign with the
 phone's passkeys over the paired session (`local.listFido2Credentials`,
-`local.signFido2Assertion`). A CTAP2-over-BLE authenticator is built and unit
+`local.signFido2Assertion`). `xkey fido2 --backend phone` uses `generateKey`,
+`sign` and `loadKey` over the same session instead. A CTAP2-over-BLE authenticator is built and unit
 tested but not yet verified on a device.
 [docs/fido2-phone-backend](docs/fido2-phone-backend/architecture.md)
 
