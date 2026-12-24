@@ -38,7 +38,7 @@ import java.io.File
  * way back to the data key.
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34], application = Application::class)
+@Config(sdk = [36], application = Application::class)
 class AppSealResumeCopyTest {
 
     private val context = ApplicationProvider.getApplicationContext<Context>()

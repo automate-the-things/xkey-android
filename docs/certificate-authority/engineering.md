@@ -1,5 +1,10 @@
 # Certificate authority: engineering notes
 
+> **Status: REFERENCE** · Scope: validity and revocation rules of the phone's certificate authority · Last verified: 2026-12-23
+> This page gives the validity and revocation rules of the phone's local
+> certificate authority. Its keys, storage and screens are in
+> [architecture.md](architecture.md).
+
 ## Certificate validity
 
 A certificate the CA signs never outlives the certificate that signs it,
@@ -21,6 +26,7 @@ end and the issuer's notAfter (the clamp). They refuse:
 | `validityDays <= 0` | `IllegalArgumentException` | the days given |
 | issuer notAfter before `now` | `IllegalStateException` | the issuer's notAfter |
 | issuer notBefore after `now` | `IllegalStateException` | the issuer's notBefore |
+| requested end not after `now` | `IllegalArgumentException` | the requested notAfter and the notBefore |
 
 Callers in `AndroidCA`:
 
@@ -35,8 +41,9 @@ Callers in `AndroidCA`:
 Not covered by the rule: the root's own validity, the CRL's validity, and
 `SSHCertificateAuthority`.
 
-Tests: `app/src/test/kotlin/com/automatethethings/xkey/ca/CertificateValidityTest.kt`
-(fixed dates, no clock).
+Tests, in `app/src/test/kotlin/com/automatethethings/xkey/ca/`:
+`CertificateValidityTest.kt` (fixed dates, no clock) and
+`AndroidCAIssuanceValidityTest.kt`.
 
 ## Revocation
 
@@ -45,6 +52,10 @@ The CRL `AndroidCA.generateCRL()` signs is a direct CRL (RFC 5280 section
 signed. The `certificates` table holds more than that: the intermediate's
 own row (signed by the root), and, after `reset()` and a fresh initialise,
 every certificate the old intermediate signed, often under the same name.
+
+`generateCRL()` returns the DER bytes of the CRL, whose nextUpdate is 7 days
+after it is made. It throws `IllegalStateException` when the CA is not
+initialised or has no `CertificateDao`. No screen, RPC or service calls it.
 
 `revokedIssuedBy(rows, issuer)` in `AndroidCA.kt` keeps a revoked row only
 when its stored certificate (`certificatePEM`) parses, its issuer name equals
@@ -56,8 +67,9 @@ left out, with a warning in the log.
 
 A revocation is final. `CertificateDao.revoke` updates only a row with
 `revoked = 0` and returns the number of rows it changed, so a second
-revocation keeps the first date and reason, from every caller (the
-management screens call the DAO directly). `AndroidCA.revoke` returns `true`
+revocation keeps the first date and reason, from every caller. The
+management and detail screens call the DAO directly, with the reason
+`UNSPECIFIED`, and write their own audit entry. `AndroidCA.revoke` returns `true`
 when it revoked the certificate and `false` when it was already revoked; it
 writes the audit entry only in the first case, and throws
 `IllegalArgumentException` for an unknown serial.

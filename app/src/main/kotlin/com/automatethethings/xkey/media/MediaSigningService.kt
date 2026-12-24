@@ -15,17 +15,21 @@
 
 package com.automatethethings.xkey.media
 
+import android.app.ForegroundServiceStartNotAllowedException
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
 import android.content.ContentResolver
+import android.content.ContentUris
+import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.database.ContentObserver
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
@@ -43,9 +47,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
+import java.io.IOException
 import java.time.Instant
 
 /**
@@ -192,14 +198,133 @@ internal class AutoSignQueue(
     }
 }
 
+/**
+ * The foreground service that signs new photos and videos while "Auto-Sign
+ * Media" is on.
+ *
+ * The system can take the foreground away: a dataSync service gets 6 hours a
+ * day ([onTimeout]), and a start from the background may be refused. Signing
+ * is then paused, not switched off: the time is kept in
+ * [MediaSigningSettingsRepository], a notification says so, and once the
+ * unlocked app is in the foreground again ([resumeIfPaused]) the service
+ * starts and signs what it missed ([catchUp]).
+ */
 class MediaSigningService : Service() {
 
     companion object {
         private const val TAG = "MediaSigningService"
         private const val CHANNEL_ID = "media_signing_channel"
         private const val NOTIFICATION_ID = 2002
+        private const val PAUSED_NOTIFICATION_ID = 2003
         private const val WAKE_LOCK_TAG = "xkey:media_signing"
         private const val SIGN_DELAY_MS = 500L
+
+        /** Rows one catch-up query reads; the next query continues after them. */
+        private const val CATCH_UP_PAGE = 200
+
+        /** Missed captures signed at the same time: a JPEG is hashed in memory. */
+        private const val CATCH_UP_PARALLEL = 4
+
+        /**
+         * Taken off the time a pause is recorded for. A row is added before
+         * its change event arrives, and a repeat is skipped by its signature.
+         */
+        private const val EVENT_LAG_MS = 30_000L
+
+        /** Work that must outlive one service instance: recording a pause, and resuming. */
+        private val processScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+        /** Starts signing; a start the system refuses leaves it paused. */
+        fun start(context: Context) {
+            try {
+                context.startForegroundService(Intent(context, MediaSigningService::class.java))
+            } catch (e: IllegalStateException) {
+                if (!isRefusedStart(e)) throw e
+                Log.w(TAG, "Media signing service start refused")
+                recordPause(context, System.currentTimeMillis())
+            }
+        }
+
+        /** Stops signing because the user switched it off, and removes the paused notification. */
+        fun stop(context: Context) {
+            context.stopService(Intent(context, MediaSigningService::class.java))
+            cancelPausedNotification(context)
+        }
+
+        /**
+         * Starts the service again when it is paused and still switched on.
+         * Called while the unlocked app is in the foreground, which is when
+         * the system allows the start and gives the service its time back.
+         */
+        fun resumeIfPaused(context: Context) {
+            val app = context.applicationContext
+            processScope.launch {
+                try {
+                    val repository = MediaSigningSettingsRepository(app)
+                    if (repository.pausedSince() != null && repository.getSettings().autoSignEnabled) start(app)
+                } catch (e: IOException) {
+                    Log.e(TAG, "Cannot read whether media signing is paused", e)
+                }
+            }
+        }
+
+        /** The system refused a foreground start: from the background, or with the daily time used up. */
+        private fun isRefusedStart(e: IllegalStateException): Boolean =
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && e is ForegroundServiceStartNotAllowedException
+
+        /**
+         * Records the pause ([MediaSigningSettingsRepository.pause]) and
+         * tells the user, off the main thread.
+         */
+        private fun recordPause(context: Context, sinceMillis: Long?) {
+            val app = context.applicationContext
+            processScope.launch {
+                try {
+                    val repository = MediaSigningSettingsRepository(app)
+                    if (!repository.pause(sinceMillis)) return@launch
+                    showPausedNotification(app)
+                    // Switched off or resumed while the notification was posted.
+                    if (repository.pausedSince() == null) cancelPausedNotification(app)
+                } catch (e: IOException) {
+                    Log.e(TAG, "Cannot record that media signing is paused", e)
+                }
+            }
+        }
+
+        private fun showPausedNotification(context: Context) {
+            createNotificationChannel(context)
+            val text = context.getString(R.string.media_signing_paused_text)
+            val notification = NotificationCompat.Builder(context, CHANNEL_ID)
+                .setContentTitle(context.getString(R.string.media_signing_paused_title))
+                .setContentText(text)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+                .setSmallIcon(R.drawable.ic_launcher_foreground)
+                .setContentIntent(launchIntent(context))
+                .setAutoCancel(true)
+                .build()
+            context.getSystemService(NotificationManager::class.java).notify(PAUSED_NOTIFICATION_ID, notification)
+        }
+
+        private fun cancelPausedNotification(context: Context) =
+            context.getSystemService(NotificationManager::class.java).cancel(PAUSED_NOTIFICATION_ID)
+
+        private fun createNotificationChannel(context: Context) {
+            val channel = NotificationChannel(
+                CHANNEL_ID,
+                context.getString(R.string.media_signing_channel_name),
+                NotificationManager.IMPORTANCE_LOW
+            ).apply {
+                description = context.getString(R.string.media_signing_channel_description)
+            }
+            context.getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
+        }
+
+        private fun launchIntent(context: Context): PendingIntent = PendingIntent.getActivity(
+            context,
+            0,
+            context.packageManager.getLaunchIntentForPackage(context.packageName),
+            PendingIntent.FLAG_IMMUTABLE
+        )
     }
 
     private lateinit var keystoreManager: KeystoreManager
@@ -219,21 +344,57 @@ class MediaSigningService : Service() {
     )
 
     /**
-     * Every in-flight signing coroutine, so [onDestroy] cancels all of them
-     * rather than only the most recently started one.
+     * Every in-flight signing coroutine and when its capture arrived (epoch
+     * milliseconds), so [onDestroy] cancels all of them rather than only the
+     * most recently started one, and a pause reaches back to the oldest.
      */
-    private val signingJobs = java.util.Collections.newSetFromMap(
-        java.util.concurrent.ConcurrentHashMap<Job, Boolean>()
-    )
+    private val signingJobs = java.util.concurrent.ConcurrentHashMap<Job, Long>()
+
+    /** The running [catchUp], if any. */
+    private var catchUpJob: Job? = null
 
     override fun onCreate() {
         super.onCreate()
         keystoreManager = KeystoreManager(this)
         settingsRepository = MediaSigningSettingsRepository(this)
-        createNotificationChannel()
+        createNotificationChannel(this)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val startedAt = System.currentTimeMillis()
+        try {
+            enterForeground()
+        } catch (e: IllegalStateException) {
+            if (!isRefusedStart(e)) throw e
+            Log.w(TAG, "Media signing service refused the foreground")
+            pauseSigning(
+                when {
+                    imageObserver != null -> handledUpTo()
+                    intent != null -> startedAt
+                    // Restarted by the system after the process was killed:
+                    // back to the last time known to be handled.
+                    else -> null
+                }
+            )
+            return START_NOT_STICKY
+        }
+        cancelPausedNotification(this)
+        // START_STICKY means this runs again on redelivery, and a second
+        // startService call reaches it too. Without releasing first, the
+        // previous observers stay registered and keep signing after onDestroy.
+        releaseWakeLock()
+        unregisterObservers()
+        acquireWakeLock()
+        registerObservers()
+        // After the observers, so no capture falls between the two.
+        if (catchUpJob?.isActive != true) {
+            catchUpJob = serviceScope.launch { catchUp(startedAt, restarted = intent == null) }
+        }
+        Log.i(TAG, "Media signing service started")
+        return START_STICKY
+    }
+
+    private fun enterForeground() {
         // The type must be passed here as well as declared in the manifest. On
         // API 34+ a start without it registers as typeless, which the system logs
         // and which forfeits the dataSync allowances the manifest asks for.
@@ -246,15 +407,39 @@ class MediaSigningService : Service() {
         } else {
             startForeground(NOTIFICATION_ID, buildNotification())
         }
-        // START_STICKY means this runs again on redelivery, and a second
-        // startService call reaches it too. Without releasing first, the
-        // previous observers stay registered and keep signing after onDestroy.
-        releaseWakeLock()
+    }
+
+    /**
+     * The daily time limit for dataSync services is used up. The system
+     * crashes the app unless the service stops within a few seconds.
+     */
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        Log.w(TAG, "Media signing service reached its daily time limit")
+        pauseSigning(handledUpTo())
+    }
+
+    /**
+     * Stops this instance and leaves signing paused since [sinceMillis] (null:
+     * the recorded time, see [MediaSigningSettingsRepository.pause]). Jobs in
+     * flight are cancelled; [catchUp] finds their captures again.
+     */
+    private fun pauseSigning(sinceMillis: Long?) {
         unregisterObservers()
-        acquireWakeLock()
-        registerObservers()
-        Log.i(TAG, "Media signing service started")
-        return START_STICKY
+        releaseWakeLock()
+        serviceScope.cancel()
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
+        recordPause(this, sinceMillis)
+    }
+
+    /**
+     * The time up to which every capture was handled: before the oldest
+     * capture in flight other than [except], or now when there is none.
+     */
+    private fun handledUpTo(except: Job? = null): Long {
+        val now = System.currentTimeMillis()
+        val oldest = signingJobs.entries.filter { it.key !== except }.minOfOrNull { it.value } ?: now
+        return minOf(oldest, now) - EVENT_LAG_MS
     }
 
     override fun onDestroy() {
@@ -264,7 +449,7 @@ class MediaSigningService : Service() {
         // Cancelling the scope, not only the jobs in flight, means a change
         // already dispatched to an observer starts no new signing after this.
         serviceScope.cancel()
-        signingJobs.forEach { it.cancel() }
+        signingJobs.keys.forEach { it.cancel() }
         signingJobs.clear()
         Log.i(TAG, "Media signing service stopped")
     }
@@ -304,13 +489,105 @@ class MediaSigningService : Service() {
         videoObserver = null
     }
 
-    private fun handleNewMedia(uri: Uri, mediaType: String) {
-        val uriString = uri.toString()
+    /** Starts the signing job for [uri]; null when the capture is already claimed. */
+    private fun handleNewMedia(uri: Uri, mediaType: String): Job? {
+        val arrivedAt = System.currentTimeMillis()
         // Claimed here, before the delay, so a burst of events for one
         // capture starts one job (AutoSignQueue).
-        val job = signingQueue.submit(uriString) { signNewMedia(uri, mediaType) } ?: return
-        signingJobs += job
-        job.invokeOnCompletion { signingJobs -= job }
+        val job = signingQueue.submit(uri.toString()) {
+            signNewMedia(uri, mediaType).also { if (it == AutoSignQueue.Outcome.DONE) recordProgress() }
+        } ?: return null
+        signingJobs[job] = arrivedAt
+        job.invokeOnCompletion { signingJobs.remove(job) }
+        return job
+    }
+
+    /**
+     * Records how far signing got, for a restart the system refuses. A
+     * failure here must not make the capture look unsigned to the queue.
+     */
+    private suspend fun recordProgress() {
+        try {
+            settingsRepository.setSignedUpTo(handledUpTo(except = currentCoroutineContext()[Job]))
+        } catch (e: IOException) {
+            Log.w(TAG, "Cannot record media signing progress", e)
+        }
+    }
+
+    /**
+     * Signs what was missed while signing was paused, then ends the pause.
+     * Each capture takes the same path as a change event. The pause stays
+     * recorded until all were handled, so a catch-up that is cut short or
+     * cannot read MediaStore runs again on the next start.
+     */
+    private suspend fun catchUp(startedAt: Long, restarted: Boolean) {
+        try {
+            val since = settingsRepository.pausedSince()
+            if (since == null) {
+                // After a restart by the system, captures from before it may be unsigned.
+                if (!restarted) settingsRepository.setSignedUpTo(startedAt)
+                return
+            }
+            catchUp(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, "image", since)
+            catchUp(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, "video", since)
+            settingsRepository.clearPause(since)
+            settingsRepository.setSignedUpTo(startedAt)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "Cannot catch up on missed media", e)
+        }
+    }
+
+    private suspend fun catchUp(collection: Uri, mediaType: String, sinceMillis: Long) {
+        var afterId = -1L
+        while (true) {
+            val ids = missedIds(collection, sinceMillis, afterId)
+            for (batch in ids.chunked(CATCH_UP_PARALLEL)) {
+                batch.map { ContentUris.withAppendedId(collection, it) }
+                    .filterNot(::carriesSignature)
+                    .mapNotNull { handleNewMedia(it, mediaType) }
+                    .joinAll()
+            }
+            if (ids.size < CATCH_UP_PAGE) return
+            afterId = ids.last()
+        }
+    }
+
+    /**
+     * One page of the items of [collection] after [afterId], in id order,
+     * added since [sinceMillis]. An item modified since then counts too: a
+     * recording that began before the pause was finished after it.
+     */
+    private fun missedIds(collection: Uri, sinceMillis: Long, afterId: Long): List<Long> {
+        val id = MediaStore.MediaColumns._ID
+        // MediaStore keeps both times in seconds.
+        val since = (sinceMillis / 1000).toString()
+        val query = Bundle().apply {
+            putString(
+                ContentResolver.QUERY_ARG_SQL_SELECTION,
+                "$id > ? AND (${MediaStore.MediaColumns.DATE_ADDED} >= ? OR ${MediaStore.MediaColumns.DATE_MODIFIED} >= ?)"
+            )
+            putStringArray(ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS, arrayOf(afterId.toString(), since, since))
+            putString(ContentResolver.QUERY_ARG_SQL_SORT_ORDER, "$id ASC")
+            // Honoured from API 30; reading only a page keeps the bound below it.
+            putInt(ContentResolver.QUERY_ARG_LIMIT, CATCH_UP_PAGE)
+        }
+        val cursor = contentResolver.query(collection, arrayOf(id), query, null)
+            ?: throw IOException("MediaStore did not answer for $collection")
+        return cursor.use {
+            buildList { while (size < CATCH_UP_PAGE && it.moveToNext()) add(it.getLong(0)) }
+        }
+    }
+
+    /** Whether the item at [uri] has a signature: embedded, in a sidecar, or in the private store. */
+    private fun carriesSignature(uri: Uri): Boolean = try {
+        getFilePathFromUri(uri)?.let(XmpMetadataHelper::readSignature) != null ||
+            XmpMetadataHelper.readSignatureFromUri(contentResolver, uri, contentResolver.getType(uri)) != null
+    } catch (e: Exception) {
+        // Unreadable is not signed; signing it reports what is wrong.
+        Log.w(TAG, "Cannot check $uri for a signature: ${e.javaClass.simpleName}")
+        false
     }
 
     /**
@@ -454,31 +731,12 @@ class MediaSigningService : Service() {
         return null
     }
 
-    private fun createNotificationChannel() {
-        val channel = NotificationChannel(
-            CHANNEL_ID,
-            getString(R.string.media_signing_channel_name),
-            NotificationManager.IMPORTANCE_LOW
-        ).apply {
-            description = getString(R.string.media_signing_channel_description)
-        }
-        val notificationManager = getSystemService(NotificationManager::class.java)
-        notificationManager.createNotificationChannel(channel)
-    }
-
     private fun buildNotification(): Notification {
-        val pendingIntent = PendingIntent.getActivity(
-            this,
-            0,
-            packageManager.getLaunchIntentForPackage(packageName),
-            PendingIntent.FLAG_IMMUTABLE
-        )
-
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle(getString(R.string.media_signing_notification_title))
             .setContentText(getString(R.string.media_signing_notification_text))
             .setSmallIcon(R.drawable.ic_launcher_foreground)
-            .setContentIntent(pendingIntent)
+            .setContentIntent(launchIntent(this))
             .setOngoing(true)
             .build()
     }

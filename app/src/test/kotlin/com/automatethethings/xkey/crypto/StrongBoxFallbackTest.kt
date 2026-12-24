@@ -36,7 +36,7 @@ import org.robolectric.annotation.Config
  * attestation chain) propagates instead of silently minting a TEE key.
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34], application = Application::class)
+@Config(sdk = [36], application = Application::class)
 class StrongBoxFallbackTest {
 
     @Test

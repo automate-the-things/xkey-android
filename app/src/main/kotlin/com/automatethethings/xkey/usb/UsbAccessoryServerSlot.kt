@@ -29,6 +29,8 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
@@ -60,6 +62,12 @@ class UsbAccessoryServerSlot(
 ) {
     private val lock = Any()
 
+    /**
+     * Held by [open] for its whole run, so attaches are served in the order
+     * they came. [clear], a close and [isActive] never wait for it.
+     */
+    private val opening = Mutex()
+
     /** The published server; written only under [lock]. */
     private val published = MutableStateFlow<UsbAccessoryServer?>(null)
     private var server: UsbAccessoryServer?
@@ -71,7 +79,8 @@ class UsbAccessoryServerSlot(
 
     /**
      * Advanced by every [clear], so an [open] that began before the clear
-     * (waiting for the previous teardown) publishes nothing after it.
+     * (waiting for an older open or the previous teardown) publishes nothing
+     * after it.
      */
     private var generation = 0L
 
@@ -100,10 +109,13 @@ class UsbAccessoryServerSlot(
 
     /**
      * Builds a server for [accessory], publishes it with [router] and connects
-     * it, once the session of the server before it has ended. Returns the
-     * server, or null when one is already active or the new one left the slot
-     * (cleared or closed) before the connect returned. A connect that throws
-     * leaves the slot empty and rethrows.
+     * it, once the session of the server before it has ended. An open that
+     * finds an older one in progress waits for it: when the older one fails (its
+     * accessory was already replaced) this one is served. Returns the
+     * server, or null when one is already active, the system refused the
+     * accessory (gone, replaced or not permitted), or the new one left the slot
+     * (cleared or closed) before the connect returned. A connect that throws, a
+     * failure after the accessory opened, leaves the slot empty and rethrows.
      */
     suspend fun open(
         context: Context,
@@ -114,9 +126,33 @@ class UsbAccessoryServerSlot(
         pairedDeviceRepository: PairedDeviceRepository? = null,
         storeMethods: List<TransportMethods> = emptyList(),
     ): UsbAccessoryServer? {
-        val (previous, openedIn) = synchronized(lock) {
+        // Read before the wait for an older attach, so a clear() during that
+        // wait refuses this open too.
+        val openedIn = synchronized(lock) { generation }
+        return opening.withLock {
+            openInTurn(
+                openedIn, context, accessory, requestHandler, router,
+                pairingCallback, pairedDeviceRepository, storeMethods,
+            )
+        }
+    }
+
+    /** [open] once the attaches before it are done; [openedIn] is the generation it began in. */
+    private suspend fun openInTurn(
+        openedIn: Long,
+        context: Context,
+        accessory: UsbAccessory,
+        requestHandler: RequestHandler,
+        router: BidirectionalMessageRouter,
+        pairingCallback: PairingConfirmationCallback?,
+        pairedDeviceRepository: PairedDeviceRepository?,
+        storeMethods: List<TransportMethods>,
+    ): UsbAccessoryServer? {
+        val previous = synchronized(lock) {
             if (this.server != null) return null
-            retiring to generation
+            // A clear() while this attach waited its turn refuses it.
+            if (generation != openedIn) return null
+            retiring
         }
         if (previous != null) awaitTeardown(previous)
         var published: UsbAccessoryServer? = null
@@ -142,9 +178,9 @@ class UsbAccessoryServerSlot(
         try {
             server.connect(context, accessory)
         } catch (e: Throwable) {
-            // A connect that throws (a refused USB permission, a failure after
-            // the open) never reaches onClosed: unpublish the server, then stop
-            // its detach watcher and close what it opened.
+            // A connect that throws (a failure after the open) never reaches
+            // onClosed: unpublish the server, then stop its detach watcher and
+            // close what it opened.
             synchronized(lock) {
                 if (this.server === server) {
                     this.server = null
@@ -162,8 +198,8 @@ class UsbAccessoryServerSlot(
     /**
      * Drops the active server, if any, and retires it: a connect that open()
      * has not yet run on it opens nothing, so no session or receiver outlives
-     * the clear. An open still waiting for the previous teardown publishes
-     * nothing.
+     * the clear. An open still waiting for an older one or for the previous
+     * teardown publishes nothing.
      */
     fun clear() {
         val active = synchronized(lock) {
