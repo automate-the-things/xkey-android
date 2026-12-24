@@ -1,6 +1,6 @@
 # Trusted computing enrollment architecture
 
-> **Status: REFERENCE** · Last verified: 2026-12-10
+> **Status: REFERENCE** · Scope: TCG enrollment with the phone as CA · Last verified: 2026-12-24
 > How the phone, acting as the certificate authority of a freshly paired desktop, runs TCG IAK and IDevID enrollment against the desktop's TPM, how it refuses, and why the phone's own `local.*` TCG methods answer `NOT_APPLICABLE`.
 
 ## Summary
@@ -15,8 +15,9 @@ IDevID certificate from its own CA, hands them back and records the desktop as
 enrolled with trust level `full-attestation`.
 
 Each check refuses by name. A refusal is written to the audit log and kept
-beside the enrollment list, where the device's own screen shows it. Nothing is
-issued before every check has passed.
+beside the enrollment list, where the device's own screen shows it. A refused
+desktop that is no longer paired is listed in Paired Devices with its refusal.
+Nothing is issued before every check has passed.
 
 The phone has no TPM, so it does not serve the mirror ceremony: the five
 `local.*` TPM methods answer `NOT_APPLICABLE`.
@@ -37,7 +38,14 @@ All paths are under `app/src/main/kotlin/com/automatethethings/xkey/`.
   accepted; a failure is logged and does not break pairing unless the policy
   requires onboarding.
 - `ca/EnrolledDeviceRepository.kt`: `enroll`, `recordRefusal` and the
-  `EnrollmentRefusal` cases.
+  `EnrollmentRefusal` cases. One process-wide lock guards every
+  read-modify-write, and device keys compare without regard to case.
+  `refusalChanges` tells open screens to reload. Enrolling a device replaces
+  its record and clears its refusal in one write. Removing a device removes
+  both in one write. If the preferences cannot be read, the change fails and
+  nothing is written.
+- `ui/EnrollmentRefusalLabel.kt`: the labels the screens show for the refusal
+  cases.
 - `ca/AndroidCA.kt`: `issueForPublicKey` with `CertificateProfile.IDevID()`,
   and `getCABundle` for the chain.
 - `truststore/IDevIDVerifier.kt`: checks the EK certificate against the trust
@@ -49,7 +57,7 @@ All paths are under `app/src/main/kotlin/com/automatethethings/xkey/`.
 - `protocol/Messages.kt`: the four `remote.*` request and result types,
   `MethodNames` and `ErrorCodes`.
 - `protocol/Handler.kt`: `refuseTpmOnlyMethod`, the `local.*` refusal, and
-  `isOnboardedUnderTrustedComputing`, the policy's request gate.
+  `requireOnboarded`, the policy's request gate.
 - `settings/TrustedComputingSettings.kt`: `TrustedComputingSettingsData`.
 - `settings/TrustedComputingPolicy.kt`: what each policy setting refuses.
 - `ble/NewDevicePairingGate.kt`: `trustNewDevices` before the pairing prompt.
@@ -76,9 +84,9 @@ trusted computing disabled all three are ignored, whatever their values.
 
 | Setting | Enforced in | Refusal |
 |---------|-------------|---------|
-| `trustNewDevices` = false | Before the pairing prompt, for a desktop the paired-device store does not know: `GattServer.handlePairingConfirm` (BLE) asks `NewDevicePairingGate.refuses`; the TCP and USB transports get the prompt wrapped by `NewDevicePairingGate.guarding` in `XKeyGattService`; a connection the phone opens (`BleClient`) to a desktop the paired-device store does not know asks the gate before it dials or writes anything. Only desktops already paired may connect: the trust store holds CA certificates only, and a desktop pairing for the first time presents none, so a new desktop cannot be pre-provisioned. | The pairing is answered `PAIRING_REJECTED` (BLE) or refused like a declined prompt (TCP, USB); a connection the phone opens fails. No prompt, no key material, no paired record, no ceremony. One `logPairingDenied` row with reason `new_devices_not_trusted`. |
+| `trustNewDevices` = false | Before the pairing prompt, for a desktop the paired-device store does not know: `GattServer.handlePairingConfirmIfNeeded` (BLE) asks `NewDevicePairingGate.refuses`; the TCP and USB transports get the prompt wrapped by `NewDevicePairingGate.guarding` in `XKeyGattService`; a connection the phone opens (`BleClient`) to a desktop the paired-device store does not know asks the gate before it dials or writes anything. Only desktops already paired may connect: the trust store holds CA certificates only, and a desktop pairing for the first time presents none, so a new desktop cannot be pre-provisioned. | The pairing is answered `PAIRING_REJECTED` (BLE) or refused like a declined prompt (TCP, USB); a connection the phone opens fails. No prompt, no key material, no paired record, no ceremony. One `logPairingDenied` row with reason `new_devices_not_trusted`. |
 | `requireTrustedIDevID` = true | `RequestHandler` dispatch, once per request, after the app lock and before the key gate, for every method except `RequestHandler.ONBOARDING_EXEMPT_METHODS` (the liveness check, capabilities, device attestation and the `local.*` TPM family, which pairing and the ceremony need). | Until the ceremony has completed for the desktop (its paired record holds the IDevID the ceremony issued, at trust level `full-attestation`), each such request is answered `DEVICE_ATTESTATION_REQUIRED`, with one `logDeviceEnrollmentRefused` row, case `requireTrustedIDevID`. |
-| `requireFullAttestation` = true | The same gate, and the ceremony (`TcgEnrollmentCeremony` with `onboardingRequired`, set by `performPostPairingEnrollment`). | As above, with case `requireFullAttestation`. Any failure of the ceremony also refuses the desktop: its paired record (and an enrolled record, if one was written) is removed, which ends its session. A failure that is not already a refusal is audited and recorded once as `ActivationUnsupported` ("the enrollment ceremony did not complete"). When the ceremony cannot run at all (`caSource` is not `THIS_DEVICE`, or no CA is configured), the desktop is refused and unpaired the same way. |
+| `requireFullAttestation` = true | The same gate, and the ceremony (`TcgEnrollmentCeremony` with `onboardingRequired`, set by `performPostPairingEnrollment`). | As above, with case `requireFullAttestation`. Any failure of the ceremony also refuses and unpairs the desktop, which ends its session. A refusal the ceremony decides is recorded, then the desktop is unpaired. After any other failure the enrolled record, if one was written, is removed first, then the refusal is audited and recorded once as `ActivationUnsupported` ("the enrollment ceremony did not complete"), then the desktop is unpaired, also when the refusal cannot be stored. A step that fails is logged and does not stop the next one. The ceremony still ends with its original error. When the ceremony cannot run at all (`caSource` is not `THIS_DEVICE`, or no CA is configured), the desktop is refused and unpaired the same way. |
 
 Either requirement makes the ceremony's failure handling apply; the request
 gate names `requireTrustedIDevID` when both are on. Settings that cannot be
@@ -150,8 +158,29 @@ together.
 A refusal ends the ceremony through `refuseEnrollment`. It writes the audit
 event `logDeviceEnrollmentRefused` with the case name and detail, then records
 an `EnrollmentRefusalRecord` with `recordRefusal`, which replaces any earlier
-refusal for the same desktop. The device detail screen reads that record. The
-detail never carries certificate or reply bytes.
+refusal for the same desktop. If the record cannot be stored, the failure is
+logged and enrollment still ends with the refusal. The audit log then holds the
+only copy of the reason. The detail never
+carries certificate or reply bytes.
+
+The device detail screen (`ui/DeviceDetailActivity.kt`) shows the record of a
+paired desktop. A refused desktop that is no longer paired is listed in Paired
+Devices (`ui/PairedDevicesActivity.kt`) below the paired ones, with its name,
+the refusal case and a Dismiss button that clears the record. Tapping the
+entry shows the case and the detail in a dialog, and the detail screen closes after it.
+
+Both screens update while they are open. A desktop that is refused and
+unpaired while its detail screen is open shows the refusal there, and the
+screen closes when the dialog is dismissed. The Dismiss button clears only the
+refusal it was shown with, never a newer one.
+
+Neither screen takes a store that cannot be read for an empty one. If the
+refusals cannot be read, the detail screen says so in the refusal row, or in a
+dialog when the device is not paired. Paired Devices says so in a line and
+keeps the refusals it last read. A Dismiss that fails keeps the entry and shows
+the same line. If the paired record cannot be read, the detail screen says that
+the device may still be paired and turns its settings off. If unpairing from
+this screen fails, the screen stays open and shows the same message.
 
 | Case (audit name) | Recorded when |
 |-------------------|---------------|
@@ -165,7 +194,9 @@ detail never carries certificate or reply bytes.
 A desktop error answer or a missing reply reaches `ask` as a
 `ProtocolException`. The detail then names the method, the desktop's code (for
 example `ATTESTATION_UNSUPPORTED`, -32010, for a desktop with no usable TPM or
-EK certificate) and at most 200 characters of the desktop's message. A desktop
+EK certificate) and at most 200 characters of the desktop's message. Code
+-32010 is followed by "(attestation unsupported)", whatever the desktop's own
+message is. A desktop
 with no TPM therefore leaves a recorded `ActivationUnsupported` refusal with
 the desktop's reason.
 
@@ -239,9 +270,11 @@ These are the current behaviour, not plans:
 Unit tests (JVM, `app/src/test`), run in CI:
 
 - `ble.TcgEnrollmentCeremonyTest`: the whole ceremony against `SoftwareTpm`,
-  every refusal above, desktop error answers and missing replies, the step 7
-  cases, unpairing during the ceremony, and a failed ceremony with onboarding
-  required.
+  at least one refusal of every case except `UntrustedEndorsement` (see
+  `ble.GattServerEndorsementVerifierTest`), desktop error answers and missing
+  replies, the step 7 cases, unpairing during the ceremony, a failed
+  ceremony with onboarding required, and an enrolled record, a refusal or an
+  unpairing that cannot be written.
 - `settings.TrustedComputingPolicyTest`: what each policy setting refuses and
   allows, and that trusted computing off ignores them.
 - `ble.NewDevicePairingGateTest`: `trustNewDevices` before the pairing prompt.
@@ -269,8 +302,20 @@ Unit tests (JVM, `app/src/test`), run in CI:
   `SoftwareTpm.activateCredential`.
 - `protocol.HandlerTpmOnlyRefusalTest`: the five `local.*` methods answer
   `NOT_APPLICABLE`.
-- `ble.GattServerEndorsementVerifierTest`: the EK certificate checks of
-  `verifyEndorsementKey`.
+- `ble.GattServerEndorsementVerifierTest`: how the ceremony's
+  `verifyEndorsementKey` answers a trusted, an untrusted and a self-signed
+  chain, a check that fails and a missing `IDevIDVerifier`.
+- `ca.EnrolledDeviceRepositoryRefusalTest`: concurrent writes keep every
+  record, dismissing an older refusal keeps a newer one, keys match in any
+  case, the change flow moves only when a refusal is recorded or cleared, an
+  enrollment and a removal store both lists in one write, nothing is written
+  over refusals that cannot be read, and of two entries for one device the last
+  counts.
+- `ui.PairedDevicesRefusalUiTest`: the refused, unpaired desktops listed in
+  Paired Devices, Dismiss, and refusals that cannot be read.
+- `ui.DeviceDetailRefusalAfterUnpairUiTest`: the device detail screen of a
+  refused desktop that is no longer paired, and of a device whose record or
+  refusal cannot be read.
 
 ```
 ./gradlew :app:testDebugUnitTest --tests '*TcgEnrollmentCeremonyTest' \
@@ -279,8 +324,10 @@ Unit tests (JVM, `app/src/test`), run in CI:
   --tests '*GattServerEndorsementVerifierTest'
 ```
 
-Instrumented tests (`app/src/androidTest`, `make integration-test` on an
-emulator; no CI job runs them): `ble.GattServerTcgEnrollmentTest`,
-`ble.GattServerEnrollmentRefusalTest` and `ble.GattServerEnrollmentTest`
-cover the settings gate and the first request; `ca.TcgEnrollmentIssuerTest`
-covers issuance over real Keystore keys.
+Instrumented tests (`app/src/androidTest`, `make integration-test` on a device
+or emulator; no CI job runs them):
+
+- `ble.GattServerTcgEnrollmentTest` and `ble.GattServerEnrollmentTest`: the
+  settings gate and the first request.
+- `ble.GattServerEnrollmentRefusalTest`: how a refusal is audited and recorded.
+- `ca.TcgEnrollmentIssuerTest`: issuance over real Keystore keys.

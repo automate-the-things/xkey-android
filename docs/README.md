@@ -1,28 +1,33 @@
 # xKey documentation
 
-> **Status: REFERENCE** · Last verified: 2026-11-23
-> Index of the folders in `docs/`.
+> **Status: REFERENCE** · Scope: index of the folders in `docs/` · Last verified: 2026-12-24
+
+To install, build or pair the app, start with the [project README](../README.md).
 
 [SPEC.md](SPEC.md) is the requirements contract: every feature, its status and
-its folder. Each folder below is named after a SPEC feature. `architecture.md`
+its folder. Most folders below are named after a SPEC feature; `app-lock`,
+`enterprise-policy` and `oidc` each hold a group of features. `architecture.md`
 describes the design, components and data flow; `engineering.md`, where a
-folder has one, is the implementation contract. `plans/` holds one plan per
-issue, written by the branch that worked on it.
+folder has one, is the implementation contract. The `architecture.md` of a group
+folder also lists its work items. [reference](reference/README.md) lists the
+implemented standards. [plans](plans/) holds one
+implementation plan per issue, named by issue number.
 
 ## Pairing and transports
 
-- [noise-pairing](noise-pairing/architecture.md): the identity exchange, the Noise_XX handshake, the JSON-RPC base methods and the pairing approval flow.
+- [noise-pairing](noise-pairing/architecture.md): the identity exchange, the Noise_XX handshake, the JSON-RPC base methods and the pairing approval flow; [api](noise-pairing/api.md).
 - [device-attestation](device-attestation/architecture.md): protocol version 2, the Device Attestation Key and the device fingerprint.
 - [phone-initiated-pairing](phone-initiated-pairing/architecture.md): sessions the phone opens, `local.attestDevice` and the pairing SAS.
-- [request-generation-echo](request-generation-echo/architecture.md): the per-request `generation` echoed in every response.
+- [request-generation-echo](request-generation-echo/architecture.md): the per-request `generation` echoed in responses.
 - [protected-memory](protected-memory/architecture.md): how `NoiseSession` zeroes key material, and the limits of that on Android.
 - [ble-transport](ble-transport/architecture.md): the GATT service, the fragment protocol and the foreground service.
-- [usb-transport](usb-transport/architecture.md): the USB accessory (AOA) transport and its length-prefixed framing.
+- [usb-transport](usb-transport/architecture.md): the USB accessory (AOA) transport and its length-prefixed framing. [engineering](usb-transport/engineering.md) is the procedure for a run on a test phone.
 - [tcp-pairing](tcp-pairing/architecture.md): the loopback TCP server on port 8444 for emulators and ADB.
 
 ## Keys and verification
 
-- [hardware-backed-keys](hardware-backed-keys/architecture.md): the `local.*` crypto methods, the key hierarchy, algorithms and signing flows. It also has the app overview and component map; its Room schema section predates the current database version (13).
+- [hardware-backed-keys](hardware-backed-keys/architecture.md): the `local.*` crypto methods, the key hierarchy, algorithms and signing flows. It also has the app overview, the component map and the Room schema (version 16, declared in `XKeyDatabase.kt`).
+- [pqc-keys](pqc-keys/): [architecture](pqc-keys/architecture.md) (ML-DSA signing keys and how software keys are sealed), [engineering](pqc-keys/engineering.md) (ML-DSA keys made in Android Keystore).
 - [exportable-symmetric-keys](exportable-symmetric-keys/architecture.md): software-backed symmetric keys the desktop may share or sync.
 - [key-sharing](key-sharing/architecture.md): `local.sharePublicKey`, `local.shareSymmetric`, `local.importSharedKey` and the per-key sharing policies.
 - [user-verification](user-verification/architecture.md): authentication modes, the UV policy and the biometric prompt from the background service.
@@ -30,16 +35,22 @@ issue, written by the branch that worked on it.
 - [pin](pin/architecture.md): the `local.pin*` methods and the PIN Management screen.
 - [piv](piv/architecture.md): PIV slots, `local.piv*` and `remote.piv*`.
 
+## App lock and policy
+
+- [app-lock](app-lock/architecture.md): the app lock, the seal and what each refuses; [user guide](app-lock/user.md).
+- [enterprise-policy](enterprise-policy/architecture.md): the signed organization policy, its delivery and the transport defaults it can lock; [administrator guide](enterprise-policy/user.md).
+
 ## Passkeys and FIDO2
 
 - [passkey-provider](passkey-provider/architecture.md): the Android Credential Provider service for create and get requests.
-- [fido2-phone-backend](fido2-phone-backend/architecture.md): passkeys for `xkey fido2 --backend phone`, over the paired session and CTAP2 over BLE.
+- [fido2-phone-backend](fido2-phone-backend/architecture.md): passkeys on the phone for a desktop, over the paired session and CTAP2 over BLE, and what `xkey fido2 --backend phone` uses.
+- [oidc](oidc/architecture.md): how the phone is to help the desktop's OIDC logins; no request uses it yet.
 
 ## Stores and sync
 
 - [oath](oath/architecture.md): TOTP and HOTP accounts, the `local.oath*` methods and QR import.
 - [password-vault](password-vault/architecture.md): the password store, its screen and its sync.
-- [password-vault-rpcs](password-vault-rpcs/engineering.md): the `Password*` methods the desktop sends over USB.
+- [password-vault-rpcs](password-vault-rpcs/engineering.md): the `Password*` and `SealStore*` methods the desktop sends over USB.
 - [store-sync](store-sync/architecture.md): `SyncEngine`, `local.sync*` and `remote.sync*`.
 - [desktop-backup-store](desktop-backup-store/architecture.md): `local.createBackup` and `local.restoreBackup`.
 - [remote-backup-password](remote-backup-password/architecture.md): the `password` on `remote.createBackup` and `remote.restoreBackup`.
@@ -63,4 +74,5 @@ issue, written by the branch that worked on it.
 ## Build
 
 - [release-signing](release-signing/architecture.md): release signing credentials and the guard that refuses an unsigned release.
+- [licence-allowlist](licence-allowlist): the licences a dependency may have.
 - [play-store](play-store/owner-checklist.md): Google Play pre-release readiness: the owner checklist, the release versionCode mapping and target API, and the store listing, graphics, data-safety and privacy policy drafts.

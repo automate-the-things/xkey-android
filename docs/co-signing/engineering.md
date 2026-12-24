@@ -1,6 +1,6 @@
 # Co-signing payloads
 
-> **Status: REFERENCE** · Last verified: 2026-11-23
+> **Status: REFERENCE** · Scope: co-signing roles, QR payloads, signature storage and verification · Last verified: 2026-12-23
 > Engineering reference for co-signing: roles, the QR payloads and their checks, how signatures are stored, and how they are verified.
 
 The flows and the `cosign.request` handler are in
@@ -12,14 +12,14 @@ The flows and the `cosign.request` handler are in
 |------|------------|
 | `CREATOR` | Sign in `FileOperationActivity` and the media signing service |
 | `ATTESTOR` | The owner's phone when it appends a witness's QR response (`CoSignResponse.toAttestorEntry`) |
-| `WITNESS` | Defined in `SignerRole`; no code on main writes it |
+| `WITNESS` | Defined in `SignerRole`; no code writes it |
 
 The role is a label. Verification treats every entry the same way.
 
 ## QR request
 
 The owner's phone shows this. `CoSignRequest` (`media/CoSignPayload.kt`)
-builds and parses it.
+builds it and `CoSignPayload.parseRequest` parses it.
 
 ```json
 {
@@ -39,7 +39,8 @@ builds and parses it.
 
 ## QR response
 
-The witness's phone shows this. `CoSignResponse` builds and parses it.
+The witness's phone shows this. `CoSignResponse` builds it and
+`CoSignPayload.parseResponse` parses it.
 
 ```json
 {
@@ -47,21 +48,37 @@ The witness's phone shows this. `CoSignResponse` builds and parses it.
     "sig": "MEUCIQDxE9vVU3r7KnYm+B8r8r5w...",
     "fp": "f5e6d7c8b9a01234567890abcdef1234567890abcdef1234567890abcdef1234",
     "name": "Witness key",
-    "alg": "ES256"
+    "alg": "ES256",
+    "hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "pub": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE..."
 }
 ```
 
 | Field | Rule on parse |
 |-------|---------------|
 | `v` | Must be `1` |
-| `sig` | Non-blank base64 |
+| `sig` | Non-empty base64 |
 | `fp` | Non-blank. Hex SHA-256 of the witness's public key DER |
 | `name` | Non-blank. The witness key's label |
 | `alg` | Non-blank. The signature algorithm, such as `ES256` |
+| `hash` | Lowercase hex of 64, 96 or 128 characters. The hash from the request |
+| `pub` | Must be present. The witness's public key as base64 SPKI DER |
 
-A payload that fails to parse is reported by type: `NotJson`,
-`UnsupportedVersion`, `MissingField`, `UnsupportedHashAlgorithm`,
-`InvalidHash` or `InvalidSignature`.
+A payload that fails to parse is reported by type (`CoSignPayloadError`):
+`NotJson`, `UnsupportedVersion`, `MissingField`, `UnsupportedHashAlgorithm`,
+`InvalidHash`, `InvalidSignature`, or `WitnessTooOld` for a response without
+`hash` or `pub`.
+
+A response that parses is then checked against the request on screen by
+`CoSignPayload.acceptResponse`. It refuses with one of these `CoSignRefusal`
+reasons:
+
+| Reason | When |
+|--------|------|
+| `OTHER_REQUEST` | `hash` is not the hash of the request |
+| `INVALID_PUBLIC_KEY` | `pub` is not base64, or not an EC or RSA public key |
+| `FINGERPRINT_MISMATCH` | `fp` is not the SHA-256 of `pub` (compared without case) |
+| `BAD_SIGNATURE` | `sig` does not verify under `pub` over the hash bytes |
 
 The witness signs the hash bytes with the JCA algorithm for its key
 (`KeystoreManager.jcaSignatureAlgorithm`), which hashes them again with the
@@ -74,10 +91,12 @@ request's `alg`. This matches how Sign in file operations signs and how
 
 All signatures live in the `signatures` array of the one
 `ContentAuthenticityData` block in the JPEG's EXIF `UserComment`
-(`XKEY_SIG:` followed by JSON). `appendAttestor` adds the new entry with
-role `ATTESTOR` and the current time, and refuses it when an entry with the
-same fingerprint (compared without case) is already there.
-`XmpMetadataHelper.appendSignature` then writes the block back.
+(`XKEY_SIG:` followed by JSON). The owner's phone first checks that the block
+in the file still carries the request's content hash.
+`CoSignPayload.appendAttestor` then adds the new entry with role `ATTESTOR`
+and the current time, and refuses it when an entry with the same fingerprint
+(compared without case) is already there. `XmpMetadataHelper.appendSignature`
+writes the block back.
 
 Every signer signs the same content hash. It is the canonical JPEG hash,
 which skips the `APPn` and `COM` segments, so rewriting the EXIF block to add
@@ -103,7 +122,7 @@ in [file operations](../file-operations/architecture.md):
 | Call | When |
 |------|------|
 | `AuditLogger.logCoSignInitiated(contentHash)` | The owner's phone shows a request QR |
-| `AuditLogger.logCoSignReceived(contentHash, signerFingerprint)` | The witness's phone shows its response QR, the owner's phone appends a co-signature, or the handler answers `cosign.request` |
+| `AuditLogger.logCoSignReceived(contentHash, signerFingerprint)` | The witness's key has signed, the owner's phone has appended a co-signature, or the handler answers `cosign.request` |
 
 ## Limits
 

@@ -1,6 +1,7 @@
 # FIDO2 built-in UV architecture
 
-> Status: reference. Last checked against main on 2026-11-23.
+> **Status: REFERENCE** · Scope: the `local.verifyUser` method and its biometric-gated key · Last verified: 2026-12-23
+>
 > This page describes `local.verifyUser`: the biometric-gated, verifiable "verify user" RPC a paired desktop calls before it issues a CTAP 2.1 `pinUvAuthToken` through UV.
 
 ## Overview
@@ -33,13 +34,22 @@ prompts, and the UVK never signs an attest or reattest transcript.
 | `UserVerificationKey` (interface), `KeystoreUserVerificationKey` | `app/src/main/kotlin/com/automatethethings/xkey/crypto/UserVerificationKey.kt` | The UVK: `chain()`, `fingerprint()`, `regenerate()`, `initSignature()`; minted with `setUserAuthenticationRequired(true)`, `setInvalidatedByBiometricEnrollment(true)` and, on API 30+, `AUTH_BIOMETRIC_STRONG` per use |
 | `UserVerificationPrompt` (fun interface) | `app/src/main/kotlin/com/automatethethings/xkey/crypto/UserVerificationKey.kt` | Injectable prompt seam that returns the UVK signature; used by tests |
 
-When no `UserVerificationPrompt` is injected, `promptWithUserVerificationKey`
-uses the activity launcher (`requestCryptoSignature` with
-`KeystoreUserVerificationKey.ALIAS`) when one is set, otherwise the in-activity
-biometric helper with a `BiometricPrompt.CryptoObject` wrapping the UVK
-`Signature`. Both paths take a turn in the one prompt queue, and the injected
-prompt runs inside `PromptOwnership.process.turn`. See [user-verification](../user-verification/architecture.md) for
-how the service raises the prompt from the background.
+The app injects no `UserVerificationPrompt`. `promptWithUserVerificationKey`
+first calls `initSignature()`, so an invalidated key fails before any prompt.
+It then takes one of two paths:
+
+- With a `BiometricActivityLauncher`, which `XKeyGattService` always supplies,
+  it calls `requestCryptoSignature` with `KeystoreUserVerificationKey.ALIAS`.
+  `CryptoSigningActivity` loads the key by that alias, prompts, signs the
+  transcript and returns the signature.
+- Without a launcher, it uses the in-activity `BiometricHelper` with a
+  `BiometricPrompt.CryptoObject` wrapping the UVK `Signature`, and the handler
+  signs.
+
+Both paths, and an injected prompt, take a turn in the one prompt queue. The
+wake notification is posted on that turn, and only while the phone is locked.
+See [user-verification](../user-verification/architecture.md) for the queue and
+for how the service raises the prompt from the background.
 
 ## Wire methods served
 
@@ -54,6 +64,8 @@ own connection's session.
 
 ## Main flow
 
+This is the launcher path, the one the app uses.
+
 ```mermaid
 sequenceDiagram
     participant Desk as Desktop (paired)
@@ -61,21 +73,26 @@ sequenceDiagram
     participant H as RequestHandler
     participant AT as AttestTranscript
     participant UVK as KeystoreUserVerificationKey
+    participant L as BiometricActivityLauncher
+    participant A as CryptoSigningActivity
     actor User
-    participant BP as Biometric prompt
 
     Desk->>T: local.verifyUser {protocolVersion: 2, nonce}
     T->>H: request in CallerSession context
-    H->>H: LocalVerifyUserParams.fromJson (version, 32-byte nonce)
+    H->>H: LocalVerifyUserParams.fromJson (version), getNonceBytes (32 bytes)
     H->>AT: channelBinding(session static keys, prologue)
     H->>UVK: chain() (mints key on first use)
     H->>AT: build(PURPOSE_VERIFY_USER, nonce, binding, SHA-256(UVK SPKI))
-    H->>H: OwnNotifications (wake notification on the queue turn)
-    H->>UVK: initSignature()
-    H->>BP: prompt "Verify it's you" (verify_user_prompt_title / subtitle)
-    User->>BP: Class 3 biometric
-    BP-->>H: unlocked Signature
-    H->>H: sign transcript
+    H->>UVK: initSignature() (detects an invalidated key)
+    H->>L: requestCryptoSignature(transcript, KeystoreUserVerificationKey.ALIAS)
+    L->>L: wait for the queue turn
+    L->>H: onLaunch: wake notification if the phone is locked
+    L->>A: start activity
+    A->>User: prompt "Verify it's you" (verify_user_prompt_title / subtitle)
+    User->>A: Class 3 biometric
+    A->>A: sign transcript with the UVK
+    A-->>L: signature
+    L-->>H: signature
     H->>H: OwnNotifications.close()
     H-->>T: LocalVerifyUserResult {certificateChain, signature, "ES256"}
     T-->>Desk: response
@@ -84,29 +101,44 @@ sequenceDiagram
 
 ## Errors and refusals
 
-| Condition | Outcome |
-|-----------|---------|
-| Missing params, `protocolVersion` not 2, missing `nonce`, nonce not base64 or not 32 bytes | `ProtocolException`, `ErrorCodes.INVALID_PARAMS` |
-| No Noise session bound to the request | `ProtocolException`, `ErrorCodes.ATTESTATION_FAILED` |
-| UVK invalidated by a new biometric enrollment (`KeyInvalidatedException`) | Key is regenerated and the prompt asked once more; a second invalidation becomes `SigningException` |
-| No Class 3 biometric enrolled when the key must be minted | `BiometricUnavailableException` |
-| User cancels, biometric lockout | `UserCancelledException`, `BiometricLockoutException`; never turned into a result |
-| No activity and no launcher for the prompt | `ProtocolException`, `ErrorCodes.INTERNAL_ERROR` |
-| Signing fails after the prompt | `SigningException` |
+Refused before the handler runs:
 
-The attestation and UV policies do not apply: the RPC always prompts. A pairing
-record is neither read nor written.
+| Condition | Wire error |
+|-----------|------------|
+| The connection's desktop is not paired | `PAIRING_REQUIRED` (-32051), from the transport |
+| The app is sealed | `OPERATION_DENIED` (-32011) |
+| A trusted-computing requirement is on and the desktop is not onboarded | `DEVICE_ATTESTATION_REQUIRED` (-32050) |
+
+Failures in the handler:
+
+| Condition | Exception | Wire error |
+|-----------|-----------|------------|
+| Missing params, `protocolVersion` not 2, missing `nonce`, nonce not base64 or not 32 bytes | `ProtocolException` | `INVALID_PARAMS` (-32602) |
+| No Noise session bound to the request | `ProtocolException` | `ATTESTATION_FAILED` (-32009) |
+| UVK cannot be generated, or its chain has fewer than two certificates | `KeyGenerationException` | `KEY_GENERATION_FAILED` (-32043) |
+| Class 3 biometric not enrolled or not available when the key must be minted | `BiometricUnavailableException` | `BIOMETRIC_FAILED` (-32002) |
+| UVK invalidated by a new biometric enrollment (`KeyInvalidatedException`) | The key is regenerated and the prompt asked once more; a second invalidation becomes `SigningException` | `SIGNING_FAILED` (-32044) on the second |
+| User cancels | `UserCancelledException` | `USER_CANCELLED` (-32001) |
+| Biometric lockout | `BiometricLockoutException` | `BIOMETRIC_LOCKOUT` (-32042) |
+| The queue turn does not come within `PendingAuthentications.QUEUE_DEADLINE_MILLIS` (120 s), or another biometric error | `BiometricException` | `BIOMETRIC_FAILED` (-32002) |
+| No launcher and no activity for the prompt | `ProtocolException` | `INTERNAL_ERROR` (-32603) |
+| Signing fails after the prompt | `SigningException` | `SIGNING_FAILED` (-32044) |
+
+The attestation and UV policies do not apply: the RPC always prompts. The
+handler neither reads nor writes a pairing record. App lock does not refuse the
+RPC.
 
 ## Tests
 
 | Test | Covers |
 |------|--------|
-| `app/src/test/kotlin/com/automatethethings/xkey/protocol/VerifyUserHandlerTest.kt` | Handler behaviour of `local.verifyUser` |
+| `app/src/test/kotlin/com/automatethethings/xkey/protocol/VerifyUserHandlerTest.kt` | Handler behaviour: errors, the one regeneration, cancellation, the queue wait |
 | `app/src/test/kotlin/com/automatethethings/xkey/protocol/LocalVerifyUserMessagesTest.kt` | Param and result parsing |
 | `app/src/test/kotlin/com/automatethethings/xkey/protocol/AttestTranscriptTest.kt` | Transcript layout, cross-repo vectors |
-| `app/src/test/kotlin/com/automatethethings/xkey/transport/VerifyUserPerConnectionTest.kt` | Concurrent BLE and TCP requests each sign over their own connection's binding |
-| `app/src/androidTest/kotlin/com/automatethethings/xkey/crypto/UserVerificationKeyDeviceTest.kt` | UVK minting on a device |
-| `app/src/androidTest/kotlin/com/automatethethings/xkey/ui/CryptoSigningActivityUserVerificationKeyTest.kt` | UVK signature through the activity prompt path |
+| `app/src/test/kotlin/com/automatethethings/xkey/transport/VerifyUserPerConnectionTest.kt` | Concurrent BLE and TCP requests each sign over their own connection's binding; a lost connection cancels its prompt |
+| `app/src/androidTest/kotlin/com/automatethethings/xkey/crypto/UserVerificationKeyDeviceTest.kt` | UVK authorizations, attestation challenge and chain order on a device; no signature before authentication |
+| `app/src/androidTest/kotlin/com/automatethethings/xkey/ui/CryptoSigningActivityUserVerificationKeyTest.kt` | The UVK alias reaches the activity's crypto prompt; cancelling dismisses it |
+| `app/src/androidTest/kotlin/com/automatethethings/xkey/crypto/FingerprintPresentDeviceTest.kt` | UVK signature through `CryptoSigningActivity` with a real fingerprint |
 
 ## Related features
 
