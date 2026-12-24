@@ -3,10 +3,10 @@
 > **Status: REFERENCE** · Scope: what the app does, and how to install, build and test it · Last verified: 2026-12-24
 
 xKey turns an Android phone into a hardware security module for a desktop. The
-keys live in Android Keystore on the phone, in StrongBox when the phone has one
-and in the TEE otherwise. The desktop never holds them: it sends a request over
-an encrypted pairing session, you confirm with a fingerprint or face unlock on
-the phone, and the phone sends back a signature, a decrypted block or a code.
+keys live in Android Keystore on the phone, in its StrongBox or TEE. The desktop
+never holds them: it sends a request over an encrypted pairing session, you
+confirm with a fingerprint or face unlock on the phone, and the phone sends back
+a signature, a decrypted block or a code.
 
 The desktop side is the `xkey` CLI from the
 [go-xkey](https://github.com/automate-the-things/go-xkey) repository. `xkey` pairs with
@@ -14,12 +14,54 @@ the phone (`xkey device pair`). The two projects share a wire protocol, not code
 `pkg/pairing` in go-xkey is the desktop half and this app is the phone half. A
 change to one side has to be made on the other by hand.
 
-The phone also works on its own. It is a passkey provider for Android apps and
-browsers, an OATH authenticator, a password manager, and it signs, encrypts and
+The phone also works on its own. It is a passkey provider for browsers on
+Android, an OATH authenticator, a password manager, and it signs, encrypts and
 verifies files and photos.
 
 [docs/SPEC.md](docs/SPEC.md) lists every feature with its status. This page
 describes what is on `main`.
+
+## Status
+
+Pre-release. Signed alpha builds are on the releases page; features and data
+formats may change between versions. [ROADMAP.md](ROADMAP.md) lists what is
+done and what is left.
+
+## Features
+
+Each feature has a folder under `docs/` with the detail.
+
+- **Hardware-backed keys**: generate keys, sign, decrypt, encrypt, and run ECDH and HMAC with keys in Android Keystore. [docs/hardware-backed-keys](docs/hardware-backed-keys/architecture.md)
+- **Exportable symmetric keys**: software keys whose material can be shared or synced. [docs/exportable-symmetric-keys](docs/exportable-symmetric-keys/architecture.md)
+- **Post-quantum keys**: ML-DSA signing keys, in software or in Android Keystore. [docs/pqc-keys](docs/pqc-keys/architecture.md)
+- **Device attestation**: the phone proves to a desktop which device it is. [docs/device-attestation](docs/device-attestation/architecture.md)
+- **Phone-initiated pairing**: the phone opens the Bluetooth session itself to attest a paired desktop again. [docs/phone-initiated-pairing](docs/phone-initiated-pairing/architecture.md)
+- **Request matching**: a response repeats the `generation` number of its request. [docs/request-generation-echo](docs/request-generation-echo/architecture.md)
+- **Key sharing**: a sharing policy per key and per paired desktop. [docs/key-sharing](docs/key-sharing/architecture.md)
+- **User verification**: a biometric per operation, per time window or per session. [docs/user-verification](docs/user-verification/architecture.md)
+- **Verify user for the desktop**: `local.verifyUser`, a biometric check the desktop authenticator can verify. [docs/fido2-built-in-uv](docs/fido2-built-in-uv/architecture.md)
+- **App lock and seal**: the app opens locked, and a sealed app serves no key operation and no stored secret. [docs/app-lock](docs/app-lock/architecture.md)
+- **Organization policy**: a signed policy file that sets and locks settings. [docs/enterprise-policy](docs/enterprise-policy/architecture.md)
+- **Passkey provider**: passkeys for browsers on the phone, on Android 14 and later. [docs/passkey-provider](docs/passkey-provider/architecture.md)
+- **FIDO2 for the desktop**: a paired desktop can list and sign with the phone's passkeys; CTAP2 over BLE is built but not verified on a device. [docs/fido2-phone-backend](docs/fido2-phone-backend/architecture.md)
+- **PIN**: a security officer PIN and a user PIN with lockout. [docs/pin](docs/pin/architecture.md)
+- **PIV**: smart-card slots, each with a key and an optional certificate. [docs/piv](docs/piv/architecture.md)
+- **OATH**: TOTP and HOTP codes the desktop can read. [docs/oath](docs/oath/architecture.md)
+- **Passwords**: an encrypted password store, synced with the desktop. [docs/password-vault](docs/password-vault/architecture.md)
+- **Password store over USB**: the `Password*` and `SealStore*` methods for a paired desktop. [docs/password-vault-rpcs](docs/password-vault-rpcs/engineering.md)
+- **Sync**: one engine merges the trust store, OATH accounts and passwords with the desktop. [docs/store-sync](docs/store-sync/architecture.md)
+- **Backups**: the phone keeps encrypted backups for a paired desktop. [docs/desktop-backup-store](docs/desktop-backup-store/architecture.md)
+- **Remote backup password**: the phone sends the password the desktop's backup methods require. [docs/remote-backup-password](docs/remote-backup-password/architecture.md)
+- **Desktop keys from the phone**: the phone uses the keys of the paired desktop. [docs/remote-key-access](docs/remote-key-access/architecture.md)
+- **Certificate authority**: a local CA that issues X.509 certificates by profile. [docs/certificate-authority](docs/certificate-authority/architecture.md)
+- **Trust store**: fetches the platform CA bundle and verifies IDevID certificates. [docs/trust-store-bootstrap](docs/trust-store-bootstrap/architecture.md)
+- **Trusted computing enrollment**: the phone enrolls the TPM of a paired desktop; tested against a software TPM only. [docs/trusted-computing-enrollment](docs/trusted-computing-enrollment/architecture.md)
+- **Contacts**: other people's public keys, to encrypt to them and verify their signatures. [docs/contacts](docs/contacts/architecture.md)
+- **Files**: sign, verify, encrypt or decrypt any file shared to xKey. [docs/file-operations](docs/file-operations/architecture.md)
+- **Media signing**: a background service signs new photos and videos. [docs/media-signing](docs/media-signing/architecture.md)
+- **Co-signing**: several phones sign one photo. [docs/co-signing](docs/co-signing/architecture.md)
+- **Verified media viewer**: shows whether each signature of a picture checks out. [docs/verified-media-viewer](docs/verified-media-viewer/architecture.md)
+- **Audit log**: key use, pairing, settings changes and authentication results, recorded on the phone. [docs/audit-log](docs/audit-log/architecture.md)
 
 ## Phones and Android versions
 
@@ -47,14 +89,16 @@ Bluetooth Low Energy is the one hard requirement: the manifest declares
 `android.hardware.bluetooth_le` as required. Fingerprint, camera and
 USB accessory support are declared optional.
 
-**Key storage.** `KeystoreManager` checks `FEATURE_STRONGBOX_KEYSTORE` and asks
-for a StrongBox-backed key when the phone reports one. Some phones report
-StrongBox and then fail to generate a key in it; in that case the key is made
-in the TEE instead, unless the caller asked for StrongBox only. Each key records
-where it ended up (`software`, `tee` or `strongbox`, the `securityLevel` on the
-wire), read from the key's own `KeyInfo` rather than from what was requested.
-Two kinds of usable key are kept in software: exportable symmetric
-keys, and post-quantum (ML-DSA) keys that are not made in Keystore.
+**Key storage.** When the phone reports a StrongBox (`FEATURE_STRONGBOX_KEYSTORE`),
+P-256, RSA 2048 and hardware ML-DSA keys are requested in it; other general keys
+do not ask for it. Some phones report StrongBox and then fail to generate a key in
+it. A P-256 or RSA 2048 signing key is then made in the TEE, unless the caller
+asked for StrongBox only. An RSA decryption key or a passkey is made in the TEE
+only when StrongBox reports itself unavailable; any other failure is an error.
+Each key records where it ended up (`software`, `tee` or `strongbox`, the
+`securityLevel` on the wire), read from the key's own `KeyInfo` rather than from
+what was requested. Two kinds of usable key are kept in software: exportable
+symmetric keys, and post-quantum (ML-DSA) keys that are not made in Keystore.
 
 **Biometrics.** Requests from the desktop and the keys bound to them accept
 Class 3 (`BIOMETRIC_STRONG`) biometrics only. Class 2 face unlock does not
@@ -72,7 +116,7 @@ picks no compute backend; the only hardware choice it makes is StrongBox versus
 TEE for keys. QR codes are read with the ML Kit barcode scanner, which the app
 uses without choosing a backend for it.
 
-## Installing
+## Install
 
 There is no store listing. Signed alpha builds are on the
 [releases page](https://github.com/automate-the-things/xkey-android/releases); see
@@ -158,7 +202,7 @@ Android 13 and later, allow notifications for xKey in system settings, or the
 service notification and the prompts that bring up a biometric request while
 the app is in the background will not show.
 
-## First use
+## Quick start
 
 1. Set a screen lock on the phone, and enrol a fingerprint if it has a reader.
    Without a screen lock the app stays locked.
@@ -211,56 +255,28 @@ TCP transport off by default: turn it on with the key
 `phone.tcp_transport_enabled`, or with `--enable-tcp` on the commands that have
 the flag.
 
-## Features
+## Configuration
 
-Each feature has a folder under `docs/` with the detail.
+Building and testing the debug app needs only `ANDROID_HOME`, or `sdk.dir` in
+`local.properties`. The other inputs are optional or for releases.
 
-- **Hardware-backed keys**: generate keys, sign, decrypt, encrypt, and run ECDH and HMAC with keys in Android Keystore. [docs/hardware-backed-keys](docs/hardware-backed-keys/architecture.md)
-- **Exportable symmetric keys**: software keys whose material can be shared or synced. [docs/exportable-symmetric-keys](docs/exportable-symmetric-keys/architecture.md)
-- **Post-quantum keys**: ML-DSA signing keys, in software or in Android Keystore. [docs/pqc-keys](docs/pqc-keys/architecture.md)
-- **Device attestation**: the phone proves to a desktop which device it is. [docs/device-attestation](docs/device-attestation/architecture.md)
-- **Phone-initiated pairing**: the phone opens the Bluetooth session itself to attest a paired desktop again. [docs/phone-initiated-pairing](docs/phone-initiated-pairing/architecture.md)
-- **Request matching**: a response repeats the `generation` number of its request. [docs/request-generation-echo](docs/request-generation-echo/architecture.md)
-- **Key sharing**: a sharing policy per key and per paired desktop. [docs/key-sharing](docs/key-sharing/architecture.md)
-- **User verification**: a biometric per operation, per time window or per session. [docs/user-verification](docs/user-verification/architecture.md)
-- **Verify user for the desktop**: `local.verifyUser`, a biometric check the desktop authenticator can verify. [docs/fido2-built-in-uv](docs/fido2-built-in-uv/architecture.md)
-- **App lock and seal**: the app opens locked, and a sealed app serves no key operation and no stored secret. [docs/app-lock](docs/app-lock/architecture.md)
-- **Organization policy**: a signed policy file that sets and locks settings. [docs/enterprise-policy](docs/enterprise-policy/architecture.md)
-- **Passkey provider**: passkeys for browsers on the phone, on Android 14 and later. [docs/passkey-provider](docs/passkey-provider/architecture.md)
-- **FIDO2 for the desktop**: a paired desktop signs in with the phone's passkeys; CTAP2 over BLE is built but not verified on a device. [docs/fido2-phone-backend](docs/fido2-phone-backend/architecture.md)
-- **PIN**: a security officer PIN and a user PIN with lockout. [docs/pin](docs/pin/architecture.md)
-- **PIV**: smart-card slots, each with a key and an optional certificate. [docs/piv](docs/piv/architecture.md)
-- **OATH**: TOTP and HOTP codes the desktop can read. [docs/oath](docs/oath/architecture.md)
-- **Passwords**: an encrypted password store, synced with the desktop. [docs/password-vault](docs/password-vault/architecture.md)
-- **Password store over USB**: the `Password*` and `SealStore*` methods for a paired desktop. [docs/password-vault-rpcs](docs/password-vault-rpcs/engineering.md)
-- **Sync**: one engine merges the trust store, OATH accounts and passwords with the desktop. [docs/store-sync](docs/store-sync/architecture.md)
-- **Backups**: the phone keeps encrypted backups for a paired desktop. [docs/desktop-backup-store](docs/desktop-backup-store/architecture.md)
-- **Remote backup password**: the phone sends the password the desktop's backup methods require. [docs/remote-backup-password](docs/remote-backup-password/architecture.md)
-- **Desktop keys from the phone**: the phone uses the keys of the paired desktop. [docs/remote-key-access](docs/remote-key-access/architecture.md)
-- **Certificate authority**: a local CA that issues X.509 certificates by profile. [docs/certificate-authority](docs/certificate-authority/architecture.md)
-- **Trust store**: fetches the platform CA bundle and verifies IDevID certificates. [docs/trust-store-bootstrap](docs/trust-store-bootstrap/architecture.md)
-- **Trusted computing enrollment**: the phone enrolls the TPM of a paired desktop; tested against a software TPM only. [docs/trusted-computing-enrollment](docs/trusted-computing-enrollment/architecture.md)
-- **Contacts**: other people's public keys, to encrypt to them and verify their signatures. [docs/contacts](docs/contacts/architecture.md)
-- **Files**: sign, verify, encrypt or decrypt any file shared to xKey. [docs/file-operations](docs/file-operations/architecture.md)
-- **Media signing**: a background service signs new photos and videos. [docs/media-signing](docs/media-signing/architecture.md)
-- **Co-signing**: several phones sign one photo. [docs/co-signing](docs/co-signing/architecture.md)
-- **Verified media viewer**: shows whether each signature of a picture checks out. [docs/verified-media-viewer](docs/verified-media-viewer/architecture.md)
-- **Audit log**: key use, pairing, settings changes and authentication results, recorded on the phone. [docs/audit-log](docs/audit-log/architecture.md)
-
-## Development
-
-```bash
-make build                              # debug APK
-make test                               # JVM unit tests, no device
-make ci-fast                            # lint, script tests, build and unit tests
-make docker-run CMD="make build test"   # the same targets in the devcontainer image
-```
-
-[docs/development.md](docs/development.md) has every target and what it needs,
-the test layers, the suites that run on a phone, and the output locations.
-
-Release builds are signed with credentials kept outside the repository. See
-[docs/release-signing](docs/release-signing/architecture.md#signing-a-local-release-build).
+| Variable | Purpose | Default | Required | Source |
+|---|---|---|---|---|
+| `ANDROID_HOME` | Android SDK directory | none | Yes, unless `sdk.dir` is set | none |
+| `ANDROID_SDK_ROOT` | second place to look for `adb` | none | No | none |
+| `ADB` | the `adb` to use | found in the SDK, then `PATH`, then `~/Android/Sdk` | No | none |
+| `BUNDLETOOL` | bundletool jar for `make release-check` | the pinned version, downloaded | No | none |
+| `GOXKMS` | go-xkey checkout for the live probe | `~/sources/go-xkey` | No | none |
+| `GO_XKMS` | go-xkms checkout for the WebAuthn suite | `~/sources/go-xkms` | No | none |
+| `WEBAUTHN_PORT` | port of the WebAuthn test server; the device test always uses `18443` | `18443` | No | none |
+| `XKEY_KEYSTORE_FILE` | release keystore path | none | For a release build, unless in `keystore.properties` | release workflow |
+| `XKEY_KEYSTORE_BASE64` | release keystore, base64-encoded | none | For the release workflow | release workflow secret |
+| `XKEY_KEYSTORE_PASSWORD` | keystore password | none | For a release build, unless in `keystore.properties` | release workflow secret |
+| `XKEY_KEY_ALIAS` | key alias in the keystore | none | For a release build, unless in `keystore.properties` | release workflow secret |
+| `XKEY_KEY_PASSWORD` | key password | none | For a release build, unless in `keystore.properties` | release workflow secret |
+| `DEVCACHE_APT_PROXY`, `DEVCACHE_GOPROXY`, `DEVCACHE_NPM_REGISTRY` | package caches for the image build | none | No | host environment |
+| `CI_CGROUP_PARENT` | cgroup parent of the CI containers; empty for none | `ci.slice` | No | host environment |
+| `IN_IMAGE_MAX_CPUS` | CPU limit of a CI container | `8` | No | host environment |
 
 ## Security model
 
@@ -301,8 +317,24 @@ not need location permission.
 
 [docs/README.md](docs/README.md) indexes every folder under `docs/`.
 [docs/SPEC.md](docs/SPEC.md) is the feature list with each feature's status.
+[ROADMAP.md](ROADMAP.md) groups the features by what is done, in work and planned.
 
-## Licence
+## Development
+
+```bash
+make build                              # debug APK
+make test                               # JVM unit tests, no device
+make ci-fast                            # lint, script tests, build and unit tests
+make docker-run CMD="make build test"   # the same targets in the devcontainer image
+```
+
+[docs/development.md](docs/development.md) has the make targets and what they need,
+the test layers, the suites that run on a phone, and the output locations.
+
+Release builds are signed with credentials kept outside the repository. See
+[docs/release-signing](docs/release-signing/architecture.md#signing-a-local-release-build).
+
+## License
 
 Dual-licensed: GNU Affero General Public License v3.0 ([LICENSE](LICENSE)) or
 a commercial licence ([LICENSE-COMMERCIAL.md](LICENSE-COMMERCIAL.md)). See
