@@ -24,6 +24,8 @@ keystore.properties
 # Signing
 *.jks
 *.keystore
+*.p12
+*.pfx
 !debug.keystore
 
 # Logs

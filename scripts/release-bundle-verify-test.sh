@@ -35,7 +35,8 @@ exit "${JARSIGNER_RC:-0}"
 EOF
 cat > "$tmp/bin/keytool" <<'EOF'
 #!/bin/bash
-printf '%b\n' "${KEYTOOL_OUT-Signer #1:\n\nCertificate #1:\n\t SHA256: AB:CD:${SIGNER_TAIL:-EF}}"
+[ "$1 $2 $3" = "-J-Duser.language=en -printcert -jarfile" ] || exit 9
+printf '%b\n' "$KEYTOOL_OUT"
 exit "${KEYTOOL_RC:-0}"
 EOF
 chmod +x "$tmp/bin/"*
@@ -43,7 +44,22 @@ export PATH="$tmp/bin:$PATH"
 
 digest_colons=$(printf 'AB:%.0s' $(seq 1 31))AB
 digest=$(printf 'ab%.0s' $(seq 1 32))
-export KEYTOOL_OUT="Signer #1:\n\nCertificate #1:\n\t SHA1: 00:11\n\t SHA256: $digest_colons"
+issuer_colons=$(printf 'CD:%.0s' $(seq 1 31))CD
+tsa_colons=$(printf 'EF:%.0s' $(seq 1 31))EF
+# The output of JDK 21's keytool -printcert -jarfile.
+# cert <number> <owner> <issuer> <SHA-256 line, or nothing for none>
+cert() {
+	printf '%s' "Certificate #$1:\nOwner: $2\nIssuer: $3\nSerial number: 1a2b\n" \
+		"Valid from: Wed Dec 23 09:09:36 UTC 2026 until: Fri Dec 25 09:09:36 UTC 2026\n" \
+		"Certificate fingerprints:\n\t SHA1: 00:11\n${4:+\t SHA256: $4\n}" \
+		"Signature algorithm name: SHA384withECDSA\nVersion: 3\n\nExtensions: \n\n" \
+		"#1: ObjectId: 2.5.29.14 Criticality=false\nSubjectKeyIdentifier [\n]\n\n\n"
+}
+leaf=$(cert 1 CN=leaf.example.com CN=issuer.example.com "$digest_colons")
+issuer=$(cert 2 CN=issuer.example.com CN=issuer.example.com "$issuer_colons")
+timestamp="Timestamp:\n\n$(cert 1 CN=tsa.example.com CN=tsa.example.com "$tsa_colons")"
+KEYTOOL_OUT="Signer #1:\n\n$(cert 1 CN=one.example.com CN=one.example.com "$digest_colons")"
+export KEYTOOL_OUT
 
 # entry <flags, padded as jarsigner does> <size> <name>
 entry() { printf '%s%7s Wed Dec 23 09:09:36 UTC 2026 %s' "$1" "$2" "$3"; }
@@ -80,6 +96,10 @@ expect_refused() {
 }
 
 expect_ok "valid bundle"
+KEYTOOL_OUT="Signer #1:\n\n$leaf$issuer" expect_ok "certificate chain"
+KEYTOOL_OUT="Signer #1:\n\n$leaf$issuer$timestamp" expect_ok "certificate chain and timestamp"
+KEYTOOL_OUT="Signer #1:\n\n$(cert 1 'CN=\"Example, \\\\\"Inc\\\\\"\"' CN=issuer.example.com "$digest_colons")" \
+	expect_ok "quoted name"
 expect_refused "validate fails" "bundletool validate failed" VALIDATE_RC=1
 expect_refused "dump fails" "bundletool dump manifest failed" DUMP_RC=1
 expect_refused "empty versionCode" "no positive versionCode" DUMP_OUT=
@@ -114,8 +134,27 @@ expect_refused "legend in a name" "unexpected legend in the listing" \
 expect_refused "keytool fails" "keytool -printcert failed" KEYTOOL_RC=1
 expect_refused "no signer" "found 0" "KEYTOOL_OUT=Not a signed jar file"
 expect_refused "two signers" "found 2" \
-	"KEYTOOL_OUT=Signer #1:\n\t SHA256: $digest_colons\nSigner #2:\n\t SHA256: CD:$digest_colons"
-expect_refused "short digest" "not 64 hex digits" "KEYTOOL_OUT=Signer #1:\n\t SHA256: AB:CD"
+	"KEYTOOL_OUT=Signer #1:\n\n${leaf}Signer #2:\n\n$(cert 1 CN=two.example.com CN=two.example.com "$issuer_colons")"
+expect_refused "two signers with the same certificate" "found 2" \
+	"KEYTOOL_OUT=Signer #1:\n\n${leaf}Signer #2:\n\n$leaf"
+expect_refused "signer without a certificate" "not 64 hex digits: ''" "KEYTOOL_OUT=Signer #1:\n"
+expect_refused "chain without the signer's certificate" "not 64 hex digits: ''" \
+	"KEYTOOL_OUT=Signer #1:\n\n$issuer"
+no_digest=$(cert 1 CN=leaf.example.com CN=issuer.example.com "")
+expect_refused "only the issuer has a digest" "not 64 hex digits: ''" \
+	"KEYTOOL_OUT=Signer #1:\n\n$no_digest$issuer"
+expect_refused "only the timestamp has a digest" "not 64 hex digits: ''" \
+	"KEYTOOL_OUT=Signer #1:\n\n$no_digest$timestamp"
+expect_refused "short digest" "not 64 hex digits: 'abcd'" \
+	"KEYTOOL_OUT=Signer #1:\n\n$(cert 1 CN=leaf.example.com CN=issuer.example.com AB:CD)$issuer"
+# A certificate name with line breaks must not supply the digest.
+forged="Issuer: CN=x\nCertificate fingerprints:\n\t SHA256: $digest_colons\n\nCertificate #2:"
+expect_refused "digest in the owner's name" "not 64 hex digits: ''" \
+	"KEYTOOL_OUT=Signer #1:\n\n$(cert 1 "CN=\"x\n$forged\"" CN=issuer.example.com "$issuer_colons")"
+expect_refused "digest in the issuer's name" "not 64 hex digits: ''" \
+	"KEYTOOL_OUT=Signer #1:\n\n$(cert 1 CN=leaf.example.com "CN=\"x\\\\\"\n$forged\"" "$issuer_colons")"
+expect_refused "signer in a name" "found 2" \
+	"KEYTOOL_OUT=Signer #1:\n\n$(cert 1 "CN=\"x\nSigner #1:\n\n$leaf\"" CN=issuer.example.com "$issuer_colons")"
 AAB="$tmp/empty.aab" expect_refused "empty bundle" "not found or empty"
 AAB="$tmp/missing.aab" expect_refused "missing bundle" "not found or empty"
 if "$verify" "$tmp/app.aab" > /dev/null 2>&1; then
