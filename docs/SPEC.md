@@ -1,7 +1,7 @@
 # xkey-android specification
 
 > **Status: NORMATIVE** · Scope: project requirements and feature status · Owner: xkey-android · Last verified: 2026-12-24
-> The requirements contract for this project: what it is and every feature, with its requirements and status. [ROADMAP.md](../ROADMAP.md) agrees with the feature table below.
+> Conflicts with this document are defects. It is the requirements contract for this project: what it is and every feature, with its requirements and status. [ROADMAP.md](../ROADMAP.md) agrees with the feature table below.
 
 A feature listed here, in any status, is never deleted (not its docs, code or issues); removing or re-scoping one needs the owner's change to this file.
 

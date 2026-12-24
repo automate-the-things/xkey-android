@@ -1,7 +1,7 @@
 # Data-safety form answers
 
-> **Status: DRAFT** · Scope: the answers to the Play data-safety form and the code behind them · Last verified: 2026-12-23
-> The Google Play Console data-safety form (App content → Data safety),
+> **Status: REFERENCE** · Scope: the answers to the Play data-safety form and the code behind them · Last verified: 2026-12-23
+> Draft answers, not yet submitted. The Google Play Console data-safety form (App content → Data safety),
 > answered from what the app's code collects, stores and shares. Each answer
 > names the code behind it. Re-check this page when a feature that sends data
 > off the phone is added.
@@ -41,8 +41,8 @@ Apart from the open question above, only through the ML Kit barcode-scanning SDK
 (`com.google.mlkit:barcode-scanning`, the bundled model), used by the QR
 scanner: [`QrCodeScannerHelper`](../../app/src/main/kotlin/com/automatethethings/xkey/qr/QrCodeScannerHelper.kt).
 Google's ML Kit data disclosure
-(<https://developers.google.com/ml-kit/android-data-disclosure>, last
-modified 2025-05-14, read 2026-12-22) lists, for bundled features: device
+(<https://developers.google.com/ml-kit/android-data-disclosure>) lists, for
+bundled features: device
 information, application information, per-installation identifiers,
 performance metrics, API configuration, input and output sizes, feature
 version, event types and error codes; encrypted in transit, not shared with

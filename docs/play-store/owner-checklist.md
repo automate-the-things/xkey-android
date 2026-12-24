@@ -1,9 +1,9 @@
 # Google Play pre-release: owner checklist
 
 > **Status: REFERENCE** · Scope: the owner's steps for a Google Play testing track · Last verified: 2026-12-23
-> The steps only the owner can take to put xKey on a Google Play testing
-> track. No agent creates an account, accepts an agreement, generates or holds
-> the upload key, or uploads anything to Play.
+> The manual steps to put xKey on a Google Play testing track. They need the
+> publisher's Play Console account; the release workflow uploads nothing to
+> Play.
 
 Everything the repository can prepare is in this folder:
 
@@ -17,7 +17,7 @@ Everything the repository can prepare is in this folder:
 
 ## Checklist
 
-The owner's Play Console account already exists; the steps start from it.
+The steps start from an existing Play Console account.
 
 - [ ] **Accept the Play developer distribution agreement** and any other
   agreements the console asks for.

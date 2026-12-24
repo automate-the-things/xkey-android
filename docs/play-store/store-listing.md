@@ -1,6 +1,6 @@
 # Store listing draft
 
-> **Status: DRAFT** · Scope: the text of the Google Play store listing · Last verified: 2026-12-23
+> **Status: REFERENCE** · Scope: the text of the Google Play store listing · Last verified: 2026-12-23
 > The Google Play store listing for xKey, for the owner to review and enter in
 > the Play Console (Grow → Store presence → Main store listing). Placeholders
 > are in angle brackets.
