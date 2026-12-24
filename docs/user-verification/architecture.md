@@ -1,6 +1,6 @@
 # User verification architecture
 
-> **Status: REFERENCE** · Scope: when and how the app asks for a biometric · Last verified: 2026-12-23
+> **Status: REFERENCE** · Scope: when and how the app asks for a biometric · Last verified: 2026-12-24
 >
 > This page describes when xKey asks for a biometric, how it raises the prompt
 > from a background service, how prompts share the one screen, and how the
@@ -24,6 +24,8 @@ settings in the DataStore named `biometric_settings`:
 | `uv_policy` | `REQUIRED`, `DISABLED` | `REQUIRED` |
 | `auth_mode` | `PER_OPERATION`, `TIME_WINDOW`, `PER_SESSION` | `PER_OPERATION` |
 | `time_window_seconds` | seconds; Settings offers 30, 60, 120, 300 and 600 | 120 |
+| `attestation_biometric_policy` | `ALWAYS`, `PAIRED_DEVICES_SKIP`, `NEVER` | `ALWAYS` |
+| `strict_user_verification` | `true`, `false` | `true` |
 
 `SessionAuthManager.isBiometricRequired` decides whether a request needs a
 prompt:
@@ -41,6 +43,94 @@ refuses to sign without one. `local.sign` does not: it answers
 An enterprise policy can override these values without changing what is
 stored; its fields are listed in
 [Enterprise policy](../enterprise-policy/architecture.md).
+
+### How the settings work together
+
+The settings apply in this order:
+
+1. `uv_policy` says whether the modes are used at all.
+2. `auth_mode` picks one mode. Only one is in force at a time.
+3. `time_window_seconds` matters only in `TIME_WINDOW`.
+4. A key's own requirement is checked as well, and can ask for the user when the
+   settings do not.
+
+A key created over the paired session takes its authentication window from the
+settings in force at that moment (`calculateAuthDuration`):
+
+| Settings | Window given to the key |
+|---|---|
+| `uv_policy` `DISABLED` | -1: no requirement from the settings |
+| `PER_OPERATION` | 0: no window |
+| `TIME_WINDOW` | The chosen window, kept between 30 and 600 seconds |
+| `PER_SESSION` | 300 seconds |
+
+The key keeps this window when the settings change later.
+
+An exportable AES or HMAC key is kept in software, with no Keystore to enforce
+its window, so the handler checks it. It skips the prompt only while the settings
+leave a time window or a session open and the key's own window since its last
+check has not ended. A check of another key does not count. A key with window 0
+asks on every use. A key with window -1 has no window of its own and follows the
+settings alone. A software ML-DSA key with a window of 0 or more asks on every
+`local.sign` request.
+
+A FIDO2 assertion over the paired session does not use the modes to skip a
+prompt. It asks every time. See
+[FIDO2 phone backend](../fido2-phone-backend/architecture.md).
+
+### Disabled mode
+
+With `uv_policy` set to `DISABLED`:
+
+- Creating a key over the paired session does not prompt, and the new key gets no
+  requirement from the settings. An exportable key for which the desktop
+  asked for user verification is checked again while `uv_policy` is `REQUIRED`.
+- A key made earlier keeps its own requirement. What a request does then is
+  described above for `sign` and `local.sign`.
+- An attestation request does not prompt.
+- A FIDO2 assertion still asks the user. It is a confirmation without a
+  biometric, so the answer reports presence and not verification. It asks for the
+  biometric when the passkey's key needs the user for every use, or as described
+  under [Strict user verification](#strict-user-verification).
+- A signature made without a check is not reported as verified.
+
+The mode choices keep their stored values and apply again when verification is
+turned back on.
+
+### Strict user verification
+
+`UserVerificationCompliance.enforce` decides what happens when a FIDO2 request
+requires verification and none was performed:
+
+- `strict_user_verification` on: the request is refused.
+- Off: the request goes on, and the UV flag stays clear.
+
+With the setting on, an assertion that requires verification asks for the
+biometric even when `uv_policy` is `DISABLED`. Settings has no control for this
+value.
+
+### Settings controls
+
+| Control | Setting | Shown |
+|---|---|---|
+| "Biometric Authentication" switch | `uv_policy`: on is `REQUIRED`, off is `DISABLED` | Always |
+| "Per operation", "Time window", "Per session" | `auth_mode` | While the switch is on |
+| Time window list | `time_window_seconds` | While the switch is on and "Time window" is chosen |
+| Attestation choice | `attestation_biometric_policy` | Always |
+
+There is no control for the length of a session. A session approval ends with
+the desktop's connection at the latest.
+
+An enterprise policy that requires verification locks the switch. One that sets
+the attestation policy locks that choice. Locked controls say "Set by your
+organisation". A policy that cannot be read locks both. A policy limit on the time
+window locks no control. It applies while `uv_policy` is `REQUIRED`:
+
+| Mode | Under a limit |
+|---|---|
+| `TIME_WINDOW` | The shorter of the chosen window and the limit |
+| `PER_SESSION` | Becomes `TIME_WINDOW` with the limit as its window, when the limit is under 300 seconds |
+| Either mode, limit under 30 seconds | Becomes `PER_OPERATION` |
 
 ## Inter-process communication
 
@@ -115,3 +205,33 @@ The window and the `PER_SESSION` approvals are in memory only. When a BLE
 connection ends, `clearSession` drops the `PER_SESSION` approvals of every
 connection and keeps the window. When the app seals, `invalidateAuth` drops
 both.
+
+## Tests
+
+Unit tests are under `app/src/test/kotlin/com/automatethethings/xkey/`, device
+tests under `app/src/androidTest/kotlin/com/automatethethings/xkey/`.
+
+| Test class | Covers |
+|---|---|
+| `auth/SessionAuthManagerTest` | Each mode, verification turned off, the window's limits and clock, what `clearSession` and `invalidateAuth` drop |
+| `auth/PromptEntryPointsTest` | Every place that raises a prompt is listed and uses the one queue |
+| `auth/PromptOwnershipTest` | One queue entry per approval; nothing changes a settled one |
+| `auth/PendingAuthenticationsTest` | A result reaches only the request that waits for it |
+| `auth/QueuedPromptIntentTest` | An activity started by the system takes its queue entry once |
+| `auth/BiometricNotificationPrivacyTest` | The lock-screen notification names no relying party |
+| `settings/BiometricSettingsDataTest` | Defaults, and the values of the modes and windows |
+| `settings/BiometricSettingsRepositoryJvmTest` | Storing and reading each setting, unknown stored values, audit entries |
+| `settings/BiometricSettingsPolicyTest` | The enterprise policy over the settings, and refused changes |
+| `settings/TimeWindowChokePointTest` | The stored window is read in one place, which limits it |
+| `settings/PerSessionDescriptionTest` | The "Per session" text says what the code does |
+| `credential/UserVerificationComplianceTest` | Strict verification and the UV flag |
+| `protocol/LegacySignUserVerificationTest` | A signature reports verification only when there was a check |
+| `protocol/SoftwareKeyUserCheckTest`, `protocol/SoftwareKeyCheckPerKeyTest` | The user check of a software key, kept per key |
+| `protocol/HmacKeyAuthPolicyTest` | A hardware HMAC key takes the settings policy |
+| `protocol/PerSessionApprovalReattachTest` | A session approval belongs to one connection |
+| `protocol/UserVerificationWireErrorTest` | The error a desktop gets when required verification did not happen |
+| `protocol/Fido2AssertionUserCheckTest` | Every assertion asks the user, also inside an approved session |
+| `auth/BiometricActivityLauncherTest`, `auth/BiometricNotificationHelperTest` (device) | Starting the prompt from the background and its notification |
+| `protocol/RequestHandlerBiometricGateTest` (device) | Which requests prompt, and what happens when the prompt cannot be shown |
+| `settings/BiometricSettingsRepositoryTest` (device) | Storage of the settings on a device |
+| `ui/SettingsAuthenticationFlowTest`, `ui/SettingsPersistenceAndDisclosureFlowTest` (device) | The controls in Settings and the values they store |
