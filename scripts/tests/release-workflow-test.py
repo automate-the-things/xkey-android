@@ -1235,6 +1235,40 @@ class ReleaseCheckApksignerTest(unittest.TestCase):
                                    "app-release.aab has versionCode '1001001', not 1001000 from v0.1.1-alpha")
 
 
+class KeystoreIgnoreTest(unittest.TestCase):
+    """No keystore reaches a commit or a Docker build context."""
+
+    EXTENSIONS = ("jks", "keystore", "p12", "pfx")
+
+    def git(self, *args):
+        return subprocess.run(["git", *args], cwd=ROOT, env=GIT_ENV,
+                              capture_output=True, text=True, timeout=30)
+
+    def test_git_ignores_keystores(self):
+        for extension in self.EXTENSIONS:
+            for path in (f"release.{extension}", f"app/keys/release.{extension}"):
+                with self.subTest(path=path):
+                    result = self.git("check-ignore", "--no-index", path)
+                    self.assertEqual((result.returncode, result.stdout), (0, path + "\n"), result.stderr)
+        result = self.git("check-ignore", "--no-index", "app/debug.keystore")
+        self.assertEqual((result.returncode, result.stdout), (1, ""), result.stderr)
+
+    def test_docker_context_has_no_keystores(self):
+        lines = (ROOT / ".dockerignore").read_text().splitlines()
+        entries = [f"**/*.{extension}" for extension in self.EXTENSIONS]
+        for entry in entries:
+            self.assertIn(entry, lines)
+        # The last matching line wins, so no exception may follow the entries.
+        after = lines[min(lines.index(entry) for entry in entries):]
+        self.assertEqual([line for line in after if line.strip().startswith("!")], [])
+
+    def test_no_keystore_is_tracked(self):
+        result = self.git("ls-files", "-z", "--", *(f":(icase)*.{extension}" for extension in self.EXTENSIONS))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        tracked = [path for path in result.stdout.split("\0") if path]
+        self.assertEqual([path for path in tracked if Path(path).name != "debug.keystore"], [])
+
+
 class ToolchainImageTest(unittest.TestCase):
     def test_toolchain_uses_repository_owner(self):
         workflow = (WORKFLOWS / "toolchain-image.yml").read_text()

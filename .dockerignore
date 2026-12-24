@@ -20,5 +20,7 @@ app/build
 **/keystore.properties
 **/*.keystore
 **/*.jks
+**/*.p12
+**/*.pfx
 **/.env
 **/*.env

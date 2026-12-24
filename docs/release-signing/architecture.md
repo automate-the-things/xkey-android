@@ -28,8 +28,8 @@ with a keystore and passwords from repository secrets.
 | `buildTypes.release.signingConfig` | `app/build.gradle.kts` | `signingConfigs.findByName("release")`, null when unconfigured |
 | `releaseVersion` (script value) | `app/build.gradle.kts` | `versionName` and `versionCode` from the Gradle properties `xkey.versionName` / `xkey.versionCode`; null when neither is set (development defaults), a build error when only one is set, one is blank or the code is outside 1..2100000000 |
 | Release task guard (`releaseSigningTasks`: `assembleRelease`, `bundleRelease`, `packageRelease`, `packageReleaseBundle`, `signReleaseBundle`) | `app/build.gradle.kts` | `doFirst { check(signingConfigured) }`, and on the three bundle tasks `check(versionSet)`; the values are captured at configuration time so the configuration cache can serialize the task. The packaging tasks run before anything is signed, so a refused build leaves no release APK or bundle |
-| `keystore.properties`, `*.jks`, `*.keystore` entries | `.gitignore` | Keep the credentials file and keystores out of version control |
-| `**/keystore.properties`, `**/*.jks`, `**/*.keystore` entries | `.dockerignore` | Keep the credentials file and keystores out of Docker build contexts |
+| `keystore.properties`, `*.jks`, `*.keystore`, `*.p12`, `*.pfx` entries | `.gitignore` | Keep the credentials file and keystores out of version control; only a `debug.keystore` may be tracked |
+| `**/keystore.properties`, `**/*.jks`, `**/*.keystore`, `**/*.p12`, `**/*.pfx` entries | `.dockerignore` | Keep the credentials file and keystores out of Docker build contexts |
 | [Release signing section](../../README.md#release-signing) | `README.md` | Operator instructions |
 | `release-check` target | `Makefile`, `scripts/release-check.sh` | Builds `assembleRelease bundleRelease` with a throwaway keystore under `build/release-check/`; checks the APK's one signer with `apksigner`, the bundle with `bundletool validate`, its versionCode and its one signer with `jarsigner`/`keytool` |
 | `release-version-test` target | `Makefile`, `scripts/release-version-test.sh` | Tests the tag to versionName/versionCode mapping |
@@ -206,9 +206,13 @@ the throwaway certificate's; and on the bundle `bundletool validate`
 `build/release-check-tools/` and checked on every run), `bundletool dump
 manifest` for the tag's versionCode, `jarsigner -verify` (without `-strict`;
 its "jar verified." line is required) and
-`keytool -printcert -jarfile`, which must show exactly the throwaway
-certificate. Every entry of the bundle must be signed, all by the same signer.
-It refuses to run while `keystore.properties`
+`keytool -printcert -jarfile`, which must show exactly one signer, with the
+throwaway certificate. Every entry of the bundle must be signed, all by the
+same signer. The bundle checks are in
+`scripts/release-bundle-verify.sh`, which the release workflow runs too: the
+signer is the first certificate of the one signer's chain; the issuer and
+timestamp certificates after it are ignored, and a certificate whose name
+holds a line break is refused. `make release-check` refuses to run while `keystore.properties`
 exists, since the file would override the throwaway key.
 `RELEASE_CHECK_OMIT=<one of the four XKEY_* names>` leaves that variable unset, and
 `RELEASE_CHECK_OMIT=VERSION` leaves out the version properties, so the

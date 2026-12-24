@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Verify a signed Android App Bundle before it is published or checked:
 # bundletool validate passes, its JAR signature verifies and covers every
-# entry, and it has exactly one signer certificate. On success prints, and
-# nothing else on stdout:
+# entry, and it has exactly one signer. The signer's certificate may come
+# with the chain that issued it. On success prints, and nothing else on stdout:
 #   versionCode=<the bundle's versionCode>
 #   signer=<the signer certificate's SHA-256, lowercase hex>
 # The caller compares both against what it expects (the release tag's
@@ -51,7 +51,7 @@ jarsigner -verify -verbose "$aab" > "$work/jarsigner.txt" 2> "$work/jarsigner.er
 # (signature verified) and m (in the manifest). The only entries without them
 # are empty directories and one signer's own files: one META-INF/<name>.SF
 # with its <name>.RSA, .DSA or .EC. Any line this does not know is refused.
-# Below, keytool requires one signer certificate over all the entries, so
+# Below, keytool requires one signer over all the entries, so
 # together every entry is signed by that signer.
 LC_ALL=C awk '
 	function bad(why) { if (++n <= 20) print why }
@@ -95,13 +95,36 @@ LC_ALL=C awk '
 [ ! -s "$work/refused.txt" ] \
 	|| { cat "$work/refused.txt" >&2; fail "not every entry of $aab is signed by one signer"; }
 
-keytool -printcert -jarfile "$aab" > "$work/certs.txt" 2>&1 \
+# keytool prints "Signer #<n>:" for each signer, an empty line, and then its
+# chain: "Certificate #1:" is the signer's own certificate, the later ones
+# issued it. After "Timestamp:" come the timestamp authority's certificates.
+# Only the first certificate's digest identifies the signer.
+# keytool prints a line break in a certificate name as it is, so a name could
+# hold a digest line of its own. Such a name is always in quotes: the Owner
+# and Issuer lines must close every quote they open, so the lines after them
+# are keytool's. The labels are translated, hence the fixed language.
+keytool -J-Duser.language=en -printcert -jarfile "$aab" > "$work/certs.txt" 2>&1 \
 	|| { cat "$work/certs.txt" >&2; fail "keytool -printcert failed for $aab"; }
-signers=$(awk '$1 == "SHA256:" { gsub(":", "", $2); print tolower($2) }' "$work/certs.txt" | sort -u)
-count=$(printf '%s\n' "$signers" | awk 'NF { n++ } END { print n + 0 }')
+LC_ALL=C awk '
+	function name_line(label, rest) {
+		if (index($0, label) != 1) return 0
+		rest = $0
+		gsub(/\\./, "", rest)
+		return gsub(/"/, "", rest) % 2 == 0
+	}
+	/^Signer #[0-9]+:$/ { step = signers++ ? "" : "chain"; next }
+	step == "chain" && /^$/ { next }
+	step == "chain" { step = $0 == "Certificate #1:" ? "owner" : ""; next }
+	step == "owner" { step = name_line("Owner: ") ? "issuer" : ""; next }
+	step == "issuer" { step = name_line("Issuer: ") ? "digest" : ""; next }
+	/^(Certificate #[0-9]+|Timestamp):$/ { step = ""; next }
+	step == "digest" && $1 == "SHA256:" { digest = $2; gsub(":", "", digest); step = "" }
+	END { print signers + 0; print tolower(digest) }
+' "$work/certs.txt" > "$work/signer.txt" || fail "could not read the certificates of $aab"
+{ read -r count && read -r signer; } < "$work/signer.txt" || fail "could not read the certificates of $aab"
 [ "$count" = 1 ] \
-	|| { cat "$work/certs.txt" >&2; fail "expected exactly one signer certificate in $aab, found $count"; }
-[[ "$signers" =~ ^[0-9a-f]{64}$ ]] \
-	|| fail "signer certificate SHA-256 of $aab is not 64 hex digits: '$signers'"
+	|| { cat "$work/certs.txt" >&2; fail "expected exactly one signer in $aab, found $count"; }
+[[ "$signer" =~ ^[0-9a-f]{64}$ ]] \
+	|| { cat "$work/certs.txt" >&2; fail "signer certificate SHA-256 of $aab is not 64 hex digits: '$signer'"; }
 
-printf 'versionCode=%s\nsigner=%s\n' "$code" "$signers"
+printf 'versionCode=%s\nsigner=%s\n' "$code" "$signer"
