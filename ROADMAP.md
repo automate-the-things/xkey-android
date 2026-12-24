@@ -87,7 +87,6 @@ None.
 - **oidc-phone-passkey** — Documentation for signing in at an identity provider with the phone's passkey. [docs/oidc/](docs/oidc/), [#453](../../issues/453)
 - **oidc-dpop-signer** — The desktop makes DPoP proofs through a generic signer, with a TPM-held key on the desktop. [docs/oidc/](docs/oidc/), [#452](../../issues/452)
 - **oidc-phone-gated-refresh** — Optional and built only on demand: the desktop's refresh token wrapped to a phone key, and unwrapped after the user approves. [docs/oidc/](docs/oidc/), [#454](../../issues/454)
-- **continual-attestation** — The phone answers a server's attestation challenge, carried by the paired desktop, at every interval the server states. [docs/SPEC.md](docs/SPEC.md#features), [#663](../../issues/663)
 
 ## Future
 
