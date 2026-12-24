@@ -94,7 +94,7 @@ import java.util.concurrent.atomic.AtomicReference
  * finish early, and the gate still covers it.
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34], application = Application::class)
+@Config(sdk = [36], application = Application::class)
 class LockedActivityGuardTest {
 
     private lateinit var app: Application

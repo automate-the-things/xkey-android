@@ -20,7 +20,11 @@ import android.content.ComponentName
 import android.content.Intent
 import android.hardware.usb.UsbAccessory
 import android.hardware.usb.UsbManager
+import android.os.Binder
+import android.os.Bundle
+import android.os.IInterface
 import android.os.Looper
+import android.os.Parcel
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.automatethethings.xkey.ble.ServiceState
@@ -32,6 +36,7 @@ import io.mockk.mockk
 import io.mockk.verify
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.After
+import org.junit.Assert.assertEquals
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -50,7 +55,7 @@ import java.util.concurrent.atomic.AtomicReference
  * The bound [XKeyGattService] is a mock; the real service is never started.
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34], application = Application::class)
+@Config(sdk = [36], application = Application::class)
 class MainActivityUsbAccessoryTest {
     @get:Rule
     val releaseMocks = ReleaseMocks()
@@ -74,12 +79,7 @@ class MainActivityUsbAccessoryTest {
         service = mockk(relaxed = true)
         every { service.serviceState } returns MutableStateFlow<ServiceState>(ServiceState.Ready)
         every { service.isAdvertising() } returns false
-        val binder = mockk<XKeyGattService.LocalBinder>()
-        every { binder.getService() } returns service
-        shadowOf(app).setComponentNameAndServiceForBindService(
-            ComponentName(app, XKeyGattService::class.java),
-            binder
-        )
+        bindTo(service)
         // With these, onCreate binds the service itself, before it handles the
         // attach intent, so a cold start binds twice.
         shadowOf(app).grantPermissions(
@@ -96,14 +96,34 @@ class MainActivityUsbAccessoryTest {
         FakeAndroidKeyStore.clear()
     }
 
+    /** Makes every later bind connect to [target]. */
+    private fun bindTo(target: XKeyGattService) {
+        val binder = mockk<XKeyGattService.LocalBinder>()
+        every { binder.getService() } returns target
+        shadowOf(app).setComponentNameAndServiceForBindService(
+            ComponentName(app, XKeyGattService::class.java),
+            binder
+        )
+    }
+
     private fun idleMainLooper() = shadowOf(Looper.getMainLooper()).idle()
 
-    /** An accessory whose serial number is read through [readSerial], as the system's is. */
+    /**
+     * An accessory whose serial number is read through [readSerial], as the
+     * system's is. The reader has a binder, so a parcelled accessory finds it
+     * again and equals the original.
+     */
     private fun accessory(model: String = "Desktop", readSerial: () -> String = { "serial-1" }): UsbAccessory {
         val readerType = Class.forName("android.hardware.usb.IUsbSerialReader")
+        val binder = Binder()
         val reader = Proxy.newProxyInstance(readerType.classLoader, arrayOf(readerType)) { _, method, _ ->
-            if (method.name == "getSerial") readSerial() else null
+            when (method.name) {
+                "getSerial" -> readSerial()
+                "asBinder" -> binder
+                else -> null
+            }
         }
+        binder.attachInterface(reader as IInterface, readerType.name)
         val text = String::class.java
         return UsbAccessory::class.java
             .getDeclaredConstructor(text, text, text, text, text, readerType)
@@ -192,6 +212,133 @@ class MainActivityUsbAccessoryTest {
 
         idleMainLooper()
 
+        verifyNothingForwarded()
+    }
+
+    /**
+     * Ends [old] as the system does for a recreation and creates its successor
+     * with the same launch intent and the saved state, sent through a parcel.
+     * No queued callback runs in between.
+     */
+    private fun recreate(old: ActivityController<MainActivity>): ActivityController<MainActivity> {
+        val saved = Bundle()
+        old.saveInstanceState(saved)
+        old.destroy()
+        return Robolectric.buildActivity(MainActivity::class.java, old.get().intent)
+            .also { controller = it }
+            .create(throughParcel(saved))
+    }
+
+    private fun throughParcel(state: Bundle): Bundle {
+        val parcel = Parcel.obtain()
+        try {
+            parcel.writeBundle(state)
+            parcel.setDataPosition(0)
+            return parcel.readBundle(MainActivity::class.java.classLoader)!!
+        } finally {
+            parcel.recycle()
+        }
+    }
+
+    /** As [verifyForwardedOnce], for an accessory that went through the saved state. */
+    private fun verifyEqualForwardedOnce(accessory: UsbAccessory) {
+        verify(exactly = 1) { service.onUsbAccessoryAttached(any()) }
+        verify(exactly = 1) { service.onUsbAccessoryAttached(eq(accessory)) }
+    }
+
+    /**
+     * Launches by one accessory, delivers a newer one before the service is
+     * bound and recreates the activity. The first activity binds to a service
+     * of its own: the system drops the connection a destroyed activity left, so
+     * only what the recreated one forwards counts. Returns the newer accessory.
+     */
+    private fun recreateWithNewerWaiting(beforeRecreation: () -> Unit = {}): UsbAccessory {
+        val firstService = mockk<XKeyGattService>(relaxed = true)
+        every { firstService.serviceState } returns MutableStateFlow<ServiceState>(ServiceState.Ready)
+        bindTo(firstService)
+        val launchedBy = accessory(model = "Older")
+        setAttached(launchedBy)
+        val first = create(attachIntent(launchedBy))
+        val newer = accessory(model = "Newer")
+        setAttached(newer)
+        first.newIntent(attachIntent(newer))
+
+        bindTo(service)
+        beforeRecreation()
+        recreate(first)
+        verifyNothingForwarded()
+        idleMainLooper()
+
+        verify(exactly = 0) { firstService.onUsbAccessoryAttached(any()) }
+        return newer
+    }
+
+    @Test
+    fun `a newer accessory that waits survives a recreation and the launch one stays replaced`() {
+        val newer = recreateWithNewerWaiting()
+
+        verifyEqualForwardedOnce(newer)
+    }
+
+    @Test
+    fun `a restored accessory binds the service when the start of the screen does not`() {
+        val newer = recreateWithNewerWaiting(
+            beforeRecreation = { shadowOf(app).denyPermissions(Manifest.permission.BLUETOOTH_CONNECT) }
+        )
+
+        verifyEqualForwardedOnce(newer)
+    }
+
+    @Test
+    fun `an accessory already forwarded is not forwarded again after a recreation`() {
+        val accessory = accessory()
+        setAttached(accessory)
+        val first = create(attachIntent(accessory))
+        idleMainLooper()
+        verifyForwardedOnce(accessory)
+
+        recreate(first)
+        idleMainLooper()
+
+        verifyForwardedOnce(accessory)
+    }
+
+    @Test
+    fun `an accessory that still waits at a recreation is forwarded once in all`() {
+        val accessory = accessory()
+        setAttached(accessory)
+
+        recreate(create(attachIntent(accessory)))
+        idleMainLooper()
+
+        verifyEqualForwardedOnce(accessory)
+    }
+
+    @Test
+    fun `a waiting accessory detached after a recreation is not forwarded`() {
+        val accessory = accessory()
+        setAttached(accessory)
+
+        recreate(create(attachIntent(accessory)))
+        setAttached(null)
+        idleMainLooper()
+
+        verifyNothingForwarded()
+    }
+
+    @Test
+    fun `an activity destroyed before its service is bound unbinds it once`() {
+        val accessory = accessory()
+        setAttached(accessory)
+        // The cold start binds twice with one connection.
+        val activity = create(attachIntent(accessory))
+        val bound = shadowOf(app).boundServiceConnections.toSet()
+        assertEquals(1, bound.size)
+
+        activity.destroy()
+
+        assertEquals(bound.toList(), shadowOf(app).unboundServiceConnections)
+        idleMainLooper()
         verifyNothingForwarded()
     }
 }

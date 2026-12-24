@@ -1,6 +1,6 @@
 # Remote backup password architecture
 
-> **Status: REFERENCE** · Last verified: 2026-11-24
+> **Status: REFERENCE** · Scope: desktop backup and restore started from the phone · Last verified: 2026-12-23
 > The phone-initiated desktop backup and restore, which send the required backup password.
 
 ## Summary
@@ -19,16 +19,20 @@ and the caller's `CharArray` before each call returns, on success, error,
 timeout or cancellation. Request parameters are not logged. `remote.listBackups`
 carries no password.
 
+The steps for the user are in the
+[administrator guide](../enterprise-policy/user.md#backup).
+
 ## Components
 
-Paths are relative to ``.
+Paths are relative to `app/src/main/kotlin/com/automatethethings/xkey/`.
 
 | Class | File | Role |
 |-------|------|------|
 | `RemoteBackupClient` | `remote/RemoteBackupClient.kt` | `createBackup`, `restoreBackup`, `listBackups`; `encodeRequest` builds the request bytes with the password; types `Include`, `CreateResult`, `RestoreItem`, `RestoreResult`, `BackupInfo` |
 | `RemoteBackupErrorCodes` | same file | The desktop's error codes for these replies |
 | `RemoteBackupException` | same file | Typed failures; `fromError` maps a reply code to one |
-| `XKeyGattService` | `ble/XKeyGattService.kt` | `createDesktopBackup` and `restoreDesktopBackup` pick the active transport, call the client, and store or load the envelope in `BackupStore`; both zero the password. `listDesktopBackups` calls `listBackups` |
+| `XKeyGattService` | `ble/XKeyGattService.kt` | `createDesktopBackup` and `restoreDesktopBackup` pick the active transport, call the client, and store or load the envelope in `BackupStore`; both zero the password. `listDesktopBackups` calls `listBackups`; `latestStoredBackupId` names the envelope to restore |
+| `EnterprisePolicyGate` | `enterprise/EnterprisePolicyGate.kt` | `checkDesktopBackup` refuses a create the enterprise policy forbids |
 | `DesktopBackupDialogs` | `ui/DesktopBackupDialogs.kt` | The create and restore dialogs, opened from `MainActivity` |
 | `DesktopBackupForm` | `ui/DesktopBackupForm.kt` | View-free form logic: `checkCreate`, `checkRestore`, `errorMessage`, `findLatest`, `listDesktop`, `listingNote`, `canRetry`, `itemLabel` |
 
@@ -43,11 +47,12 @@ wire contract is go-xkms `pkg/pairingproto/protocol_backup.go` at tag
 |--------|--------|-------------|
 | `remote.createBackup` | `include_trust_store`, `include_oath`, `include_passwords`, `include_ca`, `label` (when not empty), `password` | `backup_data` (base64 of the envelope), `backup_id`, `item_count` |
 | `remote.restoreBackup` | `backup_data` (base64), `password` | `success`, `restored`, `message`, `items` (each `item`, `restored`, `quarantined`, `skipped`, `errors`) |
-| `remote.listBackups` | none (`{}`, no password) | `backups` (each `backup_id`, `created_at`, `label` when set, `size` in bytes); `null` read as no backups |
+| `remote.listBackups` | none (`{}`, no password) | `backups` (each `backup_id`, `created_at`, `label` when set, `size` in bytes); `null` or missing read as no backups |
 
 `XKeyGattService.createDesktopBackup` sends the label `phone-<unix millis>`
-and stores the envelope under the `backup_id` the desktop returns. The dialog
-offers the trust store, OATH and passwords; it never sets `include_ca`.
+and stores the envelope under the `backup_id` the desktop returns, or under a
+generated id when the reply has none. The dialog offers the trust store, OATH
+and passwords, all ticked at first; it never sets `include_ca`.
 
 Before the restore dialog opens, the phone lists the desktop's backups and
 says how many there are and whether the chosen backup is one of them.
@@ -74,8 +79,8 @@ sequenceDiagram
     Svc->>RBC: createBackup(password, include, "phone-<millis>")
     RBC->>RBC: encodeRequest (password into owned buffer)
     RBC->>Desk: remote.createBackup {include_*, label, password}
-    RBC->>RBC: zero buffer and password
     Desk-->>RBC: {backup_data, backup_id, item_count}
+    RBC->>RBC: zero buffer and password
     RBC-->>Svc: CreateResult
     Svc->>BS: store(backupId, backupData)
     Svc-->>Dlg: CreateResult
@@ -94,13 +99,19 @@ sequenceDiagram
     Svc->>RBC: restoreBackup(envelope, password)
     RBC->>Desk: remote.restoreBackup {backup_data, password}
     Desk-->>RBC: {success, restored, message, items}
+    RBC->>RBC: zero buffer and password
     RBC-->>Dlg: RestoreResult
 ```
 
 ## Errors and refusals
 
-Refused on the phone, before anything is sent:
+Refused on the phone, before the request is sent:
 
+- `PolicyLockedException`: `createBackup` when the
+  [enterprise policy](../enterprise-policy/architecture.md) sets
+  `phone_allow_desktop_backup` to false or cannot be read; one `POLICY_DENIED`
+  audit row is written. `BackupStore.store` checks the policy again before it
+  keeps the envelope. Restore and listing are not gated.
 - `RemoteBackupException.EmptyPassword`: the password is empty.
 - `RemoteBackupException.NothingSelected`: `createBackup` with no store selected.
 - `IllegalStateException` from `XKeyGattService`: no desktop connected, or no
@@ -117,17 +128,20 @@ Desktop error replies, mapped by `RemoteBackupException.fromError`:
 | -32038 | `APPROVAL_REQUIRED` (exporting OATH or passwords needs desktop approval) | `ApprovalRequired` |
 | other | | `Other` |
 
-No reply within `requestTimeoutMs` (60 s by default) gives `TimedOut`; an empty
-result, a missing or non-base64 `backup_data`, or an `items` value that is not
-a list of objects gives `MalformedReply`. These are the desktop's codes, not the
-phone's own `ErrorCodes`. In the dialog, only `WrongPasswordOrDamaged` offers a
-retry (`DesktopBackupForm.canRetry`).
+No reply within `requestTimeoutMs` (60 s by default) gives `TimedOut`. A reply
+with no result, a missing or non-base64 `backup_data`, a `backups` value that is
+not a list of objects, or an entry of `items` that is not an object gives
+`MalformedReply`. The codes above are the desktop's, not the phone's own
+`ErrorCodes`. In the dialog, only `WrongPasswordOrDamaged` offers a retry
+(`DesktopBackupForm.canRetry`).
 
 ## Tests
 
 | Test class | Covers |
 |------------|--------|
-| `RemoteBackupClientTest` (`app/src/test/.../remote/`) | Exact request fields, envelope decoding, `remote.listBackups` params and `BackupInfo` parsing, malformed replies, no request when nothing is selected, error code mapping |
+| `RemoteBackupClientTest` (`app/src/test/.../remote/`) | Exact request fields, envelope decoding, `remote.listBackups` params and `BackupInfo` parsing, malformed replies, no request when the password is empty or nothing is selected, error code mapping, zeroing of the password and the request buffer |
+| `DesktopBackupServiceTest` (`app/src/test/.../ble/`) | The `XKeyGattService` calls: no desktop, envelope storage and lookup, password zeroed on every outcome |
+| `DesktopBackupDialogsCreateTest`, `DesktopBackupDialogsRestoreTest` (`app/src/test/.../ui/`) | The dialogs: field errors, what is sent, notices, retry, wiped fields |
 | `RemoteClientInteropTest` (`app/src/test/.../remote/`) | Backup request ids never collide with the key and sync clients'; replies resolve only their own request |
 | `DesktopBackupFormTest` (`app/src/test/.../ui/`) | Form checks and messages; the desktop listing and its note |
 | `StreamResponseDrainTest` (`app/src/test/.../transport/`) | A reply on the send path `RemoteBackupClient` uses settles the pending request |

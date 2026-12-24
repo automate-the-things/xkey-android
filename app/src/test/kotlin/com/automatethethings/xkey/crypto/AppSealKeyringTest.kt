@@ -41,7 +41,7 @@ import java.io.File
  * restarts until it is sealed or the device restarts with seal on reboot on.
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34], application = Application::class)
+@Config(sdk = [36], application = Application::class)
 class AppSealKeyringTest {
 
     private val context = ApplicationProvider.getApplicationContext<Context>()

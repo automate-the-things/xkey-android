@@ -1,54 +1,70 @@
 # Certificate authority architecture
 
-> Status: reference. Last checked against main on 2026-11-23.
+> **Status: REFERENCE** · Scope: the phone's local X.509 and SSH certificate authority: keys, issuance, storage and screens · Last verified: 2026-12-23
 > This page describes the phone's local X.509 certificate authority: its keys,
 > what it issues, where certificates are stored, and the screens that drive it.
 > Validity and revocation rules are in [engineering.md](engineering.md).
 
+Short source paths on this page are relative to
+`app/src/main/kotlin/com/automatethethings/xkey/`.
+
 ## Overview
 
-`AndroidCA` (`app/src/main/kotlin/com/automatethethings/xkey/ca/AndroidCA.kt`)
-is a two-level CA that runs on the phone. The root signs one intermediate, and
-the intermediate signs every issued certificate.
+`AndroidCA` (`ca/AndroidCA.kt`) is a two-level CA that runs on the phone. The
+root signs one intermediate, and the intermediate signs issued certificates.
 
-| Level | Keystore alias | Key | Validity | Subject CN |
-|-------|----------------|-----|----------|------------|
+| Level | Keystore alias | Key | Validity | Default subject CN |
+|-------|----------------|-----|----------|--------------------|
 | Root | `xkey_root_ca` | EC P-256, SHA256withECDSA | 10 years, self-signed | `xKey Root CA` |
 | Intermediate | `xkey_intermediate_ca` | EC P-256, SHA256withECDSA | 5 years, signed by the root | `xKey Intermediate CA` |
+
+The subject comes from a `CASubject`. A common name that is not blank replaces
+the default, and the country, state, locality, organization and
+organizational unit are added when set.
 
 Both keys are generated in the Android Keystore with `PURPOSE_SIGN` and
 `PURPOSE_VERIFY` and no user authentication. `generateCAKey` asks for
 StrongBox first. If that fails it deletes any half-created entry and
-generates the key in the TEE. The CA certificates are kept as DER in the
-SharedPreferences file `xkey_ca`, and each is also written to the
-`certificates` table with profile `ca-root` or `ca-intermediate`.
+generates the key in the TEE. The CA certificates are kept as Base64-encoded
+DER in the SharedPreferences file `xkey_ca`. When the `AndroidCA` has a
+`CertificateDao`, each is also written to the `certificates` table with
+profile `ca-root` or `ca-intermediate`.
 
-`reset()` deletes both Keystore entries and the stored CA certificates. Rows
-in the `certificates` table stay.
+`reset()` deletes both Keystore entries and then the stored CA certificates.
+If a key cannot be deleted it throws `KeyDeletionException` and keeps the
+stored certificates. Rows in the `certificates` table stay.
 
 ## Who uses it
 
 - Settings (`ui/SettingsActivity.kt`) generates the root (`generateRootCA`)
-  and then the intermediate (`generateIntermediateCA`), imports each into the
-  trust store, shows their details, and resets the CA.
-- Certificate management (`ui/CertificateManagementActivity.kt`) creates a CSR
-  for a Keystore key (`createCSR`) and issues a certificate for it under a
-  chosen profile (`issueCertificate`). It needs an initialised CA.
-- Certificate detail (`ui/CertificateDetailActivity.kt`) shows a certificate,
-  builds its chain from the CA certificates, and revokes it through
-  `CertificateDao.revoke`. The management screen can revoke from its list
-  the same way.
-- The trust store screen (`ui/TrustStoreActivity.kt`) lists the CA
-  certificates.
-- Post-pairing enrollment in `ble/GattServer.kt` issues IAK and IDevID
-  certificates to a paired desktop through `issueForPublicKey` with the
-  `idevid` profile, and returns them with `getCABundle()` as the chain over
-  `remote.storeEnrollmentCerts`. It runs only when trusted computing is
-  enabled and the certificate authority setting
+  and then the intermediate (`generateIntermediateCA`) with the subject fields
+  entered there, and tries to import each into the trust store. It shows the
+  status, subject and expiry of the CA certificates, and resets the CA.
+- Certificate management (`ui/CertificateManagementActivity.kt`) makes a new
+  ES256 signing key (`createCertificateSigningKey` in
+  `ui/CertificateSigningKey.kt`), creates a CSR for it (`createCSR`) and
+  issues a certificate under a chosen profile (`issueCertificate`). It needs an
+  initialised CA. The enterprise policy's key creation locks apply to the key.
+  If issuing fails, the new key is discarded. The list can also revoke, export
+  and delete a certificate.
+- Certificate detail (`ui/CertificateDetailActivity.kt`) shows a certificate
+  and, when the CA is initialised, checks its signature against the CA
+  certificates. It revokes, exports and deletes the certificate. Both screens
+  revoke through `CertificateDao.revoke`.
+- The trust store screen (`ui/TrustStoreActivity.kt`) imports the CA
+  certificates into the trust store and lists the trust store's certificates.
+- Post-pairing enrollment, started by `performPostPairingEnrollment` in
+  `ble/GattServer.kt`, issues IAK and IDevID certificates to a paired desktop.
+  `ble/TcgEnrollmentCeremony.kt` issues both through `issueForPublicKey` with
+  the `idevid` profile, and sends them with `getCABundle()` (the intermediate,
+  then the root) as the chain over `remote.storeEnrollmentCerts`. It runs only
+  when trusted computing is enabled and the certificate authority setting
   (`CertificateAuthoritySource` in `settings/TrustedComputingSettings.kt`) is
   `THIS_DEVICE`. With `XKMS` the desktop enrolls against that server, and
-  with `NONE` nothing is issued. `XKeyGattService` builds the `AndroidCA`
-  for this with the certificate DAO attached.
+  with `NONE`, the default, nothing is issued. `XKeyGattService` builds the
+  `AndroidCA` for this with the certificate DAO attached. The ceremony is
+  described in
+  [trusted computing enrollment](../trusted-computing-enrollment/architecture.md).
 
 Every issuance path (`issueCertificate`, `issueIDevIDCertificate`, `signCSR`,
 `issueCertificateWithProfile`) goes through `issueForPublicKey`.
@@ -69,7 +85,7 @@ usage and default validity.
 | `Timestamping` | `timestamping` | 365 |
 | `SubordinateCA` | `subordinate-ca` | 1825 |
 
-No certificate outlives the intermediate that signs it (see
+No certificate outlives the CA certificate that signs it (see
 [engineering.md](engineering.md#certificate-validity)).
 
 ## Wire methods
@@ -77,13 +93,16 @@ No certificate outlives the intermediate that signs it (see
 `MethodNames` in `protocol/Messages.kt` defines `local.getCABundle`,
 `local.getIDevIDCertificate` and `local.requestIDevIDIssuance`, with
 parameter and result types, but `RequestHandler` does not route them. A
-request for any of them gets `ErrorCodes.METHOD_NOT_FOUND`. The CA is
-reached only through the screens and the enrollment flow above.
+request for any of them that reaches dispatch gets
+`ErrorCodes.METHOD_NOT_FOUND` (-32601). The CA is reached only through the
+screens and the enrollment flow above.
 
 ## SSH certificates
 
-`ca/SSHCertificateAuthority.kt` builds OpenSSH user and host certificates. No
-screen, RPC or service calls it on main.
+`ca/SSHCertificateAuthority.kt` builds OpenSSH user and host certificates,
+signed with the intermediate key by default. The default validity is 365 days
+for a user certificate and 730 days for a host certificate. No screen, RPC or
+service calls it.
 
 ## Storage
 
@@ -107,8 +126,8 @@ are in
 | `fingerprint` | TEXT | SHA-256, hex |
 | `certificate_pem` | TEXT | |
 | `chain_pem` | TEXT | Nullable |
-| `key_id` | TEXT | Nullable; the `keys.key_id` of the certified key |
-| `device_id` | TEXT | Nullable |
+| `key_id` | TEXT | Nullable; the `keys.key_id` of the certified key. No code sets it |
+| `device_id` | TEXT | Nullable. No code sets it |
 | `revoked` | INTEGER (boolean) | Default false |
 | `revoked_at` | INTEGER | Nullable |
 | `revoked_reason` | INTEGER | Nullable; RFC 5280 CRLReason code |
@@ -129,5 +148,10 @@ are in
 
 Unit tests in `app/src/test/kotlin/com/automatethethings/xkey/ca/`, among
 them `CertificateValidityTest`, `AndroidCAIssuanceValidityTest`,
-`AndroidCARevocationTest`, `AndroidCACertificateStoreTest` and
-`CertificateProfileTest`.
+`AndroidCARevocationTest`, `AndroidCAResetFailureTest`,
+`AndroidCACertificateStoreTest` and `CertificateProfileTest`.
+
+Instrumented tests in
+`app/src/androidTest/kotlin/com/automatethethings/xkey/ca/`: `AndroidCATest`,
+`AndroidCAUninitializedTest`, `CertificateDaoTest` and
+`SSHCertificateAuthorityTest`.

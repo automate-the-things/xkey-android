@@ -1,7 +1,7 @@
 # Release signing architecture
 
-> **Status: REFERENCE** · Last verified: 2026-11-12
-> As-built description of how `assembleRelease` and `bundleRelease` are signed from credentials kept outside version control.
+> **Status: REFERENCE** · Scope: signing of release builds, the APK and the App Bundle, and the release version · Last verified: 2026-12-23
+> As-built description of how `assembleRelease` and `bundleRelease` are signed from credentials kept outside version control, and how the release workflow supplies them.
 
 ## Summary
 
@@ -9,21 +9,33 @@ The release build type takes its signing config from four credentials read at
 Gradle configuration time: first from `keystore.properties` at the repository
 root, otherwise from environment variables. When any of the four is missing or
 blank, no `release` signing config is created, and a `doFirst` check makes
-`assembleRelease` and `bundleRelease` fail with a message naming both sources,
-instead of emitting an `-unsigned.apk` that looks like a successful build.
+the release packaging and lifecycle tasks fail with a message naming both
+sources, before anything is packaged or signed, instead of emitting an
+`-unsigned.apk` that looks like a successful build. The App Bundle also needs
+the release's version (`-Pxkey.versionName`, `-Pxkey.versionCode`, from
+`scripts/release-version.sh <tag>`; see
+[play-store/versioning.md](../play-store/versioning.md)).
+
+The Release workflow signs the alpha APK and the App Bundle this way in CI,
+with a keystore and passwords from repository secrets.
 
 ## Components
 
 | Element | File | Role |
 |---------|------|------|
 | `releaseSigningCredentials` (script value) | `app/build.gradle.kts` | Resolves `storeFile`, `storePassword`, `keyAlias`, `keyPassword`; null unless all four are set |
-| `signingConfigs { create("release") }` | `app/build.gradle.kts` | Created only when the credentials resolved; `storeFile` resolved relative to the repository root |
+| `signingConfigs { create("release") }` | `app/build.gradle.kts` | Created only when the credentials resolved; `storeFile` is resolved against the repository root |
 | `buildTypes.release.signingConfig` | `app/build.gradle.kts` | `signingConfigs.findByName("release")`, null when unconfigured |
-| Release task guard (`tasks.matching { assembleRelease / bundleRelease }`) | `app/build.gradle.kts` | `doFirst { check(signingConfigured) }`; the Boolean is captured at configuration time so the configuration cache can serialize the task |
-| `keystore.properties`, `*.jks` entries | `.gitignore` | Keep the credentials file and keystores out of version control |
-| `**/*.jks` entry | `.dockerignore` | Keeps keystores out of Docker build contexts |
-| Release signing section | `README.md` | Operator instructions |
-| `release-check` target | `Makefile`, `scripts/release-check.sh` | Builds `assembleRelease` with a throwaway keystore under `build/release-check/` and checks `apksigner verify --print-certs` reports that one certificate |
+| `releaseVersion` (script value) | `app/build.gradle.kts` | `versionName` and `versionCode` from the Gradle properties `xkey.versionName` / `xkey.versionCode`; null when neither is set (development defaults), a build error when only one is set, one is blank or the code is outside 1..2100000000 |
+| Release task guard (`releaseSigningTasks`: `assembleRelease`, `bundleRelease`, `packageRelease`, `packageReleaseBundle`, `signReleaseBundle`) | `app/build.gradle.kts` | `doFirst { check(signingConfigured) }`, and on the three bundle tasks `check(versionSet)`; the values are captured at configuration time so the configuration cache can serialize the task. The packaging tasks run before anything is signed, so a refused build leaves no release APK or bundle |
+| `keystore.properties`, `*.jks`, `*.keystore`, `*.p12`, `*.pfx` entries | `.gitignore` | Keep the credentials file and keystores out of version control; only a `debug.keystore` may be tracked |
+| `**/keystore.properties`, `**/*.jks`, `**/*.keystore`, `**/*.p12`, `**/*.pfx` entries | `.dockerignore` | Keep the credentials file and keystores out of Docker build contexts |
+| [Release signing section](../../README.md#release-signing) | `README.md` | Operator instructions |
+| `release-check` target | `Makefile`, `scripts/release-check.sh` | Builds `assembleRelease bundleRelease` with a throwaway keystore under `build/release-check/`; checks the APK's one signer with `apksigner`, the bundle with `bundletool validate`, its versionCode and its one signer with `jarsigner`/`keytool` |
+| `release-version-test` target | `Makefile`, `scripts/release-version-test.sh` | Tests the tag to versionName/versionCode mapping |
+| `release-bundle-verify-test` target | `Makefile`, `scripts/release-bundle-verify-test.sh` | Tests `scripts/release-bundle-verify.sh`, the check of the App Bundle's signature, signer and versionCode |
+| Release workflow | `.github/workflows/release.yml` | Builds, signs, verifies and publishes the alpha APK and App Bundle for a `v*-alpha*` tag |
+| Release on push workflow | `.github/workflows/release-on-push.yml` | After each green CI push run on `main`, dispatches `release.yml` again for alpha tags still to be published, then tags the green commits of `main` that have no tag and dispatches `release.yml` on each new tag |
 
 ## Android entry points served
 
@@ -41,26 +53,114 @@ Each credential is taken from the file when present and non-blank, otherwise
 from the environment, so the two sources can be mixed per key; the file wins
 where both are set.
 
+## Creating the keystore
+
+Create the keystore once and keep a backup of the file and its password. Android
+refuses an update signed with a different certificate. Run this at the repository
+root; the key algorithm, size and validity are an example, and the build does not
+check them:
+
+```bash
+keytool -genkeypair -storetype PKCS12 -keystore release.jks -alias xkey \
+  -keyalg RSA -keysize 4096 -validity 10000
+```
+
+`keytool` is part of the JDK and asks for the password. A PKCS12 keystore uses
+one password, so `storePassword` and `keyPassword` are the same. `keyAlias` is
+the `-alias` value.
+
+## Release workflow
+
+`release.yml` runs on a pushed `v*-alpha*` tag or on a manual dispatch, and
+its jobs run only on a tag ref. The tag must point to a commit on `main`.
+That exact commit must have a successful `ci.yml` run on `main`, started by a
+push or by `workflow_dispatch`. Both are checked before anything is built or
+signed.
+
+1. The build job reads four repository secrets: `XKEY_KEYSTORE_BASE64` (the
+   base64-encoded keystore), `XKEY_KEYSTORE_PASSWORD`, `XKEY_KEY_ALIAS` and
+   `XKEY_KEY_PASSWORD`. All four must be set, or the run fails before anything
+   is signed and publishes nothing. The key and its passwords are never stored
+   in the repository.
+2. `scripts/release-version.sh "$TAG"` gives `versionName` and `versionCode`
+   ([play-store/versioning.md](../play-store/versioning.md)).
+3. It downloads bundletool at `BUNDLETOOL_VERSION` and checks the jar against
+   `BUNDLETOOL_SHA256`, both from `scripts/tool-pins.sh`.
+4. It decodes the keystore to a temporary file that is deleted when the step
+   exits.
+5. In the toolchain image, without network, it runs
+   `assembleRelease bundleRelease` with `-Pxkey.versionName` and
+   `-Pxkey.versionCode`. The keystore is mounted read-only and
+   `XKEY_KEYSTORE_FILE` points at it. The Gradle configuration cache is off for
+   this run.
+6. In the same container it runs `apksigner verify --print-certs` on the APK and
+   `scripts/release-bundle-verify.sh <aab> <bundletool.jar>` on the bundle. That
+   script runs `bundletool validate`, reads the `versionCode` from the bundle's
+   manifest and runs `jarsigner -verify`. It requires that the signature covers
+   every entry and has exactly one signer, and prints `versionCode=` and
+   `signer=`.
+7. The bundle's `versionCode` must be the tag's. The bundle's signer must be the
+   certificate that signed the APK, which is the upload certificate.
+8. The publish job checks the checksums and the tag, then creates a GitHub
+   pre-release with four files: `xkey-android-<tag>.apk`,
+   `xkey-android-<tag>.aab`, `SHA256SUMS` and `signer-cert-sha256.txt`. The
+   release notes carry the SHA-256 of the APK, of the bundle and of the signer
+   certificate. The required files are `SHA256SUMS` and every file
+   it lists. When the tag already has a published release with every required
+   file, the job leaves it as it is. A draft, or a release that lacks a file,
+   gets every file of the new build, is checked again and is then published.
+
+`release-on-push.yml` starts when a CI run on `main` completes. It does its work
+only when a push started that run and the run succeeded, so a release run
+follows every green push to `main`. Each run reconciles all of `main`:
+
+1. It dispatches `release.yml` again for an alpha tag when no published release
+   holds the APK, `SHA256SUMS` and `signer-cert-sha256.txt` fully uploaded, and
+   also `xkey-android-<tag>.aab` when the `release.yml` of that tag publishes
+   one, the tagged commit is at most 14 days old and has a successful CI run on `main`,
+   no release run for the tag is queued or running, and the tag has had fewer
+   than 3 release runs.
+2. It tags, oldest first, every commit after the oldest `v*` tag that has a
+   successful CI push run and no tag, and dispatches `release.yml` for each new
+   tag. It looks for CI runs of the last 14 days at most.
+
+The next version is the highest `v*` tag with PATCH+1 and `-alpha`; the first is
+`v0.1.0-alpha`. After PATCH 999 comes the next MINOR, and after MINOR 99 the
+next MAJOR. A tag that `scripts/release-version.sh` refuses is not created, and
+the run fails. A commit older than one already tagged gets `vX.Y.Z-alpha.N`,
+where N, from 1 to 899, is its distance on `main` from the `vX.Y.Z-alpha` tag.
+When there is no such number (N is over 899 or taken, or the nearest tag is not
+an alpha), the commit stays untagged and the run prints a warning. While `main`
+has no `v*` tag, only the commit whose CI run started the run is tagged. Tags
+are never moved.
+
 ## Main flow
 
 ```mermaid
 sequenceDiagram
-    actor Dev as Developer / CI
+    actor Dev as Developer / release workflow
     participant G as Gradle (app/build.gradle.kts)
     participant P as keystore.properties
     participant E as Environment
-    participant T as assembleRelease / bundleRelease
+    participant T as packageRelease / packageReleaseBundle
 
-    Dev->>G: ./gradlew assembleRelease
+    Dev->>G: ./gradlew assembleRelease bundleRelease -Pxkey.versionName=... -Pxkey.versionCode=...
     G->>P: load if it exists
-    G->>E: XKEY_* for keys the file lacks
+    G->>E: XKEY_* for keys missing or blank in the file
     alt all four credentials present
         G->>G: create signingConfigs "release"
         G->>T: release.signingConfig = release
-        T-->>Dev: signed APK / AAB
+        T->>T: doFirst check(signingConfigured) passes
+        T-->>Dev: APK packaged and signed
+        alt release version set
+            T->>T: doFirst check(versionSet) passes (bundle tasks)
+            T-->>Dev: App Bundle packaged and signed
+        else no release version
+            T-->>Dev: "Release version is not set..." (bundle refused before packaging)
+        end
     else any credential missing or blank
         G->>T: release.signingConfig = null
-        T->>T: doFirst check(signingConfigured) fails
+        T->>T: doFirst check(signingConfigured) fails, before packaging
         T-->>Dev: "Release signing is not configured..." (build fails)
     end
 ```
@@ -69,34 +169,79 @@ sequenceDiagram
 
 | Condition | Outcome |
 |-----------|---------|
-| Any of the four credentials missing or blank in both sources | `assembleRelease` / `bundleRelease` fail in `doFirst` with "Release signing is not configured. Create keystore.properties at the repository root ... or set XKEY_KEYSTORE_FILE, XKEY_KEYSTORE_PASSWORD, XKEY_KEY_ALIAS and XKEY_KEY_PASSWORD in the environment." |
-| Debug builds and other tasks | Unaffected; the guard matches only the two release task names |
+| Any of the four credentials missing or blank in both sources | `packageRelease` / `packageReleaseBundle` (or the lifecycle tasks) fail in `doFirst`, before signing, with "Release signing is not configured. Create keystore.properties at the repository root ... or set XKEY_KEYSTORE_FILE, XKEY_KEYSTORE_PASSWORD, XKEY_KEY_ALIAS and XKEY_KEY_PASSWORD in the environment." |
+| Bundle built without `xkey.versionName` and `xkey.versionCode` | `packageReleaseBundle` / `bundleRelease` fail with "Release version is not set. ..." |
+| Only one version property, a blank one, or a versionCode outside 1..2100000000 | The build fails at configuration with a message naming the value |
+| Debug builds and other tasks | Unaffected; the guard matches only the release task names above |
 | Wrong password or alias, missing keystore file | Left to the Android Gradle Plugin's own signing errors; no project-specific handling |
+| Release workflow: a signing secret is missing | The build step fails before the build with "Missing repository secret <name>: release signing refused, nothing is published" |
+| Release workflow: `XKEY_KEYSTORE_BASE64` does not decode, or decodes to an empty file | The build step fails before the build |
+| Release workflow: `scripts/release-version.sh` gives no version for the tag | The build step fails before the build; nothing is published |
+| Release workflow: the bundletool jar does not match its pinned SHA-256 | The build step fails before the build; nothing is published |
+| Release workflow: `apksigner` fails or prints no signer digest | The build step fails and nothing is published |
+| Release workflow: the App Bundle was not verified | The build step fails with "The App Bundle was not verified", or with the error of `scripts/release-bundle-verify.sh`; nothing is published |
+| Release workflow: the bundle's `versionCode` is not the tag's | The build step fails and names both codes; nothing is published |
+| Release workflow: the bundle's signer is not the APK's | The build step fails and names both digests; nothing is published |
+| Release workflow: the tagged commit has no successful CI run on `main` | The version step fails with "No successful CI run (a push or workflow_dispatch on main) for <sha>; release <tag> refused"; nothing is built |
+| Release workflow: the CI runs cannot be listed | The version step fails with "Could not list the CI runs of <sha>; release <tag> refused"; nothing is built |
+| Release workflow: the tag has more than one release | The publish step fails and names the release ids |
+| Release workflow: a release still lacks a required file after the upload | The publish step fails and the release is not published |
 
 ## Tests
 
 `make release-check` (`scripts/release-check.sh`) makes a one-day PKCS12
 keystore with a random password in `build/release-check/` (ignored by
 `/build/*`, deleted when the script exits), exports the four `XKEY_*`
-variables for it, and runs `assembleRelease`. It then runs
-`apksigner verify --print-certs` (build-tools `ANDROID_BUILD_TOOLS` from
-`scripts/tool-pins.sh` under `ANDROID_HOME`, or `APKSIGNER=`) and fails
+variables for it, and runs `assembleRelease bundleRelease` with the version of
+`RELEASE_CHECK_TAG` (default `v0.1.1-alpha`). It then runs
+`apksigner verify --print-certs`. It takes `apksigner` from the first of these
+that has one: `APKSIGNER=`, the build-tools `ANDROID_BUILD_TOOLS` from
+`scripts/tool-pins.sh` under `ANDROID_HOME` or `ANDROID_SDK_ROOT`, the only
+other installed build-tools with one, then `PATH`. It prints the path and
+version it uses, and fails
 unless the APK has exactly one signer whose certificate SHA-256 digest is
-the throwaway certificate's. It refuses to run while `keystore.properties`
+the throwaway certificate's; and on the bundle `bundletool validate`
+(`BUNDLETOOL=<jar>`, or the jar pinned by `BUNDLETOOL_VERSION` and
+`BUNDLETOOL_SHA256` in `scripts/tool-pins.sh`, fetched into
+`build/release-check-tools/` and checked on every run), `bundletool dump
+manifest` for the tag's versionCode, `jarsigner -verify` (without `-strict`;
+its "jar verified." line is required) and
+`keytool -printcert -jarfile`, which must show exactly one signer, with the
+throwaway certificate. Every entry of the bundle must be signed, all by the
+same signer. The bundle checks are in
+`scripts/release-bundle-verify.sh`, which the release workflow runs too: the
+signer is the first certificate of the one signer's chain; the issuer and
+timestamp certificates after it are ignored, and a certificate whose name
+holds a line break is refused. `make release-check` refuses to run while `keystore.properties`
 exists, since the file would override the throwaway key.
-`RELEASE_CHECK_OMIT=<one XKEY_* name>` leaves that variable unset, so the
+`RELEASE_CHECK_OMIT=<one of the four XKEY_* names>` leaves that variable unset, and
+`RELEASE_CHECK_OMIT=VERSION` leaves out the version properties, so the
 target always fails. The script exits 1 with "release-check: release build
-refused without <VAR>, as the guard requires" when `assembleRelease` exits
-nonzero and its output carries the guard's "Release signing is not
-configured." message, the expected outcome. It exits 2 with
+refused without <VAR>, as the guard requires" when Gradle exits
+nonzero, its output carries the guard's message ("Release signing is not
+configured." or "Release version is not set.") and no release APK or bundle
+was left behind (for `VERSION`, no bundle), the expected outcome. It exits 2 with
 "release-check: GUARD BROKEN: ..." when Gradle succeeds (an unsigned APK) or
-fails for any other reason. `make` itself exits 2 on any failing recipe and
+fails for any other reason, or leaves an artifact it should have refused. `make` itself exits 2 on any failing recipe and
 names the script's status in its `Error 1` / `Error 2` line. Gradle's output
 is kept in `build/release-check/gradle.log`.
 
-No CI workflow on main runs the target, `assembleRelease` or
-`bundleRelease`, or sets the `XKEY_*` variables. `bundleRelease` is not
-verified.
+`make release-workflow-test` (`scripts/tests/release-workflow-test.py`) tests
+the steps of `release.yml` and `release-on-push.yml` offline with stubbed
+tools, including the refusal of a missing secret or an undecodable keystore.
+`ci.yml` runs it.
+
+The build job of `ci.yml` runs `make release-check` in the toolchain image,
+without network, with a throwaway key and no repository secret. It does so on
+pull requests and merge queue runs whose diff touches the release build: the
+release workflows, the `Makefile`, `release-check`, `release-version`,
+`release-bundle-verify`, `scripts/tool-pins.sh`, the Gradle build files or the
+toolchain Dockerfile. A diff that is empty or cannot be read runs it too. The
+runner first downloads the pinned bundletool jar into
+`build/release-check-tools/`, because the container has no network.
+
+On a release tag, `.github/workflows/release.yml` runs `assembleRelease` and
+`bundleRelease` with the signing credentials from the repository secrets.
 
 ## Related features
 

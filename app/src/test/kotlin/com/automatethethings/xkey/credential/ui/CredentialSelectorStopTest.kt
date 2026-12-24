@@ -41,7 +41,7 @@ import org.robolectric.annotation.Config
  * interruption.
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(application = Application::class, sdk = [34])
+@Config(application = Application::class, sdk = [36])
 class CredentialSelectorStopTest {
 
     @Test

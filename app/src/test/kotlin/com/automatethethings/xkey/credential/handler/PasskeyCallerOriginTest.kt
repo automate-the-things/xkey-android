@@ -68,7 +68,7 @@ import org.robolectric.annotation.Config
  * any other caller is refused before anything is signed or generated.
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(application = Application::class, sdk = [34])
+@Config(application = Application::class, sdk = [36])
 class PasskeyCallerOriginTest {
 
     private lateinit var keystoreManager: KeystoreManager

@@ -1,16 +1,18 @@
 # Passkey provider architecture
 
-> **Status: REFERENCE** · Last verified: 2026-11-24
+> **Status: REFERENCE** · Scope: the Android Credential Provider service for passkeys · Last verified: 2026-12-23
 > As-built description of xKey's Android Credential Provider service.
 
 ## Summary
 
 `XKeyCredentialService` is an Android 14 (API 34) `CredentialProviderService`.
-It lets xKey create and use passkeys for browsers and apps, which helps on
-devices without a platform passkey provider, such as GrapheneOS.
+It lets xKey create and use passkeys for the browsers on its allowlist, which
+helps on devices without a platform passkey provider, such as GrapheneOS. An
+app that is not on the allowlist is refused.
 `res/xml/credential_provider_meta.xml` declares one capability,
-`androidx.credentials.TYPE_PUBLIC_KEY_CREDENTIAL`. Every class here is
-`@RequiresApi(34)`.
+`androidx.credentials.TYPE_PUBLIC_KEY_CREDENTIAL`. The service, both handlers,
+`CredentialPendingIntentHelper`, `CredentialSelectorActivity` and
+`CredentialProviderEnableGate` are `@RequiresApi(34)`.
 
 Passkeys are ES256 keys in the Android Keystore. Their metadata is kept in
 the `credential_metadata` table and copied to the `keys` table as a `fido2`
@@ -23,13 +25,14 @@ All paths are under `app/src/main/kotlin/com/automatethethings/xkey/credential/`
 
 | Component | File | Role |
 |-----------|------|------|
-| `XKeyCredentialService` | `XKeyCredentialService.kt` | Answers the begin create and begin get calls through the enable gate; `onClearCredentialStateRequest` does nothing |
+| `XKeyCredentialService` | `XKeyCredentialService.kt` | Answers the begin create and begin get calls through the app seal check and the enable gate; `onClearCredentialStateRequest` only acknowledges the call |
 | `CreateCredentialHandler` | `handler/CreateCredentialHandler.kt` | Begin phase: one `CreateEntry`. Final phase: makes the key, stores metadata, builds the attestation response |
 | `GetCredentialHandler` | `handler/GetCredentialHandler.kt` | Begin phase: matching `PublicKeyCredentialEntry` items. Final phase: signs the assertion |
 | `CredentialPendingIntentHelper` | `handler/CredentialPendingIntentHelper.kt` | Builds the PendingIntents that open `CredentialSelectorActivity` |
-| `BrowserAllowlist` | `handler/BrowserAllowlist.kt` | Privileged browser list passed to `CallingAppInfo.getOrigin` |
+| `CallerOrigin` | `handler/CallerOrigin.kt` | Checks for every ceremony that the caller is a privileged browser whose verified origin fits the RP ID |
+| `BrowserAllowlist` | `handler/BrowserAllowlist.kt` | Privileged browser list that `CallerOrigin` passes to `CallingAppInfo.getOrigin` |
 | `CredentialSelectorActivity` | `ui/CredentialSelectorActivity.kt` | Runs the final phase, the user verification prompt and the result intent |
-| `UvRequirement`, `UserVerificationCompliance` | `UserVerificationCompliance.kt` | Parses `userVerification`, refuses or allows an unverified ceremony, and builds the flag byte |
+| `UvRequirement`, `UserVerificationCompliance` | `UserVerificationCompliance.kt` | Parses `userVerification`, refuses or allows an unverified ceremony, and builds the flag byte. The file also holds `UserVerificationRequiredException` |
 | `RelyingPartyOrigin` | `RelyingPartyOrigin.kt` | Checks that the RP ID fits the caller's verified origin |
 | `PasskeySignCounter` | `PasskeySignCounter.kt` | The one signature counter shared with the phone backend |
 | `CredentialProviderSettingsRepository`, `CredentialProviderEnableGate` | `CredentialProviderSettings.kt` | The enable switch |
@@ -39,27 +42,35 @@ All paths are under `app/src/main/kotlin/com/automatethethings/xkey/credential/`
 
 1. `onBeginCreateCredentialRequest` accepts only a
    `BeginCreatePublicKeyCredentialRequest`. It answers one `CreateEntry` named
-   after the user's display name, described "Create passkey for <rp name>".
+   after the user's display name, or the user name when that is empty, and
+   described "Create passkey for <rp name>".
 2. When the user picks it, `CredentialSelectorActivity` prompts for user
    verification (title "Create xKey Credential"), then calls
-   `handleCreateCredential` with whether the user was verified.
+   `handleCreateCredential` with whether the user was verified. With no
+   authenticator enrolled there is no prompt and the user counts as not
+   verified.
 3. The handler reads `rp`, `user` and `pubKeyCredParams`; a missing member is
    an `InvalidRequestException`. The request must offer ES256 (COSE -7).
-4. If the caller gave no `clientDataHash`, the handler writes
-   `clientDataJSON` itself (see Origin checks).
+4. `CallerOrigin.verify` checks the caller (see Origin checks). A refusal is a
+   `CredentialCreationException`. If the caller gave no `clientDataHash`, the
+   handler then writes `clientDataJSON` itself.
 5. It applies the user verification rule (below). A credential in
    `excludeCredentials` that is stored for the same RP ID fails the request.
-6. It makes a 32-byte random credential id and a Keystore key with
-   `generateKeyWithAuthDuration`. The auth duration follows
+6. It makes a 32-byte random credential id and chooses the auth duration from
    `userVerification`: `required` needs authentication for every use,
    `preferred` allows 5 seconds, `discouraged` binds no authentication. With no
    strong biometric or device credential enrolled the key is never auth-bound.
-   StrongBox is not required for this key.
-7. It inserts the `credential_metadata` row (if that fails, the key is
+7. `EnterprisePolicyGate.checkKeyCreation` must allow the key; a refusal is a
+   `CredentialCreationException`. `generateKeyWithAuthDuration` then makes the
+   Keystore key. It uses StrongBox when the device has it and falls back to
+   the TEE when StrongBox is unavailable. When the enterprise policy requires
+   StrongBox, a key that landed outside it, or whose security level cannot be
+   read, is deleted and the request fails.
+8. It inserts the `credential_metadata` row (if that fails, the key is
    deleted) and a `keys` row with `key_type` `fido2`, `biometricRequired` true
    only when the key really is auth-bound, `exportable` and `shareable` false.
    A failed `keys` insert is logged and ignored.
-8. It audits the registration (`AuditLogger.logFido2Registration`) and answers
+9. It audits the registration (`AuditLogger.logFido2Registration`) and answers
    a `none` attestation: a zero AAGUID, the flags UP, AT and UV (UV only when
    verified), counter 0, the COSE key, the SPKI public key, and `transports`
    `["internal"]`. The key is discoverable when `residentKey` is `required` or
@@ -73,17 +84,29 @@ All paths are under `app/src/main/kotlin/com/automatethethings/xkey/credential/`
    discoverable credentials.
 2. When the user picks one, `CredentialSelectorActivity` calls
    `handleGetCredential` straight away. Any prompt comes from the handler.
-3. The handler loads the credential (`NoCredentialsFoundException` if gone)
-   and refuses a request whose `rpId` differs from the stored one.
-4. It builds `clientDataJSON` itself when the caller gave no hash, as on create.
+3. The handler loads the credential. It is a `NoCredentialsFoundException` when
+   the metadata row is gone, when `KeystoreManager.soleKind` does not find the
+   id in exactly one Keystore namespace, or when `KeyPolicyStore.requireUsable`
+   reports the key as deleted. A missing `rpId`, or one that differs from the
+   stored one, is an `InvalidRequestException`.
+4. `CallerOrigin.verify` checks the caller, as on create; a refusal is a
+   `CredentialAssertionException`. The handler builds `clientDataJSON` itself
+   when the caller gave no hash.
 5. It decides user verification before building authenticator data, because
    the UV bit is signed. Verification happens when the key is auth-bound, or
-   when the RP asks `required` or `preferred` and a biometric is available.
+   when the RP asks `required` or `preferred` and a strong biometric is
+   available. The `keys` row says whether the key is auth-bound; with no
+   readable row it is treated as not auth-bound.
 6. A verified assertion runs in one turn of the prompt queue
-   (`BiometricHelper.inOneTurn`). For a key that is not auth-bound it first
-   shows an explicit prompt, so UV=1 is never claimed for a silent signature.
+   (`BiometricHelper.inOneTurn`), and the signature inside it runs through
+   `KeyPolicyStore.withKeyUseInOneTurn`. A key that needs authentication for
+   every use is unlocked by its own signing prompt. For any other key,
+   including one with the 5-second window, the handler first shows an explicit
+   prompt (title "Sign In"), so UV=1 is never claimed for a silent signature.
+   That prompt accepts the device credential only when the key is auth-bound.
    An unverified assertion uses `signWithoutBiometric`; if the key turns out
-   to be auth-bound the assertion fails instead of signing.
+   to be auth-bound the assertion fails instead of signing. A key deleted in
+   the meantime is a `NoCredentialsFoundException` on both paths.
 7. The counter comes from `PasskeySignCounter.next` inside the signing step.
    The signature covers `authenticatorData || clientDataHash`.
 8. It records use in `keys`, audits the sign-in
@@ -107,25 +130,33 @@ failure.
 
 ## User verification
 
-The selector prompt accepts `BIOMETRIC_STRONG` or `DEVICE_CREDENTIAL`. With
+The create prompt accepts `BIOMETRIC_STRONG` or `DEVICE_CREDENTIAL`. With
 neither enrolled, the ceremony goes on unverified. `UvRequirement.fromJson`
 reads `required` and `discouraged`; anything else is `preferred`.
 
 `UserVerificationCompliance.enforce` fails a ceremony whose RP required
-verification when none took place, while "strict user verification"
-(`BiometricSettingsRepository`) is on. With it off the ceremony goes on with
-UV=0 and a warning in the log. The UV flag always reports what happened.
+verification when none took place, with `UserVerificationRequiredException`,
+while "strict user verification" is on. This is `strictUserVerification` in
+`BiometricSettingsRepository` (DataStore key `strict_user_verification`),
+which is on by default. No settings screen shows it. With it off the ceremony
+goes on with UV=0 and a warning in the log. The UV flag always reports what
+happened.
 
 ## Origin checks
 
+`CallerOrigin.verify` runs for every create and get ceremony, whether or not
+the caller supplied `clientDataHash`. The caller must have an origin that
+`CallingAppInfo.getOrigin(BrowserAllowlist.PRIVILEGED_BROWSERS)` verifies, so
+an app that is not on the browser list is refused.
+`RelyingPartyOrigin.isRpIdValidForOrigin` then requires the RP ID to equal the
+origin's host or be a suffix of it at a dot. Only `https` origins, and
+`http://localhost`, qualify. IPv6 literal hosts do not.
+
 When the caller supplies `clientDataHash`, the browser has written
-`clientDataJSON` and the handler signs over that hash. When it does not, the
-handler builds `clientDataJSON` (`type`, `challenge`, `origin`,
-`crossOrigin` false). The origin must come from
-`CallingAppInfo.getOrigin(BrowserAllowlist.PRIVILEGED_BROWSERS)`; a caller with
-no verified origin is refused. `RelyingPartyOrigin.isRpIdValidForOrigin` then
-requires the RP ID to equal the origin's host or be a suffix of it. Only
-`https` origins, and `http://localhost`, qualify.
+`clientDataJSON`, and an assertion is signed over that hash. When it does not,
+the handler builds `clientDataJSON` (`type`, `challenge`, `origin`,
+`crossOrigin` false) with the verified origin. On create the `none`
+attestation carries no signature, so a supplied hash is not used.
 
 `BrowserAllowlist` lists Chrome (stable, beta, dev, canary), Firefox (release,
 beta, Fenix nightly), Samsung Internet, Microsoft Edge and Vanadium, each with
@@ -135,35 +166,43 @@ its SHA-256 signing certificate fingerprint.
 
 `PasskeySignCounter.next(credentialId)` holds a per-credential mutex shared
 across the process. It reads `credential_metadata.sign_count` and
-`keys.sign_count`, writes max + 1 to both and returns it. The phone backend
-uses the same counter, so the relying party sees one count that rises
+`keys.sign_count`, writes max + 1 and the last-used time to both and returns
+the count. A table with no row for the credential is left alone. The phone
+backend and the BLE security key use the same counter, so the relying party sees one count that rises
 whichever path signed. The counter advances before signing, so a failed
 signature leaves a gap but never reuses a value. If the count cannot be
 stored, the assertion fails before anything is signed.
 
 ## The enable switch
 
-Settings > Passkey provider stores `credential_provider_enabled` in the
-`credential_provider_settings` DataStore
-(`CredentialProviderSettingsRepository`). It is off when nothing is stored.
-The user turns it on in xKey, then selects xKey in the system credential
-provider settings.
+Settings > Platform Passkey Provider stores `credential_provider_enabled` in
+the `credential_provider_settings` DataStore
+(`CredentialProviderSettingsRepository`). The row is shown on API 34 and later.
+The switch is off when nothing is stored. Turning it on opens the system
+credential provider settings (`openSystemCredentialSettings`), where the user
+selects xKey.
 
 The service reads the switch before every begin request through
 `CredentialProviderEnableGate`. While it is off, both begin calls answer an
 empty response and the handlers are not called, so the system picker shows no
-xKey entry and the final phase cannot be reached. Turning it back on takes
+xKey entry and no new final phase starts. Turning it back on takes
 effect on the next request. Stored passkeys are kept either way.
+
+While the app is sealed (`AppSeal.sealedForRequest`), both begin calls answer
+an empty response before the switch is read. `CredentialSelectorActivity` is
+exempt from the app lock screen (`AppLockGate`).
 
 ## Tables
 
-The passkey tables are in the Room schema of `XKeyDatabase.kt`, version 13.
+The passkey tables are in the Room schema of `XKeyDatabase.kt`, version 16.
 The full schema and migration history are in
 [hardware-backed-keys](../hardware-backed-keys/architecture.md#migration-history).
 
 ### `credential_metadata` (`CredentialMetadataEntity`)
 
-The table the provider reads. New passkeys are also written to `keys`.
+The table the provider finds passkeys in. New passkeys are also written to
+`keys`, which the get flow reads for the key's authentication policy. Passkeys
+made over BLE (`AndroidFidoCredentialBackend`) are written to both tables too.
 
 | Column | Type | Notes |
 |--------|------|-------|
@@ -197,5 +236,9 @@ false and 0).
 
 ## Tests
 
-- Unit (`app/src/test`): `CredentialProviderEnableGateTest`, `CredentialProviderErrorsTest`, `CredentialsLibraryUpgradeTest`, `CredentialSelectorRotationTest`, `PasskeySignCounterTest`, `PasskeySignCounterHandlerTest`, `CredentialMetadataEntityTest`.
-- Instrumented (`app/src/androidTest`): `CreateCredentialHandlerTest`, `GetCredentialHandlerTest`, `CredentialHandlerResidueTest`, `CredentialProviderSettingsRepositoryTest`, `CredentialSelectorActivityTest`, `WebAuthnE2ETest` (drives the system picker and turns the switch on in its setup).
+- Unit (`app/src/test`):
+  - Service, settings and errors: `XKeyCredentialServiceTest`, `XKeyCredentialServiceSealTest`, `CredentialProviderEnableGateTest`, `CredentialProviderSettingsUnitTest`, `CredentialProviderErrorsTest`, `CredentialsLibraryUpgradeTest`.
+  - Ceremonies: `PasskeyCallerOriginTest`, `RelyingPartyOriginTest`, `BrowserAllowlistTest`, `UserVerificationComplianceTest`, `PasskeyTimeWindowUvTest`, `AttestationObjectCborLengthTest`, `CredentialPendingIntentHelperTest`.
+  - Counter and storage: `PasskeySignCounterTest`, `PasskeySignCounterHandlerTest`, `AssertionSignCountTest`, `CredentialMetadataEntityTest`.
+  - Activity: `CredentialSelectorRotationTest`, `CredentialSelectorStopTest`.
+- Instrumented (`app/src/androidTest`): `CreateCredentialHandlerTest`, `GetCredentialHandlerTest`, `CredentialHandlerResidueTest`, `CredentialProviderSettingsRepositoryTest`, `CredentialSelectorErrorPathTest`, `CredentialSelectorActivityTest`, `WebAuthnE2ETest` (drives the system picker and turns the switch on in its setup).

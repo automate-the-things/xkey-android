@@ -107,7 +107,11 @@ class MainActivity : AppCompatActivity() {
     private var gattService: XKeyGattService? = null
     private var serviceBound = false
 
-    // An attached USB accessory that arrived before the service was bound
+    // True from the bind request, before the connection arrives, to the unbind
+    private var bindRequested = false
+
+    // An attached USB accessory that arrived before the service was bound; it
+    // survives a recreation in the saved state
     private var waitingUsbAccessory: UsbAccessory? = null
 
     // The Sync Now card's running sync, if any
@@ -174,6 +178,11 @@ class MainActivity : AppCompatActivity() {
 
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
+        // The app bar reaches behind the status bar and is near-white in the light
+        // theme, whose status bar icons are white: keep the theme's colour there.
+        binding.appBarLayout.setStatusBarForegroundColor(
+            UIHelpers.resolveThemeColor(this, android.R.attr.statusBarColor)
+        )
         // The theme has no window action bar: the toolbar is the action bar, so
         // the options menu (Lock, Seal xKey) has an on-screen anchor.
         setSupportActionBar(binding.toolbar)
@@ -190,8 +199,14 @@ class MainActivity : AppCompatActivity() {
             startGattService()
         }
 
-        // Handle USB accessory attached intent
-        handleUsbAccessoryIntent(intent)
+        if (savedInstanceState == null) {
+            // Handle USB accessory attached intent
+            handleUsbAccessoryIntent(intent)
+        } else {
+            // A recreated activity gets its launch intent again, but handled it
+            // before: only an accessory that still waited is left to forward.
+            restoreWaitingUsbAccessory(savedInstanceState)
+        }
 
         // Check battery optimization after a delay
         binding.root.postDelayed({
@@ -202,6 +217,11 @@ class MainActivity : AppCompatActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         handleUsbAccessoryIntent(intent)
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        waitingUsbAccessory?.let { outState.putParcelable(STATE_WAITING_USB_ACCESSORY, it) }
     }
 
     override fun onCreateOptionsMenu(menu: Menu): Boolean {
@@ -259,17 +279,28 @@ class MainActivity : AppCompatActivity() {
                 if (service != null) {
                     service.onUsbAccessoryAttached(accessory)
                 } else {
-                    waitingUsbAccessory = accessory
-                    startGattService()
+                    awaitServiceFor(accessory)
                 }
             }
         }
     }
 
+    /** Lets the accessory that waited when the state was [saved], if any, wait on. */
+    private fun restoreWaitingUsbAccessory(saved: Bundle) {
+        @Suppress("DEPRECATION")
+        val accessory = saved.getParcelable<UsbAccessory>(STATE_WAITING_USB_ACCESSORY) ?: return
+        awaitServiceFor(accessory)
+    }
+
+    /** Keeps [accessory] until the service, started and bound here, is there to take it. */
+    private fun awaitServiceFor(accessory: UsbAccessory) {
+        waitingUsbAccessory = accessory
+        startGattService()
+    }
+
     /**
      * Forwards the accessory that waited for the service, once. It may be gone
-     * by now, and a recreated activity sees its old attach intent again, so only
-     * an accessory that is still attached is forwarded.
+     * by now, so only an accessory that is still attached is forwarded.
      */
     private fun forwardWaitingUsbAccessory() {
         val accessory = waitingUsbAccessory ?: return
@@ -795,10 +826,23 @@ class MainActivity : AppCompatActivity() {
         pulseAnimator?.cancel()
         stopConnectionDurationUpdater()
 
-        if (serviceBound) {
+        // A connection that still arrives finds nothing to forward: the saved
+        // state holds the accessory for the next activity.
+        waitingUsbAccessory = null
+        unbindGattService()
+    }
+
+    /**
+     * Takes back the bind request, whether or not the connection has arrived.
+     * One unbind covers every bind with [serviceConnection], and an unbind
+     * without a bind throws, so it runs at most once.
+     */
+    private fun unbindGattService() {
+        if (bindRequested) {
+            bindRequested = false
             unbindService(serviceConnection)
-            serviceBound = false
         }
+        serviceBound = false
     }
 
     /**
@@ -835,6 +879,7 @@ class MainActivity : AppCompatActivity() {
             startService(intent)
         }
 
+        bindRequested = true
         bindService(intent, serviceConnection, Context.BIND_AUTO_CREATE)
         AuditLogger.logServiceStarted()
     }
@@ -845,10 +890,7 @@ class MainActivity : AppCompatActivity() {
     private fun stopGattService() {
         gattService?.stopAdvertising()
 
-        if (serviceBound) {
-            unbindService(serviceConnection)
-            serviceBound = false
-        }
+        unbindGattService()
 
         stopService(Intent(this, XKeyGattService::class.java))
         gattService = null
@@ -874,6 +916,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     companion object {
+        /** Saved state key of the USB accessory that waits for the service. */
+        private const val STATE_WAITING_USB_ACCESSORY = "waiting_usb_accessory"
+
         /** The clock the Recent Activity times are measured against; tests replace it. */
         @VisibleForTesting
         internal var recentActivityClock: Clock = Clock.systemDefaultZone()

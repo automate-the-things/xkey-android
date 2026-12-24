@@ -2,6 +2,7 @@
 
 import base64
 import calendar
+import hashlib
 import os
 from pathlib import Path
 import re
@@ -15,6 +16,8 @@ import unittest
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOWS = ROOT / ".github/workflows"
 SECRETS = ("XKEY_KEYSTORE_BASE64", "XKEY_KEYSTORE_PASSWORD", "XKEY_KEY_ALIAS", "XKEY_KEY_PASSWORD")
+VERSION_SCRIPT = ROOT / "scripts/release-version.sh"
+BUNDLETOOL_FIXTURE = b"bundletool fixture"
 # Git in the fixtures must not read the agent's config (signing, hooks).
 GIT_ENV = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1",
                GIT_AUTHOR_NAME="fixture", GIT_AUTHOR_EMAIL="fixture@example.com",
@@ -164,13 +167,33 @@ class ReleaseWorkflowTest(unittest.TestCase):
         return env
 
     def build_fixture(self, tmp):
-        for sub in ("bin", "runner", "src"):
+        for sub in ("bin", "runner", "src", "src/scripts"):
             (Path(tmp) / sub).mkdir()
+        scripts = Path(tmp) / "src/scripts"
+        version = scripts / "release-version.sh"
+        version.write_text((ROOT / "scripts/release-version.sh").read_text())
+        version.chmod(0o755)
+        # The pin is the fixture jar's digest; BUNDLETOOL_TEXT changes what curl fetches.
+        pin = hashlib.sha256(BUNDLETOOL_FIXTURE).hexdigest()
+        (scripts / "tool-pins.sh").write_text(f"BUNDLETOOL_VERSION=1.18.3\nBUNDLETOOL_SHA256={pin}\n")
+        stub(Path(tmp) / "bin/curl",
+             'while (( $# )); do if [[ "$1" == -o ]]; then out=$2; fi; shift; done\n'
+             f'printf "%s" "${{BUNDLETOOL_TEXT-{BUNDLETOOL_FIXTURE.decode()}}}" > "$out"\n')
         stub(Path(tmp) / "bin/make", 'touch "$RUNNER_TEMP/make-called"\necho image-fixture\n')
+        # The container builds both packages and verifies the bundle; the stub
+        # records its arguments and the versionCode it was given.
         stub(Path(tmp) / "bin/docker",
+             'printf "%s\\n" "$*" > "$RUNNER_TEMP/docker-args"\n'
+             'printf "%s" "$XKEY_VERSION_NAME $XKEY_VERSION_CODE" > "$RUNNER_TEMP/docker-version"\n'
              'out=app/build/outputs/apk/release\nmkdir -p "$out"\n'
              'printf "signed APK fixture" > "$out/app-release.apk"\n'
-             'printf "%s\\n" "$CERTS_TEXT" > "$out/apksigner-certs.txt"\n')
+             'printf "%s\\n" "$CERTS_TEXT" > "$out/apksigner-certs.txt"\n'
+             'bundle=app/build/outputs/bundle/release\nmkdir -p "$bundle"\n'
+             'printf "signed AAB fixture" > "$bundle/app-release.aab"\n'
+             'if [[ "${BUNDLE_VERIFIED:-1}" == 1 ]]; then\n'
+             '  printf "versionCode=%s\\nsigner=%s\\n" "${BUNDLE_CODE-$XKEY_VERSION_CODE}" "$BUNDLE_SIGNER"'
+             ' > "$bundle/bundle-verify.txt"\n'
+             'fi\n')
 
     def test_signing_refuses_missing_or_invalid_keystore(self):
         script = step_script(self.workflow, "Build and verify signed release APK")
@@ -205,22 +228,68 @@ class ReleaseWorkflowTest(unittest.TestCase):
             with self.subTest(certs=certs), tempfile.TemporaryDirectory() as tmp:
                 self.build_fixture(tmp)
                 runner = Path(tmp) / "runner"
-                result = run_bash(script, cwd=f"{tmp}/src", env=self.build_env(tmp, CERTS_TEXT=certs))
+                result = run_bash(script, cwd=f"{tmp}/src",
+                                  env=self.build_env(tmp, CERTS_TEXT=certs, BUNDLE_SIGNER=digest))
                 self.assertEqual(list(runner.glob("xkey-release.*")), [])
                 if succeeds:
                     self.assertEqual(result.returncode, 0, result.stderr)
                     release = runner / "release"
                     self.assertEqual((release / "signer-cert-sha256.txt").read_text(), digest + "\n")
                     self.assertEqual((release / "xkey-android-v0.1.1-alpha.apk").read_bytes(), b"signed APK fixture")
+                    self.assertEqual((release / "xkey-android-v0.1.1-alpha.aab").read_bytes(), b"signed AAB fixture")
                     check = subprocess.run(["sha256sum", "-c", "SHA256SUMS"], cwd=release,
                                            capture_output=True, text=True, timeout=10)
                     self.assertEqual(check.returncode, 0, check.stdout)
                     self.assertIn("signer-cert-sha256.txt: OK", check.stdout)
                     self.assertIn("xkey-android-v0.1.1-alpha.apk: OK", check.stdout)
+                    self.assertIn("xkey-android-v0.1.1-alpha.aab: OK", check.stdout)
                 else:
                     self.assertNotEqual(result.returncode, 0)
                     self.assertIn("no signer certificate sha-256 digest", result.stderr.lower())
                     self.assertFalse((runner / "release").exists())
+
+    def test_bundle_is_built_from_the_tag_and_verified(self):
+        script = step_script(self.workflow, "Build and verify signed release APK")
+        self.assertIn("assembleRelease bundleRelease", script)
+        self.assertIn('-Pxkey.versionName="$XKEY_VERSION_NAME" -Pxkey.versionCode="$XKEY_VERSION_CODE"', script)
+        self.assertIn("scripts/release-bundle-verify.sh app/build/outputs/bundle/release/app-release.aab"
+                      " /run/bundletool.jar", script)
+        digest = "0123456789abcdef" * 4
+        certs = f"Signer #1 certificate SHA-256 digest: {digest}"
+        # (overrides, error or None): v0.1.1-alpha is versionCode 1001000.
+        cases = [
+            ({}, None),
+            ({"BUNDLE_CODE": "1001001"}, "App Bundle versionCode '1001001' is not 1001000"),
+            ({"BUNDLE_CODE": ""}, "App Bundle versionCode '' is not 1001000"),
+            ({"BUNDLE_SIGNER": "f" * 64}, "is not the APK signer"),
+            ({"BUNDLE_VERIFIED": "0"}, "App Bundle was not verified"),
+            ({"BUNDLETOOL_TEXT": "tampered"}, "does not match its pinned SHA-256"),
+            ({"TAG": "v0.1.1-alpha.900"}, "Cannot derive versionName/versionCode from release tag v0.1.1-alpha.900"),
+        ]
+        for overrides, error in cases:
+            with self.subTest(overrides=overrides), tempfile.TemporaryDirectory() as tmp:
+                self.build_fixture(tmp)
+                runner = Path(tmp) / "runner"
+                env = self.build_env(tmp, CERTS_TEXT=certs, BUNDLE_SIGNER=digest)
+                env.update(overrides)
+                result = run_bash(script, cwd=f"{tmp}/src", env=env)
+                self.assertEqual(list(runner.glob("xkey-release.*")), [])
+                if error is None:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual((runner / "docker-version").read_text(), "0.1.1-alpha 1001000")
+                    args = (runner / "docker-args").read_text()
+                    self.assertIn("--env XKEY_VERSION_NAME --env XKEY_VERSION_CODE", args)
+                    self.assertRegex(args, r"type=bind,src=\S+/bundletool-all-1\.18\.3\.jar,"
+                                           r"dst=/run/bundletool\.jar,readonly")
+                    self.assertTrue((runner / "release/xkey-android-v0.1.1-alpha.aab").exists())
+                else:
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(error, result.stderr)
+                    self.assertIn("nothing is published", result.stderr)
+                    self.assertFalse((runner / "release").exists())
+                    if overrides.keys() & {"BUNDLETOOL_TEXT", "TAG"}:
+                        # Refused before the toolchain build and the keystore.
+                        self.assertFalse((runner / "make-called").exists())
 
     def test_publish_checks_assets_and_tag(self):
         script = step_script(self.workflow, "Publish APK and checksums")
@@ -230,6 +299,7 @@ class ReleaseWorkflowTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             work = Path(tmp)
             apk = work / f"xkey-android-{tag}.apk"
+            aab = work / f"xkey-android-{tag}.aab"
             signer = work / "signer-cert-sha256.txt"
             log = work / "gh.log"
             stub(work / "gh", 'printf "%s\\n" "$*" >> "$GH_LOG"\n'
@@ -245,15 +315,19 @@ class ReleaseWorkflowTest(unittest.TestCase):
                 ("refs/tags/v9.9.9-alpha", sha, True, digest, False),
                 (f"refs/tags/{tag}", sha, False, digest, False),
                 (f"refs/tags/{tag}", sha, True, "", False),
+                (f"refs/tags/{tag}", sha, "aab", digest, False),
             ]
             for ref, target, intact, signer_text, succeeds in cases:
                 with self.subTest(ref=ref, target=target, intact=intact, signer=signer_text):
                     apk.write_bytes(b"signed APK fixture")
+                    aab.write_bytes(b"signed AAB fixture")
                     signer.write_text(signer_text + "\n")
                     with (work / "SHA256SUMS").open("w") as checksums:
-                        subprocess.run(["sha256sum", apk.name, signer.name], cwd=work, check=True,
+                        subprocess.run(["sha256sum", apk.name, aab.name, signer.name], cwd=work, check=True,
                                        timeout=10, stdout=checksums)
-                    if not intact:
+                    if intact == "aab":
+                        aab.write_bytes(b"corrupted")
+                    elif not intact:
                         apk.write_bytes(b"corrupted")
                     log.write_text("")
                     result = run_bash(script, cwd=work, env=dict(env, GITHUB_REF=ref, TAG_SHA=target))
@@ -262,20 +336,23 @@ class ReleaseWorkflowTest(unittest.TestCase):
                     self.assertEqual("release create" in calls, succeeds)
                     self.assertNotIn("--method", calls)
                     if succeeds:
-                        self.assertIn(f"release create {tag} {apk.name} SHA256SUMS signer-cert-sha256.txt", calls)
+                        self.assertIn(f"release create {tag} {apk.name} {aab.name} SHA256SUMS signer-cert-sha256.txt",
+                                      calls)
                         self.assertIn("--verify-tag --prerelease", calls)
                         self.assertIn(f"Signer certificate SHA-256: {digest}", calls)
                         apk_sha = subprocess.run(["sha256sum", apk.name], cwd=work, capture_output=True,
                                                  text=True, check=True, timeout=10).stdout.split()[0]
                         self.assertIn(f"APK SHA-256: {apk_sha}", calls)
-                    if not intact or ref != f"refs/tags/{tag}":
+                        aab_sha = hashlib.sha256(aab.read_bytes()).hexdigest()
+                        self.assertIn(f"AAB SHA-256: {aab_sha}", calls)
+                    if intact is not True or ref != f"refs/tags/{tag}":
                         self.assertEqual(calls, "")
 
 
 class ReleasePublishExistingTest(unittest.TestCase):
     TAG = "v0.1.0-alpha.42"
     SHA = "a" * 40
-    ASSETS = (f"xkey-android-{TAG}.apk", "signer-cert-sha256.txt", "SHA256SUMS")
+    ASSETS = (f"xkey-android-{TAG}.apk", f"xkey-android-{TAG}.aab", "signer-cert-sha256.txt", "SHA256SUMS")
 
     def publish(self, releases, assets=(), uploaded=(), extra=(), **overrides):
         """Run the publish step against a stubbed gh; returns (result, gh release calls).
@@ -287,7 +364,7 @@ class ReleasePublishExistingTest(unittest.TestCase):
             work, fix = Path(tmp) / "release", Path(tmp) / "fix"
             work.mkdir()
             fix.mkdir()
-            names = [self.ASSETS[0], self.ASSETS[1], *extra]
+            names = [*self.ASSETS[:-1], *extra]
             for name in names:
                 (work / name).write_text("c" * 64 + "\n")
             with (work / "SHA256SUMS").open("w") as checksums:
@@ -328,7 +405,7 @@ class ReleasePublishExistingTest(unittest.TestCase):
         self.assertEqual(sorted(words[3:words.index("--clobber")]), sorted(assets))
         self.assertIn("--repo org/xkey-android", upload)
         self.assertIn(f"release edit {self.TAG} --repo org/xkey-android --draft=false --prerelease --verify-tag "
-                      f"--title {self.TAG} --notes Signed alpha APK for commit {self.SHA}.", edit)
+                      f"--title {self.TAG} --notes Signed alpha APK and Android App Bundle for commit {self.SHA}.", edit)
 
     def test_no_release_is_created(self):
         for releases in ([], ["v0.1.0-alpha 7 false", "v0.1.0-alpha.4 8 true"]):
@@ -336,6 +413,7 @@ class ReleasePublishExistingTest(unittest.TestCase):
                 result, calls = self.publish(releases)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual([c.split()[1] for c in calls], ["create"])
+                self.assertIn(f"xkey-android-{self.TAG}.aab", calls[0].split(" --", 1)[0].split())
                 self.assertEqual(self.listings, 1)
 
     def test_complete_published_release_is_left_alone(self):
@@ -348,7 +426,8 @@ class ReleasePublishExistingTest(unittest.TestCase):
         cases = [
             ("draft with all assets", "true", self.held(*self.ASSETS)),
             ("empty draft", "true", []),
-            ("published without SHA256SUMS", "false", self.held(*self.ASSETS[:2])),
+            ("published without SHA256SUMS", "false", self.held(*self.ASSETS[:-1])),
+            ("published without the App Bundle", "false", self.held(self.ASSETS[0], *self.ASSETS[2:])),
             ("published, APK not uploaded", "false",
              self.held(self.ASSETS[0], state="starter") + self.held(*self.ASSETS[1:])),
         ]
@@ -358,10 +437,10 @@ class ReleasePublishExistingTest(unittest.TestCase):
                 self.assert_completed(result, calls, self.ASSETS)
 
     def test_every_file_in_the_checksums_is_required(self):
-        bundle = f"xkey-android-{self.TAG}.aab"
-        assets = (*self.ASSETS, bundle)
+        further = f"xkey-android-{self.TAG}.extra"
+        assets = (*self.ASSETS, further)
         result, calls = self.publish([f"{self.TAG} 7 false"], self.held(*self.ASSETS), self.held(*assets),
-                                     extra=[bundle])
+                                     extra=[further])
         self.assert_completed(result, calls, assets)
 
     def test_upload_that_leaves_an_asset_missing_is_not_published(self):
@@ -425,10 +504,11 @@ class ReleaseOnPushTest(unittest.TestCase):
 
     REPO = "org/xkey-android"
 
-    def git_repo(self, tmp, commits, ages=None):
+    def git_repo(self, tmp, commits, ages=None, release_yml=None):
         """commits: one list of tags per commit, oldest first; origin/main is the last.
 
-        ages: how many days ago each commit was made (default: now)."""
+        ages: how many days ago each commit was made (default: now).
+        release_yml: the release.yml text to commit, by commit index (default: empty commits)."""
         repo = Path(tmp) / "repo"
         repo.mkdir()
 
@@ -440,6 +520,11 @@ class ReleaseOnPushTest(unittest.TestCase):
         shas = []
         for i, tags in enumerate(commits):
             when = int(time.time() - (ages[i] if ages else 0) * 86400)
+            if release_yml and i in release_yml:
+                path = repo / ".github/workflows/release.yml"
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(release_yml[i])
+                git("add", ".github/workflows/release.yml")
             git("commit", "-q", "--allow-empty", "-m", f"c{i}", GIT_COMMITTER_DATE=f"@{when} +0000")
             shas.append(git("rev-parse", "HEAD"))
             for tag in tags:
@@ -453,6 +538,9 @@ class ReleaseOnPushTest(unittest.TestCase):
         ci_runs answers the listing of green pushes, ci_proof the query for one head_sha."""
         fix = Path(tmp) / "fix"
         fix.mkdir(exist_ok=True)
+        # The job runs in a checkout of main, which holds the versionCode script.
+        (repo / "scripts").mkdir(exist_ok=True)
+        (repo / "scripts/release-version.sh").write_text(VERSION_SCRIPT.read_text())
         (fix / "ci-runs").write_text("".join(f"{line}\n" for line in ci_runs))
         (fix / "releases").write_text("".join(f"{line}\n" for line in releases))
         (fix / "ci-proof").write_text("".join(f"{line}\n" for line in ci_proof))
@@ -487,10 +575,13 @@ class ReleaseOnPushTest(unittest.TestCase):
         return f"ref=refs/tags/{tag} -f sha={sha}"
 
     @staticmethod
-    def published(*tags, draft="false", state="uploaded"):
-        """The release listing: one line per asset, `tag draft asset-state asset-name`."""
+    def published(*tags, draft="false", state="uploaded", bundle=False):
+        """The release listing: one line per asset, `tag draft asset-state asset-name`.
+
+        bundle: list the App Bundle too, last."""
         return [f"{t} {draft} {state} {name}" for t in tags
-                for name in (f"xkey-android-{t}.apk", "SHA256SUMS", "signer-cert-sha256.txt")]
+                for name in (f"xkey-android-{t}.apk", "SHA256SUMS", "signer-cert-sha256.txt",
+                             *([f"xkey-android-{t}.aab"] if bundle else []))]
 
     def test_version_bump(self):
         cases = [
@@ -522,6 +613,36 @@ class ReleaseOnPushTest(unittest.TestCase):
                     self.assertEqual(self.posts(calls), [self.post(expected, head)])
                     self.assertEqual(self.dispatches(calls), [expected])
                     self.assertIn(f"workflow run release.yml --repo {self.REPO} --ref {expected}", calls)
+
+    def version_code(self, tag):
+        result = subprocess.run(["bash", str(VERSION_SCRIPT), tag], capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return int(re.search(r"(?m)^versionCode=(\d+)$", result.stdout)[1])
+
+    def test_version_rolls_over_at_the_version_code_limits(self):
+        cases = [
+            ("v0.1.998-alpha", "v0.1.999-alpha"),
+            ("v0.1.999-alpha", "v0.2.0-alpha"),
+            ("v0.1.999", "v0.2.0-alpha"),
+            ("v0.99.998-alpha", "v0.99.999-alpha"),
+            ("v0.99.999-alpha", "v1.0.0-alpha"),
+            ("v20.99.999-alpha", None),
+        ]
+        for old, expected in cases:
+            with self.subTest(old=old), tempfile.TemporaryDirectory() as tmp:
+                repo, (_, head), git = self.git_repo(tmp, [[old], []])
+                result, calls = self.reconcile(tmp, repo, head, ci_runs=[f"{head} success push main"],
+                                               releases=self.published(old))
+                if expected is None:
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertEqual(self.posts(calls) + self.dispatches(calls), [])
+                    self.assertEqual(git("tag", "--list"), old)
+                    self.assertIn(f"No release tag can follow {old}", result.stderr)
+                    continue
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(self.posts(calls), [self.post(expected, head)])
+                self.assertEqual(self.dispatches(calls), [expected])
+                self.assertGreater(self.version_code(expected), self.version_code(old))
 
     def test_version_refuses_bad_head_sha(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -697,6 +818,31 @@ class ReleaseOnPushTest(unittest.TestCase):
                 if name == "resume limit":
                     self.assertIn("::warning::Tag v0.1.1-alpha is unpublished after 3", result.stdout)
 
+    def test_resume_requires_the_bundle_only_of_a_tag_that_builds_one(self):
+        tag = "v0.1.1-alpha"
+        # The real file, so that renaming the bundle there fails this test.
+        real = (WORKFLOWS / "release.yml").read_text()
+        without = real.replace(".aab", ".other")
+        three, four = self.published(tag), self.published(tag, bundle=True)
+        cases = [
+            ("bundle missing", real, three, True),
+            ("bundle not uploaded", real, three + self.published(tag, state="starter", bundle=True)[3:], True),
+            ("all four published", real, four, False),
+            ("no release.yml at the tag", None, three, False),
+            ("release.yml without a bundle", without, three, False),
+        ]
+        for name, release_yml, releases, resumes in cases:
+            with self.subTest(name), tempfile.TemporaryDirectory() as tmp:
+                # The newest commit builds a bundle: only the tag's own file counts.
+                files = {2: real} if release_yml is None else {1: release_yml, 2: real + "\n"}
+                repo, shas, _ = self.git_repo(tmp, [["v0.1.0-alpha"], [tag], ["v0.1.2-alpha"]], release_yml=files)
+                result, calls = self.reconcile(
+                    tmp, repo, shas[2], ci_runs=[f"{s} success push main" for s in shas],
+                    releases=self.published("v0.1.0-alpha") + releases + self.published("v0.1.2-alpha", bundle=True))
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(self.posts(calls), [])
+                self.assertEqual(self.dispatches(calls), [tag] if resumes else [])
+
     def test_resume_needs_ci_proof_for_the_tagged_commit(self):
         cases = [
             ("no run", "", "0", False),
@@ -869,6 +1015,11 @@ class CiReleaseCheckTest(unittest.TestCase):
             (".github/workflows/release-on-push.yml", True),
             ("Makefile", True),
             ("scripts/release-check.sh", True),
+            ("scripts/release-version.sh", True),
+            ("scripts/release-bundle-verify.sh", True),
+            ("scripts/tool-pins.sh", True),
+            ("scripts/release-version-test.sh", False),
+            ("scripts/release-bundle-verify-test.sh", False),
             ("app/build.gradle.kts", True),
             ("build.gradle.kts", True),
             ("settings.gradle.kts", True),
@@ -896,9 +1047,32 @@ class CiReleaseCheckTest(unittest.TestCase):
         self.assertNotIn("secrets.", step)
         self.assertNotIn("XKEY_", step)
 
+    def test_bundletool_is_fetched_before_release_check(self):
+        build = self.workflow.split("\n  build:\n", 1)[1].split("\n  unit-tests:\n", 1)[0]
+        before, check = build.split("      - name: make release-check\n", 1)
+        self.assertIn("      - name: Fetch the pinned bundletool\n", before)
+        fetch = before.split("      - name: Fetch the pinned bundletool\n", 1)[1].split("\n\n", 1)[0]
+        condition = re.compile(r"^        if: .+$", re.M)
+        self.assertEqual(condition.search(fetch).group(0), condition.search(check).group(0))
+        self.assertNotIn("secrets.", fetch)
+        self.assertNotIn("XKEY_", fetch)
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            (repo / "scripts").mkdir()
+            (repo / "scripts/tool-pins.sh").write_text("BUNDLETOOL_VERSION=9.8.7\nBUNDLETOOL_SHA256=pinned\n")
+            (repo / "build/docker/devcontainer").mkdir(parents=True)
+            stub(repo / "build/docker/devcontainer/fetch.sh", 'printf "%s\\n" "$@" > fetched\necho jar > "$2"\n')
+            result = run_bash(step_script(build, "Fetch the pinned bundletool"), cwd=repo)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual((repo / "fetched").read_text().splitlines(), [
+                "https://github.com/google/bundletool/releases/download/9.8.7/bundletool-all-9.8.7.jar",
+                "build/release-check-tools/bundletool-all-9.8.7.jar",
+                "pinned",
+            ])
+
 
 class ReleaseCheckApksignerTest(unittest.TestCase):
-    """scripts/release-check.sh against stub SDK trees: the apksigner lookup order and its failures."""
+    """scripts/release-check.sh against stub SDK trees: the apksigner lookup order, its failures and the bundle's refusals."""
 
     KEYTOOL = textwrap.dedent("""\
         mode=$1; shift
@@ -908,7 +1082,17 @@ class ReleaseCheckApksignerTest(unittest.TestCase):
         done
         case $mode in -genkeypair) echo store > "$ks" ;; -exportcert) echo cert > "$file" ;; esac
         """)
-    GRADLE = "mkdir -p app/build/outputs/apk/release\necho apk > app/build/outputs/apk/release/app-release.apk\n"
+    GRADLE = textwrap.dedent("""\
+        mkdir -p app/build/outputs/apk/release app/build/outputs/bundle/release
+        echo apk > app/build/outputs/apk/release/app-release.apk
+        echo aab > app/build/outputs/bundle/release/app-release.aab
+        """)
+    # The code of the script's default tag, v0.1.1-alpha. The real verifier is
+    # covered by scripts/release-bundle-verify-test.sh.
+    BUNDLE_VERIFY = textwrap.dedent("""\
+        echo versionCode=1001000
+        echo "signer=$(sha256sum build/release-check/throwaway.der | cut -d' ' -f1)"
+        """)
     APKSIGNER = textwrap.dedent("""\
         if [ "$1" = --version ]; then echo 0.9; exit 0; fi
         echo "Signer #1 certificate SHA-256 digest: $(sha256sum build/release-check/throwaway.der | cut -d' ' -f1)"
@@ -921,12 +1105,18 @@ class ReleaseCheckApksignerTest(unittest.TestCase):
         self.addCleanup(subprocess.run, ["rm", "-rf", str(self.tmp)], check=False)
         scripts = self.tmp / "repo/scripts"
         scripts.mkdir(parents=True)
-        for name in ("release-check.sh", "tool-pins.sh"):
+        for name in ("release-check.sh", "release-version.sh", "tool-pins.sh"):
             (scripts / name).write_text((ROOT / "scripts" / name).read_text())
-        (scripts / "release-check.sh").chmod(0o755)
+        for name in ("release-check.sh", "release-version.sh"):
+            (scripts / name).chmod(0o755)
+        self.bundle_verify = scripts / "release-bundle-verify.sh"
+        stub(self.bundle_verify, self.BUNDLE_VERIFY)
+        self.bundletool = self.tmp / "bundletool.jar"
+        self.bundletool.write_bytes(BUNDLETOOL_FIXTURE)
         self.bin = self.tmp / "bin"
         self.bin.mkdir()
         stub(self.bin / "keytool", self.KEYTOOL)
+        stub(self.bin / "jarsigner", "exit 0\n")
         stub(self.tmp / "gradle", self.GRADLE)
         self.sdk = self.tmp / "sdk"
 
@@ -941,10 +1131,11 @@ class ReleaseCheckApksignerTest(unittest.TestCase):
 
     def run_check(self, **env):
         base = {k: v for k, v in os.environ.items()
-                if k not in ("ANDROID_HOME", "ANDROID_SDK_ROOT", "APKSIGNER", "RELEASE_CHECK_OMIT")
+                if k not in ("ANDROID_HOME", "ANDROID_SDK_ROOT", "APKSIGNER", "BUNDLETOOL",
+                             "RELEASE_CHECK_OMIT", "RELEASE_CHECK_TAG")
                 and not k.startswith("XKEY_")}
         base.update(PATH=f"{self.bin}:/usr/bin:/bin", GRADLE=str(self.tmp / "gradle"),
-                    ANDROID_HOME=str(self.sdk))
+                    ANDROID_HOME=str(self.sdk), BUNDLETOOL=str(self.bundletool))
         base.update(env)
         return subprocess.run([str(self.tmp / "repo/scripts/release-check.sh")], env=base,
                               capture_output=True, text=True, timeout=30)
@@ -1025,6 +1216,57 @@ class ReleaseCheckApksignerTest(unittest.TestCase):
         result = self.run_check()
         self.assert_fails(result, "--version failed")
         self.assertIn("no java on PATH", result.stderr)
+
+    def assert_bundle_refused(self, body, message):
+        self.build_tools(self.pinned)
+        stub(self.bundle_verify, body)
+        result = self.run_check()
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn(message, result.stderr)
+        self.assertNotIn("signed by the throwaway certificate", result.stdout)
+
+    def test_bundle_signer_must_be_the_apk_signer(self):
+        other = "0" * 64
+        self.assert_bundle_refused(f"echo versionCode=1001000\necho signer={other}\n",
+                                   f"app-release.aab is signed by certificate '{other}', not the throwaway")
+
+    def test_bundle_version_code_must_be_the_tags(self):
+        self.assert_bundle_refused(self.BUNDLE_VERIFY.replace("1001000", "1001001"),
+                                   "app-release.aab has versionCode '1001001', not 1001000 from v0.1.1-alpha")
+
+
+class KeystoreIgnoreTest(unittest.TestCase):
+    """No keystore reaches a commit or a Docker build context."""
+
+    EXTENSIONS = ("jks", "keystore", "p12", "pfx")
+
+    def git(self, *args):
+        return subprocess.run(["git", *args], cwd=ROOT, env=GIT_ENV,
+                              capture_output=True, text=True, timeout=30)
+
+    def test_git_ignores_keystores(self):
+        for extension in self.EXTENSIONS:
+            for path in (f"release.{extension}", f"app/keys/release.{extension}"):
+                with self.subTest(path=path):
+                    result = self.git("check-ignore", "--no-index", path)
+                    self.assertEqual((result.returncode, result.stdout), (0, path + "\n"), result.stderr)
+        result = self.git("check-ignore", "--no-index", "app/debug.keystore")
+        self.assertEqual((result.returncode, result.stdout), (1, ""), result.stderr)
+
+    def test_docker_context_has_no_keystores(self):
+        lines = (ROOT / ".dockerignore").read_text().splitlines()
+        entries = [f"**/*.{extension}" for extension in self.EXTENSIONS]
+        for entry in entries:
+            self.assertIn(entry, lines)
+        # The last matching line wins, so no exception may follow the entries.
+        after = lines[min(lines.index(entry) for entry in entries):]
+        self.assertEqual([line for line in after if line.strip().startswith("!")], [])
+
+    def test_no_keystore_is_tracked(self):
+        result = self.git("ls-files", "-z", "--", *(f":(icase)*.{extension}" for extension in self.EXTENSIONS))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        tracked = [path for path in result.stdout.split("\0") if path]
+        self.assertEqual([path for path in tracked if Path(path).name != "debug.keystore"], [])
 
 
 class ToolchainImageTest(unittest.TestCase):

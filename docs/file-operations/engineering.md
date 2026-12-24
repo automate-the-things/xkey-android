@@ -1,6 +1,6 @@
 # File operations
 
-> **Status: REFERENCE** · Last verified: 2026-11-23
+> **Status: REFERENCE** · Scope: the share-sheet screen, the `.xkeyenc` and `.xkeysig` formats and their audit events · Last verified: 2026-12-23
 > Engineering reference for `FileOperationActivity`: the share-sheet entry, the screen, key selection, the `.xkeyenc` and `.xkeysig` formats, and audit events.
 
 The flows themselves, with sequence diagrams, are in
@@ -30,7 +30,8 @@ any MIME type, so xKey shows up in the share sheet for every file:
 ```
 
 `extractFileUris` reads `EXTRA_STREAM` (one URI for `SEND`, a list for
-`SEND_MULTIPLE`). The operations use only the first URI.
+`SEND_MULTIPLE`). The operations use only the first URI. With no URI in
+the share the activity finishes.
 
 The screen is built in code (no layout XML) from these cards:
 
@@ -48,16 +49,18 @@ The screen is built in code (no layout XML) from these cards:
 
 | Operation | Choices |
 |-----------|---------|
-| Sign | Keys whose `keyType` is `signing`, `fido2`, `ca` or `attestation`, or whose algorithm starts with `ES` or `RS`, or is `Ed25519` |
+| Sign | Keys of any `keyType` whose algorithm is `ES256`, `ES384`, `ES512`, `RS256`, `RS384` or `RS512` (`SignatureVerifier.offersSigning`) |
 | Verify | No key choice. The public key comes from a contact or a local key (see below) |
 | Encrypt | No key choice. The user picks a recipient contact |
 | Decrypt | Keys whose `keyType` is `encryption`, or whose algorithm starts with `ES` and whose `keyType` is not `fido2` |
 
-`KeystoreManager.signWithAlgorithm` accepts ES256, ES384, ES512, RS256, RS384
-and RS512. An `Ed25519` key appears in the Sign list but signing with it
-throws a `SigningException`. A Decrypt key must have been generated with
-`PURPOSE_AGREE_KEY` on Android 12 or later; any other EC key in the list fails
-at the ECDH step.
+Ed25519 and ML-DSA keys are not offered for Sign. Signing uses the alias
+`xkey_key_<keyId>` (`KeystoreManager.generalKeyAlias`). A listed key that is
+not held under that alias, such as a FIDO2 credential key, fails with
+`KeyNotFoundException`.
+
+A Decrypt key must be an EC key generated with `PURPOSE_AGREE_KEY` on
+Android 12 or later. Any other key in the list fails at the ECDH step.
 
 After a successful sign or decrypt the activity calls `keyDao.recordUsage`
 for the key.
@@ -66,26 +69,26 @@ for the key.
 
 1. `MediaHasher.hashCanonicalUri` hashes the file. For JPEG it skips the
    `APPn` and `COM` segments; anything else is hashed whole.
-2. `KeystoreManager.signWithAlgorithm(keyId, hashBytes, key.algorithm)` signs
-   the 32 hash bytes. The JCA algorithm hashes its input again with the
-   key algorithm's own digest: SHA-256 for ES256 and RS256 (`SHA256withECDSA`,
+2. `KeystoreManager.signApprovedWithPrompt` signs the 32 hash bytes, after a
+   "Sign File" prompt when the key needs authentication. The JCA
+   algorithm hashes its input again with the key algorithm's own digest: SHA-256 for ES256 and RS256 (`SHA256withECDSA`,
    `SHA256withRSA`), SHA-384 for ES384 and RS384, SHA-512 for ES512 and RS512.
-   An Ed25519 key shows in the picker but signing with it fails, since
-   `KeystoreManager.jcaSignatureAlgorithm` has no mapping for it.
    Verification (`SignatureVerifier`) uses the same mapping.
 3. The activity builds a `ContentAuthenticityData` with one `SignatureEntry`
    whose role is `CREATOR`. `keyFingerprint` is the SHA-256 of the key's
-   public key DER, or the key ID when the row has no public key.
-4. A JPEG gets the block in its EXIF `UserComment` and is written back over
-   the shared URI. Anything else gets a `.xkeysig` file through the save
+   public key DER. When the key's row has no public key, it is read from
+   Keystore, and signing fails with `KeyNotFoundException` if there is none.
+4. A JPEG, recognised by its MIME type or its first bytes, gets the block
+   in its EXIF `UserComment` and is written back over the shared URI. Anything else gets a `.xkeysig` file through the save
    picker.
 
 ## Verify
 
-1. For a JPEG, `XmpMetadataHelper.readSignatureFromUri` looks for an EXIF
-   `UserComment` that starts with `XKEY_SIG:`. Other types never have an
-   embedded block.
-2. With no embedded block the activity opens the system picker
+1. `XmpMetadataHelper.readSignatureFromUri` looks for an EXIF `UserComment`
+   that starts with `XKEY_SIG:` in a JPEG. If there is none, or the file is
+   another type, it looks in the app-private signature store by content hash.
+   A block from either place is treated as embedded.
+2. With no such block the activity opens the system picker
    (`OpenDocument`, filtered to `application/json` and `*/*`) for a
    `.xkeysig` file.
 3. `MediaHasher.contentHashMatchesUri` compares the stored `contentHash` with
@@ -97,7 +100,10 @@ for the key.
    public key DER hashes to the fingerprint.
 
 The result card has one line per signer, `<name>: Verified`,
-`<name>: Unknown signer` or `<name>: Failed`, under a header:
+`<name>: Unknown signer` or `<name>: Failed`. When the content hash does not
+match, the card has the line `Content hash mismatch: Failed`. For an embedded
+block the signer lines follow it; for a `.xkeysig` file it is the only line.
+The header is one of:
 
 | Header | When |
 |--------|------|
@@ -107,7 +113,7 @@ The result card has one line per signer, `<name>: Verified`,
 
 The name is the matched contact's name or local key's label. With no match it
 is the `signerName` from the file, or the first 16 characters of the
-fingerprint.
+fingerprint followed by `...`.
 
 ## Encrypt and decrypt
 
@@ -142,7 +148,8 @@ tail    16    tag               GCM authentication tag, appended by the cipher
 Key derivation is HKDF-SHA256 (Bouncy Castle `HKDFBytesGenerator`) over the
 ECDH shared secret, with the salt from the header and the info string
 `xkey-file-encryption-v1`, giving a 32-byte AES key. Data is streamed through
-the cipher in 8 KiB buffers, so file size is not limited by memory.
+the cipher in 8 KiB buffers, so file size is not limited by memory. Sign and
+Verify read the whole file into memory.
 
 What the format gives you:
 
@@ -153,7 +160,7 @@ What the format gives you:
 - The recipient's key is long-lived. Anyone who can use it can decrypt every
   file sent to it; there is no forward secrecy on the recipient side.
 - ECDH runs in Keystore on both sides. The recipient's key may be in
-  StrongBox; the ephemeral key is in the TEE.
+  StrongBox; the ephemeral key is not.
 
 ## `.xkeysig` JSON format
 
@@ -194,8 +201,9 @@ what a JPEG carries in its EXIF `UserComment`.
 
 ## Saving output
 
-Output goes through the Storage Access Framework, so the app needs no storage
-permission. The activity registers these launchers:
+A signed JPEG is written back over the shared URI. All other output goes
+through the Storage Access Framework. Neither needs a storage permission. The
+activity registers these launchers:
 
 | Launcher | Contract | Used for |
 |----------|----------|----------|
@@ -212,7 +220,7 @@ cancels.
 
 | Operation | Call | When |
 |-----------|------|------|
-| Sign | `AuditLogger.logFileSigned(keyId, label, fileName)` | After signing, before the `.xkeysig` save picker opens |
+| Sign | `AuditLogger.logFileSigned(keyId, label, fileName)` | After a signed JPEG is written back. For other files, before the `.xkeysig` save picker opens |
 | Verify | `AuditLogger.logFileVerified(fileName, signerCount, verified)` | After the result is computed. `verified` is false if any line failed |
-| Encrypt | `AuditLogger.logFileEncrypted(recipientFingerprint, fileName)` | After the staging file is written |
+| Encrypt | `AuditLogger.logFileEncrypted(recipientFingerprint = ..., fileName = ...)` | After the staging file is written |
 | Decrypt | `AuditLogger.logFileDecrypted(keyId, fileName)` | After the staging file is written |

@@ -3,8 +3,9 @@
 # tags each green push to main and dispatches this workflow with --ref <tag>.
 # Any ref that is not refs/tags/v* is refused, and so is a tagged commit with
 # no successful ci.yml run (a push or workflow_dispatch on main) for its exact
-# sha, before anything is built or signed. The APK is signed with the
-# release key from the repository secrets XKEY_KEYSTORE_BASE64,
+# sha, before anything is built or signed. The APK and the App Bundle (.aab,
+# versionCode from the tag) are signed with the release key from the
+# repository secrets XKEY_KEYSTORE_BASE64,
 # XKEY_KEYSTORE_PASSWORD, XKEY_KEY_ALIAS and XKEY_KEY_PASSWORD; a missing
 # secret fails the run by name and nothing is published unsigned.
 name: Release
@@ -125,6 +126,28 @@ jobs:
           if (( missing )); then
             exit 1
           fi
+          # versionName and versionCode come from the tag
+          # (docs/play-store/versioning.md); the bundle must carry the same code.
+          if ! version=$(scripts/release-version.sh "$TAG"); then
+            echo "Cannot derive versionName/versionCode from release tag $TAG; nothing is published" >&2
+            exit 1
+          fi
+          XKEY_VERSION_NAME=$(sed -n 's/^versionName=//p' <<< "$version")
+          XKEY_VERSION_CODE=$(sed -n 's/^versionCode=//p' <<< "$version")
+          if [[ -z "$XKEY_VERSION_NAME" || ! "$XKEY_VERSION_CODE" =~ ^[1-9][0-9]*$ ]]; then
+            echo "release-version.sh printed no versionName/versionCode for $TAG; nothing is published" >&2
+            exit 1
+          fi
+          export XKEY_VERSION_NAME XKEY_VERSION_CODE
+          # bundletool validates the App Bundle; the jar is pinned by SHA-256.
+          source scripts/tool-pins.sh
+          bundletool="$RUNNER_TEMP/bundletool-all-$BUNDLETOOL_VERSION.jar"
+          curl -fsSL --retry 3 -o "$bundletool" \
+            "https://github.com/google/bundletool/releases/download/$BUNDLETOOL_VERSION/bundletool-all-$BUNDLETOOL_VERSION.jar"
+          if ! printf '%s  %s\n' "$BUNDLETOOL_SHA256" "$bundletool" | sha256sum -c --quiet -; then
+            echo "bundletool $BUNDLETOOL_VERSION does not match its pinned SHA-256; nothing is published" >&2
+            exit 1
+          fi
           keystore=$(mktemp "$RUNNER_TEMP/xkey-release.XXXXXX")
           trap 'rm -f -- "$keystore"' EXIT
           if ! printf '%s' "$XKEY_KEYSTORE_BASE64" | base64 --decode > "$keystore"; then
@@ -140,15 +163,20 @@ jobs:
             --user "$(id -u):$(id -g)" \
             --mount "type=bind,src=$GITHUB_WORKSPACE,dst=/src" \
             --mount "type=bind,src=$keystore,dst=/run/xkey-release.jks,readonly" \
+            --mount "type=bind,src=$bundletool,dst=/run/bundletool.jar,readonly" \
             --env HOME=/tmp --env GRADLE_USER_HOME=/tmp/gradle-home \
             --env JAVA_TOOL_OPTIONS=-Duser.home=/tmp \
             --env XKEY_KEYSTORE_FILE=/run/xkey-release.jks \
             --env XKEY_KEYSTORE_PASSWORD --env XKEY_KEY_ALIAS --env XKEY_KEY_PASSWORD \
+            --env XKEY_VERSION_NAME --env XKEY_VERSION_CODE \
             "$image" bash -euo pipefail -c '
-              gradle --offline --no-daemon --no-configuration-cache assembleRelease
+              gradle --offline --no-daemon --no-configuration-cache assembleRelease bundleRelease \
+                -Pxkey.versionName="$XKEY_VERSION_NAME" -Pxkey.versionCode="$XKEY_VERSION_CODE"
               source scripts/tool-pins.sh
               "$ANDROID_HOME/build-tools/$ANDROID_BUILD_TOOLS/apksigner" verify --print-certs \
                 app/build/outputs/apk/release/app-release.apk > app/build/outputs/apk/release/apksigner-certs.txt
+              scripts/release-bundle-verify.sh app/build/outputs/bundle/release/app-release.aab /run/bundletool.jar \
+                > app/build/outputs/bundle/release/bundle-verify.txt
             '
           certs=app/build/outputs/apk/release/apksigner-certs.txt
           cat "$certs"
@@ -163,11 +191,29 @@ jobs:
             echo "apksigner printed no signer certificate SHA-256 digest; nothing is published" >&2
             exit 1
           fi
+          # The bundle passed bundletool validate and jarsigner in the container;
+          # it must also carry the tag's versionCode and the APK's signer.
+          verified=app/build/outputs/bundle/release/bundle-verify.txt
+          if [[ ! -s "$verified" ]]; then
+            echo "The App Bundle was not verified; nothing is published" >&2
+            exit 1
+          fi
+          bundle_code=$(sed -n 's/^versionCode=//p' "$verified")
+          bundle_signer=$(sed -n 's/^signer=//p' "$verified")
+          if [[ "$bundle_code" != "$XKEY_VERSION_CODE" ]]; then
+            echo "App Bundle versionCode '$bundle_code' is not $XKEY_VERSION_CODE from $TAG; nothing is published" >&2
+            exit 1
+          fi
+          if [[ "$bundle_signer" != "$digest" ]]; then
+            echo "App Bundle signer '$bundle_signer' is not the APK signer $digest; nothing is published" >&2
+            exit 1
+          fi
           mkdir -p "$RUNNER_TEMP/release"
           install -m 0644 app/build/outputs/apk/release/app-release.apk "$RUNNER_TEMP/release/xkey-android-$TAG.apk"
+          install -m 0644 app/build/outputs/bundle/release/app-release.aab "$RUNNER_TEMP/release/xkey-android-$TAG.aab"
           cd "$RUNNER_TEMP/release"
           echo "$digest" > signer-cert-sha256.txt
-          sha256sum "xkey-android-$TAG.apk" signer-cert-sha256.txt > SHA256SUMS
+          sha256sum "xkey-android-$TAG.apk" "xkey-android-$TAG.aab" signer-cert-sha256.txt > SHA256SUMS
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -210,18 +256,22 @@ jobs:
           fi
           apk_sha=$(sha256sum "xkey-android-$TAG.apk")
           apk_sha=${apk_sha%% *}
+          aab_sha=$(sha256sum "xkey-android-$TAG.aab")
+          aab_sha=${aab_sha%% *}
           target=$(gh api "repos/$GITHUB_REPOSITORY/commits/tags/$TAG" --jq .sha)
           if [[ "$target" != "$GITHUB_SHA" ]]; then
             echo "Release tag $TAG resolves to $target, expected $GITHUB_SHA" >&2
             exit 1
           fi
-          notes="Signed alpha APK for commit $GITHUB_SHA.
+          notes="Signed alpha APK and Android App Bundle for commit $GITHUB_SHA.
 
           APK SHA-256: $apk_sha
+          AAB SHA-256: $aab_sha
           Signer certificate SHA-256: $signer"
           # A re-run finds what an earlier run left: a complete release stays
           # as it is; a draft, or one that lacks an asset, gets every file of
-          # this build (the APK and its checksums must match) and is published.
+          # this build (the APK, the App Bundle and their checksums must match)
+          # and is published.
           releases=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
             --jq '.[] | "\(.tag_name) \(.id) \(.draft)"')
           ids=() draft=""
@@ -267,6 +317,6 @@ jobs:
               --title "$TAG" --notes "$notes"
             exit 0
           fi
-          gh release create "$TAG" "xkey-android-$TAG.apk" SHA256SUMS signer-cert-sha256.txt \
+          gh release create "$TAG" "xkey-android-$TAG.apk" "xkey-android-$TAG.aab" SHA256SUMS signer-cert-sha256.txt \
             --repo "$GITHUB_REPOSITORY" --verify-tag --prerelease \
             --title "$TAG" --notes "$notes"
