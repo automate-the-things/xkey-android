@@ -16,6 +16,9 @@ package com.automatethethings.xkey.transport
 
 import android.util.Log
 import com.automatethethings.xkey.applock.AppLockState
+import com.automatethethings.xkey.audit.AuditLogger
+import com.automatethethings.xkey.crypto.AppSealKeyring
+import com.automatethethings.xkey.lock.AppSeal
 import com.automatethethings.xkey.ble.NoiseSession
 import com.automatethethings.xkey.ble.PairingConfirmationCallback
 import com.automatethethings.xkey.ble.copyOf
@@ -114,6 +117,15 @@ class StreamPairingSession(
             PasswordStoreMethods.PASSWORD_STORE_STATUS,
             PasswordStoreMethods.PASSWORD_STORE_LOCK,
             SealStoreMethods.SEAL_STORE_STATUS
+        )
+
+        // The stored-secret reads a policy may let through while locked; writes stay refused.
+        internal val READ_WHILE_LOCKED_BY_POLICY = setOf(
+            PasswordStoreMethods.PASSWORD_GET,
+            PasswordStoreMethods.PASSWORD_LIST,
+            PasswordStoreMethods.PASSWORD_STORE_UNLOCK,
+            SealStoreMethods.SEAL_STORE_GET,
+            SealStoreMethods.SEAL_STORE_LIST
         )
 
         // Pre-handshake identity exchange constants — must match go-xkms
@@ -435,13 +447,15 @@ class StreamPairingSession(
     /**
      * Runs the full responder protocol over [input]/[output] until the peer
      * disconnects, [isActive] returns false, or the peer is unpaired. A peer
-     * that has not finished the handshake within [handshakeTimeoutMs] has its
+     * that has not finished the handshake within [handshakeDeadlineMs] has its
      * streams closed, and this returns (#64).
      *
      * @param noiseSession a session with its static key already loaded.
      * @param connectionId the id the transport assigned this connection when it
      *   connected; every request on it carries this id to the handler, which
      *   keys PER_SESSION approval on it (#134).
+     * @param handshakeDeadlineMs this connection's handshake deadline, fixed
+     *   by the caller; [handshakeTimeoutMs] unless a test sets one.
      * @param isActive returns false to stop the message loop (e.g., on shutdown).
      * @param onConnected invoked once the encrypted session is established.
      */
@@ -450,6 +464,7 @@ class StreamPairingSession(
         output: OutputStream,
         noiseSession: NoiseSession,
         connectionId: String,
+        handshakeDeadlineMs: Long = handshakeTimeoutMs,
         isActive: () -> Boolean,
         onConnected: suspend () -> Unit,
     ) {
@@ -459,7 +474,7 @@ class StreamPairingSession(
         // streams under it. Once the handshake is installed it no longer
         // applies: a paired desktop may stay quiet for as long as it likes.
         val deadline = teardownScope.launch {
-            delay(handshakeTimeoutMs)
+            delay(handshakeDeadlineMs)
             connection.expireHandshake()
         }
         try {
@@ -471,7 +486,7 @@ class StreamPairingSession(
                 connection.install()
             } catch (e: IOException) {
                 if (!connection.handshakeExpired) throw e
-                Log.w(TAG, "[$transportLabel] handshake did not complete within $handshakeTimeoutMs ms; closing the connection")
+                Log.w(TAG, "[$transportLabel] handshake did not complete within $handshakeDeadlineMs ms; closing the connection")
                 return
             } finally {
                 deadline.cancel()
@@ -910,11 +925,20 @@ class StreamPairingSession(
      * Whether [method] of [family] is refused because the app is locked:
      * every password- and seal-store method reads or changes stored secrets,
      * except the status and lock methods, which stay served.
+     *
+     * When the policy allows requests while locked
+     * ([AppLockState.requestsAllowedWhileLocked]), the reads
+     * ([READ_WHILE_LOCKED_BY_POLICY]) go on to their handlers, each one
+     * audited; writes stay refused, and a sealed app refuses them all.
      */
     private fun refusedWhileLocked(family: TransportMethods, method: String): Boolean {
         if (family !is PasswordStoreMethods && family !is SealStoreMethods) return false
         if (method in SERVED_WHILE_LOCKED) return false
-        return AppLockState.isLocked
+        if (!AppLockState.isLocked) return false
+        if (!AppLockState.requestsAllowedWhileLocked || method !in READ_WHILE_LOCKED_BY_POLICY) return true
+        if (AppSealKeyring.installed() != null && AppSeal.sealedForRequest()) return true
+        AuditLogger.logLockedRequestAllowed(method)
+        return false
     }
 
     /**

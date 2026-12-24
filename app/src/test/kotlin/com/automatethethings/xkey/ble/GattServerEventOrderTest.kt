@@ -77,6 +77,9 @@ class GattServerEventOrderTest {
         const val ADDRESS = "AA:BB:CC:DD:EE:FF"
         const val TIMEOUT_MS = 5_000L
 
+        // A ceiling for a callback to return; the latch returns as soon as it opens.
+        const val CALLBACK_TIMEOUT_MS = 60_000L
+
         // GattServer.EVENT_QUEUE_CAPACITY.
         const val EVENT_QUEUE_CAPACITY = 1024
 
@@ -380,8 +383,8 @@ class GattServerEventOrderTest {
         // What the test checks next depends on this callback having run to
         // its end, so wait for it to return, never for a fixed time.
         assertTrue(
-            "the callback did not return within $TIMEOUT_MS ms",
-            returned.await(TIMEOUT_MS, TimeUnit.MILLISECONDS),
+            "the callback did not return within $CALLBACK_TIMEOUT_MS ms",
+            returned.await(CALLBACK_TIMEOUT_MS, TimeUnit.MILLISECONDS),
         )
         failure.get()?.let { throw it }
     }

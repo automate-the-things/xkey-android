@@ -44,4 +44,13 @@ object AppLockState {
 
     /** Whether the app is locked now. */
     val isLocked: Boolean get() = AppLock.machine.isLocked
+
+    /**
+     * Whether a paired desktop's stored-secret reads go through while the app
+     * is locked, as the security officer policy allows; false with no policy.
+     * The app sets it from the settings in force. A sealed app refuses every
+     * read whatever this says.
+     */
+    @Volatile
+    var requestsAllowedWhileLocked: Boolean = false
 }

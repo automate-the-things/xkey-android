@@ -5,6 +5,7 @@ import java.security.KeyPair
 import java.security.KeyPairGenerator
 import java.security.MessageDigest
 import java.security.Signature
+import java.security.interfaces.ECPublicKey
 import java.security.spec.ECGenParameterSpec
 import java.util.Base64
 import org.bouncycastle.asn1.ASN1Integer
@@ -164,6 +165,40 @@ class PolicySignatureTest {
         for (garbage in listOf(ByteArray(0), ByteArray(91) { 0x30 }, soKey.public.encoded.copyOf(40))) {
             assertFalse(PolicySignature.verify(signedEnvelope(kid = PolicySignature.keyId(garbage)), garbage))
         }
+    }
+
+    /** The SPKI DER header of an uncompressed P-256 point; the 64 bytes of x||y follow. */
+    private val p256SpkiPrefix = "3059301306072a8648ce3d020106082a8648ce3d03010703420004"
+
+    private fun hexBytes(hex: String): ByteArray =
+        ByteArray(hex.length / 2) { hex.substring(2 * it, 2 * it + 2).toInt(16).toByte() }
+
+    private fun p256Spki(x: BigInteger, y: BigInteger): ByteArray =
+        hexBytes(p256SpkiPrefix) + BigIntegers.asUnsignedByteArray(32, x) + BigIntegers.asUnsignedByteArray(32, y)
+
+    @Test
+    fun generatedP256KeyIsP256Spki() {
+        assertTrue(PolicySignature.isP256Spki(soKey.public.encoded))
+        assertTrue(PolicySignature.isP256Spki(otherKey.public.encoded))
+    }
+
+    @Test
+    fun allZeroPointIsNotP256Spki() {
+        val spki = hexBytes(p256SpkiPrefix + "0".repeat(128))
+
+        assertFalse(PolicySignature.isP256Spki(spki))
+        assertFalse(PolicySignature.verify(signedEnvelope(kid = PolicySignature.keyId(spki)), spki))
+    }
+
+    @Test
+    fun pointOffTheCurveIsNotP256Spki() {
+        val w = (soKey.public as ECPublicKey).w
+        val p256P = BigInteger("FFFFFFFF00000001000000000000000000000000FFFFFFFFFFFFFFFFFFFFFFFF", 16)
+
+        // The same encoding with the key's own point reads, so only the point is refused below.
+        assertTrue(PolicySignature.isP256Spki(p256Spki(w.affineX, w.affineY)))
+        assertFalse(PolicySignature.isP256Spki(p256Spki(w.affineX, w.affineY.add(BigInteger.ONE).mod(p256P))))
+        assertFalse(PolicySignature.isP256Spki(p256Spki(w.affineX.add(BigInteger.ONE).mod(p256P), w.affineY)))
     }
 
     @Test

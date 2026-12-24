@@ -467,7 +467,7 @@ class StreamPairingSessionTest {
  * `ProtocolTestClient` deliberately hides all of that behind a request/response
  * API; this peer is its lower-level sibling and lives only in this suite.
  */
-private class RawStreamPeer(
+internal class RawStreamPeer(
     private val port: Int,
     staticKey: ByteArray
 ) : AutoCloseable {

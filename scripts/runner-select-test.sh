@@ -10,7 +10,9 @@
 # is hosted with no call (ci-template v1.64). On a merge_group run every
 # self-hosted list is replaced by CI_QUEUE_RUNNER_LABEL when it is a valid
 # label (<label>-docker for the host-Docker list); a push to main never takes
-# it (ci-template v1.68, replacing v1.67's append). Needs bash and jq only.
+# it (ci-template v1.68, replacing v1.67's append). In a public repository a
+# queued job older than 90 s is a backlog that sends the run to the other
+# pool (ci-template v1.79 two-way overflow). Needs bash and jq only.
 # `make runner-select-test`.
 set -euo pipefail
 
@@ -56,15 +58,20 @@ API=https://api.example/repos/o/r/actions
 # as label sets ("h" hosted, "s1" bigdisk, "s2" bigdisk-docker).
 fixture() {
 	rm -rf "${T}/fake"; mkdir -p "${T}/fake"; : > "${T}/fake/calls.log"
-	local jobs="" l st
+	local jobs="" l st ca now
+	now=$(date -u +%s)
 	for st in queued in_progress; do
 		for l in ${1}; do
-			case ${l} in
+			# <labels>@<seconds>: the job was created that many seconds ago
+			# (v1.79); without it the job has no created_at and counts 0 s.
+			ca=""
+			[[ ${l} == *@* ]] && ca=",\"created_at\":\"$(date -u -d "@$((now - ${l#*@}))" +%Y-%m-%dT%H:%M:%SZ)\""
+			case ${l%@*} in
 			h) labels='["ubuntu-latest"]' ;;
 			s1) labels='["self-hosted","linux","x64","bigdisk"]' ;;
 			s2) labels='["self-hosted","linux","x64","bigdisk-docker"]' ;;
 			esac
-			jobs="${jobs:+${jobs},}{\"run_id\":7,\"status\":\"${st}\",\"labels\":${labels}}"
+			jobs="${jobs:+${jobs},}{\"run_id\":7,\"status\":\"${st}\",\"labels\":${labels}${ca}}"
 		done
 		shift
 	done
@@ -137,6 +144,23 @@ pick "balanced: a pull request does not take the main labels" self yes pull_requ
 pick "balanced: a merge_group run does not take the main labels" self yes merge_group "${Q}" "" "" ""
 extra=(POOL=balanced 'ML=main"a' MLD=main-b)
 pick "balanced: a main label with a quote is refused, the push balances" self yes push "${M}" "" "" ""
+# v1.79 two-way overflow (public repositories): a queued job older than OW
+# (90 s) is a backlog. Self-hosted backlogged and hosted not goes hosted
+# whatever the share says; hosted backlogged and self-hosted not, under both
+# self-hosted caps, goes self-hosted; otherwise the v1.62 choice stands.
+extra=(POOL=balanced PRIVATE=false WAIT_LIMIT=600)
+pick "two-way overflow: self-hosted backlogged, the balance says self-hosted: hosted" hosted yes push "${M}" "" "s1@200" "h h h h"
+pick "two-way overflow: self-hosted backlogged, hosted full: hosted" hosted yes push "${M}" "" "s2@200" "h h h h h h h h h h h h"
+pick "two-way overflow: hosted backlogged, the balance says hosted: self-hosted" self yes push "${M}" "" "h@200" "s1"
+pick "two-way overflow: both backlogged: the v1.62 balance" self yes push "${M}" "" "h@200 s1@200" "h h h h h"
+pick "two-way overflow: neither backlogged: the v1.62 balance" self yes push "${M}" "" "h@30 s1@30" "h h h h"
+pick "two-way overflow: hosted backlogged, self-hosted full: hosted" hosted yes push "${M}" "" "h@200" "s1 s1 s1 s1"
+pick "two-way overflow: a self-hosted wait past WAIT_LIMIT goes hosted" hosted yes push "${M}" "" "s1@700" "h h h h"
+extra=(POOL=balanced PRIVATE=false WAIT_LIMIT=600 OW=x)
+pick "two-way overflow: an invalid OW counts as 90 s" hosted yes push "${M}" "" "s1@200" "h h h h"
+extra=(POOL=balanced PRIVATE=true WAIT_LIMIT=600)
+pick "two-way overflow: a private repository, self-hosted backlogged: the v1.62 balance" self yes push "${M}" "" "s1@200" "h h h h"
+pick "two-way overflow: a private repository, hosted backlogged: the v1.62 balance" hosted yes push "${M}" "" "h@200" "s1"
 # v1.64: without CI_RUNNER_POOL=balanced every event is hosted with no call,
 # even where the balance would pick self-hosted, and the main-only labels
 # are not read.

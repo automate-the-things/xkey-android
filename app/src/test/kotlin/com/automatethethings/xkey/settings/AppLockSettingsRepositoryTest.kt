@@ -47,6 +47,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import java.io.File
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 
 /**
@@ -155,14 +156,14 @@ class AppLockSettingsRepositoryTest {
         repository.updateSealOnReboot(true)
 
         val saved = AppSealStartupSettings(prefs).read()
-        assertEquals(AppLockSettingsData.MAX_SEAL_TIMEOUT_HOURS, saved?.sealTimeoutHours)
+        assertEquals(TimeUnit.HOURS.toMillis(AppLockSettingsData.MAX_SEAL_TIMEOUT_HOURS.toLong()), saved?.sealTimeoutMs)
         assertEquals(true, saved?.sealOnReboot)
 
         repository.updateSealTimeout(null)
         repository.updateSealOnReboot(false)
 
         val off = AppSealStartupSettings(prefs).read()
-        assertNull(off?.sealTimeoutHours)
+        assertNull(off?.sealTimeoutMs)
         assertEquals(false, off?.sealOnReboot)
     }
 
@@ -171,10 +172,10 @@ class AppLockSettingsRepositoryTest {
         val prefs = RuntimeEnvironment.getApplication()
             .getSharedPreferences("seal_startup_write_test", Context.MODE_PRIVATE)
 
-        AppSealStartupSettings(prefs).write(AppLockSettingsData(sealTimeoutHours = 6, sealOnReboot = true))
+        AppSealStartupSettings(prefs).write(AppLockSettingsData(sealTimeoutHours = 6, sealOnReboot = true).effective(null))
 
         val read = AppSealStartupSettings(prefs).read()
-        assertEquals(6, read?.sealTimeoutHours)
+        assertEquals(TimeUnit.HOURS.toMillis(6), read?.sealTimeoutMs)
         assertEquals(true, read?.sealOnReboot)
     }
 

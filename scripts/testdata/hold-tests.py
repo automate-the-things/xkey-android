@@ -1,6 +1,6 @@
 """Behavioural tests of ci-template v1.67's held pull request runs, as
 narrowed by v1.69 (HOLD_LABELS is needs-owner only) and v1.70 (a held gate
-passes only under the merge queue), and of automerge v13.7's restart.
+passes only under the merge queue), and of automerge v13.7 and v13.8's restart.
 
 merge-queue-tests.py M18 to M20 read the template's text. These run the
 steps themselves under bash:
@@ -25,6 +25,8 @@ steps themselves under bash:
           the attempt limit and a re-run race; v13.7: a newer CI run on the
           head stops either path, and a run that names no PR takes the one
           open PR at its branch and commit (none or several: no re-run).
+          v13.8: R11b, no matching open PR ends the step successfully under
+          bash -e.
 
 Adapted for this repository: its ci.yml has no schedule guard and so no
 `verdict`; preflight's `hold` output (the hold step's reason, empty when the
@@ -245,9 +247,10 @@ REPO = "o/r"
 HEAD = "a" * 40
 
 
-def run_restart(script, event, replies, pr="7", head=HEAD, run_id="100", branch="feature"):
+def run_restart(script, event, replies, pr="7", head=HEAD, run_id="100", branch="feature", strict=False):
     """Runs automerge's restart step. replies: {(method, path): [(code, body), ...]};
-    the last reply repeats. Returns (output, calls)."""
+    the last reply repeats. Returns (output, calls). strict runs it under
+    `bash -e` like the runner and appends a last line exit=<code>."""
     with tempfile.TemporaryDirectory() as d:
         bindir = os.path.join(d, "bin")
         os.mkdir(bindir)
@@ -268,8 +271,11 @@ def run_restart(script, event, replies, pr="7", head=HEAD, run_id="100", branch=
                "HEAD_SHA": head, "RUN_ID": run_id if event == "workflow_run" else "",
                "HEAD_BRANCH": branch if event == "workflow_run" else "",
                "HOLD_LABELS": "needs-owner", "MAX_ATTEMPT": "3"}
-        r = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True)
+        cmd = ["bash", "-e", "-c", script] if strict else ["bash", "-c", script]
+        r = subprocess.run(cmd, env=env, capture_output=True, text=True)
         calls = open(os.path.join(d, "calls")).read().splitlines() if os.path.exists(os.path.join(d, "calls")) else []
+    if strict:
+        return r.stdout + r.stderr + f"exit={r.returncode}\n", calls
     return r.stdout + r.stderr, calls
 
 
@@ -291,7 +297,7 @@ def live_pr(labels=(), draft=False, state="clean", pr_state="open", head=HEAD):
 
 
 def restart_cases(am):
-    """R1-R21: automerge v13.7's `Restart a held CI run` step against a fake gh."""
+    """R1-R21: automerge v13.7 and v13.8's `Restart a held CI run` step against a fake gh."""
     script = step_script(am, "Re-run the head's held CI run")
     check(script is not None and "${{" not in script, "R0 the restart step's script is found and reads only env")
     if script is None:
@@ -340,6 +346,9 @@ def restart_cases(am):
     out, calls = run_restart(script, "workflow_run", {**base("success"), pulls_api: [(200, [open_pr(8, sha="b" * 40)])]}, pr="")
     check(not reran(calls) and "0 open pull requests" in out and "::notice::" in out,
           f"R11 a run that names no PR and matches no open PR is not re-run (notice): {out[-300:]}")
+    out, calls = run_restart(script, "workflow_run", {**base("success"), pulls_api: [(200, [open_pr(8, sha="b" * 40)])]}, pr="", strict=True)
+    check(not reran(calls) and "0 open pull requests" in out and "::notice::" in out and out.rstrip().endswith("exit=0"),
+          f"R11b v13.8: under the runner's bash -e, a run that names no PR and matches no open PR ends successfully with its notice: {out[-300:]}")
     lst = {("GET", list_api): [(200, {"workflow_runs": [{"id": 100}]})]}
     out, calls = run_restart(script, "pull_request_target", {**base("success", status="in_progress"), **lst})
     check(not reran(calls) and "its completion restarts it" in out, f"R12 needs-owner removed while the run is in progress leaves it to its completion: {out[-300:]}")

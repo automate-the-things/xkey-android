@@ -82,7 +82,13 @@ object PolicySignature {
         }
     }
 
-    /** Decodes [spkiDer] as an EC public key on P-256, or null for anything else. */
+    /** True when [spkiDer] is a SubjectPublicKeyInfo DER of an EC public key on P-256. */
+    internal fun isP256Spki(spkiDer: ByteArray): Boolean = p256PublicKey(spkiDer) != null
+
+    /**
+     * Decodes [spkiDer] as an EC public key on P-256, or null for anything
+     * else: other curve parameters, or a point that is not on the curve.
+     */
     private fun p256PublicKey(spkiDer: ByteArray): ECPublicKey? {
         val key = try {
             KeyFactory.getInstance("EC").generatePublic(X509EncodedKeySpec(spkiDer)) as? ECPublicKey
@@ -96,7 +102,24 @@ object PolicySignature {
             params.generator == p256.generator &&
             params.order == p256.order &&
             params.cofactor == p256.cofactor
-        return if (isP256) key else null
+        return if (isP256 && isOnCurve(key.w, p256.curve)) key else null
+    }
+
+    /**
+     * True when [w] is an affine point with both coordinates in [0, p-1]
+     * satisfying y^2 = x^3 + ax + b (mod p) on [curve]. Some providers decode
+     * an SPKI without checking its point, so an off-curve point is refused
+     * here, the one place every P-256 key is decoded.
+     */
+    private fun isOnCurve(w: ECPoint, curve: EllipticCurve): Boolean {
+        if (w == ECPoint.POINT_INFINITY) return false
+        val p = (curve.field as? ECFieldFp)?.p ?: return false
+        val x = w.affineX ?: return false
+        val y = w.affineY ?: return false
+        if (x.signum() < 0 || x >= p || y.signum() < 0 || y >= p) return false
+        val left = y.multiply(y).mod(p)
+        val right = x.multiply(x).multiply(x).add(curve.a.multiply(x)).add(curve.b).mod(p)
+        return left == right
     }
 
     /**

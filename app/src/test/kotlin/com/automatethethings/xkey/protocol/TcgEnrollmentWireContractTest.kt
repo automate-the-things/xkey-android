@@ -1,0 +1,236 @@
+/*
+ * Copyright (c) 2026 Jeremy Hahn
+ * Copyright (c) 2026 Automate The Things, LLC
+ *
+ * This file is part of xkey-android.
+ *
+ * xkey-android is dual-licensed:
+ *
+ * 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+ *    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+ *
+ * 2. Commercial License
+ *    Contact licensing@automatethethings.com for commercial licensing options.
+ */
+
+package com.automatethethings.xkey.protocol
+
+import android.app.Application
+import com.automatethethings.xkey.ble.TcgEnrollmentCeremony
+import com.automatethethings.xkey.crypto.TpmAlg
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+/**
+ * The four TCG enrollment messages the phone sends, and the four results it
+ * reads, against the JSON the desktop (go-xkms `xkey/pkg/pairing`,
+ * `xkey/v0.66.0-alpha`) writes and reads.
+ *
+ * Go's encoding/json writes every `[]byte` as standard base64 with padding,
+ * a `map[int][]byte` as an object with decimal string keys, and leaves an
+ * `omitempty` field out when it is empty. The desktop's JSON below is written
+ * by hand in that form, not produced by the phone's own encoder, so a drift on
+ * either side shows here. Robolectric runs Android's own `Base64` and
+ * `org.json`, the ones the phone ships with.
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], application = Application::class)
+class TcgEnrollmentWireContractTest {
+
+    private companion object {
+        // Bytes whose standard base64 needs both '+' and '/' and padding, so a
+        // URL-safe or unpadded encoder would not produce the same text.
+        val PLUS_SLASH = byteArrayOf(0xfb.toByte(), 0xff.toByte())
+        const val PLUS_SLASH_B64 = "+/8="
+        val FOUR = byteArrayOf(1, 2, 3, 4)
+        const val FOUR_B64 = "AQIDBA=="
+        val FIVE_SIX = byteArrayOf(5, 6)
+        const val FIVE_SIX_B64 = "BQY="
+        val SEVEN_EIGHT = byteArrayOf(7, 8)
+        const val SEVEN_EIGHT_B64 = "Bwg="
+
+        /** What Go's base64.StdEncoding writes for [bytes]. */
+        fun goBase64(bytes: ByteArray): String = java.util.Base64.getEncoder().encodeToString(bytes)
+    }
+
+    private fun JSONObject.keySet(): Set<String> = keys().asSequence().toSet()
+
+    /**
+     * [field] is a string Go's base64.StdEncoding would decode to [expected]:
+     * padded, standard alphabet, no line breaks.
+     */
+    private fun assertGoBytes(field: String, expected: ByteArray, actual: Any?) {
+        assertTrue("$field is a string, got $actual", actual is String)
+        assertEquals(field, goBase64(expected), actual)
+        assertArrayEquals(field, expected, java.util.Base64.getDecoder().decode(actual as String))
+    }
+
+    // ---------------------------------------------------------------
+    // Desktop results, parsed by the phone
+    // ---------------------------------------------------------------
+
+    @Test
+    fun `the desktop's enrollment package parses`() {
+        val result = RemoteGetTCGCSRIDevIDResult.fromJson(
+            JSONObject(
+                """{"csr":"$FOUR_B64","ekCert":"$PLUS_SLASH_B64","iakPublicKey":"$FIVE_SIX_B64",""" +
+                    """"idevidPublicKey":"$SEVEN_EIGHT_B64","platformManufacturer":"Example TPM",""" +
+                    """"platformModel":"Model 1","platformSerial":""}"""
+            )
+        )
+        assertArrayEquals(FOUR, result.csr)
+        assertArrayEquals(PLUS_SLASH, result.ekCert)
+        assertArrayEquals(FIVE_SIX, result.iakPublicKey)
+        assertArrayEquals(SEVEN_EIGHT, result.idevidPublicKey)
+        assertEquals("Example TPM", result.platformManufacturer)
+        assertEquals("Model 1", result.platformModel)
+        assertEquals("", result.platformSerial)
+    }
+
+    @Test
+    fun `an enrollment package without an EK certificate parses`() {
+        // ekCert is omitempty on the desktop: a TPM with no EK certificate
+        // leaves the key out altogether.
+        val result = RemoteGetTCGCSRIDevIDResult.fromJson(
+            JSONObject(
+                """{"csr":"$FOUR_B64","iakPublicKey":"$FIVE_SIX_B64","idevidPublicKey":"$SEVEN_EIGHT_B64",""" +
+                    """"platformManufacturer":"","platformModel":"","platformSerial":""}"""
+            )
+        )
+        assertNull(result.ekCert)
+        assertArrayEquals(FOUR, result.csr)
+    }
+
+    @Test
+    fun `the desktop's activation result parses`() {
+        val result = RemoteActivateCredentialResult.fromJson(
+            JSONObject("""{"decryptedSecret":"$PLUS_SLASH_B64"}""")
+        )
+        assertArrayEquals(PLUS_SLASH, result.decryptedSecret)
+    }
+
+    @Test
+    fun `the desktop's quote result parses`() {
+        val pcrs = (0..7).associateWith { index -> ByteArray(32) { (index * 16 + it).toByte() } }
+        val pcrValues = pcrs.entries.joinToString(",") { (index, value) -> "\"$index\":\"${goBase64(value)}\"" }
+        val result = RemoteGetAttestationQuoteResult.fromJson(
+            JSONObject(
+                """{"quoted":"$FOUR_B64","signature":"$PLUS_SLASH_B64","pcrValues":{$pcrValues},""" +
+                    """"pcrBank":"sha256","nonce":"$SEVEN_EIGHT_B64"}"""
+            )
+        )
+        assertArrayEquals(FOUR, result.quoted)
+        assertArrayEquals(PLUS_SLASH, result.signature)
+        assertArrayEquals(SEVEN_EIGHT, result.nonce)
+        assertEquals("sha256", result.pcrBank)
+        assertEquals(pcrs.keys, result.pcrValues.keys)
+        pcrs.forEach { (index, value) -> assertArrayEquals("PCR $index", value, result.pcrValues[index]) }
+    }
+
+    @Test
+    fun `the desktop's store result parses`() {
+        val iakFingerprint = "ab".repeat(32)
+        val idevidFingerprint = "cd".repeat(32)
+        val result = RemoteStoreEnrollmentCertsResult.fromJson(
+            JSONObject(
+                """{"stored":true,"iakCertFingerprint":"$iakFingerprint",""" +
+                    """"idevidCertFingerprint":"$idevidFingerprint"}"""
+            )
+        )
+        assertTrue(result.stored)
+        assertEquals(iakFingerprint, result.iakCertFingerprint)
+        assertEquals(idevidFingerprint, result.idevidCertFingerprint)
+    }
+
+    @Test
+    fun `a store result without fingerprints parses`() {
+        // Both fingerprints are omitempty on the desktop.
+        val result = RemoteStoreEnrollmentCertsResult.fromJson(JSONObject("""{"stored":false}"""))
+        assertEquals(false, result.stored)
+        assertNull(result.iakCertFingerprint)
+        assertNull(result.idevidCertFingerprint)
+    }
+
+    // ---------------------------------------------------------------
+    // Phone requests, as the ceremony builds them
+    // ---------------------------------------------------------------
+
+    @Test
+    fun `the package request carries no parameter`() {
+        // The desktop's only field is backend (omitempty, default tpm2).
+        assertEquals(emptySet<String>(), RemoteGetTCGCSRIDevIDParams().toJson().keySet())
+    }
+
+    @Test
+    fun `the activation request carries the desktop's two byte fields`() {
+        val json = RemoteActivateCredentialParams(
+            credentialBlob = PLUS_SLASH,
+            encryptedSecret = FOUR
+        ).toJson()
+        assertEquals(setOf("credentialBlob", "encryptedSecret"), json.keySet())
+        assertGoBytes("credentialBlob", PLUS_SLASH, json.get("credentialBlob"))
+        assertGoBytes("encryptedSecret", FOUR, json.get("encryptedSecret"))
+    }
+
+    @Test
+    fun `the quote request carries a nonce, integer indices and a lower-case bank`() {
+        val nonce = ByteArray(32) { (0xf0 + it).toByte() }
+        val json = RemoteGetAttestationQuoteParams(
+            nonce = nonce,
+            pcrIndices = TcgEnrollmentCeremony.ENROLLMENT_PCR_INDICES,
+            pcrBank = TpmAlg.bankName(TpmAlg.SHA256)
+        ).toJson()
+        assertEquals(setOf("nonce", "pcrIndices", "pcrBank"), json.keySet())
+        assertGoBytes("nonce", nonce, json.get("nonce"))
+
+        val indices = json.get("pcrIndices")
+        assertTrue("pcrIndices is a JSON array, got $indices", indices is JSONArray)
+        indices as JSONArray
+        val values = (0 until indices.length()).map { indices.get(it) }
+        assertTrue("pcrIndices holds integers, got $values", values.all { it is Int })
+        assertEquals(listOf(0, 1, 2, 3, 4, 5, 6, 7), values)
+        assertTrue(values.all { it as Int in 0..23 })
+
+        assertEquals("sha256", json.getString("pcrBank"))
+        // The JSON text itself is what the desktop reads: an array of numbers.
+        assertTrue(json.toString(), json.toString().contains("\"pcrIndices\":[0,1,2,3,4,5,6,7]"))
+    }
+
+    @Test
+    fun `the store request carries both certificates and the chain`() {
+        val json = RemoteStoreEnrollmentCertsParams(
+            iakCert = FOUR,
+            idevidCert = PLUS_SLASH,
+            chain = listOf(FIVE_SIX)
+        ).toJson()
+        assertEquals(setOf("iakCert", "idevidCert", "chain"), json.keySet())
+        assertGoBytes("iakCert", FOUR, json.get("iakCert"))
+        assertGoBytes("idevidCert", PLUS_SLASH, json.get("idevidCert"))
+        val chain = json.get("chain")
+        assertTrue("chain is a JSON array, got $chain", chain is JSONArray)
+        chain as JSONArray
+        assertEquals(1, chain.length())
+        assertGoBytes("chain[0]", FIVE_SIX, chain.get(0))
+    }
+
+    // ---------------------------------------------------------------
+    // Error codes
+    // ---------------------------------------------------------------
+
+    @Test
+    fun `the enrollment error codes match the desktop's`() {
+        assertEquals(-32010, ErrorCodes.ATTESTATION_UNSUPPORTED)
+        assertEquals(-32009, ErrorCodes.ATTESTATION_FAILED)
+        assertEquals(-32008, ErrorCodes.BACKEND_DENIED)
+        assertEquals(-32004, ErrorCodes.INVALID_ALGORITHM)
+        assertEquals(-32602, ErrorCodes.INVALID_PARAMS)
+    }
+}

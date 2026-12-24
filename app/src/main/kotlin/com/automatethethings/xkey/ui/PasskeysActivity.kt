@@ -20,7 +20,6 @@ import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Typeface
-import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.view.Gravity
 import android.view.MenuItem
@@ -31,7 +30,6 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
-import androidx.appcompat.widget.Toolbar
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
@@ -129,59 +127,12 @@ class PasskeysActivity : AppCompatActivity() {
     }
 
     private fun buildPremiumToolbar() {
-        val toolbarContainer = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            )
-        }
-
-        val gradientStart = ContextCompat.getColor(this, R.color.gradient_primary_start)
-        val gradientEnd = ContextCompat.getColor(this, R.color.gradient_primary_end)
-        val gradient = GradientDrawable(
-            GradientDrawable.Orientation.LEFT_RIGHT,
-            intArrayOf(gradientStart, gradientEnd)
+        PremiumToolbar.install(
+            activity = this,
+            parent = contentLayout,
+            titleRes = R.string.passkeys_title,
+            subtitleRes = R.string.passkeys_card_description
         )
-        toolbarContainer.background = gradient
-
-        val toolbar = Toolbar(this).apply {
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                UIHelpers.resolveActionBarSize(this@PasskeysActivity)
-            )
-            setBackgroundColor(android.graphics.Color.TRANSPARENT)
-            title = getString(R.string.passkeys_title)
-            setTitleTextColor(ContextCompat.getColor(this@PasskeysActivity, R.color.on_primary))
-            elevation = 0f
-        }
-
-        val subtitle = TextView(this).apply {
-            text = getString(R.string.passkeys_card_description)
-            setTextColor(ContextCompat.getColor(
-                this@PasskeysActivity,
-                R.color.on_primary
-            ).let { UIHelpers.applyAlpha(it, 0.85f) })
-            textSize = 14f
-            setPadding(
-                UIHelpers.dpToPxInt(this@PasskeysActivity, 72),
-                0,
-                UIHelpers.dpToPxInt(this@PasskeysActivity, 16),
-                UIHelpers.dpToPxInt(this@PasskeysActivity, 12)
-            )
-        }
-
-        toolbarContainer.addView(toolbar)
-        toolbarContainer.addView(subtitle)
-        contentLayout.addView(toolbarContainer)
-
-        setSupportActionBar(toolbar)
-        supportActionBar?.apply {
-            setDisplayHomeAsUpEnabled(true)
-            setDisplayShowHomeEnabled(true)
-            setHomeAsUpIndicator(R.drawable.ic_chevron_right)
-        }
-        toolbar.navigationIcon?.setTint(ContextCompat.getColor(this, R.color.on_primary))
     }
 
     private fun buildSummaryHeroCard() {

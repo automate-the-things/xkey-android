@@ -88,6 +88,45 @@ class SoftwareTpmTest {
     }
 
     @Test
+    fun `an ECC endorsement key recovers the secret made for its own IAK`() {
+        val tpm = SoftwareTpm(ecEndorsementKey = true)
+        val challenge = TpmMakeCredential.make(
+            tpm.ekCertificate.publicKey as java.security.interfaces.ECPublicKey, tpm.iak.name()
+        )
+
+        assertArrayEquals(
+            challenge.secret,
+            tpm.activateCredential(challenge.credentialBlob, challenge.encryptedSecret)
+        )
+    }
+
+    @Test
+    fun `an ECC P-521 endorsement key activates under its SHA-512 and AES-256 profile`() {
+        val tpm = SoftwareTpm(ecEndorsementKey = true, ecCurve = "secp521r1")
+        val challenge = TpmMakeCredential.make(
+            tpm.ekCertificate.publicKey as java.security.interfaces.ECPublicKey, tpm.iak.name()
+        )
+
+        assertArrayEquals(
+            challenge.secret,
+            tpm.activateCredential(challenge.credentialBlob, challenge.encryptedSecret)
+        )
+    }
+
+    @Test
+    fun `an ECC endorsement key refuses a credential bound to another name`() {
+        val tpm = SoftwareTpm(ecEndorsementKey = true)
+        val other = MessageDigest.getInstance("SHA-256").digest("other".toByteArray())
+        val toOther = TpmMakeCredential.make(
+            tpm.ekCertificate.publicKey as java.security.interfaces.ECPublicKey, other
+        )
+
+        assertThrows(IllegalStateException::class.java) {
+            tpm.activateCredential(toOther.credentialBlob, toOther.encryptedSecret)
+        }
+    }
+
+    @Test
     fun `the quote verifies against the IAK`() {
         val tpm = SoftwareTpm()
         val nonce = ByteArray(32) { it.toByte() }

@@ -38,6 +38,7 @@ import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.util.UUID
+import java.util.concurrent.ConcurrentLinkedQueue
 
 /**
  * TCP pairing server for ADB-forwarded (and emulator) connections.
@@ -86,6 +87,14 @@ class TcpHsmServer(
         set(value) {
             pairingSession.handshakeTimeoutMs = value
         }
+
+    /**
+     * Test seam: handshake deadlines, one taken by each connection when it is
+     * accepted, in order; a connection that finds the queue empty gets
+     * [handshakeTimeoutMs]. A test queues each connection's deadline before
+     * that connection exists, so no accept can race the setting.
+     */
+    internal val handshakeDeadlinesForTest = ConcurrentLinkedQueue<Long>()
 
     /** Test seam: the pairing session's confirm deadline for an unapproved peer. */
     internal var confirmTimeoutMs: Long
@@ -185,6 +194,7 @@ class TcpHsmServer(
      */
     private suspend fun handleConnection(context: Context, socket: Socket) {
         val remote = socket.remoteSocketAddress?.toString() ?: "unknown"
+        val handshakeDeadlineMs = handshakeDeadlinesForTest.poll() ?: handshakeTimeoutMs
         try {
             socket.tcpNoDelay = true
             _state.value = TcpHsmState.Handshaking
@@ -198,6 +208,7 @@ class TcpHsmServer(
                 noiseSession = noiseSession,
                 // Each accepted socket is its own connection with its own approval.
                 connectionId = "tcp:${UUID.randomUUID()}",
+                handshakeDeadlineMs = handshakeDeadlineMs,
                 isActive = { serverScope?.isActive == true && !socket.isClosed },
                 onConnected = { _state.value = TcpHsmState.Connected(remote) },
             )

@@ -124,17 +124,24 @@ class KeystoreAeadCipher(private val alias: String) {
         const val APP_SEAL_CREDENTIAL_ALIAS = "xkey_app_seal_credential"
         /** The app data key's resume copy: kept while unsealed, deleted by the seal. */
         const val APP_SEAL_RESUME_ALIAS = "xkey_app_seal_resume"
+        /** The security officer policy store's own sealing key, usable while the app is sealed. */
+        const val ENTERPRISE_POLICY_ALIAS = "xkey_enterprise_policy_key"
+        /** Each write of the policy store has its own key: this prefix and the write's generation. */
+        const val ENTERPRISE_POLICY_ALIAS_PREFIX = "$ENTERPRISE_POLICY_ALIAS."
 
         /** The app's own wrap keys: never listed, resolved or deleted as a user key. */
         val INTERNAL_ALIASES: Set<String> = setOf(
             PQC_WRAP_ALIAS, SOFTWARE_KEY_STORE_ALIAS, PASSWORD_ALIAS, SEAL_STORE_ALIAS, OATH_SECRET_ALIAS,
-            APP_SEAL_CREDENTIAL_ALIAS, APP_SEAL_RESUME_ALIAS
+            APP_SEAL_CREDENTIAL_ALIAS, APP_SEAL_RESUME_ALIAS, ENTERPRISE_POLICY_ALIAS
         )
 
-        /** True for an internal wrap key alias, a per-key ML-DSA wrap key or a PQC probe alias. */
+        /**
+         * True for an internal wrap key alias, a per-key ML-DSA wrap key, a PQC
+         * probe alias or a policy store generation key.
+         */
         fun isInternalAlias(alias: String): Boolean =
             alias in INTERNAL_ALIASES || alias.startsWith(PQC_PROBE_ALIAS_PREFIX) ||
-                alias.startsWith(PQC_WRAP_ALIAS_PREFIX)
+                alias.startsWith(PQC_WRAP_ALIAS_PREFIX) || alias.startsWith(ENTERPRISE_POLICY_ALIAS_PREFIX)
 
         /**
          * The Keystore AES-256-GCM key [alias] in [keyStore], made under the

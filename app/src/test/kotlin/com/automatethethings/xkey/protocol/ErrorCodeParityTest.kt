@@ -32,6 +32,7 @@ class ErrorCodeParityTest {
         assertEquals("ErrorCodeStorageFull", -32006, ErrorCodes.STORAGE_FULL)
         assertEquals("ErrorCodeBackendDenied", -32008, ErrorCodes.BACKEND_DENIED)
         assertEquals("ErrorCodeAttestFailed", -32009, ErrorCodes.ATTESTATION_FAILED)
+        assertEquals("ErrorCodeAttestUnsupported", -32010, ErrorCodes.ATTESTATION_UNSUPPORTED)
         assertEquals("ErrorCodeOperationDenied", -32011, ErrorCodes.OPERATION_DENIED)
         assertEquals("ErrorCodeDecryptFailed", -32013, ErrorCodes.DECRYPTION_FAILED)
         assertEquals("ErrorCodeHMACFailed", -32014, ErrorCodes.HMAC_FAILED)
@@ -70,7 +71,7 @@ class ErrorCodeParityTest {
 
     @Test
     fun allCodesPinned() {
-        assertEquals(43, allCodes().size)
+        assertEquals(44, allCodes().size)
     }
 
     @Test

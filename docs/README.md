@@ -50,6 +50,7 @@ issue, written by the branch that worked on it.
 
 - [certificate-authority](certificate-authority/): [architecture](certificate-authority/architecture.md) (the local CA, profiles and lifecycle), [engineering](certificate-authority/engineering.md).
 - [trust-store-bootstrap](trust-store-bootstrap/architecture.md): fetching the platform CA bundle and verifying IDevID certificates.
+- [trusted-computing-enrollment](trusted-computing-enrollment/architecture.md): the TCG IAK and IDevID enrollment of a paired desktop's TPM, its refusals, and the `local.*` TPM methods answering `NOT_APPLICABLE`.
 
 ## Files and media
 

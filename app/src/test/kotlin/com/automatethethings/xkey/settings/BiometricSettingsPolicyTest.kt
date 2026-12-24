@@ -1,0 +1,444 @@
+/*
+ * Copyright (c) 2025 Jeremy Hahn
+ * Copyright (c) 2025 Automate The Things, LLC
+ *
+ * This file is part of xKey.
+ *
+ * xKey is dual-licensed:
+ *
+ * 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+ *    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+ *
+ * 2. Commercial License
+ *    Contact licensing@automatethethings.com for commercial licensing options.
+ */
+package com.automatethethings.xkey.settings
+
+import android.app.Application
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
+import com.automatethethings.xkey.audit.AuditLogDao
+import com.automatethethings.xkey.audit.AuditLogEntity
+import com.automatethethings.xkey.audit.AuditLogger
+import com.automatethethings.xkey.audit.AuditOperationType
+import com.automatethethings.xkey.enterprise.EffectivePolicy
+import com.automatethethings.xkey.enterprise.PolicyLockedException
+import com.automatethethings.xkey.policy.PhonePolicy
+import com.automatethethings.xkey.policy.PolicyPayload
+import com.automatethethings.xkey.testing.ReleaseMocks
+import io.mockk.coEvery
+import io.mockk.mockk
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import org.json.JSONObject
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import java.time.Duration
+import java.time.Instant
+import java.util.concurrent.atomic.AtomicReference
+
+/**
+ * The enterprise policy's user verification fields over the biometric
+ * settings: `fido2_always_uv`, `phone_auth_time_window_max` and
+ * `phone_attestation_biometric_policy` overlay what the repository reports,
+ * a policy that cannot be read gives the strictest values, and a
+ * single-field write the policy forbids is refused with one `POLICY_DENIED`
+ * entry and nothing stored. The stored user values are never rewritten, so
+ * lifting the policy brings them back.
+ *
+ * The repository runs on a real file-backed DataStore with the policy driven
+ * through a [MutableStateFlow]; [AuditLogger] gets a mock DAO and an
+ * unconfined scope, as in the USB settings policy test.
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], application = Application::class)
+class BiometricSettingsPolicyTest {
+    @get:Rule
+    val releaseMocks = ReleaseMocks()
+
+    @get:Rule
+    val tmp = TemporaryFolder()
+
+    private val inserted = mutableListOf<AuditLogEntity>()
+    private val job = Job()
+    private val policy = MutableStateFlow<EffectivePolicy>(EffectivePolicy.None)
+    private lateinit var dataStore: DataStore<Preferences>
+    private lateinit var repository: BiometricSettingsRepository
+
+    @Suppress("UNCHECKED_CAST")
+    private fun <T> holder(name: String): AtomicReference<T?> =
+        AuditLogger::class.java.getDeclaredField(name)
+            .apply { isAccessible = true }
+            .get(AuditLogger) as AtomicReference<T?>
+
+    @Before
+    fun setUp() {
+        val dao = mockk<AuditLogDao>(relaxed = true)
+        coEvery { dao.insert(any()) } answers {
+            inserted += firstArg<AuditLogEntity>()
+            inserted.size.toLong()
+        }
+        holder<AuditLogDao>("daoRef").set(dao)
+        holder<CoroutineScope>("scopeRef").set(CoroutineScope(Dispatchers.Unconfined))
+        val file = tmp.newFile("biometric_settings.preferences_pb").apply { delete() }
+        dataStore = PreferenceDataStoreFactory.create(scope = CoroutineScope(Dispatchers.IO + job)) { file }
+        repository = BiometricSettingsRepository(dataStore, policy)
+    }
+
+    @After
+    fun tearDown() {
+        runBlocking { job.cancelAndJoin() }
+        holder<AuditLogDao>("daoRef").set(null)
+        holder<CoroutineScope>("scopeRef").set(null)
+    }
+
+    // --- Fixtures -----------------------------------------------------------
+
+    private fun applied(phone: PhonePolicy) = EffectivePolicy.Applied(
+        PolicyPayload(
+            policyVersion = 1,
+            policySerial = 1,
+            orgId = "org.example",
+            notBefore = Instant.parse("2026-01-01T00:00:00Z"),
+            expires = Instant.parse("2027-01-01T00:00:00Z"),
+            organizationName = "Example Org",
+            nextSoKeySpki = null,
+            phone = phone,
+        )
+    )
+
+    /** The user's own choices, stored while no policy is in force. */
+    private fun userChooses(settings: BiometricSettingsData) = runBlocking {
+        repository.updateSettings(settings)
+        inserted.clear()
+    }
+
+    private val lenient = BiometricSettingsData(
+        uvPolicy = UserVerificationPolicy.DISABLED,
+        authMode = BiometricAuthMode.TIME_WINDOW,
+        timeWindowSeconds = AuthTimeWindow.MINUTES_10.seconds,
+        attestationBiometricPolicy = AttestationBiometricPolicy.NEVER
+    )
+
+    private fun window(authMode: BiometricAuthMode, seconds: Int) = BiometricSettingsData(
+        uvPolicy = UserVerificationPolicy.REQUIRED,
+        authMode = authMode,
+        timeWindowSeconds = seconds
+    )
+
+    private fun cap(max: Duration) = applied(PhonePolicy(phoneAuthTimeWindowMax = max))
+
+    private fun storedString(name: String): String? = runBlocking {
+        dataStore.data.first()[stringPreferencesKey(name)]
+    }
+
+    private fun storedInt(name: String): Int? = runBlocking {
+        dataStore.data.first()[intPreferencesKey(name)]
+    }
+
+    private fun assertDenied(entry: AuditLogEntity, operation: String, field: String) {
+        assertEquals(AuditOperationType.POLICY_DENIED, entry.operationType)
+        assertFalse(entry.success)
+        val details = JSONObject(entry.details!!)
+        assertEquals(operation, details.getString("operation"))
+        assertTrue(details.getString("reason"), details.getString("reason").contains(field))
+    }
+
+    /** [write] is refused naming [field], logs one denial as [operation], and stores nothing. */
+    private fun assertRefused(field: String, operation: String, write: suspend () -> Unit) = runBlocking {
+        val before = dataStore.data.first()
+        inserted.clear()
+        try {
+            write()
+            fail("expected PolicyLockedException")
+        } catch (e: PolicyLockedException) {
+            assertEquals(field, e.policyField)
+        }
+        assertEquals(1, inserted.size)
+        assertDenied(inserted[0], operation, field)
+        assertEquals(before, dataStore.data.first())
+    }
+
+    /** [write] is stored and audited as a setting change. */
+    private fun assertAllowed(write: suspend () -> Unit) = runBlocking {
+        inserted.clear()
+        write()
+        assertEquals(1, inserted.size)
+        assertEquals(AuditOperationType.SETTINGS_CHANGED, inserted[0].operationType)
+    }
+
+    // --- Overlay: no policy and unset fields ------------------------------------
+
+    @Test
+    fun `no policy leaves the user's values`() = runBlocking {
+        userChooses(lenient)
+
+        assertEquals(lenient, repository.getSettings())
+    }
+
+    @Test
+    fun `a policy with none of the fields leaves the user's values`() = runBlocking {
+        userChooses(lenient)
+        policy.value = applied(PhonePolicy(phoneAllowBle = false))
+
+        assertEquals(lenient, repository.getSettings())
+    }
+
+    // --- fido2_always_uv --------------------------------------------------------
+
+    @Test
+    fun `fido2_always_uv true forces verification and keeps the stored choice`() = runBlocking {
+        userChooses(lenient)
+        policy.value = applied(PhonePolicy(fido2AlwaysUv = true))
+
+        assertEquals(UserVerificationPolicy.REQUIRED, repository.getSettings().uvPolicy)
+        assertEquals(UserVerificationPolicy.REQUIRED, repository.settingsFlow.first().uvPolicy)
+        assertEquals("DISABLED", storedString("uv_policy"))
+
+        policy.value = EffectivePolicy.None
+        assertEquals(UserVerificationPolicy.DISABLED, repository.getSettings().uvPolicy)
+    }
+
+    @Test
+    fun `fido2_always_uv false leaves the user's choice`() = runBlocking {
+        userChooses(lenient)
+        policy.value = applied(PhonePolicy(fido2AlwaysUv = false))
+
+        assertEquals(UserVerificationPolicy.DISABLED, repository.getSettings().uvPolicy)
+        assertAllowed { repository.updateUserVerificationPolicy(UserVerificationPolicy.REQUIRED) }
+        assertAllowed { repository.updateUserVerificationPolicy(UserVerificationPolicy.DISABLED) }
+    }
+
+    @Test
+    fun `fido2_always_uv true refuses turning verification off`() {
+        userChooses(BiometricSettingsData.DEFAULT)
+        policy.value = applied(PhonePolicy(fido2AlwaysUv = true))
+
+        assertRefused("fido2_always_uv", "userVerificationPolicy") {
+            repository.updateUserVerificationPolicy(UserVerificationPolicy.DISABLED)
+        }
+        assertRefused("fido2_always_uv", "userVerificationPolicy") {
+            repository.setBiometricEnabled(false)
+        }
+        assertEquals("REQUIRED", storedString("uv_policy"))
+    }
+
+    @Test
+    fun `fido2_always_uv true still stores turning verification on`() {
+        userChooses(lenient)
+        policy.value = applied(PhonePolicy(fido2AlwaysUv = true))
+
+        assertAllowed { repository.updateUserVerificationPolicy(UserVerificationPolicy.REQUIRED) }
+        assertEquals("REQUIRED", storedString("uv_policy"))
+    }
+
+    // --- phone_auth_time_window_max ---------------------------------------------
+
+    @Test
+    fun `the cap cuts a longer time window and keeps the stored one`() = runBlocking {
+        userChooses(window(BiometricAuthMode.TIME_WINDOW, 600))
+        policy.value = cap(Duration.ofMinutes(2))
+
+        assertEquals(window(BiometricAuthMode.TIME_WINDOW, 120), repository.getSettings())
+        assertEquals(600, storedInt("time_window_seconds"))
+
+        policy.value = EffectivePolicy.None
+        assertEquals(600, repository.getSettings().timeWindowSeconds)
+    }
+
+    @Test
+    fun `the cap leaves a shorter time window`() = runBlocking {
+        userChooses(window(BiometricAuthMode.TIME_WINDOW, 60))
+        policy.value = cap(Duration.ofMinutes(5))
+
+        assertEquals(window(BiometricAuthMode.TIME_WINDOW, 60), repository.getSettings())
+    }
+
+    @Test
+    fun `a cap under the session length turns a session into a capped window`() = runBlocking {
+        userChooses(window(BiometricAuthMode.PER_SESSION, 600))
+        policy.value = cap(Duration.ofSeconds(90))
+
+        assertEquals(window(BiometricAuthMode.TIME_WINDOW, 90), repository.getSettings())
+        assertEquals("PER_SESSION", storedString("auth_mode"))
+    }
+
+    @Test
+    fun `a cap at or over the session length leaves a session`() = runBlocking {
+        userChooses(window(BiometricAuthMode.PER_SESSION, 600))
+        policy.value = cap(Duration.ofMinutes(5))
+
+        assertEquals(window(BiometricAuthMode.PER_SESSION, 600), repository.getSettings())
+    }
+
+    @Test
+    fun `a cap under the shortest window makes every use verify`() = runBlocking {
+        policy.value = cap(Duration.ofSeconds(10))
+
+        userChooses(window(BiometricAuthMode.TIME_WINDOW, 300))
+        assertEquals(BiometricAuthMode.PER_OPERATION, repository.getSettings().authMode)
+
+        userChooses(window(BiometricAuthMode.PER_SESSION, 300))
+        assertEquals(BiometricAuthMode.PER_OPERATION, repository.getSettings().authMode)
+        assertEquals("PER_SESSION", storedString("auth_mode"))
+    }
+
+    @Test
+    fun `the cap leaves per-operation and unverified settings`() = runBlocking {
+        policy.value = cap(Duration.ofSeconds(10))
+
+        userChooses(window(BiometricAuthMode.PER_OPERATION, 600))
+        assertEquals(window(BiometricAuthMode.PER_OPERATION, 600), repository.getSettings())
+
+        userChooses(lenient)
+        assertEquals(lenient, repository.getSettings())
+    }
+
+    @Test
+    fun `the cap refuses a longer window and stores a shorter one`() {
+        userChooses(window(BiometricAuthMode.TIME_WINDOW, 60))
+        policy.value = cap(Duration.ofMinutes(2))
+
+        assertRefused("phone_auth_time_window_max", "timeWindowSeconds") {
+            repository.updateTimeWindow(AuthTimeWindow.MINUTES_5)
+        }
+        assertEquals(60, storedInt("time_window_seconds"))
+
+        assertAllowed { repository.updateTimeWindow(AuthTimeWindow.MINUTES_2) }
+        assertEquals(120, storedInt("time_window_seconds"))
+        assertAllowed { repository.updateTimeWindow(AuthTimeWindow.SECONDS_30) }
+        assertEquals(30, storedInt("time_window_seconds"))
+    }
+
+    @Test
+    fun `the cap does not refuse an auth mode change`() = runBlocking {
+        userChooses(window(BiometricAuthMode.PER_OPERATION, 120))
+        policy.value = cap(Duration.ofSeconds(10))
+
+        assertAllowed { repository.updateAuthMode(BiometricAuthMode.PER_SESSION) }
+        assertEquals("PER_SESSION", storedString("auth_mode"))
+        assertEquals(BiometricAuthMode.PER_OPERATION, repository.getSettings().authMode)
+    }
+
+    // --- phone_attestation_biometric_policy -------------------------------------
+
+    @Test
+    fun `the attestation field sets the attestation policy in any case`() = runBlocking {
+        userChooses(lenient)
+
+        policy.value = applied(PhonePolicy(phoneAttestationBiometricPolicy = "always"))
+        assertEquals(AttestationBiometricPolicy.ALWAYS, repository.getSettings().attestationBiometricPolicy)
+
+        policy.value = applied(PhonePolicy(phoneAttestationBiometricPolicy = "Paired_Devices_Skip"))
+        assertEquals(AttestationBiometricPolicy.PAIRED_DEVICES_SKIP, repository.getSettings().attestationBiometricPolicy)
+
+        userChooses(BiometricSettingsData.DEFAULT)
+        policy.value = applied(PhonePolicy(phoneAttestationBiometricPolicy = "NEVER"))
+        assertEquals(AttestationBiometricPolicy.NEVER, repository.getSettings().attestationBiometricPolicy)
+        assertEquals("ALWAYS", storedString("attestation_biometric_policy"))
+    }
+
+    @Test
+    fun `strong and unknown attestation values fail closed to always`() = runBlocking {
+        userChooses(lenient)
+
+        policy.value = applied(PhonePolicy(phoneAttestationBiometricPolicy = "strong"))
+        assertEquals(AttestationBiometricPolicy.ALWAYS, repository.getSettings().attestationBiometricPolicy)
+
+        policy.value = applied(PhonePolicy(phoneAttestationBiometricPolicy = "sometimes"))
+        assertEquals(AttestationBiometricPolicy.ALWAYS, repository.getSettings().attestationBiometricPolicy)
+        assertEquals("NEVER", storedString("attestation_biometric_policy"))
+
+        policy.value = EffectivePolicy.None
+        assertEquals(AttestationBiometricPolicy.NEVER, repository.getSettings().attestationBiometricPolicy)
+    }
+
+    @Test
+    fun `the attestation field refuses any other value and stores its own`() {
+        userChooses(lenient)
+        policy.value = applied(PhonePolicy(phoneAttestationBiometricPolicy = "strong"))
+
+        assertRefused("phone_attestation_biometric_policy", "attestationBiometricPolicy") {
+            repository.updateAttestationBiometricPolicy(AttestationBiometricPolicy.PAIRED_DEVICES_SKIP)
+        }
+        assertEquals("NEVER", storedString("attestation_biometric_policy"))
+
+        assertAllowed { repository.updateAttestationBiometricPolicy(AttestationBiometricPolicy.ALWAYS) }
+        assertEquals("ALWAYS", storedString("attestation_biometric_policy"))
+    }
+
+    // --- Unreadable ---------------------------------------------------------------
+
+    @Test
+    fun `an unreadable policy gives the strictest values`() = runBlocking {
+        userChooses(lenient)
+        policy.value = EffectivePolicy.Unreadable
+
+        val settings = repository.getSettings()
+        assertEquals(UserVerificationPolicy.REQUIRED, settings.uvPolicy)
+        assertEquals(BiometricAuthMode.PER_OPERATION, settings.authMode)
+        assertEquals(AttestationBiometricPolicy.ALWAYS, settings.attestationBiometricPolicy)
+        assertEquals("DISABLED", storedString("uv_policy"))
+
+        policy.value = EffectivePolicy.None
+        assertEquals(lenient, repository.getSettings())
+    }
+
+    @Test
+    fun `an unreadable policy refuses each less strict write`() {
+        userChooses(window(BiometricAuthMode.TIME_WINDOW, 120))
+        policy.value = EffectivePolicy.Unreadable
+
+        assertRefused("fido2_always_uv", "userVerificationPolicy") {
+            repository.updateUserVerificationPolicy(UserVerificationPolicy.DISABLED)
+        }
+        assertRefused("phone_attestation_biometric_policy", "attestationBiometricPolicy") {
+            repository.updateAttestationBiometricPolicy(AttestationBiometricPolicy.NEVER)
+        }
+        assertRefused("phone_auth_time_window_max", "timeWindowSeconds") {
+            repository.updateTimeWindow(AuthTimeWindow.MINUTES_5)
+        }
+        val reason = JSONObject(inserted[0].details!!).getString("reason")
+        assertTrue(reason, reason.contains("unreadable"))
+
+        assertAllowed { repository.updateTimeWindow(AuthTimeWindow.MINUTES_1) }
+        assertEquals(60, storedInt("time_window_seconds"))
+    }
+
+    // --- Bulk writes ----------------------------------------------------------------
+
+    @Test
+    fun `bulk writes are stored and still overlaid`() = runBlocking {
+        policy.value = applied(
+            PhonePolicy(fido2AlwaysUv = true, phoneAttestationBiometricPolicy = "always")
+        )
+
+        repository.updateSettings(lenient)
+        assertEquals("DISABLED", storedString("uv_policy"))
+        assertEquals(UserVerificationPolicy.REQUIRED, repository.getSettings().uvPolicy)
+        assertEquals(AttestationBiometricPolicy.ALWAYS, repository.getSettings().attestationBiometricPolicy)
+
+        repository.resetToDefaults()
+        repository.clearSettings()
+        assertEquals(UserVerificationPolicy.REQUIRED, repository.getSettings().uvPolicy)
+        assertTrue(inserted.none { it.operationType == AuditOperationType.POLICY_DENIED })
+    }
+}

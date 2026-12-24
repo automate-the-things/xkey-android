@@ -179,13 +179,15 @@ LABELS = ("code-review", "task:ready", "dept:software", "ci:full", "agent:openco
 
 
 def context(action, draft, labels, label=None, server=GH, fork=False, state="open", skip="false",
-            code="true", row="true", trusted="true"):
+            code="true", row="true", trusted="true", gpu=None):
     pr = {"number": 7, "state": state, "draft": draft, "labels": [{"name": n} for n in labels],
           "head": {"repo": {"full_name": "x/r" if fork else REPO}, "sha": "a" * 40}, "base": {"ref": "main"}}
     event = {"action": action, "pull_request": pr}
     if label is not None:
         event["label"] = {"name": label}
+    # v5.16.2: vars.REVIEW_GPU, the local-model review switch; None leaves it unset.
     return {"github": {"server_url": server, "repository": REPO, "event": event},
+            "vars": {} if gpu is None else {"REVIEW_GPU": gpu},
             "needs": {"scope": {"outputs": {"skip": skip, "code": code, "row": row, "trusted": trusted}},
                       "review": {"outputs": {"agent": "opencode" if label == "agent:opencode" else ""}}}}
 
@@ -321,7 +323,7 @@ def main():
     check(job_key(review, "if").startswith("!cancelled() && github.event.pull_request.draft != true "
                                            "&& github.event.pull_request.head.repo.full_name == github.repository "),
           "L9 the codex job's if: never a draft, never a fork head, never in a cancelled run")
-    ctx = context("labeled", False, ("code-review", "task:ready", "agent:opencode"), "agent:opencode", GITEA)
+    ctx = context("labeled", False, ("code-review", "task:ready", "agent:opencode"), "agent:opencode", GITEA, gpu="on")
     ran = simulate(ev, jobs_of(src), ctx)
     check(ran["review"] and ran["review-opencode"], "L10 agent:opencode on Gitea still runs review-opencode")
 
@@ -341,7 +343,11 @@ def main():
           f"F3 the step order: clock, supersede, code, scope, guard, codex, cleanup, gate, handoff, API cleanup ({order})")
     perms = re.search(r"\n    permissions:\n((?:      [^\n]*\n)+)", review)
     perms = dict(re.findall(r"^      ([a-z-]+): ([a-z]+)$", perms.group(1), re.M)) if perms else {}
-    check(perms == {"contents": "read", "actions": "write", "pull-requests": "read"},
+    # v5.17.0: and checks: read, for the CI Gate wait before a frontier review.
+    want = {"contents": "read", "actions": "write", "pull-requests": "read"}
+    if re.match(r"# code-review-template: v5\.(1[7-9]|[2-9]\d)\.\d+ ", src):
+        want["checks"] = "read"
+    check(perms == want,
           f"F4 the codex job's permissions are the hosted gate's ({perms})")
     for s, want in ((SUPERSEDE_STEP, "continue-on-error: true"), (SCOPE_STEP, "continue-on-error: true")):
         check(want in step_text(review, s), f"F5 the folded `{s}` keeps {want}")
@@ -410,13 +416,23 @@ def main():
     gm = re.search(r"\n    concurrency:\n      group: >-\n((?:        [^\n]*\n)+)", review)
     gexpr = " ".join(l.strip() for l in gm.group(1).splitlines()) if gm else ""
     sha = "a" * 40
-    for want, ctx in ((f"code-review-7-{sha}", context("opened", False, ())),
-                      (f"code-review-7-{sha}", context("synchronize", False, ready)),
+    # v5.18.0 (owner order 12-06): on GitHub only ready_for_review and the code-review label request a
+    # round; every other event (an open, a push, a route label, any removal) is in the gate-codex group.
+    for want, ctx in ((f"code-review-gate-codex-7-{sha}", context("opened", False, ())),
+                      (f"code-review-gate-codex-7-{sha}", context("synchronize", False, ready)),
+                      (f"code-review-7-{sha}", context("ready_for_review", False, ready)),
                       (f"code-review-7-{sha}", context("labeled", False, ready, "code-review")),
-                      (f"code-review-7-{sha}", context("labeled", False, ready, "agent:opencode")),
+                      (f"code-review-gate-codex-7-{sha}", context("labeled", False, ready, "agent:opencode")),
                       (f"code-review-gate-codex-7-{sha}", context("labeled", False, ready + ("dept:software",), "dept:software")),
                       (f"code-review-gate-codex-7-{sha}", context("labeled", False, ready + ("needs-owner",), "needs-owner")),
-                      (f"code-review-7-{sha}", context("labeled", False, ready + ("dept:software",), "dept:software", GITEA))):
+                      (f"code-review-7-{sha}", context("labeled", False, ready + ("dept:software",), "dept:software", GITEA)),
+                      # v5.15.2 (go-xkms PR #2518): a removal other than needs-owner gates only, in the gate group;
+                      # v5.18.0: the needs-owner removal starts no round either, in the gate group too.
+                      (f"code-review-gate-codex-7-{sha}", context("unlabeled", False, ready, "dept:software")),
+                      (f"code-review-gate-codex-7-{sha}", context("unlabeled", False, ready, "owner-resume")),
+                      (f"code-review-gate-codex-7-{sha}", context("unlabeled", False, ("task:ready",), "code-review")),
+                      (f"code-review-gate-codex-7-{sha}", context("unlabeled", False, ready, "needs-owner")),
+                      (f"code-review-7-{sha}", context("unlabeled", False, ready, "dept:software", GITEA))):
         g = ev["evaluate"](gexpr, ctx)[0] if gexpr else None
         a = ctx["github"]["event"]
         check(g == want, f"G1 {a['action']} {a.get('label', {}).get('name', '')} on {ctx['github']['server_url'].split('//')[1]}: group {g!r}")

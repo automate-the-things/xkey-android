@@ -253,14 +253,25 @@ class PolicyPayloadTest {
             "storage_type" to "7",
             "extension_ssh" to "{\"enabled\":\"maybe\"}",
             "api_explorer_enabled" to "[1,{},null]",
-            "phone_future_field" to "\"anything\"",
             "x_future_field" to "null",
             "future_object" to "{\"policy_serial\":\"not this one\"}",
+            "lock_future_policy" to "true",
+            "desktop_phone_future" to "1",
         )
-        assertEquals(plain, noisy)
+        assertEquals(plain.copy(phone = plain.phone.copy(locks = mapOf("lock_future_policy" to true))), noisy)
         assertEquals(17L, noisy.policySerial)
         // Desktop-only keys are ignored whatever their type.
         assertEquals(read(base), readWith("allowed_backends" to "\"tpm2\"", "storage_type" to "{}"))
+    }
+
+    @Test
+    fun unknownPhoneFieldRefused() {
+        for (value in listOf("\"anything\"", "true", "7", "[]", "{}", "null")) {
+            assertRefusedWith("phone_future_field" to value)
+        }
+        assertRefusedWith("fido2_always_uv" to "true", "phone_require_strongbox" to "true", "phone_" to "true")
+        // The prefix is case sensitive, as every key is: this one is not the phone's.
+        assertEquals(read(base), readWith("Phone_future_field" to "true"))
     }
 
     @Test

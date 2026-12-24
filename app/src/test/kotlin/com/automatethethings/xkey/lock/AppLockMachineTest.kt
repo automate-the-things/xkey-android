@@ -15,10 +15,13 @@
 
 package com.automatethethings.xkey.lock
 
+import com.automatethethings.xkey.settings.AppLockPolicy
+import com.automatethethings.xkey.settings.AppLockSettingsData
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.time.Duration
 
 /**
  * The one lock state of the app: it starts locked, an unlock lasts until the
@@ -69,6 +72,49 @@ class AppLockMachineTest {
         now = minutes(9)
         assertTrue(machine.checkIdle())
         assertEquals(AppLockState.LOCKED, machine.state.value)
+    }
+
+    @Test
+    fun idleLocksAtPolicyCap() {
+        AppLockSettingsData(idleTimeoutMinutes = 30)
+            .effective(AppLockPolicy(maxIdleTimeout = Duration.ofMinutes(5)))
+            .applyTo(machine)
+        assertEquals(5, machine.idleTimeoutMinutes)
+        machine.unlocked()
+
+        now = minutes(4, 59)
+        assertFalse(machine.checkIdle())
+
+        now = minutes(5)
+        assertTrue(machine.checkIdle())
+        assertEquals(LockReason.IDLE, machine.lockReason)
+    }
+
+    @Test
+    fun tighterPolicyWhileIdleLocksAtOnce() {
+        val user = AppLockSettingsData(idleTimeoutMinutes = 30)
+        user.effective(null).applyTo(machine)
+        machine.unlocked()
+        now = minutes(10)
+        assertFalse(machine.checkIdle())
+
+        // A 5 minute cap arrives after 10 idle minutes: applied, then checked, as the app does.
+        user.effective(AppLockPolicy(maxIdleTimeout = Duration.ofMinutes(5))).applyTo(machine)
+        assertTrue(machine.checkIdle())
+        assertEquals(AppLockState.LOCKED, machine.state.value)
+        assertEquals(LockReason.IDLE, machine.lockReason)
+    }
+
+    @Test
+    fun screenOffLocksWhenForced() {
+        val user = AppLockSettingsData(lockOnScreenOff = false)
+        user.effective(null).applyTo(machine)
+        machine.unlocked()
+        assertFalse(machine.screenOff())
+
+        user.effective(AppLockPolicy(lockOnScreenOff = true)).applyTo(machine)
+        assertTrue(machine.screenOff())
+        assertEquals(LockReason.SCREEN_OFF, machine.lockReason)
     }
 
     @Test

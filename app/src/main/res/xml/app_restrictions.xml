@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The managed configuration keys an EMM may set for the app. Each value is
+     only a carrier: a policy applies only if its signature verifies. -->
+<restrictions xmlns:android="http://schemas.android.com/apk/res/android">
+    <restriction
+        android:key="so_policy"
+        android:restrictionType="string"
+        android:title="@string/restriction_so_policy_title"
+        android:description="@string/restriction_so_policy_description" />
+    <restriction
+        android:key="so_key_pin"
+        android:restrictionType="string"
+        android:title="@string/restriction_so_key_pin_title"
+        android:description="@string/restriction_so_key_pin_description" />
+    <restriction
+        android:key="so_key"
+        android:restrictionType="string"
+        android:title="@string/restriction_so_key_title"
+        android:description="@string/restriction_so_key_description" />
+</restrictions>

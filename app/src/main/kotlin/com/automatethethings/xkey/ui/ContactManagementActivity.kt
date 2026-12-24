@@ -34,7 +34,6 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
-import androidx.appcompat.widget.Toolbar
 import androidx.camera.view.PreviewView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
@@ -267,62 +266,12 @@ class ContactManagementActivity : AppCompatActivity() {
      * Creates the toolbar with gradient background and back navigation.
      */
     private fun buildToolbar() {
-        val toolbarContainer = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            )
-        }
-
-        val gradientStart = ContextCompat.getColor(this, R.color.gradient_primary_start)
-        val gradientEnd = ContextCompat.getColor(this, R.color.gradient_primary_end)
-        val gradient = GradientDrawable(
-            GradientDrawable.Orientation.LEFT_RIGHT,
-            intArrayOf(gradientStart, gradientEnd)
+        PremiumToolbar.install(
+            activity = this,
+            parent = contentLayout,
+            titleRes = R.string.contact_management_title,
+            subtitleRes = R.string.contact_management_subtitle
         )
-        toolbarContainer.background = gradient
-
-        val toolbar = Toolbar(this).apply {
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                UIHelpers.resolveActionBarSize(this@ContactManagementActivity)
-            )
-            setBackgroundColor(android.graphics.Color.TRANSPARENT)
-            title = getString(R.string.contact_management_title)
-            setTitleTextColor(ContextCompat.getColor(
-                this@ContactManagementActivity,
-                R.color.on_primary
-            ))
-            elevation = 0f
-        }
-
-        val subtitle = TextView(this).apply {
-            text = getString(R.string.contact_management_subtitle)
-            setTextColor(ContextCompat.getColor(
-                this@ContactManagementActivity,
-                R.color.on_primary
-            ).let { UIHelpers.applyAlpha(it, 0.85f) })
-            textSize = 14f
-            setPadding(
-                UIHelpers.dpToPxInt(this@ContactManagementActivity, 72),
-                0,
-                UIHelpers.dpToPxInt(this@ContactManagementActivity, 16),
-                UIHelpers.dpToPxInt(this@ContactManagementActivity, 12)
-            )
-        }
-
-        toolbarContainer.addView(toolbar)
-        toolbarContainer.addView(subtitle)
-        contentLayout.addView(toolbarContainer)
-
-        setSupportActionBar(toolbar)
-        supportActionBar?.apply {
-            setDisplayHomeAsUpEnabled(true)
-            setDisplayShowHomeEnabled(true)
-            setHomeAsUpIndicator(R.drawable.ic_chevron_right)
-        }
-        toolbar.navigationIcon?.setTint(ContextCompat.getColor(this, R.color.on_primary))
     }
 
     /**

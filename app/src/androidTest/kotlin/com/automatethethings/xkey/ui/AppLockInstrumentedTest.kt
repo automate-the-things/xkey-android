@@ -22,7 +22,10 @@ import androidx.lifecycle.Lifecycle
 import androidx.test.core.app.ActivityScenario
 import androidx.test.espresso.Espresso.onView
 import androidx.test.espresso.Espresso.openActionBarOverflowOrOptionsMenu
+import androidx.test.espresso.NoMatchingViewException
 import androidx.test.espresso.action.ViewActions.click
+import androidx.test.espresso.matcher.ViewMatchers.isDisplayed
+import androidx.test.espresso.matcher.ViewMatchers.withId
 import androidx.test.espresso.matcher.ViewMatchers.withText
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -38,6 +41,7 @@ import com.automatethethings.xkey.lock.AppLockMachine
 import com.automatethethings.xkey.lock.LockReason
 import com.automatethethings.xkey.settings.AppLockSettingsRepository
 import kotlinx.coroutines.runBlocking
+import org.hamcrest.Matchers.allOf
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -123,8 +127,7 @@ class AppLockInstrumentedTest {
         scenario = ActivityScenario.launch(MainActivity::class.java)
         awaitResumed(MainActivity::class.java)
 
-        openActionBarOverflowOrOptionsMenu(context)
-        onView(withText(R.string.app_lock_action)).perform(click())
+        clickLockAction()
 
         awaitLockScreen()
         assertEquals(LockReason.ACTION, AppLock.machine.lockReason)
@@ -150,6 +153,20 @@ class AppLockInstrumentedTest {
     }
 
     private fun awaitLockScreen() = awaitResumed(AppLockActivity::class.java)
+
+    /** The toolbar shows the Lock action as an action when it fits, otherwise in the overflow. */
+    private fun clickLockAction() {
+        val inToolbar = try {
+            onView(allOf(withId(R.id.action_lock), isDisplayed())).perform(click())
+            true
+        } catch (e: NoMatchingViewException) {
+            false
+        }
+        if (!inToolbar) {
+            openActionBarOverflowOrOptionsMenu(context)
+            onView(withText(R.string.app_lock_action)).perform(click())
+        }
+    }
 
     private fun awaitResumed(type: Class<out Activity>) {
         awaitCondition("${type.simpleName} is not in front") {

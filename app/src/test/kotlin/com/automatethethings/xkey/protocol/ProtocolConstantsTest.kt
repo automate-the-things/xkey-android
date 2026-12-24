@@ -43,6 +43,7 @@ class ProtocolConstantsTest {
         MethodNames.LOCAL_SYMMETRIC_ENCRYPT, MethodNames.LOCAL_SYMMETRIC_DECRYPT, MethodNames.LOCAL_HMAC,
         MethodNames.LOCAL_ECDH, MethodNames.LOCAL_GET_PUBLIC_KEY, MethodNames.LOCAL_LIST_KEYS,
         MethodNames.LOCAL_GET_KEY_INFO, MethodNames.LOCAL_DELETE_KEY, MethodNames.LOCAL_SET_KEY_POLICY,
+        MethodNames.LOCAL_SET_POLICY,
         MethodNames.LOCAL_ATTEST_KEY, MethodNames.LOCAL_ATTEST_DEVICE, MethodNames.LOCAL_GET_CAPABILITIES,
         MethodNames.LOCAL_LIST_FIDO2_CREDENTIALS, MethodNames.LOCAL_SIGN_FIDO2_ASSERTION,
         MethodNames.REMOTE_LIST_BACKENDS, MethodNames.REMOTE_LIST_KEYS, MethodNames.REMOTE_GET_PUBLIC_KEY,
@@ -154,6 +155,7 @@ class ProtocolConstantsTest {
         assertEquals("local.getKeyInfo", MethodNames.LOCAL_GET_KEY_INFO)
         assertEquals("local.deleteKey", MethodNames.LOCAL_DELETE_KEY)
         assertEquals("local.setKeyPolicy", MethodNames.LOCAL_SET_KEY_POLICY)
+        assertEquals("local.setPolicy", MethodNames.LOCAL_SET_POLICY)
         assertEquals("local.attestKey", MethodNames.LOCAL_ATTEST_KEY)
         assertEquals("local.attestDevice", MethodNames.LOCAL_ATTEST_DEVICE)
         assertEquals("local.getCapabilities", MethodNames.LOCAL_GET_CAPABILITIES)

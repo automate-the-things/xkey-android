@@ -3,6 +3,7 @@
 # Jobs run on GitHub-hosted ubuntu-latest, which actionlint knows, except:
 # - the code-review.yml review jobs, which run on the self-hosted `codex` and
 #   `qwen` runners;
+# - the code-review-claude.yml review jobs, which run on the self-hosted `claude` pool;
 # - the ci.yml jobs that read preflight's runner outputs, which take the
 #   self-hosted bigdisk pool once its repository variables are set: the label sets
 #   [self-hosted, linux, x64, bigdisk] and [self-hosted, linux, x64,
@@ -14,6 +15,7 @@ self-hosted-runner:
   labels:
     - bigdisk
     - bigdisk-docker
+    - claude
     - codex
     - qwen
 paths:

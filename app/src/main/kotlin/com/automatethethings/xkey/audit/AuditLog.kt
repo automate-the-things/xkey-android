@@ -208,6 +208,11 @@ enum class AuditOperationType {
     APP_LOCKED,
     /** The user unlocked the app with the screen lock credential or a biometric. */
     APP_UNLOCKED,
+    /**
+     * A paired desktop's stored-secret read went through while the app was
+     * locked, as the policy allows; details carry the method.
+     */
+    APP_LOCKED_REQUEST_ALLOWED,
 
     // App seal (stored by name, so no schema change)
     /** The app sealed; details carry the reason (Seal action, timeout, reboot). */
@@ -218,7 +223,20 @@ enum class AuditOperationType {
      * The move of the stores to the app data key left records behind: details
      * carry the records skipped per store and the stores whose pass failed.
      */
-    APP_SEAL_MOVE_INCOMPLETE
+    APP_SEAL_MOVE_INCOMPLETE,
+
+    // Security officer policy (stored by name, so no schema change)
+    /** A signed policy was applied; details carry the serial, org id, source and key id. */
+    POLICY_APPLIED,
+    /** A delivered policy was refused; details carry the reason, the source and the serial if read. */
+    POLICY_REFUSED,
+    /** An applied policy moved the pinned signing key; details carry both key ids and the serial. */
+    POLICY_KEY_ROTATED,
+    /**
+     * A managed pin replaced a differing stored pin; details carry both key
+     * ids, the serial and the source.
+     */
+    POLICY_PIN_REPLACED
 }
 
 /**
