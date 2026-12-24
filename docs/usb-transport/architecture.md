@@ -1,6 +1,6 @@
 # USB transport architecture
 
-> **Status: REFERENCE** · Scope: the USB accessory (AOA) transport · Last verified: 2026-12-23
+> **Status: REFERENCE** · Scope: the USB accessory (AOA) transport · Last verified: 2026-12-24
 
 The phone is the USB accessory and the desktop is the host. Both speak the same
 framed Noise XX pairing protocol as the TCP transport.
@@ -27,11 +27,11 @@ and uses BLE. No ADB or developer option is needed, unlike
 | Component | File | Role |
 |-----------|------|------|
 | `usb_accessory_filter` | `app/src/main/res/xml/usb_accessory_filter.xml` | Matches the accessory `manufacturer="xKey" model="Desktop" version="1.0"`; referenced from `app/src/main/AndroidManifest.xml` with the `USB_ACCESSORY_ATTACHED` intent filter |
-| `MainActivity.handleUsbAccessoryIntent` | `app/src/main/kotlin/com/automatethethings/xkey/ui/MainActivity.kt` | Reads `UsbManager.EXTRA_ACCESSORY` and calls `onUsbAccessoryAttached` at once when the service is bound. Otherwise it keeps the accessory, starts and binds the service, and passes the accessory on once connected if it is still attached (`forwardWaitingUsbAccessory`); a newer accessory replaces a waiting one |
+| `MainActivity.handleUsbAccessoryIntent` | `app/src/main/kotlin/com/automatethethings/xkey/ui/MainActivity.kt` | Reads `UsbManager.EXTRA_ACCESSORY`. When the service is bound it calls `onUsbAccessoryAttached` at once. Otherwise it starts and binds the service and keeps the newest accessory, also when the activity is recreated, and passes it on once if it is still attached |
 | `XKeyGattService.onUsbAccessoryAttached` / `onUsbAccessoryDetached` | `app/src/main/kotlin/com/automatethethings/xkey/ble/XKeyGattService.kt` | Checks `nativeUsbEnabled`, builds the per-session `BidirectionalMessageRouter`, `PasswordVault`, `PasswordStoreMethods` and `SealStoreMethods`, and opens a server through `UsbAttachPath.attach` and `UsbAccessoryServerSlot.open`. The pairing callback is wrapped by `newDevicePairingGate`, which refuses a first pairing while trusted computing is on and `trustNewDevices` is off, or when the settings cannot be read. A started server is audited with connection type `USB`. `onUsbAccessoryDetached` (also called from `cleanupComponents` on service shutdown) calls `UsbAccessoryServerSlot.clear` |
 | `UsbAttachPath` | `app/src/main/kotlin/com/automatethethings/xkey/ble/UsbAttachPath.kt` | Runs an attach against the slot and keeps the one observer of `UsbAccessoryServerSlot.states` |
 | `UsbVaultLockWipe` | `app/src/main/kotlin/com/automatethethings/xkey/ble/XKeyGattService.kt` | Locks the session's `PasswordVault` on each app lock; unregistered when the server closes |
-| `UsbAccessoryServerSlot` | `app/src/main/kotlin/com/automatethethings/xkey/usb/UsbAccessoryServerSlot.kt` | Holds the service's one `UsbAccessoryServer` and its router under a lock; publishes a new server before it connects, drops it when it reports a close (`onClosed`), and waits for the previous server's session to end (up to `TEARDOWN_WAIT_MS`, 5 s) before opening the next one |
+| `UsbAccessoryServerSlot` | `app/src/main/kotlin/com/automatethethings/xkey/usb/UsbAccessoryServerSlot.kt` | Holds the service's one `UsbAccessoryServer` and its router under a lock; publishes a new server before it connects, drops it when it reports a close (`onClosed`), and waits for the previous server's session to end (up to `TEARDOWN_WAIT_MS`, 5 s) before opening the next one. Opens run one at a time, in the order they reach the slot |
 | `AccessoryDetachWatcher` / `BroadcastAccessoryDetachWatcher` | `app/src/main/kotlin/com/automatethethings/xkey/usb/AccessoryDetachWatcher.kt` | Receiver for `UsbManager.ACTION_USB_ACCESSORY_DETACHED`, registered at runtime on the application context with `RECEIVER_NOT_EXPORTED` while an accessory is open; passes the `EXTRA_ACCESSORY` it names to the server |
 | `UsbAccessoryServer` | `app/src/main/kotlin/com/automatethethings/xkey/usb/UsbAccessoryServer.kt` | Accessory lifecycle: starts the detach watch, `UsbManager.openAccessory`, file streams, a coroutine scope, `UsbAccessoryState`; gives each opened accessory an immutable `usb:<uuid>` connection id, which it passes to `StreamPairingSession.serve` so every request on that connection carries it (no handler-wide session id); on a detach of its accessory closes the streams, cancels the session and calls `onClosed`, as it does when the session ends by itself or the open is refused; delegates the protocol to `StreamPairingSession` with `transportLabel = "USB"`; `connectedDesktop(router)` returns the sender for outbound `remote.*` requests, bound to the current session, only while the state is `Connected`; `retire()` stops a server from ever connecting |
 | `UsbAccessoryState` | same file | `Disconnected`, `Handshaking`, `Connected(accessoryInfo)`, `Error(message)` |
@@ -127,9 +127,12 @@ the descriptor of an accessory that went away during the open is closed. When
 `USB_ACCESSORY_DETACHED` names the open accessory (or names none),
 `onAccessoryDetached` calls `disconnect`, which stops the watcher, closes the
 streams and cancels the session scope (state `Disconnected`), then reports the
-close through `onClosed`. A detach of another accessory is ignored. A session
+close through `onClosed`. A detach of another accessory is ignored. A
+detach whose accessory the app may no longer read counts as the detach of the
+open one. A session
 that ends by itself, with or without the broadcast, and a refused open
-(`openAccessory` returns null) report the close the same way.
+(`openAccessory` returns null, or throws because the accessory is gone, was
+replaced or is not permitted) report the close the same way.
 
 `UsbAccessoryServerSlot` drops the server that reported the close, so the next
 `USB_ACCESSORY_ATTACHED` builds and serves a new `UsbAccessoryServer` without
@@ -156,8 +159,8 @@ place.
 
 `UsbAccessoryServerSlot` is the one place a USB server is published and
 observed. `clear()` (service shutdown) advances the slot's generation, so an
-attach still waiting for the old teardown publishes nothing once it resumes,
-and retires the published server, so it cannot connect afterwards. A `connect`
+attach still waiting for an earlier open or for the old teardown publishes
+nothing once it resumes, and retires the published server, so it cannot connect afterwards. A `connect`
 that throws leaves the slot empty. `UsbAttachPath` follows
 `UsbAccessoryServerSlot.states`, the state of whichever server the slot
 currently holds, with one observer for the service's lifetime, so a late
@@ -202,9 +205,10 @@ sequenceDiagram
   may not be read, when the service connects: `MainActivity` logs it and does
   not pass it on.
 - A second attach while `UsbAccessoryServerSlot` holds a server is ignored
-  ("already active"); `UsbAccessoryServer.connect` likewise ignores a second
-  `connect`.
-- `openAccessory` returns null: state `Error("Failed to open USB accessory")`;
+  ("already active"). One that waits for an earlier open is served if that open
+  fails. `UsbAccessoryServer.connect` likewise ignores a second `connect`.
+- `openAccessory` returns null, or throws `IllegalArgumentException` or
+  `SecurityException`: state `Error("Failed to open USB accessory")`;
   the watcher stops and the slot drops the server, so the next attach tries
   again.
 - Handshake deadline: `StreamPairingSession.HANDSHAKE_TIMEOUT_MS` (10 s) covers
