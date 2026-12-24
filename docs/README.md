@@ -13,6 +13,13 @@ folder also lists its work items. [reference](reference/README.md) lists the
 implemented standards. [plans](plans/) holds one
 implementation plan per issue, named by issue number.
 
+## The app as a whole
+
+These pages are not SPEC features.
+
+- [architecture](architecture.md): the system context, the layers, the screens, the packages and the component map.
+- [storage](storage/architecture.md): the Room schema (version 16, declared in `XKeyDatabase.kt`), its migrations, and the DataStore and encrypted preference files.
+
 ## Pairing and transports
 
 - [noise-pairing](noise-pairing/architecture.md): the identity exchange, the Noise_XX handshake, the JSON-RPC base methods and the pairing approval flow; [api](noise-pairing/api.md).
@@ -26,8 +33,7 @@ implementation plan per issue, named by issue number.
 
 ## Keys and verification
 
-- [hardware-backed-keys](hardware-backed-keys/architecture.md): the `local.*` crypto methods, the key hierarchy, algorithms and signing flows. It also has the app overview, the component map and the Room schema (version 16, declared in `XKeyDatabase.kt`).
-- [pqc-keys](pqc-keys/): [architecture](pqc-keys/architecture.md) (ML-DSA signing keys and how software keys are sealed), [engineering](pqc-keys/engineering.md) (ML-DSA keys made in Android Keystore).
+- [hardware-backed-keys](hardware-backed-keys/architecture.md): the `local.*` crypto methods, the key hierarchy, algorithms and signing flows.- [pqc-keys](pqc-keys/): [architecture](pqc-keys/architecture.md) (ML-DSA signing keys and how software keys are sealed), [engineering](pqc-keys/engineering.md) (ML-DSA keys made in Android Keystore).
 - [exportable-symmetric-keys](exportable-symmetric-keys/architecture.md): software-backed symmetric keys the desktop may share or sync.
 - [key-sharing](key-sharing/architecture.md): `local.sharePublicKey`, `local.shareSymmetric`, `local.importSharedKey` and the per-key sharing policies.
 - [user-verification](user-verification/architecture.md): authentication modes, the UV policy and the biometric prompt from the background service.

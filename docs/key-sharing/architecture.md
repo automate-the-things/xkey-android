@@ -87,9 +87,8 @@ schema version 16). These migrations concern them:
   be deleted.
 
 The full schema is in
-[hardware-backed keys](../hardware-backed-keys/architecture.md#data-model), and all
-migrations are listed in its
-[migration history](../hardware-backed-keys/architecture.md#migration-history).
+[Storage](../storage/architecture.md), and all migrations are listed in its
+[migration history](../storage/architecture.md#migration-history).
 
 ### Audit
 
