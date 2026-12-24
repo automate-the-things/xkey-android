@@ -1,6 +1,6 @@
 # Enterprise policy architecture
 
-> **Status: REFERENCE** · Scope: how the enterprise policy is signed, delivered, pinned and applied, and what it locks · Last verified: 2026-12-23
+> **Status: REFERENCE** · Scope: how the enterprise policy is signed, delivered, pinned and applied, and what it locks · Last verified: 2026-12-24
 
 The phone side of the signed policy is built: the envelope check, the store,
 the three carriers, the locks and the TCP gate. Desktop work is named as such.
@@ -150,7 +150,7 @@ A refusal has one reason (`RefusalReason`):
 
 | Route | Carrier | Notes |
 |---|---|---|
-| Managed configuration | `RestrictionsManager` string keys `so_policy`, optional `so_key_pin` (64 hex characters) and optional `so_key` (the SO key's SPKI DER in standard base64), declared in `app/src/main/res/xml/app_restrictions.xml` | Read at start and on every change. `so_key` is needed for the first import. Removing `so_policy` clears nothing. Needs an EMM whose device policy controller is the device or profile owner; the app enrols nothing itself. Absent on unmanaged phones |
+| Managed configuration | `RestrictionsManager` string keys `so_policy`, optional `so_key_pin` (64 hex characters) and optional `so_key` (the SO key's SPKI DER in standard base64), declared in `app/src/main/res/xml/app_restrictions.xml` | Read at start and on every change. The same values are handled once. After `NOT_YET_VALID`, `EXPIRED`, `STORE_UNREADABLE` or `STORE_WRITE_FAILED` they are not remembered, so the next read tries them again and audits another refusal if it fails. `so_key` is needed for the first import. Removing `so_policy` clears nothing. Needs an EMM whose device policy controller is the device or profile owner; the app enrols nothing itself. Absent on unmanaged phones |
 | User import | A file from the Share sheet or from "Import policy file" in Settings, or a QR code from "Scan policy QR" | Shows the organization, serial and signing key, and applies on confirmation. Brings no key, so it works on a phone that already has a pinned SO key and is refused `NO_KEY` on any other. Verifiable offline |
 | Desktop push | `local.setPolicy` over the paired Noise session | Convenient for desktop-led fleets; the desktop is not a trust root, it only forwards the signed file |
 
@@ -342,7 +342,10 @@ import screens, which are in `ui/`. The payload parser is in `policy/`.
   personal phone.
 - Managed configuration is covered by unit tests that pass a restrictions
   `Bundle` to `ManagedConfigPolicySource`; an emulator-only test DPC job
-  is added only if it is ever needed.
+  is added only if it is ever needed. `ManagedConfigRetryTest` covers which
+  refusals are tried again: a policy refused before its start time, or as expired
+  under a wrong clock, applies at a later sync, and a replaced policy is refused
+  and audited once.
 - Device tests use user import (`PolicyImportFlowTest`) and desktop push
   (`TcpSetPolicyTest`), with a throwaway SO test key.
 - Envelope tests cover a good signature, a wrong key, a tampered payload, a

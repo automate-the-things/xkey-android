@@ -1,6 +1,6 @@
 # Administrator guide
 
-> **Status: REFERENCE** · Scope: deploying the app in an organization with a signed policy · Last verified: 2026-12-23
+> **Status: REFERENCE** · Scope: deploying the app in an organization with a signed policy · Last verified: 2026-12-24
 > How to deploy the app in an organization: managed configuration, the signed policy, the settings to know, backup and upgrades.
 
 The app takes its rules from one policy file signed by a security officer (SO).
@@ -27,8 +27,10 @@ not valid base64, or is longer than 1024 bytes, is refused with `BAD_FORMAT`.
 
 The app reads the managed configuration when its process starts and when Android
 reports a change while the process runs. It handles the same three values only
-once, except after `STORE_UNREADABLE` or `STORE_WRITE_FAILED`, which it tries
-again.
+once, except after `NOT_YET_VALID`, `EXPIRED`, `STORE_UNREADABLE` or
+`STORE_WRITE_FAILED`. After one of these it tries the same values again the next
+time it reads the configuration. Each refused try adds an entry to the audit
+log.
 
 ## The signed policy file
 
@@ -123,7 +125,10 @@ The app has no tool for steps 4 to 6.
 ### Through managed configuration
 
 1. Set `so_key_pin`, `so_key` and `so_policy` for the app.
-2. The app applies the policy the next time it reads the configuration.
+2. The app applies the policy the next time it reads the configuration. A policy
+   delivered before its `not_before` time is refused. The app does not apply it
+   by itself when that time comes, but at the next app start or configuration
+   change after it.
 
 With a pin set, the app accepts only the key that matches it. If the stored key
 does not match and `so_key` does, `so_key` replaces the stored key. To update
