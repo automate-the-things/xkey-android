@@ -1,6 +1,6 @@
 # Hardware-backed keys architecture
 
-> **Status: REFERENCE** · Scope: xKey's key hierarchy and signing flows, the app's component map and the Room schema · Last verified: 2026-12-23
+> **Status: REFERENCE** · Scope: xKey's key hierarchy and signing flows, the app's component map and the Room schema · Last verified: 2026-12-24
 
 This document covers the keys xKey holds: which algorithms it supports, where
 each key lives, how a key is generated, used and deleted, and the `local.*`
@@ -230,7 +230,7 @@ graph LR
     SB -->|Yes| TrySB[Generate in StrongBox]
     SB -->|No| TEE[Generate in TEE]
     TrySB -->|Success| Done[Key Created]
-    TrySB -->|Failure| TEE
+    TrySB -->|Failure that allows a fallback| TEE
     TEE --> Done
 ```
 
@@ -238,11 +238,14 @@ graph LR
 `PackageManager.FEATURE_STRONGBOX_KEYSTORE`. Among general
 keys P-256, RSA 2048 and hardware ML-DSA ask for StrongBox. ML-DSA asks only
 when the device makes its parameter set there, and falls back to the TEE only
-when the device makes the set there too. P-256 and RSA 2048 fall back to the
-TEE on any StrongBox failure. P-384, P-521, larger RSA moduli, Ed25519, AES and
+when the device makes the set there too. P-256 keys and RSA 2048 keys made
+for a signature algorithm fall back to the TEE on any StrongBox failure. An RSA
+2048 encryption key (RSA-OAEP) falls back only when StrongBox reports itself
+unavailable, and the TEE key has the same settings. P-384, P-521, larger RSA moduli, Ed25519, AES and
 HMAC keys never ask for it, because StrongBox does not guarantee them.
-FIDO2 credentials ask for StrongBox too. A FIDO2 credential falls back only
-when StrongBox reports itself unavailable; any other failure is an error.
+FIDO2 credentials ask for StrongBox too. A FIDO2 credential also falls back
+only when StrongBox reports itself unavailable. For both, any other failure is an
+error.
 
 The `securityLevel` that `generateKey` and `local.generateKey` report, and the
 `strongBoxBacked` flag those handlers store with the key, come from the
