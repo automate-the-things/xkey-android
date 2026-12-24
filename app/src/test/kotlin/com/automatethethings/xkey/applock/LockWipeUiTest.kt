@@ -35,6 +35,7 @@ import com.automatethethings.xkey.password.PasswordEntity
 import com.automatethethings.xkey.password.PasswordRepository
 import com.automatethethings.xkey.password.fixtureSecret
 import com.automatethethings.xkey.storage.XKeyDatabase
+import com.automatethethings.xkey.testing.MainLooperWait
 import com.automatethethings.xkey.testing.releaseMocks
 import com.automatethethings.xkey.testing.unlockAppLockForTest
 import com.automatethethings.xkey.ui.DesktopBackupDialogsTestHost
@@ -52,6 +53,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -153,7 +155,7 @@ class LockWipeUiTest {
         assertTrue("the list shows a code", adapter.currentList.first().code != null)
 
         LockWipeRegistry.wipeAll()
-        idle()
+        awaitEmpty(adapter)
         assertEquals(0, adapter.itemCount)
 
         // The ticker refreshes every second: two more seconds bring nothing back.
@@ -173,7 +175,7 @@ class LockWipeUiTest {
         awaitItems(adapter)
 
         assertTrue(AppLock.machine.lock(LockReason.ACTION))
-        idle()
+        awaitEmpty(adapter)
         assertEquals("no code while locked", 0, adapter.itemCount)
 
         assertTrue(AppLock.machine.unlocked())
@@ -300,6 +302,16 @@ class LockWipeUiTest {
             Thread.sleep(50)
         }
         assertTrue("the OATH list never loaded", adapter.itemCount > 0)
+    }
+
+    /**
+     * Waits for the list to drop its rows: a list adapter compares its old and
+     * new rows on a thread of its own, which idling the main looper once does
+     * not wait for.
+     */
+    private fun awaitEmpty(adapter: OathAdapter) {
+        val empty = MainLooperWait.holds { adapter.itemCount == 0 }
+        if (!empty) fail("the OATH list never emptied; shown: ${adapter.currentList}")
     }
 
     private fun openRow(root: View, position: Int) {

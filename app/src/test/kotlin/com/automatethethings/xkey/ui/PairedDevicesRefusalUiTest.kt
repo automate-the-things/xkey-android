@@ -22,6 +22,8 @@ import android.os.Looper
 import android.view.View
 import android.view.ViewGroup
 import android.widget.TextView
+import androidx.recyclerview.widget.ConcatAdapter
+import androidx.recyclerview.widget.RecyclerView
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import com.automatethethings.xkey.R
@@ -31,6 +33,7 @@ import com.automatethethings.xkey.ca.EnrollmentRefusal
 import com.automatethethings.xkey.ca.EnrollmentRefusalRecord
 import com.automatethethings.xkey.settings.PairedDeviceRepository
 import com.automatethethings.xkey.storage.XKeyDatabase
+import com.automatethethings.xkey.testing.MainLooperWait
 import com.automatethethings.xkey.testing.releaseMocks
 import io.mockk.every
 import io.mockk.just
@@ -43,6 +46,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -50,7 +54,6 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import java.time.Duration
-import java.util.concurrent.TimeUnit
 
 /**
  * The encrypted prefs file [name], seen from below its encryption. A broken
@@ -152,22 +155,32 @@ class PairedDevicesRefusalUiTest {
         shown(activity).filterIsInstance<TextView>().map { it.text.toString() }
 
     /**
-     * Idles the main looper until [condition] holds for the shown texts, and
-     * fails with what was shown when it never does. A second list handed to an
-     * adapter is compared on another thread, so one idle may come too early.
+     * Waits until [condition] holds for the shown texts, and fails with what
+     * was shown when it never does. A list adapter compares its old and new
+     * rows on a thread of its own, which idling the main looper once does not
+     * wait for.
      */
     private fun awaitShown(
         activity: PairedDevicesActivity,
         expected: String,
         condition: (List<String>) -> Boolean
     ) {
-        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20)
-        while (true) {
-            shadowOf(Looper.getMainLooper()).idle()
-            val texts = shownTexts(activity)
-            if (condition(texts)) return
-            if (System.nanoTime() > deadline) throw AssertionError("expected $expected; shown: $texts")
-            Thread.sleep(5)
+        if (!MainLooperWait.holds { condition(shownTexts(activity)) }) {
+            fail("expected $expected; shown: ${shownTexts(activity)}")
+        }
+    }
+
+    /** Waits until the lists hold exactly these desktops, by name, and are laid out. */
+    private fun awaitDrawn(activity: PairedDevicesActivity, paired: List<String>, refused: List<String>) {
+        val list = views(activity.window.decorView).filterIsInstance<RecyclerView>().single()
+        val adapters = (list.adapter as ConcatAdapter).adapters
+        val pairedRows = adapters.filterIsInstance<PairedDeviceAdapter>().single()
+        val refusedRows = adapters.filterIsInstance<RefusedDeviceAdapter>().single()
+        awaitShown(activity, "the rows of paired $paired and refused $refused") {
+            pairedRows.currentList.map { it.deviceName }.sorted() == paired.sorted() &&
+                refusedRows.currentList.map { it.deviceName }.sorted() == refused.sorted() &&
+                // A hidden list is not laid out, so its updates stay pending.
+                (!list.isShown || !list.hasPendingAdapterUpdates() && !list.isAnimating)
         }
     }
 
@@ -178,10 +191,17 @@ class PairedDevicesRefusalUiTest {
         assertTrue(matches.single().performClick())
     }
 
-    private fun onScreen(block: (PairedDevicesActivity) -> Unit) {
+    /** Opens the screen and runs [block] once it has drawn these desktops, by name. */
+    private fun onScreen(
+        paired: List<String> = emptyList(),
+        refused: List<String> = listOf(REFUSED_NAME),
+        block: (PairedDevicesActivity) -> Unit
+    ) {
         ActivityScenario.launch(PairedDevicesActivity::class.java).use { scenario ->
-            shadowOf(Looper.getMainLooper()).idle()
-            scenario.onActivity(block)
+            scenario.onActivity { activity ->
+                awaitDrawn(activity, paired, refused)
+                block(activity)
+            }
         }
     }
 
@@ -189,7 +209,7 @@ class PairedDevicesRefusalUiTest {
     fun `a refused and unpaired desktop is listed below the paired devices and not counted`() {
         paired.addDevice(publicKeyHex = PAIRED_KEY, deviceName = PAIRED_NAME)
 
-        onScreen { activity ->
+        onScreen(paired = listOf(PAIRED_NAME)) { activity ->
             val texts = shownTexts(activity)
             assertTrue("the refused desktop is listed; shown: $texts", REFUSED_NAME in texts)
             assertTrue("its refusal case is named; shown: $texts", refusedCase in texts)
@@ -208,7 +228,7 @@ class PairedDevicesRefusalUiTest {
         refuse(PAIRED_KEY, "other-desk")
 
         try {
-            onScreen { activity ->
+            onScreen(paired = listOf(REFUSED_NAME), refused = listOf("other-desk")) { activity ->
                 val texts = shownTexts(activity)
                 assertEquals("shown: $texts", 1, texts.count { it == REFUSED_NAME })
                 assertEquals("only the unpaired refusal is listed; shown: $texts", 1, texts.count { it == refusedCase })
@@ -240,7 +260,9 @@ class PairedDevicesRefusalUiTest {
     @Test
     fun `dismiss clears the stored refusal and removes the entry`() {
         refuse(PAIRED_KEY, "other-desk")
-        onScreen { activity -> click(activity, dismissDescription) }
+        onScreen(refused = listOf(REFUSED_NAME, "other-desk")) { activity ->
+            click(activity, dismissDescription)
+        }
 
         assertNull(enrolled.lastRefusal(REFUSED_KEY))
         assertNotNull("another desktop's refusal stays", enrolled.lastRefusal(PAIRED_KEY))
@@ -250,9 +272,11 @@ class PairedDevicesRefusalUiTest {
     fun `dismissing the last refusal brings the empty state back`() {
         onScreen { activity ->
             click(activity, dismissDescription)
-            awaitShown(activity, "the empty state without the entry") { texts ->
-                REFUSED_NAME !in texts && activity.getString(R.string.paired_devices_empty_title) in texts
-            }
+            awaitDrawn(activity, paired = emptyList(), refused = emptyList())
+
+            val texts = shownTexts(activity)
+            assertTrue("the entry is gone; shown: $texts", REFUSED_NAME !in texts)
+            assertTrue("shown: $texts", activity.getString(R.string.paired_devices_empty_title) in texts)
         }
         assertNull(enrolled.lastRefusal(REFUSED_KEY))
     }
@@ -272,7 +296,7 @@ class PairedDevicesRefusalUiTest {
         enrolled.clear()
         paired.addDevice(publicKeyHex = PAIRED_KEY, deviceName = PAIRED_NAME)
 
-        onScreen { activity ->
+        onScreen(paired = listOf(PAIRED_NAME), refused = emptyList()) { activity ->
             val before = shownTexts(activity)
             assertTrue("shown: $before", PAIRED_NAME in before && "1" in before)
             assertTrue("nothing is refused yet; shown: $before", refusedCase !in before)
@@ -280,14 +304,18 @@ class PairedDevicesRefusalUiTest {
             // As the ceremony does it: the refusal first, then the unpairing.
             refuse(PAIRED_KEY, PAIRED_NAME)
             paired.removeDevice(PAIRED_KEY)
-            awaitShown(activity, "the refusal, and no device counted as paired") { texts ->
-                refusedCase in texts && "0" in texts
-            }
+            awaitDrawn(activity, paired = emptyList(), refused = listOf(PAIRED_NAME))
+
+            val refused = shownTexts(activity)
+            assertTrue("the refusal is listed; shown: $refused", refusedCase in refused)
+            assertTrue("no device is counted as paired; shown: $refused", "0" in refused)
 
             enrolled.clearRefusal(PAIRED_KEY)
-            awaitShown(activity, "the empty state without the entry") { texts ->
-                refusedCase !in texts && activity.getString(R.string.paired_devices_empty_title) in texts
-            }
+            awaitDrawn(activity, paired = emptyList(), refused = emptyList())
+
+            val empty = shownTexts(activity)
+            assertTrue("shown: $empty", activity.getString(R.string.paired_devices_empty_title) in empty)
+            assertTrue("the entry is gone; shown: $empty", refusedCase !in empty)
         }
     }
 
@@ -329,7 +357,7 @@ class PairedDevicesRefusalUiTest {
     fun `a list opened over unreadable refusals says so and recovers`() {
         breakRefusals()
 
-        onScreen { activity ->
+        onScreen(refused = emptyList()) { activity ->
             awaitShown(activity, "the line about unreadable refusals") { unreadableLine in it }
 
             // A change of the paired devices reloads the list.
@@ -378,7 +406,7 @@ class PairedDevicesRefusalUiTest {
     fun `an empty list fades in once, not on every reload`() {
         enrolled.clear()
 
-        onScreen { activity ->
+        onScreen(refused = emptyList()) { activity ->
             shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(1))
             val title = shown(activity).filterIsInstance<TextView>()
                 .single { it.text.toString() == activity.getString(R.string.paired_devices_empty_title) }
