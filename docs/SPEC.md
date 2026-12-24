@@ -105,7 +105,7 @@ A status is one of `shipped`, `in progress`, `planned` or `future`. Detail names
 
 ## Release criteria
 
-The [Dev complete](../../../milestone/1) milestone (target kind RC) is released in three stages: candidate, then staging, then production. It closes when:
+The [Dev complete](https://github.com/automate-the-things/xkey-android/milestone/1) milestone (target kind RC) is released in three stages: candidate, then staging, then production. It closes when:
 - every milestone issue is closed, including the `docs/` spec-review scrub (#26);
 - the `CI Gate` is green on `main`;
 - `make integration-test` and the e2eprobe and WebAuthn suites pass on a device against the go-xkms candidate.
