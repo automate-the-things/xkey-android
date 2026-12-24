@@ -64,7 +64,7 @@ import org.robolectric.annotation.Config
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34], application = Application::class)
+@Config(sdk = [36],application = Application::class)
 class BackupHandlerAndroidJsonTest {
 
     @get:Rule
@@ -122,6 +122,9 @@ class BackupHandlerAndroidJsonTest {
         Dispatchers.resetMain()
         releaseMocks()
     }
+
+    @Test
+    fun `the parser under test is Android's`() = assertParserIsAndroids()
 
     // -----------------------------------------------------------------
     // local.createBackup
