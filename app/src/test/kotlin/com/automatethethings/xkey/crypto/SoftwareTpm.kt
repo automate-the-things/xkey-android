@@ -62,6 +62,9 @@ import javax.crypto.spec.SecretKeySpec
  * certification, the CSR self-signature and the quote) is the TPMT_SIGNATURE
  * a TPM returns rather than the bare signature, as a desktop that forwards
  * its TPM's output sends it. That is a valid answer, not a misbehaviour.
+ * With [pssMaxSalt] set, its RSA-PSS signatures (the IDevID certification and
+ * the quote) use the largest salt the IAK's modulus allows instead of the
+ * digest length, as some TPMs do; that is valid too.
  *
  * Each other knob makes the device misbehave in one way the ceremony must refuse:
  * - [wrongActivationSecret]: activation answers with a secret it never recovered.
@@ -83,8 +86,19 @@ class SoftwareTpm(
     val certifiedByStranger: Boolean = false,
     val iakAreaDiffers: Boolean = false,
     val idevidAreaDiffers: Boolean = false,
-    val tpmtSignatures: Boolean = false
+    val tpmtSignatures: Boolean = false,
+    val pssMaxSalt: Boolean = false
 ) {
+    /** An RSA-PSS signature by [signer] over [data], with the salt [pssMaxSalt] picks. */
+    private fun pss(signer: PrivateKey, data: ByteArray): ByteArray =
+        if (pssMaxSalt) {
+            TpmTestStructures.signRsaPss(
+                signer, data, saltLength = TpmTestStructures.maxPssSalt(iakKeys.public as RSAPublicKey)
+            )
+        } else {
+            TpmTestStructures.signRsaPss(signer, data)
+        }
+
     /** [signature] as this TPM sends it: bare, or wrapped as [tpmtSignatures] asks. */
     private fun sent(sigAlg: Int, signature: ByteArray): ByteArray =
         if (tpmtSignatures) {
@@ -135,7 +149,7 @@ class SoftwareTpm(
         } else {
             iakKeys.private
         }
-        return info to sent(TpmAlg.RSAPSS, TpmTestStructures.signRsaPss(signer, info))
+        return info to sent(TpmAlg.RSAPSS, pss(signer, info))
     }
 
     /** What remote.getTCGCSRIDevID answers: a CSR self-signed by the IDevID. */
@@ -199,7 +213,7 @@ class SoftwareTpm(
         }
         return RemoteGetAttestationQuoteResult(
             quoted = attest,
-            signature = sent(TpmAlg.RSAPSS, TpmTestStructures.signRsaPss(iakKeys.private, attest)),
+            signature = sent(TpmAlg.RSAPSS, pss(iakKeys.private, attest)),
             pcrValues = reported,
             pcrBank = bank,
             nonce = quoteNonceOverride ?: nonce

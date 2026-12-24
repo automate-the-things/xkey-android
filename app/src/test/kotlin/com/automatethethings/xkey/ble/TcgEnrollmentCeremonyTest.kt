@@ -360,6 +360,12 @@ class TcgEnrollmentCeremonyTest {
         // the TPM returned them, not as bare signatures.
         assertEnrolled(SoftwareTpm(tpmtSignatures = true))
 
+    @Test
+    fun `a desktop whose TPM signs RSA-PSS with the largest salt is enrolled`() =
+        // The certification and the quote carry the largest salt the IAK's
+        // modulus allows, not the digest-length one.
+        assertEnrolled(SoftwareTpm(pssMaxSalt = true))
+
     /** Runs the ceremony against [tpm] and checks it activated and was enrolled. */
     private fun assertEnrolled(tpm: SoftwareTpm) {
         val enrolled = slot<EnrolledDevice>()

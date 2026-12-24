@@ -285,4 +285,129 @@ class TpmSignatureTest {
         val error = assertThrows(TcgCsrException::class.java) { signed.verifySelfSignature() }
         assertTrue(error.message!!, error.message!!.contains("signs this CSR with RSAPSS SHA-256"))
     }
+
+    // ---------------------------------------------------------------
+    // RSA-PSS salt lengths
+    //
+    // TPMs sign RSA-PSS with one of two salts: the digest length, or the
+    // largest salt the modulus allows. Both verify; no other length does.
+    // ---------------------------------------------------------------
+
+    private fun pss(keys: KeyPair, data: ByteArray, salt: Int, digestName: String = "SHA-256"): ByteArray =
+        TpmTestStructures.signRsaPss(keys.private, data, digestName, salt)
+
+    private fun maxSalt(keys: KeyPair, digestName: String = "SHA-256"): Int =
+        TpmTestStructures.maxPssSalt(keys.public as RSAPublicKey, digestName)
+
+    /** Salts no TPM signs with: none, one past the digest, one short of the largest. */
+    private fun otherSalts(keys: KeyPair): List<Int> = listOf(0, 32 + 1, maxSalt(keys) - 1)
+
+    private fun pssCsr(keys: KeyPair, scheme: Int = TpmAlg.RSAPSS, signature: (ByteArray) -> ByteArray): TcgCsrIDevID =
+        csr(
+            TpmTestStructures.rsaPublicArea(
+                keys.public as RSAPublicKey, TpmTestStructures.IDEVID_ATTRIBUTES, scheme = scheme
+            ),
+            signature
+        )
+
+    @Test
+    fun `an RSA-PSS quote signed with the largest salt verifies`() {
+        for (bits in listOf(2048, 3072)) {
+            val keys = TpmTestStructures.generateRsaKeyPair(bits)
+            val iak = TpmTestStructures.rsaPssIak(keys)
+            val quoted = quoteBy(iak)
+            val signature = pss(keys, quoted, maxSalt(keys))
+
+            TpmQuoteVerifier.verify(iak, quoted, signature, nonce)
+            TpmQuoteVerifier.verify(
+                iak, quoted, TpmTestStructures.tpmtRsaSignature(TpmAlg.RSAPSS, TpmAlg.SHA256, signature), nonce
+            )
+        }
+
+        // The largest salt depends on the digest as well as the modulus.
+        val keys = TpmTestStructures.generateRsaKeyPair()
+        val iak = TpmTestStructures.rsaPssIak(keys, schemeHash = TpmAlg.SHA384)
+        val quoted = quoteBy(iak)
+        TpmQuoteVerifier.verify(iak, quoted, pss(keys, quoted, maxSalt(keys, "SHA-384"), "SHA-384"), nonce)
+    }
+
+    @Test
+    fun `an RSA-PSS certification signed with the largest salt verifies`() {
+        val attesterKeys = TpmTestStructures.generateRsaKeyPair()
+        val attester = rsaArea(attesterKeys, TpmAlg.RSAPSS)
+        val subject = eccArea(TpmTestStructures.generateEcKeyPair())
+        val info = TpmTestStructures.certifyAttest(attester.name(), subject.name())
+        val signature = pss(attesterKeys, info, maxSalt(attesterKeys))
+
+        TpmCertifyVerifier.verify(attester, subject, info, signature)
+        val attest = TpmCertifyVerifier.verify(
+            attester, subject, info, TpmTestStructures.tpmtRsaSignature(TpmAlg.RSAPSS, TpmAlg.SHA256, signature)
+        )
+
+        assertArrayEquals(subject.name(), attest.certifiedName)
+    }
+
+    @Test
+    fun `a CSR self-signed with RSA-PSS and the largest salt verifies`() {
+        val keys = TpmTestStructures.generateRsaKeyPair()
+
+        pssCsr(keys) { pss(keys, it, maxSalt(keys)) }.verifySelfSignature()
+        pssCsr(keys) {
+            TpmTestStructures.tpmtRsaSignature(TpmAlg.RSAPSS, TpmAlg.SHA256, pss(keys, it, maxSalt(keys)))
+        }.verifySelfSignature()
+        // An IDevID with no scheme of its own, checked under the PSS its
+        // TPMT_SIGNATURE declares.
+        pssCsr(keys, scheme = TpmAlg.NULL) {
+            TpmTestStructures.tpmtRsaSignature(TpmAlg.RSAPSS, TpmAlg.SHA256, pss(keys, it, maxSalt(keys)))
+        }.verifySelfSignature()
+    }
+
+    @Test
+    fun `RSA-PSS signatures with the digest-length salt still verify`() {
+        val keys = TpmTestStructures.generateRsaKeyPair()
+
+        val iak = TpmTestStructures.rsaPssIak(keys)
+        val quoted = quoteBy(iak)
+        TpmQuoteVerifier.verify(iak, quoted, pss(keys, quoted, 32), nonce)
+
+        val attester = rsaArea(keys, TpmAlg.RSAPSS)
+        val subject = eccArea(TpmTestStructures.generateEcKeyPair())
+        val info = TpmTestStructures.certifyAttest(attester.name(), subject.name())
+        TpmCertifyVerifier.verify(attester, subject, info, pss(keys, info, 32))
+
+        pssCsr(keys) { pss(keys, it, 32) }.verifySelfSignature()
+    }
+
+    @Test
+    fun `an RSA-PSS quote or certification with any other salt is refused as not verifying`() {
+        val keys = TpmTestStructures.generateRsaKeyPair()
+        val iak = TpmTestStructures.rsaPssIak(keys)
+        val quoted = quoteBy(iak)
+        val attester = rsaArea(keys, TpmAlg.RSAPSS)
+        val subject = eccArea(TpmTestStructures.generateEcKeyPair())
+        val info = TpmTestStructures.certifyAttest(attester.name(), subject.name())
+
+        for (salt in otherSalts(keys)) {
+            val quoteError = assertThrows("salt $salt", TpmQuoteException::class.java) {
+                TpmQuoteVerifier.verify(iak, quoted, pss(keys, quoted, salt), nonce)
+            }
+            assertTrue(quoteError.message!!, quoteError.message!!.contains("does not verify"))
+
+            val certifyError = assertThrows("salt $salt", TpmQuoteException::class.java) {
+                TpmCertifyVerifier.verify(attester, subject, info, pss(keys, info, salt))
+            }
+            assertTrue(certifyError.message!!, certifyError.message!!.contains("does not verify"))
+        }
+    }
+
+    @Test
+    fun `a CSR RSA-PSS self-signature with any other salt is refused as not verifying`() {
+        val keys = TpmTestStructures.generateRsaKeyPair()
+
+        for (salt in otherSalts(keys)) {
+            val signed = pssCsr(keys) { pss(keys, it, salt) }
+            val error = assertThrows("salt $salt", TcgCsrException::class.java) { signed.verifySelfSignature() }
+            assertTrue(error.message!!, error.message!!.contains("does not verify"))
+        }
+    }
 }

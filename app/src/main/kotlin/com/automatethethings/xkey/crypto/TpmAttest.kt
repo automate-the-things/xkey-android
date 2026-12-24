@@ -21,6 +21,7 @@ import java.io.IOException
 import java.math.BigInteger
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.security.InvalidAlgorithmParameterException
 import java.security.MessageDigest
 import java.security.PublicKey
 import java.security.Signature
@@ -264,6 +265,42 @@ internal object TpmSignature {
     }
 
     /**
+     * Whether [signature] is an RSASSA-PSS signature by [key] over [signed],
+     * with [digestName] as both the message digest and the MGF1 digest.
+     *
+     * TPMs sign RSA-PSS with one of two salt lengths: the digest length, which
+     * the TPM 2.0 library specification asks for, or the largest salt the
+     * modulus allows (RFC 8017 section 9.1.1: emLen - hLen - 2), which some
+     * TPMs use. Both are accepted and no other: each check fixes its salt
+     * length, and the PSS decoding refuses an encoding whose padding does not
+     * place the salt at exactly that length. A malformed signature is false,
+     * not an exception.
+     */
+    fun verifiesRsaPss(key: PublicKey, digestName: String, signed: ByteArray, signature: ByteArray): Boolean {
+        val rsa = key as? RSAPublicKey ?: return false
+        val digestLength = MessageDigest.getInstance(digestName).digestLength
+        val encodedLength = (rsa.modulus.bitLength() - 1 + 7) / 8
+        val saltLengths = listOf(digestLength, encodedLength - digestLength - 2).filter { it >= 0 }.distinct()
+        val algorithm = "${digestName.replace("-", "")}withRSA/PSS"
+        return saltLengths.any { saltLength ->
+            try {
+                Signature.getInstance(algorithm).run {
+                    setParameter(
+                        PSSParameterSpec(digestName, "MGF1", MGF1ParameterSpec(digestName), saltLength, 1)
+                    )
+                    initVerify(rsa)
+                    update(signed)
+                    verify(signature)
+                }
+            } catch (e: SignatureException) {
+                false
+            } catch (e: InvalidAlgorithmParameterException) {
+                false
+            }
+        }
+    }
+
+    /**
      * A TPM2B of at least one byte; with [last], it must also end the
      * structure. Null when it does not fit.
      */
@@ -419,23 +456,8 @@ object TpmQuoteVerifier {
             )
         val jcaHash = digestName.replace("-", "")
 
-        val verifier = when (key.type) {
-            TpmAlg.ECC -> Signature.getInstance("${jcaHash}withECDSA")
-
-            TpmAlg.RSA -> if (key.scheme == TpmAlg.RSAPSS) {
-                Signature.getInstance("${jcaHash}withRSA/PSS").apply {
-                    val saltLength = MessageDigest.getInstance(digestName).digestLength
-                    setParameter(
-                        PSSParameterSpec(digestName, "MGF1", MGF1ParameterSpec(digestName), saltLength, 1)
-                    )
-                }
-            } else {
-                Signature.getInstance("${jcaHash}withRSA")
-            }
-
-            else -> throw TpmQuoteException(
-                "attestation key type 0x%04x cannot sign".format(key.type)
-            )
+        if (key.type != TpmAlg.ECC && key.type != TpmAlg.RSA) {
+            throw TpmQuoteException("attestation key type 0x%04x cannot sign".format(key.type))
         }
 
         val declared = TpmSignature.readTpmt(key.publicKey, signature)
@@ -454,14 +476,22 @@ object TpmQuoteVerifier {
             }
         }
 
-        verifier.initVerify(key.publicKey)
-        verifier.update(signed)
-        val verified = try {
-            verifier.verify(declared?.jcaSignature ?: signature)
-        } catch (e: SignatureException) {
-            // A signature of the wrong length or encoding is a refusal like
-            // any other, not a fault for the caller to catch separately.
-            false
+        // A signature of the wrong length or encoding is a refusal like any
+        // other, not a fault for the caller to catch separately.
+        val jcaSignature = declared?.jcaSignature ?: signature
+        val verified = if (key.type == TpmAlg.RSA && key.scheme == TpmAlg.RSAPSS) {
+            TpmSignature.verifiesRsaPss(key.publicKey, digestName, signed, jcaSignature)
+        } else {
+            val verifier = Signature.getInstance(
+                if (key.type == TpmAlg.ECC) "${jcaHash}withECDSA" else "${jcaHash}withRSA"
+            )
+            verifier.initVerify(key.publicKey)
+            verifier.update(signed)
+            try {
+                verifier.verify(jcaSignature)
+            } catch (e: SignatureException) {
+                false
+            }
         }
         if (!verified) {
             throw TpmQuoteException("$what signature does not verify under the attestation key")
