@@ -1430,7 +1430,7 @@ jobs:
           MQ_HEAD: ${{ github.event.merge_group.head_sha }}
           EVENT: ${{ github.event_name }}
           MERGE_QUEUE: ${{ vars.CI_MERGE_QUEUE }}   # v1.84.0
-          RELEASE_PATTERN: '^(\.github/workflows/release(-on-push)?\.yml|Makefile|scripts/(release-(check|version|bundle-verify)|tool-pins)\.sh|(app/)?build\.gradle\.kts|settings\.gradle\.kts|gradle\.properties|gradle/.*|build/docker/devcontainer/Dockerfile)$'
+          RELEASE_PATTERN: '^(\.github/workflows/release(-on-push)?\.yml|Makefile|scripts/(release-(check|version|bundle-verify)|sbom-check|tool-pins)\.sh|(app/)?build\.gradle\.kts|settings\.gradle\.kts|gradle\.properties|gradle/.*|build/docker/devcontainer/Dockerfile)$'
         run: |
           # v1.76: integration_paths is false only on a ci:full PR whose
           # changed files all miss INTEGRATION_PATTERN; any doubt (the diff
@@ -1521,10 +1521,10 @@ jobs:
           # The release build scope: a pull request, or a merge_group run
           # (from the group's base to its head), whose diff touches the
           # release workflows, the Makefile, release-check, release-version,
-          # release-bundle-verify, the tool pins (bundletool), the Gradle build
-          # or the toolchain Dockerfile runs make release-check in the build
-          # job. An unreadable or empty diff runs it too. Every other event
-          # leaves it false.
+          # release-bundle-verify, sbom-check, the tool pins (bundletool), the
+          # Gradle build or the toolchain Dockerfile runs make release-check
+          # and make sbom in the build job. An unreadable or empty diff runs
+          # them too. Every other event leaves it false.
           release_paths=false release_range=
           case "$EVENT" in
             pull_request) release_range="$BASE...$HEAD" ;;
@@ -2121,8 +2121,9 @@ jobs:
   # 2026-12-02: make build (the debug APK, assembleDebug) in its own job.
   # A release build needs signing credentials, which CI is not given: a pull
   # request or a merge_group run that changes the release build (preflight's
-  # release_paths) runs make release-check instead, signed with a throwaway
-  # key. A docs-only PR skips the job. A pull request that changes only a
+  # release_paths) runs make release-check as well, signed with a throwaway
+  # key, and make sbom, the release SBOM and its shape check. A docs-only PR
+  # skips the job. A pull request that changes only a
   # release workflow has code_paths false under the merge queue, so
   # release_paths selects the job as well.
   build:
@@ -2239,6 +2240,21 @@ jobs:
       - name: make release-check
         if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && (github.event_name == 'pull_request' || github.event_name == 'merge_group') && needs.preflight.outputs.release_paths == 'true' }}
         run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make release-check"
+
+      # The release APK's CycloneDX SBOM and its shape check, which prints the
+      # number of components. The toolchain image's dependency cache is not
+      # enough to write it, so this container has the network and Gradle runs
+      # online.
+      - name: make sbom
+        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && (github.event_name == 'pull_request' || github.event_name == 'merge_group') && needs.preflight.outputs.release_paths == 'true' }}
+        env:
+          IN_IMAGE_NETWORK: bridge
+          # The build needs no private source: nothing of git's configuration
+          # goes into a container that has the network.
+          GIT_CONFIG_COUNT: ""
+          GIT_CONFIG_KEY_0: ""
+          GIT_CONFIG_VALUE_0: ""
+        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make sbom GRADLE_OFFLINE="
 
       - name: Tear down
         if: always()

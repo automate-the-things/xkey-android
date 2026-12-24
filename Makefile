@@ -336,7 +336,7 @@ deps-check-test: ## Test deps-check's release-age rule against fixtures (offline
 # (cyclonedxDirectBom in app/build.gradle.kts). The licences come from each
 # dependency's POM, which an --offline Gradle has only if it fetched it before.
 SBOM := app/build/reports/sbom/xkey-release.cdx.json
-sbom: ## Write the release APK's CycloneDX JSON SBOM, every dependency on releaseRuntimeClasspath with its version and licence, and check its shape (needs jq)
+sbom: ## Write the release APK's CycloneDX JSON SBOM, every dependency on releaseRuntimeClasspath with its version and licence, and check its shape (needs jq); CI runs it on a change to the release build
 	$(GRADLE) :app:cyclonedxDirectBom
 	./scripts/sbom-check.sh $(SBOM)
 
