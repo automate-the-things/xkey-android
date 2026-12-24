@@ -1,6 +1,6 @@
 # Remote key access architecture
 
-> **Status: REFERENCE** · Scope: the phone's `remote.*` requests to the paired desktop · Last verified: 2026-12-23
+> **Status: REFERENCE** · Scope: the phone's `remote.*` requests to the paired desktop · Last verified: 2026-12-24
 > How xKey sends `remote.*` requests to the paired desktop and matches the answers.
 
 The phone sends `remote.*` requests to the desktop on the session the desktop
@@ -181,3 +181,26 @@ for `RemoteBackupClient`. A timeout is a `ProtocolException` with
 `INTERNAL_ERROR`; `RemoteBackupClient` throws `RemoteBackupException.TimedOut`
 instead. When a session ends, `cancelAllPending` answers every waiting
 request with `INTERNAL_ERROR` "Connection lost". On TCP and USB this happens only when the ending connection is still the active one.
+
+## Tests
+
+Unit tests are under `app/src/test/kotlin/com/automatethethings/xkey/`, device
+tests under `app/src/androidTest/kotlin/com/automatethethings/xkey/`.
+
+| Test class | Covers |
+|---|---|
+| `remote/RemoteKeyClientTest` | The method names and fields of the key requests, and their errors |
+| `remote/RemoteKeyClientPivTest` | The PIV requests |
+| `remote/RemoteOathClientTest` | `remote.oathAdd` and `remote.oathGenerate` |
+| `remote/RemoteSyncClientTest`, `remote/RemoteBackupClientTest` | The sync and backup requests |
+| `protocol/RemoteMessagesTest`, `protocol/RemoteEnrollmentMessagesTest` | The JSON of the `remote.*` messages |
+| `remote/BidirectionalMessageRouterTest` | Matching answers to waiting requests |
+| `remote/RemoteLocalRoutingTest` | `remote.*` requests go to the desktop, `local.*` requests to the phone's handler |
+| `remote/RemoteKeyClientRequestIdTest`, `remote/RemoteKeyClientRequestIdsTest`, `remote/RemoteClientInteropTest` | Request ids when several clients share one router |
+| `remote/ConnectedDesktopBindingTest`, `tcp/TcpConnectedDesktopBindingTest`, `usb/UsbConnectedDesktopTest` | A send goes only to the desktop it was made for |
+| `remote/ConnectionSendersTest`, `remote/DesktopSessionsTest` | One sender per connection and one key client per router |
+| `remote/RemoteClientPolicyTest` | The enterprise policy over sync and backup |
+| `ui/DesktopKeysControllerTest`, `ui/DesktopKeysActivityUiTest`, `ui/DesktopKeysActivityLifecycleTest` | The desktop keys screen |
+| `ui/DesktopCodeDeadlineTest` | A desktop OATH code disappears when it expires |
+| `ui/DesktopPivSessionTest`, `ui/DesktopPivSlotsTest` | The desktop PIV slots, their certificate and the test signature |
+| `sync/RemoteSyncRoundTripTest` (device) | A sync started on the phone, on the real database and Keystore |

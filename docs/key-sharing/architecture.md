@@ -1,6 +1,6 @@
 # Key sharing architecture
 
-> **Status: REFERENCE** · Scope: how a key's sharing policy is stored and enforced, and how the phone sends keys to a paired desktop · Last verified: 2026-12-23
+> **Status: REFERENCE** · Scope: how a key's sharing policy is stored and enforced, and how the phone sends keys to a paired desktop · Last verified: 2026-12-24
 
 Source paths on this page are relative to
 `app/src/main/kotlin/com/automatethethings/xkey/` unless they start with `app/`.
@@ -149,6 +149,36 @@ wrapping the phone can do matches what the desktop unwraps.
 `DesktopShareGate.SYMMETRIC_WRAP_PATH_MATCHES` is false. An exportable
 symmetric key gets the "cannot be sent to the desktop yet" status, and only
 public keys are sent.
+
+## Tests
+
+Unit tests are under `app/src/test/kotlin/com/automatethethings/xkey/`, device
+tests under `app/src/androidTest/kotlin/com/automatethethings/xkey/`.
+
+| Test class | Covers |
+|---|---|
+| `protocol/SharePermissionChokePointTest` | Every share path takes its permission from `SharePermission` |
+| `protocol/SetKeyPolicyHandlerTest` | When `local.setKeyPolicy` needs the owner's approval, and that a refusal leaves the policy alone |
+| `protocol/SharingExportPolicyTest` | The enterprise limits on sharing policies and on key export |
+| `protocol/ImportSharedKeyRefusalTest` | A refused `local.importSharedKey` keeps no key material |
+| `protocol/PostPromptSharingRecheckTest` | A passkey's sharing is checked again after its prompt |
+| `protocol/KeySharingPendingIntentHandlerTest` | A sharing change that cannot be written is refused, and a narrowing still holds after a restart |
+| `protocol/LegacyGenerateKeyShareLedgerTest` | Replacing a key through `generateKey` withdraws shares of the old one |
+| `protocol/LegacySignPasskeySharingTest` | `sign` and `listKeys` follow a passkey's sharing policy |
+| `protocol/KeyShareAuditTest` | One audit entry per transfer, naming the caller, without key bytes |
+| `storage/KeyPolicyStoreTest`, `storage/KeyPolicyMigrationTest` | Policy changes are written in one transaction; denials survive the database migration |
+| `storage/ShareableKeyReadTest` | A share sends the key the id resolves to |
+| `storage/entity/KeySharingPolicyTest` | The defaults of a grant row |
+| `transport/ImportSharedKeyReplyAdmissionTest` | A reply is refused when sharing was withdrawn while it waited |
+| `remote/ShareBaselineScopeTest`, `remote/SharingGatedReplySweepTest`, `remote/ReplyScopeTest` | How a share or a reply notices a change of permission |
+| `remote/KeyMaterialRemovalShareTest` | A key removed while its share waits is not sent |
+| `remote/DesktopKeyShareTest` | What the phone sends to a desktop: only the public half, only to an allowed peer |
+| `remote/RemoteShareClientTest`, `remote/RemoteShareClientHelpersTest` | The `remote.sharePublicKey` and `remote.shareSymmetric` messages |
+| `remote/ShareSessionChangesTest`, `remote/DesktopSectionRefreshTest` | The sheet's desktop section follows the session |
+| `settings/PairedDeviceGrantCleanupTest` | Removing a paired device removes its grants |
+| `ui/KeySharingPeersTest`, `ui/KeySharingBottomSheetDesktopSendTest`, `ui/KeySharingDesktopStatusTest` | The sheet's peer list, the send and its status lines |
+| `storage/dao/KeySharingPolicyDaoTest` (device) | The grant check in SQL |
+| `ui/KeySharingBottomSheetFlowTest`, `ui/KeySharingRevocationFlowTest` (device) | Changing the policy on the sheet, and dropping the grants with it |
 
 ## Related features
 

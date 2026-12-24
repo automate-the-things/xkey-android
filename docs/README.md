@@ -1,6 +1,6 @@
 # xKey documentation
 
-> **Status: REFERENCE** · Scope: index of the folders in `docs/` · Last verified: 2026-12-23
+> **Status: REFERENCE** · Scope: index of the folders in `docs/` · Last verified: 2026-12-24
 
 To install, build or pair the app, start with the [project README](../README.md).
 
@@ -37,13 +37,13 @@ implementation plan per issue, named by issue number.
 
 ## App lock and policy
 
-- [app-lock](app-lock/architecture.md): the app lock, the seal and what each refuses.
+- [app-lock](app-lock/architecture.md): the app lock, the seal and what each refuses; [user guide](app-lock/user.md).
 - [enterprise-policy](enterprise-policy/architecture.md): the signed organization policy, its delivery and the transport defaults it can lock; [administrator guide](enterprise-policy/user.md).
 
 ## Passkeys and FIDO2
 
 - [passkey-provider](passkey-provider/architecture.md): the Android Credential Provider service for create and get requests.
-- [fido2-phone-backend](fido2-phone-backend/architecture.md): passkeys for `xkey fido2 --backend phone`, over the paired session and CTAP2 over BLE.
+- [fido2-phone-backend](fido2-phone-backend/architecture.md): passkeys on the phone for a desktop, over the paired session and CTAP2 over BLE, and what `xkey fido2 --backend phone` uses.
 - [oidc](oidc/architecture.md): how the phone is to help the desktop's OIDC logins; no request uses it yet.
 
 ## Stores and sync
