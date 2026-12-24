@@ -33,7 +33,8 @@ These pages are not SPEC features.
 
 ## Keys and verification
 
-- [hardware-backed-keys](hardware-backed-keys/architecture.md): the `local.*` crypto methods, the key hierarchy, algorithms and signing flows.- [pqc-keys](pqc-keys/): [architecture](pqc-keys/architecture.md) (ML-DSA signing keys and how software keys are sealed), [engineering](pqc-keys/engineering.md) (ML-DSA keys made in Android Keystore).
+- [hardware-backed-keys](hardware-backed-keys/architecture.md): the `local.*` crypto methods, the key hierarchy, algorithms and signing flows.
+- [pqc-keys](pqc-keys/): [architecture](pqc-keys/architecture.md) (ML-DSA signing keys and how software keys are sealed), [engineering](pqc-keys/engineering.md) (ML-DSA keys made in Android Keystore).
 - [exportable-symmetric-keys](exportable-symmetric-keys/architecture.md): software-backed symmetric keys the desktop may share or sync.
 - [key-sharing](key-sharing/architecture.md): `local.sharePublicKey`, `local.shareSymmetric`, `local.importSharedKey` and the per-key sharing policies.
 - [user-verification](user-verification/architecture.md): authentication modes, the UV policy and the biometric prompt from the background service.
@@ -79,6 +80,7 @@ These pages are not SPEC features.
 
 ## Build
 
+- [development](development.md): the make targets, the devcontainer, the test layers, the device suites and the output locations.
 - [release-signing](release-signing/architecture.md): release signing credentials and the guard that refuses an unsigned release.
 - [licence-allowlist](licence-allowlist): the licences a dependency may have.
 - [play-store](play-store/owner-checklist.md): Google Play pre-release readiness: the owner checklist, the release versionCode mapping and target API, and the store listing, graphics, data-safety and privacy policy drafts.

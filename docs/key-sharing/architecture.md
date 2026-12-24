@@ -27,6 +27,9 @@ the session. A refusal answers `OPERATION_DENIED`, and an unknown key answers
 
 The policy is set from the sharing sheet or with
 [`local.setKeyPolicy`](../hardware-backed-keys/architecture.md#localsetkeypolicy).
+The sheet opens from Key Management and, for a FIDO2 key, from the key's detail
+screen, where it sets which paired desktops may use the passkey: none, all or
+selected ones.
 An enterprise policy can limit both sides: `phone_allowed_sharing_policies`
 limits which policies other than `PRIVATE` can be set, and
 `phone_allow_key_export` can stop `local.importSharedKey` from returning key

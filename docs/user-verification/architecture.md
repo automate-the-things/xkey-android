@@ -33,8 +33,10 @@ prompt:
 - `uv_policy` `DISABLED`: no prompt is required.
 - `PER_OPERATION`: every operation prompts.
 - `TIME_WINDOW`: a prompt is required once the window has passed.
-- `PER_SESSION`: each connection prompts until it is approved. At most 64
-  connections stay approved; past that the oldest approval is dropped.
+- `PER_SESSION`: each connection prompts until it is approved. A connection
+  stays approved while it is up, even with the app in the background or closed,
+  and a disconnect clears the approvals. At most 64 connections stay approved;
+  past that the oldest approval is dropped.
 
 A `sign` request still prompts when no prompt was required but the Keystore
 refuses to sign without one. `local.sign` does not: it answers

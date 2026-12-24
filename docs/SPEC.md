@@ -100,7 +100,7 @@ A status is one of `shipped`, `in progress`, `planned` or `future`. Detail names
 - Android CredentialManager: passkey-provider.
 - Android Share sheet (`ACTION_SEND`): file-operations.
 - Android MediaStore: media-signing.
-- Build and test: the `make` targets in [README.md](../README.md#available-targets).
+- Build and test: the `make` targets in [development.md](development.md#available-targets).
 - Wire-compatibility harnesses: `ProtocolIntegrationTest` here and the desktop conformance probe, `cmd/e2eprobe` in go-xkey.
 
 ## Release criteria
