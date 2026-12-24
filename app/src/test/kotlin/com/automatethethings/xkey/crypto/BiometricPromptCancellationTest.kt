@@ -25,11 +25,17 @@ import com.automatethethings.xkey.testing.ThreadWait
 import com.automatethethings.xkey.testing.releaseMocks
 import io.mockk.every
 import io.mockk.mockkConstructor
+import kotlin.coroutines.CoroutineContext
+import kotlinx.coroutines.CancellableContinuation
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Delay
+import kotlinx.coroutines.DisposableHandle
+import kotlinx.coroutines.InternalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.Runnable
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import org.junit.After
@@ -43,7 +49,6 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.util.concurrent.ConcurrentLinkedQueue
-import java.util.concurrent.Executor
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
@@ -88,19 +93,39 @@ class BiometricPromptCancellationTest {
             events += "show ${shown.incrementAndGet()}"
         }
         pool = Executors.newSingleThreadExecutor()
-        val session = Executor { task ->
+        scope = CoroutineScope(
+            SupervisorJob() + SessionDispatcher() + CoroutineExceptionHandler { _, e -> escaped += e }
+        )
+    }
+
+    /**
+     * The session thread: tasks run on [pool], counted in [sessionTasks].
+     * Its clock stands still, so a timer the code under test sets on it
+     * (a cancelled prompt's bounded wait for its posted dismissal, a queued
+     * turn's deadline) never fires. These tests run the main looper only
+     * when they choose to; on the wall clock, a loaded runner stalled
+     * past the dismissal wait's bound would let it give up before the
+     * looper ran the dismissal, and the next prompt would show first.
+     */
+    @OptIn(InternalCoroutinesApi::class)
+    private inner class SessionDispatcher : CoroutineDispatcher(), Delay {
+        override fun dispatch(context: CoroutineContext, block: Runnable) {
             sessionTasks.incrementAndGet()
             pool.execute {
                 try {
-                    task.run()
+                    block.run()
                 } finally {
                     sessionTasks.decrementAndGet()
                 }
             }
         }
-        scope = CoroutineScope(
-            SupervisorJob() + session.asCoroutineDispatcher() + CoroutineExceptionHandler { _, e -> escaped += e }
-        )
+
+        /** A delay ends only when its coroutine is cancelled. */
+        override fun scheduleResumeAfterDelay(timeMillis: Long, continuation: CancellableContinuation<Unit>) = Unit
+
+        /** A timeout never fires; disposing it has nothing to undo. */
+        override fun invokeOnTimeout(timeMillis: Long, block: Runnable, context: CoroutineContext): DisposableHandle =
+            DisposableHandle { }
     }
 
     @After
