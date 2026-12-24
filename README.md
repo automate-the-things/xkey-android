@@ -251,14 +251,13 @@ failure otherwise. The trivy scan runs from
 `scans.yml`. Run the instrumented and end-to-end suites yourself before merging
 a change to the Keystore code, Room or the wire protocol.
 
-### Instrumented tests on a personal phone
+### Instrumented tests on a physical device
 
-The test phone on the bench is a personal phone, there only to test the xkey
-application. App install and test over adb only; it is never wiped, flashed,
-unlocked, enrolled or otherwise modified. Flashing and enrollment tests wait
-for a second phone, not yet bought. The instrumented test runner's temporary
-settings changes, restored after the run (below), are accepted for app
-testing; anything beyond them needs approval.
+The instrumented suite installs and runs the app over adb only. It never
+wipes, flashes, unlocks, enrolls or otherwise modifies the device; flashing
+and enrollment tests need a dedicated device of their own. The only device
+changes are the runner's temporary settings changes, restored after the run
+(below).
 
 The instrumented suite runs under `XKeyTestRunner`
 (`app/src/androidTest/kotlin/com/automatethethings/xkey/XKeyTestRunner.kt`),
@@ -304,7 +303,7 @@ signatures, ECDH agreement, TOTP codes, certificate and backup round trips).
 ```bash
 make e2e-setup                  # installs, turns on TCP pairing, forwards :8444
 # open the app and turn BLE on
-cd ~/sources/go-xkms/xkey && go run ./cmd/e2eprobe
+cd go-xkms/xkey && go run ./cmd/e2eprobe   # from a go-xkms checkout
 # approve the pairing dialog on the phone
 ```
 
