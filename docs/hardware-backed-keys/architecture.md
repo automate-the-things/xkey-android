@@ -397,7 +397,7 @@ C4Context
 
     System(xkey, "xKey Android App", "Hardware-backed security key with BLE/USB transports")
 
-    System_Ext(desktop, "Desktop Client", "go-xkms / browser requesting FIDO2, SSH, TLS operations")
+    System_Ext(desktop, "Desktop Client", "xkey CLI, xkmsd or browser requesting FIDO2, SSH, TLS operations")
     System_Ext(camera, "Camera App", "System camera producing photos and videos")
     System_Ext(apps, "Third-Party Apps", "Any app sharing files via Android Share sheet")
     System_Ext(keystore, "Android Keystore", "TEE / StrongBox hardware security module")

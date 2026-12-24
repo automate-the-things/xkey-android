@@ -162,7 +162,7 @@ tests under `app/src/androidTest/kotlin/com/automatethethings/xkey/`.
 | `protocol/SharingExportPolicyTest` | The enterprise limits on sharing policies and on key export |
 | `protocol/ImportSharedKeyRefusalTest` | A refused `local.importSharedKey` keeps no key material |
 | `protocol/PostPromptSharingRecheckTest` | A passkey's sharing is checked again after its prompt |
-| `protocol/KeySharingPendingIntentHandlerTest` | A sharing change that cannot be written is refused, and a narrowing still holds after a restart |
+| `protocol/KeySharingPendingIntentHandlerTest` | A sharing change that cannot be written is refused; access it withdrew stays denied until a later change lands, also after a restart when the denial was stored |
 | `protocol/LegacyGenerateKeyShareLedgerTest` | Replacing a key through `generateKey` withdraws shares of the old one |
 | `protocol/LegacySignPasskeySharingTest` | `sign` and `listKeys` follow a passkey's sharing policy |
 | `protocol/KeyShareAuditTest` | One audit entry per transfer, naming the caller, without key bytes |
