@@ -1,6 +1,6 @@
 # App lock architecture
 
-> **Status: REFERENCE** · Scope: app lock and seal states, what each hides, wipes and refuses, and the policy fields · Last verified: 2026-12-23
+> **Status: REFERENCE** · Scope: app lock and seal states, what each hides, wipes and refuses, and the policy fields · Last verified: 2026-12-25
 
 Code paths are relative to
 `app/src/main/kotlin/com/automatethethings/xkey/`.
@@ -36,7 +36,7 @@ Work items, each a shipped [SPEC.md](../SPEC.md) row:
 |---|---|---|---|---|
 | Unlocked | Unlock or unseal | Idle timeout, screen-off, Lock action, tile, or a seal | Everything | Yes, with the prompt each key requires |
 | Locked | App start, idle timeout, screen-off, Lock action, quick-settings tile | Biometric or device credential | Lock screen only | Key operations with the prompt each key requires; stored-secret reads refused unless policy allows |
-| Sealed | Seal timeout, app start with seal on restart in force, or the Seal action | Device credential only | Unseal screen only | Only the requests listed under [Paired-desktop requests while locked](#paired-desktop-requests-while-locked) |
+| Sealed | Seal timeout, app start with seal on restart in force, or the Seal action | Device credential only | Unseal screen only | No |
 
 `AppLockMachine` (`lock/AppLock.kt`) holds the lock state and `AppSealState`
 (`lock/AppSealState.kt`) the seal state. Sealing also locks.
@@ -95,9 +95,10 @@ Requests from a paired desktop still arrive while the app is locked:
 - Requests that read stored secrets (password vault, OATH) are refused with
   `OPERATION_DENIED` (-32011) and the message "phone app is locked", until the
   user unlocks, unless the policy sets `phone_allow_requests_while_locked`.
-- While sealed, every request of a paired desktop is refused except
-  `PasswordStoreStatus`, `PasswordStoreLock` and `SealStoreStatus` over USB,
-  and `pairing.confirm`.
+- While sealed, every request is refused, on every transport, whatever the lock
+  state and the policy say. That includes `pairing.confirm`, from a paired
+  desktop and from a new one. The table below is for an app that is locked but
+  not sealed.
 
 | Methods | Locked | Locked, with `phone_allow_requests_while_locked` |
 |---|---|---|
@@ -113,8 +114,14 @@ the gate for the `local.*` methods and `StreamPairingSession`
 (`transport/StreamPairingSession.kt`) the one for the USB store methods.
 
 While sealed, `RequestHandler` answers `OPERATION_DENIED` with the message
-"App is sealed", `FidoGattServer` answers `CTAP2_ERR_OPERATION_DENIED`, and
-`XKeyCredentialService` offers no credential and no place to create one.
+"App is sealed". `StreamPairingSession` answers the same for the USB store
+methods, and `StreamPairingSession` and `GattServer` (`ble/GattServer.kt`) for
+`pairing.confirm`: before its parameters are read, with no prompt and no change
+to the paired devices. If the app seals while the pairing prompt is open, the
+approval is refused too. `FidoGattServer` answers `CTAP2_ERR_OPERATION_DENIED`,
+and `XKeyCredentialService` offers no credential and no place to create one.
+All of them ask `appSealed()` (`lock/AppSealState.kt`), which first seals the
+app if its seal timeout has passed.
 
 ## L3: seal and unseal
 
@@ -182,8 +189,10 @@ reads while locked.
   machines and their triggers, `settings/AppLockPolicyTest.kt` for the policy
   cap, `applock/LockWipeRegistryTest.kt` and `ble/UsbVaultLockWipeTest.kt` for
   the wipes, `crypto/KeystoreAeadCipherSealTest.kt` for stores that refuse to
-  open while sealed, and `protocol/AppLockedRequestTest.kt` and
-  `protocol/RequestHandlerSealTest.kt` for refused requests.
+  open while sealed, and `protocol/AppLockedRequestTest.kt`,
+  `protocol/RequestHandlerSealTest.kt`,
+  `transport/StreamPairingSessionSealedTest.kt` and
+  `ble/GattServerSealedConfirmTest.kt` for refused requests.
 - Device tests (`app/src/androidTest/kotlin/com/automatethethings/xkey/`):
   `ui/AppLockInstrumentedTest.kt` for lock and unlock through the prompt,
   `applock/AppLockHidesSecretsTest.kt` for hidden content,

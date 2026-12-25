@@ -66,7 +66,8 @@ and uses BLE. No ADB or developer option is needed, unlike
   `PasswordStoreStatus`, `PasswordStoreLock` and `SealStoreStatus`. When
   `AppLockState.requestsAllowedWhileLocked` is true, `PasswordGet`,
   `PasswordList`, `PasswordStoreUnlock`, `SealStoreGet` and `SealStoreList` are
-  also served, and audited; a sealed app still refuses them.
+  also served, and audited. A sealed app refuses every method of both families,
+  and `pairing.confirm`.
 - Every other method goes to `BidirectionalMessageRouter.processMessage`, which
   passes requests to the shared `RequestHandler` and settles responses to the
   phone's own `remote.*` requests.

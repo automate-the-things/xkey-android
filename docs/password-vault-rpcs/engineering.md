@@ -49,7 +49,8 @@ answers every password-store and seal-store method with `OPERATION_DENIED`
 `SealStoreStatus`. When the enterprise policy sets
 `phone_allow_requests_while_locked`, `PasswordGet`, `PasswordList`,
 `PasswordStoreUnlock`, `SealStoreGet` and `SealStoreList` are served too, and
-each is audited. A sealed app refuses them whatever the policy says.
+each is audited. A sealed app refuses every password-store and seal-store method
+with `OPERATION_DENIED` "App is sealed", whatever the policy says.
 
 Locking the app also locks the USB session's `PasswordVault`
 (`UsbVaultLockWipe`), so an enrolled vault needs `PasswordStoreUnlock` again
