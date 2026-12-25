@@ -28,7 +28,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 
-/** Unit tests for [VaultFiles.replace]. */
+/** Unit tests for [VaultFiles.createDirectories] and [VaultFiles.replace]. */
 class VaultFilesTest {
 
     @get:Rule
@@ -55,6 +55,61 @@ class VaultFilesTest {
 
     private fun assertTargetUntouched() =
         assertEquals("old content", String(Files.readAllBytes(file.resolve("inside"))))
+
+    @Test
+    fun `a missing ancestor whose sync failed is synced again by the next call`() {
+        val a = directory.resolve("a")
+        val c = a.resolve("b/c")
+        val noSync = IOException("no sync")
+
+        val error = assertThrows(IOException::class.java) {
+            VaultFiles.createDirectories(c, outermost = c) { if (it == directory) throw noSync }
+        }
+        assertEquals(noSync, error)
+
+        VaultFiles.createDirectories(c, outermost = c, ::recordSync)
+        assertEquals(
+            listOf(directory to listOf("a"), a to listOf("b"), a.resolve("b") to listOf("c")),
+            syncs
+        )
+        assertTrue(Files.isDirectory(c))
+    }
+
+    @Test
+    fun `a failed sync deletes no directory that was there or was made by another`() {
+        val a = Files.createDirectory(directory.resolve("a"))
+        assertThrows(IOException::class.java) {
+            VaultFiles.createDirectories(a, outermost = a) { throw IOException("no sync") }
+        }
+        assertTrue(Files.isDirectory(a))
+
+        // Another makes the last level while the one above it is synced.
+        val c = a.resolve("b/c")
+        val error = assertThrows(IOException::class.java) {
+            VaultFiles.createDirectories(c, outermost = c) {
+                if (it == a) Files.createDirectory(c) else throw IOException("no sync")
+            }
+        }
+        assertEquals(emptyList<Throwable>(), error.suppressed.toList())
+        assertTrue(Files.isDirectory(c))
+    }
+
+    @Test
+    fun `a new directory that is no longer empty stays when its sync fails`() {
+        val a = directory.resolve("a")
+        val noSync = IOException("no sync")
+
+        val error = assertThrows(IOException::class.java) {
+            VaultFiles.createDirectories(a, outermost = a) {
+                Files.write(a.resolve("inside"), new)
+                throw noSync
+            }
+        }
+
+        assertEquals(noSync, error)
+        assertEquals(listOf(DirectoryNotEmptyException::class.java), error.suppressed.map { it.javaClass })
+        assertTrue(Files.exists(a.resolve("inside")))
+    }
 
     @Test
     fun `a failed rename removes the temporary file durably`() {

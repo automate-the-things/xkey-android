@@ -20,6 +20,7 @@ import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
 import java.nio.charset.CharacterCodingException
+import java.nio.file.FileAlreadyExistsException
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
@@ -55,13 +56,43 @@ internal object VaultFiles {
      * from the top down. The levels from [outermost], which is [directory] or
      * above it, are synced even when they are there already: a crash may have
      * come between the call that made them and its sync.
+     *
+     * If a sync fails, the directory just made for it is deleted again, so
+     * that the next call makes and syncs it anew. A failure of that clean-up
+     * is among the suppressed exceptions of the first one.
+     *
+     * A level above [outermost] that is there counts as durable. So if the
+     * process ends between making such a level and its sync, or the clean-up
+     * fails, a later call does not sync that level. A caller that needs this
+     * too names a higher [outermost].
      */
     fun createDirectories(directory: Path, outermost: Path, syncDirectory: (Path) -> Unit) {
         val levels = generateSequence(directory) { it.parent }
             .takeWhile { it.startsWith(outermost) || !Files.exists(it) }
             .toList()
-        Files.createDirectories(directory)
-        for (level in levels.asReversed()) level.parent?.let(syncDirectory)
+        for (level in levels.asReversed()) {
+            val made = createDirectory(level)
+            try {
+                level.parent?.let(syncDirectory)
+            } catch (failure: Throwable) {
+                try {
+                    // Fails if something has been put into it since.
+                    if (made) Files.delete(level)
+                } catch (cleanUp: Throwable) {
+                    failure.addSuppressed(cleanUp)
+                }
+                throw failure
+            }
+        }
+    }
+
+    /** Makes [directory] unless it is there; returns whether this call made it. */
+    private fun createDirectory(directory: Path): Boolean = try {
+        Files.createDirectory(directory)
+        true
+    } catch (e: FileAlreadyExistsException) {
+        if (!Files.isDirectory(directory)) throw e
+        false
     }
 
     /**
