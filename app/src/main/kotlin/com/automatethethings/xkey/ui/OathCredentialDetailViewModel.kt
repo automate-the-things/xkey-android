@@ -57,8 +57,14 @@ sealed interface OathCredentialDetailUiState {
     /** Not read yet. */
     data object Loading : OathCredentialDetailUiState
 
-    /** The credential and its current code. */
-    data class Shown(val details: OathCredentialDetails) : OathCredentialDetailUiState
+    /** The database could not be read, and no earlier read gave the credential. */
+    data object Unread : OathCredentialDetailUiState
+
+    /** The credential and its current code. With [readFailed], the last credential that could be read. */
+    data class Shown(
+        val details: OathCredentialDetails,
+        val readFailed: Boolean = false
+    ) : OathCredentialDetailUiState
 
     /** The credential no longer exists (deleted while the screen was open): close. */
     data object Gone : OathCredentialDetailUiState
@@ -84,9 +90,12 @@ class OathCredentialDetailViewModel(
 
     private var current: OathCredentialEntity? = null
 
-    /** Read the credential again and recompute the code and the time left. */
+    /** Read the credential again and recompute the code and the time left. A failed read is not a deletion. */
     suspend fun refresh() {
-        val credential = load(oathId)
+        val credential = readStoredData("OathCredentialDetailViewModel", { load(oathId) }) {
+            _state.value = unreadState()
+            return
+        }
         current = credential
         _state.value = if (credential == null) {
             OathCredentialDetailUiState.Gone
@@ -121,6 +130,20 @@ class OathCredentialDetailViewModel(
         val copied = clipboard.copy(credential.oathId)
         refresh()
         return copied
+    }
+
+    /**
+     * After a failed read: a TOTP code follows from the clock and the last
+     * credential read, but an HOTP counter may have moved on, so no HOTP code
+     * is shown as current.
+     */
+    private fun unreadState(): OathCredentialDetailUiState {
+        val credential = current ?: return OathCredentialDetailUiState.Unread
+        val details = detailsOf(credential, clock())
+        return OathCredentialDetailUiState.Shown(
+            if (details.counter == null) details else details.copy(code = null),
+            readFailed = true
+        )
     }
 
     private fun detailsOf(credential: OathCredentialEntity, now: Long): OathCredentialDetails {
