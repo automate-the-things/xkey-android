@@ -264,6 +264,67 @@ class MainActivitySyncNowTest {
         }
     }
 
+    /**
+     * Taps Sync Now with [incomplete] as the run's result and asserts the
+     * message is [expected] followed by the desktop's last-sync line, with
+     * room for every line, and that no Snackbar says the sync is complete.
+     */
+    private fun assertIncompleteShown(incomplete: RemoteSyncClient.SyncResult, vararg expected: String) {
+        grantBluetooth()
+        coEvery { service.syncNow() } returns incomplete
+        coEvery { service.desktopSyncStatus() } returns
+            RemoteSyncClient.DesktopSyncStatus(lastSync = null, deviceId = "d", storeChecksums = emptyMap())
+
+        launch().use { scenario ->
+            tapSyncNow(scenario)
+            idleMainLooper()
+
+            val lines = expected.toList() + app.getString(R.string.sync_desktop_never)
+            assertShows(scenario, lines.joinToString("\n"))
+            val complete = app.getString(R.string.sync_complete, incomplete.totalPushed, incomplete.totalPulled)
+            assertTrue(snackbarTexts(scenario).none { complete in it })
+            scenario.onActivity {
+                val text = it.findViewById<TextView>(com.google.android.material.R.id.snackbar_text)
+                assertTrue("lines are cut off at ${text.maxLines}", text.maxLines >= maxOf(lines.size, text.lineCount))
+                assertEquals("the last line is ellipsized", 0, text.layout.getEllipsisCount(text.layout.lineCount - 1))
+            }
+        }
+    }
+
+    @Test
+    fun `a sync whose trust store failed names it and is not called complete`() = assertIncompleteShown(
+        RemoteSyncClient.SyncResult(
+            oathPushed = 2, passwordsPulled = 4,
+            trustStoreOutcome = RemoteSyncClient.StoreOutcome.FAILED
+        ),
+        "Sync incomplete: 2 sent, 4 received",
+        "Synced: OATH, passwords",
+        "Not synced: trust store (failed)"
+    )
+
+    @Test
+    fun `a sync that skipped the passwords names them and the locked vault`() = assertIncompleteShown(
+        RemoteSyncClient.SyncResult(
+            certsPushed = 1, oathPulled = 3,
+            passwordsOutcome = RemoteSyncClient.StoreOutcome.SKIPPED_VAULT_LOCKED
+        ),
+        "Sync incomplete: 1 sent, 3 received",
+        "Synced: trust store, OATH",
+        "Not synced: passwords (vault locked)"
+    )
+
+    @Test
+    fun `a sync that failed one store and skipped another names both`() = assertIncompleteShown(
+        RemoteSyncClient.SyncResult(
+            oathPushed = 2, oathPulled = 3,
+            trustStoreOutcome = RemoteSyncClient.StoreOutcome.FAILED,
+            passwordsOutcome = RemoteSyncClient.StoreOutcome.SKIPPED_VAULT_LOCKED
+        ),
+        "Sync incomplete: 2 sent, 3 received",
+        "Synced: OATH",
+        "Not synced: trust store (failed), passwords (vault locked)"
+    )
+
     @Test
     fun `a failing sync shows its message`() {
         grantBluetooth()
