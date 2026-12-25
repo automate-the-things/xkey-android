@@ -1,6 +1,6 @@
 # File operations
 
-> **Status: REFERENCE** · Scope: the share-sheet screen, the `.xkeyenc` and `.xkeysig` formats and their audit events · Last verified: 2026-12-23
+> **Status: REFERENCE** · Scope: the share-sheet screen, the `.xkeyenc` and `.xkeysig` formats and their audit events · Last verified: 2026-12-25
 > Engineering reference for `FileOperationActivity`: the share-sheet entry, the screen, key selection, the `.xkeyenc` and `.xkeysig` formats, and audit events.
 
 The flows themselves, with sequence diagrams, are in
@@ -40,8 +40,9 @@ The screen is built in code (no layout XML) from these cards:
 3. Key: shown for Sign and Decrypt, hidden for Verify and Encrypt.
 4. Recipient: shown for Encrypt only, filled from `ContactDao.getAll()`.
 5. Process button, progress indicator and a result card. The result text is
-   in the danger colour when the operation failed and the verified colour
-   otherwise.
+   in the danger colour when the operation failed, in the warning colour when
+   a signature could not be checked and none failed, and in the verified
+   colour otherwise.
 
 ## Key selection
 
@@ -97,22 +98,26 @@ for the key.
 4. For each entry the activity looks up a contact with
    `ContactDao.getByFingerprint(keyFingerprint)`. If there is none, it passes
    every local key to `SignerVerification.verify`, which matches one whose
-   public key DER hashes to the fingerprint.
+   public key DER hashes to the fingerprint. If the contacts or keys cannot be
+   read, the signature is not checked; it still fails when the content hash
+   does not match.
 
 The result card has one line per signer, `<name>: Verified`,
-`<name>: Unknown signer` or `<name>: Failed`. When the content hash does not
+`<name>: Unknown signer`, `<name>: Failed` or, when the contacts or keys could
+not be read, `<name>: Could not be checked`. When the content hash does not
 match, the card has the line `Content hash mismatch: Failed`. For an embedded
 block the signer lines follow it; for a `.xkeysig` file it is the only line.
-The header is one of:
+The header is the first of these that applies:
 
 | Header | When |
 |--------|------|
 | Signature verified | Every signer verified |
 | Signature verification failed | Any signer failed, or the content hash did not match |
-| Verification complete | No failures, but at least one unknown signer |
+| The signatures could not be checked because the stored contacts or keys could not be read. | No failures, but at least one signer that could not be checked |
+| Verification complete | No failures and every signer checked, but at least one unknown signer |
 
-The name is the matched contact's name or local key's label. With no match it
-is the `signerName` from the file, or the first 16 characters of the
+The name is the matched contact's name or local key's label. With no match, or
+when the contacts or keys could not be read, it is the `signerName` from the file, or the first 16 characters of the
 fingerprint followed by `...`.
 
 ## Encrypt and decrypt
@@ -221,6 +226,6 @@ cancels.
 | Operation | Call | When |
 |-----------|------|------|
 | Sign | `AuditLogger.logFileSigned(keyId, label, fileName)` | After a signed JPEG is written back. For other files, before the `.xkeysig` save picker opens |
-| Verify | `AuditLogger.logFileVerified(fileName, signerCount, verified)` | After the result is computed. `verified` is false if any line failed |
+| Verify | `AuditLogger.logFileVerified(fileName, signerCount, verified)` | After the result is computed. `verified` is false if any line failed or could not be checked |
 | Encrypt | `AuditLogger.logFileEncrypted(recipientFingerprint = ..., fileName = ...)` | After the staging file is written |
 | Decrypt | `AuditLogger.logFileDecrypted(keyId, fileName)` | After the staging file is written |
