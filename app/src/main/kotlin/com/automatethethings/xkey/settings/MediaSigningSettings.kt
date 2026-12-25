@@ -54,8 +54,8 @@ class MediaSigningSettingsRepository(private val context: Context) {
             preferences[KEY_AUTO_SIGN_ENABLED] = settings.autoSignEnabled
             settings.signingKeyId?.let { preferences[KEY_SIGNING_KEY_ID] = it }
                 ?: preferences.remove(KEY_SIGNING_KEY_ID)
-            preferences[KEY_SIGN_PHOTOS] = settings.signPhotos
-            preferences[KEY_SIGN_VIDEOS] = settings.signVideos
+            preferences.switchType(KEY_SIGN_PHOTOS, KEY_PHOTOS_ON_SINCE, settings.signPhotos)
+            preferences.switchType(KEY_SIGN_VIDEOS, KEY_VIDEOS_ON_SINCE, settings.signVideos)
             if (!settings.autoSignEnabled) preferences.removeProgress()
         }
     }
@@ -77,17 +77,25 @@ class MediaSigningSettingsRepository(private val context: Context) {
         }
     }
 
+    /** Photos made while they were switched off stay unsigned ([photosOnSince]). */
     suspend fun setSignPhotos(enabled: Boolean) {
-        dataStore.edit { preferences ->
-            preferences[KEY_SIGN_PHOTOS] = enabled
-        }
+        dataStore.edit { it.switchType(KEY_SIGN_PHOTOS, KEY_PHOTOS_ON_SINCE, enabled) }
     }
 
+    /** Videos made while they were switched off stay unsigned ([videosOnSince]). */
     suspend fun setSignVideos(enabled: Boolean) {
-        dataStore.edit { preferences ->
-            preferences[KEY_SIGN_VIDEOS] = enabled
-        }
+        dataStore.edit { it.switchType(KEY_SIGN_VIDEOS, KEY_VIDEOS_ON_SINCE, enabled) }
     }
+
+    /**
+     * When photos were last switched on after they had been off, in epoch
+     * milliseconds: a photo added before then must not be signed later. Null
+     * when they were never off since auto-signing was switched on.
+     */
+    suspend fun photosOnSince(): Long? = dataStore.data.first()[KEY_PHOTOS_ON_SINCE]
+
+    /** [photosOnSince] for videos. */
+    suspend fun videosOnSince(): Long? = dataStore.data.first()[KEY_VIDEOS_ON_SINCE]
 
     /**
      * When auto-signing was paused by the system, in epoch milliseconds: every
@@ -140,10 +148,29 @@ class MediaSigningSettingsRepository(private val context: Context) {
         }
     }
 
-    /** Forgets the pause and the signed-up-to time; captures made while switched off are not signed. */
+    /**
+     * Stores the switch [key] of one type. Switched on after it was off, the
+     * type gets its own time [onSince]; the common times stay, because the
+     * other type may still have missed captures before it.
+     */
+    private fun MutablePreferences.switchType(
+        key: Preferences.Key<Boolean>,
+        onSince: Preferences.Key<Long>,
+        enabled: Boolean
+    ) {
+        if (enabled && this[key] == false) this[onSince] = System.currentTimeMillis()
+        this[key] = enabled
+    }
+
+    /**
+     * Forgets the pause, the signed-up-to time and the times of the types;
+     * captures made while switched off are not signed.
+     */
     private fun MutablePreferences.removeProgress() {
         remove(KEY_PAUSED_SINCE)
         remove(KEY_SIGNED_UP_TO)
+        remove(KEY_PHOTOS_ON_SINCE)
+        remove(KEY_VIDEOS_ON_SINCE)
     }
 
     private fun mapPreferencesToSettings(preferences: Preferences): MediaSigningSettingsData {
@@ -162,5 +189,7 @@ class MediaSigningSettingsRepository(private val context: Context) {
         val KEY_SIGN_VIDEOS = booleanPreferencesKey("sign_videos")
         val KEY_PAUSED_SINCE = longPreferencesKey("paused_since")
         val KEY_SIGNED_UP_TO = longPreferencesKey("signed_up_to")
+        val KEY_PHOTOS_ON_SINCE = longPreferencesKey("photos_on_since")
+        val KEY_VIDEOS_ON_SINCE = longPreferencesKey("videos_on_since")
     }
 }

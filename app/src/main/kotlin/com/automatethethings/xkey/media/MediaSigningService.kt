@@ -672,7 +672,13 @@ class MediaSigningService : Service() {
             lastScan = Scan(since, scanned)
             unfinished.values.removeAll { !it.type.isOn(settings) }
             for (type in readable) {
-                signUnsigned(unfinished.filterValues { it.type == type }.keys - tried, type, tried)
+                val onSince = onSince(type)
+                if (onSince != null) {
+                    unfinished.entries.removeAll { (uri, capture) ->
+                        capture.type == type && (capture.arrivedAt < onSince || addedBefore(uri, onSince))
+                    }
+                }
+                signUnsigned(unfinished.filterValues { it.type == type }.keys - tried, type, onSince, tried)
             }
             val switchedOn = settingsRepository.getSettings().let { now -> CaptureType.entries.filter { it.isOn(now) } }
             if (!scanned.containsAll(switchedOn) || tried.any(unfinished::containsKey)) {
@@ -689,9 +695,16 @@ class MediaSigningService : Service() {
         }
     }
 
+    /** When [type] was last switched on after it had been off: the catch-up signs nothing added before. */
+    private suspend fun onSince(type: CaptureType): Long? = when (type) {
+        CaptureType.PHOTO -> settingsRepository.photosOnSince()
+        CaptureType.VIDEO -> settingsRepository.videosOnSince()
+    }
+
     /**
-     * Signs every unsigned capture of [type] added since [sinceMillis].
-     * False when the type was switched off before the end.
+     * Signs every unsigned capture of [type] added since [sinceMillis], and
+     * since the type was switched on. False when the type was switched off
+     * before the end, even if it is on again.
      */
     private suspend fun signMissed(type: CaptureType, sinceMillis: Long, tried: MutableSet<Uri>): Boolean {
         val collection = when (type) {
@@ -701,8 +714,10 @@ class MediaSigningService : Service() {
         var afterId = -1L
         while (true) {
             if (!type.isOn(settingsRepository.getSettings())) return false
-            val ids = missedIds(collection, sinceMillis, afterId)
-            if (!signUnsigned(ids.map { ContentUris.withAppendedId(collection, it) }, type, tried)) return false
+            val onSince = onSince(type)
+            val ids = missedIds(collection, sinceMillis, onSince, afterId)
+            val uris = ids.map { ContentUris.withAppendedId(collection, it) }
+            if (!signUnsigned(uris, type, onSince, tried)) return false
             if (ids.size < CATCH_UP_PAGE) return true
             afterId = ids.last()
         }
@@ -711,11 +726,17 @@ class MediaSigningService : Service() {
     /**
      * Signs those of [uris] that carry no signature, adds them to [tried]
      * and waits for their outcomes. False, with nothing opened any more,
-     * once [type] is switched off.
+     * once [type] is switched off. A type that is on, but no longer since
+     * [onSince], was off meanwhile: [uris] may hold captures made then.
      */
-    private suspend fun signUnsigned(uris: Collection<Uri>, type: CaptureType, tried: MutableSet<Uri>): Boolean {
+    private suspend fun signUnsigned(
+        uris: Collection<Uri>,
+        type: CaptureType,
+        onSince: Long?,
+        tried: MutableSet<Uri>
+    ): Boolean {
         for (batch in uris.chunked(CATCH_UP_PARALLEL)) {
-            if (!type.isOn(settingsRepository.getSettings())) return false
+            if (!type.isOn(settingsRepository.getSettings()) || onSince(type) != onSince) return false
             val (signed, unsigned) = batch.partition(::carriesSignature)
             signed.forEach(unfinished::remove)
             tried += unsigned
@@ -728,18 +749,25 @@ class MediaSigningService : Service() {
     /**
      * One page of the items of [collection] after [afterId], in id order,
      * added since [sinceMillis]. An item modified since then counts too: a
-     * recording that began before the pause was finished after it.
+     * recording that began before the pause was finished after it. None was
+     * added before the type was switched on, at [onSince]: there the time of
+     * the change says nothing, because an item made while the type was off
+     * can be changed later.
      */
-    private fun missedIds(collection: Uri, sinceMillis: Long, afterId: Long): List<Long> {
+    private fun missedIds(collection: Uri, sinceMillis: Long, onSince: Long?, afterId: Long): List<Long> {
         val id = MediaStore.MediaColumns._ID
+        val added = MediaStore.MediaColumns.DATE_ADDED
         // MediaStore keeps both times in seconds.
         val since = (sinceMillis / 1000).toString()
         val query = Bundle().apply {
             putString(
                 ContentResolver.QUERY_ARG_SQL_SELECTION,
-                "$id > ? AND (${MediaStore.MediaColumns.DATE_ADDED} >= ? OR ${MediaStore.MediaColumns.DATE_MODIFIED} >= ?)"
+                "$id > ? AND ($added >= ? OR ${MediaStore.MediaColumns.DATE_MODIFIED} >= ?) AND $added >= ?"
             )
-            putStringArray(ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS, arrayOf(afterId.toString(), since, since))
+            putStringArray(
+                ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS,
+                arrayOf(afterId.toString(), since, since, (onSince?.let(::firstSecondAfter) ?: 0L).toString())
+            )
             putString(ContentResolver.QUERY_ARG_SQL_SORT_ORDER, "$id ASC")
             // Honoured from API 30; reading only a page keeps the bound below it.
             putInt(ContentResolver.QUERY_ARG_LIMIT, CATCH_UP_PAGE)
@@ -749,6 +777,28 @@ class MediaSigningService : Service() {
         return cursor.use {
             buildList { while (size < CATCH_UP_PAGE && it.moveToNext()) add(it.getLong(0)) }
         }
+    }
+
+    /**
+     * The first whole second after [millis], when a type was switched on.
+     * MediaStore keeps seconds, so an item added in the second of the switch
+     * may have been made before it: that second counts as off, and the
+     * catch-up signs nothing made while the type was off.
+     */
+    private fun firstSecondAfter(millis: Long): Long = millis / 1000 + 1
+
+    /** Whether the item at [uri] was added before its type was switched on, at [onSince]. False when it is not visible. */
+    private fun addedBefore(uri: Uri, onSince: Long): Boolean {
+        val query = Bundle().apply {
+            putString(ContentResolver.QUERY_ARG_SQL_SELECTION, "${MediaStore.MediaColumns.DATE_ADDED} < ?")
+            putStringArray(
+                ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS,
+                arrayOf(firstSecondAfter(onSince).toString())
+            )
+        }
+        val cursor = contentResolver.query(uri, arrayOf(MediaStore.MediaColumns._ID), query, null)
+            ?: throw IOException("MediaStore did not answer for $uri")
+        return cursor.use { it.moveToFirst() }
     }
 
     /**
