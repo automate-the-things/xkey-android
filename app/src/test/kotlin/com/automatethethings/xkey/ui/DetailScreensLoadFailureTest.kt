@@ -26,7 +26,6 @@ import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
-import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.ParameterizedRobolectricTestRunner
@@ -67,7 +66,7 @@ class DetailScreensLoadFailureTest(private val screen: Screen) : LoadFailureTest
             ),
             Screen(
                 PivSlotDetailActivity::class.java, "piv.getBySlotId", PivSlotDetailActivity.EXTRA_SLOT_ID, "9A",
-                shown = "ES256"
+                shown = "ECDSA P-256"
             ),
             Screen(
                 OathCredentialDetailActivity::class.java, "oath.getByOathId",
@@ -81,6 +80,11 @@ class DetailScreensLoadFailureTest(private val screen: Screen) : LoadFailureTest
 
     private fun restart(controller: ActivityController<*>) {
         controller.pause().stop().start().resume()
+    }
+
+    /** What makes the screen read its row again. */
+    private fun readAgain(controller: ActivityController<*>) {
+        if (screen.rereads) restart(controller) else controller.recreate()
     }
 
     @Test
@@ -104,14 +108,13 @@ class DetailScreensLoadFailureTest(private val screen: Screen) : LoadFailureTest
 
     @Test
     fun `the next successful read shows the row and removes the text`() {
-        assumeTrue("the screen reads again", screen.rereads)
         store()
         failing = setOf(screen.read)
         val controller = openScreen()
         awaitText(controller, loadFailed)
         failing = emptySet()
 
-        restart(controller)
+        readAgain(controller)
         awaitText(controller, screen.shown)
 
         await("the text is gone") { loadFailed !in shownTexts(controller) }
@@ -119,18 +122,17 @@ class DetailScreensLoadFailureTest(private val screen: Screen) : LoadFailureTest
 
     @Test
     fun `a row that was shown stays when a later read fails`() {
-        assumeTrue("the screen reads again", screen.rereads)
         store()
         val controller = openScreen()
         awaitText(controller, screen.shown)
         failing = setOf(screen.read)
 
         restart(controller)
-        awaitText(controller, loadFailed)
+        if (screen.rereads) awaitText(controller, loadFailed)
 
         assertTrue("the row stays", shownTexts(controller).any { screen.shown in it })
         assertFalse(controller.get().isFinishing)
-        assertEquals(1, shownTexts(controller).count { it == loadFailed })
+        assertEquals(if (screen.rereads) 1 else 0, shownTexts(controller).count { it == loadFailed })
     }
 }
 
