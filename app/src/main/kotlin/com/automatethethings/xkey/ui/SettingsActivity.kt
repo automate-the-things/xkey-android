@@ -1497,6 +1497,10 @@ class SettingsActivity : AppCompatActivity() {
             }
         }
 
+        // In place of the keys when they could not be read
+        val keysFailedText = storedDataFailedText(this)
+        var keysUnread = false
+
         // Photo/Video toggles
         val signPhotosSwitch = MaterialSwitch(this).apply {
             text = getString(R.string.settings_media_signing_photos)
@@ -1522,6 +1526,7 @@ class SettingsActivity : AppCompatActivity() {
         contentPadding.addView(autoSignDesc)
         contentPadding.addView(keyLabel)
         contentPadding.addView(keySpinner)
+        contentPadding.addView(keysFailedText)
         contentPadding.addView(signPhotosSwitch)
         contentPadding.addView(signVideosSwitch)
 
@@ -1530,6 +1535,7 @@ class SettingsActivity : AppCompatActivity() {
         fun updateConfigVisibility(enabled: Boolean) {
             val visibility = if (enabled) View.VISIBLE else View.GONE
             configViews.forEach { it.visibility = visibility }
+            keysFailedText.visibility = if (enabled && keysUnread) View.VISIBLE else View.GONE
         }
 
         // Load initial settings and signing keys
@@ -1541,7 +1547,11 @@ class SettingsActivity : AppCompatActivity() {
             updateConfigVisibility(settings.autoSignEnabled)
 
             // Populate key spinner with signing-type keys
-            val keys = keyDao.getAll()
+            val keys = readStoredData("SettingsActivity", { keyDao.getAll() }) {
+                keysUnread = true
+                updateConfigVisibility(autoSignSwitch.isChecked)
+                return@launch
+            }
             val signingKeys = mediaSigningKeys(keys)
             val keyNames = signingKeys.map { "${it.label.ifEmpty { it.keyId }} (${it.algorithm})" }
             val keyIds = signingKeys.map { it.keyId }

@@ -2035,8 +2035,13 @@ class KeyDetailActivity : AppCompatActivity() {
             // not open is refused, never copied.
             var refused: Int? = null
             val pem = withContext(Dispatchers.IO) {
-                keystoreManager.readOwnPublicKey(keyPolicyStore, key.keyId)
-                    .orRefuse(R.string.key_public_key_unavailable) { refused = it }
+                readStoredData("KeyDetailActivity", {
+                    keystoreManager.readOwnPublicKey(keyPolicyStore, key.keyId)
+                        .orRefuse(R.string.key_public_key_unavailable) { refused = it }
+                }) {
+                    refused = R.string.key_public_key_unavailable
+                    null
+                }
             }
             if (pem == null) {
                 refused?.let { Snackbar.make(coordinatorLayout, getString(it), Snackbar.LENGTH_SHORT).show() }

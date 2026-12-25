@@ -981,13 +981,22 @@ class ContactManagementActivity : AppCompatActivity() {
      */
     private suspend fun loadOwnPublicKeys(): OwnPublicKeys {
         var refused = false
-        val keys = keyDao.getAll().mapNotNull { key ->
+        val stored = readStoredData("ContactManagementActivity", { keyDao.getAll() }) {
+            return OwnPublicKeys(emptyList(), refused = true)
+        }
+        val keys = stored.mapNotNull { key ->
             // A key whose store cannot be read is refused, never thrown out
             // of this coroutine nor read from another namespace (#255 review r6).
             // A key with no public half is skipped quietly (no message). The
             // key's validated public key, read inside its use gate: a software
             // record that does not open is skipped, never put in a QR.
-            keystoreManager.readOwnPublicKey(keyPolicyStore, key.keyId).orRefuse(null) { refused = true }?.let { pem ->
+            val publicKey = readStoredData("ContactManagementActivity", {
+                keystoreManager.readOwnPublicKey(keyPolicyStore, key.keyId).orRefuse(null) { refused = true }
+            }) {
+                refused = true
+                null
+            }
+            publicKey?.let { pem ->
                 OwnPublicKey(
                     keyId = key.keyId,
                     label = key.label,
