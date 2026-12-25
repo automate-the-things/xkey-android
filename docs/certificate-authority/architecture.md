@@ -112,7 +112,7 @@ Certificates issued by the local CA and the CA's own certificates. The entity
 lives in `ca/CertificateEntity.kt` and the DAO in `ca/CertificateDao.kt`. The
 table was added in database version 6. The full schema and migration history
 are in
-[hardware-backed keys](../hardware-backed-keys/architecture.md#migration-history).
+[Storage](../storage/architecture.md#migration-history).
 
 | Column | Type | Notes |
 |--------|------|-------|

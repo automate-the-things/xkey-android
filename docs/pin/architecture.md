@@ -8,8 +8,8 @@ The phone keeps two PINs on the PKCS#11 model: a Security Officer PIN
 (`PinType.SO_PIN`), set first, and a User PIN (`PinType.USER_PIN`), which only
 the SO PIN can provision. Each PIN is stored as an Argon2id hash with its own
 salt, and each has its own failed-attempt counter and lockout. The SO PIN can
-clear the User PIN's lockout. The desktop drives this through the
-`local.pin*` methods; on the phone, `PinManagementActivity` uses the same
+clear the User PIN's lockout. These PINs do not unlock the app. The desktop
+drives this through the `local.pin*` methods; on the phone, `PinManagementActivity` uses the same
 `PinManager`.
 
 All transports share one `RequestHandler`, built in `XKeyGattService` with a

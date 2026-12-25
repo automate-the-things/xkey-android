@@ -1,6 +1,6 @@
 # Privacy policy draft
 
-> **Status: DRAFT** · Scope: the text of the app's privacy policy · Last verified: 2026-12-23
+> **Status: REFERENCE** · Scope: the text of the app's privacy policy · Last verified: 2026-12-23
 > For the owner to fill in the placeholders (in angle brackets), review and
 > publish at a public URL, then enter that URL in the Play Console. Everything
 > below the line is the policy text. It matches

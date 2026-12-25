@@ -196,7 +196,7 @@ exempt from the app lock screen (`AppLockGate`).
 
 The passkey tables are in the Room schema of `XKeyDatabase.kt`, version 16.
 The full schema and migration history are in
-[hardware-backed-keys](../hardware-backed-keys/architecture.md#migration-history).
+[Storage](../storage/architecture.md#migration-history).
 
 ### `credential_metadata` (`CredentialMetadataEntity`)
 

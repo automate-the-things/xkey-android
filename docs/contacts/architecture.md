@@ -5,7 +5,7 @@
 The `contacts` table is in the xKey Room database (`storage/XKeyDatabase.kt`,
 schema version 16). `MIGRATION_6_7` creates the table and its three indexes; no
 later migration changes it. All migrations are listed in
-[hardware-backed keys](../hardware-backed-keys/architecture.md#migration-history).
+[Storage](../storage/architecture.md#migration-history).
 
 A contact is someone else's public key. The phone uses it to encrypt files
 for that person and to put a name on their signatures. There are four ways

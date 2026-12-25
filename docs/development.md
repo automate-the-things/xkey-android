@@ -1,0 +1,183 @@
+# Development
+
+> **Status: REFERENCE** · Scope: building the app, the make targets, the test layers, the device suites and the output locations · Last verified: 2026-12-24
+
+## Building
+
+Builds run either on a machine set up as in [From source](../README.md#from-source) or in the
+devcontainer image (`build/docker/devcontainer/`).
+`make docker-run CMD="make build test"` runs build, unit-test and lint targets
+inside the image. It needs Docker with Compose. Gradle runs offline in the
+container, from the dependencies in the image.
+Targets that use a device, the network, Docker or `python3` run on the host. Tool
+versions and checksums are pinned in `scripts/tool-pins.sh`.
+
+## Available targets
+
+`make help` prints the targets that have a description, except those with a digit
+in their name, such as `e2e-setup`. The ones you will use:
+
+```bash
+make build              # debug APK (./gradlew assembleDebug)
+make test               # JVM unit tests, no device
+make coverage           # unit tests plus a JaCoCo report; no threshold is enforced
+make lint               # Android lint on the debug variant
+make lint-gates         # actionlint and the tests of the repository's own scripts
+make security           # trivy fs scan; make install-tools installs the pinned trivy
+make ci-fast            # lint, lint-gates, build, test
+make ci                 # ci-fast plus security
+make release-check      # release APK and App Bundle signed with a throwaway key, checked with
+                        # apksigner, jarsigner and bundletool
+make release-version-test        # the release tag to versionName/versionCode mapping (in lint-gates)
+make release-bundle-verify-test  # the App Bundle check, with stubbed tools (in lint-gates)
+make store-graphics     # redraw the Play store graphics drafts from the app
+make sbom               # CycloneDX JSON SBOM of the release APK's dependencies
+make install            # build and install the debug APK over adb
+make integration-test   # every instrumented test on a connected device or emulator
+make protocol-test      # the wire-protocol suite only
+make webauthn-test      # passkey ceremonies against the go-xkms relying party
+make e2e-setup          # prepare a device for the go-xkey e2eprobe (checks $GOXKMS first)
+make e2e-device         # the same device setup, without the checkout check
+make e2e-setup-usb      # like e2e-setup, with Native USB Mode on and no adb forward
+make e2e-device-usb     # like e2e-device, with Native USB Mode on and no adb forward
+make docker-build       # build the toolchain and integration images
+make it-jvm-test        # the unit suite inside the integration image
+make clean              # remove build output
+```
+
+Some targets need more than the Android SDK:
+
+- `make lint-gates`, `make ci-fast` and `make ci` need `actionlint`, `shellcheck`
+  and `jq` on your `PATH`, plus `apt-get` and `java`. `make install-tools` does not
+  install them. The devcontainer image has them all.
+- `make install-tools` puts trivy in `~/.local/bin`. Add that directory to your
+  `PATH` before `make security` or `make ci`.
+- `make release-check` needs `keytool`, `jarsigner` and `java` on your `PATH` and
+  `ANDROID_HOME` set. Its first run downloads the bundletool version pinned in
+  `scripts/tool-pins.sh`, which needs `curl` and network access, unless you give
+  `BUNDLETOOL=<jar>`. It stops if `keystore.properties` exists.
+- `make sbom` needs `jq` on your `PATH`.
+
+## Test layers
+
+| Layer | Command | What it checks |
+|-------|---------|----------------|
+| Unit | `make test` | Codecs, crypto helpers, protocol shapes, handlers with fakes |
+| Instrumented | `make integration-test` | Activities, Room, Keystore and the wire protocol on a device |
+| Wire protocol | `make protocol-test` | The real pairing stack driven by a Kotlin copy of the desktop initiator |
+| Live E2E | `make e2e-setup`, then the probe command it prints | Interop with the real go-xkey initiator |
+| WebAuthn | `make webauthn-test` | Passkey ceremonies verified by the go-xkms relying party |
+
+CI (`.github/workflows/ci.yml`) has no device. It runs lint, the build and the
+unit tests with coverage in the devcontainer image and `make lint-gates`, and
+ends in the `CI Gate` job that branch protection requires. The unit suite runs
+again inside the hardened integration image on the full tier: the merge queue
+run, a push to main, a manual dispatch, and a pull request labelled `ci:full`.
+A pull request that changes only documentation runs neither the build nor the
+unit tests. A pull request that is a draft, conflicts with main or carries
+`needs-owner` is held and none of these jobs run. For a held pull request
+`CI Gate` fails, unless the repository requires the merge queue (`CI_MERGE_QUEUE`
+is `true`): then it passes, and does not run at all on a draft. The trivy scan
+runs from `scans.yml`. Run the instrumented and end-to-end suites yourself before
+merging a change to the Keystore code, Room or the wire protocol.
+
+## Instrumented tests on a physical device
+
+The instrumented suite installs and runs the app over adb only. It never
+wipes, flashes, unlocks, enrolls or otherwise modifies the device; flashing
+and enrollment tests need a dedicated device of their own. The only device
+changes are the runner's temporary settings changes, restored after the run
+(below).
+
+The instrumented suite runs under `XKeyTestRunner`
+(`app/src/androidTest/kotlin/com/automatethethings/xkey/XKeyTestRunner.kt`),
+which makes an unattended run on a locked, everyday phone behave like one on
+an emulator. Before the first test it:
+
+- sets `window_animation_scale`, `transition_animation_scale` and
+  `animator_duration_scale` to 0;
+- wakes the screen, sets `stay_on_while_plugged_in` so the screen stays on
+  while the phone is powered, and raises `screen_off_timeout` to 30 minutes;
+- shows every activity of the app's test process over the keyguard and turns
+  the screen on for it. A PIN, pattern or password lock is never removed or
+  bypassed; only a swipe keyguard is dismissed.
+
+After the last test it writes every changed setting back to the value it read
+(or deletes it, if it had none). The original values sit in `Settings.Global`
+under `xkey_test_saved_*` keys while the run lasts; if a run is killed before
+it can restore them, the next run restores them instead. To put a phone back
+by hand, read those keys with `adb shell settings list global | grep
+xkey_test_saved_` and write each value back.
+
+Keep the phone on USB power for the run. Tests that expect the biometric
+prompt to fail at once (nothing enrolled, as on an emulator) are skipped on a
+phone with a fingerprint or face enrolled, with the reason in the report.
+
+## Wire-protocol suite
+
+`make protocol-test` runs `ProtocolIntegrationTest`. It starts the app's own
+pairing stack (`TcpHsmServer`, `StreamPairingSession`, `RequestHandler`) inside
+the test process and drives it from `ProtocolTestClient`, a Kotlin version of
+the go-xkey initiator that does the identity exchange, Noise XX and encrypted
+JSON-RPC. It covers the base methods, key lifecycle with signatures verified
+off the device, symmetric crypto, ECDH checked against a locally computed
+secret, PIN, PIV, OATH, sync, backup, key sharing and attestation. It also
+checks that hardware keys never export private material.
+
+## Live E2E probe
+
+`cmd/e2eprobe` in go-xkey drives the phone from the real Go initiator over an
+adb-forwarded socket. You need Go and a
+[go-xkey](https://github.com/automate-the-things/go-xkey) checkout at
+`~/sources/go-xkey`, or set `GOXKMS` to its path and use that path below.
+
+```bash
+make e2e-setup                  # installs, turns on TCP pairing, forwards :8444
+# open the app and turn BLE on
+cd ~/sources/go-xkey && go run ./cmd/e2eprobe --enable-tcp localhost:8444
+# approve the pairing dialog on the phone
+```
+
+`make e2e-setup` first checks that `GOXKMS` (default `~/sources/go-xkey`) is a
+go-xkey checkout, and prints the probe command to run from it, with
+`--enable-tcp` when that checkout has the flag. `make e2e-device` sets the phone
+up only and needs no desktop checkout. Both also set user verification to Disabled, because an emulator
+has no enrolled biometric and Keystore will not create auth-bound keys without
+one. On a real phone with a fingerprint enrolled, turn it back on and approve
+each prompt.
+
+The same sweep over USB, on a dedicated test phone, is described in [usb-transport/engineering.md](usb-transport/engineering.md).
+
+## WebAuthn against the go-xkms relying party
+
+`make webauthn-test` runs a passkey registration and sign-in from Chrome on the
+phone, through Android's credential manager into xKey, against the go-xkms
+example relying party. The server checks the attestation and the assertion, so
+a pass means the backend accepted real output.
+
+`scripts/webauthn-backend.sh` builds `examples/webauthn/server` from the go-xkms
+checkout in `GO_XKMS` (default `~/sources/go-xkms`), runs it
+over plain HTTP, and uses `adb reverse` so the phone sees it at
+`http://localhost`. WebAuthn treats localhost as a secure context, so no
+certificate has to be installed on the phone. The script needs Go, curl and a
+[go-xkms](https://github.com/automate-the-things/go-xkms) checkout. If `adb` is not
+at `~/Android/Sdk/platform-tools/adb`, run `make webauthn-test ADB=/path/to/adb`.
+
+Before the first run, open Chrome once on the phone to get through its first-run
+screens. `scripts/webauthn-backend.sh provider` registers xKey as the credential
+provider (the same as turning it on in system settings). The test skips, rather
+than fails, when the backend is not running, so a plain `make integration-test`
+still passes without it.
+
+## Output locations
+
+| Artifact | Path |
+|----------|------|
+| Debug APK | `app/build/outputs/apk/debug/app-debug.apk` |
+| Release APK | `app/build/outputs/apk/release/app-release.apk` |
+| Release App Bundle | `app/build/outputs/bundle/release/app-release.aab` |
+| Unit test reports | `app/build/reports/tests/testDebugUnitTest/` |
+| Instrumented test reports | `app/build/reports/androidTests/connected/` |
+| Lint report | `app/build/reports/lint-results-debug.html` |
+| Coverage report | `app/build/reports/jacoco/coverageReport/html/index.html` |
+| SBOM | `app/build/reports/sbom/xkey-release.cdx.json` |

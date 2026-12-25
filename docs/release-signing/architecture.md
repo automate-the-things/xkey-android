@@ -30,7 +30,6 @@ with a keystore and passwords from repository secrets.
 | Release task guard (`releaseSigningTasks`: `assembleRelease`, `bundleRelease`, `packageRelease`, `packageReleaseBundle`, `signReleaseBundle`) | `app/build.gradle.kts` | `doFirst { check(signingConfigured) }`, and on the three bundle tasks `check(versionSet)`; the values are captured at configuration time so the configuration cache can serialize the task. The packaging tasks run before anything is signed, so a refused build leaves no release APK or bundle |
 | `keystore.properties`, `*.jks`, `*.keystore`, `*.p12`, `*.pfx` entries | `.gitignore` | Keep the credentials file and keystores out of version control; only a `debug.keystore` may be tracked |
 | `**/keystore.properties`, `**/*.jks`, `**/*.keystore`, `**/*.p12`, `**/*.pfx` entries | `.dockerignore` | Keep the credentials file and keystores out of Docker build contexts |
-| [Release signing section](../../README.md#release-signing) | `README.md` | Operator instructions |
 | `release-check` target | `Makefile`, `scripts/release-check.sh` | Builds `assembleRelease bundleRelease` with a throwaway keystore under `build/release-check/`; checks the APK's one signer with `apksigner`, the bundle with `bundletool validate`, its versionCode and its one signer with `jarsigner`/`keytool` |
 | `release-version-test` target | `Makefile`, `scripts/release-version-test.sh` | Tests the tag to versionName/versionCode mapping |
 | `release-bundle-verify-test` target | `Makefile`, `scripts/release-bundle-verify-test.sh` | Tests `scripts/release-bundle-verify.sh`, the check of the App Bundle's signature, signer and versionCode |
@@ -52,6 +51,24 @@ tasks `assembleRelease` and `bundleRelease`.
 Each credential is taken from the file when present and non-blank, otherwise
 from the environment, so the two sources can be mixed per key; the file wins
 where both are set.
+
+## Signing a local release build
+
+Create `keystore.properties` at the repository root. It is in `.gitignore`.
+
+```properties
+storeFile=release.jks
+storePassword=...
+keyAlias=xkey
+keyPassword=...
+```
+
+`storeFile` is relative to the repository root. In CI, set the four environment
+variables instead.
+
+`assembleRelease` needs nothing more. `bundleRelease` also needs
+`-Pxkey.versionName=<name> -Pxkey.versionCode=<code>`;
+`scripts/release-version.sh <tag>` prints both values.
 
 ## Creating the keystore
 

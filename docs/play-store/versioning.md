@@ -73,12 +73,11 @@ the other, a blank value or a code outside 1 to 2100000000 fails the build.
 
 `targetSdk` is **36** (Android 16).
 
-Source: Google Play's target API level requirements,
-<https://developer.android.com/google/play/requirements/target-sdk>, read on
-2026-12-22: "Starting August 31 2026: New apps and app updates must target
-Android 16 (API level 36) or higher to be submitted to Google Play". The
-exceptions it lists (Wear OS, Android Automotive OS, Android TV, Android XR)
-do not apply to xKey, a phone app.
+Google Play accepts a new app or an update only if it targets Android 16 (API
+level 36) or higher
+(<https://developer.android.com/google/play/requirements/target-sdk>). The
+exceptions listed there (Wear OS, Android Automotive OS, Android TV, Android
+XR) do not apply to xKey, a phone app.
 
 Before the first upload, read the page again: if the requirement has risen,
 raise `targetSdk` in `app/build.gradle.kts` and the Robolectric framework jar

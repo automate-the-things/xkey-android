@@ -12,7 +12,8 @@ certificate. Metadata (algorithm, public key DER, certificate, created /
 last-used time, use count) lives in the Room table `piv_slots`
 (`PivSlotEntity`, `PivSlotDao`). Keys are ECDSA P-256, ECDSA P-384, RSA 2048,
 RSA 3072, RSA 4096, Ed25519, X25519, ML-DSA-44, ML-DSA-65 or ML-DSA-87
-(`PivAlgorithm`).
+(`PivAlgorithm`). On the phone the slots are managed on the PIV Smart Card
+screen (`PivActivity`).
 
 EC, RSA, Ed25519 and X25519 keys are Android Keystore keys and are never
 requested in StrongBox. An ML-DSA key is a software key or an Android Keystore

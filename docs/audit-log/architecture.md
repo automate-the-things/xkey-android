@@ -6,7 +6,7 @@ The `audit_logs` table is in the xKey Room database
 (`storage/XKeyDatabase.kt`, schema version 16). `MIGRATION_4_5` creates the
 table and its six indexes; no later migration changes it. All migrations are
 listed in
-[hardware-backed keys](../hardware-backed-keys/architecture.md#migration-history).
+[Storage](../storage/architecture.md#migration-history).
 
 ## The entity
 
