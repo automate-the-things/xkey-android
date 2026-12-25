@@ -1,6 +1,6 @@
 # App lock and seal
 
-> **Status: REFERENCE** · Scope: locking and sealing xKey on the phone · Last verified: 2026-12-24
+> **Status: REFERENCE** · Scope: locking and sealing xKey on the phone · Last verified: 2026-12-25
 > What the lock and the seal do, how to set them, and what xKey still answers.
 
 xKey has two levels of protection:
@@ -96,9 +96,13 @@ Your organization's policy can allow a paired computer to read and sync one-time
 codes and passwords, and to read seal store entries, while xKey is locked. It
 cannot allow a backup or a change to the password store or the seal store.
 
-A paired computer can always ask over USB whether the password store and the seal
-store are open, and can lock the password store. A computer that is already paired
-can confirm its pairing. These answers contain no key and no stored secret.
+While xKey is locked but not sealed, a paired computer can ask over USB whether
+the password store and the seal store are open, and can lock the password store.
+A computer that is already paired can confirm its pairing. These answers contain
+no key and no stored secret.
+
+A sealed xKey answers none of these requests, and you cannot pair a new computer
+until you unseal it.
 
 ## Settings from your organization
 
