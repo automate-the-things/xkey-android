@@ -20,6 +20,7 @@ import android.content.Intent
 import android.net.Uri
 import android.widget.Button
 import android.widget.RadioButton
+import android.widget.Spinner
 import android.widget.TextView
 import androidx.activity.result.ActivityResultLauncher
 import androidx.core.content.ContextCompat
@@ -157,6 +158,10 @@ class VerifyLookupFailureTest(private val source: SignatureSource) : VerifyTestB
                 .putExtra(Intent.EXTRA_STREAM, file)
         )
         val all = views(controller.get().window.decorView)
+        // The end of the screen's own load hides the result card.
+        await("the screen's own load ends") {
+            all.filterIsInstance<Spinner>().all { it.adapter != null } || loadFailed(controller)
+        }
         all.filterIsInstance<RadioButton>().single { it.text.toString() == text(R.string.file_operation_verify) }
             .performClick()
         all.filterIsInstance<Button>().single { it.text.toString() == text(R.string.file_operation_process) }
@@ -171,6 +176,9 @@ class VerifyLookupFailureTest(private val source: SignatureSource) : VerifyTestB
         awaitText(controller, text)
         return controller
     }
+
+    private fun loadFailed(controller: ActivityController<*>) =
+        holds(controller, text(R.string.file_operation_load_failed))
 
     private fun assertNotChecked(read: String) {
         val signer = newKeyPair()
