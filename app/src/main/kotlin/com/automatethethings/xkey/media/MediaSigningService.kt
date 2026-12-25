@@ -175,7 +175,8 @@ internal class AutoSignQueue(
 
     /** The signing job for [uri] with its final outcome, or null when it is already claimed. */
     fun submit(uri: String, sign: suspend () -> Outcome): Deferred<Outcome>? {
-        val job = scope.async(start = CoroutineStart.LAZY) {
+        lateinit var job: Deferred<Outcome>
+        job = scope.async(start = CoroutineStart.LAZY) {
             var outcome = Outcome.RETRY
             try {
                 delay(delayMs)
@@ -188,7 +189,8 @@ internal class AutoSignQueue(
                 // may be waiting for this job to see what it threw.
                 onError(uri, e)
             } finally {
-                if (outcome != Outcome.DONE) claimed.remove(uri)
+                // Only its own claim: trim may have dropped it, and a newer job claimed the URI.
+                if (outcome != Outcome.DONE) claimed.remove(uri, job)
             }
             outcome
         }
@@ -249,6 +251,26 @@ class MediaSigningService : Service() {
          * its change event arrives, and a repeat is skipped by its signature.
          */
         private const val EVENT_LAG_MS = 30_000L
+
+        /**
+         * How long a capture without a visible row stays unfinished, from its
+         * first event; after that it counts as deleted. MediaStore hides a
+         * row while its owner still writes it, which no camera and no copy
+         * does for an hour once an event was sent. A longer bound would only
+         * make the next catch-up list more.
+         */
+        internal const val MISSING_ROW_MS = 60 * 60 * 1000L
+
+        /**
+         * Unfinished captures kept in memory. The next start tries each of
+         * them, so more would only make it slower; one page of the catch-up
+         * finds as many.
+         */
+        internal const val MAX_UNFINISHED = 200
+
+        /** The time every capture is measured with, in epoch milliseconds; a test sets it. */
+        @Volatile
+        internal var clock: () -> Long = System::currentTimeMillis
 
         /** Work that must outlive one service instance: recording a pause, and resuming. */
         private val processScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -429,15 +451,36 @@ class MediaSigningService : Service() {
     private val signingJobs = java.util.concurrent.ConcurrentHashMap<Job, Long>()
 
     /** A capture that is not signed yet, and when it arrived first (epoch milliseconds). */
-    private class Unfinished(val type: CaptureType, val arrivedAt: Long)
+    private class Unfinished(val type: CaptureType, val arrivedAt: Long) {
+
+        /**
+         * MediaStore showed no row for it when it was tried last, with full
+         * access to its type: its owner still writes it, or it was deleted.
+         */
+        @Volatile
+        var missing = false
+
+        /** Whether it is missing for so long at [now] that it counts as deleted. */
+        fun isDeleted(now: Long): Boolean = missing && now - arrivedAt >= MISSING_ROW_MS
+    }
 
     /**
      * The captures this instance could not sign yet, by item URI. Neither the
-     * recorded progress nor a pause passes the oldest of them
-     * ([handledUpTo]), and [catchUp] tries them again. Only
-     * [handleNewMedia] adds to it.
+     * recorded progress nor a pause passes the oldest of them that is not
+     * [Unfinished.isDeleted] ([handledUpTo]), and [catchUp] tries them again.
+     * Only [keep] adds to it, up to [MAX_UNFINISHED].
      */
     private val unfinished = java.util.concurrent.ConcurrentHashMap<Uri, Unfinished>()
+
+    /** When the first and the last capture arrived that did not fit in [unfinished] (epoch milliseconds). */
+    private class LeftOut(val first: Long, val last: Long)
+
+    /**
+     * Set while a capture may be unsigned that is not in [unfinished]: the
+     * progress stays before the first of them ([handledUpTo]), and [catchUp]
+     * lists the items again to find it. Each one left out sets a new object.
+     */
+    private val leftOut = java.util.concurrent.atomic.AtomicReference<LeftOut?>()
 
     /** The running [catchUp], if any. */
     private var catchUpJob: Job? = null
@@ -456,7 +499,7 @@ class MediaSigningService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val startedAt = System.currentTimeMillis()
+        val startedAt = clock()
         try {
             enterForeground()
         } catch (e: IllegalStateException) {
@@ -536,15 +579,15 @@ class MediaSigningService : Service() {
 
     /**
      * The time up to which every capture was handled: before the oldest
-     * capture that is in flight, other than [except], or unfinished; now
-     * when there is none.
+     * capture that is in flight, other than [except], unfinished or left
+     * out; now when there is none.
      */
     private fun handledUpTo(except: Job? = null): Long {
-        val now = System.currentTimeMillis()
-        // The jobs first: one that ends meanwhile is in the second list by then.
+        val now = clock()
+        // The jobs first: one that ends meanwhile is unfinished or left out by then.
         val inFlight = signingJobs.entries.filter { it.key !== except }.minOfOrNull { it.value } ?: now
-        val oldestUnfinished = unfinished.values.minOfOrNull { it.arrivedAt } ?: now
-        return minOf(inFlight, oldestUnfinished, now) - EVENT_LAG_MS
+        val oldestUnfinished = unfinished.values.filterNot { it.isDeleted(now) }.minOfOrNull { it.arrivedAt } ?: now
+        return minOf(inFlight, oldestUnfinished, leftOut.get()?.first ?: now, now) - EVENT_LAG_MS
     }
 
     override fun onDestroy() {
@@ -601,26 +644,47 @@ class MediaSigningService : Service() {
      * is where a capture becomes [unfinished] and where that ends.
      */
     private fun handleNewMedia(uri: Uri, type: CaptureType): Deferred<AutoSignQueue.Outcome>? {
-        val arrivedAt = System.currentTimeMillis()
+        val arrivedAt = clock()
         // MediaStore also notifies the bare collection URI, which is no
         // capture and must not hold the progress back for ever.
         val isItem = uri.lastPathSegment?.toLongOrNull() != null
         // Claimed here, before the delay, so a burst of events for one
         // capture starts one job (AutoSignQueue).
         val job = signingQueue.submit(uri.toString()) {
-            // Until the outcome says otherwise, so one that throws stays
-            // unfinished. A repeated attempt keeps the first time.
-            if (isItem) unfinished.putIfAbsent(uri, Unfinished(type, arrivedAt))
-            signNewMedia(uri, type).also {
-                if (it != AutoSignQueue.Outcome.RETRY) {
-                    unfinished.remove(uri)
-                    recordProgress()
-                }
+            // A repeated attempt keeps the first time.
+            val capture = if (isItem) unfinished[uri] ?: Unfinished(type, arrivedAt) else null
+            var outcome = AutoSignQueue.Outcome.RETRY
+            try {
+                outcome = signNewMedia(uri, type, capture)
+            } finally {
+                // One that throws is unfinished too. Until here the job itself holds the progress back.
+                if (outcome == AutoSignQueue.Outcome.RETRY && capture != null) keep(uri, capture)
             }
+            if (outcome != AutoSignQueue.Outcome.RETRY) {
+                unfinished.remove(uri)
+                recordProgress()
+            }
+            outcome
         } ?: return null
         signingJobs[job] = arrivedAt
         job.invokeOnCompletion { signingJobs.remove(job) }
         return job
+    }
+
+    /** Adds [capture] to [unfinished]; when that is full, to the times of [leftOut]. */
+    @Synchronized
+    private fun keep(uri: Uri, capture: Unfinished) {
+        if (unfinished.size >= MAX_UNFINISHED) {
+            val now = clock()
+            unfinished.values.removeAll { it.isDeleted(now) }
+        }
+        if (unfinished.size < MAX_UNFINISHED || uri in unfinished.keys) {
+            unfinished[uri] = capture
+            return
+        }
+        Log.w(TAG, "Too many unsigned captures: the next start looks for $uri")
+        val time = capture.arrivedAt
+        leftOut.updateAndGet { LeftOut(minOf(it?.first ?: time, time), maxOf(it?.last ?: time, time)) }
     }
 
     /**
@@ -641,10 +705,13 @@ class MediaSigningService : Service() {
      * takes the same path as a change event.
      *
      * The pause ends only when every type that is switched on was listed to
-     * the end, with full access, and no capture tried here is unfinished.
+     * the end, with full access, and no capture tried here is unfinished
+     * while its row is there. (One without a row may be deleted; only the
+     * recorded progress stays before it, see [handledUpTo].)
      * Otherwise it stays recorded and the next start goes on. A start that
      * finds the pause and the access unchanged since this instance listed
-     * them only tries the unfinished captures: change events cover the rest.
+     * them only tries the unfinished captures: change events cover the rest,
+     * unless one was [leftOut].
      */
     private suspend fun catchUp(startedAt: Long) {
         try {
@@ -664,7 +731,9 @@ class MediaSigningService : Service() {
                 it.isOn(settings) && MediaAccess.access(this, it) == MediaAccess.Level.FULL
             }.toSet()
             val tried = mutableSetOf<Uri>()
-            var scanned = lastScan?.takeIf { it.since == since }?.types.orEmpty() intersect readable
+            val leftOutBefore = leftOut.get()
+            var scanned = lastScan?.takeIf { it.since == since && leftOutBefore == null }
+                ?.types.orEmpty() intersect readable
             for (type in readable - scanned) {
                 if (signMissed(type, since, tried)) scanned = scanned + type
                 lastScan = Scan(since, scanned)
@@ -672,14 +741,25 @@ class MediaSigningService : Service() {
             lastScan = Scan(since, scanned)
             unfinished.values.removeAll { !it.type.isOn(settings) }
             for (type in readable) {
-                signUnsigned(unfinished.filterValues { it.type == type }.keys - tried, type, tried)
+                val onSince = onSince(type)
+                if (onSince != null) {
+                    unfinished.entries.removeAll { (uri, capture) ->
+                        capture.type == type && (capture.arrivedAt < onSince || addedBefore(uri, onSince))
+                    }
+                }
+                signUnsigned(unfinished.filterValues { it.type == type }.keys - tried, type, onSince, tried)
             }
             val switchedOn = settingsRepository.getSettings().let { now -> CaptureType.entries.filter { it.isOn(now) } }
-            if (!scanned.containsAll(switchedOn) || tried.any(unfinished::containsKey)) {
+            val isLeft = tried.any { unfinished[it]?.missing == false } || leftOut.get() !== leftOutBefore
+            if (!scanned.containsAll(switchedOn) || isLeft) {
                 Log.w(TAG, "Missed media is still unsigned")
                 return
             }
             settingsRepository.clearPause(since)
+            // Found now, or deleted. One that arrived lately may still have no row: the next start looks again.
+            if (leftOutBefore != null && clock() - leftOutBefore.last >= MISSING_ROW_MS) {
+                leftOut.compareAndSet(leftOutBefore, null)
+            }
             // A capture that arrived meanwhile may still be unfinished.
             settingsRepository.setSignedUpTo(minOf(startedAt, handledUpTo()))
         } catch (e: kotlinx.coroutines.CancellationException) {
@@ -689,9 +769,16 @@ class MediaSigningService : Service() {
         }
     }
 
+    /** When [type] was last switched on after it had been off: the catch-up signs nothing added before. */
+    private suspend fun onSince(type: CaptureType): Long? = when (type) {
+        CaptureType.PHOTO -> settingsRepository.photosOnSince()
+        CaptureType.VIDEO -> settingsRepository.videosOnSince()
+    }
+
     /**
-     * Signs every unsigned capture of [type] added since [sinceMillis].
-     * False when the type was switched off before the end.
+     * Signs every unsigned capture of [type] added since [sinceMillis], and
+     * since the type was switched on. False when the type was switched off
+     * before the end, even if it is on again.
      */
     private suspend fun signMissed(type: CaptureType, sinceMillis: Long, tried: MutableSet<Uri>): Boolean {
         val collection = when (type) {
@@ -701,8 +788,10 @@ class MediaSigningService : Service() {
         var afterId = -1L
         while (true) {
             if (!type.isOn(settingsRepository.getSettings())) return false
-            val ids = missedIds(collection, sinceMillis, afterId)
-            if (!signUnsigned(ids.map { ContentUris.withAppendedId(collection, it) }, type, tried)) return false
+            val onSince = onSince(type)
+            val ids = missedIds(collection, sinceMillis, onSince, afterId)
+            val uris = ids.map { ContentUris.withAppendedId(collection, it) }
+            if (!signUnsigned(uris, type, onSince, tried)) return false
             if (ids.size < CATCH_UP_PAGE) return true
             afterId = ids.last()
         }
@@ -711,11 +800,17 @@ class MediaSigningService : Service() {
     /**
      * Signs those of [uris] that carry no signature, adds them to [tried]
      * and waits for their outcomes. False, with nothing opened any more,
-     * once [type] is switched off.
+     * once [type] is switched off. A type that is on, but no longer since
+     * [onSince], was off meanwhile: [uris] may hold captures made then.
      */
-    private suspend fun signUnsigned(uris: Collection<Uri>, type: CaptureType, tried: MutableSet<Uri>): Boolean {
+    private suspend fun signUnsigned(
+        uris: Collection<Uri>,
+        type: CaptureType,
+        onSince: Long?,
+        tried: MutableSet<Uri>
+    ): Boolean {
         for (batch in uris.chunked(CATCH_UP_PARALLEL)) {
-            if (!type.isOn(settingsRepository.getSettings())) return false
+            if (!type.isOn(settingsRepository.getSettings()) || onSince(type) != onSince) return false
             val (signed, unsigned) = batch.partition(::carriesSignature)
             signed.forEach(unfinished::remove)
             tried += unsigned
@@ -728,18 +823,25 @@ class MediaSigningService : Service() {
     /**
      * One page of the items of [collection] after [afterId], in id order,
      * added since [sinceMillis]. An item modified since then counts too: a
-     * recording that began before the pause was finished after it.
+     * recording that began before the pause was finished after it. None was
+     * added before the type was switched on, at [onSince]: there the time of
+     * the change says nothing, because an item made while the type was off
+     * can be changed later.
      */
-    private fun missedIds(collection: Uri, sinceMillis: Long, afterId: Long): List<Long> {
+    private fun missedIds(collection: Uri, sinceMillis: Long, onSince: Long?, afterId: Long): List<Long> {
         val id = MediaStore.MediaColumns._ID
+        val added = MediaStore.MediaColumns.DATE_ADDED
         // MediaStore keeps both times in seconds.
         val since = (sinceMillis / 1000).toString()
         val query = Bundle().apply {
             putString(
                 ContentResolver.QUERY_ARG_SQL_SELECTION,
-                "$id > ? AND (${MediaStore.MediaColumns.DATE_ADDED} >= ? OR ${MediaStore.MediaColumns.DATE_MODIFIED} >= ?)"
+                "$id > ? AND ($added >= ? OR ${MediaStore.MediaColumns.DATE_MODIFIED} >= ?) AND $added >= ?"
             )
-            putStringArray(ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS, arrayOf(afterId.toString(), since, since))
+            putStringArray(
+                ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS,
+                arrayOf(afterId.toString(), since, since, (onSince?.let(::firstSecondAfter) ?: 0L).toString())
+            )
             putString(ContentResolver.QUERY_ARG_SQL_SORT_ORDER, "$id ASC")
             // Honoured from API 30; reading only a page keeps the bound below it.
             putInt(ContentResolver.QUERY_ARG_LIMIT, CATCH_UP_PAGE)
@@ -749,6 +851,28 @@ class MediaSigningService : Service() {
         return cursor.use {
             buildList { while (size < CATCH_UP_PAGE && it.moveToNext()) add(it.getLong(0)) }
         }
+    }
+
+    /**
+     * The first whole second after [millis], when a type was switched on.
+     * MediaStore keeps seconds, so an item added in the second of the switch
+     * may have been made before it: that second counts as off, and the
+     * catch-up signs nothing made while the type was off.
+     */
+    private fun firstSecondAfter(millis: Long): Long = millis / 1000 + 1
+
+    /** Whether the item at [uri] was added before its type was switched on, at [onSince]. False when it is not visible. */
+    private fun addedBefore(uri: Uri, onSince: Long): Boolean {
+        val query = Bundle().apply {
+            putString(ContentResolver.QUERY_ARG_SQL_SELECTION, "${MediaStore.MediaColumns.DATE_ADDED} < ?")
+            putStringArray(
+                ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS,
+                arrayOf(firstSecondAfter(onSince).toString())
+            )
+        }
+        val cursor = contentResolver.query(uri, arrayOf(MediaStore.MediaColumns._ID), query, null)
+            ?: throw IOException("MediaStore did not answer for $uri")
+        return cursor.use { it.moveToFirst() }
     }
 
     /**
@@ -770,11 +894,12 @@ class MediaSigningService : Service() {
 
     /**
      * Signs one capture. [AutoSignQueue.Outcome.SKIPPED] when its type is
-     * switched off or it was deleted; [AutoSignQueue.Outcome.RETRY] when
-     * there is no key or the content could not be read yet (a pending
-     * capture throws).
+     * switched off or it counts as deleted; [AutoSignQueue.Outcome.RETRY]
+     * when there is no key, its row is not visible yet or the content could
+     * not be read yet (a pending capture throws). [capture] is its entry in
+     * [unfinished], null for a URI that is no item.
      */
-    private suspend fun signNewMedia(uri: Uri, type: CaptureType): AutoSignQueue.Outcome {
+    private suspend fun signNewMedia(uri: Uri, type: CaptureType, capture: Unfinished?): AutoSignQueue.Outcome {
         val uriString = uri.toString()
         val settings = settingsRepository.getSettings()
         if (!type.isOn(settings)) return AutoSignQueue.Outcome.SKIPPED
@@ -791,9 +916,14 @@ class MediaSigningService : Service() {
         // must carry; without one the content type decides, and a write
         // the app is refused goes to the private store.
         val row = getFilePathFromUri(uri)
-        // Without full access MediaStore hides rows that are there.
-        if (row.missing && MediaAccess.access(this, type) == MediaAccess.Level.FULL) {
-            return AutoSignQueue.Outcome.SKIPPED
+        // Without full access MediaStore hides rows that are there. With it,
+        // it still hides one its owner is writing, so no row is no proof that
+        // the item was deleted until it has been missing for long.
+        val missing = row.missing && MediaAccess.access(this, type) == MediaAccess.Level.FULL
+        capture?.missing = missing
+        if (missing) {
+            return if (capture == null || capture.isDeleted(clock())) AutoSignQueue.Outcome.SKIPPED
+            else AutoSignQueue.Outcome.RETRY
         }
         val filePath = row.path
         val hashType = if (filePath != null) AutoSignHash.hashTypeForPath(filePath) else contentResolver.getType(uri)
