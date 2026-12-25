@@ -297,7 +297,10 @@ class MediaSigningServiceTimeoutTest {
     fun `the catch-up goes past its first page`() {
         startAndSettle()
         fixture.timeOut()
-        val signed = ContentAuthenticityData(contentHash = "00", signatures = emptyList())
+        val signed = ContentAuthenticityData(
+            contentHash = "00",
+            signatures = listOf(SignatureEntry("ab", "Other", "ES256", "AA==", "2026-01-01T00:00:00Z", SignerRole.CREATOR))
+        )
         repeat(200) { photo().let { XmpMetadataHelper.writeSignature(it.file.path, signed) } }
         val last = photo()
 
@@ -334,6 +337,200 @@ class MediaSigningServiceTimeoutTest {
         fixture.timeOut()
 
         assertEquals(first, fixture.pausedSince())
+    }
+
+    // -------------------------------------------------------------------------
+    // Captures that cannot be signed yet
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun `one unreadable capture keeps the pause and is signed once it becomes readable`() {
+        startAndSettle()
+        fixture.timeOut()
+        val captures = List(6) { photo() } + video()
+        val broken = captures[2].apply { readable = false }
+
+        startAndSettle()
+
+        (captures - broken).forEach(::assertSignedOnce)
+        fixture.assertUnsigned(broken)
+        assertNotNull("a capture is still unsigned", fixture.pausedSince())
+
+        // Nothing changed: the next start tries it again without listing MediaStore again.
+        startAndSettle()
+        assertNotNull(fixture.pausedSince())
+        assertEquals(1, MediaSigningServiceFixture.queries[IMAGES])
+        assertEquals(1, MediaSigningServiceFixture.queries[VIDEOS])
+
+        broken.readable = true
+        startAndSettle()
+
+        captures.forEach(::assertSignedOnce)
+        assertEquals(captures.size, fixture.signCalls.size)
+        assertNull("nothing is left", fixture.pausedSince())
+    }
+
+    @Test
+    fun `a pause reaches back to a capture that could not be signed`() {
+        startAndSettle()
+        val broken = photo().apply { readable = false }
+        fixture.deliver(broken.uri)
+        fixture.ageUnfinished(HOUR_MS)
+        // A repeated event keeps the first time.
+        fixture.deliver(broken.uri)
+        val later = photo()
+        fixture.deliver(later.uri)
+        assertSignedOnce(later)
+
+        fixture.timeOut()
+
+        assertTrue(
+            "the pause must cover the unsigned capture",
+            fixture.pausedSince()!! <= System.currentTimeMillis() - HOUR_MS
+        )
+        broken.readable = true
+        startAndSettle()
+        assertSignedOnce(broken)
+        assertSignedOnce(later)
+        assertNull(fixture.pausedSince())
+    }
+
+    @Test
+    fun `an event for the bare collection URI does not hold the progress back`() {
+        startAndSettle()
+        photo()
+        fixture.deliver(IMAGES)
+        fixture.ageUnfinished(HOUR_MS)
+
+        fixture.timeOut()
+
+        assertTrue(fixture.pausedSince()!! > System.currentTimeMillis() - HOUR_MS)
+    }
+
+    @Test
+    fun `the pause ends when the unreadable capture is deleted`() {
+        startAndSettle()
+        fixture.timeOut()
+        val broken = photo().apply { readable = false }
+        startAndSettle()
+        assertNotNull(fixture.pausedSince())
+
+        MediaSigningServiceFixture.captures.remove(broken.uri)
+        startAndSettle()
+
+        assertNull(fixture.pausedSince())
+        assertTrue(fixture.signCalls.isEmpty())
+    }
+
+    @Test
+    fun `an empty signature list in a sidecar or a JPEG is not a signature`() {
+        startAndSettle()
+        fixture.timeOut()
+        val none = ContentAuthenticityData(contentHash = "00", signatures = emptyList())
+        val captures = listOf(photo(), jpeg())
+        captures.forEach { XmpMetadataHelper.writeSignature(it.file.path, none) }
+
+        startAndSettle()
+
+        captures.forEach {
+            assertSignedOnce(it)
+            assertEquals(1, XmpMetadataHelper.readSignature(it.file.path)!!.signatures.size)
+        }
+        assertNull(fixture.pausedSince())
+    }
+
+    @Test
+    fun `a type that is switched off is neither listed nor opened`() {
+        XmpMetadataHelper.privateStore = PrivateSignatureStore(File(tempFolder.root, "private")).apply {
+            put(ContentAuthenticityData(contentHash = "ab".repeat(32), signatures = emptyList()))
+        }
+        try {
+            startAndSettle()
+            fixture.timeOut()
+            fixture.settings = fixture.settings.copy(signVideos = false)
+            val video = video()
+            val photo = photo()
+
+            startAndSettle()
+
+            assertSignedOnce(photo)
+            assertNull(MediaSigningServiceFixture.queries[VIDEOS])
+            assertNull(MediaSigningServiceFixture.queries[video.uri])
+            assertNull(MediaSigningServiceFixture.opens[video.uri])
+            assertNull("every type that is on was caught up", fixture.pausedSince())
+        } finally {
+            XmpMetadataHelper.privateStore = null
+        }
+    }
+
+    @Test
+    fun `without a signing key the pause stays and nothing is listed`() {
+        startAndSettle()
+        fixture.timeOut()
+        val photo = photo()
+        for (noKey in listOf(null, "deleted-key")) {
+            fixture.settings = fixture.settings.copy(signingKeyId = noKey)
+            startAndSettle()
+            assertNotNull(fixture.pausedSince())
+            assertNull(MediaSigningServiceFixture.queries[IMAGES])
+        }
+
+        fixture.settings = fixture.settings.copy(signingKeyId = MediaSigningServiceFixture.KEY_ID)
+        startAndSettle()
+
+        assertSignedOnce(photo)
+        assertNull(fixture.pausedSince())
+    }
+
+    // -------------------------------------------------------------------------
+    // Media access
+    // -------------------------------------------------------------------------
+
+    /** Pauses, limits the access, and checks that the pause ends only after the full grant. */
+    private fun assertPauseStaysUntilGranted(photos: Boolean, selected: Boolean) {
+        startAndSettle()
+        fixture.timeOut()
+        fixture.grantMedia(photos = photos, videos = false, selected = selected)
+        val photo = photo()
+        val video = video()
+
+        startAndSettle()
+
+        if (photos) assertSignedOnce(photo) else fixture.assertUnsigned(photo)
+        fixture.assertUnsigned(video)
+        assertNotNull("not every capture could be seen", fixture.pausedSince())
+        assertNull("a type without access is not listed", MediaSigningServiceFixture.queries[VIDEOS])
+
+        fixture.grantMedia(photos = true, videos = true)
+        startAndSettle()
+
+        assertSignedOnce(photo)
+        assertSignedOnce(video)
+        assertNull(fixture.pausedSince())
+    }
+
+    @Test
+    fun `without media access the pause stays until it is granted`() =
+        assertPauseStaysUntilGranted(photos = false, selected = false)
+
+    @Test
+    fun `with access to photos only the pause stays for the videos`() =
+        assertPauseStaysUntilGranted(photos = true, selected = false)
+
+    @Test
+    fun `access to selected items only is no access`() =
+        assertPauseStaysUntilGranted(photos = false, selected = true)
+
+    @Test
+    fun `a capture hidden for want of access is unfinished, not deleted`() {
+        startAndSettle()
+        fixture.grantMedia(photos = false, videos = false)
+        fixture.deliver(photo().uri)
+        fixture.ageUnfinished(HOUR_MS)
+
+        fixture.timeOut()
+
+        assertTrue(fixture.pausedSince()!! <= System.currentTimeMillis() - HOUR_MS)
     }
 
     // -------------------------------------------------------------------------
