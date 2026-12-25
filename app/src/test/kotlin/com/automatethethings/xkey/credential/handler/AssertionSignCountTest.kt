@@ -93,7 +93,7 @@ class AssertionSignCountTest {
         mockkConstructor(KeystoreManager::class)
         every { anyConstructed<KeystoreManager>().soleKind(CREDENTIAL_ID) } returns
             com.automatethethings.xkey.crypto.UserKeyKind.CREDENTIAL
-        coEvery { anyConstructed<KeystoreManager>().sign(any(), any(), any(), any(), any(), any(), any()) } answers {
+        coEvery { anyConstructed<KeystoreManager>().sign(any(), any(), any(), any(), any(), any(), any(), any()) } answers {
             val data = thirdArg<ByteArray>()
             // authData = rpIdHash (32) || flags (1) || signCount (4, big-endian)
             signedCounters += (33..36).fold(0L) { acc, i -> (acc shl 8) or (data[i].toLong() and 0xFF) }
