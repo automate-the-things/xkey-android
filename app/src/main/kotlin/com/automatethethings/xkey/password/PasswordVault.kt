@@ -168,10 +168,13 @@ interface PasswordVaultFactorStore {
  *
  * @param syncDirectory makes a directory's entries durable, or throws an [IOException].
  */
-class FilePasswordVaultFactorStore(
+class FilePasswordVaultFactorStore internal constructor(
     dir: File,
-    private val syncDirectory: (Path) -> Unit = VaultFiles::syncDirectory
+    private val syncDirectory: (Path) -> Unit
 ) : PasswordVaultFactorStore {
+
+    /** The store in [dir], whose writes are synced to the disk. */
+    constructor(dir: File) : this(dir, VaultFiles::syncDirectory)
 
     // Absolute, so that it has the parent its own entry is synced in.
     private val directory: Path = dir.toPath().toAbsolutePath()
