@@ -15,6 +15,7 @@
 
 package com.automatethethings.xkey.media
 
+import android.Manifest
 import android.app.Application
 import android.app.Notification
 import android.app.NotificationManager
@@ -22,6 +23,7 @@ import android.content.ContentProvider
 import android.content.ContentResolver
 import android.content.ContentUris
 import android.content.ContentValues
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.database.ContentObserver
 import android.database.Cursor
@@ -105,15 +107,30 @@ class MediaSigningServiceFixture(private val dir: File) {
      * A stand-in for the MediaStore provider under authority `media`. A query
      * of an item returns its DATA path; a query of a collection URI returns
      * every capture under it, as MediaStore does; with a selection, SQLite
-     * runs it over their ids and dates.
+     * runs it over their ids and dates. Captures of a type the app has no
+     * permission for are left out without an error, as Android does.
      */
     class MediaProvider : ContentProvider() {
         override fun onCreate(): Boolean = true
 
         override fun getType(uri: Uri): String? = captures[uri]?.mimeType
 
+        /** The captures at or under [uri] that the app may see. */
+        private fun visible(uri: Uri): List<Capture> = captures.values.filter {
+            (it.uri == uri || it.uri.toString().startsWith("$uri/")) && hasAccess(it.uri)
+        }
+
+        private fun hasAccess(uri: Uri): Boolean {
+            val permission =
+                if (uri.toString().startsWith(VIDEOS.toString())) Manifest.permission.READ_MEDIA_VIDEO
+                else Manifest.permission.READ_MEDIA_IMAGES
+            return context!!.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
+        }
+
         override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
+            opens.merge(uri, 1, Int::plus)
             val capture = captures[uri] ?: throw FileNotFoundException("No capture at $uri")
+            if (!hasAccess(uri)) throw SecurityException("No media permission")
             if (!capture.readable) throw FileNotFoundException("Cannot open $uri")
             if ('w' in mode && !capture.writable) throw SecurityException("No write access to $uri")
             return ParcelFileDescriptor.open(capture.file, ParcelFileDescriptor.MODE_READ_ONLY)
@@ -130,14 +147,8 @@ class MediaSigningServiceFixture(private val dir: File) {
             if (selection != null) return select(uri, projection, selection, selectionArgs, sortOrder)
             @Suppress("DEPRECATION")
             val cursor = MatrixCursor(arrayOf(MediaStore.MediaColumns.DATA))
-            val item = captures[uri]
-            if (item != null) {
-                item.path?.let { cursor.addRow(arrayOf<Any?>(it)) }
-            } else {
-                captures.values
-                    .filter { it.uri.toString().startsWith("$uri/") }
-                    .forEach { capture -> capture.path?.let { cursor.addRow(arrayOf<Any?>(it)) } }
-            }
+            // A row without a path is still a row; only a deleted item has none.
+            visible(uri).forEach { cursor.addRow(arrayOf<Any?>(it.path)) }
             return cursor
         }
 
@@ -151,7 +162,7 @@ class MediaSigningServiceFixture(private val dir: File) {
             if (!collectionsReadable) throw SecurityException("No media permission")
             val db = SQLiteDatabase.create(null)
             db.execSQL("CREATE TABLE files (_id INTEGER, date_added INTEGER, date_modified INTEGER)")
-            captures.values.filter { it.uri.toString().startsWith("$collection/") }.forEach {
+            visible(collection).forEach {
                 db.execSQL(
                     "INSERT INTO files VALUES (?, ?, ?)",
                     arrayOf<Any>(ContentUris.parseId(it.uri), it.addedAt / 1000, it.modifiedAt / 1000)
@@ -192,6 +203,9 @@ class MediaSigningServiceFixture(private val dir: File) {
 
         /** DATA queries the provider answered, by URI. */
         internal val queries = ConcurrentHashMap<Uri, Int>()
+
+        /** Attempts to open a capture, by URI. */
+        internal val opens = ConcurrentHashMap<Uri, Int>()
 
         /** False makes the provider refuse a query of a collection's items. */
         @Volatile
@@ -278,6 +292,8 @@ class MediaSigningServiceFixture(private val dir: File) {
         com.automatethethings.xkey.crypto.PqcSoftwareKeyStore.clearSharedForTest()
         captures.clear()
         queries.clear()
+        opens.clear()
+        grantMedia(photos = true, videos = true)
         keys[KEY_ID] = key()
         Robolectric.setupContentProvider(MediaProvider::class.java, MediaStore.AUTHORITY)
 
@@ -328,6 +344,27 @@ class MediaSigningServiceFixture(private val dir: File) {
             unmockkAll()
             captures.clear()
             queries.clear()
+            opens.clear()
+        }
+    }
+
+    /** Grants exactly the named access; [selected] is the user's choice of single items. */
+    fun grantMedia(photos: Boolean, videos: Boolean, selected: Boolean = false) {
+        fun set(permission: String, granted: Boolean) = shadowOf(app).run {
+            if (granted) grantPermissions(permission) else denyPermissions(permission)
+        }
+        set(Manifest.permission.READ_MEDIA_IMAGES, photos)
+        set(Manifest.permission.READ_MEDIA_VIDEO, videos)
+        set(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED, selected)
+    }
+
+    /** Models that the captures the service could not sign yet arrived [millis] earlier. */
+    fun ageUnfinished(millis: Long) {
+        (privateField("unfinished") as Map<*, *>).values.forEach { entry ->
+            entry!!.javaClass.getDeclaredField("arrivedAt").apply {
+                isAccessible = true
+                setLong(entry, getLong(entry) - millis)
+            }
         }
     }
 

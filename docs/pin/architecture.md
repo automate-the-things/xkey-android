@@ -40,6 +40,9 @@ from either one verifies with the other. The fixtures in
 `scripts/argon2-kat/signal-jni-kat.sh` reproduces with the Signal library
 itself; `Argon2KnownAnswerTest` checks them against `PinHasher` and
 `Argon2PassphraseHasher`, and `PasswordVaultTest` checks the vault verifier.
+`ExistingInstallUpgradeTest` puts the same hashes in the settings and vault
+files of an install made with the Signal library and opens them through
+`PinManager` and `PasswordVault`.
 
 `PinHasherInstrumentedTest.pinHashAndVaultVerifierTimingsOnThisDevice`
 measures one PIN hash and one vault verifier on a device (median of 5 after a
@@ -172,7 +175,7 @@ does not refuse the `local.pin*` methods.
 
 ## Tests
 
-- Unit (`app/src/test`): `PinLockoutTest` (wall-clock changes, escalation, permanent block), `PinManagerTest`, `PinHasherTest`, `PinHasherVerifyTest`, `Argon2KnownAnswerTest`, `PinSettingsDataTest`, `ProtocolConstantsTest`, `PinOathHandlerErrorsTest` (the handler error codes), `PinSettingsVaultUnlockAttemptStoreTest`, `PinLockoutDisplayTest`, `PinManagementActivityErrorTest` (a heap failure is reported), `PinManagementActivitySecureTest` (the screen and its dialogs are `FLAG_SECURE`).
+- Unit (`app/src/test`): `PinLockoutTest` (wall-clock changes, escalation, permanent block), `PinManagerTest`, `PinHasherTest`, `PinHasherVerifyTest`, `Argon2KnownAnswerTest`, `ExistingInstallUpgradeTest`, `PinSettingsDataTest`, `ProtocolConstantsTest`, `PinOathHandlerErrorsTest` (the handler error codes), `PinSettingsVaultUnlockAttemptStoreTest`, `PinLockoutDisplayTest`, `PinManagementActivityErrorTest` (a heap failure is reported), `PinManagementActivitySecureTest` (the screen and its dialogs are `FLAG_SECURE`).
 - Instrumented (`app/src/androidTest`): `PinLockoutPersistenceTest` (lockout and block survive a restart), `PinHasherInstrumentedTest`, `PinSettingsRepositoryTest`, `RequestHandlerPinAndDataFamilyTest`, `RequestHandlerErrorPathTest`, `ProtocolIntegrationTest`, `PinManagementActivityUiTest`, `PinManagementFlowTest`.
 
 ## Related features

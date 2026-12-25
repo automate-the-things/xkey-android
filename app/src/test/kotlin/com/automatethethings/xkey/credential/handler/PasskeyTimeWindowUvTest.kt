@@ -70,7 +70,7 @@ class PasskeyTimeWindowUvTest {
         every { KeyStore.getInstance("AndroidKeyStore") } returns mockk(relaxed = true)
         keystoreManager = mockk(relaxed = true)
         // The key is inside its auth window: Keystore signs with no prompt.
-        coEvery { keystoreManager.sign(any(), any(), any(), any(), any(), any(), any()) } answers {
+        coEvery { keystoreManager.sign(any(), any(), any(), any(), any(), any(), any(), any()) } answers {
             signedFlags = thirdArg<ByteArray>()[32].toInt() and 0xFF
             ByteArray(8)
         }
@@ -123,7 +123,7 @@ class PasskeyTimeWindowUvTest {
         assertion("preferred")
 
         coVerify(exactly = 0) { helper.authenticateWithoutCrypto(any(), any(), any(), any(), any()) }
-        coVerify(exactly = 1) { keystoreManager.sign(CREDENTIAL_ID, com.automatethethings.xkey.crypto.UserKeyKind.CREDENTIAL, any(), helper, any(), any(), any()) }
+        coVerify(exactly = 1) { keystoreManager.sign(CREDENTIAL_ID, com.automatethethings.xkey.crypto.UserKeyKind.CREDENTIAL, any(), helper, any(), any(), any(), any()) }
         assertEquals(UV or UP, signedFlags and (UV or UP))
     }
 

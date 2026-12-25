@@ -61,6 +61,8 @@ import com.automatethethings.xkey.protocol.readGeneration
 import com.automatethethings.xkey.protocol.SessionBindingProvider
 import com.automatethethings.xkey.transport.confirmAlreadyPaired
 import com.automatethethings.xkey.transport.phoneModelName
+import com.automatethethings.xkey.transport.refuseConfirmWhileSealed
+import com.automatethethings.xkey.lock.appSealed
 import com.automatethethings.xkey.protocol.AttestTranscript
 import com.automatethethings.xkey.settings.PairedDeviceRemovalListener
 import com.automatethethings.xkey.settings.PairedDeviceRepository
@@ -1654,6 +1656,14 @@ class GattServer(
         // Nothing runs for a request whose session was revoked or replaced.
         if (!isCurrent(session)) return null
 
+        // A sealed app pairs with nobody and answers no paired desktop: refused
+        // before the parameters are read, so no prompt is shown and no store is
+        // read or written.
+        refuseConfirmWhileSealed(plaintext)?.let { refusal ->
+            Log.w(TAG, "pairing.confirm refused while the app is sealed")
+            return refusal
+        }
+
         // A completed Noise XX handshake proves only that the peer holds *a*
         // key, not that the user approved it. Until pairing is confirmed, the
         // only request that may run is pairing.confirm itself; everything else
@@ -1855,6 +1865,15 @@ class GattServer(
         if (session == null || !isCurrent(session)) {
             Log.w(TAG, "pairing.confirm answered for a session that is no longer live; ignoring")
             return null
+        }
+
+        // The app may have sealed while the prompt was open: the approval is
+        // dropped, nothing is stored and the session stays unconfirmed.
+        if (confirmed && appSealed()) {
+            Log.w(TAG, "The app sealed before pairing.confirm was answered; refusing")
+            return ProtocolResponse.error(
+                id, ErrorCodes.OPERATION_DENIED, RequestHandler.APP_SEALED_MESSAGE, generation = generation
+            ).toJson()
         }
 
         if (confirmed) {

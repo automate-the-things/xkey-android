@@ -118,6 +118,16 @@ class AppSealState(
 }
 
 /**
+ * Whether the app is sealed: a keyring is installed and holds no data key.
+ * The one check every request path asks before it serves anything. An elapsed
+ * seal timeout seals first ([AppSeal.sealedForRequest]), so every request, on
+ * every transport, meets the timeout here and not only at the next screen
+ * start or service tick. With no keyring installed nothing can be sealed, and
+ * the seal state is not touched.
+ */
+internal fun appSealed(): Boolean = AppSealKeyring.installed() != null && AppSeal.sealedForRequest()
+
+/**
  * The process-wide app seal: the installed [AppSealKeyring], its [AppSealState]
  * and the two seal settings.
  *

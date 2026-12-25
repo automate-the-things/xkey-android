@@ -16,8 +16,10 @@ package com.automatethethings.xkey.ui
 
 import android.content.Intent
 import android.graphics.drawable.GradientDrawable
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import android.view.MenuItem
 import android.text.SpannableStringBuilder
 import android.text.Spanned
@@ -37,6 +39,7 @@ import android.widget.RadioGroup
 import android.widget.Spinner
 import com.automatethethings.xkey.settings.CertificateAuthoritySource
 import android.widget.TextView
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.VisibleForTesting
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
@@ -73,7 +76,10 @@ import com.automatethethings.xkey.settings.TrustedComputingSettingsRepository
 import com.automatethethings.xkey.settings.UserVerificationPolicy
 import com.automatethethings.xkey.settings.forcesAttestation
 import com.automatethethings.xkey.truststore.TrustStoreRepository
+import com.automatethethings.xkey.media.CaptureType
+import com.automatethethings.xkey.media.MediaAccess
 import com.automatethethings.xkey.media.MediaSigningService
+import com.automatethethings.xkey.settings.MediaSigningSettingsData
 import com.automatethethings.xkey.settings.MediaSigningSettingsRepository
 import com.automatethethings.xkey.settings.PinSettingsRepository
 import com.automatethethings.xkey.usb.UsbHsmSettingsRepository
@@ -83,8 +89,38 @@ import com.google.android.material.materialswitch.MaterialSwitch
 import com.google.android.material.progressindicator.CircularProgressIndicator
 import com.google.android.material.snackbar.Snackbar
 import java.security.cert.X509Certificate
+import java.text.DateFormat
+import java.util.Date
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
+
+/** What the line under the Auto-Sign Media switch tells the user. */
+internal sealed interface MediaSigningStatus {
+    /** A type that is on cannot be read, or only in part. */
+    data object AccessMissing : MediaSigningStatus
+
+    /** Captures added since [sinceMillis] may be unsigned. */
+    data class Paused(val sinceMillis: Long) : MediaSigningStatus
+
+    /** The app cannot say when signing is paused. */
+    data object NotificationsOff : MediaSigningStatus
+}
+
+/** The first thing that keeps auto-signing from working fully, or null: also when it is switched off. */
+internal fun mediaSigningStatus(
+    settings: MediaSigningSettingsData,
+    pausedSince: Long?,
+    notificationsOn: Boolean,
+    access: (CaptureType) -> MediaAccess.Level
+): MediaSigningStatus? = when {
+    !settings.autoSignEnabled -> null
+    CaptureType.entries.any { it.isOn(settings) && access(it) != MediaAccess.Level.FULL } ->
+        MediaSigningStatus.AccessMissing
+    pausedSince != null -> MediaSigningStatus.Paused(pausedSince)
+    !notificationsOn -> MediaSigningStatus.NotificationsOff
+    else -> null
+}
 
 /**
  * Activity for configuring application settings with premium UI design.
@@ -239,6 +275,17 @@ class SettingsActivity : AppCompatActivity() {
     // PIN Management UI elements
     private var soPinStatusText: TextView? = null
     private var userPinStatusText: TextView? = null
+
+    // Media Signing
+    private val mediaSigningSettingsRepository by lazy { MediaSigningSettingsRepository(this) }
+    private var mediaSigningViews: MediaSigningViews? = null
+
+    /** Registered as a field, so an answer that comes after a recreation still arrives. */
+    private val mediaAccessRequest = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { answers ->
+        lifecycleScope.launch { onMediaAccessAnswered(interrupted = answers.isEmpty()) }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -1447,7 +1494,7 @@ class SettingsActivity : AppCompatActivity() {
             setPadding(dp(16), dp(12), dp(16), dp(16))
         }
 
-        val mediaSigningRepo = MediaSigningSettingsRepository(this)
+        val mediaSigningRepo = mediaSigningSettingsRepository
         val keyDao = XKeyDatabase.getInstance(this).keyDao()
 
         // Auto-sign toggle
@@ -1467,6 +1514,18 @@ class SettingsActivity : AppCompatActivity() {
             text = getString(R.string.settings_media_signing_auto_desc)
             textSize = 12f
             setTextColor(ContextCompat.getColor(this@SettingsActivity, android.R.color.darker_gray))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                bottomMargin = dp(12)
+            }
+        }
+
+        // What keeps auto-signing from working fully (showMediaSigningStatus)
+        val statusText = TextView(this).apply {
+            textSize = 13f
+            visibility = View.GONE
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
@@ -1499,7 +1558,6 @@ class SettingsActivity : AppCompatActivity() {
 
         // In place of the keys when they could not be read
         val keysFailedText = storedDataFailedText(this)
-        var keysUnread = false
 
         // Photo/Video toggles
         val signPhotosSwitch = MaterialSwitch(this).apply {
@@ -1524,32 +1582,30 @@ class SettingsActivity : AppCompatActivity() {
 
         contentPadding.addView(autoSignSwitch)
         contentPadding.addView(autoSignDesc)
+        contentPadding.addView(statusText)
         contentPadding.addView(keyLabel)
         contentPadding.addView(keySpinner)
         contentPadding.addView(keysFailedText)
         contentPadding.addView(signPhotosSwitch)
         contentPadding.addView(signVideosSwitch)
 
-        // Config container visibility tied to auto-sign
-        val configViews = listOf(keyLabel, keySpinner, signPhotosSwitch, signVideosSwitch)
-        fun updateConfigVisibility(enabled: Boolean) {
-            val visibility = if (enabled) View.VISIBLE else View.GONE
-            configViews.forEach { it.visibility = visibility }
-            keysFailedText.visibility = if (enabled && keysUnread) View.VISIBLE else View.GONE
-        }
+        mediaSigningViews = MediaSigningViews(
+            autoSign = autoSignSwitch,
+            signPhotos = signPhotosSwitch,
+            signVideos = signVideosSwitch,
+            status = statusText,
+            config = listOf(keyLabel, keySpinner, signPhotosSwitch, signVideosSwitch),
+            keysFailed = keysFailedText
+        )
 
         // Load initial settings and signing keys
         lifecycleScope.launch {
+            populateUi { showMediaSigningSwitches() }
             val settings = mediaSigningRepo.getSettings()
-            autoSignSwitch.isChecked = settings.autoSignEnabled
-            signPhotosSwitch.isChecked = settings.signPhotos
-            signVideosSwitch.isChecked = settings.signVideos
-            updateConfigVisibility(settings.autoSignEnabled)
 
             // Populate key spinner with signing-type keys
             val keys = readStoredData("SettingsActivity", { keyDao.getAll() }) {
-                keysUnread = true
-                updateConfigVisibility(autoSignSwitch.isChecked)
+                mediaSigningViews?.showKeysUnread()
                 return@launch
             }
             val signingKeys = mediaSigningKeys(keys)
@@ -1577,17 +1633,26 @@ class SettingsActivity : AppCompatActivity() {
             }
         }
 
+        // Each STARTED collects anew, which also reads the access and the
+        // notification state again: the user can change both elsewhere.
+        lifecycleScope.launch {
+            lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                combine(mediaSigningRepo.settingsFlow, mediaSigningRepo.pausedSinceFlow) { _, _ -> }
+                    .collect { showMediaSigningStatus() }
+            }
+        }
+
         // Auto-sign toggle listener. The load coroutine above assigns isChecked
         // after this listener exists, so without the guard every visit to
         // Settings re-fires it: it rewrites the setting, logs a settings-changed
-        // audit row, and starts the foreground service the user never touched.
+        // audit row, and asks for access the user never touched.
         autoSignSwitch.setOnCheckedChangeListener { _, isChecked ->
             if (isInitializing) return@setOnCheckedChangeListener
             lifecycleScope.launch {
                 mediaSigningRepo.setAutoSignEnabled(isChecked)
-                updateConfigVisibility(isChecked)
+                mediaSigningViews?.showConfig(isChecked)
                 if (isChecked) {
-                    MediaSigningService.start(this@SettingsActivity)
+                    requestMediaAccess()
                 } else {
                     MediaSigningService.stop(this@SettingsActivity)
                 }
@@ -1596,17 +1661,161 @@ class SettingsActivity : AppCompatActivity() {
 
         signPhotosSwitch.setOnCheckedChangeListener { _, isChecked ->
             if (isInitializing) return@setOnCheckedChangeListener
-            lifecycleScope.launch { mediaSigningRepo.setSignPhotos(isChecked) }
+            lifecycleScope.launch {
+                mediaSigningRepo.setSignPhotos(isChecked)
+                if (isChecked) requestMediaAccess()
+            }
         }
 
         signVideosSwitch.setOnCheckedChangeListener { _, isChecked ->
             if (isInitializing) return@setOnCheckedChangeListener
-            lifecycleScope.launch { mediaSigningRepo.setSignVideos(isChecked) }
+            lifecycleScope.launch {
+                mediaSigningRepo.setSignVideos(isChecked)
+                if (isChecked) requestMediaAccess()
+            }
         }
 
         cardContent.addView(contentPadding)
         card.addView(cardContent)
         parent.addView(card)
+    }
+
+    /** The Media Signing controls that follow the stored settings and the access. */
+    private class MediaSigningViews(
+        val autoSign: MaterialSwitch,
+        val signPhotos: MaterialSwitch,
+        val signVideos: MaterialSwitch,
+        val status: TextView,
+        val config: List<View>,
+        val keysFailed: TextView
+    ) {
+        private var keysUnread = false
+
+        /** The key and the type switches show only while auto-sign is on. */
+        fun showConfig(enabled: Boolean) {
+            val visibility = if (enabled) View.VISIBLE else View.GONE
+            config.forEach { it.visibility = visibility }
+            keysFailed.visibility = if (enabled && keysUnread) View.VISIBLE else View.GONE
+        }
+
+        /** The keys could not be read: says so while the key selection shows. */
+        fun showKeysUnread() {
+            keysUnread = true
+            showConfig(autoSign.isChecked)
+        }
+    }
+
+    /** Sets the switches from the store; call it inside [populateUi], so their listeners do not fire. */
+    private suspend fun showMediaSigningSwitches() {
+        val settings = mediaSigningSettingsRepository.getSettings()
+        mediaSigningViews?.apply {
+            autoSign.isChecked = settings.autoSignEnabled
+            signPhotos.isChecked = settings.signPhotos
+            signVideos.isChecked = settings.signVideos
+            showConfig(settings.autoSignEnabled)
+        }
+    }
+
+    /**
+     * Asks for the access the types that are on need, if auto-sign is on. The
+     * request returns at once when everything is granted already, so
+     * [onMediaAccessAnswered] is the one place that starts the service.
+     */
+    private suspend fun requestMediaAccess() {
+        val settings = mediaSigningSettingsRepository.getSettings()
+        if (!settings.autoSignEnabled) return
+        mediaAccessRequest.launch(
+            MediaAccess.permissionsToRequest(
+                Build.VERSION.SDK_INT,
+                photos = CaptureType.PHOTO.isOn(settings),
+                videos = CaptureType.VIDEO.isOn(settings)
+            )
+        )
+    }
+
+    /**
+     * Applies the answer to [requestMediaAccess], from the stored settings and
+     * the access the app really has now: this screen may have been recreated
+     * meanwhile. A type without full access is switched off; when no type has
+     * it, auto-sign is. [interrupted] means the system closed the request
+     * without an answer, which switches nothing off.
+     */
+    private suspend fun onMediaAccessAnswered(interrupted: Boolean) {
+        val repository = mediaSigningSettingsRepository
+        val settings = repository.getSettings()
+        if (!settings.autoSignEnabled) return
+        val enabled = CaptureType.entries.filter { it.isOn(settings) }
+        val refused = enabled.filter { MediaAccess.access(this, it) != MediaAccess.Level.FULL }
+        if (refused.isNotEmpty() && interrupted) {
+            showMediaSigningStatus()
+            return
+        }
+        if (refused.isNotEmpty() && refused.size == enabled.size) {
+            repository.setAutoSignEnabled(false)
+            MediaSigningService.stop(this)
+        } else {
+            if (CaptureType.PHOTO in refused) repository.setSignPhotos(false)
+            if (CaptureType.VIDEO in refused) repository.setSignVideos(false)
+            MediaSigningService.start(this)
+        }
+        populateUi { showMediaSigningSwitches() }
+        // The access may be all that changed, and no flow reports that.
+        showMediaSigningStatus()
+        if (refused.isNotEmpty()) explainRefusedAccess(refused, autoSignOff = refused.size == enabled.size)
+    }
+
+    /** Says what was refused and what that switched off, with the way to the system's settings of the app. */
+    private fun explainRefusedAccess(refused: List<CaptureType>, autoSignOff: Boolean) {
+        val refusal = getString(
+            when {
+                autoSignOff -> R.string.settings_media_access_refused_all
+                CaptureType.PHOTO in refused -> R.string.settings_media_access_refused_photos
+                else -> R.string.settings_media_access_refused_videos
+            }
+        )
+        val partial = refused.any { MediaAccess.access(this, it) == MediaAccess.Level.PARTIAL }
+        MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.settings_media_access_refused_title)
+            .setMessage(
+                if (partial) "$refusal\n\n${getString(R.string.settings_media_access_partial)}" else refusal
+            )
+            .setPositiveButton(R.string.settings_media_access_open_settings) { _, _ ->
+                startActivity(
+                    Intent(
+                        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        Uri.fromParts("package", packageName, null)
+                    )
+                )
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
+    }
+
+    /** Shows the [mediaSigningStatus] line, from the store and the access as they are now. */
+    private suspend fun showMediaSigningStatus() {
+        val status = mediaSigningStatus(
+            settings = mediaSigningSettingsRepository.getSettings(),
+            pausedSince = mediaSigningSettingsRepository.pausedSince(),
+            notificationsOn = MediaSigningService.notificationsOn(this),
+            access = { MediaAccess.access(this, it) }
+        )
+        val view = mediaSigningViews?.status ?: return
+        view.visibility = if (status == null) View.GONE else View.VISIBLE
+        view.text = when (status) {
+            null -> ""
+            MediaSigningStatus.AccessMissing -> getString(R.string.settings_media_signing_status_access)
+            is MediaSigningStatus.Paused -> getString(
+                R.string.settings_media_signing_status_paused,
+                DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(status.sinceMillis))
+            )
+            MediaSigningStatus.NotificationsOff -> getString(R.string.settings_media_signing_status_notifications)
+        }
+        if (status == MediaSigningStatus.AccessMissing) {
+            view.setOnClickListener { lifecycleScope.launch { requestMediaAccess() } }
+        } else {
+            view.setOnClickListener(null)
+            view.isClickable = false
+        }
     }
 
     // -------------------------------------------------------------------------
