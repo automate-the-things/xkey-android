@@ -204,14 +204,23 @@ class VaultFactorRecord internal constructor(
  * @param syncDirectory makes a directory's entries durable, or throws an [IOException].
  * @throws IllegalArgumentException if [tenant] is empty or [subject] malformed.
  */
-class VaultKeyring(
+class VaultKeyring internal constructor(
     root: File,
     private val tenant: String,
     private val subject: String,
     private val derivation: CoroutineDispatcher = Dispatchers.Default,
     private val clock: Clock = Clock.systemUTC(),
-    private val syncDirectory: (Path) -> Unit = VaultFiles::syncDirectory
+    private val syncDirectory: (Path) -> Unit
 ) {
+    /** The keyring whose writes are synced to the disk. */
+    constructor(
+        root: File,
+        tenant: String,
+        subject: String,
+        derivation: CoroutineDispatcher = Dispatchers.Default,
+        clock: Clock = Clock.systemUTC()
+    ) : this(root, tenant, subject, derivation, clock, VaultFiles::syncDirectory)
+
     init {
         require(tenant.isNotEmpty()) { "the tenant is empty" }
         require(SUBJECT.matches(subject)) { "the subject is not 64 lower-case hex digits" }
