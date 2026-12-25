@@ -74,12 +74,13 @@ The sections below follow the status of each feature in [docs/SPEC.md](docs/SPEC
 - **play-prerelease** — A signed App Bundle from the release workflow and the store drafts for a Google Play testing track; the Play Console steps and the first upload are left — [#655](../../issues/655) — open
 - **docs-match-main** — The SPEC statuses, the feature folders, the README, the API and SDK reference and the operator guides describe what main does — [#666](../../issues/666) — open
 - **maintenance** — Dependency updates and CI configuration, as continuous work outside the release milestone — [#317](../../issues/317) — open
+- **noise-pairing** — The pairing channel becomes TLS 1.3 with pinned keys in place of Noise, with a dedicated hardware TLS key; minimum Android 12, for the TLS exporter — [#706](../../issues/706) — blocked: waits for go-truststrap's Kotlin SDK and merges together with the desktop's change
+- **device-attestation** — The transcript binds to the TLS session and the Device Attestation Key signs it; the phone's ML-DSA key, held in hardware where the chip makes one, is proven on the same connection by an RFC 9261 exported authenticator — [#706](../../issues/706) — blocked: waits for go-truststrap's Kotlin SDK and merges together with the desktop's change
+- **trust-store-bootstrap** — The Noise bootstrap method is removed; DANE, SPKI-pinned TLS and HTTPS stay — [#706](../../issues/706) — open
 
 ## Next
 
-- **noise-pairing** — The pairing channel becomes TLS 1.3 with pinned keys in place of Noise, with a dedicated hardware TLS key; minimum Android 12, for the TLS exporter. [#706](https://github.com/automate-the-things/xkey-android/issues/706). [docs/noise-pairing/](docs/noise-pairing/)
-- **device-attestation** — The transcript binds to the TLS session and the Device Attestation Key signs it; the phone's ML-DSA key, held in hardware where the chip makes one, is proven on the same connection by an RFC 9261 exported authenticator. [#706](https://github.com/automate-the-things/xkey-android/issues/706). [docs/device-attestation/](docs/device-attestation/)
-- **trust-store-bootstrap** — The Noise bootstrap method is removed; DANE, SPKI-pinned TLS and HTTPS stay. [#706](https://github.com/automate-the-things/xkey-android/issues/706). [docs/trust-store-bootstrap/](docs/trust-store-bootstrap/)
+None.
 
 ## Later
 
