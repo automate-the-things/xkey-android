@@ -34,8 +34,8 @@ Each signing attempt has one outcome:
 | Outcome | When | Effect |
 |---------|------|--------|
 | `DONE` | Signed, or a failure that was audited | Later events for the URI are ignored |
-| `SKIPPED` | Auto-sign or the type is off, or the item was deleted | Handled; a later event is looked at again |
-| `RETRY` | No key, no path yet, or the content cannot be read | The capture stays unfinished |
+| `SKIPPED` | Auto-sign or the type is off, or the item counts as deleted | Handled; a later event is looked at again |
+| `RETRY` | No key, no row or path yet, or the content cannot be read | The capture stays unfinished |
 
 ## Limits
 
@@ -46,6 +46,8 @@ Each signing attempt has one outcome:
 | Catch-up query | 200 items (`CATCH_UP_PAGE`), repeated until none are left |
 | Catch-up signing | 4 items at a time (`CATCH_UP_PARALLEL`) |
 | Unreadable capture | Keeps the pause and is tried again at each start, until it is readable or deleted |
+| Capture without a row | Counts as deleted 1 hour after its first event (`MISSING_ROW_MS`) |
+| Unfinished captures in memory | 200 (`MAX_UNFINISHED`); the progress stays before one that did not fit, so a later catch-up lists it |
 
 During a pause nothing is signed until the user opens and unlocks xKey. The
 pause and the catch-up are described in
@@ -57,7 +59,7 @@ pause and the catch-up are described in
 |--------|-------|
 | Observed URIs | `MediaStore.Images.Media.EXTERNAL_CONTENT_URI`, `MediaStore.Video.Media.EXTERNAL_CONTENT_URI`, with descendants |
 | Wait before hashing | 500 ms (`SIGN_DELAY_MS`), so the camera can finish writing |
-| Duplicate guard | `AutoSignQueue` claims a URI when its first event arrives, before the wait, so a burst of events for one capture starts one signing job; an attempt that is skipped, throws or is cancelled releases the claim |
+| Duplicate guard | `AutoSignQueue` claims a URI when its first event arrives, before the wait, so a burst of events for one capture starts one signing job; an attempt that is skipped, throws or is cancelled releases its own claim, not that of a newer job |
 | Set size | When it passes 1000 entries, 500 are removed in iteration order. The set is hash-based, so these are not the oldest |
 
 The set lives in memory only. A restarted service can sign a URI again if
@@ -157,13 +159,15 @@ ignored, and writing a signature replaces whatever comment the photo had.
 | `signPhotos` | `sign_photos` | `true` |
 | `signVideos` | `sign_videos` | `true` |
 
-The same file keeps two times, in epoch milliseconds. Turning auto-sign off
-removes both.
+The same file keeps four times, in epoch milliseconds. Turning auto-sign off
+removes all of them.
 
 | Key | Meaning |
 |-----|---------|
 | `paused_since` | Captures added since then may be unsigned. It stays while the service runs, until a catch-up has handled everything |
 | `signed_up_to` | Captures added before then were handled. It never passes an unfinished capture. A refused start pauses from here, and so does a start that finds no pause |
+| `photos_on_since` | When photos were last switched on after they had been off. The catch-up signs no photo added before then |
+| `videos_on_since` | The same for videos |
 
 Turning `autoSignEnabled` on or off writes a settings-changed audit entry
 (`mediaAutoSign`). The other three are saved without one.

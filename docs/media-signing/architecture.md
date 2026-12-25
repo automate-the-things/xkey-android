@@ -105,7 +105,9 @@ and records a pause from there first.
 1. For each type that is on and has full access, it asks `MediaStore` for
    items added or changed since the recorded time, 200 at a time. A recording
    that began before the pause and ended during it counts as changed. A type
-   that is off is neither listed nor opened.
+   that is off is neither listed nor opened. When a type was switched off and
+   on again, only items added after it was switched on are listed: what was
+   made while it was off stays unsigned, and so does what was missed before.
 2. It skips an item that already has a signature: embedded, in a sidecar, or
    in the private store. Signature data with an empty list is no signature.
 3. Every other item takes the same path as a change event, four at a time.
@@ -123,10 +125,18 @@ memory, and neither the recorded progress nor a pause passes the oldest one. A
 capture stops being unfinished when it is signed, when it is refused or fails
 for good, when its type is turned off, or when it is deleted. If access is
 missing, `MediaStore` hides items that are there, so a hidden item does not
-count as deleted.
+count as deleted. With access it also hides an item that its owner still
+writes, so an item without a row counts as deleted only an hour after its first
+event. Until then it holds the recorded progress back, but does not keep a
+pause.
+
+The service keeps at most 200 unfinished captures. The recorded progress and a
+pause do not pass one that did not fit either, and the next start lists the
+items again to find it.
 
 If the pause and the access did not change since the service last listed the
-items, another start of the same service tries only the unfinished captures.
+items, and every unfinished capture fitted, another start of the same service
+tries only the unfinished captures.
 
 One limit stays: a capture that can never be read keeps the pause, and each
 start tries it again until it is deleted or auto-sign is turned off.
@@ -165,12 +175,12 @@ The service returns without signing, and without an audit entry, when:
 
 - auto-sign is off, or the item's type (photo or video) is switched off;
 - no signing key is set, or the key's row is gone;
-- the item was deleted;
+- the item was deleted, or has no row yet;
 - the item has no file path and its MIME type is not JPEG;
 - the content cannot be read yet (a pending capture).
 
 The URI is released, so a later change event for it tries again. Without a
-key, a path or readable content the capture is also
+key, a row, a path or readable content the capture is also
 [unfinished](#unfinished-captures).
 
 A JPEG over 32 MiB is refused. Any failure after hashing (a deleted key,
