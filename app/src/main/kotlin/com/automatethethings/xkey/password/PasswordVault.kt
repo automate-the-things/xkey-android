@@ -128,7 +128,14 @@ class PasswordVaultFactorRecord(
     val createdAt: Long,
     val salt: ByteArray,
     val verifier: ByteArray
-)
+) {
+    internal companion object {
+        const val SALT_SIZE = 16
+
+        /** The output size of [Argon2PassphraseHasher]. */
+        const val VERIFIER_SIZE = 32
+    }
+}
 
 /** Persistence for enrolled vault factors. */
 interface PasswordVaultFactorStore {
@@ -222,17 +229,19 @@ class FilePasswordVaultFactorStore(
         }
     }
 
+    /** A damaged field makes the file unreadable: a later unlock would take it for a wrong passphrase. */
     private fun read(json: JSONObject) = PasswordVaultFactorRecord(
         id = json.requiredText("id"),
-        factor = json.requiredText("factor"),
+        factor = json.requiredText("factor")
+            .also { if (it != PasswordVaultCredential.FACTOR_PASSPHRASE) throw malformedField("factor") },
         label = json.optionalText("label"),
         createdAt = when (val millis = json.opt("created_at")) {
             is Int -> millis.toLong()
             is Long -> millis
             else -> throw malformedField("created_at")
         },
-        salt = json.requiredBytes("salt"),
-        verifier = json.requiredBytes("verifier")
+        salt = json.requiredBytes("salt", PasswordVaultFactorRecord.SALT_SIZE),
+        verifier = json.requiredBytes("verifier", PasswordVaultFactorRecord.VERIFIER_SIZE)
     )
 }
 
@@ -329,8 +338,6 @@ class PasswordVault(
     private val hashDispatcher: CoroutineDispatcher = Dispatchers.Default
 ) {
     companion object {
-        private const val SALT_LENGTH = 16
-
         /**
          * The factor store's directory under the app's `filesDir`. The service
          * that builds the USB session's vault names the same directory
@@ -463,7 +470,7 @@ class PasswordVault(
         } finally {
             bytes.fill(0)
         }
-        val salt = ByteArray(SALT_LENGTH).also { random.nextBytes(it) }
+        val salt = ByteArray(PasswordVaultFactorRecord.SALT_SIZE).also { random.nextBytes(it) }
         val record = PasswordVaultFactorRecord(
             id = UUID.randomUUID().toString(),
             factor = PasswordVaultCredential.FACTOR_PASSPHRASE,
