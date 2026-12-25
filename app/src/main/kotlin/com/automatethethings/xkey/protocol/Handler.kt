@@ -5798,15 +5798,17 @@ class RequestHandler private constructor(
     private suspend fun handleCreateBackup(request: Request): Response {
         val params = request.params
             ?: return Response.error(request.id, ErrorCodes.INVALID_PARAMS, "Missing params")
-        val dataB64 = params.optString("backup_data", "")
-        if (dataB64.isEmpty()) {
+        // Only a JSON string counts: Android's optString gives the text "null"
+        // for a JSON null, which is valid base64.
+        val dataB64 = params.opt("backup_data") as? String
+        if (dataB64.isNullOrEmpty()) {
             return Response.error(request.id, ErrorCodes.INVALID_PARAMS, "Missing backup_data")
         }
         // Outside the try: a refusal reaches dispatch, which answers it.
         policyGate.checkDesktopBackup()
         return try {
             val bytes = decodeBase64Strict("backup_data", dataB64)
-            val label = params.optString("label", "")
+            val label = params.opt("label") as? String ?: ""
             // The store refuses on its own as well; the dispatch writes the
             // one POLICY_DENIED row, so the store writes none.
             val id = com.automatethethings.xkey.backup.BackupStore(context, enterprisePolicy, auditRefusals = false)
@@ -5860,7 +5862,12 @@ class RequestHandler private constructor(
         return try {
             val params = request.params ?: JSONObject()
             val store = com.automatethethings.xkey.backup.BackupStore(context)
-            val id = params.optString("backup_id", "").ifBlank { store.latestId() ?: "" }
+            val requestedId = when (val value = params.opt("backup_id")) {
+                null, JSONObject.NULL -> ""
+                is String -> value
+                else -> return Response.error(request.id, ErrorCodes.INVALID_PARAMS, "backup_id must be a string")
+            }
+            val id = requestedId.ifBlank { store.latestId() ?: "" }
             if (id.isEmpty()) {
                 return Response.error(request.id, ErrorCodes.INVALID_PARAMS, "No backup available")
             }
