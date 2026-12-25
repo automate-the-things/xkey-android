@@ -139,7 +139,7 @@ private fun LoadFailureTestBase.sharedKey(insert: suspend (KeyEntity) -> Unit) =
     insert(
         KeyEntity(
             keyId = "key-1", keyType = "fido2", algorithm = "ES256", label = "my-row", keySizeBits = 256,
-            shareable = true, sharingPolicy = StoredSharingPolicy.SELECTED_PEERS
+            source = "xkmsd", shareable = true, sharingPolicy = StoredSharingPolicy.SELECTED_PEERS
         )
     )
 }

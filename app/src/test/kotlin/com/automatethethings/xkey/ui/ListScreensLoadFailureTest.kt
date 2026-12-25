@@ -251,7 +251,7 @@ abstract class LoadFailureTestBase {
                 secretEncrypted = byteArrayOf(1), createdAt = now
             )
         )
-        real.pivSlotDao().insert(PivSlotEntity(slotId = "9A", algorithm = "ES256", hasKey = true))
+        real.pivSlotDao().upsert(PivSlotEntity(slotId = "9A", algorithm = "ES256", hasKey = true))
         real.passwordDao().insert(
             PasswordEntity(
                 passwordId = "password-1", name = ROW, passwordEncrypted = byteArrayOf(1), createdAt = now,
