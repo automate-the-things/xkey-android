@@ -977,7 +977,8 @@ class KeySharingPeersTest {
                 // What requireContext() does once the sheet is detached.
                 redraw = { check(attached) { "redrew a detached sheet" }; redraws++ },
                 unsaved = { error("a refused grant was shown as an unsaved withdrawal") },
-                stale = { error("a refused grant was shown as stale") }
+                stale = { error("a refused grant was shown as stale") },
+                notStored = { error("a refused grant was shown as not stored") }
             )
         }
         assertFalse(tap.isCompleted)
@@ -1021,7 +1022,8 @@ class KeySharingPeersTest {
             attached = { true },
             redraw = { redraws++ },
             unsaved = { unsaved++ },
-            stale = {}
+            stale = {},
+            notStored = {}
         )
         runCurrent()
 
@@ -1033,8 +1035,8 @@ class KeySharingPeersTest {
         // A withdrawal that stands, or a refused grant, is never shown unsaved.
         tables.failing.clear()
         advanceUntilIdle()
-        peers.setAllowedOrRedraw(PEER_B, true, null, attached = { true }, redraw = { redraws++ }, unsaved = { unsaved++ }, stale = {})
-        peers.setAllowedOrRedraw(PEER_A, false, null, attached = { true }, redraw = { redraws++ }, unsaved = { unsaved++ }, stale = {})
+        peers.setAllowedOrRedraw(PEER_B, true, null, attached = { true }, redraw = { redraws++ }, unsaved = { unsaved++ }, stale = {}, notStored = {})
+        peers.setAllowedOrRedraw(PEER_A, false, null, attached = { true }, redraw = { redraws++ }, unsaved = { unsaved++ }, stale = {}, notStored = {})
         assertEquals(1, unsaved)
     }
 
@@ -1056,7 +1058,7 @@ class KeySharingPeersTest {
         var unsaved = 0
         val sheet = CoroutineScope(Job() + UnconfinedTestDispatcher(testScheduler))
         sheet.launch {
-            peers.setAllowedOrRedraw(PEER_A, false, repo.pairingGeneration(PEER_A), attached = { true }, redraw = {}, unsaved = { unsaved++ }, stale = {})
+            peers.setAllowedOrRedraw(PEER_A, false, repo.pairingGeneration(PEER_A), attached = { true }, redraw = {}, unsaved = { unsaved++ }, stale = {}, notStored = {})
         }
         sheet.cancel()
 
@@ -1106,7 +1108,8 @@ class KeySharingPeersTest {
             attached = { true },
             redraw = {},
             unsaved = { unsaved++ },
-            stale = { stale++ }
+            stale = { stale++ },
+            notStored = { error("a stale edit was shown as not stored") }
         )
         runCurrent()
         assertFalse(stood)

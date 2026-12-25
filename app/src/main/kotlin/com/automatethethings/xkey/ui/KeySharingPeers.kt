@@ -170,6 +170,9 @@ class KeySharingPeers(
         /** The grant was refused or does not stand. */
         REFUSED,
 
+        /** The grant could not be written: nothing is stored, and it is not retried. */
+        NOT_STORED,
+
         /**
          * The withdrawal's delete and the denial it then owes both failed to
          * write: the peer is denied in this process and the delete is
@@ -205,6 +208,11 @@ class KeySharingPeers(
                     } catch (e: KeyPolicyStore.KeyChangedException) {
                         // The key this sheet was opened for is gone or replaced.
                         Outcome.STALE
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Log.w(TAG, "Grant not stored: ${e.javaClass.simpleName}")
+                        Outcome.NOT_STORED
                     }
                 }
                 // The later choice stands: an earlier failed withdrawal is not retried over it.
