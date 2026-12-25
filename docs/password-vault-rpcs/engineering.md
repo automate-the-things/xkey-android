@@ -1,6 +1,6 @@
 # Password vault RPCs
 
-> **Status: REFERENCE** · Last verified: 2026-11-24
+> **Status: REFERENCE** · Scope: the `Password*` and `SealStore*` methods served over USB · Last verified: 2026-12-23
 > As-built contract of the `Password*` and `SealStore*` methods the desktop sends over USB.
 
 `usb/PasswordStoreMethods.kt` and `usb/SealStoreMethods.kt` answer the
@@ -23,15 +23,37 @@ or TCP. Each response must fit one USB frame (`FrameBudget.RESULT_BUDGET`).
 | `PasswordDelete` | yes | `id`, `tenant_id` | `{}` |
 | `PasswordStoreUnlock` | no | A vault credential (below) | `{}` |
 | `PasswordStoreLock` | no | none | `{}` |
-| `PasswordStoreStatus` | no | none | `access_mode` `"local"`, `is_locked`, `barrier_sealed` and `auto_unsealed` (always false), `password_count` (0 while locked) |
+| `PasswordStoreStatus` | no | none | `access_mode` `"local"`, `is_locked`, `barrier_sealed` and `auto_unsealed` (always false), `password_count` (every tenant's entries; 0 while locked) |
 | `PasswordGenerate` | no | `length`, `charset`, `upper`, `lower`, `digits`, `symbols` | `password` |
 
-Passwords are encrypted at rest by `PasswordRepository`. Only a `PasswordGet`
-response holds a plaintext password; a listing never decrypts one.
+Passwords are encrypted at rest by `PasswordRepository`. Of these methods only
+`PasswordGet` answers a stored password; a listing never decrypts one.
+
+`PasswordGet` answers `id`, `name`, `title`, `username`, `password`, `url`,
+`notes`, `folder_path`, `created_at`, `updated_at`, `expires_at`, `shared` and
+`encrypted` (always true). Empty optional fields are omitted.
+
+On `PasswordUpdate`, `name` and `password` must not be empty. `""` clears
+`title`, `username`, `url`, `notes`, `folder_path` or `expires_at`; an absent
+or null field is kept.
 
 `sort_field` is one of `title`, `username`, `url`, `folder_path`,
 `created_at` and `updated_at`; anything else sorts by `name`. `sort_order` 1
 sorts descending.
+
+### App lock
+
+While the [app is locked](../app-lock/architecture.md), `StreamPairingSession`
+answers every password-store and seal-store method with `OPERATION_DENIED`
+"phone app is locked", except `PasswordStoreStatus`, `PasswordStoreLock` and
+`SealStoreStatus`. When the enterprise policy sets
+`phone_allow_requests_while_locked`, `PasswordGet`, `PasswordList`,
+`PasswordStoreUnlock`, `SealStoreGet` and `SealStoreList` are served too, and
+each is audited. A sealed app refuses them whatever the policy says.
+
+Locking the app also locks the USB session's `PasswordVault`
+(`UsbVaultLockWipe`), so an enrolled vault needs `PasswordStoreUnlock` again
+after the app is unlocked.
 
 ### Lock and unlock
 
@@ -50,16 +72,18 @@ The `PasswordStoreUnlock` body is one factor's credential
   `secret` is the 32-byte hmac-secret output; `prf_salt` is optional
 - `{"factor":"piv"|"certificate"|"tpm","key_fingerprint":"...","secret":"<b64>"}`
 
-The older `{"user_pin":...}` body is refused with `INVALID_PARAMS`: the device
-PIN no longer unlocks the password store. Only a passphrase factor can match
-today. Passkey and key credentials parse but are always rejected, because the
-phone cannot enroll those factors yet. Nothing on main calls
-`enrollPassphrase`, so no factor can be enrolled over any transport.
+A `{"user_pin":...}` body is refused with `INVALID_PARAMS`: the device PIN does
+not unlock the password store. Only a passphrase factor can match. Passkey and
+key credentials parse but are always rejected, because the phone cannot enroll
+those factors. No production code calls `enrollPassphrase`, so no factor can be
+enrolled over any transport.
 
 Failed unlocks are counted under the PIN settings
 (`PinSettingsVaultUnlockAttemptStore`) and locked out by the same `PinLockout`
-rule as the PINs, with the PIN's `maxPinAttempts` and
-`lockoutDurationSeconds`. A successful unlock clears the count.
+rule as the PINs, with the PIN's `maxPinAttempts`, `lockoutDurationSeconds` and
+`backoffEnabled`, but never the permanent block. See
+[PIN lockout](../pin/architecture.md#lockout). A successful unlock clears the
+count.
 
 ### Generate
 
@@ -117,7 +141,8 @@ the phone. Each secret is encrypted with a Keystore AES-GCM key (alias
 `xkey_seal_store_key`) and kept under `filesDir/seal_store` as
 `<sha256 of name>.sealed` beside `<sha256 of name>.name`. Writes go through a
 temporary file and a rename, the name file first, so a readable secret is
-always listed. The seal store has no lock.
+always listed. The seal store has no lock of its own; only the
+[app lock](#app-lock) guards it.
 
 | Method | Request | Result |
 |---|---|---|
@@ -130,8 +155,8 @@ always listed. The seal store has no lock.
 
 `SealStorePut` refuses a secret whose `SealStoreGet` response would not fit a
 frame. Decrypted secrets are zeroed once the response is built.
-`secret_count` is exact. `secret_names` is cut to what fits the frame, and
-nothing in the response says it was cut.
+`secret_count` is exact. `secret_names` is cut to what fits the frame and
+omitted when empty; nothing in the response says it was cut.
 
 ## Paging
 
@@ -141,6 +166,10 @@ Page 0 answers the longest prefix that fits a frame and sets `has_more` when
 items were left out. An explicit page that does not fit is refused with
 `INVALID_PARAMS`, and the message names the largest `page_size` that would.
 
+A stored entry too large for a page is listed with only `id`, `name` (cut if
+needed), `created_at`, `updated_at` and `encrypted`. One whose `id` alone is
+too large is left out, and `total` does not count it.
+
 ## Errors
 
 | Condition | Error code |
@@ -148,40 +177,46 @@ items were left out. An explicit page that does not fit is refused with
 | Missing or mistyped field, bad scope, bad expiry, bad page, bad credential body, `user_pin` body | `INVALID_PARAMS` |
 | A password entry that would not fit a `PasswordGet` frame (`PasswordEntryTooLargeException`), or a sealed secret that would not fit `SealStoreGet` | `INVALID_PARAMS` (nothing written) |
 | Unknown id or name, or an entry in another tenant | `KEY_NOT_FOUND` |
-| Entry method while the store is locked | `PASSWORD_STORE_LOCKED` (-32040) |
-| Unlock or lock with no factor enrolled | `VAULT_NOT_INITIALIZED` (-32038) |
-| No enrolled factor matched | `VAULT_CREDENTIAL_REJECTED` (-32039); the failure is counted |
-| Too many failed unlocks | `PIN_LOCKED` (-32034), with no lockout end or count |
-| A stored entry or secret from before the size limits that no longer fits | `INTERNAL_ERROR` |
+| Method refused by the [app lock](#app-lock) | `OPERATION_DENIED` (-32011) |
+| Entry method while the store is locked | `PASSWORD_STORE_LOCKED` (-32057) |
+| Unlock or lock with no factor enrolled | `VAULT_NOT_INITIALIZED` (-32055) |
+| No enrolled factor matched | `VAULT_CREDENTIAL_REJECTED` (-32056); the failure is counted |
+| Too many failed unlocks | `PIN_LOCKED` (-32054), with no lockout end or count |
+| A stored entry or secret that does not fit its frame | `INTERNAL_ERROR` |
+| An update that lost the race with another writer twice (`PasswordUpdateConflictException`) | `INTERNAL_ERROR` (nothing written) |
 | Any other failure | `INTERNAL_ERROR`, with a fixed message that never echoes the cause |
 
 ## Storage
 
-Room schema v12 (`XKeyDatabase.MIGRATION_11_12`) adds the three policy
-columns: `expires_at TEXT`, `shared INTEGER NOT NULL DEFAULT 0` and
-`tenant_id TEXT NOT NULL DEFAULT ''`, so every entry stored before v12 is a
-personal entry with no expiry in the default tenant.
+`XKeyDatabase.MIGRATION_11_12` adds the three policy columns to `passwords`:
+`expires_at TEXT`, `shared INTEGER NOT NULL DEFAULT 0` and
+`tenant_id TEXT NOT NULL DEFAULT ''`. An entry migrated from an older schema is
+a personal entry with no expiry in the default tenant.
+
+A delete also records the entry's id in `password_deletions`, in the same
+transaction, so that sync does not add the entry back.
 
 Every password write is held to `PasswordEntryLimit.MAX_ENTRY_SIZE`, so each
 entry can be read back in one `PasswordGet` frame.
 
 `PasswordRepository.updateFields` applies the patch with
 `PasswordDao.updateFieldsIfUnchanged`, which guards on every column it read,
-the policy columns included, and retries a lost race. A writer that does not
+the policy columns included, and retries a lost race once. A writer that does not
 name a policy field therefore keeps the value stored at the write.
 
 ## Other writers
 
-- Sync (`sync/PasswordSync.kt`): `SyncPassword` carries no policy field.
-  Merging a remote copy into an existing entry, in whichever tenant holds its
-  id, patches its descriptive fields with `updateFields` and keeps its tenant,
-  sharing and expiry; one that keeps changing locally during the merge is
-  skipped. A new remote entry is a personal one with no expiry in the default
-  tenant. Gather sends no policy field.
-- UI (`ui/PasswordManagementActivity.kt`): adds personal entries in the
-  default tenant and deletes by id in any tenant.
+- Sync (`sync/PasswordSync.kt`): `SyncPassword` carries no policy field, so
+  only personal entries with no expiry in the default tenant sync. Gather
+  leaves the others out, and merge skips a remote copy whose id belongs to one
+  of them. A remote copy overwrites an entry only when its `updated_at` is
+  strictly newer. An entry deleted on the phone at or after the copy's time is
+  not added back. See [store-sync](../store-sync/architecture.md).
+- UI (`ui/PasswordManagementActivity.kt`, through `PasswordEdits`): lists every
+  tenant's entries, adds personal entries in the default tenant and deletes by
+  id in any tenant.
 
 ## Tests
 
-- Unit (`app/src/test`): `PasswordStoreMethodsTest`, `SealStoreMethodsTest`, `FrameBudgetTest`, `UsbWireContractTest`, `PasswordVaultTest`, `PasswordVaultCredentialTest`, `WebAuthnPrfTest`, `PinSettingsVaultUnlockAttemptStoreTest`.
-- Instrumented (`app/src/androidTest`): `SealStoreFrameBudgetTest`, `PasswordDaoTest`.
+- Unit (`app/src/test`): `PasswordStoreMethodsTest`, `SealStoreMethodsTest`, `FrameBudgetTest`, `UsbWireContractTest`, `PasswordVaultTest`, `PasswordVaultCredentialTest`, `VaultKeySealTest`, `VaultRecoveryCodeTest`, `VaultKeyringTest`, `VaultFilesAndroidJsonTest`, `WebAuthnPrfTest`, `PinSettingsVaultUnlockAttemptStoreTest`, `StreamPairingSessionLockedTest`, `UsbVaultLockWipeTest`, `SealStoreConcurrencyTest`, `PasswordRepositoryPolicyTest`, `PasswordSyncTest`.
+- Instrumented (`app/src/androidTest`): `SealStoreFrameBudgetTest`, `PasswordDaoTest`, `VaultKeyringInstrumentedTest`.

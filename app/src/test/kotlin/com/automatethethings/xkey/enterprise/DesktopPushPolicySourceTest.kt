@@ -30,7 +30,7 @@ import org.robolectric.annotation.Config
  * whether it applies, and every outcome is audited with the pushing desktop.
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34], application = Application::class)
+@Config(sdk = [36], application = Application::class)
 class DesktopPushPolicySourceTest {
 
     @get:Rule

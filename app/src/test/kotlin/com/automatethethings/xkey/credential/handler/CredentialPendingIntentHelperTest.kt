@@ -43,7 +43,7 @@ import org.robolectric.annotation.Config
  * of an earlier one.
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(application = Application::class, sdk = [34])
+@Config(application = Application::class, sdk = [36])
 class CredentialPendingIntentHelperTest {
 
     private val context get() = RuntimeEnvironment.getApplication()

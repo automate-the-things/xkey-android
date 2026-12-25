@@ -65,7 +65,7 @@ import javax.crypto.AEADBadTagException
  * as a corrupt entry would.
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34], application = Application::class)
+@Config(sdk = [36], application = Application::class)
 class PasswordManagementActivityTest {
 
     private lateinit var dao: PasswordDao

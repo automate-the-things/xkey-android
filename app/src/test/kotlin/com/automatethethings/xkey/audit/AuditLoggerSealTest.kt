@@ -47,7 +47,7 @@ import java.util.concurrent.atomic.AtomicReference
  * APP_UNSEALED; a seal of an already sealed app writes nothing.
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34], application = Application::class)
+@Config(sdk = [36], application = Application::class)
 class AuditLoggerSealTest {
 
     @get:Rule

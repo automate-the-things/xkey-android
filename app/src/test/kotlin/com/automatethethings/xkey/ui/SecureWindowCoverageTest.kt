@@ -43,7 +43,7 @@ import java.util.concurrent.atomic.AtomicReference
  * finishes early, which is fine because the flag is set before it finishes.
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34], application = Application::class)
+@Config(sdk = [36], application = Application::class)
 class SecureWindowCoverageTest {
 
     private val context = ApplicationProvider.getApplicationContext<Context>()
