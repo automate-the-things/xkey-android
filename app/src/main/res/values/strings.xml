@@ -1093,6 +1093,15 @@
     <string name="settings_media_signing_key">Signing Key</string>
     <string name="settings_media_signing_photos">Sign Photos</string>
     <string name="settings_media_signing_videos">Sign Videos</string>
+    <string name="settings_media_signing_status_access">xKey may not read all the photos or videos you want signed. Tap to allow access.</string>
+    <string name="settings_media_signing_status_paused">Photos or videos since %1$s may not be signed yet. xKey signs them while it is open and unlocked.</string>
+    <string name="settings_media_signing_status_notifications">Notifications are off, so xKey cannot tell you when signing is paused.</string>
+    <string name="settings_media_access_refused_title">Access needed</string>
+    <string name="settings_media_access_refused_photos">xKey may not read your photos, so it cannot sign new ones. Sign Photos is now off.</string>
+    <string name="settings_media_access_refused_videos">xKey may not read your videos, so it cannot sign new ones. Sign Videos is now off.</string>
+    <string name="settings_media_access_refused_all">xKey may not read your photos or videos, so it cannot sign new ones. Auto-Sign Media is now off.</string>
+    <string name="settings_media_access_partial">You allowed only the items you selected. New photos need access to all photos, and new videos need access to all videos.</string>
+    <string name="settings_media_access_open_settings">Open system settings</string>
     <string name="media_signing_channel_name">xKey Media Signing</string>
     <string name="media_signing_channel_description">Notifications for auto-signing media files</string>
     <string name="media_signing_notification_title">Media Signing Active</string>
