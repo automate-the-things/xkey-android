@@ -25,7 +25,6 @@ import android.content.ContentUris
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
-import android.net.Uri
 import com.automatethethings.xkey.audit.AuditLogger
 import com.automatethethings.xkey.lock.AppLock
 import com.automatethethings.xkey.lock.AppLockGate
@@ -525,33 +524,31 @@ class MediaSigningServiceTimeoutTest {
                 .get(fixture.service) as Map<*, *>
             ).size
 
-    /** Delivers one event for each of [uris] at the same time. */
-    private fun deliverAll(uris: List<Uri>) {
-        val observer = fixture.observers(IMAGES).single()
-        uris.forEach { observer.onChange(false, it) }
-        fixture.awaitSigning()
-    }
-
     /**
      * A photo that could not be signed while the list of unfinished captures
-     * was full, and when that was. The list is empty again afterwards: the
-     * captures in it were deleted, and this photo is not old enough to count
-     * as deleted.
+     * was full, and when that was. The list, full of videos, is empty again
+     * afterwards: videos are switched off, and a start drops them all at
+     * once. The photo has no row during that start, which so does not find
+     * it, and it is not old enough to count as deleted.
      */
     private fun photoLeftOut(): Pair<Capture, Long> {
         val withKey = fixture.settings
-        val deleted = List(MediaSigningService.MAX_UNFINISHED) { ContentUris.withAppendedId(IMAGES, 1_000_000L + it) }
         fixture.settings = withKey.copy(signingKeyId = null)
-        deliverAll(deleted)
+        val observer = fixture.observers(VIDEOS).single()
+        repeat(MediaSigningService.MAX_UNFINISHED) {
+            observer.onChange(false, ContentUris.withAppendedId(VIDEOS, 1_000_000L + it))
+        }
+        fixture.awaitSigning()
         aheadMs += TEN_MINUTES_MS
-        val leftOut = photoNow()
+        val leftOut = deliverHidden()
         val arrived = now()
-        fixture.deliver(leftOut.uri)
         assertEquals("the list has a limit", MediaSigningService.MAX_UNFINISHED, unfinishedCount())
 
-        fixture.settings = withKey
+        fixture.settings = withKey.copy(signVideos = false)
         aheadMs += MediaSigningService.MISSING_ROW_MS - TEN_MINUTES_MS / 2
-        deliverAll(deleted)
+        startAndSettle()
+        assertTrue("the videos are dropped", unfinishedCount() < 2)
+        MediaSigningServiceFixture.captures[leftOut.uri] = leftOut
         val later = photoNow()
         fixture.deliver(later.uri)
         assertSignedOnce(later)
