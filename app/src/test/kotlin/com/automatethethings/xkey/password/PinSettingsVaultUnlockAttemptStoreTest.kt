@@ -54,7 +54,7 @@ class PinSettingsVaultUnlockAttemptStoreTest {
 
     private var hashes = 0
 
-    /** Argon2 is JNI-only; a counting SHA-256 stand-in shows whether a credential was checked. */
+    /** Argon2 is slow; a counting SHA-256 stand-in shows whether a credential was checked. */
     private val countingHasher = PassphraseHasher { passphrase, salt ->
         hashes++
         MessageDigest.getInstance("SHA-256").run {
