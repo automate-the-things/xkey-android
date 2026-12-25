@@ -21,10 +21,12 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.test.core.app.ApplicationProvider
 import com.automatethethings.xkey.password.FilePasswordVaultFactorStore
 import com.automatethethings.xkey.password.PasswordVault
 import com.automatethethings.xkey.password.PasswordVaultCredential
 import com.automatethethings.xkey.password.PinSettingsVaultUnlockAttemptStore
+import com.automatethethings.xkey.settings.PinSettingsData
 import com.automatethethings.xkey.settings.PinSettingsRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -63,8 +65,6 @@ class ExistingInstallUpgradeTest {
     @get:Rule
     val tmp = TemporaryFolder()
 
-    private val soPin = Argon2KatVectors.named("pin-63-utf8")
-    private val userPin = Argon2KatVectors.named("pin-6-ascii")
     private val passphrase = Argon2KatVectors.named("vault-passphrase")
 
     @Test
@@ -83,9 +83,27 @@ class ExistingInstallUpgradeTest {
             }
 
             val after = PinSettingsRepository(settings, FakeLockoutClock()).getSettings()
-            assertEquals("the stored User PIN hash was rewritten", base64(userPin.tag), after.userPinHashBase64)
-            assertEquals("the stored SO PIN hash was rewritten", base64(soPin.tag), after.soPinHashBase64)
+            assertStoredPinsUnchanged(after)
             assertEquals(1, after.failedUserPinAttempts)
+        }
+    }
+
+    @Test
+    fun `a wrong SO PIN is refused and counted, and the stored PINs stay as they were`() {
+        withInstall { settings, _ ->
+            val manager = PinManager(PinSettingsRepository(settings, FakeLockoutClock()))
+
+            try {
+                manager.verifySOPIN("000000")
+                fail("a wrong SO PIN verified")
+            } catch (expected: PinIncorrectException) {
+                // Refused, as before the upgrade.
+            }
+
+            val after = PinSettingsRepository(settings, FakeLockoutClock()).getSettings()
+            assertEquals(1, after.failedSoPinAttempts)
+            assertEquals("the failure was counted against the User PIN", 0, after.failedUserPinAttempts)
+            assertStoredPinsUnchanged(after)
         }
     }
 
@@ -115,14 +133,7 @@ class ExistingInstallUpgradeTest {
         try {
             val file = File(tmp.root, "pin_settings.preferences_pb")
             val settings = PreferenceDataStoreFactory.create(scope = CoroutineScope(Dispatchers.IO + job)) { file }
-            settings.edit {
-                it[booleanPreferencesKey("so_pin_set")] = true
-                it[stringPreferencesKey("so_pin_hash_base64")] = base64(soPin.tag)
-                it[stringPreferencesKey("so_pin_salt_base64")] = base64(soPin.salt)
-                it[booleanPreferencesKey("user_pin_set")] = true
-                it[stringPreferencesKey("user_pin_hash_base64")] = base64(userPin.tag)
-                it[stringPreferencesKey("user_pin_salt_base64")] = base64(userPin.salt)
-            }
+            writeEarlierPins(settings)
             val vaultDir = tmp.newFolder("password_vault")
             File(vaultDir, "factors.json").writeText(
                 """[{"id":"f1","factor":"passphrase","label":"laptop","created_at":1700000000000,""" +
@@ -133,6 +144,73 @@ class ExistingInstallUpgradeTest {
             job.cancelAndJoin()
         }
     }
-
-    private fun base64(bytes: ByteArray): String = Base64.getEncoder().encodeToString(bytes)
 }
+
+/**
+ * The same install's PIN settings, read from the file the app itself opens:
+ * [PinSettingsRepository]'s public constructor picks the file, so a changed
+ * DataStore name, which would leave an upgraded phone with no PINs, fails here.
+ *
+ * That constructor uses one DataStore per process, which stays on the files
+ * directory of the first test to open it, and other test classes open it by
+ * starting activities. Robolectric shares its class loader between classes
+ * with the same configuration, so this class names an instrumented package of
+ * its own to get a separate loader, and with it a DataStore nothing has opened.
+ * Keep it to one test: a second one would read the first one's directory.
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(
+    sdk = [36],
+    application = Application::class,
+    instrumentedPackages = ["com.automatethethings.xkey.pin.existinginstallfile"]
+)
+class ExistingInstallPinFileTest {
+
+    @Test
+    fun `the app opens the PIN settings file an earlier release wrote`() = runBlocking {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val file = File(app.filesDir, "datastore/pin_settings.preferences_pb")
+        val writer = Job()
+        try {
+            writeEarlierPins(
+                PreferenceDataStoreFactory.create(scope = CoroutineScope(Dispatchers.IO + writer)) { file }
+            )
+        } finally {
+            // Closed before the app's own DataStore opens the file.
+            writer.cancelAndJoin()
+        }
+        assertTrue("the earlier install's file was not written", file.isFile)
+
+        val repository = PinSettingsRepository(app)
+
+        val stored = repository.getSettings()
+        assertTrue("the SO PIN is no longer set", stored.soPinSet)
+        assertTrue("the User PIN is no longer set", stored.userPinSet)
+        assertStoredPinsUnchanged(stored)
+        assertTrue(PinManager(repository).verifyUserPIN(checkNotNull(userPin.input)))
+    }
+}
+
+private val soPin = Argon2KatVectors.named("pin-63-utf8")
+private val userPin = Argon2KatVectors.named("pin-6-ascii")
+
+/** Stores both PINs under the key names earlier releases used. */
+private suspend fun writeEarlierPins(settings: DataStore<Preferences>) {
+    settings.edit {
+        it[booleanPreferencesKey("so_pin_set")] = true
+        it[stringPreferencesKey("so_pin_hash_base64")] = base64(soPin.tag)
+        it[stringPreferencesKey("so_pin_salt_base64")] = base64(soPin.salt)
+        it[booleanPreferencesKey("user_pin_set")] = true
+        it[stringPreferencesKey("user_pin_hash_base64")] = base64(userPin.tag)
+        it[stringPreferencesKey("user_pin_salt_base64")] = base64(userPin.salt)
+    }
+}
+
+private fun assertStoredPinsUnchanged(after: PinSettingsData) {
+    assertEquals("the stored User PIN hash was rewritten", base64(userPin.tag), after.userPinHashBase64)
+    assertEquals("the stored User PIN salt was rewritten", base64(userPin.salt), after.userPinSaltBase64)
+    assertEquals("the stored SO PIN hash was rewritten", base64(soPin.tag), after.soPinHashBase64)
+    assertEquals("the stored SO PIN salt was rewritten", base64(soPin.salt), after.soPinSaltBase64)
+}
+
+private fun base64(bytes: ByteArray): String = Base64.getEncoder().encodeToString(bytes)
