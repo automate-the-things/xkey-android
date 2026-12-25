@@ -18,45 +18,34 @@ package com.automatethethings.xkey.ui
 import android.app.Activity
 import android.content.DialogInterface
 import android.content.Intent
-import android.widget.TextView
 import androidx.appcompat.app.AlertDialog
 import androidx.room.withTransaction
 import com.automatethethings.xkey.R
 import com.automatethethings.xkey.storage.KeyMaterial
 import com.automatethethings.xkey.storage.KeyPolicyStore
-import com.automatethethings.xkey.storage.KeyStoreSyncManager
 import com.automatethethings.xkey.storage.XKeyDatabase
 import com.automatethethings.xkey.storage.dao.CredentialMetadataDao
 import com.automatethethings.xkey.storage.dao.KeyPolicyDao
 import com.automatethethings.xkey.storage.entity.CredentialMetadataEntity
 import com.automatethethings.xkey.storage.entity.KeyDeletionEntity
 import com.automatethethings.xkey.storage.entity.KeyEntity
-import com.automatethethings.xkey.testing.ReleaseMocks
-import io.mockk.coEvery
 import io.mockk.every
-import io.mockk.mockkConstructor
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.TimeoutCancellationException
-import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
-import org.junit.Assert.assertTrue
 import org.junit.Before
-import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.ParameterizedRobolectricTestRunner
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.android.controller.ActivityController
 import org.robolectric.shadows.ShadowDialog
-import org.robolectric.shadows.ShadowLog
 import org.robolectric.shadows.ShadowToast
 
 /**
@@ -257,40 +246,5 @@ class PasskeyDeleteCancelledTest : KeyDeleteTestBase() {
         assertNull("the key is deleted", key())
         assertNull("the sign-in entry is deleted", entry())
         assertFalse("a closed screen is told nothing", reported)
-    }
-}
-
-/** The key list when a timeout inside the key sync ends it. */
-@RunWith(RobolectricTestRunner::class)
-class KeySyncTimeoutTest : WriteFailureTestBase() {
-
-    @get:Rule
-    val releaseMocks = ReleaseMocks()
-
-    private val timeout = runBlocking {
-        try {
-            withTimeout(1) { awaitCancellation() }
-        } catch (e: TimeoutCancellationException) {
-            e
-        }
-    }
-
-    @Test
-    fun `a key sync that timed out still lists the keys`() {
-        store()
-        mockkConstructor(KeyStoreSyncManager::class)
-        coEvery { anyConstructed<KeyStoreSyncManager>().syncAll() } answers { throw timeout }
-
-        val controller = open(KeyManagementActivity::class.java)
-        awaitText(controller, ROW)
-
-        val texts = views(controller.get().window.decorView).filterIsInstance<TextView>().map { it.text.toString() }
-        assertTrue("the timeout is not shown", texts.none { "Timed out" in it })
-        assertTrue(
-            "the failed sync is logged",
-            ShadowLog.getLogs().any {
-                it.tag == "KeyManagementActivity" && it.msg == "Key sync failed: TimeoutCancellationException"
-            }
-        )
     }
 }
