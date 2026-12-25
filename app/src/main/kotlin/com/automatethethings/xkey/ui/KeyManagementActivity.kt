@@ -71,6 +71,7 @@ import com.automatethethings.xkey.storage.entity.SharingPolicyType
 import com.google.android.material.card.MaterialCardView
 import com.google.android.material.floatingactionbutton.ExtendedFloatingActionButton
 import com.google.android.material.snackbar.Snackbar
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
@@ -143,6 +144,7 @@ class KeyManagementActivity : AppCompatActivity() {
     private lateinit var chipContainer: LinearLayout
     private lateinit var emptyStateContainer: LinearLayout
     private lateinit var summaryCard: MaterialCardView
+    private lateinit var listNotice: StoredListNotice
     private lateinit var fab: ExtendedFloatingActionButton
     private lateinit var adapter: KeyListAdapter
 
@@ -334,6 +336,7 @@ class KeyManagementActivity : AppCompatActivity() {
         cardContent.addView(badgeContainer)
         summaryCard.addView(cardContent)
         contentLayout.addView(summaryCard)
+        listNotice = StoredListNotice(contentLayout, summaryCard)
     }
 
     /**
@@ -664,12 +667,17 @@ class KeyManagementActivity : AppCompatActivity() {
                 // Owed material deletes first: a tombstoned key is never rediscovered (#193 r9).
                 com.automatethethings.xkey.storage.replayKeyDeletions(this@KeyManagementActivity, keyPolicyStore)
                 syncManager.syncAll()
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                android.util.Log.w("KeyManagementActivity", "Key sync failed", e)
+                android.util.Log.w("KeyManagementActivity", "Key sync failed: ${e.javaClass.simpleName}")
             }
 
             lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-                keyDao.observeAll().collectLatest { keys ->
+                keyDao.observeAll().catchUnread("KeyManagementActivity") {
+                    listNotice.onReadFailed()
+                }.collectLatest { keys ->
+                    listNotice.onRead()
                     allKeys = keys
                     applyFilter()
                     updateSummaryCard()
@@ -708,6 +716,9 @@ class KeyManagementActivity : AppCompatActivity() {
      * Applies the current filter and updates the adapter.
      */
     private fun applyFilter() {
+        // A list never read is not an empty one; the first read applies the filter.
+        if (!listNotice.hasList) return
+
         val filtered = when {
             currentFilter == null -> allKeys
             currentFilter == "xkmsd" -> allKeys.filter { it.source == "xkmsd" }

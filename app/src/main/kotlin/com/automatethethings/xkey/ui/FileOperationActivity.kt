@@ -139,20 +139,27 @@ class FileOperationActivity : AppCompatActivity() {
             saveSignatureToUri(uri)
         } else {
             pendingSignatureJson = null
+            showProgress(false)
         }
     }
 
     private val createEncryptedFileLauncher = registerForActivityResult(
         ActivityResultContracts.CreateDocument("application/octet-stream")
-    ) { uri -> pendingEncryptedSave.onResult(uri, ::saveEncryptedToUri) }
+    ) { uri ->
+        pendingEncryptedSave.onResult(uri, ::saveEncryptedToUri)
+        if (uri == null) showProgress(false)
+    }
 
     private val createDecryptedFileLauncher = registerForActivityResult(
         ActivityResultContracts.CreateDocument("*/*")
-    ) { uri -> pendingDecryptedSave.onResult(uri, ::saveDecryptedToUri) }
+    ) { uri ->
+        pendingDecryptedSave.onResult(uri, ::saveDecryptedToUri)
+        if (uri == null) showProgress(false)
+    }
 
     private val pickSidecarLauncher = registerForActivityResult(
         ActivityResultContracts.OpenDocument()
-    ) { uri -> uri?.let { verifySidecarSignature(it) } }
+    ) { uri -> if (uri != null) verifySidecarSignature(uri) else showProgress(false) }
 
     // Deferred writes: the sidecar JSON, or staged files awaiting a save location
     private var pendingSignatureJson: String? = null
@@ -1117,7 +1124,7 @@ class FileOperationActivity : AppCompatActivity() {
                     AuditLogger.logFileVerified(
                         fileName = fileName,
                         signerCount = embeddedData.signatures.size,
-                        verified = result.all { it.second != "failed" }
+                        verified = result.none { it.second == "failed" || it.second == "unchecked" }
                     )
 
                     withContext(Dispatchers.Main) {
@@ -1165,7 +1172,7 @@ class FileOperationActivity : AppCompatActivity() {
                 AuditLogger.logFileVerified(
                     fileName = fileName,
                     signerCount = cad.signatures.size,
-                    verified = results.all { it.second != "failed" }
+                    verified = results.none { it.second == "failed" || it.second == "unchecked" }
                 )
 
                 withContext(Dispatchers.Main) {
@@ -1187,22 +1194,30 @@ class FileOperationActivity : AppCompatActivity() {
      * @param cad The content authenticity data containing signatures.
      * @param contentHashMatches Whether `cad.contentHash` matches the file;
      *        when it does not, every entry fails.
-     * @return List of pairs: (signer description, status).
+     * @return List of pairs: (signer description, status). The status is
+     *         "unchecked" when the stored contacts or keys could not be read.
      */
     private suspend fun verifySignatures(
         cad: ContentAuthenticityData,
         contentHashMatches: Boolean
     ): List<Pair<String, String>> {
         return cad.signatures.map { entry ->
-            try {
-                val contact = contactDao.getByFingerprint(entry.keyFingerprint)
-                val localKeys = if (contact == null) {
+            val signerDesc = entry.signerName ?: entry.keyFingerprint.take(16) + "..."
+            var contact: ContactEntity? = null
+            val localKeys = readStoredData(TAG, {
+                contact = contactDao.getByFingerprint(entry.keyFingerprint)
+                if (contact == null) {
                     keyDao.getAll().map {
                         SignerVerification.LocalKey(it.keyId, it.label, it.publicKeyDer)
                     }
                 } else {
                     emptyList()
                 }
+            }) {
+                // Another file's signature fails whoever signed it.
+                return@map signerDesc to if (contentHashMatches) "unchecked" else "failed"
+            }
+            try {
                 val result = SignerVerification.verify(
                     entry = entry,
                     storedContentHash = cad.contentHash,
@@ -1216,7 +1231,6 @@ class FileOperationActivity : AppCompatActivity() {
                     SignerVerification.Status.UNKNOWN -> "unknown"
                 }
             } catch (e: Exception) {
-                val signerDesc = entry.signerName ?: entry.keyFingerprint.take(16) + "..."
                 signerDesc to "failed"
             }
         }
@@ -1234,6 +1248,7 @@ class FileOperationActivity : AppCompatActivity() {
                 "verified" -> "Verified"
                 "unknown" -> "Unknown signer"
                 "failed" -> "Failed"
+                "unchecked" -> getString(R.string.signature_lookup_failed)
                 else -> status
             }
             sb.appendLine("$signer: $statusLabel")
@@ -1241,14 +1256,19 @@ class FileOperationActivity : AppCompatActivity() {
 
         val allVerified = results.all { it.second == "verified" }
         val anyFailed = results.any { it.second == "failed" }
+        val anyUnchecked = results.any { it.second == "unchecked" }
 
         val headerText = when {
             allVerified -> getString(R.string.file_operation_verify_success)
             anyFailed -> getString(R.string.file_operation_verify_failed)
+            anyUnchecked -> getString(R.string.signature_lookup_failed_header)
             else -> "Verification complete"
         }
 
         showResult("$headerText\n\n${sb.toString().trim()}", isError = anyFailed)
+        if (anyUnchecked && !anyFailed) {
+            resultText.setTextColor(ContextCompat.getColor(this, R.color.security_warning))
+        }
     }
 
     // -------------------------------------------------------------------------

@@ -162,7 +162,9 @@ class KeyDetailActivity : AppCompatActivity() {
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 var rendered = false
-                keyDao.observeByKeyId(keyId).collectLatest { key ->
+                keyDao.observeByKeyId(keyId).catchUnread("KeyDetailActivity") {
+                    showStoredDataFailed(contentLayout)
+                }.collectLatest { key ->
                     if (key == null) {
                         finish()
                         return@collectLatest
@@ -719,6 +721,15 @@ class KeyDetailActivity : AppCompatActivity() {
 
         // Current policy badge
         lifecycleScope.launch {
+            // Null while the allowed peers are unread: that is not "none".
+            val peerCount: Int? = if (key.sharingPolicy == SharingPolicyType.SELECTED_PEERS) {
+                readStoredData<Int?>(
+                    "KeyDetailActivity",
+                    { withContext(Dispatchers.IO) { keySharingPolicyDao.getAllowedPeersForKey(key.keyId).size } }
+                ) { null }
+            } else {
+                null
+            }
             val (badgeText, badgeColor) = when (key.sharingPolicy) {
                 SharingPolicyType.PRIVATE -> Pair(
                     getString(R.string.sharing_badge_private),
@@ -728,15 +739,11 @@ class KeyDetailActivity : AppCompatActivity() {
                     getString(R.string.sharing_badge_shared),
                     semanticColor(R.color.security_verified)
                 )
-                SharingPolicyType.SELECTED_PEERS -> {
-                    val peerCount = withContext(Dispatchers.IO) {
-                        keySharingPolicyDao.getAllowedPeersForKey(key.keyId).size
-                    }
-                    Pair(
-                        getString(R.string.sharing_badge_selected, peerCount),
-                        semanticColor(R.color.security_info)
-                    )
-                }
+                SharingPolicyType.SELECTED_PEERS -> Pair(
+                    peerCount?.let { getString(R.string.sharing_badge_selected, it) }
+                        ?: getString(R.string.home_count_unavailable),
+                    semanticColor(R.color.security_info)
+                )
             }
 
             val policyRow = LinearLayout(this@KeyDetailActivity).apply {
@@ -768,15 +775,10 @@ class KeyDetailActivity : AppCompatActivity() {
             val description = when (key.sharingPolicy) {
                 SharingPolicyType.PRIVATE -> getString(R.string.sharing_policy_private_desc)
                 SharingPolicyType.ALL_PEERS -> getString(R.string.sharing_policy_all_peers_desc)
-                SharingPolicyType.SELECTED_PEERS -> {
-                    val peerCount = withContext(Dispatchers.IO) {
-                        keySharingPolicyDao.getAllowedPeersForKey(key.keyId).size
-                    }
-                    if (peerCount == 0) {
-                        getString(R.string.sharing_no_devices_selected)
-                    } else {
-                        getString(R.string.sharing_selected_count_desc, peerCount)
-                    }
+                SharingPolicyType.SELECTED_PEERS -> when (peerCount) {
+                    null -> getString(R.string.stored_data_load_failed)
+                    0 -> getString(R.string.sharing_no_devices_selected)
+                    else -> getString(R.string.sharing_selected_count_desc, peerCount)
                 }
             }
 
@@ -2033,8 +2035,13 @@ class KeyDetailActivity : AppCompatActivity() {
             // not open is refused, never copied.
             var refused: Int? = null
             val pem = withContext(Dispatchers.IO) {
-                keystoreManager.readOwnPublicKey(keyPolicyStore, key.keyId)
-                    .orRefuse(R.string.key_public_key_unavailable) { refused = it }
+                readStoredData("KeyDetailActivity", {
+                    keystoreManager.readOwnPublicKey(keyPolicyStore, key.keyId)
+                        .orRefuse(R.string.key_public_key_unavailable) { refused = it }
+                }) {
+                    refused = R.string.key_public_key_unavailable
+                    null
+                }
             }
             if (pem == null) {
                 refused?.let { Snackbar.make(coordinatorLayout, getString(it), Snackbar.LENGTH_SHORT).show() }

@@ -1,6 +1,6 @@
 # Verified media viewer
 
-> **Status: REFERENCE** · Scope: the media viewer's intents, rendering, overlay and audit entry · Last verified: 2026-12-23
+> **Status: REFERENCE** · Scope: the media viewer's intents, rendering, overlay and audit entry · Last verified: 2026-12-25
 > Engineering reference for `VerifiedMediaViewerActivity`: intents, rendering, the overlay rows, and the audit entry.
 
 How the viewer finds signatures and decides each signer is in
@@ -58,7 +58,7 @@ failure is logged and the image area stays empty.
 | `imageView` | The image |
 | `playerView` | The video player |
 | `verificationOverlay` | Panel at the bottom, background `primary` at 80% alpha, set in code |
-| `textVerificationTitle` | "Verified Media", then "Signers (N)" once signatures are found |
+| `textVerificationTitle` | "Verified Media", then "Signers (N)" once signatures are found. When a signer could not be checked and none failed: "The signatures could not be checked because the stored contacts or keys could not be read." |
 | `signerListContainer` | One row per signer, built in code |
 | `textNoSignatures` | "No signatures found in this file" |
 
@@ -68,21 +68,24 @@ Each row in `signerListContainer` has, left to right:
 
 | Part | Content |
 |------|---------|
-| Dot | 12 dp circle: `security_verified` for verified, `security_warning` for unknown, `security_danger` for failed |
-| Mark | ✓, ? or ✗ in the same colour |
-| Name | `Result.displayName`, bold |
+| Dot | 12 dp circle: `security_verified` for verified, `security_warning` for unknown and for not checked, `security_danger` for failed |
+| Mark | ✓ for verified, ? for unknown and for not checked, ✗ for failed, in the same colour |
+| Name | `Result.displayName`, bold. For a signer that was not checked, the name in the file or the first 16 fingerprint characters and `...` |
 | Role | `CREATOR`, `WITNESS` or `ATTESTOR`, the `SignerRole` name. A missing or unknown role in the file reads as `CREATOR` |
 | Time | The entry's timestamp as `yyyy-MM-dd HH:mm` in the local zone. An ISO 8601 instant or epoch milliseconds is parsed; anything else is shown as it is |
 
 When `Result.claimedName` is set, an italic "Claims: <name>" line follows the
-row. The row does not show the signature algorithm.
+row. Under a signer that was not checked, because the stored contacts or keys
+could not be read, the italic line is "Could not be checked". The row does not
+show the signature algorithm.
 
 ## Audit entry
 
 After the rows are shown, the viewer calls
 `AuditLogger.logFileVerified(fileName, signerCount, verified)`, which writes a
 `FILE_VERIFIED` entry. `fileName` is the URI's last path segment. `verified`
-becomes the entry's `success` and is true only when every signer verified.
+becomes the entry's `success` and is true only when every signer verified, so a
+signer that was not checked makes it false.
 Nothing is logged when no signatures were found or the check threw.
 
 ## Dependencies

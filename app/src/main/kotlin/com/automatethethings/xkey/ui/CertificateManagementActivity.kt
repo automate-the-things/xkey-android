@@ -162,6 +162,7 @@ class CertificateManagementActivity : AppCompatActivity() {
     private lateinit var chipContainer: LinearLayout
     private lateinit var emptyStateContainer: LinearLayout
     private lateinit var summaryCard: MaterialCardView
+    private lateinit var listNotice: StoredListNotice
     private lateinit var fab: ExtendedFloatingActionButton
     private lateinit var adapter: CertificateListAdapter
 
@@ -359,6 +360,7 @@ class CertificateManagementActivity : AppCompatActivity() {
         cardContent.addView(badgeContainer)
         summaryCard.addView(cardContent)
         contentLayout.addView(summaryCard)
+        listNotice = StoredListNotice(contentLayout, summaryCard)
     }
 
     /**
@@ -724,7 +726,10 @@ class CertificateManagementActivity : AppCompatActivity() {
     private fun observeCertificates() {
         lifecycleScope.launch {
             lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-                certificateDao.observeAll().collectLatest { certificates ->
+                certificateDao.observeAll().catchUnread("CertificateManagementActivity") {
+                    listNotice.onReadFailed()
+                }.collectLatest { certificates ->
+                    listNotice.onRead()
                     allCertificates = certificates
                     applyFilter()
                     updateSummaryCard()
@@ -737,6 +742,9 @@ class CertificateManagementActivity : AppCompatActivity() {
      * Applies the current filter and updates the adapter.
      */
     private fun applyFilter() {
+        // A list never read is not an empty one; the first read applies the filter.
+        if (!listNotice.hasList) return
+
         val now = System.currentTimeMillis()
         val filtered = when (currentFilter) {
             null -> allCertificates

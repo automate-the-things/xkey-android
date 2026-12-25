@@ -73,7 +73,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collectLatest
-import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.firstOrNull
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -172,7 +173,17 @@ class KeySharingBottomSheet : BottomSheetDialogFragment() {
     private var isApplyingStoredPolicy = false
 
     private val selectedPolicyFlow = MutableStateFlow(SharingPolicyType.PRIVATE)
-    private val peersFlow = MutableStateFlow<List<KeySharingPeers.Peer>>(emptyList())
+
+    /** Null while the peers are unread: that is not "no paired devices". */
+    private val peersFlow = MutableStateFlow<List<KeySharingPeers.Peer>?>(null)
+
+    /** Set once the key row this sheet was opened for is known to be the stored one. */
+    private var instanceConfirmed = false
+
+    /** Set once a read this sheet depends on has failed: it then offers and saves nothing. */
+    private var dataUnread = false
+
+    private lateinit var loadFailedText: TextView
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -210,7 +221,10 @@ class KeySharingBottomSheet : BottomSheetDialogFragment() {
         }
 
         buildHeaderSection()
+        loadFailedText = storedDataFailedText(requireContext())
+        rootLayout.addView(loadFailedText)
         buildPolicyRadioGroup()
+        updatePolicyControls()
         buildPeerSelectionSection()
         buildDesktopSection()
 
@@ -441,7 +455,7 @@ class KeySharingBottomSheet : BottomSheetDialogFragment() {
             }
             // Make description clickable to select the associated RadioButton
             setOnClickListener {
-                radioButton.isChecked = true
+                if (radioButton.isEnabled) radioButton.isChecked = true
             }
         }
         policyRadioGroup.addView(descView)
@@ -519,7 +533,7 @@ class KeySharingBottomSheet : BottomSheetDialogFragment() {
     /**
      * Populates the peer list with paired devices.
      */
-    private fun populatePeerList(peers: List<KeySharingPeers.Peer>) {
+    private fun populatePeerList(peers: List<KeySharingPeers.Peer>?) {
         // Remove all views except the empty state text
         for (i in peerListLayout.childCount - 1 downTo 0) {
             val child = peerListLayout.getChildAt(i)
@@ -528,6 +542,10 @@ class KeySharingBottomSheet : BottomSheetDialogFragment() {
             }
         }
 
+        if (peers == null) {
+            emptyPeersText.visibility = View.GONE
+            return
+        }
         if (peers.isEmpty()) {
             emptyPeersText.visibility = View.VISIBLE
             return
@@ -860,7 +878,10 @@ class KeySharingBottomSheet : BottomSheetDialogFragment() {
      */
     private fun loadKeyData() {
         lifecycleScope.launch {
-            val key = keyDao.getByKeyId(keyId)
+            val key = readStoredData(TAG, { keyDao.getByKeyId(keyId) }) {
+                showDataUnread()
+                return@launch
+            }
             if (key == null) {
                 dismiss()
                 return@launch
@@ -914,13 +935,21 @@ class KeySharingBottomSheet : BottomSheetDialogFragment() {
      */
     private fun loadAllowedPeers() {
         lifecycleScope.launch {
-            sharingPeers.peers().collect { peersFlow.emit(it) }
+            sharingPeers.peers().catchUnread(TAG) { showDataUnread() }.collect { peers ->
+                if (dataUnread) return@collect
+                peersFlow.value = peers
+                updatePolicyControls()
+            }
         }
         // Bound to the key row it was opened for: replaced or deleted, the
         // sheet closes instead of editing the replacement (#193 r9).
         lifecycleScope.launch {
-            sharingPeers.stale.first { it }
-            showStaleAndDismiss()
+            val replaced = sharingPeers.stale.catchUnread(TAG) { showDataUnread() }.onEach { stale ->
+                instanceConfirmed = !stale
+                updatePolicyControls()
+            }.firstOrNull { it }
+            // Null when the signal could not be read: neither replaced nor known to stand.
+            if (replaced != null) showStaleAndDismiss()
         }
         // A policy denial held only in the process, from this sheet or one
         // dismissed before it was stored, is shown until it is durable.
@@ -943,13 +972,30 @@ class KeySharingBottomSheet : BottomSheetDialogFragment() {
         }
     }
 
+    /** A policy can be chosen only while the key, its row and its peers are all read. */
+    private fun updatePolicyControls() {
+        val ready = !dataUnread && keyEntity != null && instanceConfirmed && peersFlow.value != null
+        for (i in 0 until policyRadioGroup.childCount) {
+            (policyRadioGroup.getChildAt(i) as? RadioButton)?.isEnabled = ready
+        }
+    }
+
+    /** The key, its peers or its row could not be read: say so and offer no choice built on a guess. */
+    private fun showDataUnread() {
+        dataUnread = true
+        loadFailedText.visibility = View.VISIBLE
+        peersFlow.value = null
+        peerSelectionContainer.visibility = View.GONE
+        updatePolicyControls()
+    }
+
     /**
      * Observes policy changes and updates the UI accordingly.
      */
     private fun observePolicyChanges() {
         lifecycleScope.launch {
             selectedPolicyFlow.collectLatest { policy ->
-                val showPeerSelection = policy == SharingPolicyType.SELECTED_PEERS
+                val showPeerSelection = policy == SharingPolicyType.SELECTED_PEERS && !dataUnread
                 peerSelectionContainer.visibility = if (showPeerSelection) View.VISIBLE else View.GONE
 
                 if (showPeerSelection) {

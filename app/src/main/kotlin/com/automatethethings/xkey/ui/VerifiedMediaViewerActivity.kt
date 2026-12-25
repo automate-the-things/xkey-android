@@ -48,6 +48,7 @@ import com.automatethethings.xkey.storage.dao.ContactDao
 import com.automatethethings.xkey.storage.dao.KeyDao
 import com.automatethethings.xkey.storage.entity.ContactEntity
 import com.automatethethings.xkey.storage.entity.KeyEntity
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -293,6 +294,8 @@ class VerifiedMediaViewerActivity : AppCompatActivity() {
                     verified = allVerified
                 )
 
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Error verifying media", e)
                 withContext(Dispatchers.Main) { showNoSignatures() }
@@ -362,22 +365,34 @@ class VerifiedMediaViewerActivity : AppCompatActivity() {
      *
      * Looks up the contact and the local keys, then leaves the decision to
      * [SignerVerification.verify], the rule this screen shares with the
-     * file-operation screen.
+     * file-operation screen. If the lookup fails, the signature was not
+     * checked, except that another file's signature fails whoever signed it.
      */
     private suspend fun verifyEntry(
         entry: SignatureEntry,
         contentHashMatches: Boolean,
         storedContentHash: String
     ): VerificationResult {
-        val result = try {
-            val contact = contactDao.getByFingerprint(entry.keyFingerprint)
-            val localKeys = if (contact == null) {
+        val fallbackName = entry.signerName ?: (entry.keyFingerprint.take(16) + "...")
+        var contact: ContactEntity? = null
+        val localKeys = readStoredData(TAG, {
+            contact = contactDao.getByFingerprint(entry.keyFingerprint)
+            if (contact == null) {
                 keyDao.getAll().map {
                     SignerVerification.LocalKey(it.keyId, it.label, it.publicKeyDer)
                 }
             } else {
                 emptyList()
             }
+        }) {
+            return VerificationResult(
+                signerName = fallbackName,
+                role = entry.role.name,
+                timestamp = entry.timestamp,
+                status = if (contentHashMatches) VerificationStatus.NOT_CHECKED else VerificationStatus.FAILED
+            )
+        }
+        val result = try {
             SignerVerification.verify(
                 entry = entry,
                 storedContentHash = storedContentHash,
@@ -386,11 +401,8 @@ class VerifiedMediaViewerActivity : AppCompatActivity() {
                 localKeys = localKeys
             )
         } catch (e: Exception) {
-            Log.e(TAG, "Error verifying entry for ${entry.keyFingerprint}", e)
-            SignerVerification.Result(
-                SignerVerification.Status.FAILED,
-                entry.signerName ?: (entry.keyFingerprint.take(16) + "...")
-            )
+            Log.e(TAG, "Error verifying a signature: ${e.javaClass.simpleName}")
+            SignerVerification.Result(SignerVerification.Status.FAILED, fallbackName)
         }
         return VerificationResult(
             signerName = result.displayName,
@@ -421,16 +433,23 @@ class VerifiedMediaViewerActivity : AppCompatActivity() {
      * Populate the signer list container with colour-coded verification badges.
      *
      * Each row consists of:
-     * - A coloured circle indicator (green = verified, yellow = unknown, red = failed)
+     * - A coloured circle indicator (green = verified, yellow = unknown or not checked, red = failed)
      * - The signer name
      * - The signer role
      * - The signature timestamp
      *
      * A signer whose file-embedded name differs from the matched name gets a
-     * "Claims: <name>" line under its row.
+     * "Claims: <name>" line under its row. A signature that could not be
+     * checked says so on such a line and, unless another one failed, in the title.
      */
     private fun displayVerificationResults(results: List<VerificationResult>, totalSignatures: Int) {
-        binding.textVerificationTitle.text = getString(R.string.verified_viewer_signers, totalSignatures)
+        val notChecked = results.any { it.status == VerificationStatus.NOT_CHECKED } &&
+            results.none { it.status == VerificationStatus.FAILED }
+        binding.textVerificationTitle.text = if (notChecked) {
+            getString(R.string.signature_lookup_failed_header)
+        } else {
+            getString(R.string.verified_viewer_signers, totalSignatures)
+        }
         binding.signerListContainer.removeAllViews()
         binding.signerListContainer.visibility = View.VISIBLE
         binding.textNoSignatures.visibility = View.GONE
@@ -456,7 +475,8 @@ class VerifiedMediaViewerActivity : AppCompatActivity() {
             // Status indicator circle
             val indicatorColor = when (result.status) {
                 VerificationStatus.VERIFIED -> ContextCompat.getColor(this, R.color.security_verified)
-                VerificationStatus.UNKNOWN -> ContextCompat.getColor(this, R.color.security_warning)
+                VerificationStatus.UNKNOWN,
+                VerificationStatus.NOT_CHECKED -> ContextCompat.getColor(this, R.color.security_warning)
                 VerificationStatus.FAILED -> ContextCompat.getColor(this, R.color.security_danger)
             }
 
@@ -477,7 +497,7 @@ class VerifiedMediaViewerActivity : AppCompatActivity() {
             val statusIcon = TextView(this).apply {
                 text = when (result.status) {
                     VerificationStatus.VERIFIED -> "\u2713"
-                    VerificationStatus.UNKNOWN -> "?"
+                    VerificationStatus.UNKNOWN, VerificationStatus.NOT_CHECKED -> "?"
                     VerificationStatus.FAILED -> "\u2717"
                 }
                 setTextColor(indicatorColor)
@@ -533,9 +553,11 @@ class VerifiedMediaViewerActivity : AppCompatActivity() {
 
             // The name the file embeds is a claim, shown on its own line
             // under the badge row and never as the badge name.
-            result.claimedName?.let { claimed ->
-                val claimView = TextView(this).apply {
-                    text = getString(R.string.verified_viewer_claims, claimed)
+            val note = result.claimedName?.let { getString(R.string.verified_viewer_claims, it) }
+                ?: getString(R.string.signature_lookup_failed).takeIf { result.status == VerificationStatus.NOT_CHECKED }
+            note?.let {
+                val noteView = TextView(this).apply {
+                    text = it
                     setTextColor(onOverlayMuted)
                     textSize = 12f
                     setTypeface(null, Typeface.ITALIC)
@@ -547,7 +569,7 @@ class VerifiedMediaViewerActivity : AppCompatActivity() {
                     lp.bottomMargin = dpToPx(6)
                     layoutParams = lp
                 }
-                binding.signerListContainer.addView(claimView)
+                binding.signerListContainer.addView(noteView)
             }
         }
     }
@@ -585,7 +607,10 @@ class VerifiedMediaViewerActivity : AppCompatActivity() {
     // -------------------------------------------------------------------------
 
     private enum class VerificationStatus {
-        VERIFIED, UNKNOWN, FAILED
+        VERIFIED, UNKNOWN, FAILED,
+
+        /** The stored contacts or keys could not be read. */
+        NOT_CHECKED
     }
 
     private data class VerificationResult(

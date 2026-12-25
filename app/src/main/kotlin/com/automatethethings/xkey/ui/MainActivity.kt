@@ -121,6 +121,12 @@ class MainActivity : AppCompatActivity() {
     private var isAuthRequestActive = false
     private var isDeviceConnected = false
 
+    /** The count views that show a count that was read. */
+    private val shownCounts = mutableSetOf<TextView>()
+
+    /** Whether Recent Activity shows what was read. */
+    private var recentActivityShown = false
+
     // Required Bluetooth permissions based on SDK version
     private val requiredPermissions: Array<String>
         get() = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -736,43 +742,50 @@ class MainActivity : AppCompatActivity() {
     /**
      * Updates the certificate count display on the home screen card.
      */
-    private fun updateCertificateCount() {
+    private fun updateCertificateCount() = showCount(binding.textCertificateCount) {
+        val totalCount = certificateDao.countAll()
+        val expiredCount = certificateDao.countExpired()
+        when {
+            totalCount == 0 -> getString(R.string.certificate_count_zero)
+            expiredCount > 0 -> getString(R.string.certificate_count_with_expired, totalCount, expiredCount)
+            else -> getString(R.string.certificate_count, totalCount)
+        }
+    }
+
+    /**
+     * Shows in [view] the count [read] returns. If the read fails, the last
+     * count stays; without one the view says that it is not available.
+     */
+    private fun showCount(view: TextView, read: suspend () -> String) {
         lifecycleScope.launch {
-            val totalCount = certificateDao.countAll()
-            val expiredCount = certificateDao.countExpired()
-            binding.textCertificateCount.text = when {
-                totalCount == 0 -> getString(R.string.certificate_count_zero)
-                expiredCount > 0 -> getString(R.string.certificate_count_with_expired, totalCount, expiredCount)
-                else -> getString(R.string.certificate_count, totalCount)
+            val count = readStoredData("MainActivity", { read() }) {
+                if (view !in shownCounts) view.setText(R.string.home_count_unavailable)
+                return@launch
             }
+            shownCounts += view
+            view.text = count
         }
     }
 
     /**
      * Updates the OATH credential count display on the home screen card.
      */
-    private fun updateOathCount() {
-        lifecycleScope.launch {
-            val count = XKeyDatabase.getInstance(this@MainActivity).oathCredentialDao().count()
-            binding.textOathCount.text = when (count) {
-                0 -> getString(R.string.oath_card_description)
-                1 -> getString(R.string.oath_count_one)
-                else -> getString(R.string.oath_count, count)
-            }
+    private fun updateOathCount() = showCount(binding.textOathCount) {
+        when (val count = XKeyDatabase.getInstance(this).oathCredentialDao().count()) {
+            0 -> getString(R.string.oath_card_description)
+            1 -> getString(R.string.oath_count_one)
+            else -> getString(R.string.oath_count, count)
         }
     }
 
     /**
      * Updates the passkeys count display on the home screen card.
      */
-    private fun updatePasskeysCount() {
-        lifecycleScope.launch {
-            val count = XKeyDatabase.getInstance(this@MainActivity).keyDao().countByType("fido2")
-            binding.textPasskeysCount.text = when (count) {
-                0 -> getString(R.string.passkeys_card_description)
-                1 -> getString(R.string.passkeys_count_one)
-                else -> getString(R.string.passkeys_count, count)
-            }
+    private fun updatePasskeysCount() = showCount(binding.textPasskeysCount) {
+        when (val count = XKeyDatabase.getInstance(this).keyDao().countByType("fido2")) {
+            0 -> getString(R.string.passkeys_card_description)
+            1 -> getString(R.string.passkeys_count_one)
+            else -> getString(R.string.passkeys_count, count)
         }
     }
 
@@ -927,7 +940,8 @@ class MainActivity : AppCompatActivity() {
     /**
      * Shows the newest audit entries in the Audit Log card's Recent Activity
      * section; tapping the card opens the full audit screen. The relative
-     * times are recomputed once a minute while the activity is resumed.
+     * times are recomputed once a minute while the activity is resumed. If a
+     * read fails, the rows shown before stay.
      */
     private fun observeRecentActivity() {
         val database = XKeyDatabase.getInstance(this)
@@ -943,13 +957,18 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun renderRecentActivity(rows: List<RecentActivityRow>) {
+        if (RecentActivityRow.Unavailable !in rows) {
+            recentActivityShown = true
+        } else if (recentActivityShown) {
+            return
+        }
         val container = binding.layoutRecentActivityRows
         container.removeAllViews()
         val secondary = UIHelpers.resolveThemeColor(this, com.google.android.material.R.attr.colorOnSurfaceVariant)
         val error = UIHelpers.resolveThemeColor(this, androidx.appcompat.R.attr.colorError)
         rows.forEach { row ->
             when (row) {
-                is RecentActivityRow.Empty -> container.addView(TextView(this).apply {
+                is RecentActivityRow.Message -> container.addView(TextView(this).apply {
                     text = getString(row.messageRes)
                     textSize = 13f
                     setTextColor(secondary)

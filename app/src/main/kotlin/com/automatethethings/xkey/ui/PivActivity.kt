@@ -114,6 +114,7 @@ class PivActivity : AppCompatActivity() {
     private lateinit var rootLayout: FrameLayout
     private lateinit var contentLayout: LinearLayout
     private lateinit var summaryCard: MaterialCardView
+    private lateinit var listNotice: StoredListNotice
     private lateinit var totalCountText: TextView
     private lateinit var totalLabelText: TextView
     private lateinit var badgeContainer: LinearLayout
@@ -409,6 +410,7 @@ class PivActivity : AppCompatActivity() {
         cardContent.addView(badgeContainer)
         summaryCard.addView(cardContent)
         contentLayout.addView(summaryCard)
+        listNotice = StoredListNotice(contentLayout, summaryCard)
     }
 
     private fun buildEmptyState() {
@@ -576,7 +578,10 @@ class PivActivity : AppCompatActivity() {
         val db = XKeyDatabase.getInstance(this)
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
-                db.pivSlotDao().observeAll().collectLatest { entities ->
+                db.pivSlotDao().observeAll().catchUnread("PivActivity") {
+                    listNotice.onReadFailed()
+                }.collectLatest { entities ->
+                    listNotice.onRead()
                     updateSlotCards(entities)
                     updateSummaryCard(entities)
                 }

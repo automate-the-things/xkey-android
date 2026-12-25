@@ -1556,6 +1556,9 @@ class SettingsActivity : AppCompatActivity() {
             }
         }
 
+        // In place of the keys when they could not be read
+        val keysFailedText = storedDataFailedText(this)
+
         // Photo/Video toggles
         val signPhotosSwitch = MaterialSwitch(this).apply {
             text = getString(R.string.settings_media_signing_photos)
@@ -1582,6 +1585,7 @@ class SettingsActivity : AppCompatActivity() {
         contentPadding.addView(statusText)
         contentPadding.addView(keyLabel)
         contentPadding.addView(keySpinner)
+        contentPadding.addView(keysFailedText)
         contentPadding.addView(signPhotosSwitch)
         contentPadding.addView(signVideosSwitch)
 
@@ -1590,7 +1594,8 @@ class SettingsActivity : AppCompatActivity() {
             signPhotos = signPhotosSwitch,
             signVideos = signVideosSwitch,
             status = statusText,
-            config = listOf(keyLabel, keySpinner, signPhotosSwitch, signVideosSwitch)
+            config = listOf(keyLabel, keySpinner, signPhotosSwitch, signVideosSwitch),
+            keysFailed = keysFailedText
         )
 
         // Load initial settings and signing keys
@@ -1599,7 +1604,10 @@ class SettingsActivity : AppCompatActivity() {
             val settings = mediaSigningRepo.getSettings()
 
             // Populate key spinner with signing-type keys
-            val keys = keyDao.getAll()
+            val keys = readStoredData("SettingsActivity", { keyDao.getAll() }) {
+                mediaSigningViews?.showKeysUnread()
+                return@launch
+            }
             val signingKeys = mediaSigningKeys(keys)
             val keyNames = signingKeys.map { "${it.label.ifEmpty { it.keyId }} (${it.algorithm})" }
             val keyIds = signingKeys.map { it.keyId }
@@ -1678,12 +1686,22 @@ class SettingsActivity : AppCompatActivity() {
         val signPhotos: MaterialSwitch,
         val signVideos: MaterialSwitch,
         val status: TextView,
-        val config: List<View>
+        val config: List<View>,
+        val keysFailed: TextView
     ) {
+        private var keysUnread = false
+
         /** The key and the type switches show only while auto-sign is on. */
         fun showConfig(enabled: Boolean) {
             val visibility = if (enabled) View.VISIBLE else View.GONE
             config.forEach { it.visibility = visibility }
+            keysFailed.visibility = if (enabled && keysUnread) View.VISIBLE else View.GONE
+        }
+
+        /** The keys could not be read: says so while the key selection shows. */
+        fun showKeysUnread() {
+            keysUnread = true
+            showConfig(autoSign.isChecked)
         }
     }
 

@@ -76,6 +76,7 @@ class OathCredentialDetailActivity : AppCompatActivity() {
         )
     }
 
+    private lateinit var loadFailedText: TextView
     private lateinit var fieldsLayout: LinearLayout
     private lateinit var codeText: TextView
     private lateinit var timeLeftText: TextView
@@ -159,6 +160,8 @@ class OathCredentialDetailActivity : AppCompatActivity() {
         }
         scroll.addView(column)
         root.addView(scroll)
+        loadFailedText = storedDataFailedText(this)
+        column.addView(loadFailedText)
 
         // Code card: the code never wraps or ellipsizes; it shrinks to fit
         // when a narrow screen or a large font scale leaves too little room.
@@ -213,8 +216,20 @@ class OathCredentialDetailActivity : AppCompatActivity() {
         when (state) {
             OathCredentialDetailUiState.Loading -> Unit
             OathCredentialDetailUiState.Gone -> finish()
-            is OathCredentialDetailUiState.Shown -> show(state.details)
+            OathCredentialDetailUiState.Unread -> showUnread()
+            is OathCredentialDetailUiState.Shown -> {
+                loadFailedText.visibility = if (state.readFailed) android.view.View.VISIBLE else android.view.View.GONE
+                show(state.details)
+            }
         }
+    }
+
+    private fun showUnread() {
+        loadFailedText.visibility = android.view.View.VISIBLE
+        codeText.text = OathRepository.NO_CODE
+        codeText.contentDescription = getString(R.string.oath_code_unavailable)
+        copyButton.isEnabled = false
+        hintText.visibility = android.view.View.GONE
     }
 
     private fun show(d: OathCredentialDetails) {

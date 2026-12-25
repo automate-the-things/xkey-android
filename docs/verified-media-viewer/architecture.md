@@ -1,6 +1,6 @@
 # Verified media viewer architecture
 
-> **Status: REFERENCE** · Scope: how the media viewer finds signatures and judges each signer · Last verified: 2026-12-23
+> **Status: REFERENCE** · Scope: how the media viewer finds signatures and judges each signer · Last verified: 2026-12-25
 > How `VerifiedMediaViewerActivity` finds a file's signatures, checks each signer, and shows the result over the image or video.
 
 The viewer is `ui/VerifiedMediaViewerActivity.kt`. Gallery and file manager
@@ -34,8 +34,12 @@ sequenceDiagram
     VMA->>MH: contentHashMatchesUri(uri, contentHash, source)
     loop Each SignatureEntry
         VMA->>VMA: ContactDao.getByFingerprint(fp), or every KeyDao row when no contact
-        VMA->>SV: verify(entry, storedContentHash, contentHashMatches, contact, localKeys)
-        SV-->>VMA: Result(status, displayName, claimedName)
+        alt Contact and keys read
+            VMA->>SV: verify(entry, storedContentHash, contentHashMatches, contact, localKeys)
+            SV-->>VMA: Result(status, displayName, claimedName)
+        else The read failed
+            VMA->>VMA: Not checked, or failed when the content hash does not match
+        end
     end
     VMA-->>User: One row per signer on the overlay
     VMA->>VMA: AuditLogger.logFileVerified(name, signerCount, allVerified)
@@ -66,12 +70,13 @@ finds. `XmpMetadataHelper.readSignatureFromUri` covers the first two.
    looks next to the temp copy.
 
 With no block, or a block with no signatures, the overlay shows "No
-signatures found in this file". An exception anywhere in the check shows the
-same text.
+signatures found in this file". An exception while finding the block or
+hashing the file shows the same text.
 
 ## When a signer shows as verified
 
-`SignerVerification.verify` (in `media/`) decides each row. Verify in
+`SignerVerification.verify` (in `media/`) decides each row whose contact and
+keys could be read. Verify in
 [file operations](../file-operations/architecture.md) uses the same function.
 
 1. The stored content hash must match the file
@@ -90,18 +95,24 @@ same text.
    key ID equals the fingerprint, because the fingerprint comes from the file
    being checked.
 
-An exception while checking one entry marks that entry failed.
+When the stored contacts or keys cannot be read, `SignerVerification.verify`
+is not called for that entry. The signer is then not checked, which never
+counts as verified. If the content hash does not match either, the entry
+fails: a signature over other content fails whoever signed it.
+
+An exception in the signature check itself marks that entry failed.
 
 ## Where the row name comes from
 
-The name on a row comes from the key the signature was checked against, not
-from the file (`SignerVerification.Result.displayName`):
+The name of a checked signer comes from the key the signature was checked
+against, not from the file (`SignerVerification.Result.displayName`):
 
 | Case | Row name | Claim line |
 |---|---|---|
 | Verified or failed, contact matched | Contact name | Embedded name, if it differs |
 | Verified or failed, local key matched | Local key label | Embedded name, if it differs |
 | Unknown, or failed with no match | Embedded name, else the first 16 fingerprint characters and `...` | None |
+| Contacts or keys could not be read | Embedded name, else the first 16 fingerprint characters and `...` | None |
 
 A file signed by contact "Bob" that embeds signerName "Alice" shows a
 verified row for "Bob" with "Claims: Alice" under it

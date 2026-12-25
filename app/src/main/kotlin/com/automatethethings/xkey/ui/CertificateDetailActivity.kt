@@ -336,8 +336,12 @@ class CertificateDetailActivity : AppCompatActivity() {
 
     private fun loadCertificate(serialNumber: String) {
         lifecycleScope.launch {
-            val entity = withContext(Dispatchers.IO) {
-                certificateDao.getBySerial(serialNumber)
+            val entity = readStoredData(
+                "CertificateDetailActivity",
+                { withContext(Dispatchers.IO) { certificateDao.getBySerial(serialNumber) } }
+            ) {
+                showStoredDataFailed(contentLayout)
+                return@launch
             }
             if (entity == null) {
                 finish()
