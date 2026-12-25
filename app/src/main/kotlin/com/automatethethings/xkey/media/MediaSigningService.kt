@@ -175,7 +175,8 @@ internal class AutoSignQueue(
 
     /** The signing job for [uri] with its final outcome, or null when it is already claimed. */
     fun submit(uri: String, sign: suspend () -> Outcome): Deferred<Outcome>? {
-        val job = scope.async(start = CoroutineStart.LAZY) {
+        lateinit var job: Deferred<Outcome>
+        job = scope.async(start = CoroutineStart.LAZY) {
             var outcome = Outcome.RETRY
             try {
                 delay(delayMs)
@@ -188,7 +189,8 @@ internal class AutoSignQueue(
                 // may be waiting for this job to see what it threw.
                 onError(uri, e)
             } finally {
-                if (outcome != Outcome.DONE) claimed.remove(uri)
+                // Only its own claim: trim may have dropped it, and a newer job claimed the URI.
+                if (outcome != Outcome.DONE) claimed.remove(uri, job)
             }
             outcome
         }
