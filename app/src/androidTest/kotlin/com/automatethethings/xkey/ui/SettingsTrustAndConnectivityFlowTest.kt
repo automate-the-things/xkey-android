@@ -16,12 +16,15 @@ package com.automatethethings.xkey.ui
 
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.espresso.intent.Intents
 import androidx.test.espresso.intent.matcher.IntentMatchers.hasComponent
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.rule.GrantPermissionRule
 import com.automatethethings.xkey.R
+import com.automatethethings.xkey.media.MediaAccess
 import com.automatethethings.xkey.media.MediaSigningService
 import com.automatethethings.xkey.settings.MediaSigningSettingsData
 import com.automatethethings.xkey.settings.MediaSigningSettingsRepository
@@ -43,6 +46,7 @@ import org.junit.After
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 
@@ -62,6 +66,12 @@ import org.junit.runner.RunWith
  */
 @RunWith(AndroidJUnit4::class)
 class SettingsTrustAndConnectivityFlowTest {
+
+    /** Turning auto-sign on asks for these; granted already, no system dialog covers the screen. */
+    @get:Rule
+    val mediaPermissions: GrantPermissionRule = GrantPermissionRule.grant(
+        *MediaAccess.permissionsToRequest(Build.VERSION.SDK_INT, photos = true, videos = true)
+    )
 
     private lateinit var context: Context
     private lateinit var trustedComputingRepository: TrustedComputingSettingsRepository

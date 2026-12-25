@@ -93,7 +93,13 @@ class MediaSigningSettingsRepository(private val context: Context) {
      * When auto-signing was paused by the system, in epoch milliseconds: every
      * capture added since then may be unsigned. Null when it is not paused.
      */
-    suspend fun pausedSince(): Long? = dataStore.data.first()[KEY_PAUSED_SINCE]
+    suspend fun pausedSince(): Long? = pausedSinceFlow.first()
+
+    /** [pausedSince] and its changes. */
+    val pausedSinceFlow: Flow<Long?> = dataStore.data.map { it[KEY_PAUSED_SINCE] }
+
+    /** The time [setSignedUpTo] recorded, if there is one. */
+    suspend fun signedUpTo(): Long? = dataStore.data.first()[KEY_SIGNED_UP_TO]
 
     /**
      * Records that auto-signing is paused since [sinceMillis]; without one,

@@ -43,16 +43,20 @@ import com.automatethethings.xkey.crypto.KeystoreManager
 import com.automatethethings.xkey.settings.MediaSigningSettingsRepository
 import com.automatethethings.xkey.storage.XKeyDatabase
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import java.io.IOException
 import java.time.Instant
+import java.util.UUID
 
 /**
  * The content hash the automatic signer signs, kept apart from the service so
@@ -148,48 +152,62 @@ internal object AutoSignHash {
  * signature is written, so the burst starts one job: one signature, one
  * audit row, one writer on the file.
  *
- * The signing block returns [Outcome.DONE] when the capture is finished
- * with (signed, or a failure audited) and [Outcome.RETRY] when it was
- * skipped and a later event may try again; a skipped or throwing attempt
- * releases the claim.
+ * The signing block returns the [Outcome]; a block that throws gives
+ * [Outcome.RETRY]. Only [Outcome.DONE] keeps the claim.
  */
 internal class AutoSignQueue(
     private val scope: CoroutineScope,
     private val delayMs: Long,
     private val onError: (String, Throwable) -> Unit = { _, _ -> }
 ) {
-    enum class Outcome { DONE, RETRY }
+    enum class Outcome {
+        /** Signed, or a failure audited: later events are ignored. */
+        DONE,
 
-    private val claimed: MutableSet<String> =
-        java.util.Collections.newSetFromMap(java.util.concurrent.ConcurrentHashMap())
+        /** Nothing to sign now (switched off, or deleted): handled, but a later event is looked at again. */
+        SKIPPED,
 
-    /** The signing job for [uri], or null when it is already claimed. */
-    fun submit(uri: String, sign: suspend () -> Outcome): Job? {
-        if (!claimed.add(uri)) return null
-        trim()
-        return scope.launch {
+        /** Could not be signed yet: still unfinished. */
+        RETRY
+    }
+
+    private val claimed = java.util.concurrent.ConcurrentHashMap<String, Deferred<Outcome>>()
+
+    /** The signing job for [uri] with its final outcome, or null when it is already claimed. */
+    fun submit(uri: String, sign: suspend () -> Outcome): Deferred<Outcome>? {
+        val job = scope.async(start = CoroutineStart.LAZY) {
             var outcome = Outcome.RETRY
             try {
                 delay(delayMs)
                 outcome = sign()
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
-            } catch (e: Exception) {
-                onError(uri, e)
-            } catch (e: OutOfMemoryError) {
-                // Hashing is bounded, so this is a backstop: one capture
-                // that cannot be signed must not take the process down.
+            } catch (e: Throwable) {
+                // Errors too: hashing is bounded, but one capture that runs
+                // the heap out must not take the process down, and nobody
+                // may be waiting for this job to see what it threw.
                 onError(uri, e)
             } finally {
                 if (outcome != Outcome.DONE) claimed.remove(uri)
             }
+            outcome
         }
+        if (claimed.putIfAbsent(uri, job) != null) {
+            job.cancel()
+            return null
+        }
+        trim()
+        job.start()
+        return job
     }
 
-    /** Keeps the set bounded; it is unordered, so any half goes. */
+    /** The job that claimed [uri], running or done, if there is one. */
+    fun claim(uri: String): Deferred<Outcome>? = claimed[uri]
+
+    /** Keeps the claims bounded; they are unordered, so any half goes. */
     private fun trim() {
         if (claimed.size <= MAX_CLAIMED) return
-        val iterator = claimed.iterator()
+        val iterator = claimed.keys.iterator()
         repeat(MAX_CLAIMED / 2) { if (iterator.hasNext()) { iterator.next(); iterator.remove() } }
     }
 
@@ -207,7 +225,8 @@ internal class AutoSignQueue(
  * is then paused, not switched off: the time is kept in
  * [MediaSigningSettingsRepository], a notification says so, and once the
  * unlocked app is in the foreground again ([resumeIfPaused]) the service
- * starts and signs what it missed ([catchUp]).
+ * starts and signs what it missed ([catchUp]). The same happens when the
+ * process was killed and the service is just not running.
  */
 class MediaSigningService : Service() {
 
@@ -234,38 +253,97 @@ class MediaSigningService : Service() {
         /** Work that must outlive one service instance: recording a pause, and resuming. */
         private val processScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-        /** Starts signing; a start the system refuses leaves it paused. */
+        /** True while the service of this process is in the foreground, false in a new process. */
+        @Volatile
+        private var running = false
+
+        private const val EXTRA_START_ID = "com.automatethethings.xkey.media.START_ID"
+
+        /**
+         * One start that was requested and that [onStartCommand] has not
+         * answered. Its intent carries [id]. The stop belongs to this start
+         * alone, so one that never arrives stops no later one.
+         */
+        private class PendingStart {
+            val id: String = UUID.randomUUID().toString()
+
+            /** Switched off meanwhile: [onStartCommand] stops the service when this start arrives. */
+            var stop = false
+        }
+
+        private val pendingLock = Any()
+
+        /** The latest start that was requested, until it arrives or fails. */
+        private var pendingStart: PendingStart? = null
+
+        /** Starts signing; a start the system refuses leaves it paused since the last recorded progress. */
         fun start(context: Context) {
+            val start = PendingStart()
+            synchronized(pendingLock) { pendingStart = start }
+            var accepted = false
             try {
-                context.startForegroundService(Intent(context, MediaSigningService::class.java))
+                val intent = Intent(context, MediaSigningService::class.java).putExtra(EXTRA_START_ID, start.id)
+                accepted = context.startForegroundService(intent) != null
             } catch (e: IllegalStateException) {
                 if (!isRefusedStart(e)) throw e
                 Log.w(TAG, "Media signing service start refused")
-                recordPause(context, System.currentTimeMillis())
+                recordPause(context, null)
+            } finally {
+                // This start never arrives, so a stop must not wait for it.
+                if (!accepted && takeStop(start.id)) {
+                    context.stopService(Intent(context, MediaSigningService::class.java))
+                }
             }
         }
 
-        /** Stops signing because the user switched it off, and removes the paused notification. */
+        /**
+         * Stops signing because the user switched it off, and removes the
+         * paused notification. The system crashes the app when a service is
+         * stopped between a start and its arrival, so the stop is then left to
+         * [onStartCommand].
+         */
         fun stop(context: Context) {
-            context.stopService(Intent(context, MediaSigningService::class.java))
+            val left = synchronized(pendingLock) { pendingStart?.also { it.stop = true } != null }
+            if (!left) context.stopService(Intent(context, MediaSigningService::class.java))
             cancelPausedNotification(context)
         }
 
+        /** Start [id] arrived or failed: it is no longer pending. True when it was switched off meanwhile. */
+        private fun takeStop(id: String?): Boolean = synchronized(pendingLock) {
+            val start = pendingStart?.takeIf { it.id == id } ?: return false
+            pendingStart = null
+            start.stop
+        }
+
         /**
-         * Starts the service again when it is paused and still switched on.
-         * Called while the unlocked app is in the foreground, which is when
-         * the system allows the start and gives the service its time back.
+         * Starts the service again when it is switched on and either paused or
+         * not running: a process that was killed leaves no pause behind, and
+         * [catchUp] then goes on from the last recorded progress. Called while
+         * the unlocked app is in the foreground, which is when the system
+         * allows the start and gives the service its time back.
          */
         fun resumeIfPaused(context: Context) {
             val app = context.applicationContext
             processScope.launch {
                 try {
                     val repository = MediaSigningSettingsRepository(app)
-                    if (repository.pausedSince() != null && repository.getSettings().autoSignEnabled) start(app)
+                    if (!repository.getSettings().autoSignEnabled) return@launch
+                    if (running && repository.pausedSince() == null) return@launch
+                    start(app)
+                    // Switched off while the start was requested.
+                    if (!repository.getSettings().autoSignEnabled) stop(app)
                 } catch (e: IOException) {
                     Log.e(TAG, "Cannot read whether media signing is paused", e)
                 }
             }
+        }
+
+        /** Whether the user can see that signing is paused: notifications are on for the app and the channel. */
+        fun notificationsOn(context: Context): Boolean {
+            val manager = context.getSystemService(NotificationManager::class.java)
+            // A channel that does not exist yet is created switched on.
+            return manager.areNotificationsEnabled() &&
+                manager.getNotificationChannel(CHANNEL_ID)?.importance != NotificationManager.IMPORTANCE_NONE
         }
 
         /** The system refused a foreground start: from the background, or with the daily time used up. */
@@ -350,8 +428,25 @@ class MediaSigningService : Service() {
      */
     private val signingJobs = java.util.concurrent.ConcurrentHashMap<Job, Long>()
 
+    /** A capture that is not signed yet, and when it arrived first (epoch milliseconds). */
+    private class Unfinished(val type: CaptureType, val arrivedAt: Long)
+
+    /**
+     * The captures this instance could not sign yet, by item URI. Neither the
+     * recorded progress nor a pause passes the oldest of them
+     * ([handledUpTo]), and [catchUp] tries them again. Only
+     * [handleNewMedia] adds to it.
+     */
+    private val unfinished = java.util.concurrent.ConcurrentHashMap<Uri, Unfinished>()
+
     /** The running [catchUp], if any. */
     private var catchUpJob: Job? = null
+
+    /** The types [catchUp] listed to the end for the pause that began at [since]. */
+    private class Scan(val since: Long, val types: Set<CaptureType>)
+
+    @Volatile
+    private var lastScan: Scan? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -367,28 +462,28 @@ class MediaSigningService : Service() {
         } catch (e: IllegalStateException) {
             if (!isRefusedStart(e)) throw e
             Log.w(TAG, "Media signing service refused the foreground")
-            pauseSigning(
-                when {
-                    imageObserver != null -> handledUpTo()
-                    intent != null -> startedAt
-                    // Restarted by the system after the process was killed:
-                    // back to the last time known to be handled.
-                    else -> null
-                }
-            )
+            takeStop(intent?.getStringExtra(EXTRA_START_ID))
+            // An instance that was not observing knows of no capture, so back
+            // to the last recorded progress.
+            pauseSigning(if (imageObserver != null) pauseTime() else null)
             return START_NOT_STICKY
         }
+        if (takeStop(intent?.getStringExtra(EXTRA_START_ID))) {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        running = true
         cancelPausedNotification(this)
         // START_STICKY means this runs again on redelivery, and a second
-        // startService call reaches it too. Without releasing first, the
-        // previous observers stay registered and keep signing after onDestroy.
+        // startService call reaches it too. The wake lock is renewed; the
+        // observers stay registered, so no capture falls between two of them.
         releaseWakeLock()
-        unregisterObservers()
         acquireWakeLock()
-        registerObservers()
+        if (imageObserver == null) registerObservers()
         // After the observers, so no capture falls between the two.
         if (catchUpJob?.isActive != true) {
-            catchUpJob = serviceScope.launch { catchUp(startedAt, restarted = intent == null) }
+            catchUpJob = serviceScope.launch { catchUp(startedAt) }
         }
         Log.i(TAG, "Media signing service started")
         return START_STICKY
@@ -415,8 +510,14 @@ class MediaSigningService : Service() {
      */
     override fun onTimeout(startId: Int, fgsType: Int) {
         Log.w(TAG, "Media signing service reached its daily time limit")
-        pauseSigning(handledUpTo())
+        pauseSigning(pauseTime())
     }
+
+    /**
+     * The time a pause of this instance begins. Null, the recorded progress,
+     * while [catchUp] runs: it may not have recorded the earlier pause yet.
+     */
+    private fun pauseTime(): Long? = if (catchUpJob?.isActive == true) null else handledUpTo()
 
     /**
      * Stops this instance and leaves signing paused since [sinceMillis] (null:
@@ -424,6 +525,7 @@ class MediaSigningService : Service() {
      * flight are cancelled; [catchUp] finds their captures again.
      */
     private fun pauseSigning(sinceMillis: Long?) {
+        running = false
         unregisterObservers()
         releaseWakeLock()
         serviceScope.cancel()
@@ -434,16 +536,20 @@ class MediaSigningService : Service() {
 
     /**
      * The time up to which every capture was handled: before the oldest
-     * capture in flight other than [except], or now when there is none.
+     * capture that is in flight, other than [except], or unfinished; now
+     * when there is none.
      */
     private fun handledUpTo(except: Job? = null): Long {
         val now = System.currentTimeMillis()
-        val oldest = signingJobs.entries.filter { it.key !== except }.minOfOrNull { it.value } ?: now
-        return minOf(oldest, now) - EVENT_LAG_MS
+        // The jobs first: one that ends meanwhile is in the second list by then.
+        val inFlight = signingJobs.entries.filter { it.key !== except }.minOfOrNull { it.value } ?: now
+        val oldestUnfinished = unfinished.values.minOfOrNull { it.arrivedAt } ?: now
+        return minOf(inFlight, oldestUnfinished, now) - EVENT_LAG_MS
     }
 
     override fun onDestroy() {
         super.onDestroy()
+        running = false
         unregisterObservers()
         releaseWakeLock()
         // Cancelling the scope, not only the jobs in flight, means a change
@@ -461,12 +567,12 @@ class MediaSigningService : Service() {
 
         imageObserver = object : ContentObserver(handler) {
             override fun onChange(selfChange: Boolean, uri: Uri?) {
-                uri?.let { handleNewMedia(it, "image") }
+                uri?.let { handleNewMedia(it, CaptureType.PHOTO) }
             }
         }
         videoObserver = object : ContentObserver(handler) {
             override fun onChange(selfChange: Boolean, uri: Uri?) {
-                uri?.let { handleNewMedia(it, "video") }
+                uri?.let { handleNewMedia(it, CaptureType.VIDEO) }
             }
         }
 
@@ -489,13 +595,28 @@ class MediaSigningService : Service() {
         videoObserver = null
     }
 
-    /** Starts the signing job for [uri]; null when the capture is already claimed. */
-    private fun handleNewMedia(uri: Uri, mediaType: String): Job? {
+    /**
+     * Starts the signing job for [uri]; null when the capture is already
+     * claimed. Change events and [catchUp] both come through here, so this
+     * is where a capture becomes [unfinished] and where that ends.
+     */
+    private fun handleNewMedia(uri: Uri, type: CaptureType): Deferred<AutoSignQueue.Outcome>? {
         val arrivedAt = System.currentTimeMillis()
+        // MediaStore also notifies the bare collection URI, which is no
+        // capture and must not hold the progress back for ever.
+        val isItem = uri.lastPathSegment?.toLongOrNull() != null
         // Claimed here, before the delay, so a burst of events for one
         // capture starts one job (AutoSignQueue).
         val job = signingQueue.submit(uri.toString()) {
-            signNewMedia(uri, mediaType).also { if (it == AutoSignQueue.Outcome.DONE) recordProgress() }
+            // Until the outcome says otherwise, so one that throws stays
+            // unfinished. A repeated attempt keeps the first time.
+            if (isItem) unfinished.putIfAbsent(uri, Unfinished(type, arrivedAt))
+            signNewMedia(uri, type).also {
+                if (it != AutoSignQueue.Outcome.RETRY) {
+                    unfinished.remove(uri)
+                    recordProgress()
+                }
+            }
         } ?: return null
         signingJobs[job] = arrivedAt
         job.invokeOnCompletion { signingJobs.remove(job) }
@@ -515,23 +636,52 @@ class MediaSigningService : Service() {
     }
 
     /**
-     * Signs what was missed while signing was paused, then ends the pause.
-     * Each capture takes the same path as a change event. The pause stays
-     * recorded until all were handled, so a catch-up that is cut short or
-     * cannot read MediaStore runs again on the next start.
+     * Signs what was missed while signing was paused, or since the last
+     * recorded progress when the process died without a pause. Each capture
+     * takes the same path as a change event.
+     *
+     * The pause ends only when every type that is switched on was listed to
+     * the end, with full access, and no capture tried here is unfinished.
+     * Otherwise it stays recorded and the next start goes on. A start that
+     * finds the pause and the access unchanged since this instance listed
+     * them only tries the unfinished captures: change events cover the rest.
      */
-    private suspend fun catchUp(startedAt: Long, restarted: Boolean) {
+    private suspend fun catchUp(startedAt: Long) {
         try {
             val since = settingsRepository.pausedSince()
+                // Recorded as a pause first, so that a catch-up that is cut short is not forgotten.
+                ?: settingsRepository.signedUpTo()?.also { settingsRepository.pause(it) }
             if (since == null) {
-                // After a restart by the system, captures from before it may be unsigned.
-                if (!restarted) settingsRepository.setSignedUpTo(startedAt)
+                settingsRepository.setSignedUpTo(startedAt)
                 return
             }
-            catchUp(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, "image", since)
-            catchUp(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, "video", since)
+            val settings = settingsRepository.getSettings()
+            if (settings.signingKeyId?.let { signingKey(it) } == null) {
+                Log.w(TAG, "No signing key: missed media stays unsigned")
+                return
+            }
+            val readable = CaptureType.entries.filter {
+                it.isOn(settings) && MediaAccess.access(this, it) == MediaAccess.Level.FULL
+            }.toSet()
+            val tried = mutableSetOf<Uri>()
+            var scanned = lastScan?.takeIf { it.since == since }?.types.orEmpty() intersect readable
+            for (type in readable - scanned) {
+                if (signMissed(type, since, tried)) scanned = scanned + type
+                lastScan = Scan(since, scanned)
+            }
+            lastScan = Scan(since, scanned)
+            unfinished.values.removeAll { !it.type.isOn(settings) }
+            for (type in readable) {
+                signUnsigned(unfinished.filterValues { it.type == type }.keys - tried, type, tried)
+            }
+            val switchedOn = settingsRepository.getSettings().let { now -> CaptureType.entries.filter { it.isOn(now) } }
+            if (!scanned.containsAll(switchedOn) || tried.any(unfinished::containsKey)) {
+                Log.w(TAG, "Missed media is still unsigned")
+                return
+            }
             settingsRepository.clearPause(since)
-            settingsRepository.setSignedUpTo(startedAt)
+            // A capture that arrived meanwhile may still be unfinished.
+            settingsRepository.setSignedUpTo(minOf(startedAt, handledUpTo()))
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -539,19 +689,40 @@ class MediaSigningService : Service() {
         }
     }
 
-    private suspend fun catchUp(collection: Uri, mediaType: String, sinceMillis: Long) {
+    /**
+     * Signs every unsigned capture of [type] added since [sinceMillis].
+     * False when the type was switched off before the end.
+     */
+    private suspend fun signMissed(type: CaptureType, sinceMillis: Long, tried: MutableSet<Uri>): Boolean {
+        val collection = when (type) {
+            CaptureType.PHOTO -> MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+            CaptureType.VIDEO -> MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+        }
         var afterId = -1L
         while (true) {
+            if (!type.isOn(settingsRepository.getSettings())) return false
             val ids = missedIds(collection, sinceMillis, afterId)
-            for (batch in ids.chunked(CATCH_UP_PARALLEL)) {
-                batch.map { ContentUris.withAppendedId(collection, it) }
-                    .filterNot(::carriesSignature)
-                    .mapNotNull { handleNewMedia(it, mediaType) }
-                    .joinAll()
-            }
-            if (ids.size < CATCH_UP_PAGE) return
+            if (!signUnsigned(ids.map { ContentUris.withAppendedId(collection, it) }, type, tried)) return false
+            if (ids.size < CATCH_UP_PAGE) return true
             afterId = ids.last()
         }
+    }
+
+    /**
+     * Signs those of [uris] that carry no signature, adds them to [tried]
+     * and waits for their outcomes. False, with nothing opened any more,
+     * once [type] is switched off.
+     */
+    private suspend fun signUnsigned(uris: Collection<Uri>, type: CaptureType, tried: MutableSet<Uri>): Boolean {
+        for (batch in uris.chunked(CATCH_UP_PARALLEL)) {
+            if (!type.isOn(settingsRepository.getSettings())) return false
+            val (signed, unsigned) = batch.partition(::carriesSignature)
+            signed.forEach(unfinished::remove)
+            tried += unsigned
+            // A change event may have claimed one already: wait for that job.
+            unsigned.mapNotNull { handleNewMedia(it, type) ?: signingQueue.claim(it.toString()) }.awaitAll()
+        }
+        return true
     }
 
     /**
@@ -580,33 +751,38 @@ class MediaSigningService : Service() {
         }
     }
 
-    /** Whether the item at [uri] has a signature: embedded, in a sidecar, or in the private store. */
+    /**
+     * Whether the item at [uri] has a signature: embedded, in a sidecar, or
+     * in the private store. Signature data with an empty list is none.
+     */
     private fun carriesSignature(uri: Uri): Boolean = try {
-        getFilePathFromUri(uri)?.let(XmpMetadataHelper::readSignature) != null ||
-            XmpMetadataHelper.readSignatureFromUri(contentResolver, uri, contentResolver.getType(uri)) != null
+        fun ContentAuthenticityData?.isSigned() = this != null && signatures.isNotEmpty()
+        getFilePathFromUri(uri).path?.let(XmpMetadataHelper::readSignature).isSigned() ||
+            XmpMetadataHelper.readSignatureFromUri(contentResolver, uri, contentResolver.getType(uri)).isSigned()
     } catch (e: Exception) {
         // Unreadable is not signed; signing it reports what is wrong.
         Log.w(TAG, "Cannot check $uri for a signature: ${e.javaClass.simpleName}")
         false
     }
 
+    /** The database row of the key [keyId]. */
+    private suspend fun signingKey(keyId: String) = XKeyDatabase.getInstance(this).keyDao().getByKeyId(keyId)
+
     /**
-     * Signs one capture. [AutoSignQueue.Outcome.RETRY] when it was skipped
-     * (signing off, no key) or the content could not be read yet (a
-     * pending capture throws), so a later event may try again.
+     * Signs one capture. [AutoSignQueue.Outcome.SKIPPED] when its type is
+     * switched off or it was deleted; [AutoSignQueue.Outcome.RETRY] when
+     * there is no key or the content could not be read yet (a pending
+     * capture throws).
      */
-    private suspend fun signNewMedia(uri: Uri, mediaType: String): AutoSignQueue.Outcome {
+    private suspend fun signNewMedia(uri: Uri, type: CaptureType): AutoSignQueue.Outcome {
         val uriString = uri.toString()
         val settings = settingsRepository.getSettings()
-        if (!settings.autoSignEnabled) return AutoSignQueue.Outcome.RETRY
-        if (mediaType == "image" && !settings.signPhotos) return AutoSignQueue.Outcome.RETRY
-        if (mediaType == "video" && !settings.signVideos) return AutoSignQueue.Outcome.RETRY
+        if (!type.isOn(settings)) return AutoSignQueue.Outcome.SKIPPED
 
         val keyId = settings.signingKeyId ?: return AutoSignQueue.Outcome.RETRY
 
-        // Get key info from database
         val db = XKeyDatabase.getInstance(this@MediaSigningService)
-        val keyEntity = db.keyDao().getByKeyId(keyId) ?: run {
+        val keyEntity = signingKey(keyId) ?: run {
             Log.w(TAG, "Signing key not found: $keyId")
             return AutoSignQueue.Outcome.RETRY
         }
@@ -614,7 +790,12 @@ class MediaSigningService : Service() {
         // The path decides where the signature goes, and so which hash it
         // must carry; without one the content type decides, and a write
         // the app is refused goes to the private store.
-        val filePath = getFilePathFromUri(uri)
+        val row = getFilePathFromUri(uri)
+        // Without full access MediaStore hides rows that are there.
+        if (row.missing && MediaAccess.access(this, type) == MediaAccess.Level.FULL) {
+            return AutoSignQueue.Outcome.SKIPPED
+        }
+        val filePath = row.path
         val hashType = if (filePath != null) AutoSignHash.hashTypeForPath(filePath) else contentResolver.getType(uri)
         // A non-JPEG row with no path yet is retried once the row has its path.
         if (filePath == null && !MediaHasher.isJpeg(hashType)) return AutoSignQueue.Outcome.RETRY
@@ -663,7 +844,7 @@ class MediaSigningService : Service() {
         }
 
         AuditLogger.logMediaAutoSigned(keyId, keyEntity.label, uriString)
-        Log.i(TAG, "Auto-signed $mediaType ($where): $uri")
+        Log.i(TAG, "Auto-signed ${type.name.lowercase()} ($where): $uri")
         return AutoSignQueue.Outcome.DONE
     }
 
@@ -716,19 +897,22 @@ class MediaSigningService : Service() {
         }
     }
 
-    private fun getFilePathFromUri(uri: Uri): String? {
+    /** The file [path] of an item, if it has one; [missing] when MediaStore answered that there is no such item. */
+    private class MediaRow(val path: String?, val missing: Boolean = false)
+
+    private fun getFilePathFromUri(uri: Uri): MediaRow {
         // Query MediaStore for DATA column (file path)
         try {
             @Suppress("DEPRECATION")
             val projection = arrayOf(MediaStore.MediaColumns.DATA)
             contentResolver.query(uri, projection, null, null, null)?.use { cursor ->
-                if (cursor.moveToFirst()) {
-                    val columnIndex = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DATA)
-                    return cursor.getString(columnIndex)
-                }
+                if (!cursor.moveToFirst()) return MediaRow(path = null, missing = true)
+                val columnIndex = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DATA)
+                return MediaRow(cursor.getString(columnIndex))
             }
         } catch (_: Exception) {}
-        return null
+        // No answer says nothing about the item.
+        return MediaRow(path = null)
     }
 
     private fun buildNotification(): Notification {

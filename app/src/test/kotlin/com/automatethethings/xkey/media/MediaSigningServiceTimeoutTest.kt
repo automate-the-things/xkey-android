@@ -297,7 +297,10 @@ class MediaSigningServiceTimeoutTest {
     fun `the catch-up goes past its first page`() {
         startAndSettle()
         fixture.timeOut()
-        val signed = ContentAuthenticityData(contentHash = "00", signatures = emptyList())
+        val signed = ContentAuthenticityData(
+            contentHash = "00",
+            signatures = listOf(SignatureEntry("ab", "Other", "ES256", "AA==", "2026-01-01T00:00:00Z", SignerRole.CREATOR))
+        )
         repeat(200) { photo().let { XmpMetadataHelper.writeSignature(it.file.path, signed) } }
         val last = photo()
 
@@ -334,6 +337,200 @@ class MediaSigningServiceTimeoutTest {
         fixture.timeOut()
 
         assertEquals(first, fixture.pausedSince())
+    }
+
+    // -------------------------------------------------------------------------
+    // Captures that cannot be signed yet
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun `one unreadable capture keeps the pause and is signed once it becomes readable`() {
+        startAndSettle()
+        fixture.timeOut()
+        val captures = List(6) { photo() } + video()
+        val broken = captures[2].apply { readable = false }
+
+        startAndSettle()
+
+        (captures - broken).forEach(::assertSignedOnce)
+        fixture.assertUnsigned(broken)
+        assertNotNull("a capture is still unsigned", fixture.pausedSince())
+
+        // Nothing changed: the next start tries it again without listing MediaStore again.
+        startAndSettle()
+        assertNotNull(fixture.pausedSince())
+        assertEquals(1, MediaSigningServiceFixture.queries[IMAGES])
+        assertEquals(1, MediaSigningServiceFixture.queries[VIDEOS])
+
+        broken.readable = true
+        startAndSettle()
+
+        captures.forEach(::assertSignedOnce)
+        assertEquals(captures.size, fixture.signCalls.size)
+        assertNull("nothing is left", fixture.pausedSince())
+    }
+
+    @Test
+    fun `a pause reaches back to a capture that could not be signed`() {
+        startAndSettle()
+        val broken = photo().apply { readable = false }
+        fixture.deliver(broken.uri)
+        fixture.ageUnfinished(HOUR_MS)
+        // A repeated event keeps the first time.
+        fixture.deliver(broken.uri)
+        val later = photo()
+        fixture.deliver(later.uri)
+        assertSignedOnce(later)
+
+        fixture.timeOut()
+
+        assertTrue(
+            "the pause must cover the unsigned capture",
+            fixture.pausedSince()!! <= System.currentTimeMillis() - HOUR_MS
+        )
+        broken.readable = true
+        startAndSettle()
+        assertSignedOnce(broken)
+        assertSignedOnce(later)
+        assertNull(fixture.pausedSince())
+    }
+
+    @Test
+    fun `an event for the bare collection URI does not hold the progress back`() {
+        startAndSettle()
+        photo()
+        fixture.deliver(IMAGES)
+        fixture.ageUnfinished(HOUR_MS)
+
+        fixture.timeOut()
+
+        assertTrue(fixture.pausedSince()!! > System.currentTimeMillis() - HOUR_MS)
+    }
+
+    @Test
+    fun `the pause ends when the unreadable capture is deleted`() {
+        startAndSettle()
+        fixture.timeOut()
+        val broken = photo().apply { readable = false }
+        startAndSettle()
+        assertNotNull(fixture.pausedSince())
+
+        MediaSigningServiceFixture.captures.remove(broken.uri)
+        startAndSettle()
+
+        assertNull(fixture.pausedSince())
+        assertTrue(fixture.signCalls.isEmpty())
+    }
+
+    @Test
+    fun `an empty signature list in a sidecar or a JPEG is not a signature`() {
+        startAndSettle()
+        fixture.timeOut()
+        val none = ContentAuthenticityData(contentHash = "00", signatures = emptyList())
+        val captures = listOf(photo(), jpeg())
+        captures.forEach { XmpMetadataHelper.writeSignature(it.file.path, none) }
+
+        startAndSettle()
+
+        captures.forEach {
+            assertSignedOnce(it)
+            assertEquals(1, XmpMetadataHelper.readSignature(it.file.path)!!.signatures.size)
+        }
+        assertNull(fixture.pausedSince())
+    }
+
+    @Test
+    fun `a type that is switched off is neither listed nor opened`() {
+        XmpMetadataHelper.privateStore = PrivateSignatureStore(File(tempFolder.root, "private")).apply {
+            put(ContentAuthenticityData(contentHash = "ab".repeat(32), signatures = emptyList()))
+        }
+        try {
+            startAndSettle()
+            fixture.timeOut()
+            fixture.settings = fixture.settings.copy(signVideos = false)
+            val video = video()
+            val photo = photo()
+
+            startAndSettle()
+
+            assertSignedOnce(photo)
+            assertNull(MediaSigningServiceFixture.queries[VIDEOS])
+            assertNull(MediaSigningServiceFixture.queries[video.uri])
+            assertNull(MediaSigningServiceFixture.opens[video.uri])
+            assertNull("every type that is on was caught up", fixture.pausedSince())
+        } finally {
+            XmpMetadataHelper.privateStore = null
+        }
+    }
+
+    @Test
+    fun `without a signing key the pause stays and nothing is listed`() {
+        startAndSettle()
+        fixture.timeOut()
+        val photo = photo()
+        for (noKey in listOf(null, "deleted-key")) {
+            fixture.settings = fixture.settings.copy(signingKeyId = noKey)
+            startAndSettle()
+            assertNotNull(fixture.pausedSince())
+            assertNull(MediaSigningServiceFixture.queries[IMAGES])
+        }
+
+        fixture.settings = fixture.settings.copy(signingKeyId = MediaSigningServiceFixture.KEY_ID)
+        startAndSettle()
+
+        assertSignedOnce(photo)
+        assertNull(fixture.pausedSince())
+    }
+
+    // -------------------------------------------------------------------------
+    // Media access
+    // -------------------------------------------------------------------------
+
+    /** Pauses, limits the access, and checks that the pause ends only after the full grant. */
+    private fun assertPauseStaysUntilGranted(photos: Boolean, selected: Boolean) {
+        startAndSettle()
+        fixture.timeOut()
+        fixture.grantMedia(photos = photos, videos = false, selected = selected)
+        val photo = photo()
+        val video = video()
+
+        startAndSettle()
+
+        if (photos) assertSignedOnce(photo) else fixture.assertUnsigned(photo)
+        fixture.assertUnsigned(video)
+        assertNotNull("not every capture could be seen", fixture.pausedSince())
+        assertNull("a type without access is not listed", MediaSigningServiceFixture.queries[VIDEOS])
+
+        fixture.grantMedia(photos = true, videos = true)
+        startAndSettle()
+
+        assertSignedOnce(photo)
+        assertSignedOnce(video)
+        assertNull(fixture.pausedSince())
+    }
+
+    @Test
+    fun `without media access the pause stays until it is granted`() =
+        assertPauseStaysUntilGranted(photos = false, selected = false)
+
+    @Test
+    fun `with access to photos only the pause stays for the videos`() =
+        assertPauseStaysUntilGranted(photos = true, selected = false)
+
+    @Test
+    fun `access to selected items only is no access`() =
+        assertPauseStaysUntilGranted(photos = false, selected = true)
+
+    @Test
+    fun `a capture hidden for want of access is unfinished, not deleted`() {
+        startAndSettle()
+        fixture.grantMedia(photos = false, videos = false)
+        fixture.deliver(photo().uri)
+        fixture.ageUnfinished(HOUR_MS)
+
+        fixture.timeOut()
+
+        assertTrue(fixture.pausedSince()!! <= System.currentTimeMillis() - HOUR_MS)
     }
 
     // -------------------------------------------------------------------------
@@ -388,6 +585,136 @@ class MediaSigningServiceTimeoutTest {
         fixture.awaitPaused()
     }
 
+    /** The service dies after it recorded progress; a refusal by [refuse] must pause from there, not from now. */
+    private fun assertRefusalPausesFromProgress(refuse: () -> Unit) {
+        startAndSettle()
+        fixture.deliver(photo().uri)
+        fixture.destroy()
+        val died = System.currentTimeMillis()
+        // Longer than nothing, so a pause from now cannot pass.
+        Thread.sleep(20)
+
+        refuse()
+
+        assertTrue(fixture.awaitPaused() <= died)
+    }
+
+    @Test
+    fun `a refused startForegroundService pauses from the recorded progress`() = assertRefusalPausesFromProgress {
+        MediaSigningService.start(object : ContextWrapper(fixture.app) {
+            override fun getApplicationContext(): Context = fixture.app
+            override fun startForegroundService(service: Intent): ComponentName = throw refusal()
+        })
+    }
+
+    @Test
+    fun `a refused start with an intent pauses from the recorded progress`() = assertRefusalPausesFromProgress {
+        val restarted = fixture.create()
+        shadowOf(restarted).setThrowInStartForeground(refusal())
+        restarted.onStartCommand(Intent(), 0, 2)
+    }
+
+    // -------------------------------------------------------------------------
+    // Switching off before a start arrives
+    // -------------------------------------------------------------------------
+
+    /** Requests a start as the app does, and returns the intent the system would deliver. */
+    private fun requestStart(): Intent {
+        MediaSigningService.start(fixture.app)
+        return checkNotNull(shadowOf(fixture.app).nextStartedService) { "no start was requested" }
+    }
+
+    @Test
+    fun `a stop before the start arrives stops that start`() {
+        val requested = requestStart()
+
+        MediaSigningService.stop(fixture.app)
+        assertNull("the system crashes the app for this stop", shadowOf(fixture.app).nextStoppedService)
+        val service = fixture.create()
+        service.onStartCommand(requested, 0, 1)
+
+        assertTrue(shadowOf(service).isStoppedBySelf)
+        assertTrue(fixture.observers(MediaSigningServiceFixture.IMAGES).isEmpty())
+    }
+
+    @Test
+    fun `a start that never arrives leaves no stop for the next one`() {
+        requestStart()
+        MediaSigningService.stop(fixture.app)
+
+        val service = fixture.start()
+
+        assertFalse(shadowOf(service).isStoppedBySelf)
+        assertEquals(1, fixture.observers(MediaSigningServiceFixture.IMAGES).size)
+    }
+
+    @Test
+    fun `switched off and on again before the first start arrives, the service runs`() {
+        val first = requestStart()
+        MediaSigningService.stop(fixture.app)
+        val second = requestStart()
+
+        val service = fixture.create()
+        service.onStartCommand(first, 0, 1)
+        service.onStartCommand(second, 0, 2)
+
+        assertFalse(shadowOf(service).isStoppedBySelf)
+        assertEquals(1, fixture.observers(MediaSigningServiceFixture.IMAGES).size)
+    }
+
+    @Test
+    fun `an earlier start that arrives late does not take the stop of a later one`() {
+        val first = requestStart()
+        val second = requestStart()
+
+        val service = fixture.create()
+        service.onStartCommand(first, 0, 1)
+        MediaSigningService.stop(fixture.app)
+        assertNull("the second start is still pending", shadowOf(fixture.app).nextStoppedService)
+        service.onStartCommand(second, 0, 2)
+
+        assertTrue(shadowOf(service).isStoppedBySelf)
+    }
+
+    /** A start that [startForeground] answers without starting anything must not swallow a later stop. */
+    private fun assertStopReachesTheServiceAfter(startForeground: () -> ComponentName?) {
+        val failing = object : ContextWrapper(fixture.app) {
+            override fun getApplicationContext(): Context = fixture.app
+            override fun startForegroundService(service: Intent): ComponentName? = startForeground()
+        }
+        runCatching { MediaSigningService.start(failing) }
+
+        MediaSigningService.stop(fixture.app)
+
+        assertEquals(
+            ComponentName(fixture.app, MediaSigningService::class.java),
+            shadowOf(fixture.app).nextStoppedService?.component
+        )
+    }
+
+    @Test
+    fun `a stop after a start the system did not take stops the service`() = assertStopReachesTheServiceAfter { null }
+
+    @Test
+    fun `a stop after a start that threw stops the service`() =
+        assertStopReachesTheServiceAfter { throw SecurityException("not allowed") }
+
+    @Test
+    fun `a stop while the start is refused stops the service`() {
+        MediaSigningService.start(object : ContextWrapper(fixture.app) {
+            override fun getApplicationContext(): Context = fixture.app
+            override fun startForegroundService(service: Intent): ComponentName {
+                MediaSigningService.stop(fixture.app)
+                throw refusal()
+            }
+        })
+
+        assertEquals(
+            ComponentName(fixture.app, MediaSigningService::class.java),
+            shadowOf(fixture.app).nextStoppedService?.component
+        )
+    }
+
     // -------------------------------------------------------------------------
     // Resuming with the app
     // -------------------------------------------------------------------------
@@ -406,10 +733,40 @@ class MediaSigningServiceTimeoutTest {
     }
 
     @Test
-    fun `the app in the foreground starts nothing when signing is not paused`() {
+    fun `the app in the foreground starts nothing while the service runs`() {
+        startAndSettle()
+        assertNull(fixture.pausedSince())
+
         AppLock.machine.unlocked()
         bringAppToForeground()
+
         assertNull(requestedStart())
+    }
+
+    @Test
+    fun `the app in the foreground starts nothing when signing is switched off`() {
+        runBlocking { fixture.settingsStore.setAutoSignEnabled(false) }
+
+        AppLock.machine.unlocked()
+        bringAppToForeground()
+
+        assertNull(requestedStart())
+    }
+
+    @Test
+    fun `a service that died without a pause is started by the app and signs what it missed`() {
+        startAndSettle()
+        fixture.destroy()
+        val missed = photo()
+        assertNull("nothing recorded the death", fixture.pausedSince())
+
+        AppLock.machine.unlocked()
+        bringAppToForeground()
+        assertEquals(ComponentName(fixture.app, MediaSigningService::class.java), requestedStart())
+        startAndSettle()
+
+        assertSignedOnce(missed)
+        assertNull(fixture.pausedSince())
     }
 
     @Test
