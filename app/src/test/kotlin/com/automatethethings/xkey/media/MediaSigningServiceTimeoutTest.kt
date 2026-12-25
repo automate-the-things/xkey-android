@@ -62,6 +62,7 @@ class MediaSigningServiceTimeoutTest {
 
     private companion object {
         const val HOUR_MS = 60 * 60 * 1000L
+        const val TEN_MINUTES_MS = 10 * 60 * 1000L
     }
 
     @get:Rule
@@ -70,16 +71,24 @@ class MediaSigningServiceTimeoutTest {
     private lateinit var fixture: MediaSigningServiceFixture
     private var seed = 0
 
+    /** How far the service's clock is ahead of the system's. */
+    @Volatile
+    private var aheadMs = 0L
+
+    private fun now(): Long = System.currentTimeMillis() + aheadMs
+
     @Before
     fun setUp() {
         fixture = MediaSigningServiceFixture(tempFolder.newFolder("media"))
         fixture.setUp()
+        MediaSigningService.clock = ::now
     }
 
     @After
     fun tearDown() {
         AppLock.resetForTest()
         fixture.tearDown()
+        MediaSigningService.clock = System::currentTimeMillis
     }
 
     private fun startAndSettle() {
@@ -420,6 +429,91 @@ class MediaSigningServiceTimeoutTest {
 
         assertNull(fixture.pausedSince())
         assertTrue(fixture.signCalls.isEmpty())
+    }
+
+    /** A photo made at the service's time. */
+    private fun photoNow(): Capture = photo().apply { addedAt = now(); modifiedAt = addedAt }
+
+    /** A photo made at the service's time whose event arrives while MediaStore shows no row for it. */
+    private fun deliverHidden(): Capture = photoNow().also {
+        MediaSigningServiceFixture.captures.remove(it.uri)
+        fixture.deliver(it.uri)
+        fixture.assertUnsigned(it)
+    }
+
+    private fun signedUpTo(): Long = runBlocking { checkNotNull(fixture.settingsStore.signedUpTo()) }
+
+    /** A capture without a row at first becomes visible after [end] stopped the service. */
+    private fun assertHiddenCaptureIsSignedAfter(end: () -> Unit) {
+        startAndSettle()
+        aheadMs += TEN_MINUTES_MS
+        val hidden = deliverHidden()
+        aheadMs += TEN_MINUTES_MS
+        val later = photoNow()
+        fixture.deliver(later.uri)
+        assertSignedOnce(later)
+
+        end()
+        MediaSigningServiceFixture.captures[hidden.uri] = hidden
+        startAndSettle()
+
+        assertSignedOnce(hidden)
+        assertSignedOnce(later)
+        assertNull(fixture.pausedSince())
+    }
+
+    @Test
+    fun `a capture that becomes visible in a pause is signed`() =
+        assertHiddenCaptureIsSignedAfter { fixture.timeOut() }
+
+    @Test
+    fun `a capture that becomes visible after the process died is signed`() =
+        assertHiddenCaptureIsSignedAfter { fixture.destroy() }
+
+    @Test
+    fun `a capture that is still not visible in a catch-up is signed later`() =
+        assertHiddenCaptureIsSignedAfter {
+            startAndSettle()
+            assertNull("a capture without a row must not keep the pause", fixture.pausedSince())
+            fixture.destroy()
+        }
+
+    @Test
+    fun `a deleted capture holds the progress back for a bounded time and restarts nothing`() {
+        startAndSettle()
+        aheadMs += TEN_MINUTES_MS
+        deliverHidden()
+        val arrived = now()
+        aheadMs += TEN_MINUTES_MS
+        fixture.deliver(photoNow().uri)
+        assertTrue("it may still become visible", signedUpTo() <= arrived)
+
+        startAndSettle()
+        assertNull("it must not keep the pause", fixture.pausedSince())
+        assertTrue("it may still become visible", signedUpTo() <= arrived)
+        MediaSigningService.resumeIfPaused(fixture.app)
+        assertNull("nothing to resume", requestedStart())
+
+        aheadMs += MediaSigningService.MISSING_ROW_MS
+        fixture.deliver(photoNow().uri)
+        assertTrue("it counts as deleted", signedUpTo() > arrived)
+        fixture.timeOut()
+        assertTrue(fixture.pausedSince()!! > arrived)
+        startAndSettle()
+        assertNull(fixture.pausedSince())
+    }
+
+    @Test
+    fun `a capture that counted as deleted is signed when an event says it is there`() {
+        startAndSettle()
+        val hidden = deliverHidden()
+        aheadMs += MediaSigningService.MISSING_ROW_MS
+        fixture.deliver(hidden.uri)
+
+        MediaSigningServiceFixture.captures[hidden.uri] = hidden
+        fixture.deliver(hidden.uri)
+
+        assertSignedOnce(hidden)
     }
 
     @Test

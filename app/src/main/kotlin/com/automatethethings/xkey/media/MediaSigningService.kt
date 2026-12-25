@@ -252,6 +252,19 @@ class MediaSigningService : Service() {
          */
         private const val EVENT_LAG_MS = 30_000L
 
+        /**
+         * How long a capture without a visible row stays unfinished, from its
+         * first event; after that it counts as deleted. MediaStore hides a
+         * row while its owner still writes it, which no camera and no copy
+         * does for an hour once an event was sent. A longer bound would only
+         * make the next catch-up list more.
+         */
+        internal const val MISSING_ROW_MS = 60 * 60 * 1000L
+
+        /** The time every capture is measured with, in epoch milliseconds; a test sets it. */
+        @Volatile
+        internal var clock: () -> Long = System::currentTimeMillis
+
         /** Work that must outlive one service instance: recording a pause, and resuming. */
         private val processScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -431,13 +444,24 @@ class MediaSigningService : Service() {
     private val signingJobs = java.util.concurrent.ConcurrentHashMap<Job, Long>()
 
     /** A capture that is not signed yet, and when it arrived first (epoch milliseconds). */
-    private class Unfinished(val type: CaptureType, val arrivedAt: Long)
+    private class Unfinished(val type: CaptureType, val arrivedAt: Long) {
+
+        /**
+         * MediaStore showed no row for it when it was tried last, with full
+         * access to its type: its owner still writes it, or it was deleted.
+         */
+        @Volatile
+        var missing = false
+
+        /** Whether it is missing for so long at [now] that it counts as deleted. */
+        fun isDeleted(now: Long): Boolean = missing && now - arrivedAt >= MISSING_ROW_MS
+    }
 
     /**
      * The captures this instance could not sign yet, by item URI. Neither the
-     * recorded progress nor a pause passes the oldest of them
-     * ([handledUpTo]), and [catchUp] tries them again. Only
-     * [handleNewMedia] adds to it.
+     * recorded progress nor a pause passes the oldest of them that is not
+     * [Unfinished.isDeleted] ([handledUpTo]), and [catchUp] tries them again.
+     * Only [handleNewMedia] adds to it.
      */
     private val unfinished = java.util.concurrent.ConcurrentHashMap<Uri, Unfinished>()
 
@@ -458,7 +482,7 @@ class MediaSigningService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val startedAt = System.currentTimeMillis()
+        val startedAt = clock()
         try {
             enterForeground()
         } catch (e: IllegalStateException) {
@@ -542,10 +566,10 @@ class MediaSigningService : Service() {
      * when there is none.
      */
     private fun handledUpTo(except: Job? = null): Long {
-        val now = System.currentTimeMillis()
+        val now = clock()
         // The jobs first: one that ends meanwhile is in the second list by then.
         val inFlight = signingJobs.entries.filter { it.key !== except }.minOfOrNull { it.value } ?: now
-        val oldestUnfinished = unfinished.values.minOfOrNull { it.arrivedAt } ?: now
+        val oldestUnfinished = unfinished.values.filterNot { it.isDeleted(now) }.minOfOrNull { it.arrivedAt } ?: now
         return minOf(inFlight, oldestUnfinished, now) - EVENT_LAG_MS
     }
 
@@ -603,7 +627,7 @@ class MediaSigningService : Service() {
      * is where a capture becomes [unfinished] and where that ends.
      */
     private fun handleNewMedia(uri: Uri, type: CaptureType): Deferred<AutoSignQueue.Outcome>? {
-        val arrivedAt = System.currentTimeMillis()
+        val arrivedAt = clock()
         // MediaStore also notifies the bare collection URI, which is no
         // capture and must not hold the progress back for ever.
         val isItem = uri.lastPathSegment?.toLongOrNull() != null
@@ -612,8 +636,8 @@ class MediaSigningService : Service() {
         val job = signingQueue.submit(uri.toString()) {
             // Until the outcome says otherwise, so one that throws stays
             // unfinished. A repeated attempt keeps the first time.
-            if (isItem) unfinished.putIfAbsent(uri, Unfinished(type, arrivedAt))
-            signNewMedia(uri, type).also {
+            val capture = if (isItem) Unfinished(type, arrivedAt).let { unfinished.putIfAbsent(uri, it) ?: it } else null
+            signNewMedia(uri, type, capture).also {
                 if (it != AutoSignQueue.Outcome.RETRY) {
                     unfinished.remove(uri)
                     recordProgress()
@@ -643,7 +667,9 @@ class MediaSigningService : Service() {
      * takes the same path as a change event.
      *
      * The pause ends only when every type that is switched on was listed to
-     * the end, with full access, and no capture tried here is unfinished.
+     * the end, with full access, and no capture tried here is unfinished
+     * while its row is there. (One without a row may be deleted; only the
+     * recorded progress stays before it, see [handledUpTo].)
      * Otherwise it stays recorded and the next start goes on. A start that
      * finds the pause and the access unchanged since this instance listed
      * them only tries the unfinished captures: change events cover the rest.
@@ -683,7 +709,7 @@ class MediaSigningService : Service() {
                 signUnsigned(unfinished.filterValues { it.type == type }.keys - tried, type, onSince, tried)
             }
             val switchedOn = settingsRepository.getSettings().let { now -> CaptureType.entries.filter { it.isOn(now) } }
-            if (!scanned.containsAll(switchedOn) || tried.any(unfinished::containsKey)) {
+            if (!scanned.containsAll(switchedOn) || tried.any { unfinished[it]?.missing == false }) {
                 Log.w(TAG, "Missed media is still unsigned")
                 return
             }
@@ -822,11 +848,12 @@ class MediaSigningService : Service() {
 
     /**
      * Signs one capture. [AutoSignQueue.Outcome.SKIPPED] when its type is
-     * switched off or it was deleted; [AutoSignQueue.Outcome.RETRY] when
-     * there is no key or the content could not be read yet (a pending
-     * capture throws).
+     * switched off or it counts as deleted; [AutoSignQueue.Outcome.RETRY]
+     * when there is no key, its row is not visible yet or the content could
+     * not be read yet (a pending capture throws). [capture] is its entry in
+     * [unfinished], null for a URI that is no item.
      */
-    private suspend fun signNewMedia(uri: Uri, type: CaptureType): AutoSignQueue.Outcome {
+    private suspend fun signNewMedia(uri: Uri, type: CaptureType, capture: Unfinished?): AutoSignQueue.Outcome {
         val uriString = uri.toString()
         val settings = settingsRepository.getSettings()
         if (!type.isOn(settings)) return AutoSignQueue.Outcome.SKIPPED
@@ -843,9 +870,14 @@ class MediaSigningService : Service() {
         // must carry; without one the content type decides, and a write
         // the app is refused goes to the private store.
         val row = getFilePathFromUri(uri)
-        // Without full access MediaStore hides rows that are there.
-        if (row.missing && MediaAccess.access(this, type) == MediaAccess.Level.FULL) {
-            return AutoSignQueue.Outcome.SKIPPED
+        // Without full access MediaStore hides rows that are there. With it,
+        // it still hides one its owner is writing, so no row is no proof that
+        // the item was deleted until it has been missing for long.
+        val missing = row.missing && MediaAccess.access(this, type) == MediaAccess.Level.FULL
+        capture?.missing = missing
+        if (missing) {
+            return if (capture == null || capture.isDeleted(clock())) AutoSignQueue.Outcome.SKIPPED
+            else AutoSignQueue.Outcome.RETRY
         }
         val filePath = row.path
         val hashType = if (filePath != null) AutoSignHash.hashTypeForPath(filePath) else contentResolver.getType(uri)
