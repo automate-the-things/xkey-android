@@ -135,8 +135,9 @@ internal object VaultFiles {
      * The JSON object that is all of [file].
      *
      * @throws IOException if the file cannot be read or holds anything else,
-     *   or if an object in it, at any depth, names a field twice. The message
-     *   carries nothing of the content.
+     *   JSON that only a lenient parser takes included, or if an object in it,
+     *   at any depth, names a field twice. The message carries nothing of the
+     *   content.
      */
     fun readObject(file: Path): JSONObject =
         readValue(file) as? JSONObject ?: throw IOException("vault file is not a JSON object")
@@ -166,7 +167,7 @@ internal object VaultFiles {
             throw IOException("vault file is not JSON")
         }
         // Android's parser keeps the last value of a name that is there twice.
-        if (writtenNames(text) != keptNames(value)) throw IOException("vault file names a field twice")
+        if (strictNames(text) != keptNames(value)) throw IOException("vault file names a field twice")
         return value
     }
 
@@ -174,33 +175,55 @@ internal object VaultFiles {
      * How many field names [text], which a parser took, holds: one for each
      * `:` outside a string.
      *
-     * @throws IOException if there is anything outside the strings that is not
-     *   JSON. Android's parser also takes comments, `=` for `:`, and strings
-     *   without quotes or in single ones, which would make the count wrong.
+     * @throws IOException if [text] is not strict JSON. Android's parser also
+     *   takes comments, `=` for `:`, strings without quotes or in single ones,
+     *   any character after a backslash, control characters in strings, and
+     *   arrays with elements left out.
      */
-    private fun writtenNames(text: String): Int {
+    private fun strictNames(text: String): Int {
         var names = 0
         var at = 0
+        // The start of what came last, whitespace aside.
+        var last: Char? = null
         while (at < text.length) {
             val start = at++
-            when (text[start]) {
-                '"' -> {
-                    while (at < text.length && text[at] != '"') at += if (text[at] == '\\') 2 else 1
-                    at++
-                }
+            val char = text[start]
+            if (char in JSON_WHITESPACE) continue
+            when (char) {
+                '"' -> at = endOfString(text, at)
                 ':' -> names++
-                in JSON_PUNCTUATION, in JSON_WHITESPACE -> Unit
+                ',' -> if (last == null || last in "{[,:") throw notStrict()
+                ']', '}' -> if (last == ',') throw notStrict()
+                in JSON_PUNCTUATION -> Unit
                 else -> {
                     while (at < text.length && text[at] !in JSON_PUNCTUATION && text[at] !in JSON_WHITESPACE) at++
                     val literal = text.substring(start, at)
-                    if (literal !in JSON_LITERALS && !JSON_NUMBER.matches(literal)) {
-                        throw IOException("vault file is not strict JSON")
-                    }
+                    if (literal !in JSON_LITERALS && !JSON_NUMBER.matches(literal)) throw notStrict()
                 }
             }
+            last = char
         }
         return names
     }
+
+    /** The index after the closing quote of the string in [text] whose content starts at [from]. */
+    private fun endOfString(text: String, from: Int): Int {
+        var at = from
+        while (at < text.length) {
+            val char = text[at++]
+            if (char == '"') return at
+            if (char < ' ') throw notStrict()
+            if (char != '\\') continue
+            val escape = text.getOrNull(at++)
+            if (escape == null || escape !in JSON_ESCAPES) throw notStrict()
+            if (escape == 'u') {
+                repeat(4) { if (text.getOrNull(at++)?.let { it in JSON_HEX_DIGITS } != true) throw notStrict() }
+            }
+        }
+        throw notStrict()
+    }
+
+    private fun notStrict() = IOException("vault file is not strict JSON")
 
     /** How many fields the objects in [value] have, at every depth. */
     private fun keptNames(value: Any?): Int = when (value) {
@@ -211,6 +234,10 @@ internal object VaultFiles {
 
     private const val JSON_WHITESPACE = " \t\r\n"
     private const val JSON_PUNCTUATION = "{}[],:"
+
+    /** What may follow a backslash; four hex digits have to follow the `u`. */
+    private const val JSON_ESCAPES = "\"\\/bfnrtu"
+    private const val JSON_HEX_DIGITS = "0123456789abcdefABCDEF"
     private val JSON_LITERALS = setOf("true", "false", "null")
     private val JSON_NUMBER = Regex("""-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][-+]?[0-9]+)?""")
 }
