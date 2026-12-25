@@ -17,11 +17,9 @@ The sections below follow the status of each feature in [docs/SPEC.md](docs/SPEC
 
 ## Complete
 
-- **noise-pairing** — Noise-XX responder with the identity exchange, the JSON-RPC base methods and user approval of each pairing — [v0.1.12-alpha](../../releases/tag/v0.1.12-alpha) — done
 - **ble-transport** — GATT peripheral with 7-byte fragment framing — [v0.1.12-alpha](../../releases/tag/v0.1.12-alpha) — done
 - **usb-transport** — USB accessory (AOA) with 2-byte length framing — [#257](../../issues/257) — done
 - **tcp-pairing** — Loopback server on port 8444 behind a Settings toggle — [v0.1.12-alpha](../../releases/tag/v0.1.12-alpha) — done
-- **device-attestation** — A hardware-attested Device Attestation Key signs each pairing, and the device fingerprint is the SHA-256 of its public key — [#2](../../issues/2) — done
 - **hardware-backed-keys** — The `local.*` crypto methods on Android Keystore keys, StrongBox preferred — [#254](../../issues/254) — done
 - **ed25519-keys** — Ed25519 signing keys in Android Keystore from API 33 — [#390](../../issues/390) — done
 - **exportable-symmetric-keys** — Software-backed symmetric keys that may be shared or synced — [v0.1.12-alpha](../../releases/tag/v0.1.12-alpha) — done
@@ -33,7 +31,6 @@ The sections below follow the status of each feature in [docs/SPEC.md](docs/SPEC
 - **store-sync** — One `SyncEngine` for the trust store, OATH and passwords — [v0.1.12-alpha](../../releases/tag/v0.1.12-alpha) — done
 - **desktop-backup-store** — The phone holds a paired desktop's backups — [v0.1.12-alpha](../../releases/tag/v0.1.12-alpha) — done
 - **remote-key-access** — The phone uses xkmsd keys through the paired desktop with `remote.*` — [#256](../../issues/256) — done
-- **trust-store-bootstrap** — Fetches the platform CA bundle and verifies IDevID certificates — [#280](../../issues/280) — done
 - **certificate-authority** — A local CA that issues X.509 certificates by profile and tracks their lifecycle — [v0.1.12-alpha](../../releases/tag/v0.1.12-alpha) — done
 - **password-vault** — The phone's password store, synced with the desktop — [v0.1.12-alpha](../../releases/tag/v0.1.12-alpha) — done
 - **contacts** — Recipient public keys for encryption and signature verification — [v0.1.12-alpha](../../releases/tag/v0.1.12-alpha) — done
@@ -80,7 +77,9 @@ The sections below follow the status of each feature in [docs/SPEC.md](docs/SPEC
 
 ## Next
 
-None.
+- **noise-pairing** — The pairing channel becomes TLS 1.3 with pinned keys in place of Noise, with a dedicated hardware TLS key; minimum Android 10. [#706](https://github.com/automate-the-things/xkey-android/issues/706). [docs/noise-pairing/](docs/noise-pairing/)
+- **device-attestation** — The transcript binds to the TLS session, and a post-quantum key signs it beside the Device Attestation Key. [#706](https://github.com/automate-the-things/xkey-android/issues/706). [docs/device-attestation/](docs/device-attestation/)
+- **trust-store-bootstrap** — The Noise bootstrap method is removed; DANE, SPKI-pinned TLS and HTTPS stay. [#706](https://github.com/automate-the-things/xkey-android/issues/706). [docs/trust-store-bootstrap/](docs/trust-store-bootstrap/)
 
 ## Later
 
