@@ -655,6 +655,8 @@ class KeystoreManager(
      * @param subtitle Subtitle for the biometric prompt (e.g., relying party).
      * @param onTurn Called with the prompt's queue key on its turn, before it
      *   shows ([BiometricHelper.authenticate]); not called without a prompt.
+     * @param allowDeviceCredential Whether the prompt accepts the screen lock
+     *   (PIN, pattern, password) too, if the key allows it.
      * @return DER-encoded ECDSA signature.
      * @throws KeyNotFoundException if no key exists for the credential.
      * @throws SigningException if signing fails.
@@ -668,7 +670,8 @@ class KeystoreManager(
         biometricHelper: BiometricHelper,
         title: String = "xKey Authentication",
         subtitle: String = "Verify your identity to sign",
-        onTurn: (key: String) -> Unit = {}
+        onTurn: (key: String) -> Unit = {},
+        allowDeviceCredential: Boolean = false
     ): ByteArray {
         // The key of [kind] only (#255 review r3): a passkey the desktop made
         // through local.generateKey is a general key, one the FIDO2 RPCs made
@@ -706,7 +709,7 @@ class KeystoreManager(
         try {
             return signWithPrompt(
                 alias, privateKey, selectedPublicKeyDer, SIGNATURE_ALGORITHM, dataHash,
-                biometricHelper, title, subtitle, onTurn
+                biometricHelper, title, subtitle, onTurn, allowDeviceCredential
             )
         } catch (e: XKeyCryptoException) {
             // Re-throw our typed exceptions
@@ -741,6 +744,9 @@ class KeystoreManager(
      * [selectedPublicKeyDer], the one read with [privateKey] before the
      * prompt, all inside the alias's gate.
      *
+     * With [allowDeviceCredential] either prompt accepts the screen lock too,
+     * if the key allows it ([allowsScreenLock]).
+     *
      * @throws ApprovedKeyChangedException if [alias] no longer holds the selected key.
      */
     private suspend fun signWithPrompt(
@@ -752,10 +758,18 @@ class KeystoreManager(
         biometricHelper: BiometricHelper,
         title: String,
         subtitle: String,
-        onTurn: (key: String) -> Unit
+        onTurn: (key: String) -> Unit,
+        allowDeviceCredential: Boolean = false
     ): ByteArray {
+        val acceptScreenLock = allowDeviceCredential && allowsScreenLock(alias, privateKey)
+
         suspend fun authenticateThenSign(): ByteArray {
-            biometricHelper.authenticateWithoutCrypto(title = title, subtitle = subtitle, onTurn = onTurn)
+            biometricHelper.authenticateWithoutCrypto(
+                title = title,
+                subtitle = subtitle,
+                onTurn = onTurn,
+                allowDeviceCredential = acceptScreenLock
+            )
             return signApproved(alias, selectedPublicKeyDer, data, algorithm)
         }
 
@@ -774,11 +788,29 @@ class KeystoreManager(
             cryptoObject = BiometricPrompt.CryptoObject(signature),
             title = title,
             subtitle = subtitle,
-            onTurn = onTurn
+            onTurn = onTurn,
+            allowDeviceCredential = acceptScreenLock
         )
         signature.update(data)
         return signature.sign()
     }
+
+    /**
+     * True when the screen lock authorizes the key under [alias]. Keystore
+     * accepts only the authenticators the key was made with, so a prompt
+     * offers the screen lock for no other key. Android reports them from API
+     * 30; below it, or with an unreadable [KeyInfo], this is false.
+     */
+    private fun allowsScreenLock(alias: String, key: Key): Boolean = try {
+        hasKeyAuthenticationTypes() &&
+            keyInfoReader(alias, key).userAuthenticationType and KeyProperties.AUTH_DEVICE_CREDENTIAL != 0
+    } catch (e: Exception) {
+        false
+    }
+
+    /** True from API 30, where [KeyInfo] names the authenticators its key accepts. */
+    @ChecksSdkIntAtLeast(api = Build.VERSION_CODES.R)
+    private fun hasKeyAuthenticationTypes(): Boolean = sdkInt >= Build.VERSION_CODES.R
 
     /**
      * True when the key under [alias] authenticates for a time window

@@ -21,7 +21,6 @@ import android.security.keystore.UserNotAuthenticatedException
 import android.util.Log
 import com.automatethethings.xkey.testing.releaseMocks
 import io.mockk.coEvery
-import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkStatic
