@@ -3,7 +3,8 @@
 > **Status: REFERENCE** · Scope: how the enterprise policy is signed, delivered, pinned and applied, and what it locks · Last verified: 2026-12-24
 
 The phone side of the signed policy is built: the envelope check, the store,
-the three carriers, the locks and the TCP gate. Desktop work is named as such.
+the three carriers, the locks and the TCP gate. The envelope format is to change
+to a JWS. Desktop work is named as such.
 The [work items](#work-items) link each part to its SPEC.md row.
 
 ## Summary
@@ -43,7 +44,7 @@ repository, go-xkey.
 | U1 | usb-host-probe | desktop | phone side shipped; desktop side in [go-xkey issue 122](https://github.com/automate-the-things/go-xkey/issues/122) | A USB mode for the desktop conformance probe, and a udev rule for the AOA IDs |
 | U2 | usb-live-run | both | planned | Live AOA run on a dedicated test phone, results recorded in [usb-transport](../usb-transport/engineering.md) |
 | U3 | usb-desktop-scheme | desktop | in progress | A `usb://` scheme in the desktop CLI for the store methods |
-| E1 | signed-policy-envelope | both | phone side shipped; desktop side in [go-xkey issue 40](https://github.com/automate-the-things/go-xkey/issues/40) | The signed envelope format, pinning and anti-rollback, which the phone has; the desktop's sign and import commands |
+| E1 | signed-policy-envelope | both | in progress: the phone reads the four-member envelope today, and a JWS in compact form replaces it ([#695](https://github.com/automate-the-things/xkey-android/issues/695)); desktop side in [go-xkey issue 40](https://github.com/automate-the-things/go-xkey/issues/40) | The signed envelope format, pinning and anti-rollback, which the phone has; the desktop's sign and import commands |
 | E2 | policy-golden-fixture | both | phone side shipped; desktop side in [go-xkey issue 40](https://github.com/automate-the-things/go-xkey/issues/40) | One shared golden policy fixture parsed by a unit test on each side; the phone has the fixture and its test |
 | E3 | enterprise-policy-store | xkey-android | shipped | Verify, pin, enforce the serial, apply the locks, locked UI states, audit |
 | E4 | policy-carriers | xkey-android | shipped | Managed configuration and user import (file or QR) |

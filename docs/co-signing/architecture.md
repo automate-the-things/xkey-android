@@ -109,8 +109,9 @@ Things that follow from the code:
 same handler, behind the gates that apply to every method there. The handler
 applies these rules:
 
-1. **Paired peer.** The session must belong to a paired peer. Otherwise the
-   answer is `OPERATION_DENIED`.
+1. **Paired peer.** A request that carries params must come from a paired peer.
+   Otherwise the answer is `OPERATION_DENIED`. A request with no params gets
+   `INVALID_PARAMS` before this check.
 2. **Whole digest.** `hashAlgorithm` must be `SHA-256`, `SHA-384` or
    `SHA-512` (any case), and `hash` must decode to exactly that digest length:
    32, 48 or 64 bytes. A truncated or padded value is refused.
