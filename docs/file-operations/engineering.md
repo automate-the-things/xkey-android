@@ -117,8 +117,8 @@ The header is the first of these that applies:
 | Verification complete | No failures and every signer checked, but at least one unknown signer |
 
 The name is the matched contact's name or local key's label. With no match, or
-when the contacts or keys could not be read, it is the `signerName` from the file, or the first 16 characters of the
-fingerprint followed by `...`.
+when the contacts or keys could not be read, it is the `signerName` from the
+file, or the first 16 characters of the fingerprint followed by `...`.
 
 ## Encrypt and decrypt
 
