@@ -1,6 +1,6 @@
 # xkey-android roadmap
 
-> **Status: REFERENCE** · Scope: every feature, grouped by its status · Last verified: 2026-12-24
+> **Status: REFERENCE** · Scope: every feature, grouped by its status · Last verified: 2026-12-25
 > Every item names its feature in [docs/SPEC.md](docs/SPEC.md), and the two agree.
 
 ## Mission
@@ -77,8 +77,8 @@ The sections below follow the status of each feature in [docs/SPEC.md](docs/SPEC
 
 ## Next
 
-- **noise-pairing** — The pairing channel becomes TLS 1.3 with pinned keys in place of Noise, with a dedicated hardware TLS key; minimum Android 10. [#706](https://github.com/automate-the-things/xkey-android/issues/706). [docs/noise-pairing/](docs/noise-pairing/)
-- **device-attestation** — The transcript binds to the TLS session, and a post-quantum key signs it beside the Device Attestation Key. [#706](https://github.com/automate-the-things/xkey-android/issues/706). [docs/device-attestation/](docs/device-attestation/)
+- **noise-pairing** — The pairing channel becomes TLS 1.3 with pinned keys in place of Noise, with a dedicated hardware TLS key; minimum Android 12, for the TLS exporter. [#706](https://github.com/automate-the-things/xkey-android/issues/706). [docs/noise-pairing/](docs/noise-pairing/)
+- **device-attestation** — The transcript binds to the TLS session and the Device Attestation Key signs it; the phone's ML-DSA key is proven on the same connection by an RFC 9261 exported authenticator. [#706](https://github.com/automate-the-things/xkey-android/issues/706). [docs/device-attestation/](docs/device-attestation/)
 - **trust-store-bootstrap** — The Noise bootstrap method is removed; DANE, SPKI-pinned TLS and HTTPS stay. [#706](https://github.com/automate-the-things/xkey-android/issues/706). [docs/trust-store-bootstrap/](docs/trust-store-bootstrap/)
 
 ## Later
