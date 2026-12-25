@@ -1695,7 +1695,7 @@ class TrustStoreActivity : AppCompatActivity() {
         content.addView(installButton)
         content.addView(deleteButton)
 
-        bottomSheet.setContentView(content)
+        bottomSheet.setContentView(NestedScrollView(this).apply { addView(content) })
         bottomSheet.show()
     }
 
