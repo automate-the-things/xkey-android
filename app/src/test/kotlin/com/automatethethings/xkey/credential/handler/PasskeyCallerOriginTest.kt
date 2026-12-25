@@ -127,7 +127,7 @@ class PasskeyCallerOriginTest {
 
         assertTrue("got $result", result.exceptionOrNull() is CredentialAssertionException)
         coVerify(exactly = 0) { keystoreManager.signWithoutBiometric(any(), any(), any()) }
-        coVerify(exactly = 0) { keystoreManager.sign(any(), any(), any(), any(), any(), any(), any()) }
+        coVerify(exactly = 0) { keystoreManager.sign(any(), any(), any(), any(), any(), any(), any(), any()) }
     }
 
     @Test

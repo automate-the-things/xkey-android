@@ -262,7 +262,7 @@ class PasskeyScreenLockTest {
         assertEquals(listOf("GetCredentialHandler.kt"), asking)
     }
 
-    /** The argument list of each call of a function named `sign` or `signWithPrompt` outside KeystoreManager's own. */
+    /** The argument list of each call of a function named `sign` in [text]. */
     private fun signCalls(text: String): List<String> =
         Regex("""(?<!fun )\bsign\(""").findAll(text).map { call ->
             var depth = 1
