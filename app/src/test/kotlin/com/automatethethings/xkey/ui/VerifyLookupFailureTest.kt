@@ -33,6 +33,7 @@ import com.automatethethings.xkey.media.SignatureVerifier
 import com.automatethethings.xkey.media.SignerVerification
 import com.automatethethings.xkey.media.XmpMetadataHelper
 import com.automatethethings.xkey.storage.entity.ContactEntity
+import com.automatethethings.xkey.testing.ReleaseMocks
 import io.mockk.every
 import io.mockk.mockkObject
 import kotlinx.coroutines.runBlocking
@@ -40,6 +41,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.ParameterizedRobolectricTestRunner
@@ -57,6 +59,9 @@ import java.util.concurrent.CopyOnWriteArrayList
 
 /** A signed file, its signers, and what the audit log says about each check. */
 abstract class VerifyTestBase : LoadFailureTestBase() {
+
+    @get:Rule
+    val releaseMocks = ReleaseMocks()
 
     protected val media = "the signed content".toByteArray()
     protected val contentHash = MediaHasher.hashBytes(media)
