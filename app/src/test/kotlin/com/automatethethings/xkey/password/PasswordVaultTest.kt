@@ -34,6 +34,8 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
 import java.io.IOException
+import java.nio.file.Files
+import java.nio.file.attribute.BasicFileAttributes
 import java.security.MessageDigest
 import java.util.Base64
 import java.util.Collections
@@ -434,6 +436,77 @@ class PasswordVaultTest {
         file.writeText(JSONArray().put(whole).toString())
         vault.unlock(right)
         assertTrue(vault.isUnlocked())
+    }
+
+    @Test
+    fun `a factor added again after a failed sync is stored once and synced`() = runTest {
+        val dir = File(tmp.root, "vault")
+        val syncs = mutableListOf<File>()
+        var failing: File? = dir
+        val store = FilePasswordVaultFactorStore(dir) { path ->
+            if (path.toFile() == failing) {
+                failing = null
+                throw IOException("no sync")
+            }
+            syncs += path.toFile()
+        }
+        fun inode() = Files.readAttributes(File(dir, "factors.json").toPath(), BasicFileAttributes::class.java).fileKey()
+
+        val error = runCatching { store.add(record("factor-1")) }.exceptionOrNull()
+        assertEquals("no sync", (error as? IOException)?.message)
+        val stored = inode()
+
+        syncs.clear()
+        store.add(record("factor-1"))
+        assertEquals(listOf("factor-1"), store.list().map { it.id })
+        assertEquals(listOf(tmp.root, dir), syncs)
+        assertEquals("nothing is written", stored, inode())
+
+        store.add(record("factor-2"))
+        assertEquals(listOf("factor-1", "factor-2"), store.list().map { it.id })
+    }
+
+    @Test
+    fun `another factor under a stored id is refused and changes nothing`() = runTest {
+        val dir = tmp.newFolder("vault")
+        val store = FilePasswordVaultFactorStore(dir)
+        fun factor(
+            label: String? = "laptop",
+            createdAt: Long = 5,
+            salt: ByteArray = ByteArray(16),
+            verifier: ByteArray = ByteArray(32)
+        ) = PasswordVaultFactorRecord("factor-1", "passphrase", label, createdAt, salt, verifier)
+        store.add(factor())
+        val before = File(dir, "factors.json").readBytes()
+
+        for ((what, other) in listOf(
+            "verifier" to factor(verifier = ByteArray(32) { 1 }),
+            "salt" to factor(salt = ByteArray(16) { 1 }),
+            "label" to factor(label = "phone"),
+            "no label" to factor(label = null),
+            "created_at" to factor(createdAt = 6)
+        )) {
+            val error = runCatching { store.add(other) }.exceptionOrNull()
+            assertTrue("$what: $error", error is IOException)
+            assertFalse(what, listOf("factor-1", "laptop", "phone").any { it in error?.message.orEmpty() })
+            assertArrayEquals(what, before, File(dir, "factors.json").readBytes())
+        }
+        store.add(factor())
+        assertArrayEquals(before, File(dir, "factors.json").readBytes())
+    }
+
+    @Test
+    fun `a file that holds a factor twice still loads, and the factor is not added again`() = runTest {
+        val dir = tmp.newFolder("vault")
+        val file = File(dir, "factors.json")
+        val store = FilePasswordVaultFactorStore(dir)
+        store.add(record("factor-1"))
+        val stored = JSONArray(file.readText()).getJSONObject(0)
+        file.writeText(JSONArray().put(stored).put(stored).toString())
+
+        assertEquals(listOf("factor-1", "factor-1"), store.list().map { it.id })
+        store.add(record("factor-1"))
+        assertEquals(2, store.list().size)
     }
 
     @Test

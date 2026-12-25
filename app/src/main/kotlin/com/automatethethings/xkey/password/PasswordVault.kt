@@ -148,12 +148,14 @@ interface PasswordVaultFactorStore {
     suspend fun list(): List<PasswordVaultFactorRecord>
 
     /**
-     * Appends an enrolled factor.
+     * Appends an enrolled factor. If [record] is stored already, this only
+     * makes it durable.
      *
      * @throws PasswordVaultFactorsUnreadableException if the stored factors cannot be read; nothing is added.
-     * @throws IOException if [record] may not be durable. It can already be
-     *   stored, so the vault can be initialized, and a second call stores
-     *   another factor: [list] the factors before trying again.
+     * @throws IOException if [record] may not be durable, or if another factor
+     *   is stored under its id; then nothing is added. After a failure
+     *   [record] can already be stored, so the vault can be initialized.
+     *   Calling again with the same record is safe.
      */
     suspend fun add(record: PasswordVaultFactorRecord)
 }
@@ -195,17 +197,29 @@ class FilePasswordVaultFactorStore(
     }
 
     /**
-     * Adds [record] to the stored ones.
+     * Adds [record] to the stored ones. If it is among them already, the file
+     * stays as it is and only the directories are synced.
      *
      * @throws PasswordVaultFactorsUnreadableException if those cannot be read; the file stays as it is.
-     * @throws IOException if the new list may not be durable. The old one
-     *   stays, unless only the last sync failed: then the new one is in place,
-     *   so the vault can be initialized, and a second call stores another
-     *   factor. [list] the factors before trying again.
+     * @throws IOException if another factor is stored under the id of
+     *   [record]; the file stays as it is. Also if the new list may not be
+     *   durable: the old one stays, unless only the last sync failed. Then the
+     *   new one is in place, so the vault can be initialized. Calling again
+     *   with the same record is safe.
      */
     override suspend fun add(record: PasswordVaultFactorRecord) {
-        val records = list() + record
+        val stored = list()
+        val sameId = stored.filter { it.id == record.id }
+        if (sameId.any { !sameContent(it, record) }) {
+            throw IOException("vault factor record: another factor is stored under its id")
+        }
         withContext(Dispatchers.IO) {
+            if (sameId.isNotEmpty()) {
+                VaultFiles.createDirectories(directory, outermost = directory, syncDirectory)
+                syncDirectory(directory)
+                return@withContext
+            }
+            val records = stored + record
             val array = JSONArray()
             records.forEach { r ->
                 array.put(
@@ -228,6 +242,14 @@ class FilePasswordVaultFactorStore(
             )
         }
     }
+
+    /** Whether two records of one id are the same factor. */
+    private fun sameContent(a: PasswordVaultFactorRecord, b: PasswordVaultFactorRecord) =
+        a.factor == b.factor &&
+            a.label == b.label &&
+            a.createdAt == b.createdAt &&
+            a.salt.contentEquals(b.salt) &&
+            a.verifier.contentEquals(b.verifier)
 
     /** A damaged field makes the file unreadable: a later unlock would take it for a wrong passphrase. */
     private fun read(json: JSONObject) = PasswordVaultFactorRecord(
