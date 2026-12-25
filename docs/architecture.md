@@ -87,6 +87,7 @@ graph TB
         DB[(XKeyDatabase v16)]
         DS[DataStore Repositories]
         ESP[EncryptedSharedPreferences]
+        SP[SharedPreferences]
     end
 
     Application --> Service

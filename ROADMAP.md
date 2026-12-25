@@ -26,7 +26,6 @@ The sections below follow the status of each feature in [docs/SPEC.md](docs/SPEC
 - **ed25519-keys** — Ed25519 signing keys in Android Keystore from API 33 — [#390](../../issues/390) — done
 - **exportable-symmetric-keys** — Software-backed symmetric keys that may be shared or synced — [v0.1.12-alpha](../../releases/tag/v0.1.12-alpha) — done
 - **key-sharing** — Sharing policies per key and per peer — [#255](../../issues/255) — done
-- **user-verification** — Biometric authentication mode, user-verification policy and session duration — [v0.1.12-alpha](../../releases/tag/v0.1.12-alpha) — done
 - **pin** — The `local.pin*` methods over every transport — [v0.1.12-alpha](../../releases/tag/v0.1.12-alpha) — done
 - **piv** — PIV slots through `local.piv*` on the phone and `remote.piv*` on the desktop — [v0.1.12-alpha](../../releases/tag/v0.1.12-alpha) — done
 - **oath** — The `local.oath*` methods, with TOTP codes that match the desktop's — [v0.1.12-alpha](../../releases/tag/v0.1.12-alpha) — done
@@ -46,7 +45,6 @@ The sections below follow the status of each feature in [docs/SPEC.md](docs/SPEC
 - **release-signing** — Release builds signed with credentials held outside version control — [v0.1.12-alpha](../../releases/tag/v0.1.12-alpha) — done
 - **remote-backup-password** — The phone sends the password that remote backup create and restore require — [#11](../../issues/11) — done
 - **phone-initiated-pairing** — The phone answers `local.attestDevice` on sessions it opens and shows the pairing SAS — [#14](../../issues/14) — done
-- **request-generation-echo** — Pairing responses echo the generation of their request — [#10](../../issues/10) — done
 - **fido2-built-in-uv** — `local.verifyUser`, a biometric-gated user verification for the desktop authenticator — [#13](../../issues/13) — done
 - **protected-memory** — Noise keys are zeroed after use, as best-effort hygiene on the managed heap — [#6](../../issues/6) — done
 - **key-algorithm-parity** — RSA 3072 and 4096, P-521, AES-192 and HMAC-SHA384 keys, on a par with the desktop — [#333](../../issues/333) — done
@@ -66,6 +64,8 @@ The sections below follow the status of each feature in [docs/SPEC.md](docs/SPEC
 
 ## Now
 
+- **user-verification** — Biometric authentication mode, user-verification policy and session duration; a setting for the session duration is left — [v0.1.12-alpha](../../releases/tag/v0.1.12-alpha) — open
+- **request-generation-echo** — Pairing responses echo the generation of their request; the reply to a Bluetooth message that could not be processed is left — [#10](../../issues/10) — open
 - **signed-policy-envelope** — The policy file becomes a JWS (RFC 7515), which replaces the envelope parser and the canonicalizer; the desktop side is [go-xkey issue 40](https://github.com/automate-the-things/go-xkey/issues/40) — [#695](https://github.com/automate-the-things/xkey-android/issues/695) — open
 - **argon2-bouncycastle** — PIN and password-vault key derivation run Argon2 through Bouncy Castle, with output byte-identical to Signal's Argon2 library — [#648](../../issues/648) — blocked: device timings are not measured
 - **fido2-phone-backend** — Passkeys on the phone for `xkey fido2 --backend phone`, over the paired session and CTAP2 over BLE — [#281](../../issues/281) — blocked: needs a device check against a CTAP2 BLE client and the desktop command

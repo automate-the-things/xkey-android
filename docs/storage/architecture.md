@@ -1,9 +1,10 @@
 # Storage architecture
 
-> **Status: REFERENCE** · Scope: what the app stores and where: the Room schema and its migrations, the DataStore files and the encrypted preference files · Last verified: 2026-12-24
+> **Status: REFERENCE** · Scope: what the app stores and where: the Room schema and its migrations, the DataStore files, the encrypted preference files and the ordinary preference files · Last verified: 2026-12-24
 
 The app keeps its data in a Room database, in Jetpack DataStore files for
-settings, and in EncryptedSharedPreferences files. Private keys are not here:
+settings, in EncryptedSharedPreferences files, and in ordinary
+SharedPreferences files, which the app does not encrypt. Private keys are not here:
 [Hardware-backed keys](../hardware-backed-keys/architecture.md) says where each
 key lives. The [app architecture](../architecture.md) shows how the storage
 layer fits with the rest of the app.
@@ -340,6 +341,17 @@ Settings are kept in Jetpack DataStore:
 | `xkey_noise_keys` | Noise_XX static key pair (X25519) |
 | `xkey_ed25519_keys` | Legacy software Ed25519 private keys from earlier builds. Nothing writes or reads them now; their aliases are listed and can be deleted |
 | `xkey_paired_devices` | Paired desktops: device name, public key, attestation state and trust level (`PairedDeviceRepository`) |
-| `xkey_ca` | Local CA state |
-| `xkey_device_identity` | Device identities |
 | `xkey_enrolled_devices` | Enrolled devices |
+
+## SharedPreferences files
+
+The app does not encrypt these files. They are private to it (`MODE_PRIVATE`).
+
+| File | Class | Holds |
+|------|-------|-------|
+| `xkey_ca` | `ca/AndroidCA.kt` | The certificates of the local root and intermediate CA, with the subject and expiry date of each |
+| `xkey_device_identity` | `ca/DeviceIdentity.kt` | The device's certificate from an external CA with its chain, fingerprint, expiry date and issuer; the generation number of the key in use and the Keystore alias of a key waiting for its certificate |
+| `app_seal` | `XKeyApplication.kt` | Which stores have all their records in the app seal's record format (`AppSealMigration`) |
+| `app_seal_startup` | `settings/AppLockSettings.kt` | A copy of the seal timeout and seal on reboot in force, which the app reads at start-up |
+| `enterprise_managed_config` | `enterprise/ManagedConfigPolicySource.kt` | The SHA-256 of the last managed configuration values handled, so the same policy is not delivered again |
+| `oath_desktop_links` | `ui/OathActivity.kt` | For each paired desktop, the desktop's credential ID of an OATH credential on the phone |
