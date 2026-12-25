@@ -22,6 +22,7 @@ import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.NoSuchFileException
 import java.nio.file.Path
+import java.nio.file.attribute.BasicFileAttributes
 import java.security.SecureRandom
 import java.time.Clock
 import java.time.DateTimeException
@@ -449,9 +450,21 @@ class VaultKeyring(
 
     private fun temporaryOf(file: Path): Path = file.resolveSibling(file.fileName.toString() + TEMPORARY_SUFFIX)
 
-    /** Whether [entry] is what a [put] that was cut short leaves behind, and no record. */
-    private fun isLeftover(entry: Path): Boolean =
-        LEFTOVER.matches(entry.fileName.toString()) && Files.isRegularFile(entry, LinkOption.NOFOLLOW_LINKS)
+    /**
+     * Whether [entry] is what a [put] that was cut short leaves behind, and no
+     * record. So is one that is gone by now: a [put] has renamed it since the
+     * directory was listed, or a [remove] has deleted it.
+     *
+     * @throws IOException if that cannot be told.
+     */
+    internal fun isLeftover(entry: Path): Boolean {
+        if (!LEFTOVER.matches(entry.fileName.toString())) return false
+        return try {
+            Files.readAttributes(entry, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS).isRegularFile
+        } catch (e: NoSuchFileException) {
+            true
+        }
+    }
 
     /** The record in [file], whose name must be the record's id. */
     private fun read(file: Path): VaultFactorRecord {
