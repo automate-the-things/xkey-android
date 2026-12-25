@@ -224,7 +224,8 @@ internal class AutoSignQueue(
  * is then paused, not switched off: the time is kept in
  * [MediaSigningSettingsRepository], a notification says so, and once the
  * unlocked app is in the foreground again ([resumeIfPaused]) the service
- * starts and signs what it missed ([catchUp]).
+ * starts and signs what it missed ([catchUp]). The same happens when the
+ * process was killed and the service is just not running.
  */
 class MediaSigningService : Service() {
 
@@ -251,38 +252,74 @@ class MediaSigningService : Service() {
         /** Work that must outlive one service instance: recording a pause, and resuming. */
         private val processScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-        /** Starts signing; a start the system refuses leaves it paused. */
+        /** True while the service of this process is in the foreground, false in a new process. */
+        @Volatile
+        private var running = false
+
+        /**
+         * A start was requested and [onStartCommand] has not answered it. The
+         * system crashes the app when a service is stopped in between, so
+         * [stop] then leaves the stop to [onStartCommand] ([stopOnStart]).
+         */
+        @Volatile
+        private var startPending = false
+
+        @Volatile
+        private var stopOnStart = false
+
+        /** Starts signing; a start the system refuses leaves it paused since the last recorded progress. */
         fun start(context: Context) {
+            stopOnStart = false
+            startPending = true
             try {
                 context.startForegroundService(Intent(context, MediaSigningService::class.java))
             } catch (e: IllegalStateException) {
+                startPending = false
                 if (!isRefusedStart(e)) throw e
                 Log.w(TAG, "Media signing service start refused")
-                recordPause(context, System.currentTimeMillis())
+                recordPause(context, null)
             }
         }
 
         /** Stops signing because the user switched it off, and removes the paused notification. */
         fun stop(context: Context) {
-            context.stopService(Intent(context, MediaSigningService::class.java))
+            if (startPending) {
+                stopOnStart = true
+            } else {
+                context.stopService(Intent(context, MediaSigningService::class.java))
+            }
             cancelPausedNotification(context)
         }
 
         /**
-         * Starts the service again when it is paused and still switched on.
-         * Called while the unlocked app is in the foreground, which is when
-         * the system allows the start and gives the service its time back.
+         * Starts the service again when it is switched on and either paused or
+         * not running: a process that was killed leaves no pause behind, and
+         * [catchUp] then goes on from the last recorded progress. Called while
+         * the unlocked app is in the foreground, which is when the system
+         * allows the start and gives the service its time back.
          */
         fun resumeIfPaused(context: Context) {
             val app = context.applicationContext
             processScope.launch {
                 try {
                     val repository = MediaSigningSettingsRepository(app)
-                    if (repository.pausedSince() != null && repository.getSettings().autoSignEnabled) start(app)
+                    if (!repository.getSettings().autoSignEnabled) return@launch
+                    if (running && repository.pausedSince() == null) return@launch
+                    start(app)
+                    // Switched off while the start was requested.
+                    if (!repository.getSettings().autoSignEnabled) stop(app)
                 } catch (e: IOException) {
                     Log.e(TAG, "Cannot read whether media signing is paused", e)
                 }
             }
+        }
+
+        /** Whether the user can see that signing is paused: notifications are on for the app and the channel. */
+        fun notificationsOn(context: Context): Boolean {
+            val manager = context.getSystemService(NotificationManager::class.java)
+            // A channel that does not exist yet is created switched on.
+            return manager.areNotificationsEnabled() &&
+                manager.getNotificationChannel(CHANNEL_ID)?.importance != NotificationManager.IMPORTANCE_NONE
         }
 
         /** The system refused a foreground start: from the background, or with the daily time used up. */
@@ -401,17 +438,20 @@ class MediaSigningService : Service() {
         } catch (e: IllegalStateException) {
             if (!isRefusedStart(e)) throw e
             Log.w(TAG, "Media signing service refused the foreground")
-            pauseSigning(
-                when {
-                    imageObserver != null -> handledUpTo()
-                    intent != null -> startedAt
-                    // Restarted by the system after the process was killed:
-                    // back to the last time known to be handled.
-                    else -> null
-                }
-            )
+            startPending = false
+            // An instance that was not observing knows of no capture, so back
+            // to the last recorded progress.
+            pauseSigning(if (imageObserver != null) pauseTime() else null)
             return START_NOT_STICKY
         }
+        startPending = false
+        if (stopOnStart) {
+            stopOnStart = false
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        running = true
         cancelPausedNotification(this)
         // START_STICKY means this runs again on redelivery, and a second
         // startService call reaches it too. The wake lock is renewed; the
@@ -448,8 +488,14 @@ class MediaSigningService : Service() {
      */
     override fun onTimeout(startId: Int, fgsType: Int) {
         Log.w(TAG, "Media signing service reached its daily time limit")
-        pauseSigning(handledUpTo())
+        pauseSigning(pauseTime())
     }
+
+    /**
+     * The time a pause of this instance begins. Null, the recorded progress,
+     * while [catchUp] runs: it may not have recorded the earlier pause yet.
+     */
+    private fun pauseTime(): Long? = if (catchUpJob?.isActive == true) null else handledUpTo()
 
     /**
      * Stops this instance and leaves signing paused since [sinceMillis] (null:
@@ -457,6 +503,7 @@ class MediaSigningService : Service() {
      * flight are cancelled; [catchUp] finds their captures again.
      */
     private fun pauseSigning(sinceMillis: Long?) {
+        running = false
         unregisterObservers()
         releaseWakeLock()
         serviceScope.cancel()
@@ -480,6 +527,7 @@ class MediaSigningService : Service() {
 
     override fun onDestroy() {
         super.onDestroy()
+        running = false
         unregisterObservers()
         releaseWakeLock()
         // Cancelling the scope, not only the jobs in flight, means a change

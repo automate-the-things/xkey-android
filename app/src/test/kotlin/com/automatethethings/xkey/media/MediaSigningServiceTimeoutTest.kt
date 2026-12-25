@@ -585,6 +585,35 @@ class MediaSigningServiceTimeoutTest {
         fixture.awaitPaused()
     }
 
+    /** The service dies after it recorded progress; a refusal by [refuse] must pause from there, not from now. */
+    private fun assertRefusalPausesFromProgress(refuse: () -> Unit) {
+        startAndSettle()
+        fixture.deliver(photo().uri)
+        fixture.destroy()
+        val died = System.currentTimeMillis()
+        // Longer than nothing, so a pause from now cannot pass.
+        Thread.sleep(20)
+
+        refuse()
+
+        assertTrue(fixture.awaitPaused() <= died)
+    }
+
+    @Test
+    fun `a refused startForegroundService pauses from the recorded progress`() = assertRefusalPausesFromProgress {
+        MediaSigningService.start(object : ContextWrapper(fixture.app) {
+            override fun getApplicationContext(): Context = fixture.app
+            override fun startForegroundService(service: Intent): ComponentName = throw refusal()
+        })
+    }
+
+    @Test
+    fun `a refused start with an intent pauses from the recorded progress`() = assertRefusalPausesFromProgress {
+        val restarted = fixture.create()
+        shadowOf(restarted).setThrowInStartForeground(refusal())
+        restarted.onStartCommand(Intent(), 0, 2)
+    }
+
     // -------------------------------------------------------------------------
     // Resuming with the app
     // -------------------------------------------------------------------------
@@ -603,10 +632,40 @@ class MediaSigningServiceTimeoutTest {
     }
 
     @Test
-    fun `the app in the foreground starts nothing when signing is not paused`() {
+    fun `the app in the foreground starts nothing while the service runs`() {
+        startAndSettle()
+        assertNull(fixture.pausedSince())
+
         AppLock.machine.unlocked()
         bringAppToForeground()
+
         assertNull(requestedStart())
+    }
+
+    @Test
+    fun `the app in the foreground starts nothing when signing is switched off`() {
+        runBlocking { fixture.settingsStore.setAutoSignEnabled(false) }
+
+        AppLock.machine.unlocked()
+        bringAppToForeground()
+
+        assertNull(requestedStart())
+    }
+
+    @Test
+    fun `a service that died without a pause is started by the app and signs what it missed`() {
+        startAndSettle()
+        fixture.destroy()
+        val missed = photo()
+        assertNull("nothing recorded the death", fixture.pausedSince())
+
+        AppLock.machine.unlocked()
+        bringAppToForeground()
+        assertEquals(ComponentName(fixture.app, MediaSigningService::class.java), requestedStart())
+        startAndSettle()
+
+        assertSignedOnce(missed)
+        assertNull(fixture.pausedSince())
     }
 
     @Test
