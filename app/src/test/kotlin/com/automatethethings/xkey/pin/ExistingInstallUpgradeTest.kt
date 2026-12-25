@@ -57,7 +57,7 @@ import java.util.Base64
  * there fails here as it would on an upgraded phone.
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34], application = Application::class)
+@Config(sdk = [36], application = Application::class)
 class ExistingInstallUpgradeTest {
 
     @get:Rule
