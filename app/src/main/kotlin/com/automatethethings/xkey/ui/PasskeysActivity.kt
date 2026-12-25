@@ -517,6 +517,10 @@ class PasskeysActivity : AppCompatActivity() {
                         Snackbar.make(rootLayout, getString(refusal), Snackbar.LENGTH_LONG).show()
                         return@launch
                     }
+                    if (outcome == UserKeyDelete.ENTRY_LEFT) {
+                        Snackbar.make(rootLayout, R.string.passkey_deleted_entry_left, Snackbar.LENGTH_LONG).show()
+                        return@launch
+                    }
                     Snackbar.make(
                         rootLayout,
                         R.string.passkey_deleted,
