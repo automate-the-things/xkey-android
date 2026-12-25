@@ -174,9 +174,13 @@ A value out of range refuses the whole policy.
 `phone_allow_requests_while_locked` `true` relaxes the lock; the other fields only
 tighten the user's settings. The user's settings stay stored and apply again when
 a later policy leaves the field out.
-Settings shows "Set by your organization" where the policy caps the idle
-timeout or forces the screen-off lock; the seal settings show the user's own
-values.
+Settings shows "Set by your organization" at each value the policy imposes
+(`ui/AppLockPolicyUi.kt`): the capped idle timeout, the forced screen-off lock,
+the seal timeout with the policy's time, and seal on restart, which shows on and
+cannot be changed. The seal timeout button keeps the user's own value; the shorter
+of the two applies. When the policy sets requests while locked, to `true` or
+`false`, a line says whether they are allowed. `phone_lock_on_screen_off` `false`
+imposes nothing and has no mark.
 
 When the stored policy cannot be read, the strictest values apply: a 1 minute
 idle timeout, screen-off lock on, seal on restart on, and no stored-secret
