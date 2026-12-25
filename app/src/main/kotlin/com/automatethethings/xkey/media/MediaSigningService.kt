@@ -261,6 +261,13 @@ class MediaSigningService : Service() {
          */
         internal const val MISSING_ROW_MS = 60 * 60 * 1000L
 
+        /**
+         * Unfinished captures kept in memory. The next start tries each of
+         * them, so more would only make it slower; one page of the catch-up
+         * finds as many.
+         */
+        internal const val MAX_UNFINISHED = 200
+
         /** The time every capture is measured with, in epoch milliseconds; a test sets it. */
         @Volatile
         internal var clock: () -> Long = System::currentTimeMillis
@@ -461,9 +468,19 @@ class MediaSigningService : Service() {
      * The captures this instance could not sign yet, by item URI. Neither the
      * recorded progress nor a pause passes the oldest of them that is not
      * [Unfinished.isDeleted] ([handledUpTo]), and [catchUp] tries them again.
-     * Only [handleNewMedia] adds to it.
+     * Only [keep] adds to it, up to [MAX_UNFINISHED].
      */
     private val unfinished = java.util.concurrent.ConcurrentHashMap<Uri, Unfinished>()
+
+    /** When the first and the last capture arrived that did not fit in [unfinished] (epoch milliseconds). */
+    private class LeftOut(val first: Long, val last: Long)
+
+    /**
+     * Set while a capture may be unsigned that is not in [unfinished]: the
+     * progress stays before the first of them ([handledUpTo]), and [catchUp]
+     * lists the items again to find it. Each one left out sets a new object.
+     */
+    private val leftOut = java.util.concurrent.atomic.AtomicReference<LeftOut?>()
 
     /** The running [catchUp], if any. */
     private var catchUpJob: Job? = null
@@ -562,15 +579,15 @@ class MediaSigningService : Service() {
 
     /**
      * The time up to which every capture was handled: before the oldest
-     * capture that is in flight, other than [except], or unfinished; now
-     * when there is none.
+     * capture that is in flight, other than [except], unfinished or left
+     * out; now when there is none.
      */
     private fun handledUpTo(except: Job? = null): Long {
         val now = clock()
-        // The jobs first: one that ends meanwhile is in the second list by then.
+        // The jobs first: one that ends meanwhile is unfinished or left out by then.
         val inFlight = signingJobs.entries.filter { it.key !== except }.minOfOrNull { it.value } ?: now
         val oldestUnfinished = unfinished.values.filterNot { it.isDeleted(now) }.minOfOrNull { it.arrivedAt } ?: now
-        return minOf(inFlight, oldestUnfinished, now) - EVENT_LAG_MS
+        return minOf(inFlight, oldestUnfinished, leftOut.get()?.first ?: now, now) - EVENT_LAG_MS
     }
 
     override fun onDestroy() {
@@ -634,19 +651,40 @@ class MediaSigningService : Service() {
         // Claimed here, before the delay, so a burst of events for one
         // capture starts one job (AutoSignQueue).
         val job = signingQueue.submit(uri.toString()) {
-            // Until the outcome says otherwise, so one that throws stays
-            // unfinished. A repeated attempt keeps the first time.
-            val capture = if (isItem) Unfinished(type, arrivedAt).let { unfinished.putIfAbsent(uri, it) ?: it } else null
-            signNewMedia(uri, type, capture).also {
-                if (it != AutoSignQueue.Outcome.RETRY) {
-                    unfinished.remove(uri)
-                    recordProgress()
-                }
+            // A repeated attempt keeps the first time.
+            val capture = if (isItem) unfinished[uri] ?: Unfinished(type, arrivedAt) else null
+            var outcome = AutoSignQueue.Outcome.RETRY
+            try {
+                outcome = signNewMedia(uri, type, capture)
+            } finally {
+                // One that throws is unfinished too. Until here the job itself holds the progress back.
+                if (outcome == AutoSignQueue.Outcome.RETRY && capture != null) keep(uri, capture)
             }
+            if (outcome != AutoSignQueue.Outcome.RETRY) {
+                unfinished.remove(uri)
+                recordProgress()
+            }
+            outcome
         } ?: return null
         signingJobs[job] = arrivedAt
         job.invokeOnCompletion { signingJobs.remove(job) }
         return job
+    }
+
+    /** Adds [capture] to [unfinished]; when that is full, to the times of [leftOut]. */
+    @Synchronized
+    private fun keep(uri: Uri, capture: Unfinished) {
+        if (unfinished.size >= MAX_UNFINISHED) {
+            val now = clock()
+            unfinished.values.removeAll { it.isDeleted(now) }
+        }
+        if (unfinished.size < MAX_UNFINISHED || uri in unfinished.keys) {
+            unfinished[uri] = capture
+            return
+        }
+        Log.w(TAG, "Too many unsigned captures: the next start looks for $uri")
+        val time = capture.arrivedAt
+        leftOut.updateAndGet { LeftOut(minOf(it?.first ?: time, time), maxOf(it?.last ?: time, time)) }
     }
 
     /**
@@ -672,7 +710,8 @@ class MediaSigningService : Service() {
      * recorded progress stays before it, see [handledUpTo].)
      * Otherwise it stays recorded and the next start goes on. A start that
      * finds the pause and the access unchanged since this instance listed
-     * them only tries the unfinished captures: change events cover the rest.
+     * them only tries the unfinished captures: change events cover the rest,
+     * unless one was [leftOut].
      */
     private suspend fun catchUp(startedAt: Long) {
         try {
@@ -692,7 +731,9 @@ class MediaSigningService : Service() {
                 it.isOn(settings) && MediaAccess.access(this, it) == MediaAccess.Level.FULL
             }.toSet()
             val tried = mutableSetOf<Uri>()
-            var scanned = lastScan?.takeIf { it.since == since }?.types.orEmpty() intersect readable
+            val leftOutBefore = leftOut.get()
+            var scanned = lastScan?.takeIf { it.since == since && leftOutBefore == null }
+                ?.types.orEmpty() intersect readable
             for (type in readable - scanned) {
                 if (signMissed(type, since, tried)) scanned = scanned + type
                 lastScan = Scan(since, scanned)
@@ -709,11 +750,16 @@ class MediaSigningService : Service() {
                 signUnsigned(unfinished.filterValues { it.type == type }.keys - tried, type, onSince, tried)
             }
             val switchedOn = settingsRepository.getSettings().let { now -> CaptureType.entries.filter { it.isOn(now) } }
-            if (!scanned.containsAll(switchedOn) || tried.any { unfinished[it]?.missing == false }) {
+            val isLeft = tried.any { unfinished[it]?.missing == false } || leftOut.get() !== leftOutBefore
+            if (!scanned.containsAll(switchedOn) || isLeft) {
                 Log.w(TAG, "Missed media is still unsigned")
                 return
             }
             settingsRepository.clearPause(since)
+            // Found now, or deleted. One that arrived lately may still have no row: the next start looks again.
+            if (leftOutBefore != null && clock() - leftOutBefore.last >= MISSING_ROW_MS) {
+                leftOut.compareAndSet(leftOutBefore, null)
+            }
             // A capture that arrived meanwhile may still be unfinished.
             settingsRepository.setSignedUpTo(minOf(startedAt, handledUpTo()))
         } catch (e: kotlinx.coroutines.CancellationException) {

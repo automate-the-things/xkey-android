@@ -21,9 +21,11 @@ import android.app.ForegroundServiceStartNotAllowedException
 import android.app.Notification
 import android.app.Service
 import android.content.ComponentName
+import android.content.ContentUris
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
+import android.net.Uri
 import com.automatethethings.xkey.audit.AuditLogger
 import com.automatethethings.xkey.lock.AppLock
 import com.automatethethings.xkey.lock.AppLockGate
@@ -514,6 +516,122 @@ class MediaSigningServiceTimeoutTest {
         fixture.deliver(hidden.uri)
 
         assertSignedOnce(hidden)
+    }
+
+    /** The captures the service keeps as unfinished. */
+    private fun unfinishedCount(): Int =
+        (
+            MediaSigningService::class.java.getDeclaredField("unfinished").apply { isAccessible = true }
+                .get(fixture.service) as Map<*, *>
+            ).size
+
+    /** Delivers one event for each of [uris] at the same time. */
+    private fun deliverAll(uris: List<Uri>) {
+        val observer = fixture.observers(IMAGES).single()
+        uris.forEach { observer.onChange(false, it) }
+        fixture.awaitSigning()
+    }
+
+    /**
+     * A photo that could not be signed while the list of unfinished captures
+     * was full, and when that was. The list is empty again afterwards: the
+     * captures in it were deleted, and this photo is not old enough to count
+     * as deleted.
+     */
+    private fun photoLeftOut(): Pair<Capture, Long> {
+        val withKey = fixture.settings
+        val deleted = List(MediaSigningService.MAX_UNFINISHED) { ContentUris.withAppendedId(IMAGES, 1_000_000L + it) }
+        fixture.settings = withKey.copy(signingKeyId = null)
+        deliverAll(deleted)
+        aheadMs += TEN_MINUTES_MS
+        val leftOut = photoNow()
+        val arrived = now()
+        fixture.deliver(leftOut.uri)
+        assertEquals("the list has a limit", MediaSigningService.MAX_UNFINISHED, unfinishedCount())
+
+        fixture.settings = withKey
+        aheadMs += MediaSigningService.MISSING_ROW_MS - TEN_MINUTES_MS / 2
+        deliverAll(deleted)
+        val later = photoNow()
+        fixture.deliver(later.uri)
+        assertSignedOnce(later)
+        fixture.assertUnsigned(leftOut)
+        return leftOut to arrived
+    }
+
+    @Test
+    fun `a capture left out of the full list is signed after the process died`() {
+        startAndSettle()
+        val (leftOut, arrived) = photoLeftOut()
+        assertTrue("the progress must not pass it", signedUpTo() <= arrived)
+
+        fixture.destroy()
+        startAndSettle()
+
+        assertSignedOnce(leftOut)
+        assertNull(fixture.pausedSince())
+    }
+
+    @Test
+    fun `a capture left out of the full list is signed after a pause`() {
+        startAndSettle()
+        val (leftOut, arrived) = photoLeftOut()
+
+        fixture.timeOut()
+        assertTrue("the pause must cover it", fixture.pausedSince()!! <= arrived)
+        startAndSettle()
+
+        assertSignedOnce(leftOut)
+        assertNull(fixture.pausedSince())
+    }
+
+    @Test
+    fun `a capture left out of the full list is signed by the next start and then holds nothing back`() {
+        startAndSettle()
+        val (leftOut, arrived) = photoLeftOut()
+
+        startAndSettle()
+        assertSignedOnce(leftOut)
+        assertNull(fixture.pausedSince())
+
+        aheadMs += TEN_MINUTES_MS
+        startAndSettle()
+        fixture.deliver(photoNow().uri)
+        assertTrue("the progress goes on", signedUpTo() > arrived)
+        assertSignedOnce(leftOut)
+    }
+
+    @Test
+    fun `a capture left out of the full list and not visible in a catch-up is signed later`() {
+        startAndSettle()
+        val (leftOut, arrived) = photoLeftOut()
+        MediaSigningServiceFixture.captures.remove(leftOut.uri)
+
+        startAndSettle()
+        assertTrue("it may still become visible", signedUpTo() <= arrived)
+
+        MediaSigningServiceFixture.captures[leftOut.uri] = leftOut
+        fixture.destroy()
+        startAndSettle()
+        assertSignedOnce(leftOut)
+    }
+
+    @Test
+    fun `a capture left out of the full list is found although the pause was already listed`() {
+        startAndSettle()
+        fixture.timeOut()
+        val broken = photo().apply { readable = false }
+        startAndSettle()
+        assertNotNull("a capture is still unsigned", fixture.pausedSince())
+        val (leftOut, _) = photoLeftOut()
+
+        startAndSettle()
+
+        assertSignedOnce(leftOut)
+        broken.readable = true
+        startAndSettle()
+        assertSignedOnce(broken)
+        assertNull("nothing is left", fixture.pausedSince())
     }
 
     @Test
