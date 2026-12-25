@@ -62,9 +62,11 @@ class BiometricHelperScreenLockTest {
     fun setUp() {
         activity = Robolectric.buildActivity(FragmentActivity::class.java).setup().get()
         mockkConstructor(BiometricPrompt::class)
-        every { anyConstructed<BiometricPrompt>().authenticate(any(), any()) } answers { shown += firstArg() }
+        every { anyConstructed<BiometricPrompt>().authenticate(any(), any()) } answers {
+            shown += firstArg<BiometricPrompt.PromptInfo>()
+        }
         every { anyConstructed<BiometricPrompt>().authenticate(any<BiometricPrompt.PromptInfo>()) } answers {
-            shown += firstArg()
+            shown += firstArg<BiometricPrompt.PromptInfo>()
         }
         every { anyConstructed<BiometricPrompt>().cancelAuthentication() } answers { }
     }
