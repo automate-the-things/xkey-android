@@ -368,7 +368,10 @@ class FileOperationLoadFailureTest {
         assertFalse("Verify is not told about lists it does not use", loadFailed in shownTexts(activity))
 
         processButton(activity).performClick()
-        await("Verify has ended") { processButton(activity).isEnabled }
+        // The file holds no signature, so Verify goes on to ask for the signature file.
+        await("Verify asks for the signature file") {
+            shadowOf(activity).peekNextStartedActivity()?.action == Intent.ACTION_OPEN_DOCUMENT
+        }
 
         assertEquals("Verify loads no lists", 1, keyReads.get())
         assertFalse("Verify gives its own result", loadFailed in shownTexts(activity))

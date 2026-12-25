@@ -57,7 +57,10 @@ import com.automatethethings.xkey.storage.entity.KeyEntity
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.card.MaterialCardView
 import com.google.android.material.progressindicator.CircularProgressIndicator
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -101,6 +104,13 @@ class FileOperationActivity : AppCompatActivity() {
     private var signingKeys: List<KeyEntity> = emptyList()
     private var encryptionKeys: List<KeyEntity> = emptyList()
     private var contacts: List<ContactEntity> = emptyList()
+
+    /** Whether the lists above were read; while false, empty does not mean "none stored". */
+    private var listsLoaded = false
+    private var loading: Job? = null
+
+    /** Process was pressed and its progress state lasts until the load ends. */
+    private var processWaitsForLoad = false
 
     // Received file URIs
     private var fileUris: List<Uri> = emptyList()
@@ -697,10 +707,35 @@ class FileOperationActivity : AppCompatActivity() {
 
     /**
      * Load keys and contacts from the database, then populate spinners.
+     *
+     * The lists are published only when both reads succeeded. After a failed
+     * read the screen says so, and Process loads again.
      */
     private fun loadKeysAndContacts() {
-        lifecycleScope.launch(Dispatchers.IO) {
-            val allKeys = keyDao.getAll()
+        if (loading?.isActive == true) return
+        loading = lifecycleScope.launch {
+            val allKeys: List<KeyEntity>
+            val allContacts: List<ContactEntity>
+            try {
+                val read = withContext(Dispatchers.IO) { keyDao.getAll() to contactDao.getAll() }
+                allKeys = read.first
+                allContacts = read.second
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // A destroyed screen reports nothing.
+                ensureActive()
+                Log.w(TAG, "Loading keys and contacts failed: ${e.javaClass.simpleName}")
+                val waiting = processWaitsForLoad
+                processWaitsForLoad = false
+                // Verify does not need the lists: leave its progress and result alone.
+                if (waiting || selectedOperation != OP_VERIFY) {
+                    onOperationChanged()
+                    showResult(getString(R.string.file_operation_load_failed), isError = true)
+                }
+                return@launch
+            }
+
             // Signing-type keys: signing, fido2, ca, or any key with signing algorithm
             signingKeys = fileSigningKeys(allKeys)
             // Encryption-type keys: encryption keys or EC keys that can do ECDH
@@ -708,20 +743,27 @@ class FileOperationActivity : AppCompatActivity() {
                 key.keyType == "encryption" ||
                     (key.algorithm.startsWith("ES") && key.keyType != "fido2")
             }
-            contacts = contactDao.getAll()
+            contacts = allContacts
+            listsLoaded = true
 
-            withContext(Dispatchers.Main) {
-                populateKeySpinner()
-                populateRecipientSpinner()
-                onOperationChanged()
+            populateKeySpinner()
+            populateRecipientSpinner()
+            onOperationChanged()
+            if (processWaitsForLoad) {
+                // The user chooses from the filled lists and presses Process again.
+                processWaitsForLoad = false
+                showProgress(false)
             }
         }
     }
 
     /**
      * Populate the key spinner with available keys based on the current operation.
+     * It stays empty until the keys are loaded.
      */
     private fun populateKeySpinner() {
+        if (!listsLoaded) return
+
         val keys = when (selectedOperation) {
             OP_SIGN -> signingKeys
             OP_DECRYPT -> encryptionKeys
@@ -825,6 +867,12 @@ class FileOperationActivity : AppCompatActivity() {
     private fun onProcessClicked() {
         showProgress(true)
         resultCard.visibility = View.GONE
+
+        if (!listsLoaded && selectedOperation != OP_VERIFY) {
+            processWaitsForLoad = true
+            loadKeysAndContacts()
+            return
+        }
 
         when (selectedOperation) {
             OP_SIGN -> performSign()
