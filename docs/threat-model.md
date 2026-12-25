@@ -19,7 +19,7 @@ This threat model describes the product design. The release notes for your versi
 - **Verified device state.** The desktop verifier requires a hardware root of trust, a locked bootloader and a verified boot state. A missing field counts as a failure.
 - **Encrypted transports.**
   - Every transport (BLE, USB and loopback TCP) carries `Noise_XX_25519_ChaChaPoly_SHA256` with an identity-bound prologue.
-  - First pairing is authenticated out of band with a QR code.
+  - First pairing is authenticated out of band by comparing a short authentication string (`NNNN-NNNN-NNNN`) shown on the phone and the desktop.
 - **Hardware keys stay in hardware.** Keys generated in Keystore or StrongBox share only their public half.
 - **A sharing policy.** Only a symmetric key marked both exportable and shareable can be synced. Export of asymmetric keys is refused.
 - **Bounded frames.** Frames carry a length prefix and are capped at 65,535 bytes.
@@ -69,7 +69,7 @@ This threat model describes the product design. The release notes for your versi
 - The BLE GATT service.
 - The USB accessory.
 - TCP port 8444, when the toggle is on.
-- The pairing screen and its QR code.
+- The pairing confirmation dialog (`pairing.confirm`).
 - Each JSON-RPC method.
 - Co-signing requests.
 - Backup restore.
@@ -78,13 +78,13 @@ This threat model describes the product design. The release notes for your versi
 
 | ID | STRIDE | Threat | How the product mitigates it | Residual risk | What the operator must do |
 |---|---|---|---|---|---|
-| T1 | Spoofing | A device pairs without proving that it is genuine hardware. | Attested pairing (attestation v2) records the DAK fingerprint. | — | Use the attested pairing flow, and compare the fingerprint shown on both screens. |
+| T1 | Spoofing | A device pairs without proving that it is genuine hardware. | Attested pairing (attestation v2) records the DAK fingerprint. | — | Use the attested pairing flow, and compare the short authentication string shown on the phone and on the desktop. |
 | T2 | Spoofing | A key imported into secure hardware is presented as the DAK. | The chain must lead to an Android hardware root, at TEE level or above. | — | None. |
 | T3 | Spoofing | An attestation is relayed into a parallel session that uses the same static keys. | The signed transcript carries a nonce, the purpose, the fingerprint and the domain. | — | Protect the desktop's pairing key, which go-xkey keeps under its barrier. |
 | T4 | Elevation of privilege | A rooted phone, or one with an unlocked bootloader, poses as trusted. | The verifier requires a hardware root of trust, a locked bootloader and a verified boot state. | A vulnerability in the device's own TEE or StrongBox is outside the app's control. | Keep phones on supported, patched Android releases. |
 | T5 | Tampering | The protocol is downgraded to an older version. | Downgrade is refused in both directions. | — | None. |
 | T6 | Spoofing | A hostile app on the phone uses the loopback TCP server. | Loopback only, behind a toggle that is off by default, and protected by the Noise_XX handshake. | — | Leave the TCP toggle off unless you are debugging. |
-| T7 | Spoofing | An attacker in BLE range, or a hostile USB host, tries to pair or connect. | Noise_XX with an identity-bound prologue, and out-of-band QR pairing. | — | Do not accept USB connections from untrusted hosts. |
+| T7 | Spoofing | An attacker in BLE range, or a hostile USB host, tries to pair or connect. | Noise_XX with an identity-bound prologue, and out-of-band pairing by comparing the short authentication string. | — | Do not accept USB connections from untrusted hosts. |
 | T8 | Elevation of privilege | A compromised phone uses `remote.*` to sign, decrypt or delete keys in go-xkms. | Every `remote.*` call goes through the desktop bridge and is authorised by go-xkms key policy. | The phone is a second device, not a root of authority. | Limit which keys a paired phone may use, and remove the pairing of any lost phone. |
 | T9 | Information disclosure | Exportable symmetric keys exist outside secure hardware. | Sync requires a key to be both exportable and shareable, and asymmetric export is refused. | — | Use non-exportable keys for high-value material. |
 | T10 | Spoofing | The desktop cannot prove that the user, not just the phone, approved an operation. | User verification through a dedicated Keystore key that requires user authentication. | — | None. |
