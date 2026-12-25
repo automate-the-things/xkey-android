@@ -79,6 +79,9 @@ data class AppLockSettingsData(
             requestsAllowedWhileLocked = policy?.allowRequestsWhileLocked == true,
             idleTimeoutCapMinutes = policy?.maxIdleTimeoutMinutes,
             lockOnScreenOffForced = policy?.lockOnScreenOff == true,
+            policySealTimeoutMs = policySealMs,
+            sealOnRebootForced = policy?.sealsOnReboot == true,
+            policyRequestsWhileLocked = policy?.allowRequestsWhileLocked,
         )
     }
 
@@ -106,6 +109,9 @@ data class AppLockSettingsData(
  *   reads go through while the app is locked.
  * @property idleTimeoutCapMinutes The policy's idle cap in minutes, or null for none.
  * @property lockOnScreenOffForced Whether the policy forces the screen-off lock on.
+ * @property policySealTimeoutMs The policy's own seal timeout in milliseconds, or null for none.
+ * @property sealOnRebootForced Whether the policy seals the app at every start.
+ * @property policyRequestsWhileLocked The policy's value for requests while locked, or null when it sets none.
  */
 data class EffectiveAppLockSettings(
     val user: AppLockSettingsData,
@@ -116,6 +122,9 @@ data class EffectiveAppLockSettings(
     val requestsAllowedWhileLocked: Boolean = false,
     val idleTimeoutCapMinutes: Int? = null,
     val lockOnScreenOffForced: Boolean = false,
+    val policySealTimeoutMs: Long? = null,
+    val sealOnRebootForced: Boolean = false,
+    val policyRequestsWhileLocked: Boolean? = null,
 ) {
     /** Sets [machine]'s idle timeout and screen-off flag. */
     fun applyTo(machine: AppLockMachine) {

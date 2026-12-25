@@ -2012,8 +2012,9 @@ class SettingsActivity : AppCompatActivity() {
      * [AppLockSettingsRepository], which audits each change; the running lock
      * machine follows the stored values (`XKeyApplication`). The controls show
      * the values in force: an organization's idle cap is the picker's maximum,
-     * a forced screen-off lock shows on and cannot be changed, and either shows
-     * the "set by your organization" line.
+     * and a forced screen-off lock or seal on restart shows on and cannot be
+     * changed. The seal timeout button keeps the user's own value. Under each
+     * control the organization sets, a line says so ([appLockControls]).
      */
     private fun buildAppLockSection(parent: LinearLayout) {
         val repository = AppLockSettingsRepository(this)
@@ -2063,6 +2064,7 @@ class SettingsActivity : AppCompatActivity() {
             addView(timeoutButton)
         }
         contentPadding.addView(timeoutRow)
+        val idleMark = addOrganizationMark(contentPadding)
 
         val (screenOffRow, screenOffSwitch) = createSettingRowWithSwitch(
             title = getString(R.string.app_lock_screen_off_title),
@@ -2075,10 +2077,7 @@ class SettingsActivity : AppCompatActivity() {
             lifecycleScope.launch { repository.updateLockOnScreenOff(isChecked) }
         }
         contentPadding.addView(screenOffRow)
-        val setByOrganizationText = createExplanationText(getString(R.string.app_lock_set_by_organization)).apply {
-            visibility = View.GONE
-        }
-        contentPadding.addView(setByOrganizationText)
+        val screenOffMark = addOrganizationMark(contentPadding)
 
         val sealTimeoutButton = com.google.android.material.button.MaterialButton(
             this, null, com.google.android.material.R.attr.materialButtonOutlinedStyle
@@ -2098,6 +2097,7 @@ class SettingsActivity : AppCompatActivity() {
             })
             addView(sealTimeoutButton)
         })
+        val sealTimeoutMark = addOrganizationMark(contentPadding)
 
         val (sealOnRebootRow, sealOnRebootSwitch) = createSettingRowWithSwitch(
             title = getString(R.string.app_seal_on_reboot_title),
@@ -2109,6 +2109,8 @@ class SettingsActivity : AppCompatActivity() {
             lifecycleScope.launch { repository.updateSealOnReboot(isChecked) }
         }
         contentPadding.addView(sealOnRebootRow)
+        val sealOnRebootMark = addOrganizationMark(contentPadding)
+        val requestsMark = addOrganizationMark(contentPadding)
 
         cardContent.addView(contentPadding)
         card.addView(cardContent)
@@ -2123,16 +2125,42 @@ class SettingsActivity : AppCompatActivity() {
                 timeoutButton.isEnabled = true
                 showing = true
                 screenOffSwitch.isChecked = controls.screenOffChecked
-                sealOnRebootSwitch.isChecked = settings.sealOnReboot
+                sealOnRebootSwitch.isChecked = controls.sealOnRebootChecked
                 showing = false
                 screenOffSwitch.isEnabled = controls.screenOffEnabled
-                setByOrganizationText.visibility = if (controls.setByOrganization) View.VISIBLE else View.GONE
                 sealTimeoutButton.text = sealTimeoutLabel(settings.sealTimeoutHours)
                 sealTimeoutButton.isEnabled = true
-                sealOnRebootSwitch.isEnabled = true
+                sealOnRebootSwitch.isEnabled = controls.sealOnRebootEnabled
+
+                idleMark.visibility = visibleIf(controls.idleSetByOrganization)
+                screenOffMark.visibility = visibleIf(controls.screenOffSetByOrganization)
+                controls.policySealTime?.let { sealTimeoutMark.text = policySealTimeLabel(it) }
+                sealTimeoutMark.visibility = visibleIf(controls.sealTimeoutSetByOrganization)
+                sealOnRebootMark.visibility = visibleIf(controls.sealOnRebootSetByOrganization)
+                requestsMark.setText(
+                    if (controls.requestsAllowedWhileLocked) R.string.app_lock_requests_allowed
+                    else R.string.app_lock_requests_not_allowed
+                )
+                requestsMark.visibility = visibleIf(controls.requestsSetByOrganization)
             }
         }
     }
+
+    /** Adds a hidden "set by your organization" line to [parent]. */
+    private fun addOrganizationMark(parent: LinearLayout): TextView =
+        createExplanationText(getString(R.string.app_lock_set_by_organization)).also {
+            it.visibility = View.GONE
+            parent.addView(it)
+        }
+
+    private fun visibleIf(shown: Boolean): Int = if (shown) View.VISIBLE else View.GONE
+
+    private fun policySealTimeLabel(time: SealTime): String = resources.getQuantityString(
+        if (time.inHours) R.plurals.app_seal_timeout_by_organization_hours
+        else R.plurals.app_seal_timeout_by_organization_minutes,
+        time.count,
+        time.count
+    )
 
     private fun timeoutLabel(minutes: Int): String =
         resources.getQuantityString(R.plurals.app_lock_idle_timeout_minutes, minutes, minutes)
