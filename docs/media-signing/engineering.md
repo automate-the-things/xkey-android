@@ -10,7 +10,7 @@ The flow is in [architecture.md](architecture.md).
 ```mermaid
 stateDiagram-v2
     [*] --> Stopped
-    Stopped --> Observing: Auto-Sign Media switched on (startForegroundService)
+    Stopped --> CatchingUp: Auto-Sign Media switched on and access granted, or unlocked app opened with it on
     Observing --> Signing: MediaStore change for an unclaimed URI
     Signing --> Observing: Signed, skipped, or failed (logged)
     Observing --> Stopped: Switched off (stopService) or onDestroy
@@ -18,7 +18,7 @@ stateDiagram-v2
     Signing --> Paused: Daily time limit (onTimeout)
     Stopped --> Paused: Foreground start refused
     Paused --> CatchingUp: Unlocked app in the foreground
-    CatchingUp --> Observing: Missed captures handled
+    CatchingUp --> Observing: Everything handled (pause ends), or something left (pause stays)
     Paused --> Stopped: Switched off
 ```
 
@@ -26,16 +26,26 @@ The service uses `CoroutineScope(SupervisorJob() + Dispatchers.IO)`. Each
 newly claimed URI gets its own job, so several captures in a burst are hashed
 and signed at the same time. `onDestroy` cancels all of them.
 
-The service also observes new captures while it catches up.
+The service also observes new captures while it catches up. With nothing
+missed, the catch-up ends at once.
+
+Each signing attempt has one outcome:
+
+| Outcome | When | Effect |
+|---------|------|--------|
+| `DONE` | Signed, or a failure that was audited | Later events for the URI are ignored |
+| `SKIPPED` | Auto-sign or the type is off, or the item was deleted | Handled; a later event is looked at again |
+| `RETRY` | No key, no path yet, or the content cannot be read | The capture stays unfinished |
 
 ## Limits
 
 | Limit | Value |
 |-------|-------|
 | `dataSync` running time | 6 hours in 24 hours for the whole app, on Android 15 and later. The system sets it, and resets it when the user brings the app to the foreground |
-| Pause time | 30 seconds before the oldest capture in flight, or before the limit (`EVENT_LAG_MS`), because a change event arrives after its row is added |
+| Pause time | 30 seconds before the oldest capture in flight or unfinished, or before the limit (`EVENT_LAG_MS`), because a change event arrives after its row is added |
 | Catch-up query | 200 items (`CATCH_UP_PAGE`), repeated until none are left |
 | Catch-up signing | 4 items at a time (`CATCH_UP_PARALLEL`) |
+| Unreadable capture | Keeps the pause and is tried again at each start, until it is readable or deleted |
 
 During a pause nothing is signed until the user opens and unlocks xKey. The
 pause and the catch-up are described in
@@ -152,8 +162,8 @@ removes both.
 
 | Key | Meaning |
 |-----|---------|
-| `paused_since` | Signing is paused, and captures added since then may be unsigned. Absent when signing is not paused |
-| `signed_up_to` | Captures added before then were handled. A refused restart by the system pauses from here |
+| `paused_since` | Captures added since then may be unsigned. It stays while the service runs, until a catch-up has handled everything |
+| `signed_up_to` | Captures added before then were handled. It never passes an unfinished capture. A refused start pauses from here, and so does a start that finds no pause |
 
 Turning `autoSignEnabled` on or off writes a settings-changed audit entry
 (`mediaAutoSign`). The other three are saved without one.
@@ -173,8 +183,10 @@ alias and signs.
 ```xml
 <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
 <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
+<uses-permission android:name="android.permission.READ_MEDIA_VISUAL_USER_SELECTED" />
 <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE"
     android:maxSdkVersion="32" />
+<uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
 <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
 <uses-permission android:name="android.permission.WAKE_LOCK" />
@@ -185,8 +197,18 @@ alias and signs.
     android:exported="false" />
 ```
 
-The app declares the media permissions but has no code that asks the user for
-them at run time.
+The settings screen asks for these at run time, for the types that are on
+(`MediaAccess.permissionsToRequest`):
+
+| API level | Permissions |
+|-----------|-------------|
+| 28 to 32 | `READ_EXTERNAL_STORAGE` |
+| 33 | `READ_MEDIA_IMAGES`, `READ_MEDIA_VIDEO`, `POST_NOTIFICATIONS` |
+| 34 and later | The same, and `READ_MEDIA_VISUAL_USER_SELECTED` |
+
+With `READ_MEDIA_VISUAL_USER_SELECTED` alone the app sees only the items the
+user selected, so nothing new. The service treats that as no access. The steps
+after the answer are in [architecture.md](architecture.md#permissions).
 
 ## Notification
 
