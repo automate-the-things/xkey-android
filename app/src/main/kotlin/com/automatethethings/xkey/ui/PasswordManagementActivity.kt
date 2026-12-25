@@ -20,6 +20,7 @@ import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.text.InputType
+import android.util.Log
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -29,6 +30,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import androidx.annotation.StringRes
 import androidx.annotation.VisibleForTesting
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
@@ -348,6 +350,12 @@ class PasswordManagementActivity : AppCompatActivity() {
                         Toast.LENGTH_SHORT
                     ).show()
                     return@launch
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    // Keep the dialog and its text here too: Save can be pressed again.
+                    showWriteFailure(e, R.string.password_not_saved)
+                    return@launch
                 }
                 dialog.dismiss()
                 reload()
@@ -390,13 +398,26 @@ class PasswordManagementActivity : AppCompatActivity() {
             ))
             .setPositiveButton(R.string.password_delete) { _, _ ->
                 lifecycleScope.launch {
-                    edits.delete(record)
+                    try {
+                        edits.delete(record)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        showWriteFailure(e, R.string.password_not_deleted)
+                        return@launch
+                    }
                     reload()
                 }
             }
             .setNegativeButton(R.string.button_cancel, null)
             .create()
             .let { SecureScreens.show(it) }
+    }
+
+    /** Shows [message] for a write that failed; the log gets the exception's class name only. */
+    private fun showWriteFailure(e: Exception, @StringRes message: Int) {
+        Log.w("PasswordManagementActivity", "Password write failed: ${e.javaClass.simpleName}")
+        Toast.makeText(this, message, Toast.LENGTH_LONG).show()
     }
 
     private fun copyPassword(password: String) {

@@ -49,7 +49,6 @@ import com.automatethethings.xkey.ca.AndroidCA
 import com.automatethethings.xkey.ca.CertificateEntity
 import com.automatethethings.xkey.storage.XKeyDatabase
 import com.automatethethings.xkey.truststore.TrustStoreRepository
-import com.automatethethings.xkey.truststore.removeTrustedCertificate
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -964,37 +963,29 @@ class CertificateDetailActivity : AppCompatActivity() {
 
     private fun deleteCertificate(cert: CertificateEntity) {
         lifecycleScope.launch {
-            try {
-                // The row goes only once the trust store has removed the
-                // certificate; one that stays trusted stays listed.
-                val removed = withContext(Dispatchers.IO) {
-                    removeTrustedCertificate(
-                        TrustStoreRepository(this@CertificateDetailActivity),
-                        cert.fingerprint
-                    ) { certificateDao.deleteBySerial(cert.serialNumber) }
-                }
-                if (!removed) {
-                    Snackbar.make(
-                        coordinatorLayout,
-                        "Certificate could not be removed; it is still trusted",
-                        Snackbar.LENGTH_LONG
-                    ).show()
-                    return@launch
-                }
-                Snackbar.make(
-                    coordinatorLayout,
-                    getString(R.string.cert_delete_success),
-                    Snackbar.LENGTH_SHORT
-                ).show()
-                finish()
-            } catch (e: Exception) {
-                Log.e(TAG, "Certificate deletion failed", e)
-                Snackbar.make(
-                    coordinatorLayout,
-                    "Failed to delete certificate",
-                    Snackbar.LENGTH_SHORT
-                ).show()
+            // The row goes only once the trust store has removed the
+            // certificate; one that stays trusted stays listed.
+            val outcome = withContext(Dispatchers.IO) {
+                deleteTrustedCertificate(
+                    TrustStoreRepository(this@CertificateDetailActivity),
+                    cert.fingerprint
+                ) { certificateDao.deleteBySerial(cert.serialNumber) }
             }
+            if (outcome != TrustedCertificateDelete.DELETED) {
+                Snackbar.make(
+                    coordinatorLayout,
+                    outcome.failure?.let { getString(it) }
+                        ?: "Certificate could not be removed; it is still trusted",
+                    Snackbar.LENGTH_LONG
+                ).show()
+                return@launch
+            }
+            Snackbar.make(
+                coordinatorLayout,
+                getString(R.string.cert_delete_success),
+                Snackbar.LENGTH_SHORT
+            ).show()
+            finish()
         }
     }
 
