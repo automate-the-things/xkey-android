@@ -172,6 +172,12 @@ class KeySharingBottomSheet : BottomSheetDialogFragment() {
     /** Set while the stored policy is being reflected into the radio group. */
     private var isApplyingStoredPolicy = false
 
+    /** The policy last loaded or stored: shown again when a choice is not stored. */
+    private var storedPolicy = SharingPolicyType.PRIVATE
+
+    /** How many policies the user has chosen; tells a newer choice from the one that failed. */
+    private var policyChoices = 0
+
     private val selectedPolicyFlow = MutableStateFlow(SharingPolicyType.PRIVATE)
 
     /** Null while the peers are unread: that is not "no paired devices". */
@@ -404,9 +410,10 @@ class KeySharingBottomSheet : BottomSheetDialogFragment() {
                 else -> SharingPolicyType.PRIVATE
             }
             selectedPolicyFlow.value = newPolicy
+            val choice = ++policyChoices
             // Undispatched: the change joins the key's edit queue in tap order (#193).
             lifecycleScope.launch(start = CoroutineStart.UNDISPATCHED) {
-                persistSharingPolicy(newPolicy)
+                persistSharingPolicy(newPolicy, choice)
             }
         }
 
@@ -892,22 +899,8 @@ class KeySharingBottomSheet : BottomSheetDialogFragment() {
             // Update subtitle with key label
             rootLayout.findViewWithTag<TextView>(TAG_SUBTITLE)?.text = key.label
 
-            val currentPolicy = storedPolicyOf(key)
-            selectedPolicyFlow.emit(currentPolicy)
-
-            // Reflecting the stored policy must not look like a user choice.
-            // check() fires the change listener, which persists — so without this
-            // guard, merely opening the sheet writes back whatever was displayed.
-            isApplyingStoredPolicy = true
-            try {
-                when (currentPolicy) {
-                    SharingPolicyType.PRIVATE -> policyRadioGroup.check(RADIO_ID_PRIVATE)
-                    SharingPolicyType.ALL_PEERS -> policyRadioGroup.check(RADIO_ID_ALL_PEERS)
-                    SharingPolicyType.SELECTED_PEERS -> policyRadioGroup.check(RADIO_ID_SELECTED_PEERS)
-                }
-            } finally {
-                isApplyingStoredPolicy = false
-            }
+            storedPolicy = storedPolicyOf(key)
+            showPolicy(storedPolicy)
 
             // Load allowed peers
             loadAllowedPeers()
@@ -1025,20 +1018,45 @@ class KeySharingBottomSheet : BottomSheetDialogFragment() {
      *   been granted access before, without the user re-confirming anyone.
      *
      * Selecting peers again therefore always starts from nothing.
+     *
+     * A policy that is not stored gives way to the stored one, unless the
+     * user has made another [choice] since.
      */
-    private suspend fun persistSharingPolicy(policy: SharingPolicyType) {
+    private suspend fun persistSharingPolicy(policy: SharingPolicyType, choice: Int) {
         val key = keyEntity ?: return
 
         // In the order of the user's actions, after every grant tapped before
         // it (#174, #193), bound to the key row this sheet loaded. A revoke
         // for any pending desktop share of the key: it is refused at the
         // transport's admission unless admitted before this started.
-        if (!SharePermissionLedger.revoking(keyId) { sharingPeers.setKeyPolicy(policy, key.id) }) {
-            context?.let {
-                Toast.makeText(it, R.string.key_sharing_policy_not_saved, Toast.LENGTH_LONG).show()
-            }
+        if (SharePermissionLedger.revoking(keyId) { sharingPeers.setKeyPolicy(policy, key.id) }) {
+            storedPolicy = policy
+        } else {
+            showPolicyNotSaved()
+            if (choice == policyChoices) showPolicy(storedPolicy)
         }
         refreshDesktopSection()
+    }
+
+    /** Shows [policy] as the chosen one. Writes nothing: it is not a user's choice. */
+    private fun showPolicy(policy: SharingPolicyType) {
+        selectedPolicyFlow.value = policy
+        // check() fires the change listener, which persists — so without this
+        // guard, merely opening the sheet writes back whatever was displayed.
+        isApplyingStoredPolicy = true
+        try {
+            when (policy) {
+                SharingPolicyType.PRIVATE -> policyRadioGroup.check(RADIO_ID_PRIVATE)
+                SharingPolicyType.ALL_PEERS -> policyRadioGroup.check(RADIO_ID_ALL_PEERS)
+                SharingPolicyType.SELECTED_PEERS -> policyRadioGroup.check(RADIO_ID_SELECTED_PEERS)
+            }
+        } finally {
+            isApplyingStoredPolicy = false
+        }
+    }
+
+    private fun showPolicyNotSaved() {
+        context?.let { Toast.makeText(it, R.string.key_sharing_policy_not_saved, Toast.LENGTH_LONG).show() }
     }
 
     /**
@@ -1060,7 +1078,8 @@ class KeySharingBottomSheet : BottomSheetDialogFragment() {
                         Toast.makeText(it, R.string.key_sharing_withdrawal_not_saved, Toast.LENGTH_LONG).show()
                     }
                 },
-                stale = { showStaleAndDismiss() }
+                stale = { showStaleAndDismiss() },
+                notStored = { showPolicyNotSaved() }
             )
         }
         if (allowed) update() else SharePermissionLedger.revoking(keyId) { update() }
@@ -1182,8 +1201,9 @@ class KeySharingBottomSheet : BottomSheetDialogFragment() {
  * ruling 554): [KeySharingPeers.setAllowedOutcome], then, if the change was
  * refused, [redraw] of the list from the stored state; a withdrawal that is
  * not saved ([KeySharingPeers.Outcome.UNSAVED]) is redrawn too, the peer
- * still denied in the process, and [unsaved] tells the user so. An edit
- * refused because the sheet's key was deleted or replaced
+ * still denied in the process, and [unsaved] tells the user so; a grant that
+ * could not be written ([KeySharingPeers.Outcome.NOT_STORED]) is redrawn and
+ * told through [notStored]. An edit refused because the sheet's key was deleted or replaced
  * ([KeySharingPeers.Outcome.STALE]) is shown by [stale] alone, never as a
  * change that stood (#193 r9). Nothing is drawn if the caller was cancelled
  * or the sheet is no longer [attached] by the time the queued edit
@@ -1196,7 +1216,8 @@ internal suspend fun KeySharingPeers.setAllowedOrRedraw(
     attached: () -> Boolean,
     redraw: () -> Unit,
     unsaved: () -> Unit,
-    stale: () -> Unit
+    stale: () -> Unit,
+    notStored: () -> Unit
 ): Boolean {
     val outcome = setAllowedOutcome(peerPublicKeyHex, allowed, pairing)
     if (outcome == KeySharingPeers.Outcome.STOOD) return true
@@ -1211,6 +1232,7 @@ internal suspend fun KeySharingPeers.setAllowedOrRedraw(
         }
         redraw()
         if (outcome == KeySharingPeers.Outcome.UNSAVED) unsaved()
+        if (outcome == KeySharingPeers.Outcome.NOT_STORED) notStored()
     }
     return false
 }
