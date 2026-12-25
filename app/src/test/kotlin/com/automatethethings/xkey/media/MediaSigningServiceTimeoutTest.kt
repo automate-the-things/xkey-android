@@ -615,6 +615,107 @@ class MediaSigningServiceTimeoutTest {
     }
 
     // -------------------------------------------------------------------------
+    // Switching off before a start arrives
+    // -------------------------------------------------------------------------
+
+    /** Requests a start as the app does, and returns the intent the system would deliver. */
+    private fun requestStart(): Intent {
+        MediaSigningService.start(fixture.app)
+        return checkNotNull(shadowOf(fixture.app).nextStartedService) { "no start was requested" }
+    }
+
+    @Test
+    fun `a stop before the start arrives stops that start`() {
+        val requested = requestStart()
+
+        MediaSigningService.stop(fixture.app)
+        assertNull("the system crashes the app for this stop", shadowOf(fixture.app).nextStoppedService)
+        val service = fixture.create()
+        service.onStartCommand(requested, 0, 1)
+
+        assertTrue(shadowOf(service).isStoppedBySelf)
+        assertTrue(fixture.observers(MediaSigningServiceFixture.IMAGES).isEmpty())
+    }
+
+    @Test
+    fun `a start that never arrives leaves no stop for the next one`() {
+        requestStart()
+        MediaSigningService.stop(fixture.app)
+
+        val service = fixture.start()
+
+        assertFalse(shadowOf(service).isStoppedBySelf)
+        assertEquals(1, fixture.observers(MediaSigningServiceFixture.IMAGES).size)
+    }
+
+    @Test
+    fun `switched off and on again before the first start arrives, the service runs`() {
+        val first = requestStart()
+        MediaSigningService.stop(fixture.app)
+        val second = requestStart()
+
+        val service = fixture.create()
+        service.onStartCommand(first, 0, 1)
+        service.onStartCommand(second, 0, 2)
+
+        assertFalse(shadowOf(service).isStoppedBySelf)
+        assertEquals(1, fixture.observers(MediaSigningServiceFixture.IMAGES).size)
+    }
+
+    @Test
+    fun `an earlier start that arrives late does not take the stop of a later one`() {
+        val first = requestStart()
+        val second = requestStart()
+
+        val service = fixture.create()
+        service.onStartCommand(first, 0, 1)
+        MediaSigningService.stop(fixture.app)
+        assertNull("the second start is still pending", shadowOf(fixture.app).nextStoppedService)
+        service.onStartCommand(second, 0, 2)
+
+        assertTrue(shadowOf(service).isStoppedBySelf)
+    }
+
+    /** A start that [startForeground] answers without starting anything must not swallow a later stop. */
+    private fun assertStopReachesTheServiceAfter(startForeground: () -> ComponentName?) {
+        val failing = object : ContextWrapper(fixture.app) {
+            override fun getApplicationContext(): Context = fixture.app
+            override fun startForegroundService(service: Intent): ComponentName? = startForeground()
+        }
+        runCatching { MediaSigningService.start(failing) }
+
+        MediaSigningService.stop(fixture.app)
+
+        assertEquals(
+            ComponentName(fixture.app, MediaSigningService::class.java),
+            shadowOf(fixture.app).nextStoppedService?.component
+        )
+    }
+
+    @Test
+    fun `a stop after a start the system did not take stops the service`() = assertStopReachesTheServiceAfter { null }
+
+    @Test
+    fun `a stop after a start that threw stops the service`() =
+        assertStopReachesTheServiceAfter { throw SecurityException("not allowed") }
+
+    @Test
+    fun `a stop while the start is refused stops the service`() {
+        MediaSigningService.start(object : ContextWrapper(fixture.app) {
+            override fun getApplicationContext(): Context = fixture.app
+            override fun startForegroundService(service: Intent): ComponentName {
+                MediaSigningService.stop(fixture.app)
+                throw refusal()
+            }
+        })
+
+        assertEquals(
+            ComponentName(fixture.app, MediaSigningService::class.java),
+            shadowOf(fixture.app).nextStoppedService?.component
+        )
+    }
+
+    // -------------------------------------------------------------------------
     // Resuming with the app
     // -------------------------------------------------------------------------
 

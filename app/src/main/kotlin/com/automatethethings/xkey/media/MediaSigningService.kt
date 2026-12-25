@@ -56,6 +56,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.IOException
 import java.time.Instant
+import java.util.UUID
 
 /**
  * The content hash the automatic signer signs, kept apart from the service so
@@ -256,39 +257,62 @@ class MediaSigningService : Service() {
         @Volatile
         private var running = false
 
-        /**
-         * A start was requested and [onStartCommand] has not answered it. The
-         * system crashes the app when a service is stopped in between, so
-         * [stop] then leaves the stop to [onStartCommand] ([stopOnStart]).
-         */
-        @Volatile
-        private var startPending = false
+        private const val EXTRA_START_ID = "com.automatethethings.xkey.media.START_ID"
 
-        @Volatile
-        private var stopOnStart = false
+        /**
+         * One start that was requested and that [onStartCommand] has not
+         * answered. Its intent carries [id]. The stop belongs to this start
+         * alone, so one that never arrives stops no later one.
+         */
+        private class PendingStart {
+            val id: String = UUID.randomUUID().toString()
+
+            /** Switched off meanwhile: [onStartCommand] stops the service when this start arrives. */
+            var stop = false
+        }
+
+        private val pendingLock = Any()
+
+        /** The latest start that was requested, until it arrives or fails. */
+        private var pendingStart: PendingStart? = null
 
         /** Starts signing; a start the system refuses leaves it paused since the last recorded progress. */
         fun start(context: Context) {
-            stopOnStart = false
-            startPending = true
+            val start = PendingStart()
+            synchronized(pendingLock) { pendingStart = start }
+            var accepted = false
             try {
-                context.startForegroundService(Intent(context, MediaSigningService::class.java))
+                val intent = Intent(context, MediaSigningService::class.java).putExtra(EXTRA_START_ID, start.id)
+                accepted = context.startForegroundService(intent) != null
             } catch (e: IllegalStateException) {
-                startPending = false
                 if (!isRefusedStart(e)) throw e
                 Log.w(TAG, "Media signing service start refused")
                 recordPause(context, null)
+            } finally {
+                // This start never arrives, so a stop must not wait for it.
+                if (!accepted && takeStop(start.id)) {
+                    context.stopService(Intent(context, MediaSigningService::class.java))
+                }
             }
         }
 
-        /** Stops signing because the user switched it off, and removes the paused notification. */
+        /**
+         * Stops signing because the user switched it off, and removes the
+         * paused notification. The system crashes the app when a service is
+         * stopped between a start and its arrival, so the stop is then left to
+         * [onStartCommand].
+         */
         fun stop(context: Context) {
-            if (startPending) {
-                stopOnStart = true
-            } else {
-                context.stopService(Intent(context, MediaSigningService::class.java))
-            }
+            val left = synchronized(pendingLock) { pendingStart?.also { it.stop = true } != null }
+            if (!left) context.stopService(Intent(context, MediaSigningService::class.java))
             cancelPausedNotification(context)
+        }
+
+        /** Start [id] arrived or failed: it is no longer pending. True when it was switched off meanwhile. */
+        private fun takeStop(id: String?): Boolean = synchronized(pendingLock) {
+            val start = pendingStart?.takeIf { it.id == id } ?: return false
+            pendingStart = null
+            start.stop
         }
 
         /**
@@ -438,15 +462,13 @@ class MediaSigningService : Service() {
         } catch (e: IllegalStateException) {
             if (!isRefusedStart(e)) throw e
             Log.w(TAG, "Media signing service refused the foreground")
-            startPending = false
+            takeStop(intent?.getStringExtra(EXTRA_START_ID))
             // An instance that was not observing knows of no capture, so back
             // to the last recorded progress.
             pauseSigning(if (imageObserver != null) pauseTime() else null)
             return START_NOT_STICKY
         }
-        startPending = false
-        if (stopOnStart) {
-            stopOnStart = false
+        if (takeStop(intent?.getStringExtra(EXTRA_START_ID))) {
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
             return START_NOT_STICKY
