@@ -1,7 +1,7 @@
 # Noise pairing architecture
 
 > **Status: REFERENCE** · Scope: Noise pairing and message framing · Last verified: 2026-12-23
-> How xKey runs the Noise_XX handshake, frames its JSON-RPC messages and pairs with a desktop. The wire contract lives in `pkg/pairing` in go-xkey.
+> How xKey runs the Noise_XX handshake, frames its JSON-RPC messages and pairs with a desktop. The wire shapes and handshake constants are in go-xkms `pkg/pairingproto`; go-xkey `pkg/pairing` is the desktop side that uses them.
 
 The same responder code runs on every transport. BLE drives it from
 `ble/GattServer.kt`; USB and TCP drive it from
@@ -123,11 +123,12 @@ sequenceDiagram
         UI-->>S: approve / deny
         alt Approved
             S->>PR: addDevice(publicKeyHex, deviceName)
+            Note over S: GattServer only: AuditLogger.logPairingApproved()
             S-->>D: {confirmed: true, deviceName: <phone model>}
-            Note over S: AuditLogger.logPairingApproved()
         else Denied
+            Note over S: GattServer only: AuditLogger.logPairingDenied()
             S-->>D: error -32017 PAIRING_REJECTED
-            Note over S: AuditLogger.logPairingDenied(), then disconnect
+            Note over S: Disconnect
         end
     end
 ```
@@ -136,8 +137,12 @@ The rules the code enforces:
 
 - The peer's identity comes from the Noise transcript, never from the
   request. A `pairing.confirm` whose `publicKeyHex` differs from the
-  handshake's static key is refused with `-32017` and logged as
-  `public_key_mismatch`.
+  handshake's static key is refused with `-32017`.
+- Over Bluetooth the audit log gets a row for each approved and each denied
+  pairing; a key that differs is a denied row with the reason
+  `public_key_mismatch`. `StreamPairingSession`, which serves USB and TCP,
+  writes none of these rows. There the audit log gets a denied row only when
+  `ble/NewDevicePairingGate.kt` refuses a new desktop.
 - On a session that is already confirmed, `pairing.confirm` succeeds without
   this check and changes nothing.
 - With trusted computing on and `trustNewDevices` off, or when the settings

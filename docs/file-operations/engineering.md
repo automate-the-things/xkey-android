@@ -119,8 +119,9 @@ fingerprint followed by `...`.
 
 `FileEncryptor` does the work; see [architecture.md](architecture.md) for the
 sequence. The activity encrypts into a staging file named after
-`<file>.xkeyenc`, then asks where to save it. Decrypt does the same with the
-`.xkeyenc` suffix removed from the name.
+`<file>.xkeyenc`, then asks where to save it. Decrypt does the same: it
+removes the `.xkeyenc` suffix from the name, and names the output
+`decrypted_<name>` when the name does not end in `.xkeyenc`.
 
 ## `.xkeyenc` binary format
 
