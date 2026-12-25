@@ -21,6 +21,7 @@ import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.text.InputType
 import android.view.Gravity
+import android.view.View
 import android.view.ViewGroup
 import android.widget.EditText
 import android.widget.FrameLayout
@@ -74,6 +75,8 @@ class PasswordManagementActivity : AppCompatActivity() {
 
     private lateinit var emptyView: TextView
 
+    private lateinit var loadFailedText: TextView
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         SecureScreens.protect(window)
@@ -100,6 +103,8 @@ class PasswordManagementActivity : AppCompatActivity() {
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
         }
+
+        loadFailedText = storedDataFailedText(this)
 
         val fab = ExtendedFloatingActionButton(this).apply {
             text = getString(R.string.password_add_fab)
@@ -133,10 +138,16 @@ class PasswordManagementActivity : AppCompatActivity() {
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
             addView(toolbarContainer)
+            addView(loadFailedText)
             addView(content)
         }
 
         setContentView(root)
+    }
+
+    /** Reads the list on every start, so that a failed read is tried again. */
+    override fun onStart() {
+        super.onStart()
         reload()
     }
 
@@ -211,9 +222,16 @@ class PasswordManagementActivity : AppCompatActivity() {
         lifecycleScope.launch {
             // The list never decrypts: a password is decrypted only when its
             // entry is opened, so one unreadable entry cannot break the screen.
-            val items = repository.listWithoutSecrets().sortedBy { (it.title ?: it.name).lowercase() }
+            val listed = readStoredData("PasswordManagementActivity", { repository.listWithoutSecrets() }) {
+                // The rows shown before stay; without any, the list is unknown, not empty.
+                emptyView.visibility = View.GONE
+                loadFailedText.visibility = View.VISIBLE
+                return@launch
+            }
+            val items = listed.sortedBy { (it.title ?: it.name).lowercase() }
             adapter.submit(items)
-            emptyView.visibility = if (items.isEmpty()) android.view.View.VISIBLE else android.view.View.GONE
+            loadFailedText.visibility = View.GONE
+            emptyView.visibility = if (items.isEmpty()) View.VISIBLE else View.GONE
         }
     }
 

@@ -140,6 +140,7 @@ class ContactManagementActivity : AppCompatActivity() {
     private lateinit var recyclerView: RecyclerView
     private lateinit var emptyStateContainer: LinearLayout
     private lateinit var summaryCard: MaterialCardView
+    private lateinit var listNotice: StoredListNotice
     private lateinit var fab: ExtendedFloatingActionButton
     private lateinit var adapter: ContactListAdapter
 
@@ -369,6 +370,7 @@ class ContactManagementActivity : AppCompatActivity() {
         cardContent.addView(countSection)
         summaryCard.addView(cardContent)
         contentLayout.addView(summaryCard)
+        listNotice = StoredListNotice(contentLayout, summaryCard)
     }
 
     /**
@@ -569,7 +571,10 @@ class ContactManagementActivity : AppCompatActivity() {
     private fun observeContacts() {
         lifecycleScope.launch {
             lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-                contactDao.observeAll().collectLatest { contacts ->
+                contactDao.observeAll().catchUnread("ContactManagementActivity") {
+                    listNotice.onReadFailed()
+                }.collectLatest { contacts ->
+                    listNotice.onRead()
                     allContacts = contacts
                     updateContactList()
                     updateSummaryCard()

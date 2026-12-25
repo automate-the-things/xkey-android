@@ -44,10 +44,20 @@ sealed interface RecentActivityRow {
         val timeCount: Long
     ) : RecentActivityRow
 
-    /** The single row shown when there is no audit entry. */
-    data object Empty : RecentActivityRow {
-        @StringRes
-        val messageRes: Int = R.string.recent_activity_empty
+    /** The single row shown instead of entries. */
+    sealed interface Message : RecentActivityRow {
+        @get:StringRes
+        val messageRes: Int
+    }
+
+    /** There is no audit entry. */
+    data object Empty : Message {
+        override val messageRes: Int = R.string.recent_activity_empty
+    }
+
+    /** The entries, or the labels of their keys, could not be read. */
+    data object Unavailable : Message {
+        override val messageRes: Int = R.string.home_count_unavailable
     }
 }
 
@@ -91,7 +101,8 @@ object RecentActivityRows {
     /**
      * The rows the home screen binds: built from [AuditLogDao.observeRecent]
      * and rebuilt on every [ticks] emission so the relative times keep aging,
-     * and whenever [keyLabels] (stored key id to label) changes.
+     * and whenever [keyLabels] (stored key id to label) changes. Entries or
+     * labels that cannot be read give [RecentActivityRow.Unavailable].
      */
     fun observe(
         dao: AuditLogDao,
@@ -100,8 +111,17 @@ object RecentActivityRows {
         limit: Int = DEFAULT_LIMIT,
         keyLabels: Flow<Map<String, String>> = flowOf(emptyMap())
     ): Flow<List<RecentActivityRow>> =
-        combine(dao.observeRecent(limit), keyLabels, ticks.onStart { emit(Unit) }) { entries, labels, _ ->
-            build(entries, clock, limit, labels)
+        combine(
+            dao.observeRecent(limit).orNullIfUnread("MainActivity"),
+            keyLabels.orNullIfUnread("MainActivity"),
+            ticks.onStart { emit(Unit) }
+        ) { entries, labels, _ ->
+            // Without the labels a logged key id could not be told from a label.
+            if (entries == null || labels == null) {
+                listOf(RecentActivityRow.Unavailable)
+            } else {
+                build(entries, clock, limit, labels)
+            }
         }.distinctUntilChanged()
 
     /** Emits every [periodMillis], forever. */
