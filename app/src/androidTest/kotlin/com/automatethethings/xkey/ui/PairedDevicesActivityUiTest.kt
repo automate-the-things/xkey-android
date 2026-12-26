@@ -86,13 +86,8 @@ class PairedDevicesActivityUiTest {
         repository.addDevice(publicKeyHex = ATTESTED_KEY_HEX, deviceName = ATTESTED_NAME)
 
         repository.recordConnection(ATTESTED_KEY_HEX)
-        repository.updateDeviceAttestation(
-            publicKeyHex = ATTESTED_KEY_HEX,
-            bootHashHex = "00".repeat(32),
-            securityLevel = "strongbox",
-            bootStateVerified = true,
-            deviceFingerprint = ATTESTED_FINGERPRINT
-        )
+        repository.updateDeviceAttestation(ATTESTED_KEY_HEX, repository.pairingGeneration(ATTESTED_KEY_HEX)!!)
+        repository.updateDeviceFingerprint(ATTESTED_KEY_HEX, ATTESTED_FINGERPRINT)
         repository.updateDeviceIDevID(
             publicKeyHex = ATTESTED_KEY_HEX,
             certificateDER = TestCertificates

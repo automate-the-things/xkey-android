@@ -41,6 +41,20 @@ data class EnrolledDevice(
     // IAK certificate
     val iakCertificateDER: ByteArray? = null,
 
+    /**
+     * The IAK's TPMT_PUBLIC as the ceremony verified it. A later quote names
+     * its key by the hash of these bytes, which the certificate does not hold.
+     * Null in a record written before they were stored.
+     */
+    val iakPublicArea: ByteArray? = null,
+
+    /**
+     * The pairing the ceremony ran in, as `PairedDeviceRepository.pairingGeneration`
+     * numbers it. Null in a record written before it was stored: such a record
+     * belongs to no known pairing, which is not the same as pairing 0.
+     */
+    val enrolledInPairing: Long? = null,
+
     // IDevID certificate
     val idevidCertificateDER: ByteArray? = null,
     val idevidCertificateChain: List<ByteArray>? = null,
@@ -73,6 +87,8 @@ data class EnrolledDevice(
         ekCertificateDER?.let { put("ekCertificateDER", Base64.encodeToString(it, Base64.NO_WRAP)) }
         ekVerifiedAt?.let { put("ekVerifiedAt", it) }
         iakCertificateDER?.let { put("iakCertificateDER", Base64.encodeToString(it, Base64.NO_WRAP)) }
+        iakPublicArea?.let { put("iakPublicArea", Base64.encodeToString(it, Base64.NO_WRAP)) }
+        enrolledInPairing?.let { put("enrolledInPairing", it) }
         idevidCertificateDER?.let { put("idevidCertificateDER", Base64.encodeToString(it, Base64.NO_WRAP)) }
         idevidCertificateChain?.let { chain ->
             put("idevidCertificateChain", JSONArray(chain.map { Base64.encodeToString(it, Base64.NO_WRAP) }))
@@ -117,6 +133,10 @@ data class EnrolledDevice(
                 iakCertificateDER = obj.getStringOrNull("iakCertificateDER")?.let {
                     Base64.decode(it, Base64.NO_WRAP)
                 },
+                iakPublicArea = obj.getStringOrNull("iakPublicArea")?.let {
+                    Base64.decode(it, Base64.NO_WRAP)
+                },
+                enrolledInPairing = if (obj.isNull("enrolledInPairing")) null else obj.getLong("enrolledInPairing"),
                 idevidCertificateDER = obj.getStringOrNull("idevidCertificateDER")?.let {
                     Base64.decode(it, Base64.NO_WRAP)
                 },
@@ -366,10 +386,38 @@ class EnrolledDeviceRepository internal constructor(private val prefs: SharedPre
     }
 
     /**
-     * Update the last verification time for a device.
+     * Update the last verification time for a device to [at].
      */
-    fun updateLastVerified(deviceId: String) =
-        updateDevice(deviceId) { it.copy(lastVerifiedAt = System.currentTimeMillis()) }
+    fun updateLastVerified(deviceId: String, at: Long = System.currentTimeMillis()) =
+        updateDevice(deviceId) { it.copy(lastVerifiedAt = at) }
+
+    /**
+     * Stores the result of a check that verified a quote under [iakPublicArea],
+     * the key the desktop [publicKeyHex] enrolled with in [pairing].
+     *
+     * [record] writes the result to the paired-device store. It runs only while
+     * the stored enrollment still has that key and that pairing, and under the
+     * store lock, so no other enrollment lands between the comparison and the
+     * write. With [verifiedAt] set, a stored result also becomes the desktop's
+     * last verification here.
+     *
+     * @return whether [record] ran and stored the result
+     */
+    internal fun recordCheck(
+        publicKeyHex: String,
+        iakPublicArea: ByteArray,
+        pairing: Long,
+        verifiedAt: Long?,
+        record: () -> Boolean
+    ): Boolean = synchronized(storeLock) {
+        val device = requireReadable(publicKeyHex)
+        val unchanged = device != null &&
+            device.enrolledInPairing == pairing &&
+            device.iakPublicArea.contentEquals(iakPublicArea)
+        if (!unchanged || !record()) return@synchronized false
+        verifiedAt?.let { updateLastVerified(device.deviceId, it) }
+        true
+    }
 
     /**
      * Update IDevID certificate for an enrolled device.
@@ -493,13 +541,27 @@ class EnrolledDeviceRepository internal constructor(private val prefs: SharedPre
     fun getAllDevices(): List<EnrolledDevice> {
         val jsonStr = prefs.getString(KEY_DEVICES, null) ?: return emptyList()
         return try {
-            val arr = JSONArray(jsonStr)
-            (0 until arr.length())
-                .map { EnrolledDevice.fromJson(arr.getJSONObject(it)) }
-                .lastPerKey { it.deviceId }
+            parseDevices(jsonStr)
         } catch (e: Exception) {
             emptyList()
         }
+    }
+
+    /**
+     * The enrolled device with [publicKeyHex], or null when none is enrolled.
+     * Unlike [getDeviceByPublicKey] it also throws when the stored list does
+     * not parse, so null always means "not enrolled".
+     */
+    internal fun requireReadable(publicKeyHex: String): EnrolledDevice? =
+        prefs.getString(KEY_DEVICES, null)
+            ?.let(::parseDevices)
+            ?.find { sameKey(it.publicKeyHex, publicKeyHex) }
+
+    private fun parseDevices(json: String): List<EnrolledDevice> {
+        val arr = JSONArray(json)
+        return (0 until arr.length())
+            .map { EnrolledDevice.fromJson(arr.getJSONObject(it)) }
+            .lastPerKey { it.deviceId }
     }
 
     /**
