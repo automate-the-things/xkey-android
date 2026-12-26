@@ -614,6 +614,14 @@ class VaultKeyringTest {
     }
 
     @Test
+    fun `a temporary file that is gone when it is looked up is passed over, a record is not`() {
+        val gone = directory.toPath()
+
+        assertTrue(keyring().isLeftover(gone.resolve("$FACTOR_ID.json.tmp")))
+        assertFalse(keyring().isLeftover(gone.resolve("$FACTOR_ID.json")))
+    }
+
+    @Test
     fun `a passphrase key is derived on the given dispatcher and zeroed on every path`() = runBlocking {
         val dispatched = AtomicInteger()
         val derivation = object : CoroutineDispatcher() {
