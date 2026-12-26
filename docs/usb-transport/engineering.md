@@ -228,7 +228,7 @@ names against the probe before the run):
 
 | Family | Checks | Expected | Result | Note |
 |--------|--------|----------|--------|------|
-| Pairing | `pairing.confirm` | A new desktop needs the SAS tap: before it a request answers `PAIRING_REQUIRED` (-32051), as the probe reports; `pairing.confirm` answers `PairingConfirmResult` | - | - |
+| Pairing | `pairing.confirm` | A new desktop needs the SAS tap: before it a request answers `PAIRING_REQUIRED` (-32043), as the probe reports; `pairing.confirm` answers `PairingConfirmResult` | - | - |
 | Base methods | `ping`, `getInfo`, `local.getCapabilities` | Passes over USB as over TCP | - | - |
 | Asymmetric key lifecycle | Key lifecycle, ECDSA signatures verified on the desktop | Passes over USB as over TCP | - | - |
 | ECDH cross-check | ECDH agreement checked on both sides | Passes over USB as over TCP | - | - |

@@ -206,7 +206,7 @@ policy, calls the store's merge on a `SyncEngine`, then its gather, then
 - A locked password vault throws `PasswordStoreLockedException` before anything
   is read or written. `syncAll()` catches it, logs it and still syncs the other
   stores. `handleSyncPasswords` answers `ErrorCodes.PASSWORD_STORE_LOCKED`
-  (-32057).
+  (-32054).
 - In `syncAll()` a failed trust-store leg is logged and the other legs still
   run. A failed OATH leg, or a password leg that fails for any reason other
   than a locked vault, ends the run with that error and records no sync time.
