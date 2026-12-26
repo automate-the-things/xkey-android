@@ -30,7 +30,7 @@ coroutines = "1.11.0"
 bouncycastle = "1.87"
 
 # QR Code
-zxingCore = "3.5.4"
+zxingCore = "3.6.0"
 
 # ML Kit & CameraX
 mlkitBarcode = "17.3.0"
