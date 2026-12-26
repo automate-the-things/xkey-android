@@ -16,6 +16,7 @@ which hold-tests.py runs; the fail-closed step has no held branch (M20b).
 
   python3 -I software/templates/github-actions/testdata/merge-queue-tests.py
 """
+import json
 import os
 import re
 import sys
@@ -89,9 +90,33 @@ def main():
     # pull request, so a balanced queue run is placed as that pull request is.
     # v1.76: preflight runs on ubuntu-latest on every event; the balanced
     # placement and CI_PREFLIGHT_RUNS_ON are withdrawn from it.
-    ro = pre and re.search(r"\n    runs-on: (.*)\n", pre.group(1))
-    check(ro is not None and ro.group(1) == "ubuntu-latest   # v1.76",
-          f"M7 preflight runs on ubuntu-latest on every event (v1.76): {ro and ro.group(1)}")
+    ro = pre and re.findall(r"\n    runs-on: (.*)\n", pre.group(1))
+    check(ro == ["ubuntu-latest   # v1.76"],
+          f"M7 preflight runs on ubuntu-latest on every event (v1.76): {ro}")
+    # L8 of the template's runner-labels-tests.py: preflight, gitleaks and
+    # queue-sweep are hosted on every event, merge_group included, whatever
+    # CI_QUEUE_RUNNER_LABEL holds. An expression is evaluated, not trusted.
+    bad, read = [], 0
+    for name in ("preflight", "gitleaks", "queue-sweep"):
+        job = re.search(r"\n  " + name + r":\n((?:    .*\n|\s*\n|  #.*\n)*)", text)
+        lines = re.findall(r"^    runs-on: (.*?)(?: +#.*)?$", job.group(1), re.M) if job else []
+        if len(lines) != 1:
+            bad.append(f"{name}: {lines}")
+            continue
+        read += 1
+        # v1.89.1: the line does not read the queue label at all.
+        if "CI_QUEUE_RUNNER_LABEL" in lines[0]:
+            bad.append(f"{name} reads CI_QUEUE_RUNNER_LABEL")
+        expr = re.fullmatch(r"\$\{\{ (.*) \}\}", lines[0])
+        expr = expr.group(1) if expr else repr(lines[0])
+        expr = re.sub(r"fromJSON\('([^']*)'\)", lambda m: repr(json.loads(m.group(1))), expr)
+        for value in ("", "merge-queue", "other-label"):
+            for event in ("merge_group", "pull_request", "pull_request_target", "push", "schedule", "workflow_dispatch"):
+                got = evaluate(expr, {"event_name": event, "CI_QUEUE_RUNNER_LABEL": value})
+                if got != "ubuntu-latest":
+                    bad.append(f"{name}, {value!r}, {event}: {got}")
+    check(read == 3 and not bad,
+          f"L8 preflight, gitleaks and queue-sweep are hosted on every event and label value and do not read the queue label (v1.89.1): {bad}")
     code = "\n".join(l for l in text.splitlines() if not l.lstrip().startswith("#"))
     check(code.count("vars.CI_PREFLIGHT_RUNS_ON") == 0,
           "M8 CI_PREFLIGHT_RUNS_ON is read nowhere (v1.76)")
