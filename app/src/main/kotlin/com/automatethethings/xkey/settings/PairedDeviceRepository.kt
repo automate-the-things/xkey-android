@@ -49,7 +49,9 @@ data class PairedDeviceData(
     val lastAttestationTime: Long? = null,
     val bootHashHex: String? = null,           // verifiedBootHash from RootOfTrust
     val bootStateVerified: Boolean = false,
-    val securityLevel: String? = null,         // "software", "tee", "strongbox"
+    val securityLevel: String? = null,         // "tpm" for a desktop whose quote this phone verified
+    // Which rule the check above was recorded under, see [CURRENT_ATTESTATION_VERSION]
+    val attestationVersion: Int = CURRENT_ATTESTATION_VERSION,
     val deviceFingerprint: String? = null,     // SHA256 of the phone's OWN attested leaf SPKI, captured at pairing; echoed on reconnect (#93)
     // Per-device settings
     val requireAttestationForKeyUse: Boolean = false,
@@ -90,6 +92,7 @@ data class PairedDeviceData(
             bootHashHex?.let { put("bootHashHex", it) }
             put("bootStateVerified", bootStateVerified)
             securityLevel?.let { put("securityLevel", it) }
+            put("attestationVersion", attestationVersion)
             deviceFingerprint?.let { put("deviceFingerprint", it) }
             put("requireAttestationForKeyUse", requireAttestationForKeyUse)
             put("requireAttestationForKeyAttestation", requireAttestationForKeyAttestation)
@@ -128,6 +131,7 @@ data class PairedDeviceData(
         if (bootHashHex != other.bootHashHex) return false
         if (bootStateVerified != other.bootStateVerified) return false
         if (securityLevel != other.securityLevel) return false
+        if (attestationVersion != other.attestationVersion) return false
         if (deviceFingerprint != other.deviceFingerprint) return false
         if (requireAttestationForKeyUse != other.requireAttestationForKeyUse) return false
         if (requireAttestationForKeyAttestation != other.requireAttestationForKeyAttestation) return false
@@ -162,6 +166,7 @@ data class PairedDeviceData(
         result = 31 * result + (bootHashHex?.hashCode() ?: 0)
         result = 31 * result + bootStateVerified.hashCode()
         result = 31 * result + (securityLevel?.hashCode() ?: 0)
+        result = 31 * result + attestationVersion
         result = 31 * result + (deviceFingerprint?.hashCode() ?: 0)
         result = 31 * result + requireAttestationForKeyUse.hashCode()
         result = 31 * result + requireAttestationForKeyAttestation.hashCode()
@@ -180,6 +185,14 @@ data class PairedDeviceData(
     }
 
     companion object {
+        /**
+         * The rule a stored check was recorded under. Version 1: the phone
+         * itself verified something the desktop cannot make up. A record with
+         * no version, or an older one, may hold what a desktop only said about
+         * itself, so [fromJson] drops its check.
+         */
+        const val CURRENT_ATTESTATION_VERSION = 1
+
         fun fromJson(obj: JSONObject): PairedDeviceData {
             // Parse IDevID certificate chain if present
             val chainArray = obj.optJSONArray("idevidCertificateChain")
@@ -199,15 +212,19 @@ data class PairedDeviceData(
                 null
             }
 
+            val checkVersion = obj.optInt("attestationVersion", 0)
+            val keepsCheck = checkVersion >= CURRENT_ATTESTATION_VERSION
+
             return PairedDeviceData(
                 publicKeyHex = obj.getString("publicKeyHex"),
                 deviceName = obj.getString("deviceName"),
                 pairedAt = obj.getLong("pairedAt"),
                 bleAddress = obj.getStringOrNull("bleAddress"),
-                lastAttestationTime = if (obj.has("lastAttestationTime")) obj.getLong("lastAttestationTime") else null,
-                bootHashHex = obj.getStringOrNull("bootHashHex"),
-                bootStateVerified = obj.optBoolean("bootStateVerified", false),
-                securityLevel = obj.getStringOrNull("securityLevel"),
+                lastAttestationTime = if (keepsCheck && obj.has("lastAttestationTime")) obj.getLong("lastAttestationTime") else null,
+                bootHashHex = if (keepsCheck) obj.getStringOrNull("bootHashHex") else null,
+                bootStateVerified = keepsCheck && obj.optBoolean("bootStateVerified", false),
+                securityLevel = if (keepsCheck) obj.getStringOrNull("securityLevel") else null,
+                attestationVersion = if (keepsCheck) checkVersion else CURRENT_ATTESTATION_VERSION,
                 deviceFingerprint = obj.getStringOrNull("deviceFingerprint"),
                 requireAttestationForKeyUse = obj.optBoolean("requireAttestationForKeyUse", false),
                 requireAttestationForKeyAttestation = obj.optBoolean("requireAttestationForKeyAttestation", true),
@@ -417,6 +434,10 @@ class PairedDeviceRepository internal constructor(private val prefs: SharedPrefe
         }
     }
 
+    /**
+     * Records a check in which this phone verified something the desktop cannot
+     * make up. An answer that only repeats the phone's nonce is not one.
+     */
     fun updateDeviceAttestation(
         publicKeyHex: String,
         bootHashHex: String,
@@ -432,10 +453,11 @@ class PairedDeviceRepository internal constructor(private val prefs: SharedPrefe
                 bootHashHex = bootHashHex,
                 securityLevel = securityLevel,
                 bootStateVerified = bootStateVerified,
+                attestationVersion = PairedDeviceData.CURRENT_ATTESTATION_VERSION,
                 // The reconnect binding is the phone's OWN attested-key SPKI,
                 // captured at pairing (see updateDeviceFingerprint). A null here
-                // preserves it: verifying the PEER's attestation (`remote.attestDevice`)
-                // must not overwrite the phone's own reconnect fingerprint.
+                // preserves it: a check of the PEER must not overwrite the
+                // phone's own reconnect fingerprint.
                 deviceFingerprint = deviceFingerprint ?: devices[idx].deviceFingerprint
             )
             saveDevices(devices)
