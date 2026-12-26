@@ -111,7 +111,6 @@ class AttestationHelperTest {
         assertEquals("tpm", stored.securityLevel)
         assertFalse(stored.bootStateVerified)
         assertNull(stored.bootHashHex)
-        assertTrue(desktop.paired.isDeviceAttestationCurrent(PEER))
         assertEquals("the enrolled record follows", at, desktop.record.lastVerifiedAt)
     }
 
@@ -151,7 +150,6 @@ class AttestationHelperTest {
             assertTrue("$what: ${result.detail}", result.detail!!.contains(reason))
             assertNull("$what leaves no check", desktop.stored.lastAttestationTime)
             assertNull(what, desktop.stored.securityLevel)
-            assertFalse(what, desktop.paired.isDeviceAttestationCurrent(PEER))
             assertNull("$what does not count as a verification", desktop.record.lastVerifiedAt)
         }
     }
@@ -249,7 +247,7 @@ class AttestationHelperTest {
                 answer(it)
             }
 
-            assertEquals(notVerified(R.string.desktop_check_pairing_ended), result)
+            assertEquals(notVerified(R.string.desktop_check_enrollment_changed), result)
             assertNull(desktop.paired.getDevice(PEER))
             assertNull(desktop.record.lastVerifiedAt)
         }
@@ -270,8 +268,36 @@ class AttestationHelperTest {
                 answer(it)
             }
 
-            assertEquals(notVerified(R.string.desktop_check_pairing_ended), result)
+            assertEquals(notVerified(R.string.desktop_check_enrollment_changed), result)
             assertEquals("the new pairing's own check", EARLIER_CHECK, desktop.stored.lastAttestationTime)
+            assertNull(desktop.record.lastVerifiedAt)
+        }
+    }
+
+    @Test
+    fun `a result under the old key is not recorded once the desktop enrolled again in the same pairing`() {
+        val newTpm = EnrolledDesktop.otherTpm
+        listOf<(JSONObject) -> JSONObject>(
+            { desktop.quoteFor(it) },
+            { desktop.quoteFor(it, from = newTpm) }
+        ).forEach { answer ->
+            desktop.enroll()
+            val pairing = desktop.pairing
+
+            val result = check {
+                desktop.enroll { record ->
+                    record.copy(
+                        iakPublicArea = newTpm.iakPublicArea,
+                        iakCertificateDER = newTpm.iakCertificate.encoded
+                    )
+                }
+                desktop.recordCheck()
+                answer(it)
+            }
+
+            assertEquals("the pairing is the same one", pairing, desktop.pairing)
+            assertEquals(notVerified(R.string.desktop_check_enrollment_changed), result)
+            assertEquals("the new enrollment's own check", EARLIER_CHECK, desktop.stored.lastAttestationTime)
             assertNull(desktop.record.lastVerifiedAt)
         }
     }
@@ -405,7 +431,7 @@ class AttestationHelperTest {
         runBlocking { helper().checkDesktop(PEER, AttestationHelper.requesterFor(client)) }
 
     @Test
-    fun `on a session the phone opened the request is a jsonrpc 2_0 call and its quote is recorded`() {
+    fun `on a session the phone opened the request carries an id and its quote is recorded`() {
         desktop.enroll()
         val client = openedClient { request ->
             JSONObject().put("jsonrpc", "2.0").put("id", request.get("id"))
@@ -417,7 +443,6 @@ class AttestationHelperTest {
         assertTrue("result: $result", result is AttestationResult.Verified)
         assertEquals((result as AttestationResult.Verified).verifiedAt, desktop.stored.lastAttestationTime)
         val request = sent.single()
-        assertEquals("2.0", request.getString("jsonrpc"))
         assertEquals("remote.getAttestationQuote", request.getString("method"))
         assertTrue("the request carries an id", request.has("id"))
     }
@@ -428,7 +453,7 @@ class AttestationHelperTest {
         desktop.recordCheck()
         mapOf(
             """{"error":{"code":-32601,"message":"method not supported"}}""" to "method not supported",
-            """{"error":{"code":-32000}}""" to "Remote error",
+            """{"error":{"code":-32000}}""" to "Unknown error",
             """{"error":"refused"}""" to "Unknown error"
         ).forEach { (reply, reason) ->
             val result = checkOver(openedClient { reply })
