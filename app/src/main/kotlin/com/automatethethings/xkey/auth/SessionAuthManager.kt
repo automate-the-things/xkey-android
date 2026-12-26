@@ -75,10 +75,11 @@ class SessionAuthManager(
 
     /**
      * The connection ids approved for [BiometricAuthMode.PER_SESSION], oldest
-     * first, each with the [clock] reading of its approval. A request on one connection never changes another's approval, so
-     * a BLE request between two USB requests leaves USB approved. Bounded by
-     * [MAX_SESSIONS]: past it the oldest approval is dropped, which only
-     * costs that connection a prompt. A null id is a session of its own.
+     * first, each with the [clock] reading of its approval. A request on one
+     * connection never changes another's approval, so a BLE request between
+     * two USB requests leaves USB approved. Bounded by [MAX_SESSIONS]: past it
+     * the oldest approval is dropped, which only costs that connection a
+     * prompt. A null id is a session of its own.
      */
     private val authenticatedSessions = LinkedHashMap<String, Long>()
 
