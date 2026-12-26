@@ -121,7 +121,10 @@ wizard run per machine.
 - **Storage.** The pin, the serial and the applied policy live in the
   app-private file `enterprise_policy.bin`, sealed with AES-256-GCM under an
   Android Keystore key. The file is separate from the app lock's seal, so the
-  policy is in force while the app is sealed.
+  policy is in force while the app is sealed. The store reads a stored record
+  itself, and only from this file: it takes the `payload` of the stored policy
+  file and does not check the signature again, because the signature was
+  checked when the policy was accepted and the seal protects the record since.
 - **Unreadable store.** A stored policy that cannot be read counts as in force
   with the strictest values, not as absent. New policies are refused
   `STORE_UNREADABLE`.
