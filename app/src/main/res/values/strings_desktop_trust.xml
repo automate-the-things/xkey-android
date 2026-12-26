@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Copyright (c) 2025 Jeremy Hahn
+  Copyright (c) 2025 Automate The Things, LLC
+
+  This file is part of xKey. Dual-licensed AGPL-3.0 / Commercial.
+-->
+<resources>
+
+    <!-- How far a paired desktop has been checked. "Attested" is not used here:
+         it is for a desktop an xkms server judged. -->
+    <string name="desktop_trust_verified_by_this_phone">Verified by this phone</string>
+    <string name="desktop_trust_certificate_expired">Certificate expired</string>
+
+    <!-- Paired list: the desktop's last check is within its grace period. -->
+    <string name="paired_devices_check_current">Current</string>
+
+</resources>
