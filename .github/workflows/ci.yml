@@ -1868,6 +1868,12 @@ jobs:
       - name: CI code path scope tests
         if: ${{ steps.hold.outputs.reason == '' }}   # v1.67
         run: python3 -I scripts/testdata/ci-v184-tests.py .github/workflows/ci.yml
+      - name: Docs-only push tests (v1.87.0)
+        if: ${{ steps.hold.outputs.reason == '' }}   # v1.67
+        run: python3 -I scripts/testdata/ci-docs-push-tests.py
+      - name: Artifact download retry tests (v1.86.3)
+        if: ${{ steps.hold.outputs.reason == '' }}   # v1.67
+        run: python3 -I scripts/testdata/ci-download-timeout-tests.py
       # A task:ready removal starts no review (code-review v5.15.2).
       - name: Code review label-removal tests (v5.15.2)
         if: ${{ steps.hold.outputs.reason == '' }}   # v1.67
