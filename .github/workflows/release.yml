@@ -7,7 +7,9 @@
 # versionCode from the tag) are signed with the release key from the
 # repository secrets XKEY_KEYSTORE_BASE64,
 # XKEY_KEYSTORE_PASSWORD, XKEY_KEY_ALIAS and XKEY_KEY_PASSWORD; a missing
-# secret fails the run by name and nothing is published unsigned.
+# secret fails the run by name and nothing is published unsigned. The release
+# also holds the CycloneDX SBOM of the tagged commit, made after signing in a
+# container of its own; without a good SBOM nothing is published.
 name: Release
 
 on:
@@ -215,6 +217,53 @@ jobs:
           echo "$digest" > signer-cert-sha256.txt
           sha256sum "xkey-android-$TAG.apk" "xkey-android-$TAG.aab" signer-cert-sha256.txt > SHA256SUMS
 
+      # The licences come from each dependency's POM, which only a Gradle with
+      # the network can fetch. That container gets the commit's own files and
+      # nothing else: no signing value, no keystore, no output of the signing
+      # step and no directory of the runner. Only the SBOM file comes back.
+      - name: Make the SBOM of the tagged commit
+        shell: bash
+        env:
+          IMAGE_ID_DIR: ${{ runner.temp }}/release-image-ids
+          TAG: ${{ steps.version.outputs.tag }}
+          CI_CACHE: "off"
+          IN_IMAGE_NETWORK: bridge
+          IN_IMAGE_COPY_OUT: app/build/reports/sbom/xkey-release.cdx.json
+        run: |
+          version=$(scripts/release-version.sh "$TAG") || version=""
+          version_re='^versionName=([0-9]+\.[0-9]+\.[0-9]+-alpha(\.[0-9]+)?)'$'\n''versionCode=([0-9]+)$'
+          if [[ ! "$version" =~ $version_re ]]; then
+            echo "Cannot derive versionName/versionCode from $TAG; nothing is published" >&2
+            exit 1
+          fi
+          name=${BASH_REMATCH[1]}
+          code=${BASH_REMATCH[3]}
+          image=$(make -s toolchain-image-id)
+          source=$(mktemp -d "$RUNNER_TEMP/sbom-source.XXXXXX")
+          git archive HEAD | tar -xf - -C "$source"
+          if ! (cd "$source" && "$GITHUB_WORKSPACE/scripts/in-toolchain-image.sh" "$image" \
+            "make sbom GRADLE_OFFLINE= SBOM_VERSION_NAME=$name SBOM_VERSION_CODE=$code"); then
+            echo "Could not make the SBOM of $TAG; nothing is published" >&2
+            exit 1
+          fi
+          sbom=$source/$IN_IMAGE_COPY_OUT
+          if [[ -L "$sbom" || ! -f "$sbom" ]]; then
+            echo "The SBOM of $TAG is not a regular file; nothing is published" >&2
+            exit 1
+          fi
+          if ! scripts/sbom-check.sh "$sbom"; then
+            echo "The SBOM of $TAG failed its check; nothing is published" >&2
+            exit 1
+          fi
+          named=$(jq -c .metadata.component.version "$sbom")
+          if [[ "$named" != "\"$name\"" ]]; then
+            echo "The SBOM names version $named, not $name from $TAG; nothing is published" >&2
+            exit 1
+          fi
+          install -m 0644 "$sbom" "$RUNNER_TEMP/release/xkey-android-$TAG.cdx.json"
+          cd "$RUNNER_TEMP/release"
+          sha256sum "xkey-android-$TAG.cdx.json" >> SHA256SUMS
+
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: signed-alpha-release
@@ -258,6 +307,8 @@ jobs:
           apk_sha=${apk_sha%% *}
           aab_sha=$(sha256sum "xkey-android-$TAG.aab")
           aab_sha=${aab_sha%% *}
+          sbom_sha=$(sha256sum "xkey-android-$TAG.cdx.json")
+          sbom_sha=${sbom_sha%% *}
           target=$(gh api "repos/$GITHUB_REPOSITORY/commits/tags/$TAG" --jq .sha)
           if [[ "$target" != "$GITHUB_SHA" ]]; then
             echo "Release tag $TAG resolves to $target, expected $GITHUB_SHA" >&2
@@ -267,11 +318,12 @@ jobs:
 
           APK SHA-256: $apk_sha
           AAB SHA-256: $aab_sha
+          SBOM SHA-256: $sbom_sha
           Signer certificate SHA-256: $signer"
           # A re-run finds what an earlier run left: a complete release stays
           # as it is; a draft, or one that lacks an asset, gets every file of
-          # this build (the APK, the App Bundle and their checksums must match)
-          # and is published.
+          # this build (the APK, the App Bundle, the SBOM and their checksums
+          # must match) and is published.
           releases=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
             --jq '.[] | "\(.tag_name) \(.id) \(.draft)"')
           ids=() draft=""
@@ -317,6 +369,7 @@ jobs:
               --title "$TAG" --notes "$notes"
             exit 0
           fi
-          gh release create "$TAG" "xkey-android-$TAG.apk" "xkey-android-$TAG.aab" SHA256SUMS signer-cert-sha256.txt \
+          gh release create "$TAG" "xkey-android-$TAG.apk" "xkey-android-$TAG.aab" "xkey-android-$TAG.cdx.json" \
+            SHA256SUMS signer-cert-sha256.txt \
             --repo "$GITHUB_REPOSITORY" --verify-tag --prerelease \
             --title "$TAG" --notes "$notes"

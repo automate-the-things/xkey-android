@@ -14,7 +14,8 @@
 #      publication, when all of these hold:
 #      - no published (not draft) release holds xkey-android-<tag>.apk,
 #        SHA256SUMS and signer-cert-sha256.txt, plus xkey-android-<tag>.aab
-#        when the tag's own release.yml publishes one, each fully uploaded;
+#        and xkey-android-<tag>.cdx.json (the SBOM), each when the tag's own
+#        release.yml publishes one, all fully uploaded;
 #      - the tagged commit is at most LOOKBACK_DAYS old;
 #      - no release.yml run for the tag is queued or running, and it has had
 #        fewer than RESUME_LIMIT runs, whatever their result;
@@ -203,6 +204,10 @@ jobs:
             # Only a tag whose own release.yml publishes an App Bundle must hold one.
             if git grep -qF "xkey-android-\$TAG.aab" "refs/tags/$rtag" -- .github/workflows/release.yml; then
               required+=("xkey-android-$rtag.aab")
+            fi
+            # The same for the SBOM.
+            if git grep -qF "xkey-android-\$TAG.cdx.json" "refs/tags/$rtag" -- .github/workflows/release.yml; then
+              required+=("xkey-android-$rtag.cdx.json")
             fi
             complete=1
             for name in "${required[@]}"; do
