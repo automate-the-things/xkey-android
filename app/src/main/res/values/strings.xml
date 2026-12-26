@@ -919,6 +919,14 @@
     <string name="sync_not_connected">Not connected — pair and connect to a desktop first</string>
     <string name="sync_in_progress">Syncing…</string>
     <string name="sync_complete">Sync complete: %1$d sent, %2$d received</string>
+    <string name="sync_incomplete">Sync incomplete: %1$d sent, %2$d received</string>
+    <string name="sync_incomplete_synced">Synced: %1$s</string>
+    <string name="sync_incomplete_not_synced">Not synced: %1$s</string>
+    <string name="sync_store_trust_store">trust store</string>
+    <string name="sync_store_oath">OATH</string>
+    <string name="sync_store_passwords">passwords</string>
+    <string name="sync_store_failed">%1$s (failed)</string>
+    <string name="sync_store_vault_locked">%1$s (vault locked)</string>
     <string name="sync_failed">Sync failed: %1$s</string>
     <string name="sync_desktop_last_sync">Desktop last synced %1$s</string>
     <string name="sync_desktop_never">The desktop has not synced before</string>

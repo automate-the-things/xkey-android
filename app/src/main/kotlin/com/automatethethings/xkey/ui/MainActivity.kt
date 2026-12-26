@@ -405,15 +405,16 @@ class MainActivity : AppCompatActivity() {
                 try {
                     val result = service.syncNow()
                     // The desktop's own view of sync (remote.syncStatus); a
-                    // failure here leaves the completed sync reported as is.
+                    // failure here leaves the sync's own result reported as is.
                     val status = SyncStatusText.fetch(service::desktopSyncStatus)
                     val line = SyncStatusText.desktopLine(status, ZoneId.systemDefault(), Locale.getDefault())
                     Snackbar.make(
                         binding.root,
-                        getString(R.string.sync_complete, result.totalPushed, result.totalPulled) + "\n" +
-                            getString(line.message, line.arg),
+                        SyncStatusText.resultText(resources, result) + "\n" + getString(line.message, line.arg),
                         Snackbar.LENGTH_LONG
-                    ).apply { setTextMaxLines(3) }.show()
+                        // An incomplete sync takes four lines, more where one
+                        // wraps on a narrow screen or in a large font.
+                    ).apply { setTextMaxLines(Int.MAX_VALUE) }.show()
                 } catch (e: CancellationException) {
                     // The screen went away mid-sync: nothing failed, and
                     // there is no screen left to tell.
