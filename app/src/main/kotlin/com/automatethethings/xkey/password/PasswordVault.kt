@@ -128,7 +128,14 @@ class PasswordVaultFactorRecord(
     val createdAt: Long,
     val salt: ByteArray,
     val verifier: ByteArray
-)
+) {
+    internal companion object {
+        const val SALT_SIZE = 16
+
+        /** The output size of [Argon2PassphraseHasher]. */
+        const val VERIFIER_SIZE = 32
+    }
+}
 
 /** Persistence for enrolled vault factors. */
 interface PasswordVaultFactorStore {
@@ -141,12 +148,14 @@ interface PasswordVaultFactorStore {
     suspend fun list(): List<PasswordVaultFactorRecord>
 
     /**
-     * Appends an enrolled factor.
+     * Appends an enrolled factor. If [record] is stored already, this only
+     * makes it durable.
      *
      * @throws PasswordVaultFactorsUnreadableException if the stored factors cannot be read; nothing is added.
-     * @throws IOException if [record] may not be durable. It can already be
-     *   stored, so the vault can be initialized, and a second call stores
-     *   another factor: [list] the factors before trying again.
+     * @throws IOException if [record] may not be durable, or if another factor
+     *   is stored under its id; then nothing is added. After a failure
+     *   [record] can already be stored, so the vault can be initialized.
+     *   Calling again with the same record is safe.
      */
     suspend fun add(record: PasswordVaultFactorRecord)
 }
@@ -159,10 +168,13 @@ interface PasswordVaultFactorStore {
  *
  * @param syncDirectory makes a directory's entries durable, or throws an [IOException].
  */
-class FilePasswordVaultFactorStore(
+class FilePasswordVaultFactorStore internal constructor(
     dir: File,
-    private val syncDirectory: (Path) -> Unit = VaultFiles::syncDirectory
+    private val syncDirectory: (Path) -> Unit
 ) : PasswordVaultFactorStore {
+
+    /** The store in [dir], whose writes are synced to the disk. */
+    constructor(dir: File) : this(dir, VaultFiles::syncDirectory)
 
     // Absolute, so that it has the parent its own entry is synced in.
     private val directory: Path = dir.toPath().toAbsolutePath()
@@ -188,17 +200,29 @@ class FilePasswordVaultFactorStore(
     }
 
     /**
-     * Adds [record] to the stored ones.
+     * Adds [record] to the stored ones. If it is among them already, the file
+     * stays as it is and only the directories are synced.
      *
      * @throws PasswordVaultFactorsUnreadableException if those cannot be read; the file stays as it is.
-     * @throws IOException if the new list may not be durable. The old one
-     *   stays, unless only the last sync failed: then the new one is in place,
-     *   so the vault can be initialized, and a second call stores another
-     *   factor. [list] the factors before trying again.
+     * @throws IOException if another factor is stored under the id of
+     *   [record]; the file stays as it is. Also if the new list may not be
+     *   durable: the old one stays, unless only the last sync failed. Then the
+     *   new one is in place, so the vault can be initialized. Calling again
+     *   with the same record is safe.
      */
     override suspend fun add(record: PasswordVaultFactorRecord) {
-        val records = list() + record
+        val stored = list()
+        val sameId = stored.filter { it.id == record.id }
+        if (sameId.any { !sameContent(it, record) }) {
+            throw IOException("vault factor record: another factor is stored under its id")
+        }
         withContext(Dispatchers.IO) {
+            if (sameId.isNotEmpty()) {
+                VaultFiles.createDirectories(directory, outermost = directory, syncDirectory)
+                syncDirectory(directory)
+                return@withContext
+            }
+            val records = stored + record
             val array = JSONArray()
             records.forEach { r ->
                 array.put(
@@ -222,17 +246,27 @@ class FilePasswordVaultFactorStore(
         }
     }
 
+    /** Whether two records of one id are the same factor. */
+    private fun sameContent(a: PasswordVaultFactorRecord, b: PasswordVaultFactorRecord) =
+        a.factor == b.factor &&
+            a.label == b.label &&
+            a.createdAt == b.createdAt &&
+            a.salt.contentEquals(b.salt) &&
+            a.verifier.contentEquals(b.verifier)
+
+    /** A damaged field makes the file unreadable: a later unlock would take it for a wrong passphrase. */
     private fun read(json: JSONObject) = PasswordVaultFactorRecord(
         id = json.requiredText("id"),
-        factor = json.requiredText("factor"),
+        factor = json.requiredText("factor")
+            .also { if (it != PasswordVaultCredential.FACTOR_PASSPHRASE) throw malformedField("factor") },
         label = json.optionalText("label"),
         createdAt = when (val millis = json.opt("created_at")) {
             is Int -> millis.toLong()
             is Long -> millis
             else -> throw malformedField("created_at")
         },
-        salt = json.requiredBytes("salt"),
-        verifier = json.requiredBytes("verifier")
+        salt = json.requiredBytes("salt", PasswordVaultFactorRecord.SALT_SIZE),
+        verifier = json.requiredBytes("verifier", PasswordVaultFactorRecord.VERIFIER_SIZE)
     )
 }
 
@@ -329,8 +363,6 @@ class PasswordVault(
     private val hashDispatcher: CoroutineDispatcher = Dispatchers.Default
 ) {
     companion object {
-        private const val SALT_LENGTH = 16
-
         /**
          * The factor store's directory under the app's `filesDir`. The service
          * that builds the USB session's vault names the same directory
@@ -463,7 +495,7 @@ class PasswordVault(
         } finally {
             bytes.fill(0)
         }
-        val salt = ByteArray(SALT_LENGTH).also { random.nextBytes(it) }
+        val salt = ByteArray(PasswordVaultFactorRecord.SALT_SIZE).also { random.nextBytes(it) }
         val record = PasswordVaultFactorRecord(
             id = UUID.randomUUID().toString(),
             factor = PasswordVaultCredential.FACTOR_PASSPHRASE,
