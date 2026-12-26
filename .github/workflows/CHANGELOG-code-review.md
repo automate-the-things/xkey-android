@@ -9,6 +9,12 @@ workflow. The workflow's own header keeps only the current version and what a
 reader needs to act. The text of each entry is as it was in the header.
 
 ```text
+# v5.23.1 (rollout defect, 2026-12-26): the post step reads its count of codex
+# passes in two lines, no longer as `A && B || C`. The shellcheck of
+# go-trusted-platform's Lint job reports that form as SC2015 and failed
+# (0.11.0 does not report it). No behavior change: a count that is missing or
+# not a number still fails the step (code-review-v5211-tests.py). A repository
+# on v5.23.0 whose lint passes need not copy this alone.
 # v5.23.0 (Tenant Agent order 2026-12-26 06:46Z): CODEX_REVIEW=off. While the
 # Codex login is dead, each head still made a `codex` job that no runner
 # took. With the repository or organization variable CODEX_REVIEW at exactly
