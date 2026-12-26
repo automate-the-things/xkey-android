@@ -1,4 +1,7 @@
-# codeql-template: v1.3 — CodeQL on main, in the merge queue and weekly, never on a pull request.
+# codeql-template: v1.4 — CodeQL on main, in the merge queue and weekly, never on a pull request.
+# v1.4: a push to main that changes documentation only starts no run; the
+# merge queue and the weekly run are unchanged. The failure issue job does not
+# run when analyze was skipped.
 # v1.3 (2026-12-09): java-kotlin builds manually (`build-mode: manual`):
 # autobuild cannot build the Android app (compileSdk 37, AGP, Kotlin), and
 # `build-mode: none` does not extract Kotlin. The job sets the runner's
@@ -38,6 +41,10 @@ name: CodeQL
 on:
   push:
     branches: [main]
+    # A push that changes documentation only starts no run. The same rule as
+    # ci.yml's DOCS_ONLY_PATTERN; scripts/testdata/ci-docs-push-tests.py
+    # compares the two.
+    paths-ignore: ['**.md', 'docs/**']
   # v1.2 (ruling 1878): every merge queue entry, before it reaches main.
   merge_group:
     types: [checks_requested]
@@ -116,7 +123,8 @@ jobs:
   failure-issue:
     name: Failure issue
     needs: [analyze]
-    if: ${{ always() && github.server_url == 'https://github.com' && github.event_name == 'schedule' }}
+    # v1.4: not when analyze was skipped (no run to report on).
+    if: ${{ always() && github.server_url == 'https://github.com' && github.event_name == 'schedule' && needs.analyze.result != 'skipped' }}
     permissions:
       issues: write
     uses: ./.github/workflows/failure-issue.yml

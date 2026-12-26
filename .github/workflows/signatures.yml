@@ -1,4 +1,8 @@
-# signatures-template: v2 (ci-template v1.81) — the commit signature gate.
+# signatures-template: v2.3 (ci-template v1.87.0) — the commit signature gate.
+#
+# v2.3: a push to main that changes documentation only starts no run. The
+# pull request run (pull_request_target) still checks every pull request, a
+# documentation one included.
 #
 # v2 (2026-12-04, Tenant Agent order 12:40Z, ci-template v1.81):
 # cancel-in-progress is false on a push to main, so a push run is never
@@ -44,6 +48,10 @@ on:
     types: [opened, synchronize, reopened, edited, ready_for_review]
   push:
     branches: [main]
+    # A push that changes documentation only starts no run. The same rule as
+    # ci.yml's DOCS_ONLY_PATTERN; scripts/testdata/ci-docs-push-tests.py
+    # compares the two.
+    paths-ignore: ['**.md', 'docs/**']
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
