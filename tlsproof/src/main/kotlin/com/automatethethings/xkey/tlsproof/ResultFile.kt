@@ -34,7 +34,7 @@ class ResultFile(file: File) : Closeable {
             "protocol", "cipher_suite", "group_server_hello", "group_peer", "hello_retry",
             "key_curve", "key_digests", "key_purposes", "key_asked_location", "key_location", "key_challenge",
             "certificate_form", "certificate_count", "certificate_bytes",
-            "connect_to_finished_ms", "bytes_out", "bytes_in", "messages_out", "messages_in", "mtu",
+            "connect_to_finished_ms", "bytes_out", "bytes_in", "messages_out", "messages_in", "mtu", "mtu_granted",
             "flights_out", "flights_in",
             "first_server_flight_bytes", "first_server_flight_messages",
             "resumed", "resumption_case", "engine_supported", "exporter_before_handshake", "exporters",
@@ -47,6 +47,10 @@ class ResultFile(file: File) : Closeable {
             require(unknown.isEmpty()) { "fields not in RUN_FIELDS: $unknown" }
             return json(RUN_FIELDS.associateWith { values[it] ?: NOT_READ })
         }
+
+        /** A line that is no run, such as the start of a session. A null value is written as not read. */
+        fun other(record: String, values: Map<String, Any?>): String =
+            json(mapOf("record" to record) + values.mapValues { it.value ?: NOT_READ })
 
         fun json(values: Map<String, Any?>): String = StringBuilder().also { write(it, values) }.toString()
 
