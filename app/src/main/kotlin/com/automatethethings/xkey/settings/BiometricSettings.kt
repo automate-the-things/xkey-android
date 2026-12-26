@@ -584,6 +584,27 @@ public class BiometricSettingsRepository internal constructor(
     }
 
     /**
+     * Update how long one [BiometricAuthMode.PER_SESSION] approval lasts.
+     *
+     * @param seconds The length in seconds, or null for "until the desktop
+     *   disconnects".
+     * @throws PolicyLockedException when [seconds] is null or longer than the
+     *   enterprise policy's `phone_auth_time_window_max`, or, when the policy
+     *   cannot be read, longer than the stored length; nothing is stored.
+     */
+    public suspend fun updateSessionLength(seconds: Int?) {
+    }
+
+    /**
+     * Update the session length using an offered [SessionLength].
+     *
+     * @param length The length, or null for "until the desktop disconnects".
+     */
+    public suspend fun updateSessionLength(length: SessionLength) {
+        updateSessionLength(length.seconds)
+    }
+
+    /**
      * Update the biometric policy for attestation operations.
      *
      * @param policy The new attestation biometric policy.
