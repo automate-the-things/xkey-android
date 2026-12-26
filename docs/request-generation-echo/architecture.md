@@ -19,8 +19,9 @@ digits round-trip exactly up to `18446744073709551615`.
 Method handlers do not apply the echo. The code that routes a request does:
 `RequestHandler.handleRequest` for every method the shared handler serves,
 `StreamPairingSession.routeTransportMethod` for the USB-only store families,
-and each place where a transport builds an answer itself. One transport answer
-carries no generation; see [Errors and refusals](#errors-and-refusals).
+and each place where a transport builds an answer itself. An answer to a
+message whose generation cannot be read carries none; see
+[Errors and refusals](#errors-and-refusals).
 
 ## Components
 
@@ -38,6 +39,7 @@ Paths are relative to `app/src/main/kotlin/com/automatethethings/xkey/`.
 | `StreamPairingSession.deniedReply`, `fitOneFrame` | same file | USB and TCP: echo on the error sent in place of a reply that was refused or is too large for one frame |
 | `confirmAlreadyPaired` | same file | Top-level function: the `pairing.confirm` answer on a confirmed session, for USB, TCP and BLE GATT |
 | `GattServer.rejectUnpaired`, `handlePairingConfirmIfNeeded`, `deniedReply` | `ble/GattServer.kt` | BLE GATT: the same refusals and `pairing.confirm` answers |
+| `GattServer.answerMessage`, `RequestHandler.createErrorResponse` | `ble/GattServer.kt`, `protocol/Handler.kt` | BLE GATT: echo on the `INTERNAL_ERROR` for a message that could not be processed |
 | `BleClient.dispatchInboundRequest` | `ble/BleClient.kt` | Phone-initiated sessions: echo on its own refusals |
 | `FrameBudget.GENERATION_RESERVE` | `usb/FrameBudget.kt` | Reserves `,"generation":18446744073709551615` in `RESULT_BUDGET` so a USB store result still fits one frame |
 
@@ -97,10 +99,12 @@ and refuses every other method itself.
   JSON, gets an error without one.
 - `BidirectionalMessageRouter.processMessage` throws on text that is not valid
   JSON, so on a paired session such text does not reach `handleRawRequest`.
-  `GattServer` then answers `INTERNAL_ERROR` through
-  `RequestHandler.createErrorResponse(id, code, message)`, which takes no
-  generation and builds a response without one. A USB or TCP session ends
-  without an answer.
+  `GattServer.answerMessage` then answers `INTERNAL_ERROR` (-32603) through
+  `RequestHandler.createErrorResponse`, as it does for a valid request whose
+  handling throws. That error carries `readGeneration` of the message text: a
+  message malformed only after the `generation` member keeps it; one malformed
+  before it, text that is not JSON, or a message without the member gets an
+  error without one. A USB or TCP session ends without an answer.
 - Before pairing, a message that is not valid JSON or has no `method` gets no
   answer.
 - Refusals that echo the generation: `PAIRING_REQUIRED` (-32043),
@@ -125,7 +129,9 @@ JVM tests, under `app/src/test/kotlin/com/automatethethings/xkey/`:
 - `transport/StreamOversizedReplyTest.kt`: the error for a reply over one
   frame.
 - `ble/GattServerGenerationEchoTest.kt`: `PAIRING_REQUIRED` and
-  `pairing.confirm` answers over BLE GATT.
+  `pairing.confirm` answers over BLE GATT, and the `INTERNAL_ERROR` for a
+  message malformed after or before its generation, for text that is not JSON
+  and for a request whose handling throws.
 - `ble/BleClientGenerationEchoTest.kt`: the refusals on a phone-initiated
   session.
 - `usb/FrameBudgetTest.kt`: the reserve and the frame budget with the widest
