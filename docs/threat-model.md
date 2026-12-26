@@ -39,15 +39,21 @@ This threat model describes the product design. The release notes for your versi
 | Asset | Notes |
 |---|---|
 | The DAK | The phone's identity. |
-| Keystore and StrongBox keys | — |
+| Keystore and StrongBox keys | They are non-exportable. |
 | Exportable symmetric keys | They are software-backed. |
 | The pairing record | The fingerprint, held on both sides. |
 | Reach into go-xkms through `remote.*` | List keys, sign, decrypt, derive, generate, delete, attest. |
 | Synced data | TOTP seeds, certificates, backups. |
+| The pinned security officer (SO) key | It decides which enterprise policy the phone accepts. |
+| The stored enterprise policy | The policy in force and its serial, sealed under a Keystore key. |
 
 ### Actors
 
-- **Legitimate:** the phone's owner, the paired desktop, and go-xkms behind the desktop bridge.
+- **Legitimate:**
+  - the phone's owner;
+  - the paired desktop, and go-xkms behind the desktop bridge;
+  - the security officer who signs the [enterprise policy](enterprise-policy/architecture.md);
+  - the organization's device management, which is a trust root for the pinned SO key.
 - **Adversaries:**
   - an attacker in BLE range;
   - a hostile USB host, such as a charging kiosk;
@@ -55,7 +61,9 @@ This threat model describes the product design. The release notes for your versi
   - a rooted phone, or one with an unlocked bootloader;
   - a thief of the phone;
   - an attacker who replays a pairing;
-  - a compromised phone that tries to use go-xkms keys.
+  - a compromised phone that tries to use go-xkms keys;
+  - a compromised paired desktop;
+  - someone who delivers a forged or an old enterprise policy.
 
 ### Trust boundaries
 
@@ -63,6 +71,7 @@ This threat model describes the product design. The release notes for your versi
 2. **The app to Keystore or StrongBox.**
 3. **The phone to the desktop bridge to go-xkms.**
 4. **Other apps on the phone to the loopback server.**
+5. **The carriers of an enterprise policy to the app:** device management, a file or QR code, and a paired desktop.
 
 ### Entry points
 
@@ -73,8 +82,13 @@ This threat model describes the product design. The release notes for your versi
 - Each JSON-RPC method.
 - Co-signing requests.
 - Backup restore.
+- Managed configuration from the organization's device management.
+- Import of an enterprise policy from a file or a QR code.
+- Push of an enterprise policy from a paired desktop (`local.setPolicy`).
 
 ## Threats
+
+T11 is not in the table: the number was withdrawn and is not used again.
 
 | ID | STRIDE | Threat | How the product mitigates it | Residual risk | What the operator must do |
 |---|---|---|---|---|---|
@@ -89,7 +103,10 @@ This threat model describes the product design. The release notes for your versi
 | T9 | Information disclosure | Exportable symmetric keys exist outside secure hardware. | Sync requires a key to be both exportable and shareable, and asymmetric export is refused. | — | Use non-exportable keys for high-value material. |
 | T10 | Spoofing | The desktop cannot prove that the user, not just the phone, approved an operation. | User verification through a dedicated Keystore key that requires user authentication. | — | None. |
 | T12 | Information disclosure | A stolen phone is used while it is unlocked. | Keystore and StrongBox keys, protected by the lock screen. | Keys that do not require user authentication can be used while the phone is unlocked. | Require user authentication on high-value keys. Use a strong screen lock. Remove a lost phone's pairing on the desktop. |
-| T13 | Denial of service | Oversized or malformed frames are sent. | A cap of 65,535 bytes per frame. | — | None. |
+| T13 | Denial of service | Oversized or malformed frames are sent. | A cap of 65,535 bytes per frame. On USB and TCP, a handshake that takes more than 10 seconds is ended. | The TCP server takes one connection at a time, so a peer can hold it until a deadline ends the connection. | None. |
+| T14 | Spoofing | A forged enterprise policy reaches the phone. | On every route, the phone accepts only a policy whose ES256 signature verifies under the pinned SO key. A file or QR import brings no key and is refused while none is pinned. | Without a managed `so_key_pin`, the phone trusts the key that comes with the first policy. | Set `so_key_pin` through managed configuration before the first policy. |
+| T15 | Tampering | The phone is rolled back to an older enterprise policy. | A policy needs a higher serial than the stored one. The stored policy is sealed with AES-256-GCM under a Keystore key. If it cannot be read, the strictest values apply. | A policy already applied stays in force after it expires. Wiping the app removes the policy, and also destroys the app's Keystore keys. | Give each new policy a higher serial. |
+| T16 | Elevation of privilege | The pinned SO key is replaced through a managed configuration. | The new key must match `so_key_pin`, and must come with a policy that it signs and that has a higher serial. The replacement is recorded in the audit log. | The organization's device management is a trust root: whoever controls it can replace the key and set the policy. | Protect the device management account, and review the audit log. |
 
 ## Out of scope
 
