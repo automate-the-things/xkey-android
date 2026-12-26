@@ -109,13 +109,41 @@ names the enrollee, so the requests are `remote.*`: the desktop is enrolled.
 | 4 | Quote: a fresh 32-byte random nonce, PCRs 0 to 7, in the PCR bank of the IAK's name algorithm. The quote must echo the nonce, carry every requested PCR and verify under the IAK (`TpmQuoteVerifier`). | `remote.getAttestationQuote` |
 | 5 | The IDevID must be certified by the IAK: the certify structure in the CSR is checked with `TpmCertifyVerifier`. | none |
 | 6 | If the desktop is still paired on its session, issue the IAK certificate and the IDevID certificate with the IDevID profile. | none |
-| 7 | Hand both certificates and the CA bundle back. Then, if the desktop is still paired, record it with `enroll` (EK fingerprint and certificate, both issued certificates, the quote, its signature and PCR values) and update the paired device's IDevID with `updateDeviceIDevID`. | `remote.storeEnrollmentCerts` |
+| 7 | Hand both certificates and the CA bundle back. Then, if the desktop is still paired, record it with `enroll` (EK fingerprint and certificate, both issued certificates, the quote, its signature and PCR values) and update the paired device with `updateDeviceIDevID`: its IDevID certificate and, in the same write, the check of the quote (see [The recorded check](#the-recorded-check)). | `remote.storeEnrollmentCerts` |
 
 Activation (step 3) is what gives the EK certificate meaning: everything else
 in the package is public. The quote (step 4) shows the IAK signs this TPM's
 current state now. Certification (step 5) is what ties the IDevID to the same
 TPM; the CSR's self-signature alone only shows that someone holds the IDevID
 private key, which a software key satisfies.
+
+## The recorded check
+
+A completed ceremony records a check for the desktop in its paired record
+(`PairedDeviceData`): the time at which this phone verified the quote as
+`lastAttestationTime`, and `tpm` as `securityLevel`. It records no boot hash and
+leaves `bootStateVerified` false: the quote shows the TPM's PCR values, and this
+phone has nothing to compare them with. A ceremony that fails at any step, also
+after the quote, records no check and leaves an earlier one as it was.
+
+Nothing else records a check. An answer to `remote.attestDevice` repeats the
+phone's nonce and says what the desktop reports about itself; this phone can
+verify none of it, so it stores nothing, and the screen says that the desktop
+answered but could not be verified.
+
+Each stored check carries the version of the rule it was recorded under
+(`attestationVersion`). When a record with no version or an older one is loaded,
+its check time, boot hash, boot state and security level are dropped; the
+pairing, its settings and the reconnect fingerprint are kept.
+
+Two settings use the check: `requireAttestationForKeyUse` and
+`requireAttestationForKeyAttestation`. Each is set per desktop, on its detail
+screen, as is the number of minutes a check stays recent
+(`attestationGracePeriodMinutes`). With a setting on, a request it covers from a
+desktop with no recent check is refused with `DEVICE_ATTESTATION_REQUIRED`. The
+ceremony runs once, right after a pairing over BLE. So a desktop with no
+completed ceremony cannot meet a setting that requires a recent check, and one
+with a completed ceremony meets it until its minutes have run out.
 
 ## The desktop counterpart and interoperability
 
@@ -191,9 +219,11 @@ other trust level is "NOT VERIFIED", with the stored value in the trust level
 row. The paired list shows the text in the desktop's row, and nothing in its
 place when it does not apply.
 
-This is separate from how recent the desktop's last attestation answer is,
-which the screens show as never, expired or current, with the time as "Last
-Checked" on the detail screen. That state says nothing about the ceremony.
+This is separate from how recent the recorded check is, which the screens show
+as never, expired or current, with the time as "Last Checked" on the detail
+screen. Neither screen shows a boot state. When the desktop answers "Re-attest
+Now", the detail screen says that this phone could not verify the answer, and
+the recorded check stays as it was.
 
 The word "attested" is kept for a desktop that an xkms server has judged. The
 phone does not show such a result yet, so neither screen calls a desktop
