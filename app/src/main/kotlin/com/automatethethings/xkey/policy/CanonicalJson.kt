@@ -26,8 +26,8 @@ data object JsonNull : JsonValue
  * The JSON form of a signed policy.
  *
  * [parse] is a strict reader: it accepts only well-formed UTF-8 JSON whose
- * numbers are integers in the signed 64-bit range, and refuses duplicate
- * member names, lone surrogates, trailing data, nesting deeper than
+ * numbers are integers in the signed 64-bit range, and refuses `-0`,
+ * duplicate member names, lone surrogates, trailing data, nesting deeper than
  * [MAX_DEPTH] and input over [MAX_INPUT_BYTES].
  *
  * [encode] writes the canonical form of RFC 8785 (JSON Canonicalization
@@ -308,6 +308,8 @@ object CanonicalJson {
             }
             val value = text.substring(start, pos).toLongOrNull()
                 ?: fail("integer outside the signed 64-bit range", start)
+            // RFC 8785 erratum 7920: "-0" is an error, not another spelling of 0.
+            if (value == 0L && text[start] == '-') fail("negative zero", start)
             return JsonInteger(value)
         }
 
