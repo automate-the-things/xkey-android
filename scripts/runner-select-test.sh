@@ -14,7 +14,9 @@
 # fails the step with an ::error:: and no output (ci-template v1.86.1). On a merge_group run every
 # self-hosted list is replaced by CI_QUEUE_RUNNER_LABEL when it is a valid
 # label (<label>-docker for the host-Docker list); a push to main never takes
-# it (ci-template v1.68, replacing v1.67's append). On a pull request run and
+# it (ci-template v1.68, replacing v1.67's append); under balanced such a run
+# takes those lists first and hosted only as the overflow (ci-template
+# v1.89.0). On a pull request run and
 # a push to main every self-hosted list also carries CI_PR_RUNNER_LABEL when
 # it is a valid label (ci-template v1.88.0). In a public repository a
 # queued job older than 90 s is a backlog that sends the run to the other
@@ -61,7 +63,8 @@ chmod +x "${T}/bin/curl"
 
 API=https://api.example/repos/o/r/actions
 # fixture <queued jobs> <in-progress jobs>: run 7 holds every job, each given
-# as label sets ("h" hosted, "s1" bigdisk, "s2" bigdisk-docker).
+# as label sets ("h" hosted, "s1" bigdisk, "s2" bigdisk-docker, "q1" and "q2"
+# the same two with the queue label mq).
 fixture() {
 	rm -rf "${T}/fake"; mkdir -p "${T}/fake"; : > "${T}/fake/calls.log"
 	local jobs="" l st ca now
@@ -76,6 +79,8 @@ fixture() {
 			h) labels='["ubuntu-latest"]' ;;
 			s1) labels='["self-hosted","linux","x64","bigdisk"]' ;;
 			s2) labels='["self-hosted","linux","x64","bigdisk-docker"]' ;;
+			q1) labels='["self-hosted","linux","x64","bigdisk","mq"]' ;;
+			q2) labels='["self-hosted","linux","x64","bigdisk-docker","mq"]' ;;
 			esac
 			jobs="${jobs:+${jobs},}{\"run_id\":7,\"status\":\"${st}\",\"labels\":${labels}${ca}}"
 		done
@@ -258,7 +263,7 @@ extra=(POOL=balanced QL=mq)
 pick "queue label: a merge_group run on the self-hosted pool asks for its pool label and mq" queue yes merge_group "${Q}" "" "" "${FULLH}"
 pick "queue label: a push to main keeps the pool lists (v1.68)" self yes push "${M}" "" "" "${FULLH}"
 pick "queue label: a same-repository pull request never takes it" self yes pull_request refs/pull/1/merge o/r "" "${FULLH}"
-pick "queue label: a merge_group run the balance sends hosted stays hosted" hosted yes merge_group "${Q}" "" "" "h s1"
+pick "queue label: a merge_group run, hosted below its share: the queue lists, not hosted (v1.89.0; hosted before it)" queue yes merge_group "${Q}" "" "" "h s1"
 pick "queue label: a fork's pull request stays hosted" hosted no pull_request refs/pull/1/merge someone/r "" ""
 extra=(POOL=balanced QL=mq ML=main-a MLD=main-b)
 pick "queue label: a push to main keeps the main-only lists, no queue label (v1.68)" main no push "${M}" "" "" ""
@@ -318,6 +323,45 @@ pick "pull request label with a quote: a pull_request_target run stays hosted" h
 last_has "pull request label with a quote: a pull_request_target run gives the warning" log "${PLWARN}"
 pick "pull request label with a quote on a merge_group run: never read" self yes merge_group "${Q}" "" "" "${FULLH}"
 last_lacks "pull request label with a quote on a merge_group run: no warning" log CI_PR_RUNNER_LABEL
+# v1.89.0: under balanced a merge_group run with a valid queue label takes the
+# merge queue runners first, whatever the hosted share, the caps and the other
+# events' self-hosted jobs say. Hosted is the overflow: only when a job that
+# asks for the queue label has waited past OW (90 s) and longer than the oldest
+# queued hosted job. No label, or another event: unchanged.
+# mq_pick <name> <want> <log text or ""> <text the log must not have> <queued> <in progress>
+MF="merge queue units first (v1.89.0)" MO="merge queue overflow (v1.89.0)"
+mq_pick() {
+	pick "$1" "$2" yes merge_group "${Q}" "" "$5" "$6"
+	[ -z "$3" ] || last_has "$1: the log gives the reason" log "$3"
+	last_lacks "$1: no other reason" log "$4"
+}
+extra=(POOL=balanced PRIVATE=false QL=mq)
+mq_pick "queue first M1: nothing runs anywhere: the queue lists" queue "${MF}" "hosted first" "" ""
+mq_pick "queue first M2: both caps reached and jobs of other events queued there: still the queue lists" queue "${MF}" "the self-hosted pool is full" \
+	"s1 s1 s1 s2 s2 s2 s2 s2" "s1 s1 s1 s1 s2 s2 s2 s2"
+mq_pick "queue first M3: a pool job without the queue label queued 900 s: still the queue lists" queue "${MF}" "two-way overflow" "s1@900" ""
+last_lacks "queue first M3: it is no queue wait" log "${MO}"
+mq_pick "queue first M4: a queue job queued 900 s, no hosted job queued: hosted, the overflow" hosted "${MO}" "${MF}" "q2@900" ""
+last_has "queue first M4: the docker list is hosted too" out 'runner_docker="ubuntu-latest"'
+mq_pick "queue first M4b: the same on the plain queue list" hosted "${MO}" "${MF}" "q1@900" ""
+mq_pick "queue first M5: a queue job queued 30 s: the queue lists" queue "${MF}" "${MO}" "q2@30" ""
+mq_pick "queue first M6: a queue job queued 900 s, a hosted job 7200 s: the queue lists, the shorter wait" queue "${MF}" "${MO}" "q2@900 h@7200" ""
+mq_pick "queue first M7: an old queue job in progress is no wait: the queue lists" queue "${MF}" "${MO}" "" "q2@9000"
+extra=(POOL=balanced PRIVATE=false)
+mq_pick "queue first M8: the label unset, hosted below its share: hosted first, as before" hosted "hosted first" "merge queue " "" "h h"
+extra=(POOL=balanced PRIVATE=false QL=mq)
+pick "queue first M9: a pull request, the queue label set: hosted first, as before" hosted yes pull_request refs/pull/1/merge o/r "" "h h"
+last_has "queue first M9: the log gives the reason" log "hosted first"
+last_lacks "queue first M9: no queue reason" log "merge queue "
+# The step's counts take QEXTRA, which is the pull request label here.
+extra=(POOL=balanced PRIVATE=false QL=mq PL=prt)
+pick "queue first: a pull request with its own label set: hosted first, as before" hosted yes pull_request refs/pull/1/merge o/r "" "h h"
+last_lacks "queue first: a pull request with its own label set: no queue reason" log "merge queue "
+extra=(POOL=hosted PRIVATE=false QL=mq)
+pick "queue first M10: CI_RUNNER_POOL=hosted: every job hosted, no count" hosted no merge_group "${Q}" "" "" ""
+last_lacks "queue first M10: no queue reason" log "${MF}"
+extra=(POOL=balanced PRIVATE=false 'QL=bad","x')
+mq_pick "queue first M11: an invalid label, hosted below its share: hosted first, as before" hosted "hosted first" "${MF}" "" "h h"
 extra=()
 # The cases above pass PL themselves; the step must read it from the variable.
 if grep -qF '          PL: ${{ vars.CI_PR_RUNNER_LABEL }} ' "${CI}"; then
@@ -326,14 +370,22 @@ else
 	fail "pull request label: the step does not read PL from CI_PR_RUNNER_LABEL"
 fi
 
-# v1.76: preflight runs on ubuntu-latest on every event; it never reads
-# the main-only labels, which its own step checks after runs-on is resolved.
-pre=$(awk '/^  preflight:$/ { job = 1; next } job && /^    runs-on:/ { print; exit }' "${CI}")
-if [ "${pre}" = "    runs-on: ubuntu-latest   # v1.76" ]; then
-	pass "preflight's runs-on is ubuntu-latest on every event (v1.76)"
-else
-	fail "preflight's runs-on is not ubuntu-latest on every event: ${pre}"
-fi
+# v1.76: preflight runs on ubuntu-latest; it never reads the main-only labels,
+# which its own step checks after runs-on is resolved. v1.89.0: preflight,
+# gitleaks and queue-sweep take a merge queue runner in a merge_group run whose
+# CI_QUEUE_RUNNER_LABEL is merge-queue, and are ubuntu-latest in every other
+# (merge-queue-tests.py L8 evaluates the expression event by event).
+runs_on() { awk -v job="  $1:" '$0 == job { on = 1; next } on && /^    runs-on:/ { print; exit }' "${CI}"; }
+QUNIT="    runs-on: \${{ github.event_name == 'merge_group' && vars.CI_QUEUE_RUNNER_LABEL == 'merge-queue' && fromJSON('[\"self-hosted\",\"linux\",\"x64\",\"bigdisk\",\"merge-queue\"]') || 'ubuntu-latest' }}   # v1.89.0"
+for job in preflight gitleaks queue-sweep; do
+	got=$(runs_on "${job}")
+	if [ "${got%%: a *}" = "${QUNIT}" ]; then
+		pass "${job}'s runs-on is ubuntu-latest, and a merge queue runner only in a merge_group run (v1.89.0)"
+	else
+		fail "${job}'s runs-on is not the v1.89.0 form: ${got}"
+	fi
+done
+pre=$(runs_on preflight)
 if printf '%s\n' "${pre}" | grep -q 'CI_MAIN_RUNNER_LABEL'; then
 	fail "preflight's runs-on reads a main-only label before its step checks it: ${pre}"
 else

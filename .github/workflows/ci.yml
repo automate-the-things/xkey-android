@@ -1950,6 +1950,21 @@ jobs:
       - name: Code review workflow tests (v5.20.6)
         if: ${{ steps.hold.outputs.reason == '' }}   # v1.67
         run: python3 -I scripts/testdata/code-review-v5206-tests.py .github/workflows/code-review.yml
+      - name: Code review workflow tests (v5.21.0)
+        if: ${{ steps.hold.outputs.reason == '' }}   # v1.67
+        run: python3 -I scripts/testdata/code-review-v5210-tests.py .github/workflows/code-review.yml
+      - name: Code review workflow tests (v5.21.1)
+        if: ${{ steps.hold.outputs.reason == '' }}   # v1.67
+        run: python3 -I scripts/testdata/code-review-v5211-tests.py .github/workflows/code-review.yml
+      - name: Code review workflow tests (v5.21.2)
+        if: ${{ steps.hold.outputs.reason == '' }}   # v1.67
+        run: python3 -I scripts/testdata/code-review-v5212-tests.py .github/workflows/code-review.yml
+      - name: Code review workflow tests (v5.22.0)
+        if: ${{ steps.hold.outputs.reason == '' }}   # v1.67
+        run: python3 -I scripts/testdata/code-review-v5220-tests.py .github/workflows/code-review.yml
+      - name: Code review workflow tests (v5.23.0)
+        if: ${{ steps.hold.outputs.reason == '' }}   # v1.67
+        run: python3 -I scripts/testdata/code-review-v5230-tests.py .github/workflows/code-review.yml
       - name: Code review Claude fallback tests (code-review-claude v1.2.1)
         if: ${{ steps.hold.outputs.reason == '' }}   # v1.67
         run: python3 -I scripts/testdata/code-review-claude-v111-tests.py .github/workflows/code-review-claude.yml
