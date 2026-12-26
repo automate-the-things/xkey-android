@@ -69,6 +69,7 @@ class PasskeysActivity : AppCompatActivity() {
     private lateinit var recyclerView: RecyclerView
     private lateinit var emptyStateContainer: LinearLayout
     private lateinit var summaryCard: MaterialCardView
+    private lateinit var listNotice: StoredListNotice
     private lateinit var totalCountText: TextView
     private lateinit var totalLabelText: TextView
     private lateinit var badgeContainer: LinearLayout
@@ -229,6 +230,7 @@ class PasskeysActivity : AppCompatActivity() {
         cardContent.addView(badgeContainer)
         summaryCard.addView(cardContent)
         contentLayout.addView(summaryCard)
+        listNotice = StoredListNotice(contentLayout, summaryCard)
     }
 
     private fun buildKeyList() {
@@ -397,7 +399,10 @@ class PasskeysActivity : AppCompatActivity() {
     private fun observePasskeys() {
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
-                keyDao.observeByType("fido2").collectLatest { keys ->
+                keyDao.observeByType("fido2").catchUnread("PasskeysActivity") {
+                    listNotice.onReadFailed()
+                }.collectLatest { keys ->
+                    listNotice.onRead()
                     updateUI(keys)
                     updateSummaryCard(keys)
                 }

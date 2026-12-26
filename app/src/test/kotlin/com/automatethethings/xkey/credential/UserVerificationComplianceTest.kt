@@ -64,6 +64,10 @@ class UserVerificationComplianceTest {
         }
         // The message must tell the user how to resolve it.
         assertEquals(true, error.message!!.contains("requires user verification"))
+        assertEquals(true, error.message!!.contains("Set up a biometric or a screen lock"))
+        // The app has no setting to turn the check off, so the text names none.
+        assertEquals(false, error.message!!.contains("strict", ignoreCase = true))
+        assertEquals(false, error.message!!.contains("xKey settings", ignoreCase = true))
     }
 
     @Test

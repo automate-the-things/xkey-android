@@ -24,8 +24,7 @@ import com.automatethethings.xkey.credential.UserVerificationCompliance
 import com.automatethethings.xkey.credential.UserVerificationRequiredException
 import com.automatethethings.xkey.credential.UvRequirement
 import com.automatethethings.xkey.crypto.AppSealedException
-import com.automatethethings.xkey.crypto.AppSealKeyring
-import com.automatethethings.xkey.lock.AppSeal
+import com.automatethethings.xkey.lock.appSealed
 import com.automatethethings.xkey.crypto.BiometricException
 import com.automatethethings.xkey.crypto.BiometricUnavailableException
 import com.automatethethings.xkey.crypto.BiometricHelper
@@ -865,18 +864,6 @@ class RequestHandler private constructor(
      */
     private fun usedKind(keyId: String, named: com.automatethethings.xkey.crypto.UserKeyKind): com.automatethethings.xkey.crypto.UserKeyKind =
         keystoreManager.soleKind(keyId) ?: named
-
-    /**
-     * Whether the app is sealed: a keyring is installed and holds no data key.
-     * An elapsed seal timeout seals first, so every request, on every
-     * transport, meets the timeout here and not only at the next screen start
-     * or service tick. With no keyring installed nothing can be sealed, and
-     * the seal state is not touched.
-     */
-    private fun appSealed(): Boolean {
-        if (AppSealKeyring.installed() == null) return false
-        return AppSeal.sealedForRequest()
-    }
 
     private suspend fun dispatch(request: Request): Response {
         Log.d(TAG, "Handling request: id=${request.id}, method=${request.method}")
@@ -5798,15 +5785,17 @@ class RequestHandler private constructor(
     private suspend fun handleCreateBackup(request: Request): Response {
         val params = request.params
             ?: return Response.error(request.id, ErrorCodes.INVALID_PARAMS, "Missing params")
-        val dataB64 = params.optString("backup_data", "")
-        if (dataB64.isEmpty()) {
+        // Only a JSON string counts: Android's optString gives the text "null"
+        // for a JSON null, which is valid base64.
+        val dataB64 = params.opt("backup_data") as? String
+        if (dataB64.isNullOrEmpty()) {
             return Response.error(request.id, ErrorCodes.INVALID_PARAMS, "Missing backup_data")
         }
         // Outside the try: a refusal reaches dispatch, which answers it.
         policyGate.checkDesktopBackup()
         return try {
             val bytes = decodeBase64Strict("backup_data", dataB64)
-            val label = params.optString("label", "")
+            val label = params.opt("label") as? String ?: ""
             // The store refuses on its own as well; the dispatch writes the
             // one POLICY_DENIED row, so the store writes none.
             val id = com.automatethethings.xkey.backup.BackupStore(context, enterprisePolicy, auditRefusals = false)
@@ -5860,7 +5849,12 @@ class RequestHandler private constructor(
         return try {
             val params = request.params ?: JSONObject()
             val store = com.automatethethings.xkey.backup.BackupStore(context)
-            val id = params.optString("backup_id", "").ifBlank { store.latestId() ?: "" }
+            val requestedId = when (val value = params.opt("backup_id")) {
+                null, JSONObject.NULL -> ""
+                is String -> value
+                else -> return Response.error(request.id, ErrorCodes.INVALID_PARAMS, "backup_id must be a string")
+            }
+            val id = requestedId.ifBlank { store.latestId() ?: "" }
             if (id.isEmpty()) {
                 return Response.error(request.id, ErrorCodes.INVALID_PARAMS, "No backup available")
             }

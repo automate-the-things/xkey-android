@@ -1,6 +1,6 @@
 # Remote key access architecture
 
-> **Status: REFERENCE** · Last verified: 2026-11-23
+> **Status: REFERENCE** · Scope: the phone's `remote.*` requests to the paired desktop · Last verified: 2026-12-24
 > How xKey sends `remote.*` requests to the paired desktop and matches the answers.
 
 The phone sends `remote.*` requests to the desktop on the session the desktop
@@ -12,8 +12,12 @@ below are relative to `app/src/main/kotlin/com/automatethethings/xkey/`.
 
 ## Methods the phone sends
 
-`protocol/Messages.kt` names them in `MethodNames`. Each client lives in
-`remote/` and draws request ids from its own range.
+`protocol/Messages.kt` names them in `MethodNames`. The `Remote*Client`
+classes live in `remote/`. The enrollment requests are built by
+`ble/TcgEnrollmentCeremony.kt` and sent by `ble/GattServer.kt`, so they go
+over BLE only. Each row draws request ids from its own range. The
+`RemoteKeyClient` counter is held per router and the enrollment counter per
+`GattServer`; each other counter is shared by all instances of its client.
 
 | Client | Id range from | Methods |
 |--------|---------------|---------|
@@ -24,13 +28,18 @@ below are relative to `app/src/main/kotlin/com/automatethethings/xkey/`.
 | `RemoteOathClient` | 5,000,000 | `remote.oathAdd`, `remote.oathGenerate` |
 | `RemoteShareClient` | 6,000,000 | `remote.sharePublicKey`, `remote.shareSymmetric`, `remote.importSharedKey` (see [key sharing](../key-sharing/architecture.md#sending-keys-to-the-paired-desktop)) |
 
-`MethodNames` also defines `remote.syncAll`; no client sends it.
+`MethodNames` also defines `remote.syncAll`; no client sends it. The clients
+implement `remote.generateKey`, `remote.deleteKey`, `remote.encrypt`,
+`remote.decrypt`, `remote.deriveKey`, `remote.shareSymmetric` and
+`remote.importSharedKey`, but no screen or service calls them.
 
-The three sharing methods are sent by `remote/RemoteShareClient.kt`, with
+`remote/RemoteShareClient.kt` implements the three sharing methods, with
 params and results as go-xkms `pkg/pairingproto` `RemoteSharePublicKey*`,
 `RemoteShareSymmetric*` and `RemoteImportSharedKey*` (xkey/v0.64.2-alpha).
 `[]byte` fields, the PEM fields included, travel as base64 strings. A reply
-with a missing field or a wrong type is rejected.
+with a missing required field or a wrong type is rejected. In the
+`remote.importSharedKey` reply, `public_key_pem`, `certificate_pem`,
+`wrapped_key` and `key_size` may be absent.
 
 ### OATH methods
 
@@ -39,11 +48,11 @@ with a missing field or a wrong type is rejected.
 
 | Method | Params | Result |
 |--------|--------|--------|
-| `remote.oathAdd` | `{"credential": {name, issuer?, account_name?, secret (Base32), type ("totp"/"hotp"), algorithm?, digits?, period?, counter?}}` | `{success, credential_id, message?}` |
+| `remote.oathAdd` | `{"credential": {name, issuer?, account_name?, secret (Base32), type ("totp"/"hotp"), algorithm, digits, period? (TOTP only), counter? (HOTP only, when above 0)}}` | `{success, credential_id, message?}` |
 | `remote.oathGenerate` | `{"credential_id"}` | `{code, expires_in?}` (seconds, TOTP only) |
 
 - Request ids come from one counter shared by all `RemoteOathClient`
-  instances, starting at 5,000,000.
+  instances; the first id is 5,000,001.
 - The oathAdd body is built by hand so the secret never becomes a String;
   the caller's secret chars are zeroed once encoded and the body as soon as
   it is sent, before the reply is awaited.
@@ -51,16 +60,19 @@ with a missing field or a wrong type is rejected.
   non-empty string, `code` a digit string and `expires_in` a non-negative
   integer. `success: false` or anything off-shape throws `ProtocolException`.
 - The OATH screen offers "Copy to desktop" and, once a credential has a
-  desktop copy, "Show desktop code". The phone keeps only the oathId to
-  `credential_id` link (SharedPreferences `oath_desktop_links`). With no
+  desktop copy, "Show desktop code". The phone keeps only the link from the
+  desktop's key and the oathId to the `credential_id` (SharedPreferences
+  `oath_desktop_links`). With no
   desktop connected neither entry shows and nothing is sent.
 
 ### Session binding
 
-The outbound clients (`RemoteKeyClient`, `RemoteSyncClient`,
-`RemoteBackupClient`, `RemoteOathClient`) are built from a `ConnectedDesktop`,
-never from a transport. `XKeyGattService.connectedDesktop()` is the only
-source; it asks BLE, then TCP, then USB.
+`RemoteKeyClient`, `RemoteSyncClient`, `RemoteBackupClient` and
+`RemoteOathClient` are built from a `ConnectedDesktop`, never from a
+transport. Each server's `connectedDesktop(router)` makes one.
+`XKeyGattService.connectedDesktop()` asks BLE, then TCP, then USB.
+`DesktopSessions` and the key sharing session (`XKeyGattService.shareSession()`)
+ask the servers directly.
 
 | Transport | Hands out a desktop when | The desktop's sender |
 |-----------|--------------------------|----------------------|
@@ -73,28 +85,32 @@ source; it asks BLE, then TCP, then USB.
 - A sender never re-resolves the transport's current session at send time,
   so a request built for desktop A never reaches desktop B, even when B
   replaces A between the lookup and the send.
-- Clients take only a `ConnectedDesktop`, whose sender is a `SessionSender`
-  that only the transports make; `ConnectedDesktopBindingTest` fails if a
-  client or the service takes or hands out any other sender.
+- The sender in a `ConnectedDesktop` is a `SessionSender`. The transports make
+  them, and `DesktopSessions` wraps one to bind it to a confirmed connection.
+  `ConnectedDesktopBindingTest` fails if one of the four clients takes any
+  other sender, if a transport is itself a sender or exposes a send, or if an
+  `XKeyGattService` method returns a `MessageSender`.
 - `XKeyGattService.remoteKeyClient()`, `desktopSession()` and device
-  attestation go through `DesktopSessions`, whose transports are the
-  `connectedDesktop()` of each server: one `RemoteKeyClient` per router, and
-  once the peer is confirmed, bound to the `ConfirmedConnection` it was
-  confirmed on.
-- A bound sender also carries the scoped send: `confirmedConnection()`
+  attestation go through `DesktopSessions`. It keeps one `RemoteKeyClient` per
+  router and connection. Once the peer is confirmed, the client is bound to
+  the `ConfirmedConnection` it was confirmed on.
+- A transport's sender also carries the scoped send: `confirmedConnection()`
   answers only its own connection's confirmed peer, and
   `sendEncryptedMessageOn(c)` refuses with `ConnectionChangedException`
   unless `c` is that connection and it is still current and confirmed for
   the same peer, checked again at the admission that consumes the nonce.
-  `RemoteShareClient` (key sharing) sends only that way.
+  Clients bound to a confirmed connection send only that way.
+- `RemoteShareClient` takes a `MessageSender` and a router. `ShareSession`
+  builds it with a sender that checks the session again before each send and
+  uses `sendEncryptedMessageOn`.
 
 ## Desktop keys screen
 
 `ui/DesktopKeysActivity` shows the keys the paired desktop's xkmsd backends
 hold. It is opened from the Desktop keys button on the device detail screen,
-which shows only while that device's desktop session is up
-(`XKeyGattService.remoteKeyClient()` returns a client only then, one cached
-client per active router). The state logic is the view-free
+which shows only while `XKeyGattService.desktopSessionPeer()` is that device's
+key. The screen takes its client from `XKeyGattService.desktopSession()` and
+serves that one device. The state logic is the view-free
 `ui/DesktopKeysController`, tested on the JVM with a fake client.
 
 | Step | Requests sent |
@@ -107,8 +123,12 @@ client per active router). The state logic is the view-free
 
 The sign test is offered for backends that sign, attestation for backends
 that attest. A failed request keeps the previous screen and shows a typed
-error (no session, key not found, denied, unsupported, attestation failed,
-other desktop error, link failure) with Retry. The screen adds no wire
+error (key not found, denied, unsupported, attestation failed, other desktop
+error, link failure) with Retry. When the session is gone or has changed, the
+screen is cleared and shows that there is no desktop session. When the desktop
+refuses to export a public key (`UNSUPPORTED_FORMAT`, `EXPORT_FAILED`,
+`INVALID_ALGORITHM` or `OPERATION_DENIED`), the key's detail opens without it.
+The screen adds no wire
 method: it only calls `RemoteKeyClient`.
 
 ## Desktop PIV slots
@@ -116,16 +136,19 @@ method: it only calls `RemoteKeyClient`.
 `RemoteKeyClient.pivListSlots`, `pivGetCert` and `pivSign` send the three
 `remote.piv*` methods with the params and results of go-xkms
 `pkg/pairingproto/protocol_piv.go`. Byte fields (`data`, `signature`,
-`certificate_der`) are standard base64. A reply with a missing or mistyped
-field raises `ProtocolException` with `PARSE_ERROR`.
+`certificate_der`) are standard base64. A reply with a missing
+required field, a mistyped field, an empty byte field or a `certificate_der`
+that is not an X.509 certificate raises `ProtocolException` with
+`PARSE_ERROR`.
 
 The PIV screen lists the paired desktop's slots read-only below the phone's
-own. With no desktop connected, or when the desktop errors, the section stays
-hidden and the phone's slots show as before. A desktop slot's detail view
+own. With no desktop connected, when the desktop errors or when it reports no
+slots, the section stays hidden and the phone's slots show as before. A desktop slot's detail view
 fetches its certificate with `remote.pivGetCert` (`PIV_SLOT_NOT_FOUND` means
 no certificate), and its "sign test" action sends `remote.pivSign`. The section follows
 `XKeyGattService.desktopSession`, which publishes the same client
-`remoteKeyClient()` returns: bound to the connection its peer was confirmed on.
+`remoteKeyClient()` returns. Once the peer is confirmed, that client is bound
+to the connection it was confirmed on.
 
 ## Request and answer flow
 
@@ -154,5 +177,30 @@ sequenceDiagram
 ```
 
 A client waits up to its request timeout for the answer: 30 seconds, or 60
-for `RemoteBackupClient`. When a session ends, `cancelAllPending` answers
-every waiting request with `INTERNAL_ERROR` "Connection lost".
+for `RemoteBackupClient`. A timeout is a `ProtocolException` with
+`INTERNAL_ERROR`; `RemoteBackupClient` throws `RemoteBackupException.TimedOut`
+instead. When a session ends, `cancelAllPending` answers every waiting
+request with `INTERNAL_ERROR` "Connection lost". On TCP and USB this happens only when the ending connection is still the active one.
+
+## Tests
+
+Unit tests are under `app/src/test/kotlin/com/automatethethings/xkey/`, device
+tests under `app/src/androidTest/kotlin/com/automatethethings/xkey/`.
+
+| Test class | Covers |
+|---|---|
+| `remote/RemoteKeyClientTest` | The method names and fields of the key requests, and their errors |
+| `remote/RemoteKeyClientPivTest` | The PIV requests |
+| `remote/RemoteOathClientTest` | `remote.oathAdd` and `remote.oathGenerate` |
+| `remote/RemoteSyncClientTest`, `remote/RemoteBackupClientTest` | The sync and backup requests |
+| `protocol/RemoteMessagesTest`, `protocol/RemoteEnrollmentMessagesTest` | The JSON of the `remote.*` messages |
+| `remote/BidirectionalMessageRouterTest` | Matching answers to waiting requests |
+| `remote/RemoteLocalRoutingTest` | `remote.*` requests go to the desktop, `local.*` requests to the phone's handler |
+| `remote/RemoteKeyClientRequestIdTest`, `remote/RemoteKeyClientRequestIdsTest`, `remote/RemoteClientInteropTest` | Request ids when several clients share one router |
+| `remote/ConnectedDesktopBindingTest`, `tcp/TcpConnectedDesktopBindingTest`, `usb/UsbConnectedDesktopTest` | A send goes only to the desktop it was made for |
+| `remote/ConnectionSendersTest`, `remote/DesktopSessionsTest` | One sender per connection and one key client per router |
+| `remote/RemoteClientPolicyTest` | The enterprise policy over sync and backup |
+| `ui/DesktopKeysControllerTest`, `ui/DesktopKeysActivityUiTest`, `ui/DesktopKeysActivityLifecycleTest` | The desktop keys screen |
+| `ui/DesktopCodeDeadlineTest` | A desktop OATH code disappears when it expires |
+| `ui/DesktopPivSessionTest`, `ui/DesktopPivSlotsTest` | The desktop PIV slots, their certificate and the test signature |
+| `sync/RemoteSyncRoundTripTest` (device) | A sync started on the phone, on the real database and Keystore |

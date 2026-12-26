@@ -39,7 +39,7 @@ import java.time.Duration
  * race for the same notification.
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(application = Application::class, sdk = [34])
+@Config(application = Application::class, sdk = [36])
 class BiometricNotificationHelperTest {
 
     private val first = NotificationKeys.wakeOnly("expiryTest-a")

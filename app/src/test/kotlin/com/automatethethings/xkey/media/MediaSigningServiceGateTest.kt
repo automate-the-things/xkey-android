@@ -45,7 +45,7 @@ import org.robolectric.shadows.ShadowPowerManager
  * event, and the observer, foreground and wake-lock lifecycle of the service.
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(application = Application::class, sdk = [34])
+@Config(application = Application::class, sdk = [36])
 class MediaSigningServiceGateTest {
 
     @get:Rule

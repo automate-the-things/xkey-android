@@ -21,7 +21,7 @@ case "${1:-}" in
 			build/docker/devcontainer/apt-retries.conf scripts/tool-pins.sh \
 			gradle/libs.versions.toml gradle/wrapper/gradle-wrapper.properties \
 			gradle/gradle-daemon-jvm.properties gradle.properties \
-			settings.gradle.kts build.gradle.kts app/build.gradle.kts |
+			settings.gradle.kts build.gradle.kts app/build.gradle.kts tlsproof/build.gradle.kts |
 			sha256sum | cut -c1-16)
 		echo "${REPO}-toolchain:${ns}${hash}"
 		;;

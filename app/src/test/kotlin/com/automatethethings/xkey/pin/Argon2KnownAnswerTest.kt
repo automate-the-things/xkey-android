@@ -21,6 +21,7 @@ import org.json.JSONObject
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -95,6 +96,8 @@ internal object Argon2KatVectors {
 
     fun hex(s: String): ByteArray {
         require(s.length % 2 == 0) { "odd-length hex" }
+        // toInt(16) alone would take a sign, or a digit from another script.
+        require(s.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }) { "not hex" }
         return ByteArray(s.length / 2) { i -> s.substring(2 * i, 2 * i + 2).toInt(16).toByte() }
     }
 }
@@ -105,6 +108,14 @@ internal object Argon2KatVectors {
  * [Argon2PassphraseHasher] still produce the bytes existing installs stored.
  */
 class Argon2KnownAnswerTest {
+
+    @Test
+    fun `the vector hex reader takes hex digits only`() {
+        assertArrayEquals(byteArrayOf(0x09, 0xaf.toByte(), 0xAF.toByte()), Argon2KatVectors.hex("09afAF"))
+        listOf("+f", "-1", " f", "f ", "0x", "0g", "\u0661\u0661", "abc").forEach {
+            assertThrows("'$it' was read as hex", IllegalArgumentException::class.java) { Argon2KatVectors.hex(it) }
+        }
+    }
 
     @Test
     fun `the vector file holds both PIN length bounds, a passphrase and the RFC vector`() {

@@ -44,7 +44,7 @@ import java.util.Date
 
 /** What each state of [DesktopKeysActivity] renders and what each tap sends. */
 @RunWith(RobolectricTestRunner::class)
-@Config(application = Application::class, sdk = [34])
+@Config(application = Application::class, sdk = [36])
 class DesktopKeysActivityUiTest {
 
     private lateinit var desktop: DesktopKeysTestService

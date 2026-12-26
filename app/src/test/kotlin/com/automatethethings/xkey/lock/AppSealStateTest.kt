@@ -43,7 +43,7 @@ import java.util.concurrent.atomic.AtomicReference
  * [LockReason.START], the Seal action for [LockReason.ACTION].
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34], application = Application::class)
+@Config(sdk = [36], application = Application::class)
 class AppSealLockReasonTest {
 
     @get:Rule

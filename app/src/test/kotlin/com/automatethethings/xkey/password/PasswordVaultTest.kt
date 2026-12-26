@@ -22,6 +22,8 @@ import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -31,6 +33,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
+import java.io.IOException
 import java.security.MessageDigest
 import java.util.Collections
 import java.util.concurrent.Executors
@@ -225,6 +228,27 @@ class PasswordVaultTest {
     }
 
     @Test
+    fun `a passphrase under the minimum is not enrolled, and is not hashed`() = runTest {
+        val store = InMemoryFactorStore()
+        val vault = vault(store)
+
+        val refusals = listOf("", fixtureSecret(1).take(7)).map { short ->
+            runCatching { vault.enrollPassphrase(short) }.exceptionOrNull()
+        }
+
+        assertEquals(
+            listOf("passphrase is required", "passphrase must be at least 8 UTF-8 bytes"),
+            refusals.map { (it as? VaultCredentialInvalidException)?.message }
+        )
+        assertEquals(0, hashes)
+        assertTrue(store.list().isEmpty())
+
+        // Bytes count, not characters.
+        for (text in listOf(fixtureSecret(1).take(8), "é".repeat(4))) vault.enrollPassphrase(text)
+        assertEquals(2, store.list().size)
+    }
+
+    @Test
     fun `a stored Argon2id verifier from the known-answer vector unlocks with the real hasher`() = runTest {
         val v = Argon2KatVectors.ofKind("passphrase").single()
         val store = InMemoryFactorStore().apply {
@@ -298,6 +322,107 @@ class PasswordVaultTest {
         // An enrollment must not replace factors it could not read.
         thrown { vault.enrollPassphrase(fixtureSecret(4)) }
         assertTrue(factors.isDirectory)
+    }
+
+    private fun storedFactor(edit: JSONObject.() -> Unit = {}): JSONObject = JSONObject()
+        .put("id", "factor-1")
+        .put("factor", "passphrase")
+        .put("label", "laptop")
+        .put("created_at", 1_700_000_000_000L)
+        .put("salt", "AAECAwQFBgcICQoLDA0ODw==")
+        .put("verifier", "AAEC")
+        .apply(edit)
+
+    private fun record(id: String) = PasswordVaultFactorRecord(id, "passphrase", null, 5, ByteArray(16), ByteArray(32))
+
+    @Test
+    fun `a factor file of the shipped format loads`() = runTest {
+        val dir = tmp.newFolder("vault")
+        File(dir, "factors.json").writeText(
+            """[{"id":"factor-1","factor":"passphrase","label":"laptop","created_at":1700000000000,""" +
+                """"salt":"AAECAwQFBgcICQoLDA0ODw==","verifier":"AAEC"},""" +
+                """{"id":"factor-2","factor":"passphrase","created_at":5,"salt":"AA==","verifier":"AQ=="}]"""
+        )
+
+        val (first, second) = FilePasswordVaultFactorStore(dir).list()
+
+        assertEquals("factor-1", first.id)
+        assertEquals("passphrase", first.factor)
+        assertEquals("laptop", first.label)
+        assertEquals(1_700_000_000_000L, first.createdAt)
+        assertArrayEquals(ByteArray(16) { it.toByte() }, first.salt)
+        assertArrayEquals(byteArrayOf(0, 1, 2), first.verifier)
+        assertEquals("factor-2", second.id)
+        assertEquals(null, second.label)
+        assertEquals(5L, second.createdAt)
+    }
+
+    @Test
+    fun `a malformed factor file is unreadable, and an enrollment leaves it as it is`() = runTest {
+        val dir = tmp.newFolder("vault")
+        val file = File(dir, "factors.json")
+        val whole = JSONArray().put(storedFactor()).toString()
+        val required = listOf("id", "factor", "created_at", "salt", "verifier")
+        val badFields = required.flatMap { listOf(it to null, it to "", it to JSONObject.NULL, it to true) } +
+            listOf("id" to 7, "label" to 7, "created_at" to "5", "created_at" to 1.5, "salt" to "?", "verifier" to "?")
+        val texts = badFields.map { (name, value) ->
+            JSONArray().put(storedFactor { if (value == null) remove(name) else put(name, value) }).toString()
+        } + listOf(
+            "", " ", "[]", "{}", "null", "[null]", "[7]", "[[]]", storedFactor().toString(), whole.dropLast(1),
+            "${whole}x", "$whole[]", "$whole{}", "$whole\u0000", "$whole\n\u0000",
+            whole.replaceFirst("{", "{\"label\":\"laptop\",")
+        )
+        val contents = texts.map { it.toByteArray() } +
+            whole.toByteArray().also { it[whole.indexOf("laptop")] = 0xff.toByte() }
+        val store = FilePasswordVaultFactorStore(dir)
+
+        for (content in contents) {
+            val what = String(content, Charsets.UTF_8)
+            file.writeBytes(content)
+            for (call in listOf<suspend () -> Unit>({ store.list() }, { store.add(record("factor-2")) })) {
+                val error = runCatching { call() }.exceptionOrNull()
+                assertTrue("$what: $error", error is PasswordVaultFactorsUnreadableException)
+                val messages = generateSequence(error) { it.cause }.joinToString { it.message.orEmpty() }
+                assertFalse(messages, messages.contains("laptop"))
+            }
+            assertArrayEquals(what, content, file.readBytes())
+            assertEquals(what, listOf("factors.json"), dir.list()?.toList())
+        }
+
+        file.writeText("$whole \t\r\n")
+        store.add(record("factor-2"))
+        assertEquals(listOf("factor-1", "factor-2"), store.list().map { it.id })
+    }
+
+    @Test
+    fun `an added factor syncs the vault's parent, then the vault after the rename`() = runTest {
+        val dir = File(tmp.root, "vault")
+        val syncs = mutableListOf<Pair<File, List<String>>>()
+        val store = FilePasswordVaultFactorStore(dir) { path ->
+            syncs += path.toFile() to path.toFile().list().orEmpty().toList()
+        }
+
+        repeat(2) { n ->
+            syncs.clear()
+            store.add(record("factor-$n"))
+            assertEquals(listOf(tmp.root to listOf("vault"), dir to listOf("factors.json")), syncs)
+            assertEquals(n + 1, store.list().size)
+        }
+    }
+
+    @Test
+    fun `a failed sync of an added factor reaches the caller`() = runTest {
+        val dir = File(tmp.root, "vault")
+        for (failing in listOf(tmp.root, dir)) {
+            val store = FilePasswordVaultFactorStore(dir) { path ->
+                if (path.toFile() == failing) throw IOException("sync of $failing")
+            }
+
+            val error = runCatching { store.add(record("factor-1")) }.exceptionOrNull()
+
+            assertEquals("sync of $failing", (error as? IOException)?.message)
+        }
+        assertEquals(listOf("factors.json"), dir.list()?.toList())
     }
 
     @Test

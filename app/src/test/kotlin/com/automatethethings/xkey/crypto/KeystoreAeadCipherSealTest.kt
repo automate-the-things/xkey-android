@@ -53,7 +53,7 @@ import javax.crypto.spec.GCMParameterSpec
  * cipher or by any store built on it.
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34], application = Application::class)
+@Config(sdk = [36], application = Application::class)
 class KeystoreAeadCipherSealTest {
 
     private val context = ApplicationProvider.getApplicationContext<Context>()

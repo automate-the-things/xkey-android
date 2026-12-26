@@ -49,7 +49,7 @@ import org.robolectric.annotation.Config
  * the repository; the settings screen must tell the user and keep the old value.
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34], application = Application::class)
+@Config(sdk = [36], application = Application::class)
 class SettingsActivityBootstrapRefusalTest {
 
     private val context = ApplicationProvider.getApplicationContext<Context>()

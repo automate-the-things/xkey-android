@@ -53,7 +53,7 @@ import org.robolectric.annotation.Config
  * screen's audit log entry point follows `user_can_view_audit_log`.
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34], application = Application::class)
+@Config(sdk = [36], application = Application::class)
 class SettingsLockedStateTest {
 
     private lateinit var app: Application

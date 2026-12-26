@@ -47,7 +47,7 @@ import java.io.IOException
  * are covered by [DesktopBackupFormTest]; these test what the dialogs add.
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(application = Application::class, sdk = [34])
+@Config(application = Application::class, sdk = [36])
 class DesktopBackupDialogsRestoreTest {
 
     private lateinit var host: DesktopBackupDialogsTestHost

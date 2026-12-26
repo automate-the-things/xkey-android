@@ -66,7 +66,7 @@ import java.util.concurrent.atomic.AtomicReference
  * unconfined scope, as in [UsbHsmSettingsAuditTest].
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34], application = Application::class)
+@Config(sdk = [36], application = Application::class)
 class UsbHsmSettingsPolicyTest {
     @get:Rule
     val releaseMocks = ReleaseMocks()

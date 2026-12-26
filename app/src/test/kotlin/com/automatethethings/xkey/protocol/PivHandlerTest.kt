@@ -357,9 +357,9 @@ class PivHandlerTest {
 
     @Test
     fun `PIN error codes have expected values`() {
-        assertEquals(-32052, ErrorCodes.PIN_REQUIRED)
-        assertEquals(-32053, ErrorCodes.PIN_INCORRECT)
-        assertEquals(-32054, ErrorCodes.PIN_LOCKED)
+        assertEquals(-32063, ErrorCodes.PIN_REQUIRED)
+        assertEquals(-32064, ErrorCodes.PIN_INCORRECT)
+        assertEquals(-32065, ErrorCodes.PIN_LOCKED)
     }
 
     // -------------------------------------------------------------------------

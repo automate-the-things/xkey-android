@@ -65,7 +65,7 @@ import java.security.MessageDigest
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34], application = Application::class)
+@Config(sdk = [36], application = Application::class)
 class UsbVaultLockWipeTest {
 
     private lateinit var vault: PasswordVault

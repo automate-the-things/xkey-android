@@ -54,7 +54,7 @@ import java.util.concurrent.atomic.AtomicReference
  * menu, so with no action bar both actions were out of reach.
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34], application = Application::class)
+@Config(sdk = [36], application = Application::class)
 class MainActivityAppBarMenuTest {
 
     private lateinit var app: Application

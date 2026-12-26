@@ -44,7 +44,7 @@ import org.robolectric.annotation.Config
  * AES keys get.
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(application = Application::class, sdk = [34])
+@Config(application = Application::class, sdk = [36])
 class KeystoreManagerHmacAuthPolicyTest {
 
     private val specs = mutableListOf<KeyGenParameterSpec>()

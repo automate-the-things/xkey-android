@@ -109,6 +109,9 @@ class CoSignActivity : AppCompatActivity() {
     /** The signing keys, once loaded; the request prompt waits for them after a recreation. */
     private val signingKeysLoaded = CompletableDeferred<Unit>()
 
+    /** The last read of the signing keys failed, so [signingKeyIds] says nothing about the stored keys. */
+    private var signingKeysUnread = false
+
     /** The key id to select once the key list loads (restored after a recreation). */
     private var pendingKeyId: String? = null
 
@@ -672,7 +675,9 @@ class CoSignActivity : AppCompatActivity() {
 
         val selectedKeyIndex = keySpinner.selectedItemPosition
         if (selectedKeyIndex < 0 || signingKeyIds.isEmpty()) {
-            Snackbar.make(rootLayout, getString(R.string.file_operation_no_keys), Snackbar.LENGTH_SHORT).show()
+            showNoKeySelected()
+            // The user chooses from the list this read fills and presses Generate QR again.
+            if (signingKeysUnread) loadSigningKeys()
             return
         }
         val keyId = signingKeyIds[selectedKeyIndex]
@@ -698,8 +703,13 @@ class CoSignActivity : AppCompatActivity() {
             var refusal: Int? = null
             val pubKeyDer = withContext(Dispatchers.IO) {
                 val gate = com.automatethethings.xkey.storage.KeyPolicyStore.of(XKeyDatabase.getInstance(this@CoSignActivity), keystore)
-                keystore.readOwnPublicKeyDer(gate, keyId, kind)
-                    .orRefuse(R.string.cosign_owner_key_unavailable) { refusal = it }
+                readStoredData("CoSignActivity", {
+                    keystore.readOwnPublicKeyDer(gate, keyId, kind)
+                        .orRefuse(R.string.cosign_owner_key_unavailable) { refusal = it }
+                }) {
+                    refusal = R.string.cosign_owner_key_unavailable
+                    null
+                }
             }
             if (!isCurrentMedia(selection)) return@launch
             if (pubKeyDer == null) {
@@ -824,9 +834,10 @@ class CoSignActivity : AppCompatActivity() {
         // After a recreation the result arrives before the key list reloads.
         lifecycleScope.launch {
             signingKeysLoaded.await()
+            if (signingKeysUnread) loadSigningKeys().join()
             val keyId = selectedKeyId()
             if (keyId == null) {
-                Snackbar.make(rootLayout, getString(R.string.file_operation_no_keys), Snackbar.LENGTH_SHORT).show()
+                showNoKeySelected()
                 return@launch
             }
             val keyLabel = keySpinner.selectedItem?.toString() ?: keyId
@@ -1003,12 +1014,22 @@ class CoSignActivity : AppCompatActivity() {
         CoSignRefusal.BAD_SIGNATURE -> getString(R.string.cosign_error_bad_signature)
     }
 
-    private fun loadSigningKeys() {
+    /** Says why there is no key to sign with: none is stored, or the stored keys could not be read. */
+    private fun showNoKeySelected() {
+        val message = if (signingKeysUnread) R.string.stored_data_load_failed else R.string.file_operation_no_keys
+        Snackbar.make(rootLayout, getString(message), Snackbar.LENGTH_SHORT).show()
+    }
+
+    private fun loadSigningKeys(): Job =
         lifecycleScope.launch(Dispatchers.IO) {
             try {
                 val db = XKeyDatabase.getInstance(this@CoSignActivity)
+                val stored = readStoredData("CoSignActivity", { db.keyDao().getAll() }) {
+                    withContext(Dispatchers.Main) { signingKeysUnread = true }
+                    return@launch
+                }
                 val keys = KeystoreManager.jcaSigningKeys(
-                    db.keyDao().getAll(), listOf("signing", "fido2", "tls", "ssh")
+                    stored, listOf("signing", "fido2", "tls", "ssh")
                 ).filterNot { it.isSystemKey }
                 val keyIds = keys.map { it.keyId }
                 val keyTypes = keys.map { it.keyType }
@@ -1016,6 +1037,7 @@ class CoSignActivity : AppCompatActivity() {
                 val keyLabels = keys.map { "${it.label} (${it.algorithm})" }
 
                 withContext(Dispatchers.Main) {
+                    signingKeysUnread = false
                     signingKeyIds = keyIds
                     signingKeyTypes = keyTypes
                     signingKeyMaterials = keyMaterials
@@ -1032,7 +1054,6 @@ class CoSignActivity : AppCompatActivity() {
                 signingKeysLoaded.complete(Unit)
             }
         }
-    }
 
     private fun dpToPx(dp: Int): Int =
         TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, dp.toFloat(), resources.displayMetrics).toInt()

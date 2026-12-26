@@ -40,7 +40,7 @@ import org.robolectric.annotation.Config
  * [LockWipeRegistry]; the registration goes away with the dialog.
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34], application = Application::class)
+@Config(sdk = [36], application = Application::class)
 class SecureScreensLockDismissTest {
 
     private lateinit var controller: ActivityController<ComponentActivity>

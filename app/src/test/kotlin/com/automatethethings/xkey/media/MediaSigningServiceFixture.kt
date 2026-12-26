@@ -15,13 +15,20 @@
 
 package com.automatethethings.xkey.media
 
+import android.Manifest
+import android.app.Application
+import android.app.Notification
+import android.app.NotificationManager
 import android.content.ContentProvider
 import android.content.ContentResolver
 import android.content.ContentUris
 import android.content.ContentValues
+import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
 import android.database.ContentObserver
 import android.database.Cursor
 import android.database.MatrixCursor
+import android.database.sqlite.SQLiteDatabase
 import android.net.Uri
 import android.os.ParcelFileDescriptor
 import android.provider.MediaStore
@@ -39,10 +46,13 @@ import io.mockk.mockkConstructor
 import io.mockk.mockkObject
 import io.mockk.mockkStatic
 import io.mockk.unmockkAll
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.robolectric.Robolectric
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.android.controller.ServiceController
 import java.io.ByteArrayOutputStream
@@ -60,8 +70,9 @@ import java.util.concurrent.atomic.AtomicLong
  * the type, bytes and DATA path of each capture, and events are delivered by
  * calling the two ContentObservers the service registered.
  *
- * The AndroidKeyStore, the settings DataStore, the database and the audit
- * log are mocked as `AssertionSignCountTest` mocks them. Captures are real
+ * The AndroidKeyStore, the database and the audit log are mocked as
+ * `AssertionSignCountTest` mocks them; the settings store is the real one.
+ * Captures are real
  * files under [dir], so the signature the service writes (embedded or in a
  * `.xkeysig` sidecar) is read back with [XmpMetadataHelper].
  *
@@ -79,7 +90,12 @@ class MediaSigningServiceFixture(private val dir: File) {
         /** The DATA column; null models a row without a file path. */
         @Volatile var path: String?,
         /** False makes the provider refuse to open the capture. */
-        @Volatile var readable: Boolean = true
+        @Volatile var readable: Boolean = true,
+        /** False makes the provider refuse to open it for writing, as MediaStore does for another app's media. */
+        @Volatile var writable: Boolean = true,
+        /** DATE_ADDED and DATE_MODIFIED, in epoch milliseconds. */
+        @Volatile var addedAt: Long = System.currentTimeMillis(),
+        @Volatile var modifiedAt: Long = addedAt
     ) {
         val sidecar: File get() = File(XmpMetadataHelper.getSidecarPath(file.path))
     }
@@ -90,16 +106,33 @@ class MediaSigningServiceFixture(private val dir: File) {
     /**
      * A stand-in for the MediaStore provider under authority `media`. A query
      * of an item returns its DATA path; a query of a collection URI returns
-     * every capture under it, as MediaStore does.
+     * every capture under it, as MediaStore does; with a selection, SQLite
+     * runs it over their ids and dates. Captures of a type the app has no
+     * permission for are left out without an error, as Android does.
      */
     class MediaProvider : ContentProvider() {
         override fun onCreate(): Boolean = true
 
         override fun getType(uri: Uri): String? = captures[uri]?.mimeType
 
+        /** The captures at or under [uri] that the app may see. */
+        private fun visible(uri: Uri): List<Capture> = captures.values.filter {
+            (it.uri == uri || it.uri.toString().startsWith("$uri/")) && hasAccess(it.uri)
+        }
+
+        private fun hasAccess(uri: Uri): Boolean {
+            val permission =
+                if (uri.toString().startsWith(VIDEOS.toString())) Manifest.permission.READ_MEDIA_VIDEO
+                else Manifest.permission.READ_MEDIA_IMAGES
+            return context!!.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
+        }
+
         override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
+            opens.merge(uri, 1, Int::plus)
             val capture = captures[uri] ?: throw FileNotFoundException("No capture at $uri")
+            if (!hasAccess(uri)) throw SecurityException("No media permission")
             if (!capture.readable) throw FileNotFoundException("Cannot open $uri")
+            if ('w' in mode && !capture.writable) throw SecurityException("No write access to $uri")
             return ParcelFileDescriptor.open(capture.file, ParcelFileDescriptor.MODE_READ_ONLY)
         }
 
@@ -111,17 +144,31 @@ class MediaSigningServiceFixture(private val dir: File) {
             sortOrder: String?
         ): Cursor {
             queries.merge(uri, 1, Int::plus)
+            if (selection != null) return select(uri, projection, selection, selectionArgs, sortOrder)
             @Suppress("DEPRECATION")
             val cursor = MatrixCursor(arrayOf(MediaStore.MediaColumns.DATA))
-            val item = captures[uri]
-            if (item != null) {
-                item.path?.let { cursor.addRow(arrayOf<Any?>(it)) }
-            } else {
-                captures.values
-                    .filter { it.uri.toString().startsWith("$uri/") }
-                    .forEach { capture -> capture.path?.let { cursor.addRow(arrayOf<Any?>(it)) } }
-            }
+            // A row without a path is still a row; only a deleted item has none.
+            visible(uri).forEach { cursor.addRow(arrayOf<Any?>(it.path)) }
             return cursor
+        }
+
+        private fun select(
+            collection: Uri,
+            projection: Array<out String>?,
+            selection: String,
+            selectionArgs: Array<out String>?,
+            sortOrder: String?
+        ): Cursor {
+            if (!collectionsReadable) throw SecurityException("No media permission")
+            val db = SQLiteDatabase.create(null)
+            db.execSQL("CREATE TABLE files (_id INTEGER, date_added INTEGER, date_modified INTEGER)")
+            visible(collection).forEach {
+                db.execSQL(
+                    "INSERT INTO files VALUES (?, ?, ?)",
+                    arrayOf<Any>(ContentUris.parseId(it.uri), it.addedAt / 1000, it.modifiedAt / 1000)
+                )
+            }
+            return db.query("files", projection, selection, selectionArgs, null, null, sortOrder)
         }
 
         override fun insert(uri: Uri, values: ContentValues?): Uri? = null
@@ -156,6 +203,13 @@ class MediaSigningServiceFixture(private val dir: File) {
 
         /** DATA queries the provider answered, by URI. */
         internal val queries = ConcurrentHashMap<Uri, Int>()
+
+        /** Attempts to open a capture, by URI. */
+        internal val opens = ConcurrentHashMap<Uri, Int>()
+
+        /** False makes the provider refuse a query of a collection's items. */
+        @Volatile
+        internal var collectionsReadable = true
 
         fun key(keyId: String = KEY_ID) = KeyEntity(
             keyId = keyId,
@@ -198,9 +252,16 @@ class MediaSigningServiceFixture(private val dir: File) {
             bytes(0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A) + ByteArray(4_000) { ((it + seed) % 253).toByte() }
     }
 
-    /** The settings `getSettings` returns, read at each event. */
-    @Volatile
+    /** The settings in the real store, which the service reads at each event. */
     var settings = MediaSigningSettingsData(autoSignEnabled = true, signingKeyId = KEY_ID)
+        set(value) {
+            field = value
+            runBlocking { settingsStore.updateSettings(value) }
+        }
+
+    val app: Application get() = RuntimeEnvironment.getApplication()
+
+    val settingsStore: MediaSigningSettingsRepository get() = MediaSigningSettingsRepository(app)
 
     /** Key rows the database holds, by key id. */
     val keys = ConcurrentHashMap<String, KeyEntity>()
@@ -231,6 +292,8 @@ class MediaSigningServiceFixture(private val dir: File) {
         com.automatethethings.xkey.crypto.PqcSoftwareKeyStore.clearSharedForTest()
         captures.clear()
         queries.clear()
+        opens.clear()
+        grantMedia(photos = true, videos = true)
         keys[KEY_ID] = key()
         Robolectric.setupContentProvider(MediaProvider::class.java, MediaStore.AUTHORITY)
 
@@ -244,8 +307,12 @@ class MediaSigningServiceFixture(private val dir: File) {
             SIGNATURE.copyOf()
         }
 
-        mockkConstructor(MediaSigningSettingsRepository::class)
-        coEvery { anyConstructed<MediaSigningSettingsRepository>().getSettings() } answers { settings }
+        collectionsReadable = true
+        // The store is per process: switching off forgets an earlier test's pause.
+        settings.let { initial ->
+            settings = initial.copy(autoSignEnabled = false)
+            settings = initial
+        }
 
         val keyDao = mockk<KeyDao>(relaxed = true)
         coEvery { keyDao.getByKeyId(any()) } answers { keys[firstArg<String>()] }
@@ -277,15 +344,73 @@ class MediaSigningServiceFixture(private val dir: File) {
             unmockkAll()
             captures.clear()
             queries.clear()
+            opens.clear()
+        }
+    }
+
+    /** Grants exactly the named access; [selected] is the user's choice of single items. */
+    fun grantMedia(photos: Boolean, videos: Boolean, selected: Boolean = false) {
+        fun set(permission: String, granted: Boolean) = shadowOf(app).run {
+            if (granted) grantPermissions(permission) else denyPermissions(permission)
+        }
+        set(Manifest.permission.READ_MEDIA_IMAGES, photos)
+        set(Manifest.permission.READ_MEDIA_VIDEO, videos)
+        set(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED, selected)
+    }
+
+    /** Models that the captures the service could not sign yet arrived [millis] earlier. */
+    fun ageUnfinished(millis: Long) {
+        (privateField("unfinished") as Map<*, *>).values.forEach { entry ->
+            entry!!.javaClass.getDeclaredField("arrivedAt").apply {
+                isAccessible = true
+                setLong(entry, getLong(entry) - millis)
+            }
         }
     }
 
     /** Creates the service on the first call; every call delivers a start command. */
     fun start(): MediaSigningService {
-        val c = controller ?: Robolectric.buildService(MediaSigningService::class.java).create()
-            .also { controller = it }
-        c.startCommand(0, ++startId)
-        return c.get()
+        val service = create()
+        checkNotNull(controller).startCommand(0, ++startId)
+        return service
+    }
+
+    /** Creates the service, unless it exists, without a start command. */
+    fun create(): MediaSigningService {
+        if (controller == null || destroyed) {
+            controller = Robolectric.buildService(MediaSigningService::class.java).create()
+            destroyed = false
+        }
+        return service
+    }
+
+    /** The daily limit as the system enforces it: the callback, then the stop the service asked for. */
+    fun timeOut() {
+        service.onTimeout(startId, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+        check(shadowOf(service).isStoppedBySelf) { "the service must stop itself at the limit" }
+        destroy()
+        awaitPaused()
+    }
+
+    /** Waits until the pause is recorded and shown, and returns its time. */
+    fun awaitPaused(): Long {
+        await("pause") { pausedSince() != null && pausedNotification() != null }
+        return checkNotNull(pausedSince())
+    }
+
+    fun pausedSince(): Long? = runBlocking { settingsStore.pausedSince() }
+
+    /** The dismissible notification the service leaves while signing is paused. */
+    fun pausedNotification(): Notification? =
+        shadowOf(app.getSystemService(NotificationManager::class.java)).getNotification(2003)
+
+    /** Waits until [done], up to [MAX_WAIT_MS]. */
+    fun await(what: String, done: () -> Boolean) {
+        val deadline = System.currentTimeMillis() + MAX_WAIT_MS
+        while (!done()) {
+            if (System.currentTimeMillis() > deadline) throw AssertionError("no $what within $MAX_WAIT_MS ms")
+            Thread.sleep(10)
+        }
     }
 
     /** Destroys the service as the system does when it is stopped. */
@@ -335,21 +460,18 @@ class MediaSigningServiceFixture(private val dir: File) {
     }
 
     /**
-     * Waits until the service has no signing job in flight. This is the one
-     * place that knows how the service tracks its work (its private
-     * `signingJobs` set); change it here when the service is restructured.
+     * Waits until the service has no catch-up and no signing job in flight.
+     * This is the one place that knows how the service tracks its work (its
+     * private `catchUpJob` and `signingJobs`); change it here when the
+     * service is restructured.
      */
     fun awaitSigning() {
-        val field = MediaSigningService::class.java.getDeclaredField("signingJobs").apply { isAccessible = true }
-        val jobs = field.get(service) as Set<*>
-        val deadline = System.currentTimeMillis() + MAX_WAIT_MS
-        while (jobs.isNotEmpty()) {
-            if (System.currentTimeMillis() > deadline) {
-                throw AssertionError("signing did not finish within $MAX_WAIT_MS ms")
-            }
-            Thread.sleep(10)
-        }
+        val jobs = privateField("signingJobs") as Map<*, *>
+        await("end of signing") { (privateField("catchUpJob") as Job?)?.isActive != true && jobs.isEmpty() }
     }
+
+    private fun privateField(name: String): Any? =
+        MediaSigningService::class.java.getDeclaredField(name).apply { isAccessible = true }.get(service)
 
     /** [capture] has no signature: no sidecar, no embedded one, its bytes unchanged. */
     fun assertUnsigned(capture: Capture) {
