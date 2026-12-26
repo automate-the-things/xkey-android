@@ -18,6 +18,7 @@ WORKFLOWS = ROOT / ".github/workflows"
 SECRETS = ("XKEY_KEYSTORE_BASE64", "XKEY_KEYSTORE_PASSWORD", "XKEY_KEY_ALIAS", "XKEY_KEY_PASSWORD")
 VERSION_SCRIPT = ROOT / "scripts/release-version.sh"
 BUNDLETOOL_FIXTURE = b"bundletool fixture"
+SBOM_STEP = "Make the SBOM of the tagged commit"
 # Git in the fixtures must not read the agent's config (signing, hooks).
 GIT_ENV = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1",
                GIT_AUTHOR_NAME="fixture", GIT_AUTHOR_EMAIL="fixture@example.com",
@@ -291,6 +292,173 @@ class ReleaseWorkflowTest(unittest.TestCase):
                         # Refused before the toolchain build and the keystore.
                         self.assertFalse((runner / "make-called").exists())
 
+    IMAGE = "sha256:" + "d" * 64
+    SBOM_PATH = "app/build/reports/sbom/xkey-release.cdx.json"
+
+    def sbom_step(self):
+        """The whole SBOM step, its env: included."""
+        return self.workflow.split(f"      - name: {SBOM_STEP}\n", 1)[1].split("\n      - ", 1)[0]
+
+    def test_sbom_step_has_no_signing_secret(self):
+        build = self.workflow.split("\n  build:\n", 1)[1].split("\n  publish:\n", 1)[0]
+        signing = build.index("- name: Build and verify signed release APK")
+        sbom = build.index(f"- name: {SBOM_STEP}")
+        # The keystore file is gone before the container with the network
+        # starts, and the files are handed over only after the SBOM step.
+        self.assertLess(signing, sbom)
+        self.assertLess(sbom, build.index("actions/upload-artifact@"))
+        self.assertNotIn("${{ secrets", build[sbom:])
+        # Nor does the job, or the workflow, hand a secret to every step.
+        self.assertNotIn("${{ secrets", self.workflow.split("\n  build:\n", 1)[0])
+        self.assertNotIn("${{ secrets", build.split("    steps:\n", 1)[0])
+        step = self.sbom_step()
+        for name in SECRETS:
+            self.assertNotIn(name, step)
+        self.assertNotIn("keystore", step.lower())
+        self.assertNotIn("continue-on-error", step)
+        self.assertNotRegex(step, r"(?m)^        if:")
+        env = textwrap.dedent(step.split("        env:\n", 1)[1].split("        run: |\n", 1)[0])
+        settings = dict(line.split(": ", 1) for line in env.splitlines() if not line.startswith("#"))
+        self.assertEqual(settings, {
+            "IMAGE_ID_DIR": "${{ runner.temp }}/release-image-ids",
+            "TAG": "${{ steps.version.outputs.tag }}",
+            "CI_CACHE": '"off"',
+            "IN_IMAGE_NETWORK": "bridge",
+            "IN_IMAGE_COPY_OUT": self.SBOM_PATH,
+        })
+
+    def run_sbom(self, tmp, **overrides):
+        """Run the SBOM step after a signing step, with the real launcher and a stubbed docker.
+
+        SBOM_TEXT replaces the SBOM the container writes, SBOM_FILE=none|link writes none or a
+        symlink, MAKE_STATUS is the exit status of make in the container."""
+        work = Path(tmp)
+        src, runner, bin_dir = work / "src", work / "runner", work / "bin"
+        release = runner / "release"
+        for path in (src / "scripts", bin_dir, release):
+            path.mkdir(parents=True)
+        for name in ("release-version.sh", "in-toolchain-image.sh", "sbom-check.sh"):
+            (src / "scripts" / name).write_text((ROOT / "scripts" / name).read_text())
+            (src / "scripts" / name).chmod(0o755)
+        for args in (["init", "-q"], ["add", "-A"], ["commit", "-q", "-m", "tagged"]):
+            subprocess.run(["git", *args], cwd=src, env=GIT_ENV, check=True, capture_output=True, timeout=10)
+        # What the signing step leaves in the checkout.
+        (src / "app/build").mkdir(parents=True)
+        (src / "app/build/signing-leftover").write_text("leftover\n")
+        (release / "app.apk").write_text("signed APK fixture")
+        (release / "SHA256SUMS").write_text(hashlib.sha256(b"signed APK fixture").hexdigest() + "  app.apk\n")
+        stub(bin_dir / "make", f'[[ "$*" == "-s toolchain-image-id" ]] && echo {self.IMAGE}\n')
+        stub(bin_dir / "docker",
+             'box=$RUNNER_TEMP/container\n'
+             'case "$1 $2" in\n'
+             '  "create "*) printf "%s\\n" "$@" > "$RUNNER_TEMP/create"; mkdir "$box" ;;\n'
+             '  "cp -a") tar -C "$box" -xf -; (cd "$box" && find . -type f | sort) > "$RUNNER_TEMP/copied" ;;\n'
+             '  "cp "*) path=$box/${2#*:/src/}; tar -C "$(dirname "$path")" -cf - "$(basename "$path")" ;;\n'
+             '  "start "*)\n'
+             '    command=$(tail -n 1 "$RUNNER_TEMP/create")\n'
+             '    version=${command#*SBOM_VERSION_NAME=}\n'
+             '    version=${version%% *}\n'
+             f'    out=$box/{self.SBOM_PATH}\n'
+             '    mkdir -p "$(dirname "$out")"\n'
+             '    text="{\\"bomFormat\\":\\"CycloneDX\\",\\"metadata\\":{\\"component\\":{\\"version\\":\\"$version\\"}},'
+             '\\"components\\":[{\\"name\\":\\"lib\\",\\"version\\":\\"1\\",'
+             '\\"licenses\\":[{\\"license\\":{\\"id\\":\\"MIT\\"}}]}]}"\n'
+             '    case ${SBOM_FILE:-file} in\n'
+             '      file) printf "%s\\n" "${SBOM_TEXT-$text}" > "$out" ;;\n'
+             '      link) printf "%s\\n" "$text" > "$RUNNER_TEMP/target"; ln -s "$RUNNER_TEMP/target" "$out" ;;\n'
+             '    esac\n'
+             '    exit "${MAKE_STATUS:-0}" ;;\n'
+             'esac\n')
+        env = dict(GIT_ENV, PATH=f"{bin_dir}:{os.environ['PATH']}", RUNNER_TEMP=str(runner),
+                   GITHUB_WORKSPACE=str(src), TAG="v0.1.1-alpha.2", IMAGE_FRESH="true", CI_CACHE="off",
+                   IN_IMAGE_NETWORK="bridge", IN_IMAGE_COPY_OUT=self.SBOM_PATH)
+        env.update(overrides)
+        before = (release / "SHA256SUMS").read_text()
+        result = run_bash(step_script(self.workflow, SBOM_STEP), cwd=src, env=env)
+        return result, runner, before
+
+    def test_sbom_of_the_tagged_commit_is_published(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            result, runner, before = self.run_sbom(tmp)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            create = (runner / "create").read_text().splitlines()
+            # v0.1.1-alpha.2 is versionCode 1001002.
+            self.assertEqual(create[-4:], [
+                self.IMAGE, "sh", "-c",
+                "make sbom GRADLE_OFFLINE= SBOM_VERSION_NAME=0.1.1-alpha.2 SBOM_VERSION_CODE=1001002"])
+            self.assertEqual(create[create.index("--network") + 1], "bridge")
+            self.assertFalse({"-v", "--mount"} & set(create), "no directory of the runner is mounted")
+            # The container gets the commit's own files, not what signing left beside them.
+            copied = (runner / "copied").read_text()
+            self.assertIn("./scripts/sbom-check.sh\n", copied)
+            self.assertNotIn("signing-leftover", copied)
+            release = runner / "release"
+            name = "xkey-android-v0.1.1-alpha.2.cdx.json"
+            digest = hashlib.sha256((release / name).read_bytes()).hexdigest()
+            self.assertEqual((release / "SHA256SUMS").read_text(), before + f"{digest}  {name}\n")
+            self.assertEqual((release / "app.apk").read_text(), "signed APK fixture")
+
+    def test_no_release_without_a_good_sbom(self):
+        good = ('{"bomFormat":"CycloneDX","metadata":{"component":{"version":%s}},"components":'
+                '[{"name":"lib","version":"1","licenses":[{"license":{"id":"MIT"}}]}]}')
+        cases = [
+            ("make fails", {"MAKE_STATUS": "2"}, "Could not make the SBOM"),
+            ("no file", {"SBOM_FILE": "none"}, "Could not make the SBOM"),
+            ("a symlink", {"SBOM_FILE": "link"}, "is not a regular file"),
+            ("another version", {"SBOM_TEXT": good % '"0.1.1-alpha"'}, 'names version "0.1.1-alpha", not 0.1.1-alpha.2'),
+            ("no version", {"SBOM_TEXT": good % "null"}, "names version null, not 0.1.1-alpha.2"),
+            ("no components", {"SBOM_TEXT": '{"bomFormat":"CycloneDX","metadata":{"component":{"version":'
+                                            '"0.1.1-alpha.2"}},"components":[]}'}, "failed its check"),
+            ("not JSON", {"SBOM_TEXT": "<html>"}, "failed its check"),
+            ("a tag with no version", {"TAG": "v0.1.1-alpha.900"}, "Cannot derive versionName/versionCode"),
+        ]
+        for name, overrides, error in cases:
+            with self.subTest(name), tempfile.TemporaryDirectory() as tmp:
+                result, runner, before = self.run_sbom(tmp, **overrides)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(error, result.stderr)
+                self.assertIn("nothing is published", result.stderr)
+                self.assertEqual(sorted(p.name for p in (runner / "release").iterdir()), ["SHA256SUMS", "app.apk"])
+                self.assertEqual((runner / "release/SHA256SUMS").read_text(), before)
+
+    def make_sbom(self, tmp, *args, **env):
+        """Run `make sbom` with a stubbed Gradle; returns Gradle's arguments."""
+        work = Path(tmp)
+        stub(work / "gradle", f'printf "%s\\n" "$@" > "{tmp}/args"\n')
+        sbom = work / "sbom.json"
+        sbom.write_text('{"bomFormat":"CycloneDX","components":'
+                        '[{"name":"lib","version":"1","licenses":[{"license":{"id":"MIT"}}]}]}')
+        base = {k: v for k, v in os.environ.items() if k not in ("MAKEFLAGS", "MFLAGS", "MAKELEVEL")}
+        result = subprocess.run(["make", "-C", str(ROOT), "sbom", f"GRADLEW={work}/gradle", f"SBOM={sbom}",
+                                 "GRADLE_OFFLINE=", *args],
+                                env=dict(base, **env), capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return (work / "args").read_text().splitlines()
+
+    def test_make_sbom_takes_the_release_version(self):
+        task = ":app:cyclonedxDirectBom"
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(self.make_sbom(tmp), [task])
+            self.assertEqual(self.make_sbom(tmp, "SBOM_VERSION_NAME=", "SBOM_VERSION_CODE="), [task])
+            self.assertEqual(self.make_sbom(tmp, "SBOM_VERSION_NAME=0.1.1-alpha", "SBOM_VERSION_CODE=1001000"),
+                             [task, "-Pxkey.versionName=0.1.1-alpha", "-Pxkey.versionCode=1001000"])
+            # One alone reaches Gradle, which refuses it.
+            self.assertEqual(self.make_sbom(tmp, "SBOM_VERSION_CODE=7"), [task, "-Pxkey.versionCode=7"])
+
+    def test_make_sbom_runs_no_version_as_a_command(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ran = Path(tmp) / "ran"
+            for value in (f"$(shell touch {ran})", f"$(touch {ran})", f"`touch {ran}`", f'"; touch {ran}; "',
+                          f"'; touch {ran}; '", f"1 $HOME & touch {ran}"):
+                for variable, prop in (("SBOM_VERSION_NAME", "versionName"), ("SBOM_VERSION_CODE", "versionCode")):
+                    with self.subTest(value=value, variable=variable):
+                        ran.unlink(missing_ok=True)
+                        expected = [":app:cyclonedxDirectBom", f"-Pxkey.{prop}={value}"]
+                        self.assertEqual(self.make_sbom(tmp, **{variable: value}), expected)
+                        self.assertFalse(ran.exists(), "run from the environment")
+                        self.assertEqual(self.make_sbom(tmp, f"{variable}={value}"), expected)
+                        self.assertFalse(ran.exists(), "run from the command line")
+
     def test_publish_checks_assets_and_tag(self):
         script = step_script(self.workflow, "Publish APK and checksums")
         tag = "v0.1.0-alpha.42"
@@ -300,6 +468,7 @@ class ReleaseWorkflowTest(unittest.TestCase):
             work = Path(tmp)
             apk = work / f"xkey-android-{tag}.apk"
             aab = work / f"xkey-android-{tag}.aab"
+            sbom = work / f"xkey-android-{tag}.cdx.json"
             signer = work / "signer-cert-sha256.txt"
             log = work / "gh.log"
             stub(work / "gh", 'printf "%s\\n" "$*" >> "$GH_LOG"\n'
@@ -316,17 +485,21 @@ class ReleaseWorkflowTest(unittest.TestCase):
                 (f"refs/tags/{tag}", sha, False, digest, False),
                 (f"refs/tags/{tag}", sha, True, "", False),
                 (f"refs/tags/{tag}", sha, "aab", digest, False),
+                (f"refs/tags/{tag}", sha, "sbom", digest, False),
             ]
             for ref, target, intact, signer_text, succeeds in cases:
                 with self.subTest(ref=ref, target=target, intact=intact, signer=signer_text):
                     apk.write_bytes(b"signed APK fixture")
                     aab.write_bytes(b"signed AAB fixture")
+                    sbom.write_text("SBOM fixture")
                     signer.write_text(signer_text + "\n")
                     with (work / "SHA256SUMS").open("w") as checksums:
-                        subprocess.run(["sha256sum", apk.name, aab.name, signer.name], cwd=work, check=True,
-                                       timeout=10, stdout=checksums)
+                        subprocess.run(["sha256sum", apk.name, aab.name, signer.name, sbom.name], cwd=work,
+                                       check=True, timeout=10, stdout=checksums)
                     if intact == "aab":
                         aab.write_bytes(b"corrupted")
+                    elif intact == "sbom":
+                        sbom.write_text("corrupted")
                     elif not intact:
                         apk.write_bytes(b"corrupted")
                     log.write_text("")
@@ -336,8 +509,8 @@ class ReleaseWorkflowTest(unittest.TestCase):
                     self.assertEqual("release create" in calls, succeeds)
                     self.assertNotIn("--method", calls)
                     if succeeds:
-                        self.assertIn(f"release create {tag} {apk.name} {aab.name} SHA256SUMS signer-cert-sha256.txt",
-                                      calls)
+                        self.assertIn(f"release create {tag} {apk.name} {aab.name} {sbom.name} SHA256SUMS"
+                                      " signer-cert-sha256.txt", calls)
                         self.assertIn("--verify-tag --prerelease", calls)
                         self.assertIn(f"Signer certificate SHA-256: {digest}", calls)
                         apk_sha = subprocess.run(["sha256sum", apk.name], cwd=work, capture_output=True,
@@ -345,6 +518,8 @@ class ReleaseWorkflowTest(unittest.TestCase):
                         self.assertIn(f"APK SHA-256: {apk_sha}", calls)
                         aab_sha = hashlib.sha256(aab.read_bytes()).hexdigest()
                         self.assertIn(f"AAB SHA-256: {aab_sha}", calls)
+                        sbom_sha = hashlib.sha256(sbom.read_bytes()).hexdigest()
+                        self.assertIn(f"SBOM SHA-256: {sbom_sha}", calls)
                     if intact is not True or ref != f"refs/tags/{tag}":
                         self.assertEqual(calls, "")
 
@@ -352,7 +527,8 @@ class ReleaseWorkflowTest(unittest.TestCase):
 class ReleasePublishExistingTest(unittest.TestCase):
     TAG = "v0.1.0-alpha.42"
     SHA = "a" * 40
-    ASSETS = (f"xkey-android-{TAG}.apk", f"xkey-android-{TAG}.aab", "signer-cert-sha256.txt", "SHA256SUMS")
+    SBOM = f"xkey-android-{TAG}.cdx.json"
+    ASSETS = (f"xkey-android-{TAG}.apk", f"xkey-android-{TAG}.aab", "signer-cert-sha256.txt", SBOM, "SHA256SUMS")
 
     def publish(self, releases, assets=(), uploaded=(), extra=(), **overrides):
         """Run the publish step against a stubbed gh; returns (result, gh release calls).
@@ -413,7 +589,7 @@ class ReleasePublishExistingTest(unittest.TestCase):
                 result, calls = self.publish(releases)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual([c.split()[1] for c in calls], ["create"])
-                self.assertIn(f"xkey-android-{self.TAG}.aab", calls[0].split(" --", 1)[0].split())
+                self.assertEqual(sorted(calls[0].split(" --", 1)[0].split()[3:]), sorted(self.ASSETS))
                 self.assertEqual(self.listings, 1)
 
     def test_complete_published_release_is_left_alone(self):
@@ -428,6 +604,7 @@ class ReleasePublishExistingTest(unittest.TestCase):
             ("empty draft", "true", []),
             ("published without SHA256SUMS", "false", self.held(*self.ASSETS[:-1])),
             ("published without the App Bundle", "false", self.held(self.ASSETS[0], *self.ASSETS[2:])),
+            ("published without the SBOM", "false", self.held(*(a for a in self.ASSETS if a != self.SBOM))),
             ("published, APK not uploaded", "false",
              self.held(self.ASSETS[0], state="starter") + self.held(*self.ASSETS[1:])),
         ]
@@ -575,13 +752,14 @@ class ReleaseOnPushTest(unittest.TestCase):
         return f"ref=refs/tags/{tag} -f sha={sha}"
 
     @staticmethod
-    def published(*tags, draft="false", state="uploaded", bundle=False):
+    def published(*tags, draft="false", state="uploaded", bundle=False, sbom=False):
         """The release listing: one line per asset, `tag draft asset-state asset-name`.
 
-        bundle: list the App Bundle too, last."""
+        bundle, sbom: list the App Bundle, the SBOM too, last."""
         return [f"{t} {draft} {state} {name}" for t in tags
                 for name in (f"xkey-android-{t}.apk", "SHA256SUMS", "signer-cert-sha256.txt",
-                             *([f"xkey-android-{t}.aab"] if bundle else []))]
+                             *([f"xkey-android-{t}.aab"] if bundle else []),
+                             *([f"xkey-android-{t}.cdx.json"] if sbom else []))]
 
     def test_version_bump(self):
         cases = [
@@ -818,27 +996,34 @@ class ReleaseOnPushTest(unittest.TestCase):
                 if name == "resume limit":
                     self.assertIn("::warning::Tag v0.1.1-alpha is unpublished after 3", result.stdout)
 
-    def test_resume_requires_the_bundle_only_of_a_tag_that_builds_one(self):
+    def test_resume_requires_bundle_and_sbom_only_of_a_tag_that_builds_them(self):
         tag = "v0.1.1-alpha"
-        # The real file, so that renaming the bundle there fails this test.
+        # The real file, so that renaming the bundle or the SBOM there fails this test.
         real = (WORKFLOWS / "release.yml").read_text()
-        without = real.replace(".aab", ".other")
-        three, four = self.published(tag), self.published(tag, bundle=True)
+        no_sbom = real.replace("$TAG.cdx.json", "$TAG.other")
+        neither = no_sbom.replace(".aab", ".other")
+        three, bundle = self.published(tag), self.published(tag, bundle=True)
+        sbom, full = self.published(tag, sbom=True), self.published(tag, bundle=True, sbom=True)
         cases = [
-            ("bundle missing", real, three, True),
-            ("bundle not uploaded", real, three + self.published(tag, state="starter", bundle=True)[3:], True),
-            ("all four published", real, four, False),
+            ("bundle missing", real, sbom, True),
+            ("bundle not uploaded", real, sbom + self.published(tag, state="starter", bundle=True)[3:], True),
+            ("SBOM missing", real, bundle, True),
+            ("SBOM not uploaded", real, bundle + self.published(tag, state="starter", sbom=True)[3:], True),
+            ("all five published", real, full, False),
             ("no release.yml at the tag", None, three, False),
-            ("release.yml without a bundle", without, three, False),
+            ("release.yml without an SBOM", no_sbom, bundle, False),
+            ("release.yml without an SBOM, bundle missing", no_sbom, three, True),
+            ("release.yml without either", neither, three, False),
         ]
         for name, release_yml, releases, resumes in cases:
             with self.subTest(name), tempfile.TemporaryDirectory() as tmp:
-                # The newest commit builds a bundle: only the tag's own file counts.
+                # The newest commit builds both: only the tag's own file counts.
                 files = {2: real} if release_yml is None else {1: release_yml, 2: real + "\n"}
                 repo, shas, _ = self.git_repo(tmp, [["v0.1.0-alpha"], [tag], ["v0.1.2-alpha"]], release_yml=files)
                 result, calls = self.reconcile(
                     tmp, repo, shas[2], ci_runs=[f"{s} success push main" for s in shas],
-                    releases=self.published("v0.1.0-alpha") + releases + self.published("v0.1.2-alpha", bundle=True))
+                    releases=self.published("v0.1.0-alpha") + releases
+                    + self.published("v0.1.2-alpha", bundle=True, sbom=True))
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(self.posts(calls), [])
                 self.assertEqual(self.dispatches(calls), [tag] if resumes else [])
