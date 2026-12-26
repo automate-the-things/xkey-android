@@ -1,4 +1,6 @@
-# ci-template: v1.89.1 — canonical CI for all first-party Go repos.
+# ci-template: v1.89.2 — canonical CI for all first-party Go repos.
+# v1.89.2: raises the time limit of the template's Row job. This repository has
+# no such job, so only the version changes here.
 # v1.89.1: Preflight, Gitleaks and Queue sweep run on ubuntu-latest on every
 # event, merge_group included, and do not read CI_QUEUE_RUNNER_LABEL.
 # v1.89.0's choice of the later jobs stays.
@@ -1964,6 +1966,9 @@ jobs:
       - name: Code review workflow tests (v5.23.0)
         if: ${{ steps.hold.outputs.reason == '' }}   # v1.67
         run: python3 -I scripts/testdata/code-review-v5230-tests.py .github/workflows/code-review.yml
+      - name: Code review workflow tests (v5.24.0)
+        if: ${{ steps.hold.outputs.reason == '' }}   # v1.67
+        run: python3 -I scripts/testdata/code-review-v5240-tests.py .github/workflows/code-review.yml
       - name: Code review Claude fallback tests (code-review-claude v1.2.1)
         if: ${{ steps.hold.outputs.reason == '' }}   # v1.67
         run: python3 -I scripts/testdata/code-review-claude-v111-tests.py .github/workflows/code-review-claude.yml
