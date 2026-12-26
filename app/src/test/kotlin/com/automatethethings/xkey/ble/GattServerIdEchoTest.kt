@@ -23,7 +23,6 @@ import android.util.Log
 import com.automatethethings.xkey.audit.AuditLogger
 import com.automatethethings.xkey.protocol.ErrorCodes
 import com.automatethethings.xkey.protocol.RequestHandler
-import com.automatethethings.xkey.protocol.Response
 import com.automatethethings.xkey.remote.BidirectionalMessageRouter
 import com.automatethethings.xkey.settings.InMemorySharedPreferences
 import com.automatethethings.xkey.settings.PairedDeviceRepository
@@ -34,7 +33,7 @@ import io.mockk.mockk
 import io.mockk.mockkObject
 import io.mockk.mockkStatic
 import io.mockk.runs
-import com.automatethethings.xkey.testing.releaseMocks
+import com.automatethethings.xkey.testing.ReleaseMocks
 import java.lang.reflect.InvocationTargetException
 import java.security.SecureRandom
 import java.util.concurrent.ConcurrentHashMap
@@ -48,6 +47,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
 
 /**
@@ -80,6 +80,9 @@ class GattServerIdEchoTest {
         fun rawId(json: String): String? =
             Regex(""""id":("(?:[^"\\]|\\.)*"|-?\d+|null)[,}]""").find(json)?.groupValues?.get(1)
     }
+
+    @get:Rule
+    val releaseMocks = ReleaseMocks()
 
     private lateinit var context: Context
     private lateinit var repo: PairedDeviceRepository
@@ -126,7 +129,6 @@ class GattServerIdEchoTest {
     fun tearDown() {
         server.destroy()
         awaitScopeFinished(server)
-        releaseMocks()
     }
 
     @Test
@@ -195,9 +197,7 @@ class GattServerIdEchoTest {
         awaitScopeFinished(server)
         server = newServer(repo, messageRouter = null)
         coEvery { requestHandler.handleRawRequest(any()) } throws IllegalStateException("boom")
-        every { requestHandler.createErrorResponse(any(), any(), any()) } answers {
-            Response.error(id = firstArg(), code = secondArg(), message = thirdArg()).toJson()
-        }
+        every { requestHandler.createErrorResponse(any(), any(), any(), any()) } answers { callOriginal() }
         for (id in IDS) {
             reset()
             val desktop = connect(paired = true)
