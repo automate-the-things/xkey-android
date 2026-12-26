@@ -1009,6 +1009,14 @@ class ReleaseOnPushTest(unittest.TestCase):
                 self.assertEqual([line for line in result.stdout.splitlines() if "documentation only" in line],
                                  [self.NOT_TAGGED.format(shas[i]) for i in reported])
 
+    def test_documentation_after_tagged_code_without_a_run_is_not_tagged(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            result, calls, shas, _ = self.reconcile_history(tmp, [
+                (["v0.1.0-alpha"], self.CODE, "none"), ([], self.DOCS, "green")])
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(self.posts(calls) + self.dispatches(calls), [])
+            self.assertIn(self.NOT_TAGGED.format(shas[1]), result.stdout)
+
     def test_late_documentation_commit_is_tagged_below_the_newest_tag(self):
         for state, expected in [("none", "v0.1.0-alpha.2"), ("red", None)]:
             with self.subTest(state), tempfile.TemporaryDirectory() as tmp:
