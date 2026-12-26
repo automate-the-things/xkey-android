@@ -1,11 +1,13 @@
-# ci-template: v1.89.0 — canonical CI for all first-party Go repos.
+# ci-template: v1.89.1 — canonical CI for all first-party Go repos.
+# v1.89.1: Preflight, Gitleaks and Queue sweep run on ubuntu-latest on every
+# event, merge_group included, and do not read CI_QUEUE_RUNNER_LABEL.
+# v1.89.0's choice of the later jobs stays.
 # v1.89.0: with CI_QUEUE_RUNNER_LABEL set and valid under `balanced`, a
 # merge_group run takes the self-hosted merge queue runners first. Hosted is
 # the overflow: only when a job of this repository that asks for the queue
 # label has waited past CI_OVERFLOW_WAIT_SECONDS and longer than its oldest
-# queued hosted job. Preflight, Gitleaks and Queue sweep stay on ubuntu-latest
-# on every event here, merge_group included. Label unset, or another event:
-# unchanged. scripts/runner-select-test.sh.
+# queued hosted job. Label unset, or another event: unchanged.
+# scripts/runner-select-test.sh.
 # v1.88.0: the repository variable CI_PR_RUNNER_LABEL.
 # When it names a valid label, each self-hosted job of a pull request or of a
 # push to main asks for that label beside its pool label, so it cannot take a

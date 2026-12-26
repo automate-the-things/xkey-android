@@ -104,6 +104,9 @@ def main():
             bad.append(f"{name}: {lines}")
             continue
         read += 1
+        # v1.89.1: the line does not read the queue label at all.
+        if "CI_QUEUE_RUNNER_LABEL" in lines[0]:
+            bad.append(f"{name} reads CI_QUEUE_RUNNER_LABEL")
         expr = re.fullmatch(r"\$\{\{ (.*) \}\}", lines[0])
         expr = expr.group(1) if expr else repr(lines[0])
         expr = re.sub(r"fromJSON\('([^']*)'\)", lambda m: repr(json.loads(m.group(1))), expr)
@@ -113,7 +116,7 @@ def main():
                 if got != "ubuntu-latest":
                     bad.append(f"{name}, {value!r}, {event}: {got}")
     check(read == 3 and not bad,
-          f"L8 preflight, gitleaks and queue-sweep are hosted on every event and label value: {bad}")
+          f"L8 preflight, gitleaks and queue-sweep are hosted on every event and label value and do not read the queue label (v1.89.1): {bad}")
     code = "\n".join(l for l in text.splitlines() if not l.lstrip().startswith("#"))
     check(code.count("vars.CI_PREFLIGHT_RUNS_ON") == 0,
           "M8 CI_PREFLIGHT_RUNS_ON is read nowhere (v1.76)")
