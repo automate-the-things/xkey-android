@@ -25,6 +25,7 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.os.IBinder
+import android.util.Log
 import android.view.Gravity
 import android.view.MenuItem
 import android.view.ViewGroup
@@ -54,6 +55,7 @@ import com.google.android.material.button.MaterialButton
 import com.google.android.material.card.MaterialCardView
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.snackbar.Snackbar
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
@@ -913,12 +915,11 @@ class PivSlotDetailActivity : AppCompatActivity() {
                     Snackbar.LENGTH_SHORT
                 ).show()
                 finish()
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                Snackbar.make(
-                    rootLayout,
-                    "Error: ${e.message}",
-                    Snackbar.LENGTH_LONG
-                ).show()
+                Log.w("PivSlotDetail", "Slot delete did not finish: ${e.javaClass.simpleName}")
+                Snackbar.make(rootLayout, R.string.piv_delete_incomplete, Snackbar.LENGTH_LONG).show()
             }
         }
     }
