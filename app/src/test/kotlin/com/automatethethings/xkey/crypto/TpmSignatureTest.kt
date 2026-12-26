@@ -59,7 +59,7 @@ class TpmSignatureTest {
         }.sign()
 
     private fun quoteBy(iak: TpmPublicArea): ByteArray =
-        TpmTestStructures.quoteAttest(qualifiedSigner = iak.name(), extraData = nonce)
+        TpmTestStructures.quoteAttest(qualifiedSigner = TpmTestStructures.qualifiedName(iak), extraData = nonce)
 
     private fun eccArea(keys: KeyPair, attributes: Int = TpmTestStructures.IAK_ATTRIBUTES): TpmPublicArea =
         TpmPublicArea.parse(TpmTestStructures.eccPublicArea(keys.public as ECPublicKey, attributes))
@@ -90,7 +90,7 @@ class TpmSignatureTest {
         val attesterKeys = TpmTestStructures.generateRsaKeyPair()
         val attester = rsaArea(attesterKeys, TpmAlg.RSASSA)
         val subject = eccArea(TpmTestStructures.generateEcKeyPair())
-        val info = TpmTestStructures.certifyAttest(attester.name(), subject.name())
+        val info = TpmTestStructures.certifyAttest(TpmTestStructures.qualifiedName(attester), subject.name())
         val signature = TpmTestStructures.tpmtRsaSignature(
             TpmAlg.RSASSA, TpmAlg.SHA256, sign("SHA256withRSA", attesterKeys.private, info)
         )
@@ -105,7 +105,7 @@ class TpmSignatureTest {
         val attesterKeys = TpmTestStructures.generateEcKeyPair()
         val attester = eccArea(attesterKeys)
         val subject = eccArea(TpmTestStructures.generateEcKeyPair())
-        val info = TpmTestStructures.certifyAttest(attester.name(), subject.name())
+        val info = TpmTestStructures.certifyAttest(TpmTestStructures.qualifiedName(attester), subject.name())
         val signature = TpmTestStructures.tpmtEcdsaSignature(
             TpmAlg.SHA256, sign("SHA256withECDSA", attesterKeys.private, info), coordinateSize = 32
         )
@@ -336,7 +336,7 @@ class TpmSignatureTest {
         val attesterKeys = TpmTestStructures.generateRsaKeyPair()
         val attester = rsaArea(attesterKeys, TpmAlg.RSAPSS)
         val subject = eccArea(TpmTestStructures.generateEcKeyPair())
-        val info = TpmTestStructures.certifyAttest(attester.name(), subject.name())
+        val info = TpmTestStructures.certifyAttest(TpmTestStructures.qualifiedName(attester), subject.name())
         val signature = pss(attesterKeys, info, maxSalt(attesterKeys))
 
         TpmCertifyVerifier.verify(attester, subject, info, signature)
@@ -372,7 +372,7 @@ class TpmSignatureTest {
 
         val attester = rsaArea(keys, TpmAlg.RSAPSS)
         val subject = eccArea(TpmTestStructures.generateEcKeyPair())
-        val info = TpmTestStructures.certifyAttest(attester.name(), subject.name())
+        val info = TpmTestStructures.certifyAttest(TpmTestStructures.qualifiedName(attester), subject.name())
         TpmCertifyVerifier.verify(attester, subject, info, pss(keys, info, 32))
 
         pssCsr(keys) { pss(keys, it, 32) }.verifySelfSignature()
@@ -385,7 +385,7 @@ class TpmSignatureTest {
         val quoted = quoteBy(iak)
         val attester = rsaArea(keys, TpmAlg.RSAPSS)
         val subject = eccArea(TpmTestStructures.generateEcKeyPair())
-        val info = TpmTestStructures.certifyAttest(attester.name(), subject.name())
+        val info = TpmTestStructures.certifyAttest(TpmTestStructures.qualifiedName(attester), subject.name())
 
         for (salt in otherSalts(keys)) {
             val quoteError = assertThrows("salt $salt", TpmQuoteException::class.java) {

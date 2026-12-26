@@ -148,7 +148,7 @@ class SoftwareTpm(
 
     /** The TPM2_Certify of the IDevID by the IAK, as it sits in the CSR. */
     fun certify(): Pair<ByteArray, ByteArray> {
-        val info = TpmTestStructures.certifyAttest(iak.name(), idevid.name())
+        val info = TpmTestStructures.certifyAttest(TpmTestStructures.qualifiedName(iak), idevid.name())
         val signer = if (certifiedByStranger) {
             TpmTestStructures.generateRsaKeyPair().private
         } else {
@@ -205,7 +205,7 @@ class SoftwareTpm(
         require(bank == "sha256") { "the software TPM has only the sha256 bank, not $bank" }
         val quoted = indices.associateWith { pcrs.getValue(it) }
         val attest = TpmTestStructures.quoteAttest(
-            qualifiedSigner = iak.name(),
+            qualifiedSigner = TpmTestStructures.qualifiedName(iak),
             extraData = nonce,
             bank = TpmAlg.SHA256,
             pcrIndices = indices.toSet(),

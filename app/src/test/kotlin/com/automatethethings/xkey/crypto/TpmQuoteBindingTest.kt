@@ -78,7 +78,7 @@ class TpmQuoteBindingTest {
     fun `an RSA-PSS IAK quote verifies`() {
         val keys = TpmTestStructures.generateRsaKeyPair()
         val iak = TpmTestStructures.rsaPssIak(keys)
-        val quoted = TpmTestStructures.quoteAttest(iak.name(), nonce)
+        val quoted = TpmTestStructures.quoteAttest(TpmTestStructures.qualifiedName(iak), nonce)
         val signature = TpmTestStructures.signRsaPss(keys.private, quoted)
 
         val attest = TpmQuoteVerifier.verify(iak, quoted, signature, nonce)
@@ -91,7 +91,7 @@ class TpmQuoteBindingTest {
         // with; the verifier accepts it beside the digest-length salt.
         val keys = TpmTestStructures.generateRsaKeyPair()
         val iak = TpmTestStructures.rsaPssIak(keys)
-        val quoted = TpmTestStructures.quoteAttest(iak.name(), nonce)
+        val quoted = TpmTestStructures.quoteAttest(TpmTestStructures.qualifiedName(iak), nonce)
         val signature = TpmTestStructures.signRsaPss(keys.private, quoted, saltLength = 256 - 32 - 2)
 
         TpmQuoteVerifier.verify(iak, quoted, signature, nonce)
@@ -102,7 +102,7 @@ class TpmQuoteBindingTest {
         val keys = TpmTestStructures.generateEcKeyPair("secp384r1")
         val iak = TpmTestStructures.p384Iak(keys)
         assertEquals(TpmAlg.SHA384, iak.nameAlg)
-        val quoted = TpmTestStructures.quoteAttest(iak.name(), nonce)
+        val quoted = TpmTestStructures.quoteAttest(TpmTestStructures.qualifiedName(iak), nonce)
         val signature = ecdsa(keys, quoted, "SHA384withECDSA")
 
         TpmQuoteVerifier.verify(iak, quoted, signature, nonce)
@@ -112,7 +112,7 @@ class TpmQuoteBindingTest {
     fun `a P-384 quote signed over SHA-256 is refused`() {
         val keys = TpmTestStructures.generateEcKeyPair("secp384r1")
         val iak = TpmTestStructures.p384Iak(keys)
-        val quoted = TpmTestStructures.quoteAttest(iak.name(), nonce)
+        val quoted = TpmTestStructures.quoteAttest(TpmTestStructures.qualifiedName(iak), nonce)
         val signature = ecdsa(keys, quoted, "SHA256withECDSA")
 
         refused { TpmQuoteVerifier.verify(iak, quoted, signature, nonce) }
@@ -178,7 +178,7 @@ class TpmQuoteBindingTest {
             )
         )
         val quoted = TpmTestStructures.quoteAttest(
-            qualifiedSigner = iak.name(),
+            qualifiedSigner = TpmTestStructures.qualifiedName(iak),
             extraData = nonce,
             bank = bank,
             pcrIndices = selected,
@@ -200,7 +200,7 @@ class TpmQuoteBindingTest {
         val iak = TpmTestStructures.p384Iak(keys)
         val values = pcrValues(48)
         val quoted = TpmTestStructures.quoteAttest(
-            qualifiedSigner = iak.name(),
+            qualifiedSigner = TpmTestStructures.qualifiedName(iak),
             extraData = nonce,
             bank = TpmAlg.SHA384,
             pcrIndices = requested,
