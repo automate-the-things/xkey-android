@@ -27,6 +27,8 @@ Never does:
 - Exports private key material. Hardware keys share their public half only; software keys share material only if `exportable` and `shareable`.
 - Cloud backup of app data.
 
+Cross-cutting documentation, not features: [storage/](storage/).
+
 ## Features
 
 A status is one of `shipped`, `in progress`, `planned` or `future`. Detail names the feature's folder under `docs/`, or its open issue where it has no folder.
