@@ -460,87 +460,29 @@ class RemoteKeyClientTest {
     }
 
     // -------------------------------------------------------------------------
-    // Device attestation verification
+    // A plain request
     // -------------------------------------------------------------------------
 
     @Test
-    fun `attestDevice accepts a software-only laptop with no certificate chain`() = runTest {
-        succeedWith(
-            """{"format":"software","certificateChain":[],"securityLevel":"software",
-                "nonce":"$NONCE","bootStateVerified":false}"""
-        )
+    fun `requestResult sends the params and hands back the result as it came`() = runTest {
+        succeedWith("""{"nonce":"$NONCE","extra":{"kept":true}}""")
 
-        val result = client.attestDevice(NONCE)
+        val result = client.requestResult("remote.getAttestationQuote", JSONObject().put("nonce", NONCE))
 
-        assertEquals("remote.attestDevice", lastRequest.method)
+        assertEquals("remote.getAttestationQuote", lastRequest.method)
         assertEquals(1, lastParams.length())
         assertEquals(NONCE, lastParams.getString("nonce"))
-        assertEquals("software", result.securityLevel)
-        assertTrue(result.certificateChain.isEmpty())
-        assertFalse(result.bootStateVerified)
-        assertNull(result.bootHashHex)
-        assertNull(result.firmwareVersion)
+        assertTrue(result.getJSONObject("extra").getBoolean("kept"))
     }
 
     @Test
-    fun `attestDevice parses the hardware TPM fields`() = runTest {
-        succeedWith(
-            """{"format":"tpm2","certificateChain":["$TEST_CERT_B64"],"securityLevel":"hardware",
-                "nonce":"$NONCE","bootHashHex":"ab12","bootStateVerified":true,
-                "firmwareVersion":"7.2.1"}"""
-        )
+    fun `requestResult passes on the peer's error`() = runTest {
+        failWith(ErrorCodes.METHOD_NOT_FOUND, "method not supported")
 
-        val result = client.attestDevice(NONCE)
+        val e = expectProtocolException { client.requestResult("remote.getAttestationQuote", JSONObject()) }
 
-        assertEquals("hardware", result.securityLevel)
-        assertEquals("ab12", result.bootHashHex)
-        assertTrue(result.bootStateVerified)
-        assertEquals("7.2.1", result.firmwareVersion)
-    }
-
-    @Test
-    fun `attestDevice rejects a mismatched nonce`() = runTest {
-        succeedWith(
-            """{"format":"tpm2","securityLevel":"hardware","nonce":"b3RoZXI="}"""
-        )
-
-        val e = expectProtocolException { client.attestDevice(NONCE) }
-
-        assertEquals(ErrorCodes.ATTESTATION_FAILED, e.errorCode)
-        assertTrue(e.message!!.contains("Device attestation nonce mismatch"))
-    }
-
-    @Test
-    fun `attestDevice rejects an explicitly empty format`() = runTest {
-        succeedWith("""{"format":"","securityLevel":"hardware","nonce":"$NONCE"}""")
-
-        val e = expectProtocolException { client.attestDevice(NONCE) }
-
-        assertEquals(ErrorCodes.ATTESTATION_FAILED, e.errorCode)
-        assertEquals("Device attestation format is empty", e.message)
-    }
-
-    @Test
-    fun `attestDevice rejects an explicitly empty security level`() = runTest {
-        succeedWith("""{"format":"tpm2","securityLevel":"","nonce":"$NONCE"}""")
-
-        val e = expectProtocolException { client.attestDevice(NONCE) }
-
-        assertEquals(ErrorCodes.ATTESTATION_FAILED, e.errorCode)
-        assertEquals("Device attestation security level is empty", e.message)
-    }
-
-    @Test
-    fun `attestDevice fills defaults when format and security level are absent`() = runTest {
-        // Documents current behaviour: a peer that omits these fields entirely
-        // passes verification with the parser's fallbacks rather than being
-        // rejected the way an explicit empty string would be.
-        succeedWith("""{"nonce":"$NONCE"}""")
-
-        val result = client.attestDevice(NONCE)
-
-        assertEquals("unknown", result.format)
-        assertEquals("software", result.securityLevel)
+        assertEquals(ErrorCodes.METHOD_NOT_FOUND, e.errorCode)
+        assertTrue(e.message!!.contains("method not supported"))
     }
 
     private companion object {

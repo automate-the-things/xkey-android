@@ -28,9 +28,6 @@ import com.automatethethings.xkey.remote.BidirectionalMessageRouter
 import com.automatethethings.xkey.remote.ConnectedDesktop
 import com.automatethethings.xkey.remote.ScriptedMessageSender
 import com.automatethethings.xkey.remote.TEST_PEER_KEY_HEX
-import com.automatethethings.xkey.settings.InMemorySharedPreferences
-import com.automatethethings.xkey.settings.PairedDeviceData
-import com.automatethethings.xkey.settings.PairedDeviceRepository
 import com.automatethethings.xkey.settings.TrustedComputingSettingsData
 import com.automatethethings.xkey.tcp.TcpHsmServer
 import com.automatethethings.xkey.testing.ReleaseMocks
@@ -38,10 +35,14 @@ import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkStatic
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -51,16 +52,14 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
-import org.robolectric.shadows.ShadowLog
 
 /**
  * [XKeyGattService.requestDeviceAttestation], the check of a desktop that is
- * already connected: an answer that repeats the phone's nonce shows only that
- * the desktop answered, so it stores nothing and nothing calls it a check.
+ * already connected: only a quote that verifies under the key its enrollment
+ * proved is recorded, and the setting that asks for a recent check follows it.
  *
  * The service is built without `create()`. The connected desktop is a
- * [ScriptedMessageSender] on a mocked [TcpHsmServer]; the paired-device store
- * is a real one.
+ * [ScriptedMessageSender] on a mocked [TcpHsmServer]; the stores are real ones.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36], application = Application::class)
@@ -71,7 +70,7 @@ class DesktopCheckServiceTest {
 
     private lateinit var service: XKeyGattService
     private lateinit var sender: ScriptedMessageSender
-    private lateinit var paired: PairedDeviceRepository
+    private val desktop = EnrolledDesktop(TEST_PEER_KEY_HEX)
 
     @Before
     fun setUp() {
@@ -83,116 +82,126 @@ class DesktopCheckServiceTest {
         sender = ScriptedMessageSender(router).apply { confirmedPeer = TEST_PEER_KEY_HEX }
         put("tcpHsmServer", mockk<TcpHsmServer> {
             every { connectedDesktop(any()) } returns ConnectedDesktop(TEST_PEER_KEY_HEX, sender, router)
-            every { confirmedPeerKeyHex() } returns TEST_PEER_KEY_HEX
+            every { confirmedPeerKeyHex() } answers { sender.confirmedPeer }
         })
         put("requestHandler", mockk<RequestHandler> {
             every { getConnectedDevicePublicKeyHex() } returns TEST_PEER_KEY_HEX
         })
-        paired = PairedDeviceRepository(InMemorySharedPreferences())
-        put("pairedDeviceRepository", paired)
-        paired.addDevice(publicKeyHex = TEST_PEER_KEY_HEX, deviceName = "desk")
+        put("pairedDeviceRepository", desktop.paired)
+        put("enrolledDeviceRepository", desktop.enrolled)
     }
 
     private fun put(field: String, value: Any) =
         XKeyGattService::class.java.getDeclaredField(field).apply { isAccessible = true }.set(service, value)
 
-    private fun stored(): PairedDeviceData = paired.getDevice(TEST_PEER_KEY_HEX)!!
+    /** The desktop answers a request's params with what [result] makes of them. */
+    private fun answerWith(result: (JSONObject) -> JSONObject) = sender.replyWith { request ->
+        """{"id":${request.id},"result":${result(request.params!!)}}"""
+    }
 
-    /** The desktop repeats the nonce and reports a verified boot state about itself. */
-    private fun answerWithTheNonce() = sender.replyWith { request ->
-        val nonce = request.params!!.getString("nonce")
-        """{"id":${request.id},"result":{"nonce":"$nonce","format":"tpm2","securityLevel":"tpm",""" +
-            """"bootStateVerified":true,"bootHashHex":"deadbeef"}}"""
+    private suspend fun check() = service.requestDeviceAttestation(TEST_PEER_KEY_HEX)
+
+    @Test
+    fun `a quote that verifies under the enrolled key is recorded`() = runBlocking {
+        desktop.enroll()
+        answerWith { desktop.quoteFor(it) }
+
+        val result = check()
+
+        assertEquals(MethodNames.REMOTE_GET_ATTESTATION_QUOTE, sender.sent.single().method)
+        assertTrue("result: $result", result is AttestationResult.Verified)
+        assertEquals((result as AttestationResult.Verified).verifiedAt, desktop.stored.lastAttestationTime)
+        assertEquals("tpm", desktop.stored.securityLevel)
     }
 
     @Test
-    fun `an answer that echoes the nonce is not verified and stores nothing`() = runBlocking {
-        answerWithTheNonce()
-        val before = stored()
+    fun `an answer that is not a valid quote is not verified and removes an earlier check`() = runBlocking {
+        desktop.enroll()
+        EnrolledDesktop.REJECTED.forEach { (what, case) ->
+            desktop.recordCheck()
+            answerWith { case.second(desktop, it) }
 
-        val result = service.requestDeviceAttestation(TEST_PEER_KEY_HEX)
+            val result = check()
 
-        assertEquals(MethodNames.REMOTE_ATTEST_DEVICE, sender.lastRequest.method)
-        assertEquals(AttestationResult.NotVerified(R.string.desktop_trust_answered_not_verified), result)
-        assertEquals("the paired desktop's record is as it was", before, stored())
-    }
-
-    @Test
-    fun `an answer that echoes the nonce leaves an earlier check as it was`() = runBlocking {
-        paired.updateDeviceAttestation(TEST_PEER_KEY_HEX, "00", "tpm", bootStateVerified = false)
-        answerWithTheNonce()
-        val before = stored()
-
-        service.requestDeviceAttestation(TEST_PEER_KEY_HEX)
-
-        assertEquals(before, stored())
-    }
-
-    /** The same store behind the real request handler: the setting that asks for a recent check still refuses. */
-    @Test
-    fun `after such an answer a request that needs a recent check is refused`() = runBlocking {
-        paired.updateDeviceSettings(
-            TEST_PEER_KEY_HEX, requireAttestationForKeyUse = true, requireAttestationForKeyAttestation = false,
-            attestationGracePeriodMinutes = 60
-        )
-        val handler = RequestHandler(
-            context = RuntimeEnvironment.getApplication(),
-            keystoreManager = mockk(relaxed = true),
-            biometricLauncher = null,
-            sessionAuthManager = null,
-            pairedDeviceRepository = paired,
-            pinManager = mockk(relaxed = true),
-            trustedComputingSettings = { TrustedComputingSettingsData() }
-        )
-        val binding = SessionBindingProvider { SessionBinding(ByteArray(32) { 3 }, ByteArray(32) { 4 }, ByteArray(0)) }
-        val request = """{"id":1,"method":"${MethodNames.LOCAL_GET_PUBLIC_KEY}","params":{"keyId":"k","format":"der"}}"""
-        answerWithTheNonce()
-
-        service.requestDeviceAttestation(TEST_PEER_KEY_HEX)
-
-        val response = withContext(RequestHandler.servedConnection(binding, TEST_PEER_KEY_HEX, "test:connection")) {
-            JSONObject(String(handler.handleRawRequest(request.toByteArray()), Charsets.UTF_8))
+            assertTrue("$what: $result", result is AttestationResult.NotVerified)
+            assertTrue("$what: $result", (result as AttestationResult.NotVerified).detail!!.contains(case.first))
+            assertNull(what, desktop.stored.lastAttestationTime)
         }
-        assertEquals(
-            "response: $response",
-            ErrorCodes.DEVICE_ATTESTATION_REQUIRED, response.getJSONObject("error").getInt("code")
-        )
     }
 
     @Test
-    fun `no log line calls the answer verified, successful or completed`() = runBlocking {
-        answerWithTheNonce()
-        ShadowLog.clear()
+    fun `a desktop that never enrolled is not verified and is asked nothing`() = runBlocking {
+        val before = desktop.stored
 
-        service.requestDeviceAttestation(TEST_PEER_KEY_HEX)
-
-        val lines = ShadowLog.getLogs().mapNotNull { it.msg }
-        assertTrue("the answer is logged; logged: $lines", lines.any { "tpm2" in it })
-        assertEquals(
-            emptyList<String>(),
-            lines.filter { Regex("verified|succe|complete", RegexOption.IGNORE_CASE).containsMatchIn(it) }
-        )
+        assertEquals(AttestationResult.NotVerified(R.string.desktop_check_not_enrolled), check())
+        assertTrue(sender.sent.isEmpty())
+        assertEquals(before, desktop.stored)
     }
 
+    /** The same store behind the real request handler. */
     @Test
-    fun `an answer with another nonce is a failure and stores nothing`() = runBlocking {
-        val other = java.util.Base64.getEncoder().encodeToString(ByteArray(32) { 0x5A })
-        sender.succeedWith("""{"nonce":"$other","format":"tpm2","securityLevel":"tpm"}""")
-        val before = stored()
+    fun `a request that needs a recent check is served after a verified one and refused after a rejected one`() =
+        runBlocking {
+            desktop.enroll()
+            desktop.paired.updateDeviceSettings(
+                TEST_PEER_KEY_HEX, requireAttestationForKeyUse = true, requireAttestationForKeyAttestation = false,
+                attestationGracePeriodMinutes = 60
+            )
+            val handler = RequestHandler(
+                context = RuntimeEnvironment.getApplication(),
+                keystoreManager = mockk(relaxed = true),
+                biometricLauncher = null,
+                sessionAuthManager = null,
+                pairedDeviceRepository = desktop.paired,
+                pinManager = mockk(relaxed = true),
+                trustedComputingSettings = { TrustedComputingSettingsData() }
+            )
+            suspend fun errorCode(): Int? {
+                val binding =
+                    SessionBindingProvider { SessionBinding(ByteArray(32) { 3 }, ByteArray(32) { 4 }, ByteArray(0)) }
+                val request =
+                    """{"id":1,"method":"${MethodNames.LOCAL_GET_PUBLIC_KEY}","params":{"keyId":"k","format":"der"}}"""
+                val served = RequestHandler.servedConnection(binding, TEST_PEER_KEY_HEX, "test:connection")
+                val response = withContext(served) {
+                    JSONObject(String(handler.handleRawRequest(request.toByteArray()), Charsets.UTF_8))
+                }
+                return response.optJSONObject("error")?.getInt("code")
+            }
+            assertEquals("before any check", ErrorCodes.DEVICE_ATTESTATION_REQUIRED, errorCode())
 
-        assertTrue(service.requestDeviceAttestation(TEST_PEER_KEY_HEX) is AttestationResult.Failure)
-        assertEquals(before, stored())
-    }
+            answerWith { desktop.quoteFor(it) }
+            check()
+            assertNotEquals("after a verified check", ErrorCodes.DEVICE_ATTESTATION_REQUIRED, errorCode())
+
+            answerWith { desktop.quoteFor(it, from = EnrolledDesktop.otherTpm) }
+            check()
+            assertEquals("after a rejected quote", ErrorCodes.DEVICE_ATTESTATION_REQUIRED, errorCode())
+        }
 
     @Test
-    fun `a desktop that refuses is a failure and stores nothing`() = runBlocking {
+    fun `a desktop that refuses is a failure and leaves an earlier check as it was`() = runBlocking {
+        desktop.enroll()
+        desktop.recordCheck()
         sender.failWith(ErrorCodes.METHOD_NOT_FOUND, "method not supported")
-        val before = stored()
+        val before = desktop.stored
 
-        val result = service.requestDeviceAttestation(TEST_PEER_KEY_HEX)
+        val result = check()
 
         assertTrue("result: $result", (result as AttestationResult.Failure).reason.contains("method not supported"))
-        assertEquals(before, stored())
+        assertEquals(before, desktop.stored)
+    }
+
+    /** The request goes only to the connection the desktop is confirmed on. */
+    @Test
+    fun `a desktop whose connection is no longer confirmed is a failure and is asked nothing`() = runBlocking {
+        desktop.enroll()
+        desktop.recordCheck()
+        val before = desktop.stored
+        sender.confirmedPeer = null
+
+        assertTrue(check() is AttestationResult.Failure)
+        assertTrue(sender.sent.isEmpty())
+        assertEquals(before, desktop.stored)
     }
 
     @Test
@@ -203,10 +212,30 @@ class DesktopCheckServiceTest {
 
     @Test
     fun `a cancelled request is passed on, not reported as a failure`() = runBlocking {
+        desktop.enroll()
         sender.replyWith { throw CancellationException("the screen was left") }
 
-        val thrown = runCatching { service.requestDeviceAttestation(TEST_PEER_KEY_HEX) }.exceptionOrNull()
+        val thrown = runCatching { check() }.exceptionOrNull()
 
         assertTrue("thrown: $thrown", thrown is CancellationException)
+    }
+
+    /** What the general catch sees when the wrapping happens before the check itself. */
+    @Test
+    fun `a wrapped cancellation gives no result`() = runBlocking {
+        val results = mutableListOf<AttestationResult>()
+
+        launch {
+            val job = this
+            put("tcpHsmServer", mockk<TcpHsmServer> {
+                every { connectedDesktop(any()) } answers {
+                    job.cancel()
+                    throw IllegalStateException("wrapped", CancellationException("the screen was left"))
+                }
+            })
+            results += check()
+        }.join()
+
+        assertEquals(emptyList<AttestationResult>(), results)
     }
 }

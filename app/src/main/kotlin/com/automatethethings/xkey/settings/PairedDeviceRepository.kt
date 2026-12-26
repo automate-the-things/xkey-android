@@ -50,8 +50,9 @@ data class PairedDeviceData(
     val bootHashHex: String? = null,           // verifiedBootHash from RootOfTrust
     val bootStateVerified: Boolean = false,
     val securityLevel: String? = null,         // "tpm" for a desktop whose quote this phone verified
-    // Which rule the check above was recorded under, see [CURRENT_ATTESTATION_VERSION]
-    val attestationVersion: Int = CURRENT_ATTESTATION_VERSION,
+    // Which rule the check above was recorded under, see [CURRENT_ATTESTATION_VERSION].
+    // Only a writer that records a check sets it.
+    val attestationVersion: Int = NO_ATTESTATION_VERSION,
     val deviceFingerprint: String? = null,     // SHA256 of the phone's OWN attested leaf SPKI, captured at pairing; echoed on reconnect (#93)
     // Per-device settings
     val requireAttestationForKeyUse: Boolean = false,
@@ -193,6 +194,9 @@ data class PairedDeviceData(
          */
         const val CURRENT_ATTESTATION_VERSION = 1
 
+        /** The version of a record that holds no check, or one from before checks had a version. */
+        const val NO_ATTESTATION_VERSION = 0
+
         fun fromJson(obj: JSONObject): PairedDeviceData {
             // Parse IDevID certificate chain if present
             val chainArray = obj.optJSONArray("idevidCertificateChain")
@@ -212,7 +216,7 @@ data class PairedDeviceData(
                 null
             }
 
-            val checkVersion = obj.optInt("attestationVersion", 0)
+            val checkVersion = obj.optInt("attestationVersion", NO_ATTESTATION_VERSION)
             val keepsCheck = checkVersion >= CURRENT_ATTESTATION_VERSION
 
             return PairedDeviceData(
@@ -224,7 +228,7 @@ data class PairedDeviceData(
                 bootHashHex = if (keepsCheck) obj.getStringOrNull("bootHashHex") else null,
                 bootStateVerified = keepsCheck && obj.optBoolean("bootStateVerified", false),
                 securityLevel = if (keepsCheck) obj.getStringOrNull("securityLevel") else null,
-                attestationVersion = if (keepsCheck) checkVersion else CURRENT_ATTESTATION_VERSION,
+                attestationVersion = if (keepsCheck) checkVersion else NO_ATTESTATION_VERSION,
                 deviceFingerprint = obj.getStringOrNull("deviceFingerprint"),
                 requireAttestationForKeyUse = obj.optBoolean("requireAttestationForKeyUse", false),
                 requireAttestationForKeyAttestation = obj.optBoolean("requireAttestationForKeyAttestation", true),
@@ -435,33 +439,63 @@ class PairedDeviceRepository internal constructor(private val prefs: SharedPrefe
     }
 
     /**
-     * Records a check in which this phone verified something the desktop cannot
-     * make up. An answer that only repeats the phone's nonce is not one.
+     * Records that this phone verified a TPM quote of the desktop at
+     * [verifiedAt], with no boot hash and no verified boot state: the phone has
+     * nothing to compare the quoted PCR values with.
+     *
+     * [pairing] is the generation read with [pairingGeneration] before the
+     * desktop was asked. Returns false, writing nothing, when that pairing is
+     * no longer the current one: a result never reaches a later pairing of the
+     * same key. The phone's own reconnect fingerprint
+     * ([updateDeviceFingerprint]) is not touched.
      */
     fun updateDeviceAttestation(
         publicKeyHex: String,
-        bootHashHex: String,
-        securityLevel: String,
-        bootStateVerified: Boolean,
-        deviceFingerprint: String? = null
-    ) = synchronized(storeLock) {
+        pairing: Long,
+        verifiedAt: Long = System.currentTimeMillis()
+    ): Boolean = updateInPairing(publicKeyHex, pairing) { it.withVerifiedQuote(verifiedAt) }
+
+    /**
+     * Removes the recorded check of a desktop whose quote did not verify, under
+     * the same guard as [updateDeviceAttestation]. Returns whether [pairing] is
+     * still the current one, so that the record now holds no check.
+     */
+    fun clearDeviceAttestation(publicKeyHex: String, pairing: Long): Boolean =
+        updateInPairing(publicKeyHex, pairing) {
+            it.copy(
+                lastAttestationTime = null,
+                bootHashHex = null,
+                bootStateVerified = false,
+                securityLevel = null,
+                attestationVersion = PairedDeviceData.NO_ATTESTATION_VERSION
+            )
+        }
+
+    /** The record with the check of a quote this phone verified at [at]. */
+    private fun PairedDeviceData.withVerifiedQuote(at: Long) = copy(
+        lastAttestationTime = at,
+        bootHashHex = null,
+        bootStateVerified = false,
+        securityLevel = SECURITY_LEVEL_TPM,
+        attestationVersion = PairedDeviceData.CURRENT_ATTESTATION_VERSION
+    )
+
+    /**
+     * Rewrites the record of [publicKeyHex] as [change] returns it while
+     * [pairing] is its current pairing; otherwise returns false and writes
+     * nothing. A store that cannot be read throws.
+     */
+    private fun updateInPairing(
+        publicKeyHex: String,
+        pairing: Long,
+        change: (PairedDeviceData) -> PairedDeviceData
+    ): Boolean = synchronized(storeLock) {
         val devices = storedDevices().toMutableList()
         val idx = devices.indexOfFirst { it.publicKeyHex == publicKeyHex }
-        if (idx >= 0) {
-            devices[idx] = devices[idx].copy(
-                lastAttestationTime = System.currentTimeMillis(),
-                bootHashHex = bootHashHex,
-                securityLevel = securityLevel,
-                bootStateVerified = bootStateVerified,
-                attestationVersion = PairedDeviceData.CURRENT_ATTESTATION_VERSION,
-                // The reconnect binding is the phone's OWN attested-key SPKI,
-                // captured at pairing (see updateDeviceFingerprint). A null here
-                // preserves it: a check of the PEER must not overwrite the
-                // phone's own reconnect fingerprint.
-                deviceFingerprint = deviceFingerprint ?: devices[idx].deviceFingerprint
-            )
-            saveDevices(devices)
-        }
+        if (idx < 0 || currentPairing(publicKeyHex) != pairing) return@synchronized false
+        devices[idx] = change(devices[idx])
+        saveDevices(devices)
+        true
     }
 
     /**
@@ -508,13 +542,7 @@ class PairedDeviceRepository internal constructor(private val prefs: SharedPrefe
         val devices = storedDevices().toMutableList()
         val idx = devices.indexOfFirst { it.publicKeyHex == publicKeyHex }
         if (idx >= 0) {
-            val checked = if (quoteVerifiedAt == null) devices[idx] else devices[idx].copy(
-                lastAttestationTime = quoteVerifiedAt,
-                bootHashHex = null,
-                bootStateVerified = false,
-                securityLevel = SECURITY_LEVEL_TPM,
-                attestationVersion = PairedDeviceData.CURRENT_ATTESTATION_VERSION
-            )
+            val checked = quoteVerifiedAt?.let { devices[idx].withVerifiedQuote(it) } ?: devices[idx]
             devices[idx] = checked.copy(
                 idevidCertificateDER = certificateDER,
                 idevidCertificateChain = certificateChain,

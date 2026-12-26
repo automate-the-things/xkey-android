@@ -22,6 +22,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
@@ -191,29 +192,23 @@ class DesktopSessionsTest {
     }
 
     @Test
-    fun `device attestation goes only to the named peer`() = runTest {
-        assertNull(sessions.attestDevice(desktopB, ByteArray(32)))
-        assertTrue(ble.sender.sent.isEmpty())
-    }
-
-    @Test
-    fun `overlapping device attestation and listBackends each get their own reply`() = runTest {
-        val attestation = async { sessions.attestDevice(desktopA, ByteArray(32)) }
+    fun `overlapping quote request and listBackends each get their own reply`() = runTest {
+        val session = sessions.session()!!
+        val quote = async {
+            session.client.requestResult(MethodNames.REMOTE_GET_ATTESTATION_QUOTE, JSONObject().put("nonce", "AAEC"))
+        }
         val backends = async { sessions.client()!!.listBackends() }
         runCurrent()
 
-        val attestRequest = ble.sender.sent.single { it.method == MethodNames.REMOTE_ATTEST_DEVICE }
+        val quoteRequest = ble.sender.sent.single { it.method == MethodNames.REMOTE_GET_ATTESTATION_QUOTE }
         val listRequest = ble.sender.sent.single { it.method == MethodNames.REMOTE_LIST_BACKENDS }
-        assertNotEquals(attestRequest.id, listRequest.id)
-        val nonce = attestRequest.params!!.getString("nonce")
+        assertNotEquals(quoteRequest.id, listRequest.id)
+        assertEquals("AAEC", quoteRequest.params!!.getString("nonce"))
 
         ble.router.processMessage("""{"id":${listRequest.id},"result":$backendsReply}""".toByteArray())
-        ble.router.processMessage(
-            ("""{"id":${attestRequest.id},"result":{"format":"tpm2","certificateChain":[],""" +
-                """"securityLevel":"tee","nonce":"$nonce","bootStateVerified":true}}""").toByteArray()
-        )
+        ble.router.processMessage("""{"id":${quoteRequest.id},"result":{"nonce":"AAEC"}}""".toByteArray())
 
         assertEquals("tpm2", backends.await().single().name)
-        assertEquals("tee", attestation.await()!!.securityLevel)
+        assertEquals("AAEC", quote.await().getString("nonce"))
     }
 }
