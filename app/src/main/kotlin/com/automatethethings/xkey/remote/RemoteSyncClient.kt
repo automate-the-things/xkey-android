@@ -74,18 +74,44 @@ class RemoteSyncClient(
     /** Refuses a sync the policy forbids, writing the one POLICY_DENIED row itself. */
     private val policyGate = EnterprisePolicyGate(enterprisePolicy)
 
-    /** Aggregate result of a sync run (items pushed to / pulled from the laptop). */
+    /** What a sync run did with one store. */
+    enum class StoreOutcome {
+        /** The store was pushed and pulled, even if there was nothing to move. */
+        SYNCED,
+
+        /** The store's sync failed. */
+        FAILED,
+
+        /** The store was left out because the password vault is locked. */
+        SKIPPED_VAULT_LOCKED
+    }
+
+    /**
+     * Aggregate result of a sync run: items pushed to / pulled from the laptop
+     * and the outcome of each store. A store that did not sync counts no
+     * items, so only its outcome tells it from a store with nothing to move.
+     */
     data class SyncResult(
         val certsPushed: Int = 0,
         val certsPulled: Int = 0,
         val oathPushed: Int = 0,
         val oathPulled: Int = 0,
         val passwordsPushed: Int = 0,
-        val passwordsPulled: Int = 0
+        val passwordsPulled: Int = 0,
+        val trustStoreOutcome: StoreOutcome = StoreOutcome.SYNCED,
+        val oathOutcome: StoreOutcome = StoreOutcome.SYNCED,
+        val passwordsOutcome: StoreOutcome = StoreOutcome.SYNCED
     ) {
         val totalPulled: Int get() = certsPulled + oathPulled + passwordsPulled
         val totalPushed: Int get() = certsPushed + oathPushed + passwordsPushed
+
+        /** True when every store synced. */
+        val isComplete: Boolean
+            get() = listOf(trustStoreOutcome, oathOutcome, passwordsOutcome).all { it == StoreOutcome.SYNCED }
     }
+
+    /** One store's part of a sync run. */
+    private class Leg(val pushed: Int, val pulled: Int, val outcome: StoreOutcome)
 
     /**
      * The desktop's view of sync, from `remote.syncStatus` (go-xkms
@@ -99,37 +125,61 @@ class RemoteSyncClient(
         val storeChecksums: Map<String, String>
     )
 
-    /** Runs a full bidirectional sync of all stores and records the sync time. */
+    /**
+     * Runs a full bidirectional sync of all stores. The result names the
+     * outcome of each store; the sync time is recorded only when every store
+     * synced.
+     */
     suspend fun syncAll(): SyncResult {
         // Checked once for the whole run, so a refusal is one row and is not
-        // swallowed by the trust-store leg's catch below.
+        // swallowed by the trust-store leg, which tolerates any failure.
         policyGate.checkStoreSync()
         // A trust-store failure is audited and does not stop the OATH and password legs.
-        val certs = try {
-            syncTrustStore()
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Log.w(TAG, "trust store not synced: ${e.javaClass.simpleName}")
-            0 to 0
-        }
-        val oath = syncOath()
+        val certs = runLeg("trust store", { StoreOutcome.FAILED }) { syncTrustStore() }
+        // An OATH failure ends the run.
+        val oath = runLeg("OATH", { null }) { syncOath() }
         // A phone-initiated sync carries no unlocked vault, so with a factor
         // enrolled the password leg is refused before anything is sent; the
         // other stores still sync.
-        val passwords = try {
-            syncPasswords()
-        } catch (e: PasswordStoreLockedException) {
-            Log.i(TAG, "password vault is locked; passwords not synced")
-            0 to 0
-        }
-        engine.markSynced()
-        Log.i(TAG, "sync complete: pushed=${certs.first + oath.first + passwords.first} pulled=${certs.second + oath.second + passwords.second}")
-        return SyncResult(
-            certsPushed = certs.first, certsPulled = certs.second,
-            oathPushed = oath.first, oathPulled = oath.second,
-            passwordsPushed = passwords.first, passwordsPulled = passwords.second
+        val passwords = runLeg(
+            "passwords",
+            { e -> StoreOutcome.SKIPPED_VAULT_LOCKED.takeIf { e is PasswordStoreLockedException } }
+        ) { syncPasswords() }
+        val result = SyncResult(
+            certsPushed = certs.pushed, certsPulled = certs.pulled,
+            oathPushed = oath.pushed, oathPulled = oath.pulled,
+            passwordsPushed = passwords.pushed, passwordsPulled = passwords.pulled,
+            trustStoreOutcome = certs.outcome,
+            oathOutcome = oath.outcome,
+            passwordsOutcome = passwords.outcome
         )
+        if (result.isComplete) engine.markSynced()
+        Log.i(
+            TAG,
+            "sync ${if (result.isComplete) "complete" else "partly complete"}: " +
+                "trust store ${certs.outcome}, OATH ${oath.outcome}, passwords ${passwords.outcome}"
+        )
+        return result
+    }
+
+    /**
+     * Runs one store's [sync] and returns its counts and outcome. An error for
+     * which [tolerated] gives an outcome becomes that outcome with no counts;
+     * any other error, and always a cancellation, is rethrown.
+     */
+    private suspend fun runLeg(
+        store: String,
+        tolerated: (Exception) -> StoreOutcome?,
+        sync: suspend () -> Pair<Int, Int>
+    ): Leg = try {
+        val (pushed, pulled) = sync()
+        Leg(pushed, pulled, StoreOutcome.SYNCED)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        val outcome = tolerated(e) ?: throw e
+        Log.w(TAG, "$store not synced: ${e.javaClass.simpleName}")
+        Leg(0, 0, outcome)
     }
 
     /**

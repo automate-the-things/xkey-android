@@ -34,7 +34,7 @@ import org.robolectric.annotation.Config
  * follows the lock machine.
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34], application = Application::class)
+@Config(sdk = [36], application = Application::class)
 class AppLockTileServiceTest {
 
     private lateinit var controller: ServiceController<AppLockTileService>

@@ -60,7 +60,7 @@ import java.security.KeyStore
  * material, so no id's presence can be vouched for.
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(application = Application::class, sdk = [34])
+@Config(application = Application::class, sdk = [36])
 class DeleteKeyScreenRefusalTest {
 
     private val dao = mockk<KeyPolicyDao>(relaxed = true) {

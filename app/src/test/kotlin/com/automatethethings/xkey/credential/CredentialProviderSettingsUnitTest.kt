@@ -70,7 +70,7 @@ import org.robolectric.util.ReflectionHelpers
  * check below it, restoring it afterwards.
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(application = Application::class, sdk = [34])
+@Config(application = Application::class, sdk = [36])
 class CredentialProviderSettingsUnitTest {
     @get:Rule
     val releaseMocks = ReleaseMocks()
@@ -105,7 +105,14 @@ class CredentialProviderSettingsUnitTest {
 
     @Test
     fun `the feature is available on API 34`() {
-        assertEquals(34, Build.VERSION.SDK_INT)
+        ReflectionHelpers.setStaticField(Build.VERSION::class.java, "SDK_INT", 34)
+
+        assertTrue(repository().isFeatureAvailable())
+    }
+
+    @Test
+    fun `the feature is available on the target API`() {
+        assertEquals(36, Build.VERSION.SDK_INT)
         assertTrue(repository().isFeatureAvailable())
     }
 

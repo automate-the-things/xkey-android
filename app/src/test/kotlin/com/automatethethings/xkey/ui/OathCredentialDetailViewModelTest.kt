@@ -14,6 +14,7 @@
  */
 package com.automatethethings.xkey.ui
 
+import android.util.Log
 import com.automatethethings.xkey.testing.ReleaseMocks
 import org.junit.Rule
 import com.automatethethings.xkey.oath.OathCredentialEntity
@@ -21,13 +22,20 @@ import com.automatethethings.xkey.ui.OathCredentialDetailUiState.Gone
 import com.automatethethings.xkey.ui.OathCredentialDetailUiState.Shown
 import io.mockk.coEvery
 import io.mockk.coVerify
+import io.mockk.every
 import io.mockk.mockk
+import io.mockk.mockkStatic
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.yield
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * [OathCredentialDetailViewModel]: every field of a TOTP and an HOTP
@@ -220,6 +228,71 @@ class OathCredentialDetailViewModelTest {
         val rendered = (vm.state.value as Shown).details.toString()
         assertFalse(rendered.contains("12345678901234567890"))
         assertFalse(rendered.contains("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"))
+    }
+
+    /** A view model for [oathId] whose reads fail while the returned switch is on. */
+    private fun failingViewModel(oathId: String, fails: AtomicBoolean, clock: () -> Long): OathCredentialDetailViewModel {
+        mockkStatic(Log::class)
+        every { Log.w(any<String>(), any<String>()) } returns 0
+        return OathCredentialDetailViewModel(
+            oathId = oathId,
+            load = { id -> if (fails.get()) throw IllegalStateException("unreadable") else rows[id] },
+            secretOf = { secret.copyOf() },
+            clock = clock
+        )
+    }
+
+    @Test
+    fun `a failed first read is not a deletion and the next tick reads again`() = runBlocking {
+        rows["totp"] = totp()
+        val fails = AtomicBoolean(true)
+        val vm = failingViewModel("totp", fails) { 59_000L }
+
+        vm.refresh()
+        assertFalse(vm.state.value == Gone || vm.state.value is Shown)
+
+        val run = launch { vm.run(tickMillis = 1L) }
+        yield()
+        assertTrue("a failed tick does not end the run", run.isActive)
+        fails.set(false)
+        withTimeout(10_000) { vm.state.first { it is Shown } }
+        assertEquals("287082", (vm.state.value as Shown).details.code)
+        run.cancel()
+    }
+
+    @Test
+    fun `a TOTP code whose time has run out is not shown after a failed tick`() = runBlocking {
+        rows["totp"] = totp()
+        val fails = AtomicBoolean(false)
+        var now = 59_000L
+        val vm = failingViewModel("totp", fails) { now }
+        vm.refresh()
+        assertEquals("287082", (vm.state.value as Shown).details.code)
+
+        fails.set(true)
+        now = 60_000L
+        vm.refresh()
+
+        val d = (vm.state.value as Shown).details
+        assertEquals("user@example.com", d.accountName)
+        assertFalse("the code of the period before", d.code == "287082")
+    }
+
+    @Test
+    fun `an HOTP code is not shown as current after a failed tick`() = runBlocking {
+        rows["hotp"] = totp(oathId = "hotp").copy(oathType = "HOTP", counter = 0)
+        val fails = AtomicBoolean(false)
+        val vm = failingViewModel("hotp", fails) { 59_000L }
+        vm.refresh()
+        val clipboard = mockk<OathCodeClipboard>()
+        coEvery { clipboard.copy("hotp") } answers {
+            fails.set(true)
+            "755224"
+        }
+
+        assertEquals("the copy itself succeeded", "755224", vm.copy(clipboard))
+
+        assertNull((vm.state.value as Shown).details.code)
     }
 
     private fun totp(oathId: String = "totp", digits: Int = 6) = OathCredentialEntity(

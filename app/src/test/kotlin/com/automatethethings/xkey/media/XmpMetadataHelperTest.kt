@@ -35,7 +35,7 @@ import java.io.ByteArrayInputStream
  * embedded EXIF read through a URI, which runs under Robolectric.
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(application = Application::class, sdk = [34])
+@Config(application = Application::class, sdk = [36])
 class XmpMetadataHelperTest {
     @get:Rule
     val releaseMocks = ReleaseMocks()

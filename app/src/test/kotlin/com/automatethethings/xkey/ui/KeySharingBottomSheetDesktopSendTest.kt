@@ -72,7 +72,7 @@ import java.time.Duration
 
 /** The sheet's paired-desktop section: its status for each gate decision, and a send to the desktop. */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34], application = Application::class)
+@Config(sdk = [36], application = Application::class)
 class KeySharingBottomSheetDesktopSendTest {
 
     private lateinit var app: Application

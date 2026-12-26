@@ -17,8 +17,7 @@ package com.automatethethings.xkey.transport
 import android.util.Log
 import com.automatethethings.xkey.applock.AppLockState
 import com.automatethethings.xkey.audit.AuditLogger
-import com.automatethethings.xkey.crypto.AppSealKeyring
-import com.automatethethings.xkey.lock.AppSeal
+import com.automatethethings.xkey.lock.appSealed
 import com.automatethethings.xkey.ble.NoiseSession
 import com.automatethethings.xkey.ble.PairingConfirmationCallback
 import com.automatethethings.xkey.ble.copyOf
@@ -832,6 +831,17 @@ class StreamPairingSession(
         interceptOrRoute(plaintext, activeConnection)
 
     private suspend fun interceptOrRoute(plaintext: ByteArray, connection: Connection?): ByteArray? {
+        // A sealed app pairs with nobody and answers no paired desktop: refused
+        // before the parameters are read, so no prompt is shown and no store is
+        // read or written. An unpaired connection ends once answered, as after
+        // any pairing.confirm that does not confirm it.
+        refuseConfirmWhileSealed(plaintext)?.let { refusal ->
+            if (connection != null && !connection.isCurrent) return null
+            if (connection != null && !connection.confirmed) connection.closeAfterReply = true
+            Log.w(TAG, "[$transportLabel] pairing.confirm refused while the app is sealed")
+            return refusal
+        }
+
         // A completed Noise XX handshake proves only that the peer holds *a*
         // key, not that the user approved it. Until pairing is confirmed, the
         // only request that may run is pairing.confirm itself; everything else
@@ -905,6 +915,8 @@ class StreamPairingSession(
     /**
      * Serves a request whose method belongs to one of this transport's own
      * [transportMethods] families, or returns null so normal routing runs.
+     * A sealed app refuses every one of them, the status and lock methods
+     * included, whatever the lock state and the policy say.
      *
      * A message that does not parse as a request (a response to an outbound
      * remote.* call, or garbage) is left to the normal path, which owns those
@@ -918,7 +930,10 @@ class StreamPairingSession(
             return null
         }
         val family = transportMethods.firstOrNull { it.handles(request.method) } ?: return null
-        val response = if (refusedWhileLocked(family, request.method)) {
+        val response = if (appSealed()) {
+            Log.w(TAG, "[$transportLabel] refused while the app is sealed: ${request.method}")
+            ProtocolResponse.error(request.id, ErrorCodes.OPERATION_DENIED, RequestHandler.APP_SEALED_MESSAGE)
+        } else if (refusedWhileLocked(family, request.method)) {
             Log.w(TAG, "[$transportLabel] refused while the app is locked: ${request.method}")
             ProtocolResponse.error(request.id, ErrorCodes.OPERATION_DENIED, RequestHandler.APP_LOCKED_MESSAGE)
         } else {
@@ -935,14 +950,13 @@ class StreamPairingSession(
      * When the policy allows requests while locked
      * ([AppLockState.requestsAllowedWhileLocked]), the reads
      * ([READ_WHILE_LOCKED_BY_POLICY]) go on to their handlers, each one
-     * audited; writes stay refused, and a sealed app refuses them all.
+     * audited; writes stay refused. The caller has checked the seal first.
      */
     private fun refusedWhileLocked(family: TransportMethods, method: String): Boolean {
         if (family !is PasswordStoreMethods && family !is SealStoreMethods) return false
         if (method in SERVED_WHILE_LOCKED) return false
         if (!AppLockState.isLocked) return false
         if (!AppLockState.requestsAllowedWhileLocked || method !in READ_WHILE_LOCKED_BY_POLICY) return true
-        if (AppSealKeyring.installed() != null && AppSeal.sealedForRequest()) return true
         AuditLogger.logLockedRequestAllowed(method)
         return false
     }
@@ -1129,6 +1143,15 @@ class StreamPairingSession(
         if (!connection.isCurrent) {
             Log.w(TAG, "[$transportLabel] pairing.confirm outlived its connection; ignoring the answer")
             return null
+        }
+
+        // The app may have sealed while the prompt was open: the approval is
+        // dropped, nothing is stored and the connection stays unconfirmed.
+        if (confirmed && appSealed()) {
+            Log.w(TAG, "[$transportLabel] the app sealed before pairing.confirm was answered; refusing")
+            return ProtocolResponse.error(
+                id, ErrorCodes.OPERATION_DENIED, RequestHandler.APP_SEALED_MESSAGE, generation = generation
+            ).toJson()
         }
 
         return if (confirmed) {
@@ -1336,6 +1359,31 @@ internal fun confirmAlreadyPaired(plaintext: ByteArray): ByteArray? {
     val id = RpcId.read(text) ?: RpcId.NULL
     val result = PairingConfirmResult(confirmed = true, deviceName = phoneModelName())
     return ProtocolResponse.success(id, result.toJson(), generation = readGeneration(text)).toJson()
+}
+
+/**
+ * Refuses `pairing.confirm` while the app is sealed, before its parameters
+ * are read and whether or not the peer is paired.
+ *
+ * Returns null for every other method, without asking for the seal state, and
+ * while the app is not sealed. Shared by the stream transports and the BLE
+ * GATT server; the caller decides whether its session is still live.
+ */
+internal fun refuseConfirmWhileSealed(plaintext: ByteArray): ByteArray? {
+    val text = String(plaintext, Charsets.UTF_8)
+    val json = try {
+        JSONObject(text)
+    } catch (e: JSONException) {
+        return null
+    }
+    if (json.getStringOrNull("method") != MethodNames.PAIRING_CONFIRM || !appSealed()) return null
+
+    return ProtocolResponse.error(
+        RpcId.read(text) ?: RpcId.NULL,
+        ErrorCodes.OPERATION_DENIED,
+        RequestHandler.APP_SEALED_MESSAGE,
+        generation = readGeneration(text)
+    ).toJson()
 }
 
 /**

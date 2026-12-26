@@ -51,7 +51,7 @@ import java.util.concurrent.atomic.AtomicInteger
  * through (the JVM has no Android Keystore).
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34], application = Application::class)
+@Config(sdk = [36], application = Application::class)
 class OathRepositoryHardeningTest {
     @get:Rule
     val releaseMocks = ReleaseMocks()

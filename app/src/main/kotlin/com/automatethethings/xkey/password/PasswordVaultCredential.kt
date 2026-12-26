@@ -35,7 +35,8 @@ import java.util.Base64
  * - passphrase: `passphrase` of [MIN_PASSPHRASE_BYTES] UTF-8 bytes or more
  * - passkey: `rp_id` and the 32-byte `prf_salt` (base64)
  * - key factors: exactly one of `public_key` (DER, base64) and `certificate`
- *   (DER, base64), and the optional `key_ref`; no `key_fingerprint` or
+ *   (DER, base64), for factor `certificate` always the latter, and the
+ *   optional object `key_ref` ([VaultKeyRef]); no `key_fingerprint` or
  *   `secret`, which the phone derives when it seals the factor
  *
  * The enroll fields are null on a credential parsed for unlock. The
@@ -106,7 +107,7 @@ sealed class PasswordVaultCredential {
         val secret: ByteArray?,
         val publicKey: ByteArray? = null,
         val certificate: ByteArray? = null,
-        val keyRef: String? = null,
+        val keyRef: VaultKeyRef? = null,
         override val label: String? = null
     ) : PasswordVaultCredential() {
         override fun zero() {
@@ -136,7 +137,7 @@ sealed class PasswordVaultCredential {
         /** Shortest passphrase enrollment takes, in UTF-8 bytes. */
         const val MIN_PASSPHRASE_BYTES = 8
 
-        private val KEY_FACTORS = setOf(FACTOR_PIV, FACTOR_CERTIFICATE, FACTOR_TPM)
+        internal val KEY_FACTORS = setOf(FACTOR_PIV, FACTOR_CERTIFICATE, FACTOR_TPM)
 
         /**
          * Parses a credential from request params: the unlock body, or with
@@ -176,13 +177,21 @@ sealed class PasswordVaultCredential {
                 throw VaultCredentialInvalidException("passphrase is required")
             }
             val bytes = passphrase.toByteArray(Charsets.UTF_8)
-            if (enrolling && bytes.size < MIN_PASSPHRASE_BYTES) {
-                bytes.fill(0)
-                throw VaultCredentialInvalidException(
-                    "passphrase must be at least $MIN_PASSPHRASE_BYTES UTF-8 bytes"
-                )
-            }
+            if (enrolling) zeroOnRefusal(bytes) { requirePassphraseLength(bytes) }
             return Passphrase(bytes, label)
+        }
+
+        /**
+         * Refuses to enroll a [passphrase], in UTF-8, shorter than
+         * [MIN_PASSPHRASE_BYTES]. For every enrollment, before any derivation;
+         * an unlock has no minimum.
+         *
+         * @throws VaultCredentialInvalidException if it is too short.
+         */
+        internal fun requirePassphraseLength(passphrase: ByteArray) {
+            if (passphrase.size < MIN_PASSPHRASE_BYTES) {
+                throw VaultCredentialInvalidException("passphrase must be at least $MIN_PASSPHRASE_BYTES UTF-8 bytes")
+            }
         }
 
         private fun passkey(params: JSONObject, enrolling: Boolean, label: String?): Passkey {
@@ -229,13 +238,16 @@ sealed class PasswordVaultCredential {
         private fun keyEnrollment(factor: String, params: JSONObject, label: String?): Key {
             val publicKey = params.bytesField("public_key")?.takeIf { it.isNotEmpty() }
             val certificate = params.bytesField("certificate")?.takeIf { it.isNotEmpty() }
+            if (factor == FACTOR_CERTIFICATE && certificate == null) {
+                throw VaultCredentialInvalidException("certificate is required")
+            }
             if (publicKey == null && certificate == null) {
                 throw VaultCredentialInvalidException("public_key or certificate is required")
             }
             if (publicKey != null && certificate != null) {
                 throw VaultCredentialInvalidException("send one of public_key and certificate, not both")
             }
-            val keyRef = params.stringField("key_ref")
+            val keyRef = VaultKeyRef.fromField(params)
             return Key(
                 factor = factor,
                 keyFingerprint = null,
@@ -268,6 +280,52 @@ sealed class PasswordVaultCredential {
             } catch (e: IllegalArgumentException) {
                 throw VaultCredentialInvalidException("$key must be base64")
             }
+        }
+    }
+}
+
+/**
+ * Where the desktop finds a key factor's private key: the object `key_ref`,
+ * `{"backend":"piv","key_id":"9d"}` for example. The phone reads no meaning
+ * into it; it keeps it and hands it back. Every field is optional, and one that
+ * is absent, null or empty is null here.
+ */
+data class VaultKeyRef(val backend: String?, val keyId: String?, val tpmPolicy: String?) {
+
+    /** The wire object, without the fields that are null. */
+    fun toJson(): JSONObject = JSONObject().apply {
+        if (backend != null) put(BACKEND, backend)
+        if (keyId != null) put(KEY_ID, keyId)
+        if (tpmPolicy != null) put(TPM_POLICY, tpmPolicy)
+    }
+
+    companion object {
+        /** The name of the field that holds a reference. */
+        const val FIELD = "key_ref"
+
+        private const val BACKEND = "backend"
+        private const val KEY_ID = "key_id"
+        private const val TPM_POLICY = "tpm_policy"
+
+        /**
+         * The reference in [holder]'s [FIELD], or null if it is absent, null
+         * or has no field set.
+         *
+         * @throws VaultCredentialInvalidException if it is not an object of strings.
+         */
+        fun fromField(holder: JSONObject): VaultKeyRef? {
+            if (!holder.has(FIELD) || holder.isNull(FIELD)) return null
+            val ref = holder.get(FIELD) as? JSONObject
+                ?: throw VaultCredentialInvalidException("$FIELD must be an object")
+            return VaultKeyRef(ref.text(BACKEND), ref.text(KEY_ID), ref.text(TPM_POLICY))
+                .takeIf { it.backend != null || it.keyId != null || it.tpmPolicy != null }
+        }
+
+        private fun JSONObject.text(key: String): String? {
+            if (!has(key) || isNull(key)) return null
+            val value = get(key) as? String
+                ?: throw VaultCredentialInvalidException("$FIELD.$key must be a string")
+            return value.ifEmpty { null }
         }
     }
 }

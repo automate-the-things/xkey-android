@@ -1,11 +1,12 @@
 package com.automatethethings.xkey.protocol
 
 import java.lang.reflect.Modifier
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** Pins every ErrorCodes number to the go-xkms pkg/pairingproto/protocol.go registry. */
+/** Pins every ErrorCodes number to the go-xkms pkg/pairingproto registry (protocol.go, verify_user.go). */
 class ErrorCodeParityTest {
 
     private fun allCodes(): Map<String, Int> =
@@ -46,27 +47,42 @@ class ErrorCodeParityTest {
         assertEquals("ErrorCodeFeatureUnavailable", -32035, ErrorCodes.FEATURE_UNAVAILABLE)
         assertEquals("ErrorCodeNotApplicable", -32036, ErrorCodes.NOT_APPLICABLE)
         assertEquals("ErrorCodeAttestProtocolDowngrade", -32037, ErrorCodes.ATTEST_PROTOCOL_DOWNGRADE)
+        assertEquals("ErrorCodeVerifyUserNotEnrolled", -32041, ErrorCodes.BIOMETRIC_NOT_ENROLLED)
+        assertEquals("ErrorCodeVerifyUserLockout", -32042, ErrorCodes.BIOMETRIC_LOCKOUT)
+        assertEquals("ErrorCodeNotPaired", -32043, ErrorCodes.PAIRING_REQUIRED)
+        assertEquals("ErrorCodeVaultNotInitialized", -32044, ErrorCodes.VAULT_NOT_INITIALIZED)
+        assertEquals("ErrorCodeVaultCredentialRejected", -32045, ErrorCodes.VAULT_CREDENTIAL_REJECTED)
+        assertEquals("ErrorCodeVaultLocked", -32054, ErrorCodes.PASSWORD_STORE_LOCKED)
     }
 
     @Test
-    fun phoneOnlyCodesSitAboveDesktopBlock() {
-        assertEquals("phone-only", -32041, ErrorCodes.BIOMETRIC_NOT_ENROLLED)
-        assertEquals("phone-only", -32042, ErrorCodes.BIOMETRIC_LOCKOUT)
-        assertEquals("phone-only", -32043, ErrorCodes.KEY_GENERATION_FAILED)
-        assertEquals("phone-only", -32044, ErrorCodes.SIGNING_FAILED)
-        assertEquals("phone-only", -32045, ErrorCodes.ENCRYPTION_FAILED)
-        assertEquals("phone-only", -32046, ErrorCodes.STRONGBOX_UNAVAILABLE)
-        assertEquals("phone-only", -32047, ErrorCodes.SESSION_EXPIRED)
-        assertEquals("phone-only", -32048, ErrorCodes.RATE_LIMITED)
-        assertEquals("phone-only", -32049, ErrorCodes.EXPORT_FAILED)
-        assertEquals("phone-only", -32050, ErrorCodes.DEVICE_ATTESTATION_REQUIRED)
-        assertEquals("phone-only", -32051, ErrorCodes.PAIRING_REQUIRED)
-        assertEquals("phone-only", -32052, ErrorCodes.PIN_REQUIRED)
-        assertEquals("phone-only", -32053, ErrorCodes.PIN_INCORRECT)
-        assertEquals("phone-only", -32054, ErrorCodes.PIN_LOCKED)
-        assertEquals("phone-only", -32055, ErrorCodes.VAULT_NOT_INITIALIZED)
-        assertEquals("phone-only", -32056, ErrorCodes.VAULT_CREDENTIAL_REJECTED)
-        assertEquals("phone-only", -32057, ErrorCodes.PASSWORD_STORE_LOCKED)
+    fun phoneRefusalCodesTakeTheDesktopNumbers() {
+        assertEquals("ErrorCodeKeyGenerationFailed", -32055, ErrorCodes.KEY_GENERATION_FAILED)
+        assertEquals("ErrorCodeSigningFailed", -32056, ErrorCodes.SIGNING_FAILED)
+        assertEquals("ErrorCodeEncryptionFailed", -32057, ErrorCodes.ENCRYPTION_FAILED)
+        assertEquals("ErrorCodeStrongBoxUnavailable", -32058, ErrorCodes.STRONGBOX_UNAVAILABLE)
+        assertEquals("ErrorCodeSessionExpired", -32059, ErrorCodes.SESSION_EXPIRED)
+        assertEquals("ErrorCodeRateLimited", -32060, ErrorCodes.RATE_LIMITED)
+        assertEquals("ErrorCodeExportFailed", -32061, ErrorCodes.EXPORT_FAILED)
+        assertEquals("ErrorCodeDeviceAttestationRequired", -32062, ErrorCodes.DEVICE_ATTESTATION_REQUIRED)
+        assertEquals("ErrorCodePINRequired", -32063, ErrorCodes.PIN_REQUIRED)
+        assertEquals("ErrorCodePINIncorrect", -32064, ErrorCodes.PIN_INCORRECT)
+        assertEquals("ErrorCodePINLocked", -32065, ErrorCodes.PIN_LOCKED)
+    }
+
+    @Test
+    fun vaultCodesMatchTheDesktopVectors() {
+        val errors = JSONObject(
+            checkNotNull(javaClass.getResourceAsStream("/usb-vault/usb_vault_vectors.json"))
+                .use { it.readBytes() }.toString(Charsets.UTF_8)
+        ).getJSONArray("errors")
+        val codeByName = (0 until errors.length())
+            .map { errors.getJSONObject(it) }
+            .associate { it.getString("name") to it.getInt("code") }
+
+        assertEquals(codeByName.getValue("not initialized"), ErrorCodes.VAULT_NOT_INITIALIZED)
+        assertEquals(codeByName.getValue("credential rejected"), ErrorCodes.VAULT_CREDENTIAL_REJECTED)
+        assertEquals(codeByName.getValue("store locked"), ErrorCodes.PASSWORD_STORE_LOCKED)
     }
 
     @Test

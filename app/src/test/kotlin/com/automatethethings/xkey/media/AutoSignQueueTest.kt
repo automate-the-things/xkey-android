@@ -14,11 +14,15 @@
  */
 package com.automatethethings.xkey.media
 
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Test
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -88,5 +92,32 @@ class AutoSignQueueTest {
         }
 
         assertEquals(2, attempts.get())
+    }
+
+    @Test
+    fun `a job that ends leaves a newer claim for its capture alone`() = runTest {
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        val queue = AutoSignQueue(scope, delayMs = 500)
+        val release = CompletableDeferred<Unit>()
+        val first = checkNotNull(
+            queue.submit(uri) {
+                release.await()
+                AutoSignQueue.Outcome.SKIPPED
+            }
+        )
+        // Enough other captures push out the claim of the first job, which still runs.
+        var others = 0
+        while (queue.claim(uri) != null) {
+            check(others < 100_000) { "the claim must be dropped" }
+            queue.submit("content://media/external/video/media/${others++}") { AutoSignQueue.Outcome.DONE }
+        }
+        val second = checkNotNull(queue.submit(uri) { awaitCancellation() })
+
+        release.complete(Unit)
+        assertEquals(AutoSignQueue.Outcome.SKIPPED, first.await())
+
+        assertSame("the second job must keep its claim", second, queue.claim(uri))
+        assertNull("no third job beside it", queue.submit(uri) { AutoSignQueue.Outcome.DONE })
+        second.cancel()
     }
 }

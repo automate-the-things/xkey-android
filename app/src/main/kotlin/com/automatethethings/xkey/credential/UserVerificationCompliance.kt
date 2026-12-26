@@ -94,8 +94,8 @@ object UserVerificationCompliance {
         if (strict) {
             throw UserVerificationRequiredException(
                 "$ceremony requires user verification, but this device could not verify " +
-                    "the user. Enrol a biometric or device credential, or disable strict " +
-                    "user verification in xKey settings to allow unverified ceremonies."
+                    "the user. Set up a biometric or a screen lock in the phone's settings, " +
+                    "then try again."
             )
         }
         return false

@@ -62,7 +62,7 @@ import org.robolectric.annotation.Config
  * a confirmed session runs, on a server wired as the service wires USB.
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34], application = Application::class)
+@Config(sdk = [36], application = Application::class)
 class StreamPairingSessionLockedTest {
 
     private lateinit var repository: PasswordRepository

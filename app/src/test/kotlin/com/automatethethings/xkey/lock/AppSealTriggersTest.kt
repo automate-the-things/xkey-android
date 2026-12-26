@@ -54,7 +54,7 @@ import java.util.concurrent.atomic.AtomicReference
  * timeout, and what the app does at process start with and without a keyring.
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34], application = Application::class)
+@Config(sdk = [36], application = Application::class)
 class AppSealTriggersTest {
 
     @get:Rule

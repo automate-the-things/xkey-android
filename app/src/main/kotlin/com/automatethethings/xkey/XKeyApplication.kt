@@ -40,6 +40,7 @@ import com.automatethethings.xkey.storage.SealStore
 import com.automatethethings.xkey.storage.XKeyDatabase
 import com.automatethethings.xkey.ui.ClipboardFocusRetry
 import com.automatethethings.xkey.ui.PromptActivityTracker
+import com.automatethethings.xkey.ui.SystemBarInsets
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -73,6 +74,8 @@ class XKeyApplication : Application() {
         registerGrantCleanup()
         // Finish a copied secret's pending clipboard clear from any screen.
         registerActivityLifecycleCallbacks(ClipboardFocusRetry)
+        // Keep every screen clear of the system bars, the cutout and the keyboard.
+        registerActivityLifecycleCallbacks(SystemBarInsets)
         // Media signatures the app may not write into the file (API 30+).
         com.automatethethings.xkey.media.XmpMetadataHelper.usePrivateStore(this)
         replayOwedKeyDeletions()

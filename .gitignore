@@ -7,6 +7,7 @@ build/
 /build/*
 !/build/docker/
 app/build/
+tlsproof/build/
 
 # IDE
 .idea/
@@ -24,6 +25,8 @@ keystore.properties
 # Signing
 *.jks
 *.keystore
+*.p12
+*.pfx
 !debug.keystore
 
 # Logs

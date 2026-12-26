@@ -224,7 +224,10 @@ class PasskeyDetailActivity : AppCompatActivity() {
 
     private fun loadPasskeyDetails(keyId: String) {
         lifecycleScope.launch {
-            val key = keyDao.getByKeyId(keyId) ?: run {
+            val key = readStoredData("PasskeyDetailActivity", { keyDao.getByKeyId(keyId) }) {
+                showStoredDataFailed(contentLayout)
+                return@launch
+            } ?: run {
                 finish()
                 return@launch
             }

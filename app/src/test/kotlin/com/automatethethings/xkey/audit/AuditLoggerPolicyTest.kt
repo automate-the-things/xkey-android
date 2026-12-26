@@ -29,7 +29,7 @@ import java.util.concurrent.atomic.AtomicReference
  * and source of a refusal, and both key ids of a rotation.
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34], application = Application::class)
+@Config(sdk = [36], application = Application::class)
 class AuditLoggerPolicyTest {
 
     private lateinit var database: XKeyDatabase

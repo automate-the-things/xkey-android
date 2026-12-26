@@ -49,7 +49,7 @@ import java.io.IOException
  * goes back, retries and survives recreation.
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(application = Application::class, sdk = [34])
+@Config(application = Application::class, sdk = [36])
 class DesktopKeysActivityLifecycleTest {
 
     private lateinit var desktop: DesktopKeysTestService

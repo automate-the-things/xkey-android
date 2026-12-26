@@ -14,9 +14,11 @@
  */
 package com.automatethethings.xkey.ui
 
+import android.content.res.Resources
 import androidx.annotation.StringRes
 import com.automatethethings.xkey.R
 import com.automatethethings.xkey.remote.RemoteSyncClient
+import com.automatethethings.xkey.remote.RemoteSyncClient.StoreOutcome
 import kotlinx.coroutines.CancellationException
 import java.time.OffsetDateTime
 import java.time.ZoneId
@@ -26,10 +28,42 @@ import java.time.format.FormatStyle
 import java.util.Locale
 
 /**
- * The line the Sync with Desktop result shows about the desktop's own sync
- * status (`remote.syncStatus`), kept free of views so it runs on the JVM.
+ * The text of the Sync with Desktop result: what the run did with each store,
+ * and the line about the desktop's own sync status (`remote.syncStatus`). Kept
+ * free of views so it runs on the JVM.
  */
 object SyncStatusText {
+
+    /**
+     * What [result] did: the totals of a full sync, or for an incomplete one
+     * the totals, the stores that synced, and those that did not and why.
+     */
+    fun resultText(resources: Resources, result: RemoteSyncClient.SyncResult): String {
+        if (result.isComplete) {
+            return resources.getString(R.string.sync_complete, result.totalPushed, result.totalPulled)
+        }
+        val synced = mutableListOf<String>()
+        val notSynced = mutableListOf<String>()
+        for ((name, outcome) in listOf(
+            R.string.sync_store_trust_store to result.trustStoreOutcome,
+            R.string.sync_store_oath to result.oathOutcome,
+            R.string.sync_store_passwords to result.passwordsOutcome
+        )) {
+            val store = resources.getString(name)
+            when (outcome) {
+                StoreOutcome.SYNCED -> synced += store
+                StoreOutcome.FAILED -> notSynced += resources.getString(R.string.sync_store_failed, store)
+                StoreOutcome.SKIPPED_VAULT_LOCKED ->
+                    notSynced += resources.getString(R.string.sync_store_vault_locked, store)
+            }
+        }
+        return listOfNotNull(
+            resources.getString(R.string.sync_incomplete, result.totalPushed, result.totalPulled),
+            synced.takeIf { it.isNotEmpty() }
+                ?.let { resources.getString(R.string.sync_incomplete_synced, it.joinToString()) },
+            resources.getString(R.string.sync_incomplete_not_synced, notSynced.joinToString())
+        ).joinToString("\n")
+    }
 
     /** [message] takes [arg] when it is not null, and no argument otherwise. */
     data class DesktopLine(@StringRes val message: Int, val arg: String? = null)

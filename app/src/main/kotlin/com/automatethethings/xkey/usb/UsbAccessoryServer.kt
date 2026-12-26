@@ -153,6 +153,11 @@ class UsbAccessoryServer(
     /**
      * Opens the USB accessory and starts the communication session.
      *
+     * The accessory may be gone, replaced or no longer permitted by the time
+     * it is opened. Such a refused open does not throw: the state becomes
+     * [UsbAccessoryState.Error] and `onClosed` runs. A failure after the open
+     * does throw, and the caller then closes the server with [disconnect].
+     *
      * @param context Android context for USB manager access and Noise key loading.
      * @param accessory The USB accessory to connect to.
      */
@@ -176,7 +181,7 @@ class UsbAccessoryServer(
             detachWatcher.start(context) { detached -> onAccessoryDetached(detached) }
 
             val usbManager = context.getSystemService(Context.USB_SERVICE) as UsbManager
-            val fd = usbManager.openAccessory(accessory)
+            val fd = openOrNull(usbManager, accessory)
             when {
                 this.accessory !== accessory -> {
                     // Detached during the open: the descriptor is for a gone accessory.
@@ -203,6 +208,22 @@ class UsbAccessoryServer(
         } else {
             onClosed()
         }
+    }
+
+    /**
+     * Opens [accessory], or returns null when the system refuses it: another
+     * or no accessory is attached (IllegalArgumentException), or the app has no
+     * permission for it (SecurityException). Only the kind of failure is
+     * logged, as a message can carry the accessory's details.
+     */
+    private fun openOrNull(usbManager: UsbManager, accessory: UsbAccessory): ParcelFileDescriptor? = try {
+        usbManager.openAccessory(accessory)
+    } catch (e: IllegalArgumentException) {
+        Log.w(TAG, "The USB accessory is not attached: ${e.javaClass.simpleName}")
+        null
+    } catch (e: SecurityException) {
+        Log.w(TAG, "The USB accessory may not be opened: ${e.javaClass.simpleName}")
+        null
     }
 
     /**
@@ -260,14 +281,14 @@ class UsbAccessoryServer(
 
     /**
      * Handles USB_ACCESSORY_DETACHED for [detached] (null when the broadcast
-     * names none): when it is the accessory this server opened, closes it and
-     * its session and calls `onClosed`. A detach of another accessory is
-     * ignored.
+     * names none): when it is the accessory this server opened, or one the app
+     * may no longer read, closes it and its session and calls `onClosed`. A
+     * detach of another accessory is ignored.
      */
     internal fun onAccessoryDetached(detached: UsbAccessory?) {
         synchronized(lock) {
             val current = accessory ?: return
-            if (detached != null && detached != current) {
+            if (detached != null && isAnother(detached, current)) {
                 Log.d(TAG, "Ignoring the detach of another accessory")
                 return
             }
@@ -275,6 +296,19 @@ class UsbAccessoryServer(
         Log.i(TAG, "USB accessory detached")
         disconnect()
         onClosed()
+    }
+
+    /**
+     * Whether [detached] is another accessory than [current]. Comparing them
+     * reads their serial numbers, which needs the accessory permission, and the
+     * system may have removed it with the accessory. A phone has one accessory
+     * at a time, so one that cannot be compared counts as [current].
+     */
+    private fun isAnother(detached: UsbAccessory, current: UsbAccessory): Boolean = try {
+        detached != current
+    } catch (e: SecurityException) {
+        Log.w(TAG, "The detached USB accessory may not be read: ${e.javaClass.simpleName}")
+        false
     }
 
     /**

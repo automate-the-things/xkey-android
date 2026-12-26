@@ -28,7 +28,7 @@ import java.security.MessageDigest
  * fingerprint cannot be compared against the full one a peer reports.
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(application = Application::class, sdk = [34])
+@Config(application = Application::class, sdk = [36])
 class IdevidFingerprintTest {
 
     private val der = ByteArray(300) { it.toByte() }

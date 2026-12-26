@@ -26,6 +26,7 @@ import androidx.test.espresso.matcher.RootMatchers.isDialog
 import androidx.test.espresso.matcher.ViewMatchers.withId
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.rule.GrantPermissionRule
+import com.automatethethings.xkey.protocol.AttestationHelper.AttestationResult
 import com.automatethethings.xkey.protocol.ErrorCodes
 import com.automatethethings.xkey.protocol.Response
 import com.automatethethings.xkey.protocol.RpcId
@@ -70,8 +71,8 @@ import org.junit.runner.RunWith
  * `requestDeviceAttestation` is the mirror image: it asks the *laptop* a
  * question and has to survive any answer. Both of its refusals are asserted
  * here — no transport to ask over, and a laptop that answers with an error —
- * because the caller treats a `false` as "unattested" and a thrown exception as
- * a crash.
+ * because the screen shows a `Failure` with its reason and a thrown exception
+ * would be a crash.
  *
  * The service is stood up without `onCreate` — see [XKeyGattServiceProbe] — so
  * nothing here starts a foreground service or touches the radio.
@@ -220,7 +221,7 @@ class XKeyGattServicePairingPromptTest {
      */
     @Test
     fun attestingSomeOtherDeviceIsRefused(): Unit = runBlocking {
-        assertFalse(probe.service.requestDeviceAttestation("00".repeat(32)))
+        assertTrue(probe.service.requestDeviceAttestation("00".repeat(32)) is AttestationResult.Failure)
     }
 
     /**
@@ -237,13 +238,13 @@ class XKeyGattServicePairingPromptTest {
         // No gattServer, no TCP and no USB: connectedDesktop() has nothing to
         // hand back.
 
-        assertFalse(probe.service.requestDeviceAttestation(peerKeyHex))
+        assertTrue(probe.service.requestDeviceAttestation(peerKeyHex) is AttestationResult.Failure)
     }
 
     /**
      * And a laptop that cannot attest itself answers with an error. The service
-     * reports that as an unattested device rather than letting the exception
-     * escape into the pairing flow that called it.
+     * reports that as a failure rather than letting the exception escape into
+     * the screen that called it.
      */
     @Test
     fun anAttestationTheLaptopRefusesIsReportedAsAFailure(): Unit = runBlocking {
@@ -271,9 +272,9 @@ class XKeyGattServicePairingPromptTest {
             delay(POLL_MS)
         }
 
-        assertFalse(
-            "a laptop that refuses to attest is unattested, not an error",
-            withTimeout(TIMEOUT_MS) { attestation.await() }
+        assertTrue(
+            "a laptop that refuses to attest is a failure, not an exception",
+            withTimeout(TIMEOUT_MS) { attestation.await() } is AttestationResult.Failure
         )
     }
 

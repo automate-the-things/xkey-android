@@ -17,43 +17,42 @@ package com.automatethethings.xkey.protocol
 import android.content.Context
 import android.util.Base64
 import android.util.Log
+import com.automatethethings.xkey.R
 import com.automatethethings.xkey.ble.BleClient
+import com.automatethethings.xkey.testing.ReleaseMocks
 import com.automatethethings.xkey.truststore.TestCertificates
 import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkStatic
 import io.mockk.slot
-import com.automatethethings.xkey.testing.releaseMocks
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.test.runTest
 import org.json.JSONArray
 import org.json.JSONObject
-import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
 import java.io.IOException
-import java.security.MessageDigest
 
 /**
- * Unit tests for [AttestationHelper] — the phone-as-verifier half of the
- * attestation exchange, where the phone challenges the paired desktop to prove
- * its identity (`remote.attestDevice`) rather than attesting itself.
+ * Unit tests for [AttestationHelper], which asks the paired desktop to report
+ * about itself (`remote.attestDevice`) rather than attesting the phone.
  *
  * Counterpart: the `remote.attestDevice` responder in go-xkms
  * (`xkey/pkg/pairing`). Nothing about this exchange is compiler-checked across
  * the two implementations, so the tests pin the exact request envelope
- * (`jsonrpc`, `method`, `params.nonce`) and the exact result field names the
- * phone reads back (`nonce`, `format`, `securityLevel`, `bootHashHex`,
- * `bootStateVerified`, `certificateChain`).
+ * (`jsonrpc`, `method`, `params.nonce`) and the result field names the phone
+ * reads back (`nonce`, `format`, `securityLevel`, `certificateChain`).
  *
- * The freshness check is the security-relevant part: the desktop must echo the
- * 32-byte challenge nonce verbatim, and a response that does not is rejected
- * as a replay rather than accepted.
+ * The desktop must echo the 32-byte challenge nonce verbatim, and a response
+ * that does not is rejected as a replay. One that does only shows that the
+ * desktop answered: every field in it is the desktop's own word, so it is
+ * never a verified result.
  *
  * [BleClient] is mocked so the exchange runs without a radio, and
  * `android.util.Base64`/`android.util.Log` — throwing stubs on the JVM — are
@@ -62,11 +61,22 @@ import java.security.MessageDigest
  */
 class AttestationHelperTest {
 
+    private companion object {
+        /** Words that say a check was made. */
+        val CLAIMS_A_CHECK = Regex("verified|succe|complete", RegexOption.IGNORE_CASE)
+    }
+
+    @get:Rule
+    val releaseMocks = ReleaseMocks()
+
     private lateinit var helper: AttestationHelper
     private lateinit var client: BleClient
 
     /** The request the helper put on the wire, captured per call. */
     private val sentRequests = mutableListOf<ByteArray>()
+
+    /** Every message the helper logged. */
+    private val logged = mutableListOf<String>()
 
     @Before
     fun setUp() {
@@ -81,19 +91,14 @@ class AttestationHelperTest {
         }
 
         mockkStatic(Log::class)
-        every { Log.d(any(), any()) } returns 0
-        every { Log.i(any(), any()) } returns 0
-        every { Log.w(any(), any<String>()) } returns 0
-        every { Log.e(any(), any<String>()) } returns 0
-        every { Log.e(any(), any<String>(), any<Throwable>()) } returns 0
+        every { Log.d(any(), any<String>()) } answers { logged += secondArg<String>(); 0 }
+        every { Log.i(any(), any<String>()) } answers { logged += secondArg<String>(); 0 }
+        every { Log.w(any(), any<String>()) } answers { logged += secondArg<String>(); 0 }
+        every { Log.e(any(), any<String>()) } answers { logged += secondArg<String>(); 0 }
+        every { Log.e(any(), any<String>(), any<Throwable>()) } answers { logged += secondArg<String>(); 0 }
 
         client = mockk()
         helper = AttestationHelper(mockk<Context>(relaxed = true))
-    }
-
-    @After
-    fun tearDown() {
-        releaseMocks()
     }
 
     // -------------------------------------------------------------------------
@@ -137,94 +142,52 @@ class AttestationHelperTest {
     }
 
     // -------------------------------------------------------------------------
-    // Success
+    // A well-formed answer: the desktop answered, nothing in it is verified
     // -------------------------------------------------------------------------
 
     @Test
-    fun `a well-formed response is mapped onto every AttestationResult field`() = runTest {
-        respondWith { nonce ->
-            successResult(nonce, format = "tpm2", securityLevel = "hardware")
-                .put("bootHashHex", "deadbeef")
-                .put("bootStateVerified", true)
-        }
-
-        val result = helper.requestLaptopAttestation(client)
-
-        assertTrue(result is AttestationHelper.AttestationResult.Success)
-        result as AttestationHelper.AttestationResult.Success
-        assertEquals("tpm2", result.format)
-        assertEquals("hardware", result.securityLevel)
-        assertEquals("deadbeef", result.bootHashHex)
-        assertTrue(result.bootStateVerified)
-    }
-
-    @Test
-    fun `the device fingerprint is the SHA-256 of the LEAF SPKI, not the root`() = runTest {
-        // The device is bound by the leaf's SubjectPublicKeyInfo, not the whole DER or the shared root.
+    fun `an answer that echoes the nonce is not verified, whatever it reports`() = runTest {
         val leaf = TestCertificates.der(TestCertificates.LEAF_C_PEM)
         val root = TestCertificates.der(TestCertificates.ROOT_CA_C_STRONGBOX_PEM)
-        respondWith { nonce ->
-            successResult(nonce).put("certificateChain", chainOf(leaf, root))
+        val reports = mapOf<String, (JSONObject) -> JSONObject>(
+            "no optional field" to { it },
+            "a boot state it calls verified" to {
+                it.put("bootHashHex", "deadbeef").put("bootStateVerified", true)
+            },
+            "a null boot hash" to { it.put("bootHashHex", JSONObject.NULL) },
+            "a certificate chain" to { it.put("certificateChain", chainOf(leaf, root)) },
+            "an empty certificate chain" to { it.put("certificateChain", JSONArray()) }
+        )
+
+        reports.forEach { (what, report) ->
+            respondWith { nonce -> report(successResult(nonce)) }
+
+            assertEquals(
+                what,
+                AttestationHelper.AttestationResult.NotVerified(R.string.desktop_trust_answered_not_verified),
+                helper.requestLaptopAttestation(client)
+            )
         }
-
-        val result = helper.requestLaptopAttestation(client)
-            as AttestationHelper.AttestationResult.Success
-
-        assertEquals(AttestedKeyFingerprint.hexOf(leaf), result.deviceFingerprint)
-        assertNotEquals(sha256Hex(root), result.deviceFingerprint)
-        assertNotEquals("must not hash the whole leaf DER", sha256Hex(leaf), result.deviceFingerprint)
     }
 
     @Test
-    fun `a single-certificate chain fingerprints that certificate's SPKI`() = runTest {
-        val only = TestCertificates.der(TestCertificates.LEAF_A_PEM)
-        respondWith { nonce -> successResult(nonce).put("certificateChain", chainOf(only)) }
+    fun `no log line calls the answer verified, successful or completed`() = runTest {
+        respondWith { nonce -> successResult(nonce).put("bootStateVerified", true) }
 
-        val result = helper.requestLaptopAttestation(client)
-            as AttestationHelper.AttestationResult.Success
+        helper.requestLaptopAttestation(client)
 
-        assertEquals(AttestedKeyFingerprint.hexOf(only), result.deviceFingerprint)
+        assertTrue("the answer is logged", logged.any { "tpm2" in it })
+        assertEquals(emptyList<String>(), logged.filter { CLAIMS_A_CHECK.containsMatchIn(it) })
     }
 
     @Test
-    fun `a response without a certificate chain yields no fingerprint`() = runTest {
-        respondWith { successResult(it) }
+    fun `a certificate chain that is not base64 is a failure, not a crash`() = runTest {
+        respondWith { nonce -> successResult(nonce).put("certificateChain", JSONArray().put("not base64!")) }
 
-        val result = helper.requestLaptopAttestation(client)
-            as AttestationHelper.AttestationResult.Success
-
-        assertNull(result.deviceFingerprint)
-    }
-
-    @Test
-    fun `an empty certificate chain yields no fingerprint`() = runTest {
-        respondWith { nonce -> successResult(nonce).put("certificateChain", JSONArray()) }
-
-        val result = helper.requestLaptopAttestation(client)
-            as AttestationHelper.AttestationResult.Success
-
-        assertNull(result.deviceFingerprint)
-    }
-
-    @Test
-    fun `optional boot fields default to absent and unverified`() = runTest {
-        respondWith { successResult(it) }
-
-        val result = helper.requestLaptopAttestation(client)
-            as AttestationHelper.AttestationResult.Success
-
-        assertNull("bootHashHex is optional", result.bootHashHex)
-        assertFalse("an absent bootStateVerified must not read as verified", result.bootStateVerified)
-    }
-
-    @Test
-    fun `an explicitly null bootHashHex reads as absent`() = runTest {
-        respondWith { nonce -> successResult(nonce).put("bootHashHex", JSONObject.NULL) }
-
-        val result = helper.requestLaptopAttestation(client)
-            as AttestationHelper.AttestationResult.Success
-
-        assertNull(result.bootHashHex)
+        assertTrue(
+            helper.requestLaptopAttestation(client)
+                is AttestationHelper.AttestationResult.Failure
+        )
     }
 
     // -------------------------------------------------------------------------
@@ -340,9 +303,14 @@ class AttestationHelperTest {
         )
     }
 
-    // -------------------------------------------------------------------------
-    // Result value semantics
-    // -------------------------------------------------------------------------
+    @Test
+    fun `a cancelled request is passed on, not reported as a failure`() = runTest {
+        coEvery { client.sendRequest(any()) } throws CancellationException("the screen was left")
+
+        val thrown = runCatching { helper.requestLaptopAttestation(client) }.exceptionOrNull()
+
+        assertTrue("thrown: $thrown", thrown is CancellationException)
+    }
 
     // -------------------------------------------------------------------------
     // Helpers
@@ -385,7 +353,4 @@ class AttestationHelperTest {
 
     private fun nonceOf(index: Int): String =
         sentRequest(index).getJSONObject("params").getString("nonce")
-
-    private fun sha256Hex(data: ByteArray): String =
-        MessageDigest.getInstance("SHA-256").digest(data).joinToString("") { "%02x".format(it) }
 }
