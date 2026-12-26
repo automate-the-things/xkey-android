@@ -30,6 +30,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.automatethethings.xkey.R
 import com.automatethethings.xkey.settings.PairedDeviceData
 import com.automatethethings.xkey.settings.PairedDeviceRepository
+import com.automatethethings.xkey.settings.TrustedComputingPolicy
 import org.json.JSONArray
 import org.junit.After
 import org.junit.Assert.assertFalse
@@ -410,7 +411,7 @@ class DeviceDetailRenderingTest {
         /** Mirrors `PairedDeviceRepository.KEY_DEVICES`, which is private. */
         const val KEY_DEVICES = "paired_devices"
 
-        const val TRUST_LEVEL = "android-ca"
+        const val TRUST_LEVEL = TrustedComputingPolicy.ONBOARDED_TRUST_LEVEL
 
         /** An id no resource in this app can collide with. */
         const val UNRECOGNISED_ITEM_ID = 0x7EEE0002
