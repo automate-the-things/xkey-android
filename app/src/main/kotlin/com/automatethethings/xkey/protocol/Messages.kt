@@ -476,17 +476,17 @@ object ErrorCodes {
     const val BIOMETRIC_FAILED = -32002
     const val BIOMETRIC_NOT_ENROLLED = -32041
     const val BIOMETRIC_LOCKOUT = -32042
-    const val KEY_GENERATION_FAILED = -32043
-    const val SIGNING_FAILED = -32044
-    const val ENCRYPTION_FAILED = -32045
+    const val KEY_GENERATION_FAILED = -32055
+    const val SIGNING_FAILED = -32056
+    const val ENCRYPTION_FAILED = -32057
     const val DECRYPTION_FAILED = -32013
     const val INVALID_ALGORITHM = -32004
-    const val STRONGBOX_UNAVAILABLE = -32046
-    const val SESSION_EXPIRED = -32047
-    const val RATE_LIMITED = -32048
+    const val STRONGBOX_UNAVAILABLE = -32058
+    const val SESSION_EXPIRED = -32059
+    const val RATE_LIMITED = -32060
     const val HMAC_FAILED = -32014
     const val ECDH_FAILED = -32015
-    const val EXPORT_FAILED = -32049
+    const val EXPORT_FAILED = -32061
     const val ATTESTATION_FAILED = -32009
 
     /**
@@ -500,10 +500,10 @@ object ErrorCodes {
     const val KEY_EXISTS = -32003
     const val UNSUPPORTED_FORMAT = -32016
     const val PAIRING_REJECTED = -32017
-    const val DEVICE_ATTESTATION_REQUIRED = -32050
+    const val DEVICE_ATTESTATION_REQUIRED = -32062
 
     /** A request arrived before the peer completed pairing.confirm. */
-    const val PAIRING_REQUIRED = -32051
+    const val PAIRING_REQUIRED = -32043
 
     /**
      * A method family exists but its collaborator was not supplied on this
@@ -555,16 +555,16 @@ object ErrorCodes {
     // credential is INVALID_PARAMS and an unknown ID is KEY_NOT_FOUND.
 
     /** PasswordStoreUnlock arrived before any vault factor was enrolled. */
-    const val VAULT_NOT_INITIALIZED = -32055
+    const val VAULT_NOT_INITIALIZED = -32044
 
     /**
      * The credential unwrapped no enrolled factor. The message never says which
      * part was wrong, so a guesser learns nothing from the refusal.
      */
-    const val VAULT_CREDENTIAL_REJECTED = -32056
+    const val VAULT_CREDENTIAL_REJECTED = -32045
 
     /** The vault is initialized and locked; unlock it before using the store. */
-    const val PASSWORD_STORE_LOCKED = -32057
+    const val PASSWORD_STORE_LOCKED = -32054
 
     // PIV errors
     const val PIV_SLOT_NOT_FOUND = -32026
@@ -573,9 +573,9 @@ object ErrorCodes {
     const val PIV_INVALID_SLOT = -32029
 
     // PIN errors
-    const val PIN_REQUIRED = -32052
-    const val PIN_INCORRECT = -32053
-    const val PIN_LOCKED = -32054
+    const val PIN_REQUIRED = -32063
+    const val PIN_INCORRECT = -32064
+    const val PIN_LOCKED = -32065
 }
 
 /**

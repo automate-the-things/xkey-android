@@ -238,6 +238,35 @@ class UsbAccessoryServerTest {
         assertEquals(1, closedCalls)
     }
 
+    /** An open that throws [refusal] is a refused open, and the next attach opens. */
+    private fun assertRefusedOpen(refusal: RuntimeException) {
+        holdSessionsOpen()
+        every { usbManager.openAccessory(accessory) } throws refusal andThenAnswer { openableDescriptor() }
+
+        attach()
+
+        assertEquals(UsbAccessoryState.Error("Failed to open USB accessory"), server.state.value)
+        assertFalse(server.isOpen)
+        assertEquals("the detach receiver is still registered", null, watcher.onDetach)
+        assertEquals(1, closedCalls)
+
+        attach()
+
+        assertTrue("the retry did not open", server.isOpen)
+        assertEquals(1, closedCalls)
+        verify(exactly = 2) { usbManager.openAccessory(accessory) }
+    }
+
+    @Test
+    fun `an accessory that is gone when it is opened is a refused open`() {
+        assertRefusedOpen(IllegalArgumentException("no accessory attached"))
+    }
+
+    @Test
+    fun `an accessory the app may not open is a refused open`() {
+        assertRefusedOpen(SecurityException("no accessory permission"))
+    }
+
     // -------------------------------------------------------------------------
     // Disconnect
     // -------------------------------------------------------------------------
@@ -404,6 +433,26 @@ class UsbAccessoryServerTest {
 
         assertEquals(0, closedCalls)
         assertNotNull(watcher.onDetach)
+    }
+
+    @Test
+    fun `a detach whose accessory may no longer be compared closes the open one`() {
+        // Comparing two accessories reads their serial numbers, which needs the
+        // permission the system may have removed with the accessory.
+        holdSessionsOpen()
+        val pfd = openableDescriptor()
+        every { usbManager.openAccessory(accessory) } returns pfd
+        val unreadable = mockk<UsbAccessory>(relaxed = true)
+        every { unreadable.equals(any()) } throws SecurityException("no accessory permission")
+
+        attach()
+        watcher.detach(unreadable)
+
+        verify { pfd.close() }
+        assertFalse(server.isOpen)
+        assertEquals(UsbAccessoryState.Disconnected, server.state.value)
+        assertEquals(null, watcher.onDetach)
+        assertEquals(1, closedCalls)
     }
 
     @Test

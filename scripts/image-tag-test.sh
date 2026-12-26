@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tests the package index sums in image tags and scripts/apt-index-sum.sh against a stub docker. `make image-tag-test`.
+# Tests the Gradle files and the package index sums in image tags and scripts/apt-index-sum.sh against a stub docker. `make image-tag-test`.
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
@@ -102,6 +102,39 @@ check "tag: one value as APK_INDEX_SUM or APT_INDEX_SUM: two integration tags" \
 check "tag: the apt sum moves a tag the apk sum set" \
 	ne "$(tag it APK_INDEX_SUM=none APT_INDEX_SUM=sum1)" "$(tag it APK_INDEX_SUM=none APT_INDEX_SUM=sum2)"
 check "tag: both set: the toolchain tag stays" eq "$(tag toolchain APK_INDEX_SUM=none APT_INDEX_SUM=sum1)" "${tc0}"
+
+# The files the Dockerfile's warm stage copies fill the image's dependency
+# cache, so each of them moves the toolchain tag. Tried on a copy of the
+# files, named by the COPY lines themselves.
+DOCKERFILE=build/docker/devcontainer/Dockerfile
+warm=()
+in=0
+while read -r word rest; do
+	[ "${word}" != FROM ] || { in=0; [[ ${rest} != *" AS warm" ]] || in=1; }
+	[ "${in}" = 1 ] && [ "${word}" = COPY ] && [[ ${rest} != *"<<"* ]] || continue
+	read -ra files <<< "${rest}"
+	warm+=("${files[@]:1:${#files[@]}-2}")
+done < "${ROOT}/${DOCKERFILE}"
+C="${T}/checkout"
+for f in "${DOCKERFILE}" build/docker/devcontainer/{fetch.sh,apt-retries.conf,image-tag.sh} scripts/tool-pins.sh "${warm[@]}"; do
+	mkdir -p "${C}/$(dirname "${f}")"
+	cp -p "${ROOT}/${f}" "${C}/${f}"
+done
+copied=$("${C}/build/docker/devcontainer/image-tag.sh" toolchain)
+check "tag: the copied files give the checkout's toolchain tag" eq "${copied}" "${tc0}"
+for f in "${warm[@]}"; do
+	echo "// changed" >> "${C}/${f}"
+	check "tag: ${f}, copied into the warm stage, moves the toolchain tag" \
+		ne "$("${C}/build/docker/devcontainer/image-tag.sh" toolchain)" "${copied}"
+	cp -p "${ROOT}/${f}" "${C}/${f}"
+done
+modules=0
+while read -r module; do
+	modules=$((modules + 1))
+	check "tag: the warm stage copies module ${module}'s build file" \
+		grep -qxF "${module}/build.gradle.kts" <(printf '%s\n' "${warm[@]}")
+done < <(sed -n 's/^include(":\([^"]*\)").*/\1/p' "${ROOT}/settings.gradle.kts")
+check "tag: settings.gradle.kts names modules" ne "${modules}" 0
 
 # ---- apt-index-sum.sh ----
 

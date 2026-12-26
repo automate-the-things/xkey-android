@@ -65,7 +65,7 @@ import org.robolectric.annotation.Config
  * path's long-lived observer of the slot.
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34], application = Application::class)
+@Config(sdk = [36], application = Application::class)
 class UsbAccessoryGateTest {
 
     private lateinit var service: XKeyGattService

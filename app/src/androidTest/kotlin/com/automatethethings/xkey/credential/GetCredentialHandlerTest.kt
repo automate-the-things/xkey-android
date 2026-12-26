@@ -428,6 +428,7 @@ class GetCredentialHandlerTest {
         val screenLockAccepted = ConcurrentLinkedQueue<Boolean>()
         val helper = mockk<BiometricHelper>()
         every { helper.isBiometricAvailable() } returns biometricEnrolled
+        every { helper.isScreenLockAvailable() } returns true
         coEvery { helper.authenticateWithoutCrypto(any(), any(), any(), any(), any()) } answers {
             screenLockAccepted += arg<Boolean>(4)
         }

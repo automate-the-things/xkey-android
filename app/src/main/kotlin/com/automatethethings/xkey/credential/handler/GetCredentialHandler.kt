@@ -272,7 +272,10 @@ class GetCredentialHandler(
         // verification through its own CryptoObject prompt. A time-window key
         // signs silently while its window is open, so it is no proof.
         val keyVerifiesPerOperation = keyRequiresAuth && keyPolicy?.authDurationSeconds == 0
-        val canVerify = biometricHelper?.isBiometricAvailable() == true
+        // Without a strong biometric the screen lock verifies the user; with
+        // one, the prompts below ask for the biometric.
+        val biometricAvailable = biometricHelper?.isBiometricAvailable() == true
+        val canVerify = biometricAvailable || biometricHelper?.isScreenLockAvailable() == true
 
         val willVerify = keyRequiresAuth || when (uvRequirement) {
             UvRequirement.REQUIRED -> canVerify
@@ -328,11 +331,12 @@ class GetCredentialHandler(
                         // other key, including a time-window key inside its window,
                         // signs silently, and we would assert UV=1 without anyone
                         // being verified in this ceremony. Verify explicitly; a
-                        // time-window key accepts the device credential too.
+                        // time-window key accepts the device credential too, and
+                        // so does any key when there is no strong biometric.
                         helper.authenticateWithoutCrypto(
                             title = "Sign In",
                             subtitle = "Authenticate to $rpId",
-                            allowDeviceCredential = keyRequiresAuth
+                            allowDeviceCredential = keyRequiresAuth || !biometricAvailable
                         )
                     }
                     signOnNextCount { data ->
@@ -345,7 +349,8 @@ class GetCredentialHandler(
                             keystoreManager.sign(
                                 credentialId, passkeyKind, data, helper,
                                 title = "Sign In",
-                                subtitle = "Authenticate to $rpId"
+                                subtitle = "Authenticate to $rpId",
+                                allowDeviceCredential = !biometricAvailable
                             )
                         }
                     }

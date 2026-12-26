@@ -52,7 +52,7 @@ import javax.crypto.spec.GCMParameterSpec
  * store is moved, a v1 record under its key is refused.
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34], application = Application::class)
+@Config(sdk = [36], application = Application::class)
 class AppSealMigrationTest {
 
     private val context = ApplicationProvider.getApplicationContext<Context>()

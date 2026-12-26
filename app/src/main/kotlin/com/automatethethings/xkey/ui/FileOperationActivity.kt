@@ -57,7 +57,10 @@ import com.automatethethings.xkey.storage.entity.KeyEntity
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.card.MaterialCardView
 import com.google.android.material.progressindicator.CircularProgressIndicator
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -102,6 +105,13 @@ class FileOperationActivity : AppCompatActivity() {
     private var encryptionKeys: List<KeyEntity> = emptyList()
     private var contacts: List<ContactEntity> = emptyList()
 
+    /** Whether the lists above were read; while false, empty does not mean "none stored". */
+    private var listsLoaded = false
+    private var loading: Job? = null
+
+    /** Process was pressed and its progress state lasts until the load ends. */
+    private var processWaitsForLoad = false
+
     // Received file URIs
     private var fileUris: List<Uri> = emptyList()
 
@@ -129,20 +139,27 @@ class FileOperationActivity : AppCompatActivity() {
             saveSignatureToUri(uri)
         } else {
             pendingSignatureJson = null
+            showProgress(false)
         }
     }
 
     private val createEncryptedFileLauncher = registerForActivityResult(
         ActivityResultContracts.CreateDocument("application/octet-stream")
-    ) { uri -> pendingEncryptedSave.onResult(uri, ::saveEncryptedToUri) }
+    ) { uri ->
+        pendingEncryptedSave.onResult(uri, ::saveEncryptedToUri)
+        if (uri == null) showProgress(false)
+    }
 
     private val createDecryptedFileLauncher = registerForActivityResult(
         ActivityResultContracts.CreateDocument("*/*")
-    ) { uri -> pendingDecryptedSave.onResult(uri, ::saveDecryptedToUri) }
+    ) { uri ->
+        pendingDecryptedSave.onResult(uri, ::saveDecryptedToUri)
+        if (uri == null) showProgress(false)
+    }
 
     private val pickSidecarLauncher = registerForActivityResult(
         ActivityResultContracts.OpenDocument()
-    ) { uri -> uri?.let { verifySidecarSignature(it) } }
+    ) { uri -> if (uri != null) verifySidecarSignature(uri) else showProgress(false) }
 
     // Deferred writes: the sidecar JSON, or staged files awaiting a save location
     private var pendingSignatureJson: String? = null
@@ -697,10 +714,35 @@ class FileOperationActivity : AppCompatActivity() {
 
     /**
      * Load keys and contacts from the database, then populate spinners.
+     *
+     * The lists are published only when both reads succeeded. After a failed
+     * read the screen says so, and Process loads again.
      */
     private fun loadKeysAndContacts() {
-        lifecycleScope.launch(Dispatchers.IO) {
-            val allKeys = keyDao.getAll()
+        if (loading?.isActive == true) return
+        loading = lifecycleScope.launch {
+            val allKeys: List<KeyEntity>
+            val allContacts: List<ContactEntity>
+            try {
+                val read = withContext(Dispatchers.IO) { keyDao.getAll() to contactDao.getAll() }
+                allKeys = read.first
+                allContacts = read.second
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // A destroyed screen reports nothing.
+                ensureActive()
+                Log.w(TAG, "Loading keys and contacts failed: ${e.javaClass.simpleName}")
+                val waiting = processWaitsForLoad
+                processWaitsForLoad = false
+                // Verify does not need the lists: leave its progress and result alone.
+                if (waiting || selectedOperation != OP_VERIFY) {
+                    onOperationChanged()
+                    showResult(getString(R.string.file_operation_load_failed), isError = true)
+                }
+                return@launch
+            }
+
             // Signing-type keys: signing, fido2, ca, or any key with signing algorithm
             signingKeys = fileSigningKeys(allKeys)
             // Encryption-type keys: encryption keys or EC keys that can do ECDH
@@ -708,20 +750,27 @@ class FileOperationActivity : AppCompatActivity() {
                 key.keyType == "encryption" ||
                     (key.algorithm.startsWith("ES") && key.keyType != "fido2")
             }
-            contacts = contactDao.getAll()
+            contacts = allContacts
+            listsLoaded = true
 
-            withContext(Dispatchers.Main) {
-                populateKeySpinner()
-                populateRecipientSpinner()
-                onOperationChanged()
+            populateKeySpinner()
+            populateRecipientSpinner()
+            onOperationChanged()
+            if (processWaitsForLoad) {
+                // The user chooses from the filled lists and presses Process again.
+                processWaitsForLoad = false
+                showProgress(false)
             }
         }
     }
 
     /**
      * Populate the key spinner with available keys based on the current operation.
+     * It stays empty until the keys are loaded.
      */
     private fun populateKeySpinner() {
+        if (!listsLoaded) return
+
         val keys = when (selectedOperation) {
             OP_SIGN -> signingKeys
             OP_DECRYPT -> encryptionKeys
@@ -825,6 +874,12 @@ class FileOperationActivity : AppCompatActivity() {
     private fun onProcessClicked() {
         showProgress(true)
         resultCard.visibility = View.GONE
+
+        if (!listsLoaded && selectedOperation != OP_VERIFY) {
+            processWaitsForLoad = true
+            loadKeysAndContacts()
+            return
+        }
 
         when (selectedOperation) {
             OP_SIGN -> performSign()
@@ -1069,7 +1124,7 @@ class FileOperationActivity : AppCompatActivity() {
                     AuditLogger.logFileVerified(
                         fileName = fileName,
                         signerCount = embeddedData.signatures.size,
-                        verified = result.all { it.second != "failed" }
+                        verified = result.none { it.second == "failed" || it.second == "unchecked" }
                     )
 
                     withContext(Dispatchers.Main) {
@@ -1117,7 +1172,7 @@ class FileOperationActivity : AppCompatActivity() {
                 AuditLogger.logFileVerified(
                     fileName = fileName,
                     signerCount = cad.signatures.size,
-                    verified = results.all { it.second != "failed" }
+                    verified = results.none { it.second == "failed" || it.second == "unchecked" }
                 )
 
                 withContext(Dispatchers.Main) {
@@ -1139,22 +1194,30 @@ class FileOperationActivity : AppCompatActivity() {
      * @param cad The content authenticity data containing signatures.
      * @param contentHashMatches Whether `cad.contentHash` matches the file;
      *        when it does not, every entry fails.
-     * @return List of pairs: (signer description, status).
+     * @return List of pairs: (signer description, status). The status is
+     *         "unchecked" when the stored contacts or keys could not be read.
      */
     private suspend fun verifySignatures(
         cad: ContentAuthenticityData,
         contentHashMatches: Boolean
     ): List<Pair<String, String>> {
         return cad.signatures.map { entry ->
-            try {
-                val contact = contactDao.getByFingerprint(entry.keyFingerprint)
-                val localKeys = if (contact == null) {
+            val signerDesc = entry.signerName ?: entry.keyFingerprint.take(16) + "..."
+            var contact: ContactEntity? = null
+            val localKeys = readStoredData(TAG, {
+                contact = contactDao.getByFingerprint(entry.keyFingerprint)
+                if (contact == null) {
                     keyDao.getAll().map {
                         SignerVerification.LocalKey(it.keyId, it.label, it.publicKeyDer)
                     }
                 } else {
                     emptyList()
                 }
+            }) {
+                // Another file's signature fails whoever signed it.
+                return@map signerDesc to if (contentHashMatches) "unchecked" else "failed"
+            }
+            try {
                 val result = SignerVerification.verify(
                     entry = entry,
                     storedContentHash = cad.contentHash,
@@ -1168,7 +1231,6 @@ class FileOperationActivity : AppCompatActivity() {
                     SignerVerification.Status.UNKNOWN -> "unknown"
                 }
             } catch (e: Exception) {
-                val signerDesc = entry.signerName ?: entry.keyFingerprint.take(16) + "..."
                 signerDesc to "failed"
             }
         }
@@ -1186,6 +1248,7 @@ class FileOperationActivity : AppCompatActivity() {
                 "verified" -> "Verified"
                 "unknown" -> "Unknown signer"
                 "failed" -> "Failed"
+                "unchecked" -> getString(R.string.signature_lookup_failed)
                 else -> status
             }
             sb.appendLine("$signer: $statusLabel")
@@ -1193,14 +1256,19 @@ class FileOperationActivity : AppCompatActivity() {
 
         val allVerified = results.all { it.second == "verified" }
         val anyFailed = results.any { it.second == "failed" }
+        val anyUnchecked = results.any { it.second == "unchecked" }
 
         val headerText = when {
             allVerified -> getString(R.string.file_operation_verify_success)
             anyFailed -> getString(R.string.file_operation_verify_failed)
+            anyUnchecked -> getString(R.string.signature_lookup_failed_header)
             else -> "Verification complete"
         }
 
         showResult("$headerText\n\n${sb.toString().trim()}", isError = anyFailed)
+        if (anyUnchecked && !anyFailed) {
+            resultText.setTextColor(ContextCompat.getColor(this, R.color.security_warning))
+        }
     }
 
     // -------------------------------------------------------------------------

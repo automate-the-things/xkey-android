@@ -28,6 +28,7 @@ import androidx.test.espresso.intent.matcher.IntentMatchers.hasExtra
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.automatethethings.xkey.R
 import com.automatethethings.xkey.settings.PairedDeviceRepository
+import com.automatethethings.xkey.settings.TrustedComputingPolicy
 import org.hamcrest.Matchers.allOf
 import org.junit.After
 import org.junit.Assert.assertFalse
@@ -56,7 +57,7 @@ import java.util.Date
  * Tests cover:
  * - Toolbar rendering
  * - Adapter binding: name, truncated fingerprint, connection history
- * - Attestation badges (never vs verified) and the IDevID trust badge
+ * - Attestation badges (never vs current) and the verified-by-this-phone badge
  * - Summary count derived from live repository state
  * - Empty state hidden while devices exist
  * - Row tap navigating to [DeviceDetailActivity] with the public key hex
@@ -102,7 +103,7 @@ class PairedDevicesActivityUiTest {
                 )
                 .encoded,
             certificateChain = null,
-            trustLevel = "android-ca",
+            trustLevel = TrustedComputingPolicy.ONBOARDED_TRUST_LEVEL,
             subjectDN = "CN=xKey UI Test IDevID",
             notAfter = System.currentTimeMillis() + 365L * TestCertificates.ONE_DAY_MS
         )
@@ -194,13 +195,13 @@ class PairedDevicesActivityUiTest {
     }
 
     @Test
-    fun deviceList_showsVerifiedAttestationBadgeForAnAttestedDevice() {
+    fun deviceList_showsCurrentBadgeForARecentlyCheckedDevice() {
         val scenario = launch()
         assertShownTextInList(scenario, ATTESTED_NAME)
 
         assertShownTextInTree(
             scenario,
-            withString(scenario, R.string.paired_devices_attestation_verified)
+            withString(scenario, R.string.paired_devices_check_current)
         )
     }
 
@@ -209,7 +210,10 @@ class PairedDevicesActivityUiTest {
         val scenario = launch()
         assertShownTextInList(scenario, ATTESTED_NAME)
 
-        assertShownTextInTree(scenario, withString(scenario, R.string.paired_devices_trusted))
+        assertShownTextInTree(
+            scenario,
+            withString(scenario, R.string.desktop_trust_verified_by_this_phone)
+        )
     }
 
     // -----------------------------------------------------------------

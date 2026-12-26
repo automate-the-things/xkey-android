@@ -220,6 +220,10 @@
     <string name="key_public_key_copied">Public key copied to clipboard</string>
     <string name="key_public_key_unavailable">Public key not available</string>
     <string name="key_store_unreadable">The key store cannot be read. Nothing was changed.</string>
+    <string name="stored_data_load_failed">The stored data could not be read. Close this screen and open it again to retry.</string>
+    <string name="home_count_unavailable">Not available</string>
+    <string name="signature_lookup_failed">Could not be checked</string>
+    <string name="signature_lookup_failed_header">The signatures could not be checked because the stored contacts or keys could not be read.</string>
     <string name="key_delete_pending">An earlier delete of this key is not finished; try again</string>
     <string name="cosign_owner_key_unavailable">Your signing key\'s public key cannot be read. No co-sign request was made.</string>
 
@@ -342,10 +346,14 @@
     <string name="paired_devices_last_seen">Last seen %1$s</string>
     <string name="paired_devices_never_connected">Never connected</string>
     <string name="paired_devices_connected_count">%1$d connected</string>
-    <string name="paired_devices_trusted">Trusted</string>
     <string name="paired_devices_attestation_never">Never</string>
     <string name="paired_devices_attestation_expired">Expired</string>
-    <string name="paired_devices_attestation_verified">Verified</string>
+    <!-- %1$s is the refusal case, such as "Activation not completed". -->
+    <string name="paired_devices_refused_case">Not paired, enrollment refused: %1$s</string>
+    <string name="paired_devices_refused_description">%1$s. Not paired, enrollment refused: %2$s. Tap to see what failed.</string>
+    <string name="paired_devices_refused_dismiss">Dismiss</string>
+    <string name="paired_devices_refused_dismiss_description">Dismiss the refusal of %1$s</string>
+    <string name="paired_devices_refused_unreadable">Refused enrollments cannot be read. There may be some that are not shown.</string>
 
     <!-- Device Detail Activity -->
     <string name="device_detail_title">Device Details</string>
@@ -365,7 +373,7 @@
     <string name="device_unpair_warning">Unpairing will remove this device and require re-pairing to reconnect.</string>
     <string name="device_fingerprint_copied">Fingerprint copied to clipboard</string>
     <string name="device_attestation_status">Status</string>
-    <string name="device_last_attested">Last Attested</string>
+    <string name="device_last_attested">Last Checked</string>
     <string name="device_grace_period">Grace Period</string>
     <string name="device_time_remaining">Time Remaining</string>
     <string name="device_boot_verified">Boot Verified</string>
@@ -374,7 +382,6 @@
     <string name="device_reattest_button">Re-attest Now</string>
     <string name="device_reattest_requires_connection">Re-attestation requires an active desktop connection</string>
     <string name="device_reattest_in_progress">Requesting device attestation…</string>
-    <string name="device_reattest_success">Device attestation verified successfully</string>
     <string name="device_reattest_failed">Device attestation failed</string>
     <string name="device_require_attest_key_use">Require attestation for key use</string>
     <string name="device_require_attest_key_attest">Require attestation for key attestation</string>
@@ -384,6 +391,9 @@
     <string name="device_unpair_message">Are you sure you want to unpair \"%1$s\"? This device will need to be re-paired to use.</string>
     <string name="device_unpair_confirm">Unpair</string>
     <string name="device_unpaired">Device unpaired</string>
+    <string name="device_unreadable">The stored record of this device cannot be read. It may still be paired. Its settings cannot be changed.</string>
+    <string name="device_refusal_unreadable">Unknown. The stored refusals cannot be read.</string>
+    <string name="device_unpaired_refusal_unreadable">This device is not paired. Whether its enrollment was refused, and why, cannot be read.</string>
     <string name="device_attest_status_never">NEVER</string>
     <string name="device_attest_status_expired">EXPIRED</string>
     <string name="device_attest_status_current">CURRENT</string>
@@ -447,7 +457,6 @@
     <string name="device_idevid_expires">Expires</string>
     <string name="device_idevid_trust_level">Trust Level</string>
     <string name="device_idevid_fingerprint">Fingerprint</string>
-    <string name="device_idevid_verified">VERIFIED</string>
     <string name="device_idevid_not_verified">NOT VERIFIED</string>
     <string name="device_idevid_expired">EXPIRED</string>
     <string name="device_idevid_self_signed">SELF-SIGNED (REJECTED)</string>
@@ -906,6 +915,14 @@
     <string name="sync_not_connected">Not connected — pair and connect to a desktop first</string>
     <string name="sync_in_progress">Syncing…</string>
     <string name="sync_complete">Sync complete: %1$d sent, %2$d received</string>
+    <string name="sync_incomplete">Sync incomplete: %1$d sent, %2$d received</string>
+    <string name="sync_incomplete_synced">Synced: %1$s</string>
+    <string name="sync_incomplete_not_synced">Not synced: %1$s</string>
+    <string name="sync_store_trust_store">trust store</string>
+    <string name="sync_store_oath">OATH</string>
+    <string name="sync_store_passwords">passwords</string>
+    <string name="sync_store_failed">%1$s (failed)</string>
+    <string name="sync_store_vault_locked">%1$s (vault locked)</string>
     <string name="sync_failed">Sync failed: %1$s</string>
     <string name="sync_desktop_last_sync">Desktop last synced %1$s</string>
     <string name="sync_desktop_never">The desktop has not synced before</string>
@@ -1063,6 +1080,7 @@
     <string name="file_operation_decrypt_auth_subtitle">Verify your identity to decrypt with this key</string>
     <string name="file_operation_sign_auth_title">Sign File</string>
     <string name="file_operation_sign_auth_subtitle">Verify your identity to sign with this key</string>
+    <string name="file_operation_load_failed">Your keys and contacts could not be read. Tap Process to try again.</string>
     <string name="file_operation_no_keys">No suitable keys available</string>
     <string name="file_operation_no_contacts">No contacts available for encryption</string>
     <string name="file_operation_pick_sidecar">Select .xkeysig signature file</string>
@@ -1084,10 +1102,21 @@
     <string name="settings_media_signing_key">Signing Key</string>
     <string name="settings_media_signing_photos">Sign Photos</string>
     <string name="settings_media_signing_videos">Sign Videos</string>
+    <string name="settings_media_signing_status_access">xKey may not read all the photos or videos you want signed. Tap to allow access.</string>
+    <string name="settings_media_signing_status_paused">Photos or videos since %1$s may not be signed yet. xKey signs them while it is open and unlocked.</string>
+    <string name="settings_media_signing_status_notifications">Notifications are off, so xKey cannot tell you when signing is paused.</string>
+    <string name="settings_media_access_refused_title">Access needed</string>
+    <string name="settings_media_access_refused_photos">xKey may not read your photos, so it cannot sign new ones. Sign Photos is now off.</string>
+    <string name="settings_media_access_refused_videos">xKey may not read your videos, so it cannot sign new ones. Sign Videos is now off.</string>
+    <string name="settings_media_access_refused_all">xKey may not read your photos or videos, so it cannot sign new ones. Auto-Sign Media is now off.</string>
+    <string name="settings_media_access_partial">You allowed only the items you selected. New photos need access to all photos, and new videos need access to all videos.</string>
+    <string name="settings_media_access_open_settings">Open system settings</string>
     <string name="media_signing_channel_name">xKey Media Signing</string>
     <string name="media_signing_channel_description">Notifications for auto-signing media files</string>
     <string name="media_signing_notification_title">Media Signing Active</string>
     <string name="media_signing_notification_text">Auto-signing new photos and videos</string>
+    <string name="media_signing_paused_title">Media Signing Paused</string>
+    <string name="media_signing_paused_text">Auto-signing is paused. Open xKey to resume it and sign what it missed.</string>
     <string name="media_signing_signed">Media signed: %1$s</string>
     <string name="media_signing_error">Failed to sign media: %1$s</string>
     <string name="explain_media_signing">When enabled, xKey automatically signs photos and videos taken by your camera. The digital signature is embedded in the file metadata (EXIF for JPEG, sidecar for video), proving the image was taken on your device and hasn\'t been modified.</string>

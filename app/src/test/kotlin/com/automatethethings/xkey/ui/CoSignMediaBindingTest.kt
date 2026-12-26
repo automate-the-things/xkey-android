@@ -68,7 +68,7 @@ import java.util.concurrent.TimeUnit
  * appended to the newly selected file.
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(application = Application::class, sdk = [34])
+@Config(application = Application::class, sdk = [36])
 class CoSignMediaBindingTest {
 
     @get:Rule

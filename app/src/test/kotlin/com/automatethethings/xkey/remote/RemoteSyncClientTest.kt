@@ -44,6 +44,7 @@ import io.mockk.mockkStatic
 import io.mockk.slot
 import com.automatethethings.xkey.testing.releaseMocks
 import io.mockk.verify
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -277,6 +278,10 @@ class RemoteSyncClientTest {
         assertEquals(3, result.passwordsPulled)
         assertEquals(6, result.totalPushed)
         assertEquals(6, result.totalPulled)
+        assertEquals(RemoteSyncClient.StoreOutcome.SYNCED, result.trustStoreOutcome)
+        assertEquals(RemoteSyncClient.StoreOutcome.SYNCED, result.oathOutcome)
+        assertEquals(RemoteSyncClient.StoreOutcome.SYNCED, result.passwordsOutcome)
+        assertTrue(result.isComplete)
         coVerify(exactly = 1) { anyConstructed<SyncEngine>().markSynced() }
     }
 
@@ -433,7 +438,7 @@ class RemoteSyncClientTest {
 
         assertEquals(listOf("remote.syncTrustStore", "remote.syncOATH"), sender.sent.map { it.method })
         assertEquals(0, result.passwordsPushed)
-        coVerify(exactly = 1) { anyConstructed<SyncEngine>().markSynced() }
+        coVerify(exactly = 0) { anyConstructed<SyncEngine>().markSynced() }
         verify(exactly = 1) {
             AuditLogger.logPasswordSyncPerformed(
                 deviceId = DESK_PEER, deviceName = DESK_NAME, count = 0, direction = AuditLogger.SYNC_OUTBOUND,
@@ -520,7 +525,88 @@ class RemoteSyncClientTest {
             listOf("remote.syncTrustStore", "remote.syncOATH", "remote.syncPasswords"),
             sender.sent.map { it.method }
         )
-        coVerify(exactly = 1) { anyConstructed<SyncEngine>().markSynced() }
+        coVerify(exactly = 0) { anyConstructed<SyncEngine>().markSynced() }
+    }
+
+    @Test
+    fun `syncAll with a throwing trust-store leg names that store as failed`() = runTest {
+        stubIdleEngine()
+        coEvery { anyConstructed<SyncEngine>().gatherCertificates() } throws IllegalStateException("unreadable")
+        sender.succeedWith("""{"added":1,"updated":1,"local":[]}""")
+
+        val result = client.syncAll()
+
+        coVerify(exactly = 0) { anyConstructed<SyncEngine>().markSynced() }
+        assertEquals(listOf("remote.syncOATH", "remote.syncPasswords"), sender.sent.map { it.method })
+        assertEquals(
+            RemoteSyncClient.SyncResult(
+                oathPushed = 2, passwordsPushed = 2,
+                trustStoreOutcome = RemoteSyncClient.StoreOutcome.FAILED,
+                oathOutcome = RemoteSyncClient.StoreOutcome.SYNCED,
+                passwordsOutcome = RemoteSyncClient.StoreOutcome.SYNCED
+            ),
+            result
+        )
+        assertFalse(result.isComplete)
+    }
+
+    @Test
+    fun `syncAll with a locked vault names the passwords as skipped`() = runTest {
+        stubIdleEngine()
+        coEvery { anyConstructed<SyncEngine>().gatherPasswords() } throws PasswordStoreLockedException()
+        sender.succeedWith("""{"added":1,"updated":1,"local":[]}""")
+
+        val result = client.syncAll()
+
+        coVerify(exactly = 0) { anyConstructed<SyncEngine>().markSynced() }
+        assertEquals(
+            RemoteSyncClient.SyncResult(
+                certsPushed = 2, oathPushed = 2,
+                trustStoreOutcome = RemoteSyncClient.StoreOutcome.SYNCED,
+                oathOutcome = RemoteSyncClient.StoreOutcome.SYNCED,
+                passwordsOutcome = RemoteSyncClient.StoreOutcome.SKIPPED_VAULT_LOCKED
+            ),
+            result
+        )
+        assertFalse(result.isComplete)
+    }
+
+    @Test
+    fun `syncAll with a failed trust store and a locked vault names both`() = runTest {
+        stubIdleEngine()
+        coEvery { anyConstructed<SyncEngine>().gatherCertificates() } throws IllegalStateException("unreadable")
+        coEvery { anyConstructed<SyncEngine>().gatherPasswords() } throws PasswordStoreLockedException()
+        sender.succeedWith("""{"added":1,"updated":1,"local":[]}""")
+
+        val result = client.syncAll()
+
+        coVerify(exactly = 0) { anyConstructed<SyncEngine>().markSynced() }
+        assertEquals(listOf("remote.syncOATH"), sender.sent.map { it.method })
+        assertEquals(
+            RemoteSyncClient.SyncResult(
+                oathPushed = 2,
+                trustStoreOutcome = RemoteSyncClient.StoreOutcome.FAILED,
+                oathOutcome = RemoteSyncClient.StoreOutcome.SYNCED,
+                passwordsOutcome = RemoteSyncClient.StoreOutcome.SKIPPED_VAULT_LOCKED
+            ),
+            result
+        )
+        assertFalse(result.isComplete)
+    }
+
+    @Test
+    fun `a cancellation in the trust-store leg leaves syncAll`() = runTest {
+        stubIdleEngine()
+        coEvery { anyConstructed<SyncEngine>().gatherCertificates() } throws CancellationException("screen closed")
+
+        try {
+            client.syncAll()
+            fail("expected the cancellation")
+        } catch (_: CancellationException) {
+        }
+
+        assertEquals(emptyList<String>(), sender.sent.map { it.method })
+        coVerify(exactly = 0) { anyConstructed<SyncEngine>().markSynced() }
     }
 
     @Test

@@ -43,7 +43,7 @@ import java.util.concurrent.atomic.AtomicReference
  * layout, as it does when a gesture-navigation inset arrives late.
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34], application = Application::class)
+@Config(sdk = [36], application = Application::class)
 class MainActivityScrollViewportTest {
 
     private val context = ApplicationProvider.getApplicationContext<Context>()

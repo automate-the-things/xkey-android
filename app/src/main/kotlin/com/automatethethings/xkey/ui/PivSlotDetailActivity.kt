@@ -367,7 +367,10 @@ class PivSlotDetailActivity : AppCompatActivity() {
     private fun loadSlotDetails(slotId: String) {
         lifecycleScope.launch {
             val db = XKeyDatabase.getInstance(this@PivSlotDetailActivity)
-            val entity = db.pivSlotDao().getBySlotId(slotId) ?: run {
+            val entity = readStoredData("PivSlotDetailActivity", { db.pivSlotDao().getBySlotId(slotId) }) {
+                showStoredDataFailed(contentLayout)
+                return@launch
+            } ?: run {
                 finish()
                 return@launch
             }

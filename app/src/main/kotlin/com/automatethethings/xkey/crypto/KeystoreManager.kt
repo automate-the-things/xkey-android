@@ -655,6 +655,8 @@ class KeystoreManager(
      * @param subtitle Subtitle for the biometric prompt (e.g., relying party).
      * @param onTurn Called with the prompt's queue key on its turn, before it
      *   shows ([BiometricHelper.authenticate]); not called without a prompt.
+     * @param allowDeviceCredential Whether the prompt accepts the screen lock
+     *   (PIN, pattern, password) too, if the key allows it.
      * @return DER-encoded ECDSA signature.
      * @throws KeyNotFoundException if no key exists for the credential.
      * @throws SigningException if signing fails.
@@ -668,7 +670,8 @@ class KeystoreManager(
         biometricHelper: BiometricHelper,
         title: String = "xKey Authentication",
         subtitle: String = "Verify your identity to sign",
-        onTurn: (key: String) -> Unit = {}
+        onTurn: (key: String) -> Unit = {},
+        allowDeviceCredential: Boolean = false
     ): ByteArray {
         // The key of [kind] only (#255 review r3): a passkey the desktop made
         // through local.generateKey is a general key, one the FIDO2 RPCs made
@@ -706,7 +709,7 @@ class KeystoreManager(
         try {
             return signWithPrompt(
                 alias, privateKey, selectedPublicKeyDer, SIGNATURE_ALGORITHM, dataHash,
-                biometricHelper, title, subtitle, onTurn
+                biometricHelper, title, subtitle, onTurn, allowDeviceCredential
             )
         } catch (e: XKeyCryptoException) {
             // Re-throw our typed exceptions
@@ -741,6 +744,9 @@ class KeystoreManager(
      * [selectedPublicKeyDer], the one read with [privateKey] before the
      * prompt, all inside the alias's gate.
      *
+     * With [allowDeviceCredential] either prompt accepts the screen lock too,
+     * if the key allows it ([allowsScreenLock]).
+     *
      * @throws ApprovedKeyChangedException if [alias] no longer holds the selected key.
      */
     private suspend fun signWithPrompt(
@@ -752,10 +758,18 @@ class KeystoreManager(
         biometricHelper: BiometricHelper,
         title: String,
         subtitle: String,
-        onTurn: (key: String) -> Unit
+        onTurn: (key: String) -> Unit,
+        allowDeviceCredential: Boolean = false
     ): ByteArray {
+        val acceptScreenLock = allowDeviceCredential && allowsScreenLock(alias, privateKey)
+
         suspend fun authenticateThenSign(): ByteArray {
-            biometricHelper.authenticateWithoutCrypto(title = title, subtitle = subtitle, onTurn = onTurn)
+            biometricHelper.authenticateWithoutCrypto(
+                title = title,
+                subtitle = subtitle,
+                onTurn = onTurn,
+                allowDeviceCredential = acceptScreenLock
+            )
             return signApproved(alias, selectedPublicKeyDer, data, algorithm)
         }
 
@@ -774,11 +788,29 @@ class KeystoreManager(
             cryptoObject = BiometricPrompt.CryptoObject(signature),
             title = title,
             subtitle = subtitle,
-            onTurn = onTurn
+            onTurn = onTurn,
+            allowDeviceCredential = acceptScreenLock
         )
         signature.update(data)
         return signature.sign()
     }
+
+    /**
+     * True when the screen lock authorizes the key under [alias]. Keystore
+     * accepts only the authenticators the key was made with, so a prompt
+     * offers the screen lock for no other key. Android reports them from API
+     * 30; below it, or with an unreadable [KeyInfo], this is false.
+     */
+    private fun allowsScreenLock(alias: String, key: Key): Boolean = try {
+        hasKeyAuthenticationTypes() &&
+            keyInfoReader(alias, key).userAuthenticationType and KeyProperties.AUTH_DEVICE_CREDENTIAL != 0
+    } catch (e: Exception) {
+        false
+    }
+
+    /** True from API 30, where [KeyInfo] names the authenticators its key accepts. */
+    @ChecksSdkIntAtLeast(api = Build.VERSION_CODES.R)
+    private fun hasKeyAuthenticationTypes(): Boolean = sdkInt >= Build.VERSION_CODES.R
 
     /**
      * True when the key under [alias] authenticates for a time window
@@ -1250,6 +1282,9 @@ class KeystoreManager(
      * `OAEPWithSHA-256AndMGF1Padding`, so Keystore would refuse every decrypt.
      * Size and digest are therefore separated here.
      *
+     * When StrongBox reports itself unavailable, the key is made once more in the
+     * TEE with the same settings; any other failure is not tried again.
+     *
      * @param keyId Logical key identifier; stored under the general alias namespace.
      * @param keySizeBits Modulus size — 2048, 3072 or 4096.
      * @param authDurationSeconds Seconds the key stays unlocked; -1 for no authentication.
@@ -1269,27 +1304,44 @@ class KeystoreManager(
         val alias = buildGeneralAlias(keyId)
         if (keyStore.containsAlias(alias)) withAliasGate(alias) { keyStore.deleteEntry(alias) }
 
-        val specBuilder = KeyGenParameterSpec.Builder(
-            alias,
-            KeyProperties.PURPOSE_SIGN or KeyProperties.PURPOSE_DECRYPT
-        )
-            .setKeySize(keySizeBits)
-            .setDigests(KeyProperties.DIGEST_SHA256)
-            .setSignaturePaddings(KeyProperties.SIGNATURE_PADDING_RSA_PKCS1)
-            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_RSA_OAEP)
+        // One challenge and one spec for both attempts: they differ only in StrongBox.
+        val attestationChallenge = generateAttestationChallenge()
+        fun newSpecBuilder(): KeyGenParameterSpec.Builder {
+            val specBuilder = KeyGenParameterSpec.Builder(
+                alias,
+                KeyProperties.PURPOSE_SIGN or KeyProperties.PURPOSE_DECRYPT
+            )
+                .setKeySize(keySizeBits)
+                .setDigests(KeyProperties.DIGEST_SHA256)
+                .setSignaturePaddings(KeyProperties.SIGNATURE_PADDING_RSA_PKCS1)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_RSA_OAEP)
+            applyAuthDuration(specBuilder, authDurationSeconds)
+            applyAttestationChallenge(specBuilder, attestationChallenge)
+            return specBuilder
+        }
 
-        applyAuthDuration(specBuilder, authDurationSeconds)
-        // StrongBox guarantees RSA 2048 only; larger moduli go to the TEE.
-        applyStrongBox(specBuilder, preferStrongBox && keySizeBits == 2048)
-        applyAttestationChallenge(specBuilder)
-
-        try {
+        fun generate(specBuilder: KeyGenParameterSpec.Builder): java.security.KeyPair {
             val generator = KeyPairGenerator.getInstance(
                 KeyProperties.KEY_ALGORITHM_RSA,
                 KEYSTORE_PROVIDER
             )
             generator.initialize(specBuilder.build())
-            return withAliasGate(alias) { generator.generateKeyPair() }.public.encoded
+            return withAliasGate(alias) { generator.generateKeyPair() }
+        }
+
+        val specBuilder = newSpecBuilder()
+        // StrongBox guarantees RSA 2048 only; larger moduli go to the TEE.
+        val strongBoxSpec = applyStrongBox(specBuilder, preferStrongBox && keySizeBits == 2048)
+
+        try {
+            val keyPair = try {
+                generate(specBuilder).also { markStrongBoxSpec(alias, strongBoxSpec) }
+            } catch (e: Exception) {
+                // StrongBox fallback: only when StrongBox is unavailable, and nothing has been generated yet.
+                if (!strongBoxSpec || !StrongBoxFallback.isStrongBoxUnavailable(e)) throw e
+                generate(newSpecBuilder()).also { markStrongBoxSpec(alias, false) }
+            }
+            return keyPair.public.encoded
         } catch (e: Exception) {
             throw KeyGenerationException("Failed to generate RSA encryption key", e)
         }
@@ -3168,9 +3220,12 @@ class KeystoreManager(
     /**
      * Apply attestation challenge to a key spec builder if supported.
      */
-    private fun applyAttestationChallenge(specBuilder: KeyGenParameterSpec.Builder) {
+    private fun applyAttestationChallenge(
+        specBuilder: KeyGenParameterSpec.Builder,
+        challenge: ByteArray = generateAttestationChallenge()
+    ) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-            specBuilder.setAttestationChallenge(generateAttestationChallenge())
+            specBuilder.setAttestationChallenge(challenge)
         }
     }
 
