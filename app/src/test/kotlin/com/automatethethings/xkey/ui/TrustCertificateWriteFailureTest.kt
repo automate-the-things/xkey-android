@@ -38,7 +38,7 @@ import org.robolectric.android.controller.ActivityController
 class TrustCertificateWriteFailureTest : WriteFailureTestBase() {
 
     /** Two certificates, each trusted and with a record; the serial number is the name. */
-    private val pems = mapOf("a" to TestCertificates.LEAF_A_PEM, "b" to TestCertificates.ROOT_CA_A_PEM)
+    private val pems = mapOf("a" to TestCertificates.LEAF_A_PEM, "b" to TestCertificates.LEAF_B_PEM)
     private val trustStore = TrustStoreRepository(context)
 
     @Before
@@ -84,9 +84,9 @@ class TrustCertificateWriteFailureTest : WriteFailureTestBase() {
     /** Opens the trust store screen; [delete] deletes its files. */
     private fun openTrustStore(delete: (java.io.File) -> Boolean = { it.delete() }): ActivityController<*> {
         val controller = open(TrustStoreActivity::class.java)
-        TrustStoreActivity::class.java.getDeclaredField("trustStoreRepository\$delegate")
+        TrustStoreActivity::class.java.getDeclaredField("trustStoreRepository")
             .apply { isAccessible = true }
-            .set(controller.get(), lazyOf(TrustStoreRepository(context, fileDeleter = delete)))
+            .set(controller.get(), TrustStoreRepository(context, fileDeleter = delete))
         awaitText(controller, "device-a.xkey.test")
         return controller
     }
@@ -151,7 +151,7 @@ class TrustCertificateWriteFailureTest : WriteFailureTestBase() {
 
         awaitText(controller, text(R.string.cert_delete_failed))
         assertEquals("no record is deleted", 0, callsOf("delete"))
-        assertNotShown(controller, text(R.string.trust_store_deleted), "trusted")
+        assertNotShown(controller, text(R.string.trust_store_deleted), "still trusted", "no longer trusted")
         assertLoggedByClassName(controller)
     }
 
