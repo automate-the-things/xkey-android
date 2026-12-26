@@ -1,0 +1,55 @@
+{
+  "algorithm": "Argon2id",
+  "version": 19,
+  "vectors": [
+    {
+      "name": "pin-6-ascii",
+      "kind": "pin",
+      "input": "246810",
+      "inputUtf8Hex": "323436383130",
+      "salt": "000102030405060708090a0b0c0d0e0f",
+      "iterations": 3,
+      "memoryKiB": 65536,
+      "parallelism": 4,
+      "tagLength": 32,
+      "tag": "79b13e4a82ebbba314b30645a7b2c994fff6c26598937616d12eb87e118440ee"
+    },
+    {
+      "name": "pin-63-utf8",
+      "kind": "pin",
+      "input": "Grüße-€-777777777777777777777777777777777777777777777777777",
+      "inputUtf8Hex": "4772c3bcc39f652de282ac2d373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737",
+      "salt": "f0efeeedecebeae9e8e7e6e5e4e3e2e1",
+      "iterations": 3,
+      "memoryKiB": 65536,
+      "parallelism": 4,
+      "tagLength": 32,
+      "tag": "b9b4dcb0323e8fb85ebc4b4046122854d4ea73dc2a1bb247d9a1a0676f0285d0"
+    },
+    {
+      "name": "vault-passphrase",
+      "kind": "passphrase",
+      "input": "correct horse battery staple ✓ vault",
+      "inputUtf8Hex": "636f727265637420686f727365206261747465727920737461706c6520e29c93207661756c74",
+      "salt": "a5a5a5a5a5a5a5a55a5a5a5a5a5a5a5a",
+      "iterations": 3,
+      "memoryKiB": 65536,
+      "parallelism": 4,
+      "tagLength": 32,
+      "tag": "f0e753968b612bf34041cbb0e7236773f1f6e9a9f2a10a1c172b3e6b79790a9d"
+    },
+    {
+      "name": "rfc9106-5.3",
+      "kind": "raw",
+      "password": "0101010101010101010101010101010101010101010101010101010101010101",
+      "salt": "02020202020202020202020202020202",
+      "secret": "0303030303030303",
+      "associatedData": "040404040404040404040404",
+      "iterations": 3,
+      "memoryKiB": 32,
+      "parallelism": 4,
+      "tagLength": 32,
+      "tag": "0d640df58d78766c08c037a34a8b53c9d01ef0452d75b65eb52520e96b01e659"
+    }
+  ]
+}

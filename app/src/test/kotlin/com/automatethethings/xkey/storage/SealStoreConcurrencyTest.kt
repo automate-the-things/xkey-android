@@ -45,7 +45,7 @@ import java.util.concurrent.TimeUnit
  * so a deleted secret stays deleted and a new one is never rolled back.
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34], application = Application::class)
+@Config(sdk = [36], application = Application::class)
 class SealStoreConcurrencyTest {
 
     private val context = ApplicationProvider.getApplicationContext<Context>()

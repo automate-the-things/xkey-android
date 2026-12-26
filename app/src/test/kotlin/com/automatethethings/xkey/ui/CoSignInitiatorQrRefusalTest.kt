@@ -51,7 +51,7 @@ import java.security.KeyStore
  * shows a refusal and draws no QR.
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(application = Application::class, sdk = [34])
+@Config(application = Application::class, sdk = [36])
 class CoSignInitiatorQrRefusalTest {
 
     @Before

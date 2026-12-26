@@ -39,10 +39,13 @@ import com.automatethethings.xkey.testing.releaseMocks
 import io.mockk.verify
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
@@ -155,16 +158,14 @@ class UsbAccessoryServerSlotTest {
         return pfd
     }
 
-    private fun attach(): UsbAccessoryServer? = runBlocking {
-        withTimeout(10_000) {
-            slot.open(
-                context = context,
-                accessory = accessory,
-                requestHandler = handler,
-                router = mockk<BidirectionalMessageRouter>(relaxed = true),
-            )
-        }
-    }?.also { synchronized(opened) { opened += it } }
+    private fun attach(): UsbAccessoryServer? = runBlocking { withTimeout(10_000) { open(accessory) } }
+
+    private suspend fun open(accessory: UsbAccessory): UsbAccessoryServer? = slot.open(
+        context = context,
+        accessory = accessory,
+        requestHandler = handler,
+        router = mockk<BidirectionalMessageRouter>(relaxed = true),
+    )?.also { synchronized(opened) { opened += it } }
 
     private fun waitFor(timeoutMs: Long, condition: () -> Boolean): Boolean {
         val end = System.currentTimeMillis() + timeoutMs
@@ -311,8 +312,7 @@ class UsbAccessoryServerSlotTest {
             openableDescriptor()
         }
 
-        val thrown = runCatching { attach() }.exceptionOrNull()
-        assertTrue(thrown is SecurityException)
+        assertNull("a refused open returned a server", attach())
         assertNull(slot.current())
         assertFalse(slot.isActive)
         assertEquals(1, receivers.size)
@@ -412,6 +412,88 @@ class UsbAccessoryServerSlotTest {
         assertNull(slot.current())
         verify(exactly = 1) { usbManager.openAccessory(any()) }
         assertEquals("a session started after the clear", 1, sessions.get())
+    }
+
+    /** What an attach and a newer one that arrived during its open got. */
+    private class Interleaved(
+        val older: UsbAccessoryServer?,
+        val newerWaited: Boolean,
+        val newer: UsbAccessoryServer?,
+    )
+
+    /**
+     * Attaches [accessory] and, after its server is published and before it
+     * connects, [newer]: that attach runs on this thread until it returns or
+     * waits, so the order is fixed.
+     */
+    private fun attachDuringOpen(newer: UsbAccessory): Interleaved {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val newerOpen = AtomicReference<Deferred<UsbAccessoryServer?>>()
+        var newerWaited = false
+        slot = UsbAccessoryServerSlot(
+            newDetachWatcher = {
+                BroadcastAccessoryDetachWatcher { _, receiver -> synchronized(receivers) { receivers += receiver } }
+            },
+            afterPublish = {
+                if (newerOpen.get() == null) {
+                    val open = scope.async(start = CoroutineStart.UNDISPATCHED) { open(newer) }
+                    newerWaited = open.isActive
+                    newerOpen.set(open)
+                }
+            },
+        )
+        try {
+            val older = attach()
+            val served = runBlocking { withTimeout(10_000) { newerOpen.get().await() } }
+            return Interleaved(older, newerWaited, served)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `an attach that arrives while an older open fails is served`() {
+        // A quick replug: the older accessory is gone when its open runs.
+        val newer = mockk<UsbAccessory>(relaxed = true)
+        every { usbManager.openAccessory(accessory) } throws IllegalArgumentException("another accessory attached")
+
+        val result = attachDuringOpen(newer)
+
+        assertNull(result.older)
+        assertNotNull("the newer accessory was dropped", result.newer)
+        assertSame(result.newer, slot.current()?.first)
+        assertTrue(result.newer!!.isOpen)
+        verify(exactly = 1) { usbManager.openAccessory(newer) }
+    }
+
+    @Test
+    fun `a clear while an attach waits for an older open publishes nothing`() {
+        val newer = mockk<UsbAccessory>(relaxed = true)
+        every { usbManager.openAccessory(accessory) } answers {
+            slot.clear()
+            throw IllegalArgumentException("no accessory attached")
+        }
+
+        val result = attachDuringOpen(newer)
+
+        assertTrue("the newer attach did not wait for the open in progress", result.newerWaited)
+        assertNull(result.older)
+        assertNull("an open pending across the clear published its server", result.newer)
+        assertNull(slot.current())
+        verify(exactly = 0) { usbManager.openAccessory(newer) }
+    }
+
+    @Test
+    fun `an attach that waits for an older open that succeeds is ignored`() {
+        val newer = mockk<UsbAccessory>(relaxed = true)
+
+        val result = attachDuringOpen(newer)
+
+        assertTrue("the newer attach did not wait for the open in progress", result.newerWaited)
+        assertNotNull(result.older)
+        assertNull(result.newer)
+        assertSame(result.older, slot.current()?.first)
+        verify(exactly = 0) { usbManager.openAccessory(newer) }
     }
 
     @Test

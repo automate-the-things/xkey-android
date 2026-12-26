@@ -41,7 +41,7 @@ import java.time.Duration
  * screen such as the main one.
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34], application = Application::class)
+@Config(sdk = [36], application = Application::class)
 class ClipboardFocusRetryTest {
 
     private lateinit var app: Application

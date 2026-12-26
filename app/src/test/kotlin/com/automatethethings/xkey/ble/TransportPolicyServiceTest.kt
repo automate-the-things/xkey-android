@@ -79,7 +79,7 @@ import kotlin.coroutines.EmptyCoroutineContext
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34], application = Application::class)
+@Config(sdk = [36], application = Application::class)
 class TransportPolicyServiceTest {
 
     /** A DataStore over a [MutableStateFlow], so every emission is synchronous. */

@@ -1,6 +1,6 @@
 # OATH architecture
 
-> **Status: REFERENCE** · Last verified: 2026-11-23
+> **Status: REFERENCE** · Scope: TOTP and HOTP credentials: wire methods, code engine and storage · Last verified: 2026-12-23
 > As-built description of the phone's OATH (TOTP/HOTP) credentials: the `local.oath*` and `remote.oath*` wire methods, the code engine and how secrets are stored.
 
 ## Summary
@@ -10,8 +10,8 @@ The phone holds OATH credentials in the Room table behind
 at rest by `OathSecretManager` with an AES-256-GCM key in the Android Keystore.
 `OathEngine` computes HOTP (RFC 4226) and TOTP (RFC 6238) codes with SHA1,
 SHA256 or SHA512 and 6, 7 or 8 digits. `OathRepository` ties them together:
-it imports `otpauth://` URIs, generates codes (advancing the HOTP counter) and
-records use.
+it imports credentials, generates codes (advancing the HOTP counter), records
+use and writes the audit records.
 
 The desktop drives this through `local.oathAdd`, `local.oathGenerate`,
 `local.oathList` and `local.oathRemove`. On the phone, `OathActivity` lists the
@@ -29,11 +29,13 @@ the desktop for that copy's code, through `remote.oathAdd` and
 
 | Component | File | Role |
 |-----------|------|------|
-| `RequestHandler` (`handleOathList`, `handleOathGenerate`, `handleOathAdd`, `handleOathRemove`) | `app/src/main/kotlin/com/automatethethings/xkey/protocol/Handler.kt` | Wire handlers; each builds its own `OathRepository(db.oathCredentialDao(), OathSecretManager())` or uses the DAO directly |
-| `OathRepository`, `OathCredentialWithCode` | `app/src/main/kotlin/com/automatethethings/xkey/oath/OathRepository.kt` | `addCredential` (new random UUID `oathId`), `importStructured` (app-held fields), `importFromUri` (external URIs), `otpauthUri`, `generateCode`, `observeAll`, `deleteCredential`, `getCredentialsForSync`; RFC 4648 Base32 decoding |
+| `RequestHandler` (`handleOathList`, `handleOathGenerate`, `handleOathAdd`, `handleOathRemove`) | `app/src/main/kotlin/com/automatethethings/xkey/protocol/Handler.kt` | Wire handlers; `handleOathList` uses the DAO directly, the others build an `OathRepository(db.oathCredentialDao(), OathSecretManager())` |
+| `OathRepository`, `OathCredentialWithCode`, `otpauthUri` | `app/src/main/kotlin/com/automatethethings/xkey/oath/OathRepository.kt` | `addCredential` (new random UUID `oathId`), `importStructured` (app-held fields), `importFromUri` (external URIs), `upsertStructured` (sync merge under the peer's id), `generateCode`, `observeAll`, `deleteCredential`, `getCredentialsForSync`; RFC 4648 Base32 decoding; audits each add, delete and generated code |
+| `OathCurrentCode` | `app/src/main/kotlin/com/automatethethings/xkey/oath/OathCurrentCode.kt` | The code shown on the list and the details screen; never advances a counter |
 | `OathEngine` | `app/src/main/kotlin/com/automatethethings/xkey/oath/OathEngine.kt` | `generateHotpCode`, `generateTotpCode`; stateless |
 | `OathSecretManager` | `app/src/main/kotlin/com/automatethethings/xkey/oath/OathSecretManager.kt` | `encryptSecret` / `decryptSecret`: Keystore AES-256-GCM, output `IV(12) || ciphertext || tag` |
-| `OathCredentialEntity`, `OathCredentialDao` | `app/src/main/kotlin/com/automatethethings/xkey/oath/OathCredentialEntity.kt`, `OathCredentialDao.kt` | Row: `oathId`, `oathType`, `algorithm`, `digits`, `periodSeconds`, `counter`, `issuer`, `accountName`, `secretEncrypted`, `source`; DAO `getAll`, `getByOathId`, `getByIssuer`, `getBySource`, `count`, `observeCount`, `advanceCounter`, `recordUsage`, `deleteByOathId` |
+| `OathCredentialEntity`, `OathCredentialDao` | `app/src/main/kotlin/com/automatethethings/xkey/oath/OathCredentialEntity.kt`, `OathCredentialDao.kt` | Table `oath_credentials`: `oathId`, `oathType`, `algorithm`, `digits`, `periodSeconds`, `counter`, `issuer`, `accountName`, `secretEncrypted`, `source`, `remoteDeviceId`, `createdAt`, `lastUsedAt`, `useCount`. `claimAndRecordUsage` advances an HOTP counter by compare-and-set and records the use in one transaction |
+| `OathDeletionEntity` | `app/src/main/kotlin/com/automatethethings/xkey/oath/OathDeletionEntity.kt` | Table `oath_deletions`: ids deleted on the phone, so a sync does not add them back |
 | `parseOathLabel`, `parseStructuredOathLabel` | `app/src/main/kotlin/com/automatethethings/xkey/oath/OathLabel.kt` | Split an `otpauth://` label into issuer and account |
 | `OathActivity`, `OathAdapter` (`OathRowLayout`), `AddOathDialog`, `QrScannerActivity` | `app/src/main/kotlin/com/automatethethings/xkey/ui/` | On-phone screens: the list with live codes, manual entry, QR import |
 | `OathCodeClipboard` | `app/src/main/kotlin/com/automatethethings/xkey/ui/OathCodeClipboard.kt` | The one copy path: `copy(oathId)` takes the code from `generateCode` when it runs; sensitive clip |
@@ -41,6 +43,8 @@ the desktop for that copy's code, through `remote.oathAdd` and
 | `OathCredentialDetailActivity`, `OathCredentialDetailViewModel` | `app/src/main/kotlin/com/automatethethings/xkey/ui/` | Details screen; state without the secret, injectable clock |
 | `OathDesktopActions`, `PrefsDesktopOathLinks` | `app/src/main/kotlin/com/automatethethings/xkey/ui/OathActivity.kt` | The long-press menu's desktop entries; remembers, per desktop, the id the desktop gave each copied credential (SharedPreferences `oath_desktop_links`, ids only) |
 | `RemoteOathClient` | `app/src/main/kotlin/com/automatethethings/xkey/remote/RemoteOathClient.kt` | `remote.oathAdd` and `remote.oathGenerate`; builds the add request without putting the Base32 secret in a `String`, and zeroes the secret and the encoded body after sending |
+| `DesktopCodeDeadline`, `MonotonicClock` | `app/src/main/kotlin/com/automatethethings/xkey/ui/DesktopCodeDeadline.kt` | How long a desktop code is shown |
+| `SensitiveClipboard`, `ClipboardFocusRetry` | `app/src/main/kotlin/com/automatethethings/xkey/ui/` | Sets the sensitive clip and clears it later |
 | `AuditLogger` (`logOathCodeGenerated`, `logOathCredentialCreated`, `logOathCredentialDeleted`) | `app/src/main/kotlin/com/automatethethings/xkey/audit/AuditLogger.kt` | Audit records |
 
 ## Wire methods served
@@ -56,19 +60,20 @@ the desktop for that copy's code, through `remote.oathAdd` and
 
 | Method | Constant | Params | Result |
 |--------|----------|--------|--------|
-| `remote.oathAdd` | `REMOTE_OATH_ADD` | `credential` with the same fields as `local.oathAdd`; `name` is the phone's `oathId` | `credential_id`, the desktop's id for its copy |
-| `remote.oathGenerate` | `REMOTE_OATH_GENERATE` | `credential_id` (the desktop's id) | `code`, `expires_in` |
+| `remote.oathAdd` | `REMOTE_OATH_ADD` | `credential`: `name` (the phone's `oathId`), `secret`, `type`, `algorithm`, `digits`; `issuer` and `account_name` when not empty; `period` for TOTP only; `counter` for HOTP only, when above 0 | `success`, `credential_id` (the desktop's id for its copy), optional `message` |
+| `remote.oathGenerate` | `REMOTE_OATH_GENERATE` | `credential_id` (the desktop's id) | `code`, optional `expires_in` |
 
-The wire shapes follow go-xkms `pkg/pairing/protocol_oath.go`. Replies are type
-checked strictly; an off-shape reply throws `ProtocolException`. The "desktop
-code" entry appears only for a credential this phone has already copied to the
-connected desktop.
+The wire shapes follow go-xkms `pkg/pairing/protocol_oath.go`. A request times
+out after 30 seconds. Replies are type checked strictly; an off-shape reply, or
+`success: false`, throws `ProtocolException`. The "Show desktop code" entry
+appears only for a credential this phone has already copied to the connected
+desktop.
 
-`OathRepository` has two import paths:
+`OathRepository` has two import paths that store a credential under a new id:
 
-- `importStructured(type, issuer, accountName, secret, ...)` is the one path
-  for a credential the app holds as separate fields: `local.oathAdd`,
-  `SyncEngine.mergeOath` and manual entry (`OathActivity`). It builds an
+- `importStructured(type, issuer, accountName, secret, ...)` is the path
+  for a credential the app holds as separate fields: `local.oathAdd` and
+  manual entry (`OathActivity`). It builds an
   `otpauth://<type>/<issuer>:<account>?secret=...` URI with `otpauthUri`
   (oath/OathRepository.kt), every value percent-encoded (RFC 3986, a space as
   `%20`) and `counter` written for HOTP only, and reads the label back with
@@ -79,11 +84,22 @@ connected desktop.
   code). Its label also splits on an encoded `%3A` (`parseOathLabel`), as
   third-party generators write the separator. No app-built URI goes here.
 
+`SyncEngine.mergeOath` uses neither: it calls `upsertStructured`, which keeps
+the peer's id. See [store sync](../store-sync/architecture.md).
+
+An import is refused unless the type is `totp` or `hotp`, the secret is valid
+Base32 of at least 10 bytes (80 bits), the algorithm is SHA1, SHA256 or SHA512,
+the digits are 6 to 8 and, for TOTP, the period is positive.
+
+Digits or a period in the URI that are not numbers become 6 and 30. A counter
+that is negative or not a number becomes 0. No error is shown.
+
 `local.oathAdd` imports through `importStructured`, which stores the
 credential under a new random UUID, and returns that UUID as
 `credential_id`. It is the `name` field
 `local.oathList` returns and the `credential_id` `local.oathGenerate` and
-`local.oathRemove` accept.
+`local.oathRemove` accept. The request's own `name` must not be empty but is
+not stored.
 
 ## Main flow
 
@@ -116,11 +132,16 @@ sequenceDiagram
         R->>E: generateTotpCode(secret, algorithm, digits, period)
     else HOTP
         R->>E: generateHotpCode(secret, counter, ...)
-        R->>DB: advanceCounter(counter, counter + 1), read again when 0
     end
-    R->>DB: recordUsage
+    R->>DB: claimAndRecordUsage(oathId, counter, hotp, now)
+    Note over R,DB: HOTP: when the counter has moved, read again and retry
     H-->>D: {code, expires_in}
 ```
+
+The code is computed before the counter is claimed and returned only once the
+claim succeeds, so two callers never get the same HOTP code. The claim is
+tried at most 8 times (`MAX_COUNTER_ATTEMPTS`). A counter at `HOTP_COUNTER_MAX`
+(the largest `Long`) gives no further code.
 
 ## Phone screens
 
@@ -139,11 +160,11 @@ Copy all go through `OathCodeClipboard`. The clip is marked sensitive
 (`ClipDescription.EXTRA_IS_SENSITIVE`, API 33+). Every copy passes only the
 credential id and takes the code from `OathRepository.generateCode` when it
 runs, never a code captured on screen, so a menu or details screen left open
-across a TOTP period copies the current code. A TOTP copy changes nothing but
-the use record; an HOTP copy copies the code at the stored counter and advances
-the counter once, so every HOTP copy is a fresh code. When no code can be
+across a TOTP period copies the current code. Every copy records the use
+and writes one audit row; an HOTP copy copies the code at the stored counter and
+advances the counter once, so every HOTP copy is a fresh code. When no code can be
 computed the copy fails before any counter claim, nothing is copied and the
-screen shows one generic "code unavailable" message. The code shown in the
+screen shows one generic message, "No code is available for this account". The code shown in the
 list and on the details screen comes from `OathCurrentCode`, which never
 advances a counter and returns "unavailable" instead of throwing; the details
 screen then still shows the metadata, with Copy off. `SensitiveClipboard` takes the
@@ -158,38 +179,61 @@ registered in `XKeyApplication`, calls `retryPendingClears`) and the token is
 still there.
 
 **Long-press menu.** `OathListMenu` lists Copy, Delete and Details, followed by
-the desktop entries (copy to the desktop, show the desktop's code) that the
-connected desktop offers. Delete asks for confirmation; Cancel keeps the credential.
+the desktop entries: "Copy to desktop" while a desktop is connected, and "Show
+desktop code" when this phone has copied the credential to that desktop. The
+entries stay bound to the desktop connected when the menu opened. A desktop code
+with an `expires_in` is shown until that time runs out, then replaced by an
+expired notice; one without is shown with no expiry. Delete, from the menu or by
+swiping a row left, asks for confirmation; Cancel keeps the credential.
+
+**Manual entry.** `AddOathDialog` defaults to TOTP, SHA1, 6 digits and a period
+of 30 seconds. An `otpauth://` URI pasted into its first field fills the other
+fields, and the fields are what is submitted. The dialog has no counter field: an
+HOTP credential added here starts at counter 0.
 
 **Details screen.** Details opens `OathCredentialDetailActivity` (not
 exported, parent `OathActivity`) for one `oathId`. Each second its view model
-reads the credential and shows issuer, account, type, algorithm, digits,
+reads the credential and shows issuer when set, account, type, algorithm, digits,
 period (TOTP) or counter (HOTP), created, last used, use count, source, the
 remote device id when set, how the secret is stored, the current code and, for
 TOTP, the seconds left. The view model decrypts the secret only to compute
 the code and zeroes it afterwards; its state carries no secret. The screen
 closes if the credential is deleted while it is open.
 
-**The secret is never shown.** No screen has a field or button that reveals
-the shared secret, raw or base32.
+**A stored secret is never shown.** No screen has a field or button that reveals
+the stored secret, raw or Base32. The manual entry dialog shows the secret while
+it is being entered.
+
+**Lock and screenshots.** The list, the details screen and their dialogs are
+protected by `SecureScreens`, which keeps them out of screenshots. When the app
+locks, the list is emptied and computes no codes until the app is unlocked, and
+the details screen closes. See [app lock](../app-lock/architecture.md).
 
 ## Errors and refusals
 
 | Condition | Result |
 |-----------|--------|
 | Missing params, `credential`, `credential_id`, or any of `name` / `account_name` / `secret` | `INVALID_PARAMS` |
-| `local.oathGenerate` for an unknown id (`NoSuchElementException`) | `INVALID_PARAMS` ("Credential not found") |
-| Bad type, missing or invalid Base32 secret, other import failure | `INTERNAL_ERROR` ("Failed to add: ...") |
+| `local.oathGenerate` for an unknown id | `INVALID_PARAMS` ("Credential not found: ...") |
+| `local.oathGenerate` with the HOTP counter at its maximum | `OPERATION_DENIED` ("HOTP counter exhausted") |
+| `local.oathAdd` with a field the import refuses | `INVALID_PARAMS` ("Invalid credential: ...") |
 | `local.oathRemove` for an unknown id | Success, `deleted: false`; nothing is audited |
-| List, generate or remove failure | `INTERNAL_ERROR` |
+| Any other list, generate, add or remove failure | `INTERNAL_ERROR` |
+| The app is sealed | `OPERATION_DENIED` ("App is sealed") |
+| `local.oathList` or `local.oathGenerate` while the app is locked, unless the policy allows requests while locked | `OPERATION_DENIED` ("phone app is locked") |
+| The desktop is not paired, the paired-device store cannot be read, or the phone's settings for that desktop require a current attestation for key use (`requireAttestationForKeyUse`) and it has none | `DEVICE_ATTESTATION_REQUIRED` |
+| Trusted computing requires onboarding and the desktop has not completed it | `DEVICE_ATTESTATION_REQUIRED` |
 
-The `local.oath*` handlers do not check a PIN or prompt the user. Secrets are
+The lock does not refuse `local.oathAdd` or `local.oathRemove`. The
+`local.oath*` handlers do not check a PIN or prompt the user. Secrets are
 never returned by `local.oathList`; `local.syncOATH` does return decrypted
-secrets (see its handler documentation).
+secrets (see [store sync](../store-sync/architecture.md)).
 
 ## Tests
 
-- Unit (`app/src/test`): `OathEngineTest`, `OathEngineRfcVectorTest` (RFC 4226 / RFC 6238 vectors, the basis for codes matching the desktop's), `OathCredentialEntityTest`, `OathLabelTest`, `OathManualEntryUriTest`, `OathRepositoryImportPathTest`, `OathAddHandlerTest`, `PinOathHandlerErrorsTest`, `RemoteOathClientTest`, `OathAdapterTest`, `OathAdapterLayoutTest` (320dp row at font scale 1 and 2), `OathCodeClipboardTest`, `SensitiveClipboardTest`, `OathChokePointsTest`, `OathListMenuTest`, `OathCredentialDetailViewModelTest`, `OathDesktopActionsTest`.
+- Unit (`app/src/test`), engine and storage: `OathEngineTest`, `OathEngineRfcVectorTest` (RFC 4226 / RFC 6238 vectors, the basis for codes matching the desktop's), `OathCredentialEntityTest`, `OathLabelTest`, `OathManualEntryUriTest`, `OathRepositoryImportPathTest`, `OathRepositoryAuditTest`, `OathRepositoryHardeningTest`, `OathHotpConcurrentCopyTest`, `OathHotpCounterRaceTest`, `OathSecretManagerFirstCreationTest`.
+- Unit, wire: `OathAddHandlerTest`, `OathHandlerWireTest`, `OathDesktopAuditTest`, `PinOathHandlerErrorsTest`, `RemoteOathClientTest`, `SyncEngineMergeOathTest`.
+- Unit, screens: `OathAdapterTest`, `OathAdapterLayoutTest` (280dp and 411dp rows at font scale 1 and 2), `OathScreensLayoutTest` (320dp screen), `OathCodeClipboardTest`, `OathPhoneCopyAuditTest`, `SensitiveClipboardTest`, `ClipboardFocusRetryTest`, `OathChokePointsTest`, `OathListMenuTest`, `OathCredentialDetailViewModelTest`, `OathDesktopActionsTest`, `DesktopCodeDeadlineTest`.
 - Instrumented (`app/src/androidTest`): `OathRepositoryTest`, `OathSecretManagerTest`, `OathImportIntegrityTest`, `OathActivityUiTest`, `OathCredentialDetailActivityTest`, `OathFlowTest`, `OathManualEntryFlowTest`, `AddOathDialogFlowTest`.
 
 ## Related features
@@ -197,5 +241,7 @@ secrets (see its handler documentation).
 - [PIN](../pin/architecture.md)
 - [PIV](../piv/architecture.md)
 - [Audit log](../audit-log/architecture.md)
+- [App lock](../app-lock/architecture.md)
+- [Device attestation](../device-attestation/architecture.md)
 - [Store sync](../store-sync/architecture.md): `local.syncOATH`.
 - [Noise pairing](../noise-pairing/architecture.md): the channel synced and copied secrets cross.

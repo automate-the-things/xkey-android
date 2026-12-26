@@ -38,7 +38,7 @@ import org.robolectric.annotation.Config
  * scanner reading: the next frame with the right code is decoded and returned.
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(application = Application::class, sdk = [34])
+@Config(application = Application::class, sdk = [36])
 class QrScannerRejectedCodeTest {
 
     /** Stands in for the camera: delivers one frame per [show], decoded to the value given. */

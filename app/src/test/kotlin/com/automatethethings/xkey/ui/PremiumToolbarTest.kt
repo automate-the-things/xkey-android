@@ -44,7 +44,7 @@ import org.robolectric.annotation.Config
  * overloads, with and without a subtitle, on the primary and the tertiary accent.
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34], application = Application::class)
+@Config(sdk = [36], application = Application::class)
 class PremiumToolbarTest {
 
     /** A themed activity whose root column already holds one view, as a screen's does. */

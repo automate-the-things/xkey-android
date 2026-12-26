@@ -37,7 +37,7 @@ import org.robolectric.annotation.Config
  * flight has called back.
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(application = Application::class, sdk = [34])
+@Config(application = Application::class, sdk = [36])
 class QrCodeScannerHelperLifecycleTest {
     @get:Rule
     val releaseMocks = ReleaseMocks()

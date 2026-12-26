@@ -152,6 +152,7 @@ class AuditLogActivity : AppCompatActivity() {
     private lateinit var keyTypeChipContainer: LinearLayout
     private lateinit var emptyStateContainer: LinearLayout
     private lateinit var summaryCard: MaterialCardView
+    private lateinit var listNotice: StoredListNotice
     private lateinit var adapter: AuditLogAdapter
 
     // Summary card views
@@ -366,6 +367,7 @@ class AuditLogActivity : AppCompatActivity() {
         cardContent.addView(countSection)
         summaryCard.addView(cardContent)
         contentLayout.addView(summaryCard)
+        listNotice = StoredListNotice(contentLayout, summaryCard)
     }
 
     private fun buildSearchBar() {
@@ -766,7 +768,10 @@ class AuditLogActivity : AppCompatActivity() {
     private fun observeAuditLogs() {
         lifecycleScope.launch {
             lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-                auditLogDao.observeAll().collectLatest { entries ->
+                auditLogDao.observeAll().catchUnread("AuditLogActivity") {
+                    listNotice.onReadFailed()
+                }.collectLatest { entries ->
+                    listNotice.onRead()
                     allEntries = entries
                     applyFilters()
                 }
@@ -775,6 +780,9 @@ class AuditLogActivity : AppCompatActivity() {
     }
 
     private fun applyFilters() {
+        // A list never read is not an empty one; the first read applies the filters.
+        if (!listNotice.hasList) return
+
         var filtered = allEntries
 
         filtered = AuditOperationLabels.filterByOperation(filtered, currentOperationFilter)

@@ -71,7 +71,7 @@ import java.util.Base64
  * QR is showing, used to be appended to file B.
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(application = Application::class, sdk = [34])
+@Config(application = Application::class, sdk = [36])
 class CoSignBoundResponseTest {
 
     @get:Rule

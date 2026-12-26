@@ -68,7 +68,7 @@ import org.robolectric.annotation.Config
  * any other caller is refused before anything is signed or generated.
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(application = Application::class, sdk = [34])
+@Config(application = Application::class, sdk = [36])
 class PasskeyCallerOriginTest {
 
     private lateinit var keystoreManager: KeystoreManager
@@ -127,7 +127,7 @@ class PasskeyCallerOriginTest {
 
         assertTrue("got $result", result.exceptionOrNull() is CredentialAssertionException)
         coVerify(exactly = 0) { keystoreManager.signWithoutBiometric(any(), any(), any()) }
-        coVerify(exactly = 0) { keystoreManager.sign(any(), any(), any(), any(), any(), any(), any()) }
+        coVerify(exactly = 0) { keystoreManager.sign(any(), any(), any(), any(), any(), any(), any(), any()) }
     }
 
     @Test

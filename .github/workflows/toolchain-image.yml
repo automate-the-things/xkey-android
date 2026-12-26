@@ -1,4 +1,11 @@
-# toolchain-image: v2 (ci-template v1.81, 2026-12-04, Tenant Agent order
+# toolchain-image: v2.2 -- a push to main that changes documentation only
+# starts no run: it changes no image input.
+# v2.1: the image's final stage carries no npm unless a job step runs npm.
+# npm bundles its own node-tar, whose fixed HIGH findings fail the trivy scan
+# with no npm release to move to. A scanner finding is fixed or the scan
+# fails: never a .trivyignore entry, never a tar swapped inside npm's
+# vendored tree.
+# v2 (ci-template v1.81, 2026-12-04, Tenant Agent order
 # 12:40Z): every publish run on main calls failure-issue.yml v1 from the new
 # `failure-issue` job: a failed publish opens or updates the workflow's ONE
 # issue, labelled `main-fix` and `task:ready`, on the milestone "Dev
@@ -36,6 +43,10 @@ name: Toolchain image
 on:
   push:
     branches: [main]
+    # A push that changes documentation only starts no run. The same rule as
+    # ci.yml's DOCS_ONLY_PATTERN; scripts/testdata/ci-docs-push-tests.py
+    # compares the two.
+    paths-ignore: ['**.md', 'docs/**']
   workflow_dispatch:
 
 concurrency:
@@ -72,11 +83,19 @@ jobs:
       - name: Publish the toolchain image when ghcr.io lacks its hash
         env:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EXPECTED_REPOSITORY: ${{ github.repository_owner }}/${{ github.event.repository.name }}
           IMAGE_ID_DIR: ${{ runner.temp }}/image-ids
           DEVCACHE_APT_PROXY: ${{ runner.environment == 'self-hosted' && secrets.DEVCACHE_APT_PROXY || '' }}
           DEVCACHE_GOPROXY: ${{ runner.environment == 'self-hosted' && secrets.DEVCACHE_GOPROXY || '' }}
           DEVCACHE_NPM_REGISTRY: ${{ runner.environment == 'self-hosted' && secrets.DEVCACHE_NPM_REGISTRY || '' }}
-        run: scripts/ci-image-cache.sh publish
+        shell: bash
+        run: |
+          # The cache script derives ghcr.io/<owner>/<repo>/toolchain from this value.
+          if [[ ! "$EXPECTED_REPOSITORY" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ || "$GITHUB_REPOSITORY" != "$EXPECTED_REPOSITORY" ]]; then
+            echo "GHCR namespace mismatch for $GITHUB_REPOSITORY (expected $EXPECTED_REPOSITORY)" >&2
+            exit 1
+          fi
+          scripts/ci-image-cache.sh publish
 
       - name: Tear down
         if: always()

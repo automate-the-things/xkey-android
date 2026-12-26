@@ -46,7 +46,7 @@ import java.io.InputStream
  * audited and whether a later event retries it is being changed elsewhere.
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(application = Application::class, sdk = [34])
+@Config(application = Application::class, sdk = [36])
 class MediaSigningServiceFailureTest {
 
     @get:Rule

@@ -1,0 +1,9 @@
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "error": {
+    "code": -32010,
+    "message": "the TPM has no endorsement key certificate"
+  },
+  "generation": 1
+}

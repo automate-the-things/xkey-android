@@ -34,8 +34,7 @@ import androidx.biometric.BiometricManager
 import com.automatethethings.xkey.auth.BiometricActivityLauncher
 import com.automatethethings.xkey.auth.BiometricNotificationHelper
 import com.automatethethings.xkey.ble.LifecycleGeneration
-import com.automatethethings.xkey.crypto.AppSealKeyring
-import com.automatethethings.xkey.lock.AppSeal
+import com.automatethethings.xkey.lock.appSealed
 import com.automatethethings.xkey.crypto.BiometricException
 import com.automatethethings.xkey.crypto.BiometricLockoutException
 import com.automatethethings.xkey.crypto.UserCancelledException
@@ -77,12 +76,12 @@ class FidoGattServer(
      * The authenticator behind the seal: while the app is sealed each CTAP
      * request is answered CTAP2_ERR_OPERATION_DENIED and never reaches it,
      * so no prompt is shown and no user-presence keepalive is sent. An
-     * elapsed seal timeout seals first ([AppSeal.sealedForRequest]).
+     * elapsed seal timeout seals first ([appSealed]).
      */
     private val handler: FidoMessageHandler = handler.let { authenticator ->
         object : FidoMessageHandler {
             override suspend fun handle(request: ByteArray, onUserActionNeeded: () -> Unit): ByteArray =
-                if (AppSealKeyring.installed() != null && AppSeal.sealedForRequest()) {
+                if (appSealed()) {
                     byteArrayOf(Ctap2.ERR_OPERATION_DENIED.toByte())
                 } else {
                     authenticator.handle(request, onUserActionNeeded)

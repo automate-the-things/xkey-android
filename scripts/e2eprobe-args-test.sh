@@ -16,6 +16,11 @@ ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 HELPER="${ROOT}/scripts/e2eprobe-args.sh"
 T=$(mktemp -d)
 trap 'rm -rf "${T}"' EXIT
+# The scripts under test cd -P and log the physical working directory; a
+# TMPDIR reached through a symlink would leave that link in T and every path
+# assertion would compare two spellings of one directory. Use T's physical
+# path throughout.
+T=$(cd -P "${T}" && pwd)
 FAILED=0
 CHECKS=0
 
@@ -85,6 +90,230 @@ func main() {
 	fmt.Println(os.Args[1]) // pass --enable-tcp later: "enable-tcp"
 }'
 
+# The released desktop's spelling: the flag's name is a constant of another package.
+CONST_MAIN='package main
+
+import (
+	"flag"
+	"fmt"
+	"os"
+
+	"example.com/go-xkey/internal/tcpoptin"
+)
+
+func main() {
+	fs := flag.NewFlagSet("e2eprobe", flag.ExitOnError)
+	enableTCP := fs.Bool(tcpoptin.FlagName, false, "allow the TCP transport")
+	_ = fs.Parse(os.Args[1:])
+	fmt.Println(*enableTCP, fs.Arg(0))
+}'
+
+# optin <name> <tcpoptin.go body>: adds internal/tcpoptin/tcpoptin.go to a tree.
+optin() {
+	mkdir -p "${T}/$1/internal/tcpoptin"
+	printf '%s\n' "$2" > "${T}/$1/internal/tcpoptin/tcpoptin.go"
+}
+
+OPTIN='// Package tcpoptin holds the TCP opt-in.
+package tcpoptin
+
+// FlagName is the flag that allows TCP.
+const FlagName = "enable-tcp"'
+
+tree const "${CONST_MAIN}"
+optin const "${OPTIN}"
+
+tree constgroup "${CONST_MAIN}"
+optin constgroup 'package tcpoptin
+
+const (
+	EnvName         = "EXAMPLE_ENABLE_TCP"
+	FlagName string = "enable-tcp" // the flag
+)'
+
+# The constant is defined, but main.go names it only in comments.
+tree constcomment 'package main
+
+import (
+	"fmt"
+	"os"
+)
+
+// A later version registers tcpoptin.FlagName.
+/*
+	fs.Bool(tcpoptin.FlagName, false, "")
+	fs.Bool("enable-tcp", false, "")
+*/
+func main() {
+	/* tcpoptin.FlagName */
+	fmt.Println(os.Args[1]) // tcpoptin.FlagName
+}'
+optin constcomment "${OPTIN}"
+
+# main.go uses another constant whose name starts the same.
+tree constother "${CONST_MAIN//tcpoptin.FlagName/tcpoptin.FlagNameOld}"
+optin constother "${OPTIN}"
+
+tree constnofile "${CONST_MAIN}"
+
+tree constvalue "${CONST_MAIN}"
+optin constvalue 'package tcpoptin
+
+// FlagName was "enable-tcp"; const FlagName = "enable-tcp"
+/*
+const FlagName = "enable-tcp"
+*/
+const FlagName = "allow-tcp"
+
+const OldFlagName = "enable-tcp"'
+
+# probe <name> <statements>: a desktop checkout whose main has these statements.
+probe() {
+	tree "$1" "package main
+
+func main() {
+$2
+}"
+}
+
+# A comment after a literal is still a comment.
+probe strblock '	x := "a" /* "enable-tcp" */'
+probe strblocklater '	x := "a" /* opened here
+	flag.Bool("enable-tcp", false, "")
+	*/'
+probe strescape '	x := "a\"" /* "enable-tcp" */'
+probe strrune "	x := '\"' /* \"enable-tcp\" */"
+probe strraw '	x := `a\` /* "enable-tcp" */'
+# The flag's name inside a multi-line string defines nothing.
+probe rawlines '	usage := `the flag is
+	"enable-tcp"
+	`'
+tree stroptin "${CONST_MAIN}"
+optin stroptin 'package tcpoptin
+
+const EnvName = "EXAMPLE" /*
+const FlagName = "enable-tcp"
+*/'
+
+# A comment marker inside a literal starts no comment.
+probe slashstar '	p := "/*"
+	flag.Bool("enable-tcp", false, "")'
+probe rawslashstar '	p := `paths:
+	/*`
+	flag.Bool("enable-tcp", false, "")'
+probe slashslash '	u := "http://host"; flag.Bool("enable-tcp", false, "")'
+probe rawclose '	p := `a
+	//` + "b"; flag.Bool("enable-tcp", false, "")'
+
+# Only a whole literal is the flag's name, and the constant counts only as code.
+HELP='	usage := `See https://example.org for "enable-tcp" support`'
+probe rawhelp "${HELP}"
+probe escquoted '	usage := "say \"enable-tcp\" here"'
+tree strconst "${CONST_MAIN//tcpoptin.FlagName, false/\"see tcpoptin.FlagName\", false}"
+optin strconst "${OPTIN}"
+tree rawvalue "${CONST_MAIN}"
+optin rawvalue 'package tcpoptin
+
+const FlagName = `the flag is "enable-tcp"`'
+probe helpthenflag "${HELP}
+	flag.Bool(\"enable-tcp\", false, usage)"
+probe helpsameline "${HELP}"'; flag.Bool("enable-tcp", false, usage)'
+probe rawflag '	flag.Bool(`enable-tcp`, false, "")'
+tree rawconst "${CONST_MAIN}"
+optin rawconst 'package tcpoptin
+
+const FlagName = `enable-tcp`'
+
+# Only the name argument of a flag registration defines the flag. alone and
+# flagged add a probe to the list of those that get the address alone, or the
+# flag before it; the (o) checks run both lists.
+PROBE_ALONE=()
+PROBE_FLAG=()
+alone() {
+	probe "$1" "$2"
+	PROBE_ALONE+=("$1")
+}
+flagged() {
+	probe "$1" "$2"
+	PROBE_FLAG+=("$1")
+}
+
+# The literal is another argument of a registration, or of another call.
+alone usageraw '	flag.Bool("allow-tcp", false, `enable-tcp`)'
+alone usagequoted '	flag.Bool("allow-tcp", false, "enable-tcp")'
+alone defaultvalue '	flag.String("mode", "enable-tcp", "")'
+alone usageboolvar '	fs.BoolVar(&x, "allow-tcp", false, "enable-tcp")'
+alone usageboolp '	pflag.BoolP("allow-tcp", "t", false, "enable-tcp")'
+alone usageboolvarp '	pflag.BoolVarP(&x, "allow-tcp", "t", false, "enable-tcp")'
+alone usagevar '	flag.Var(&x, "allow-tcp", "enable-tcp")'
+alone usageoptin '	flag.Bool("allow-tcp", false, tcpoptin.FlagName)'
+optin usageoptin "${OPTIN}"
+alone unusedconst '	const name = "enable-tcp"
+	flag.Bool("allow-tcp", false, name)'
+alone slogbool '	slog.Bool("enable-tcp", v)'
+alone lookup '	fs.Lookup("enable-tcp")'
+alone stringflag '	flag.String("enable-tcp", "", "")'
+# The name argument is not one of the accepted forms.
+alone nameexpr '	flag.Bool("enable-tcp" + suffix, false, "")'
+alone ownhelper '	addBool("enable-tcp", false, "")
+	fs.MyBool("enable-tcp", false, "")'
+alone otherident '	name := "enable-tcp"
+	flag.Bool(name2, false, name)'
+alone assigned '	name = "enable-tcp"
+	flag.Bool(name, false, "")'
+# The blank identifier names no flag, whatever its value.
+alone blankconst '	const _ = "enable-tcp"
+	flag.Bool("allow-tcp", false, "")'
+
+flagged regbool '	flag.Bool("enable-tcp", false, "")'
+flagged regboolp '	pflag.BoolP("enable-tcp", "t", false, "")'
+flagged regboolfunc '	flag.BoolFunc("enable-tcp", "", func(string) error { return nil })'
+flagged regboolfuncp '	pflag.BoolFuncP("enable-tcp", "t", "", func(string) error { return nil })'
+flagged regboolvar '	flag.BoolVar(&x, "enable-tcp", false, "")'
+flagged regboolvarp '	pflag.BoolVarP(&x, "enable-tcp", "t", false, "")'
+flagged regvar '	flag.Var(&x, "enable-tcp", "")'
+flagged regvarp '	pflag.VarP(&x, "enable-tcp", "t", "")'
+flagged regraw '	flag.BoolVar(&x, `enable-tcp`, false, "")'
+flagged reglines '	fs.BoolVar(
+		&x, // where it goes, "first"
+		"enable-tcp", /* the name, (whole) */
+		false,
+		"allow TCP (not USB), as in f(a, b",
+	)'
+flagged regnested '	fs.BoolVar(ptr(m[key(a, b)], T{1, 2}), "enable-tcp", false, "")'
+flagged reginner '	use(1, flag.Bool("enable-tcp", false, ""))'
+flagged regcobra '	cmd.Flags().BoolVarP(&x, "enable-tcp", "t", false, "")'
+flagged regdot '	x := Bool("enable-tcp", false, "")'
+flagged regoptin '	fs.BoolVar(&x, tcpoptin.FlagName, false, "")'
+optin regoptin "${OPTIN}"
+flagged regconst '	const name = "enable-tcp"
+	flag.Bool(name, false, "")'
+flagged regconsttyped '	const name string = "enable-tcp"
+	flag.Bool(name, false, "")'
+flagged regconstgroup '	const (
+		other = "allow-tcp"
+		name  = "enable-tcp" // the flag
+	)
+	flag.Bool(name, false, "")'
+flagged regvardecl '	var name = "enable-tcp"
+	flag.Bool(name, false, "")'
+flagged regvartyped '	var name string = "enable-tcp"
+	flag.Bool(name, false, "")'
+flagged regshort '	name := "enable-tcp"
+	flag.Bool(name, false, "")'
+flagged regshortsameline '	name := `enable-tcp`; flag.Bool(name, false, "")'
+flagged regafterhelp '	flag.Bool("allow-tcp", false, "enable-tcp")
+	flag.Bool("enable-tcp", false, "")'
+# A package constant may stand after its use.
+tree regconstlater 'package main
+
+func main() {
+	flag.Bool(flagName, false, "")
+}
+
+const flagName = "enable-tcp"'
+PROBE_FLAG+=(regconstlater)
+
 mkdir -p "${T}/nomain/cmd/e2eprobe"
 
 # run <dir> <addr>: the helper; sets RC, OUT and ERR.
@@ -111,6 +340,52 @@ check "(c) old probe: the address passed through" eq "${RC}/${OUT}" "0/localhost
 
 run "${T}/comment" localhost:8444
 check "(d) enable-tcp only in comments: no flag" eq "${RC}/${OUT}" "0/localhost:8444"
+
+for name in const constgroup; do
+	run "${T}/${name}" localhost:9000
+	check "(l) ${name}: the flag before the address" eq "${RC}/${OUT}" "0/--enable-tcp localhost:9000"
+	check "(l) ${name}: nothing on stderr" eq "${ERR}" ""
+done
+for name in constcomment constother; do
+	run "${T}/${name}" localhost:8444
+	check "(l) ${name}: the address alone" eq "${RC}/${OUT}" "0/localhost:8444"
+	check "(l) ${name}: nothing on stderr" eq "${ERR}" ""
+done
+for name in constnofile constvalue; do
+	run "${T}/${name}" localhost:8444
+	check "(l) ${name}: the address alone" eq "${RC}/${OUT}" "0/localhost:8444"
+	check "(l) ${name}: one stderr line" eq "$(printf '%s\n' "${ERR}" | wc -l)" 1
+	check "(l) ${name}: names the constant's file" has "${ERR}" "${T}/${name}/internal/tcpoptin/tcpoptin.go"
+done
+
+for name in strblock strblocklater strescape strrune strraw rawlines stroptin; do
+	run "${T}/${name}" localhost:8444
+	check "(m) ${name}: the address alone" eq "${RC}/${OUT}" "0/localhost:8444"
+done
+for name in slashstar rawslashstar slashslash rawclose; do
+	run "${T}/${name}" localhost:8444
+	check "(m) ${name}: the flag before the address" eq "${RC}/${OUT}" "0/--enable-tcp localhost:8444"
+done
+
+for name in rawhelp escquoted strconst rawvalue; do
+	run "${T}/${name}" localhost:8444
+	check "(n) ${name}: the address alone" eq "${RC}/${OUT}" "0/localhost:8444"
+done
+for name in helpthenflag helpsameline rawflag rawconst; do
+	run "${T}/${name}" localhost:8444
+	check "(n) ${name}: the flag before the address" eq "${RC}/${OUT}" "0/--enable-tcp localhost:8444"
+done
+
+for name in "${PROBE_ALONE[@]}"; do
+	run "${T}/${name}" localhost:8444
+	check "(o) ${name}: the address alone" eq "${RC}/${OUT}" "0/localhost:8444"
+	check "(o) ${name}: nothing on stderr" eq "${ERR}" ""
+done
+for name in "${PROBE_FLAG[@]}"; do
+	run "${T}/${name}" localhost:8444
+	check "(o) ${name}: the flag before the address" eq "${RC}/${OUT}" "0/--enable-tcp localhost:8444"
+	check "(o) ${name}: nothing on stderr" eq "${ERR}" ""
+done
 
 run "${T}/absent" localhost:8444
 check "(e) missing directory: the address alone" eq "${RC}/${OUT}" "0/localhost:8444"
@@ -195,7 +470,7 @@ check "(f) dev-interactive.sh: the helper is called on \$GOXKMS" \
 check "(f) dev-interactive.sh: the probe runs with the helper's arguments" \
 	has "${DEV}" '/tmp/xkey-e2eprobe "${PROBE_ARGS[@]}"'
 check "(f) dev-interactive.sh: the closing hint uses the helper's arguments" \
-	has "${DEV}" 'Scripted full-flow probe : cd $GOXKMS_Q && go run ./cmd/e2eprobe ${PROBE_ARGS[*]}'
+	has "${DEV}" 'Scripted full-flow probe : cd -P $GOXKMS_Q && go run ./cmd/e2eprobe ${PROBE_ARGS[*]}'
 
 n=0 layout_at=0 build_at=0 go_cmds='' outside=''
 go_pkg_re='go (build|run) [^.]*(\./[^ )]*)'
@@ -293,7 +568,7 @@ check "(i) dev-interactive.sh, GOXKMS with spaces: runs" eq "${RC}" 0
 check "(i) dev-interactive.sh, GOXKMS with spaces: the probe builds in GOXKMS" \
 	eq "${GOCALLS}" "${SPACED}|build -o /tmp/xkey-e2eprobe ./cmd/e2eprobe"
 check "(i) dev-interactive.sh, GOXKMS with spaces: the pairing hint escapes the path" \
-	eq "${PAIR_HINT}" "cd $(printf '%q' "${SPACED}") && go run ./cmd/xkey device pair"
+	eq "${PAIR_HINT}" "cd -P $(printf '%q' "${SPACED}") && go run ./cmd/xkey device pair"
 check "(i) dev-interactive.sh, GOXKMS with spaces: the pasted pairing hint runs ./cmd/xkey in GOXKMS" \
 	eq "$(paste_hint "${PAIR_HINT}")" "${SPACED}|run ./cmd/xkey device pair"
 check "(i) dev-interactive.sh, GOXKMS with spaces: the pasted probe hint runs the probe in GOXKMS" \
@@ -307,7 +582,7 @@ check "(i) dev-interactive.sh, default checkout: runs" eq "${RC}" 0
 check "(i) dev-interactive.sh, default checkout: the probe builds in ~/sources/go-xkey" \
 	eq "${GOCALLS}" "${DEFAULT}|build -o /tmp/xkey-e2eprobe ./cmd/e2eprobe"
 check "(i) dev-interactive.sh, default checkout: the pairing hint runs ./cmd/xkey there" \
-	eq "${PAIR_HINT}" "cd ${DEFAULT} && go run ./cmd/xkey device pair"
+	eq "${PAIR_HINT}" "cd -P $(printf '%q' "${DEFAULT}") && go run ./cmd/xkey device pair"
 check "(i) dev-interactive.sh, default checkout: the pasted pairing hint runs in it" \
 	eq "$(paste_hint "${PAIR_HINT}")" "${DEFAULT}|run ./cmd/xkey device pair"
 
@@ -317,6 +592,27 @@ check "(i) dev-interactive.sh, no default checkout: fails" eq "${RC}" 1
 check "(i) dev-interactive.sh, no default checkout: names the default path" \
 	has "${ERR}" "${T}/home-empty/sources/go-xkey/go.mod is missing"
 check "(i) dev-interactive.sh, no default checkout: builds nothing" eq "${GOCALLS}" ""
+
+# A relative GOXKMS through a symlink followed by '..', run from a work
+# directory: the check and the helper resolve link/.. through the filesystem,
+# so the build and both pasted hints must run in that tree, not in the
+# checkout beside 'link' that a logical cd would reach. All of it is under T.
+DEV_W="${T}/devrel/work"
+goxkey_tree "${DEV_W}/go-xkey"
+goxkey_tree "${T}/devrel/elsewhere/go-xkey"
+mkdir -p "${T}/devrel/elsewhere/sub"
+ln -s "${T}/devrel/elsewhere/sub" "${DEV_W}/link"
+DEV_CHECKED="$(cd -P "${T}" && pwd)/devrel/elsewhere/go-xkey"
+cd "${DEV_W}"
+dev "${T}/home-empty" GOXKMS=link/../go-xkey
+cd - > /dev/null
+check "(i) dev-interactive.sh, GOXKMS link/../go-xkey: runs" eq "${RC}" 0
+check "(i) dev-interactive.sh, GOXKMS link/../go-xkey: the probe builds in the checked tree" \
+	eq "${GOCALLS}" "${DEV_CHECKED}|build -o /tmp/xkey-e2eprobe ./cmd/e2eprobe"
+check "(i) dev-interactive.sh, GOXKMS link/../go-xkey: the pasted pairing hint runs in the checked tree" \
+	eq "$(paste_hint "${PAIR_HINT}")" "${DEV_CHECKED}|run ./cmd/xkey device pair"
+check "(i) dev-interactive.sh, GOXKMS link/../go-xkey: the pasted probe hint runs in the checked tree" \
+	eq "$(paste_hint "${PROBE_HINT}")" "${DEV_CHECKED}|run ./cmd/e2eprobe localhost:8444"
 
 # ---- (j) the Makefile's goxkey-layout and e2e-setup hint, run offline ----
 # mk <home> [NAME=VALUE...] -- <make args>: make in ROOT with HOME=<home> and
@@ -357,7 +653,10 @@ printf '#!/usr/bin/env bash\necho "gradle $*" >> "%s"\n' "${CALLS}" > "${STUB}/g
 printf '#!/usr/bin/env bash\necho "adb $*" >> "%s"\n[ "$1" != devices ] || printf "List of devices attached\\nemulator-5554\\tdevice\\n"\n' \
 	"${CALLS}" > "${STUB}/adb"
 chmod +x "${STUB}/gradlew" "${STUB}/adb"
-STUBS=(ADB="${STUB}/adb" GRADLEW="${STUB}/gradlew")
+# Make expands ADB and GRADLEW unquoted in its recipes, so quote the stub paths
+# for the recipe shell: T may hold a space (a symlinked TMPDIR resolved to its
+# physical path).
+STUBS=(ADB="$(printf '%q' "${STUB}/adb")" GRADLEW="$(printf '%q' "${STUB}/gradlew")")
 # setup <home> [NAME=VALUE...] -- <make args>: mk with the stubs; sets CALLED.
 setup() {
 	rm -f "${CALLS}"
@@ -373,15 +672,28 @@ setup() {
 	CALLED=''
 	[ ! -f "${CALLS}" ] || CALLED=$(< "${CALLS}")
 }
+# mk_probe_hint: the probe command e2e-setup printed in OUT, as pasted.
+mk_probe_hint() {
+	local line
+	while IFS= read -r line; do
+		[[ ${line} != *cmd/e2eprobe* ]] || printf '%s' "${line#  }"
+	done <<< "${OUT}"
+}
 
 setup "${T}/home" -- e2e-setup
 check "(j) make e2e-setup, default checkout: runs" eq "${RC}" 0
 check "(j) make e2e-setup, default checkout: the probe hint cds to ~/sources/go-xkey" \
-	has "${OUT}" "cd ${DEFAULT} && go run ./cmd/e2eprobe"
+	has "${OUT}" "cd -P $(printf '%q' "${DEFAULT}") && go run ./cmd/e2eprobe"
 setup "${T}/home-empty" GOXKMS="${SPACED}" -- e2e-setup
 check "(j) make e2e-setup, exported GOXKMS: runs" eq "${RC}" 0
 check "(j) make e2e-setup, exported GOXKMS: the probe hint cds to it" \
-	has "${OUT}" "cd ${SPACED} && go run ./cmd/e2eprobe"
+	has "${OUT}" "cd -P $(printf '%q' "${SPACED}") && go run ./cmd/e2eprobe"
+check "(j) make e2e-setup, exported GOXKMS: the pasted probe hint runs the probe in it" \
+	eq "$(paste_hint "$(mk_probe_hint)")" "${SPACED}|run ./cmd/e2eprobe localhost:8444"
+setup "${T}/home-empty" -- GOXKMS="${SPACED}" e2e-setup
+check "(j) make e2e-setup, command-line GOXKMS: runs" eq "${RC}" 0
+check "(j) make e2e-setup, command-line GOXKMS: the pasted probe hint runs the probe in it" \
+	eq "$(paste_hint "$(mk_probe_hint)")" "${SPACED}|run ./cmd/e2eprobe localhost:8444"
 check "(j) make e2e-setup, exported GOXKMS: the helper reads it" \
 	has "${OUT}" "go run ./cmd/e2eprobe $("${HELPER}" "${SPACED}" localhost:8444)"
 check "(j) make e2e-setup, exported GOXKMS: sets up the device" \
@@ -397,9 +709,10 @@ for target in e2e-setup e2e-setup-usb; do
 	check "(k) ${target}, MAKEFLAGS=-j8, no default checkout: neither Gradle nor adb runs" eq "${CALLED}" ''
 done
 
-# A checkout whose name holds a double quote and shell substitutions: the check
-# gets it as one argument and nothing in it runs.
-ODD="${T}/odd/q\"uote \$(touch ${T}/pwned) \`touch ${T}/pwned2\`/go-xkey"
+# A checkout whose name holds a double quote, a literal $$ and shell
+# substitutions: the check gets it as one argument, nothing in it runs, and
+# make keeps the $$ (a make command-line value too) rather than collapsing it.
+ODD="${T}/odd/q\"uote d\$\$ \$(touch ${T}/pwned) \`touch ${T}/pwned2\`/go-xkey"
 goxkey_tree "${ODD}"
 mk "${T}/home-empty" GOXKMS="${ODD}" -- goxkey-layout
 check "(k) make goxkey-layout, quote and \$(...) in GOXKMS: passes" eq "${RC}" 0
@@ -409,6 +722,95 @@ setup "${T}/home-empty" GOXKMS="${ODD}" -- e2e-setup-usb
 check "(k) make e2e-setup-usb, quote and \$(...) in GOXKMS: runs" eq "${RC}" 0
 check "(k) make e2e-setup-usb, quote and \$(...) in GOXKMS: runs nothing" \
 	eq "$([ -e "${T}/pwned" ] || [ -e "${T}/pwned2" ] && echo ran)" ''
+setup "${T}/home-empty" GOXKMS="${ODD}" -- e2e-setup
+check "(k) make e2e-setup, quote and \$(...) in GOXKMS: runs" eq "${RC}" 0
+check "(k) make e2e-setup, quote and \$(...) in GOXKMS: the pasted probe hint runs the probe in it" \
+	eq "$(paste_hint "$(mk_probe_hint)")" "${ODD}|run ./cmd/e2eprobe localhost:8444"
+check "(k) make e2e-setup, quote and \$(...) in GOXKMS: the hint and its paste run nothing else" \
+	eq "$([ -e "${T}/pwned" ] || [ -e "${T}/pwned2" ] && echo ran)" ''
+# The same path as a make command-line argument: make keeps it literal.
+mk "${T}/home-empty" -- GOXKMS="${ODD}" goxkey-layout
+check "(k) make goxkey-layout GOXKMS=<quote and \$(...)>: passes" eq "${RC}" 0
+check "(k) make goxkey-layout GOXKMS=<quote and \$(...)>: runs nothing" \
+	eq "$([ -e "${T}/pwned" ] || [ -e "${T}/pwned2" ] && echo ran)" ''
+setup "${T}/home-empty" -- GOXKMS="${ODD}" e2e-setup
+check "(k) make e2e-setup GOXKMS=<quote and \$(...)>: runs" eq "${RC}" 0
+check "(k) make e2e-setup GOXKMS=<quote and \$(...)>: the pasted probe hint runs the probe in it" \
+	eq "$(paste_hint "$(mk_probe_hint)")" "${ODD}|run ./cmd/e2eprobe localhost:8444"
+check "(k) make e2e-setup GOXKMS=<quote and \$(...)>: runs nothing" \
+	eq "$([ -e "${T}/pwned" ] || [ -e "${T}/pwned2" ] && echo ran)" ''
+mk "${T}/home-empty" -- GOXKMS="${T}/dollar/\$(HOME)" goxkey-layout
+check "(k) make goxkey-layout GOXKMS=<\$(HOME)>: checks the literal path" \
+	has "${ERR}" "${T}/dollar/\$(HOME)/go.mod is missing"
+# A relative checkout resolves from make's directory (ROOT): the printed probe
+# command anchors it there, so the paste neither reads a leading '-' as a cd
+# option nor follows CDPATH to a decoy checkout of the same relative name.
+# mktemp makes each top directory fresh for this run, so the cleanup removes
+# only what this run created, never existing work at a guessed name.
+REL_TOPS=()
+rm_rel_tops() {
+	local top
+	for top in "${REL_TOPS[@]}"; do
+		rm -rf "${ROOT:?}/${top:?}"
+	done
+	REL_TOPS=()
+}
+trap 'rm -rf "${T}"; rm_rel_tops' EXIT
+for prefix in -xk-e2e-rel xk-e2e-rel; do
+	top=$(mktemp -d "${ROOT}/${prefix}.XXXXXX") || exit 1
+	REL_TOPS+=("${top##*/}")
+done
+ROOT_P=$(cd "${ROOT}" && pwd -P)
+for rel in "${REL_TOPS[0]}/work trees/go-xkey" "${REL_TOPS[1]}/go-xkey"; do
+	goxkey_tree "${ROOT}/${rel}"
+	goxkey_tree "${T}/decoy/${rel}"
+	setup "${T}/home-empty" GOXKMS="${rel}" -- e2e-setup
+	check "(k) make e2e-setup, relative GOXKMS ${rel}: runs" eq "${RC}" 0
+	check "(k) make e2e-setup, relative GOXKMS ${rel}: the probe hint cds to the absolute checkout" \
+		has "${OUT}" "cd -P $(printf '%q' "${ROOT_P}/${rel}") && go run ./cmd/e2eprobe"
+	check "(k) make e2e-setup, relative GOXKMS ${rel}: the pasted probe hint, CDPATH set, runs the probe in it" \
+		eq "$(CDPATH="${T}/decoy" paste_hint "$(mk_probe_hint)")" "${ROOT_P}/${rel}|run ./cmd/e2eprobe localhost:8444"
+	setup "${T}/home-empty" -- GOXKMS="${rel}" e2e-setup
+	check "(k) make e2e-setup GOXKMS=${rel}: the pasted probe hint runs the probe in it" \
+		eq "$(paste_hint "$(mk_probe_hint)")" "${ROOT_P}/${rel}|run ./cmd/e2eprobe localhost:8444"
+done
+# A symlink followed by '..': the check and the helper resolve link/.. through
+# the filesystem (to the link target's parent), so the pasted cd -P must run
+# the probe there, not drop 'link' and land in the checkout beside it.
+T_P=$(cd -P "${T}" && pwd)
+goxkey_tree "${T}/elsewhere/go-xkey"
+mkdir -p "${T}/elsewhere/sub"
+ln -s "${T}/elsewhere/sub" "${ROOT}/${REL_TOPS[1]}/link"
+rel="${REL_TOPS[1]}/link/../go-xkey"
+setup "${T}/home-empty" GOXKMS="${rel}" -- e2e-setup
+check "(k) make e2e-setup, relative GOXKMS link/../go-xkey: runs" eq "${RC}" 0
+check "(k) make e2e-setup, relative GOXKMS link/../go-xkey: the probe hint cds physically" \
+	has "${OUT}" "cd -P $(printf '%q' "${ROOT_P}/${rel}") && go run ./cmd/e2eprobe"
+check "(k) make e2e-setup, relative GOXKMS link/../go-xkey: the pasted probe hint runs the probe in the checked tree" \
+	eq "$(paste_hint "$(mk_probe_hint)")" "${T_P}/elsewhere/go-xkey|run ./cmd/e2eprobe localhost:8444"
+# make run from a directory whose name ends in a newline: the anchor keeps the
+# whole name (a bare $(pwd -P) would strip the newline and name another path).
+NL_DIR="${T_P}/nl"$'\n'
+mkdir "${NL_DIR}"
+ln -s "${ROOT}/Makefile" "${ROOT}/scripts" "${NL_DIR}/"
+goxkey_tree "${NL_DIR}/sub/go-xkey"
+ROOT="${NL_DIR}" setup "${T}/home-empty" GOXKMS=sub/go-xkey -- e2e-setup
+check "(k) make e2e-setup from a directory ending in a newline: runs" eq "${RC}" 0
+check "(k) make e2e-setup from a directory ending in a newline: the pasted probe hint runs the probe in it" \
+	eq "$(paste_hint "$(mk_probe_hint)")" "${NL_DIR}/sub/go-xkey|run ./cmd/e2eprobe localhost:8444"
+# Work beside the fixtures under a like name (here made for the check) is
+# not this run's to remove.
+KEEP=$(mktemp -d "${ROOT}/xk-e2e-rel.XXXXXX")
+touch "${KEEP}/work"
+# Save the fixture paths: rm_rel_tops empties REL_TOPS.
+REL_FIXTURES=("${ROOT}/${REL_TOPS[0]}" "${ROOT}/${REL_TOPS[1]}")
+rm_rel_tops
+check "(k) relative GOXKMS fixtures: the cleanup removes both fixture trees" \
+	eq "$([ -e "${REL_FIXTURES[0]}" ] || [ -L "${REL_FIXTURES[0]}" ] || echo 0)|$([ -e "${REL_FIXTURES[1]}" ] || [ -L "${REL_FIXTURES[1]}" ] || echo 1)" "0|1"
+check "(k) relative GOXKMS fixtures: the cleanup leaves other work under a like name" \
+	eq "$([ -e "${KEEP}/work" ] && echo kept)" kept
+rm -rf "${KEEP:?}"
+
 mk "${T}/home-empty" GOXKMS="${T}/odd/q\"uote" -- goxkey-layout
 check "(k) make goxkey-layout, quote in an invalid GOXKMS: names it" \
 	has "${ERR}" "${T}/odd/q\"uote/go.mod is missing"
@@ -475,6 +877,30 @@ check "(g) Makefile: goxkey-layout passes \$GOXKMS as a quoted shell variable" \
 check "(g) Makefile: the probe hint passes \$GOXKMS as a quoted shell variable" \
 	lacks "${probe_hint}" '$(GOXKMS)'
 check "(g) Makefile: lint-gates lists e2eprobe-args-test" has " ${gates#lint-gates:} " " e2eprobe-args-test "
+
+# Run every check once more with TMPDIR reached through a symlink: the
+# scripts under test log physical cd -P paths, so the fixture root must be
+# resolved to its physical path for the (i)/(j)/(k) path checks to hold. The
+# link and its target live under T, so the EXIT trap removes them.
+symlink_tmp_run() {
+	local real link line rc=0
+	# The link name has no space but its target does: the physical T the
+	# nested run resolves holds a space every path it hands make must survive.
+	real=$(mktemp -d "${T}/tmp real.XXXXXX") || return 1
+	link="${T}/tmplink"
+	ln -s "${real}" "${link}" || return 1
+	E2EPROBE_ARGS_SYMLINK_TMP=1 TMPDIR="${link}" bash "${BASH_SOURCE[0]}" \
+		> "${T}/symlink-run" 2>&1 || rc=$?
+	while IFS= read -r line; do
+		case ${line} in
+		'FAIL '*) echo "  symlinked TMPDIR: ${line}" ;;
+		esac
+	done < "${T}/symlink-run"
+	return "${rc}"
+}
+if [ -z "${E2EPROBE_ARGS_SYMLINK_TMP:-}" ]; then
+	check "(i) TMPDIR through a symlink: every check passes" symlink_tmp_run
+fi
 
 if [ "${FAILED}" != 0 ]; then
 	echo "e2eprobe-args-test: FAILED (${FAILED} of ${CHECKS} checks)"

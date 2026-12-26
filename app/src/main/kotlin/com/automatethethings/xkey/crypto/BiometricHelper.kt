@@ -86,6 +86,16 @@ class BiometricHelper(
     }
 
     /**
+     * Whether a prompt can verify the user with the screen lock (PIN, pattern
+     * or password) alone. Android answers this from API 30; below it this is
+     * false.
+     */
+    fun isScreenLockAvailable(): Boolean =
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+            biometricManager.canAuthenticate(BiometricManager.Authenticators.DEVICE_CREDENTIAL) ==
+            BiometricManager.BIOMETRIC_SUCCESS
+
+    /**
      * Get detailed biometric availability status.
      *
      * @return A [BiometricStatus] describing the current biometric state.
@@ -110,7 +120,8 @@ class BiometricHelper(
      *
      * This method shows a biometric prompt and, upon successful authentication,
      * unlocks the provided [CryptoObject] for use. The prompt uses Class 3
-     * (Strong) biometrics only, ensuring FIDO2 compliance.
+     * (Strong) biometrics, ensuring FIDO2 compliance, and the screen lock
+     * only when [allowDeviceCredential] asks for it.
      *
      * This is a suspend function that completes when:
      * - Authentication succeeds (returns normally)
@@ -132,6 +143,11 @@ class BiometricHelper(
      * to post the notification that wakes a locked phone for it.
      *
      * @param onTurn Called with the turn's key just before the prompt shows.
+     * @param allowDeviceCredential Whether the screen lock (PIN, pattern,
+     *   password) is accepted in place of a biometric. It counts from API 30;
+     *   below it the prompt stays biometric only. Ask for it only when the key
+     *   behind [cryptoObject] allows the screen lock: Keystore refuses the
+     *   signature otherwise.
      * @throws BiometricException for other authentication errors, and
      *   [BiometricPrompt.ERROR_TIMEOUT] when the turn never came.
      */
@@ -140,8 +156,9 @@ class BiometricHelper(
         title: String = DEFAULT_TITLE,
         subtitle: String = DEFAULT_SUBTITLE,
         description: String? = null,
-        onTurn: (key: String) -> Unit = {}
-    ) = inTurn(onTurn) { prompt(title, subtitle, description, cryptoObject) }
+        onTurn: (key: String) -> Unit = {},
+        allowDeviceCredential: Boolean = false
+    ) = inTurn(onTurn) { prompt(title, subtitle, description, cryptoObject, allowDeviceCredential) }
 
     /**
      * Authenticate with biometric without a crypto object.
@@ -252,7 +269,10 @@ class BiometricHelper(
             .setTitle(title)
             .setSubtitle(subtitle)
             .setConfirmationRequired(true)
-        val allowCredential = allowDeviceCredential && cryptoObject == null
+        // Android binds a prompt that accepts the screen lock to a
+        // CryptoObject from API 30.
+        val allowCredential = allowDeviceCredential &&
+            (cryptoObject == null || Build.VERSION.SDK_INT >= Build.VERSION_CODES.R)
         promptInfoBuilder.setAllowedAuthenticators(promptAuthenticators(allowCredential))
         if (!allowCredential) {
             // The screen lock draws its own cancel, so a negative button is

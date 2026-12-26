@@ -47,7 +47,7 @@ import org.robolectric.annotation.Config
  * The scanner's own result is stubbed with [QrScanResult.from].
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34], application = Application::class)
+@Config(sdk = [36], application = Application::class)
 class PolicyQrImportTest {
 
     @get:Rule

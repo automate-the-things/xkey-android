@@ -32,6 +32,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import com.automatethethings.xkey.R
+import com.automatethethings.xkey.pin.Argon2MemoryException
 import com.automatethethings.xkey.pin.PinException
 import com.automatethethings.xkey.pin.PinLockedException
 import com.automatethethings.xkey.pin.PinManager
@@ -898,21 +899,10 @@ class PinManagementActivity : AppCompatActivity() {
                     return@setPositiveButton
                 }
 
-                lifecycleScope.launch {
-                    try {
-                        pinManager.setSOPIN(currentSOPIN = null, newSOPIN = newPin)
-                        showSuccess(getString(R.string.pin_success_so_set))
-                    } catch (e: PinLockedException) {
-                        showError(getString(
-                            R.string.pin_error_so_locked,
-                            e.lockoutStatus.recoverySeconds
-                        ))
-                    } catch (e: PinException) {
-                        showError(e.message ?: getString(R.string.pin_error_operation_failed))
-                    } catch (e: IllegalArgumentException) {
-                        showError(e.message ?: getString(R.string.pin_error_invalid_length))
-                    }
-                }
+                launchPinAction(
+                    getString(R.string.pin_success_so_set),
+                    R.string.pin_error_so_locked
+                ) { pinManager.setSOPIN(currentSOPIN = null, newSOPIN = newPin) }
             }
             .setNegativeButton(R.string.button_cancel, null)
             .create()
@@ -945,21 +935,10 @@ class PinManagementActivity : AppCompatActivity() {
                     return@setPositiveButton
                 }
 
-                lifecycleScope.launch {
-                    try {
-                        pinManager.setUserPIN(soPIN = soPin, newUserPIN = newPin)
-                        showSuccess(getString(R.string.pin_success_user_set))
-                    } catch (e: PinLockedException) {
-                        showError(getString(
-                            R.string.pin_error_locked,
-                            e.lockoutStatus.recoverySeconds
-                        ))
-                    } catch (e: PinException) {
-                        showError(e.message ?: getString(R.string.pin_error_operation_failed))
-                    } catch (e: IllegalArgumentException) {
-                        showError(e.message ?: getString(R.string.pin_error_invalid_length))
-                    }
-                }
+                launchPinAction(
+                    getString(R.string.pin_success_user_set),
+                    R.string.pin_error_locked
+                ) { pinManager.setUserPIN(soPIN = soPin, newUserPIN = newPin) }
             }
             .setNegativeButton(R.string.button_cancel, null)
             .create()
@@ -993,21 +972,10 @@ class PinManagementActivity : AppCompatActivity() {
                     return@setPositiveButton
                 }
 
-                lifecycleScope.launch {
-                    try {
-                        pinManager.changeSOPIN(currentSOPIN = currentPin, newSOPIN = newPin)
-                        showSuccess(getString(R.string.pin_success_so_changed))
-                    } catch (e: PinLockedException) {
-                        showError(getString(
-                            R.string.pin_error_so_locked,
-                            e.lockoutStatus.recoverySeconds
-                        ))
-                    } catch (e: PinException) {
-                        showError(e.message ?: getString(R.string.pin_error_operation_failed))
-                    } catch (e: IllegalArgumentException) {
-                        showError(e.message ?: getString(R.string.pin_error_invalid_length))
-                    }
-                }
+                launchPinAction(
+                    getString(R.string.pin_success_so_changed),
+                    R.string.pin_error_so_locked
+                ) { pinManager.changeSOPIN(currentSOPIN = currentPin, newSOPIN = newPin) }
             }
             .setNegativeButton(R.string.button_cancel, null)
             .create()
@@ -1041,24 +1009,10 @@ class PinManagementActivity : AppCompatActivity() {
                     return@setPositiveButton
                 }
 
-                lifecycleScope.launch {
-                    try {
-                        pinManager.changeUserPIN(
-                            currentUserPIN = currentPin,
-                            newUserPIN = newPin
-                        )
-                        showSuccess(getString(R.string.pin_success_user_changed))
-                    } catch (e: PinLockedException) {
-                        showError(getString(
-                            R.string.pin_error_user_locked,
-                            e.lockoutStatus.recoverySeconds
-                        ))
-                    } catch (e: PinException) {
-                        showError(e.message ?: getString(R.string.pin_error_operation_failed))
-                    } catch (e: IllegalArgumentException) {
-                        showError(e.message ?: getString(R.string.pin_error_invalid_length))
-                    }
-                }
+                launchPinAction(
+                    getString(R.string.pin_success_user_changed),
+                    R.string.pin_error_user_locked
+                ) { pinManager.changeUserPIN(currentUserPIN = currentPin, newUserPIN = newPin) }
             }
             .setNegativeButton(R.string.button_cancel, null)
             .create()
@@ -1078,19 +1032,10 @@ class PinManagementActivity : AppCompatActivity() {
             .setPositiveButton(R.string.pin_button_reset) { _, _ ->
                 val soPin = soPinInput.text?.toString() ?: ""
 
-                lifecycleScope.launch {
-                    try {
-                        pinManager.resetLockout(soPIN = soPin)
-                        showSuccess(getString(R.string.pin_success_lockout_reset))
-                    } catch (e: PinLockedException) {
-                        showError(getString(
-                            R.string.pin_error_so_locked,
-                            e.lockoutStatus.recoverySeconds
-                        ))
-                    } catch (e: PinException) {
-                        showError(e.message ?: getString(R.string.pin_error_operation_failed))
-                    }
-                }
+                launchPinAction(
+                    getString(R.string.pin_success_lockout_reset),
+                    R.string.pin_error_so_locked
+                ) { pinManager.resetLockout(soPIN = soPin) }
             }
             .setNegativeButton(R.string.button_cancel, null)
             .create()
@@ -1100,6 +1045,31 @@ class PinManagementActivity : AppCompatActivity() {
     // -------------------------------------------------------------------------
     // Feedback
     // -------------------------------------------------------------------------
+
+    /**
+     * Runs a PIN dialog's [action] and reports its outcome: [success] when it
+     * returns, an error snackbar for every failure it can raise, so a failed
+     * set, change or reset leaves the screen usable instead of crashing it.
+     * [lockedMessage] takes the lockout's recovery seconds. A heap that cannot
+     * hold the Argon2id matrix ([Argon2MemoryException]) stores nothing and
+     * reads as a failed operation.
+     */
+    private fun launchPinAction(success: String, lockedMessage: Int, action: suspend () -> Unit) {
+        lifecycleScope.launch {
+            try {
+                action()
+                showSuccess(success)
+            } catch (e: PinLockedException) {
+                showError(getString(lockedMessage, e.lockoutStatus.recoverySeconds))
+            } catch (e: PinException) {
+                showError(e.message ?: getString(R.string.pin_error_operation_failed))
+            } catch (e: IllegalArgumentException) {
+                showError(e.message ?: getString(R.string.pin_error_invalid_length))
+            } catch (e: Argon2MemoryException) {
+                showError(getString(R.string.pin_error_operation_failed))
+            }
+        }
+    }
 
     private fun showSuccess(message: String) {
         Snackbar.make(rootLayout, message, Snackbar.LENGTH_SHORT).show()

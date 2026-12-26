@@ -64,7 +64,7 @@ import org.robolectric.annotation.Config
  * on. Once unsealed, the handlers answer as before.
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(application = Application::class, sdk = [34])
+@Config(application = Application::class, sdk = [36])
 class XKeyCredentialServiceSealTest {
 
     private val createEntry = mockk<CreateEntry>()

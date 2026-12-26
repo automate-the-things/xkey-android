@@ -76,6 +76,7 @@ class OathCredentialDetailActivity : AppCompatActivity() {
         )
     }
 
+    private lateinit var loadFailedText: TextView
     private lateinit var fieldsLayout: LinearLayout
     private lateinit var codeText: TextView
     private lateinit var timeLeftText: TextView
@@ -159,6 +160,8 @@ class OathCredentialDetailActivity : AppCompatActivity() {
         }
         scroll.addView(column)
         root.addView(scroll)
+        loadFailedText = storedDataFailedText(this)
+        column.addView(loadFailedText)
 
         // Code card: the code never wraps or ellipsizes; it shrinks to fit
         // when a narrow screen or a large font scale leaves too little room.
@@ -213,8 +216,20 @@ class OathCredentialDetailActivity : AppCompatActivity() {
         when (state) {
             OathCredentialDetailUiState.Loading -> Unit
             OathCredentialDetailUiState.Gone -> finish()
-            is OathCredentialDetailUiState.Shown -> show(state.details)
+            OathCredentialDetailUiState.Unread -> showUnread()
+            is OathCredentialDetailUiState.Shown -> {
+                loadFailedText.visibility = if (state.readFailed) android.view.View.VISIBLE else android.view.View.GONE
+                show(state.details)
+            }
         }
+    }
+
+    private fun showUnread() {
+        loadFailedText.visibility = android.view.View.VISIBLE
+        codeText.text = OathRepository.NO_CODE
+        codeText.contentDescription = getString(R.string.oath_code_unavailable)
+        copyButton.isEnabled = false
+        hintText.visibility = android.view.View.GONE
     }
 
     private fun show(d: OathCredentialDetails) {
@@ -307,11 +322,22 @@ internal class FitWidthTextView(context: Context) : AppCompatTextView(context) {
         val measurePaint = TextPaint(paint).apply { textSize = baseTextSize }
         val needed = measurePaint.measureText(text.toString())
         if (room <= 0 || needed <= room) return baseTextSize
-        return baseTextSize * room / needed * SHRINK_MARGIN
+        // Text width does not scale exactly with size (hinting, letter
+        // spacing), so measure again at each candidate size until it fits.
+        var size = baseTextSize * room / needed * SHRINK_MARGIN
+        repeat(MAX_SHRINK_STEPS) {
+            measurePaint.textSize = size
+            if (measurePaint.measureText(text.toString()) <= room) return size
+            size *= SHRINK_MARGIN
+        }
+        return size
     }
 
     private companion object {
         /** Keeps a scaled-down code clear of rounding at the edge. */
         const val SHRINK_MARGIN = 0.98f
+
+        /** Bounds the re-measure loop; each step shrinks by [SHRINK_MARGIN]. */
+        const val MAX_SHRINK_STEPS = 20
     }
 }

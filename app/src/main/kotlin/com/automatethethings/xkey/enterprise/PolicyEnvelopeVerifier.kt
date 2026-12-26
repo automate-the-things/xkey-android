@@ -62,7 +62,19 @@ enum class RefusalReason {
     STORE_UNREADABLE,
 
     /** The store could not write the new record; the applied policy is unchanged. Store only. */
-    STORE_WRITE_FAILED,
+    STORE_WRITE_FAILED;
+
+    /**
+     * Whether the same policy bytes may be accepted later with nothing else
+     * delivered: the time on the phone moves or is corrected, or a store fault
+     * clears. A carrier that remembers what it handled must not remember such
+     * a refusal. There is no `else`, so a new reason needs a decision here.
+     */
+    val mayPassLater: Boolean
+        get() = when (this) {
+            NOT_YET_VALID, EXPIRED, STORE_UNREADABLE, STORE_WRITE_FAILED -> true
+            BAD_FORMAT, BAD_ALG, BAD_SIGNATURE, WRONG_KEY, NO_KEY, LOW_SERIAL, PIN_MISMATCH -> false
+        }
 }
 
 /** The outcome of [PolicyEnvelopeVerifier.verify]. */

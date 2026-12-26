@@ -1038,9 +1038,9 @@ class UsbWireContractTest {
     // -------------------------------------------------------------------------
     // Error contract the desktop maps
     //
-    // go-xkms answers any RPC error with ErrRequestFailed and the detail
-    // "[code] message", so the desktop user sees both: each code below is
-    // written out as the number go-xkms receives, and each message is the
+    // From v0.68.0-alpha go-xkms maps the codes -32041 to -32065 to named
+    // errors, so a wrong number there names the wrong refusal: each code below
+    // is written out as the number go-xkms receives, and each message is the
     // fixed text, never an echoed cause.
     // -------------------------------------------------------------------------
 
@@ -1235,8 +1235,8 @@ private const val UNLOCK = """{"factor":"passphrase","passphrase":"correct horse
 private const val WIRE_METHOD_NOT_FOUND = -32601
 private const val WIRE_INVALID_PARAMS = -32602
 private const val WIRE_INTERNAL_ERROR = -32603
-private const val WIRE_PIN_LOCKED = -32054
-private const val WIRE_PASSWORD_STORE_LOCKED = -32057
+private const val WIRE_PIN_LOCKED = -32065
+private const val WIRE_PASSWORD_STORE_LOCKED = -32054
 
 /** A Go field type, as `encoding/json` decodes into it. */
 private enum class GoKind {

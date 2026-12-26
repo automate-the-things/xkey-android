@@ -107,12 +107,25 @@ class MainActivity : AppCompatActivity() {
     private var gattService: XKeyGattService? = null
     private var serviceBound = false
 
+    // True from the bind request, before the connection arrives, to the unbind
+    private var bindRequested = false
+
+    // An attached USB accessory that arrived before the service was bound; it
+    // survives a recreation in the saved state
+    private var waitingUsbAccessory: UsbAccessory? = null
+
     // The Sync Now card's running sync, if any
     private var syncJob: Job? = null
 
     // Dashboard card visibility state
     private var isAuthRequestActive = false
     private var isDeviceConnected = false
+
+    /** The count views that show a count that was read. */
+    private val shownCounts = mutableSetOf<TextView>()
+
+    /** Whether Recent Activity shows what was read. */
+    private var recentActivityShown = false
 
     // Required Bluetooth permissions based on SDK version
     private val requiredPermissions: Array<String>
@@ -153,6 +166,8 @@ class MainActivity : AppCompatActivity() {
 
             // Start observing service state
             observeServiceState()
+
+            forwardWaitingUsbAccessory()
         }
 
         override fun onServiceDisconnected(name: ComponentName?) {
@@ -169,6 +184,11 @@ class MainActivity : AppCompatActivity() {
 
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
+        // The app bar reaches behind the status bar and is near-white in the light
+        // theme, whose status bar icons are white: keep the theme's colour there.
+        binding.appBarLayout.setStatusBarForegroundColor(
+            UIHelpers.resolveThemeColor(this, android.R.attr.statusBarColor)
+        )
         // The theme has no window action bar: the toolbar is the action bar, so
         // the options menu (Lock, Seal xKey) has an on-screen anchor.
         setSupportActionBar(binding.toolbar)
@@ -185,8 +205,14 @@ class MainActivity : AppCompatActivity() {
             startGattService()
         }
 
-        // Handle USB accessory attached intent
-        handleUsbAccessoryIntent(intent)
+        if (savedInstanceState == null) {
+            // Handle USB accessory attached intent
+            handleUsbAccessoryIntent(intent)
+        } else {
+            // A recreated activity gets its launch intent again, but handled it
+            // before: only an accessory that still waited is left to forward.
+            restoreWaitingUsbAccessory(savedInstanceState)
+        }
 
         // Check battery optimization after a delay
         binding.root.postDelayed({
@@ -197,6 +223,11 @@ class MainActivity : AppCompatActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         handleUsbAccessoryIntent(intent)
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        waitingUsbAccessory?.let { outState.putParcelable(STATE_WAITING_USB_ACCESSORY, it) }
     }
 
     override fun onCreateOptionsMenu(menu: Menu): Boolean {
@@ -240,6 +271,9 @@ class MainActivity : AppCompatActivity() {
 
     /**
      * Handles USB_ACCESSORY_ATTACHED intents by forwarding to XKeyGattService.
+     *
+     * Binding is asynchronous, so while the service is not bound the accessory
+     * waits for [forwardWaitingUsbAccessory]; a newer one replaces an older one.
      */
     private fun handleUsbAccessoryIntent(intent: Intent?) {
         if (intent?.action == UsbManager.ACTION_USB_ACCESSORY_ATTACHED) {
@@ -247,13 +281,50 @@ class MainActivity : AppCompatActivity() {
             val accessory = intent.getParcelableExtra<UsbAccessory>(UsbManager.EXTRA_ACCESSORY)
             if (accessory != null) {
                 Log.d("MainActivity", "USB accessory attached: ${accessory.manufacturer} ${accessory.model}")
-                // Ensure service is started before forwarding
-                if (!serviceBound) {
-                    startGattService()
+                val service = gattService
+                if (service != null) {
+                    service.onUsbAccessoryAttached(accessory)
+                } else {
+                    awaitServiceFor(accessory)
                 }
-                gattService?.onUsbAccessoryAttached(accessory)
             }
         }
+    }
+
+    /** Lets the accessory that waited when the state was [saved], if any, wait on. */
+    private fun restoreWaitingUsbAccessory(saved: Bundle) {
+        @Suppress("DEPRECATION")
+        val accessory = saved.getParcelable<UsbAccessory>(STATE_WAITING_USB_ACCESSORY) ?: return
+        awaitServiceFor(accessory)
+    }
+
+    /** Keeps [accessory] until the service, started and bound here, is there to take it. */
+    private fun awaitServiceFor(accessory: UsbAccessory) {
+        waitingUsbAccessory = accessory
+        startGattService()
+    }
+
+    /**
+     * Forwards the accessory that waited for the service, once. It may be gone
+     * by now, so only an accessory that is still attached is forwarded.
+     */
+    private fun forwardWaitingUsbAccessory() {
+        val accessory = waitingUsbAccessory ?: return
+        waitingUsbAccessory = null
+        if (!isUsbAccessoryAttached(accessory)) {
+            Log.w("MainActivity", "USB accessory no longer attached, not forwarding it")
+            return
+        }
+        gattService?.onUsbAccessoryAttached(accessory)
+    }
+
+    /** Whether [accessory] is attached now; one this app may not read counts as not attached. */
+    private fun isUsbAccessoryAttached(accessory: UsbAccessory): Boolean = try {
+        // equals can read the serial number, which needs the accessory permission.
+        getSystemService(UsbManager::class.java)?.accessoryList?.any { it == accessory } == true
+    } catch (e: SecurityException) {
+        Log.w("MainActivity", "No permission for the USB accessory", e)
+        false
     }
 
     /**
@@ -334,15 +405,16 @@ class MainActivity : AppCompatActivity() {
                 try {
                     val result = service.syncNow()
                     // The desktop's own view of sync (remote.syncStatus); a
-                    // failure here leaves the completed sync reported as is.
+                    // failure here leaves the sync's own result reported as is.
                     val status = SyncStatusText.fetch(service::desktopSyncStatus)
                     val line = SyncStatusText.desktopLine(status, ZoneId.systemDefault(), Locale.getDefault())
                     Snackbar.make(
                         binding.root,
-                        getString(R.string.sync_complete, result.totalPushed, result.totalPulled) + "\n" +
-                            getString(line.message, line.arg),
+                        SyncStatusText.resultText(resources, result) + "\n" + getString(line.message, line.arg),
                         Snackbar.LENGTH_LONG
-                    ).apply { setTextMaxLines(3) }.show()
+                        // An incomplete sync takes four lines, more where one
+                        // wraps on a narrow screen or in a large font.
+                    ).apply { setTextMaxLines(Int.MAX_VALUE) }.show()
                 } catch (e: CancellationException) {
                     // The screen went away mid-sync: nothing failed, and
                     // there is no screen left to tell.
@@ -671,43 +743,50 @@ class MainActivity : AppCompatActivity() {
     /**
      * Updates the certificate count display on the home screen card.
      */
-    private fun updateCertificateCount() {
+    private fun updateCertificateCount() = showCount(binding.textCertificateCount) {
+        val totalCount = certificateDao.countAll()
+        val expiredCount = certificateDao.countExpired()
+        when {
+            totalCount == 0 -> getString(R.string.certificate_count_zero)
+            expiredCount > 0 -> getString(R.string.certificate_count_with_expired, totalCount, expiredCount)
+            else -> getString(R.string.certificate_count, totalCount)
+        }
+    }
+
+    /**
+     * Shows in [view] the count [read] returns. If the read fails, the last
+     * count stays; without one the view says that it is not available.
+     */
+    private fun showCount(view: TextView, read: suspend () -> String) {
         lifecycleScope.launch {
-            val totalCount = certificateDao.countAll()
-            val expiredCount = certificateDao.countExpired()
-            binding.textCertificateCount.text = when {
-                totalCount == 0 -> getString(R.string.certificate_count_zero)
-                expiredCount > 0 -> getString(R.string.certificate_count_with_expired, totalCount, expiredCount)
-                else -> getString(R.string.certificate_count, totalCount)
+            val count = readStoredData("MainActivity", { read() }) {
+                if (view !in shownCounts) view.setText(R.string.home_count_unavailable)
+                return@launch
             }
+            shownCounts += view
+            view.text = count
         }
     }
 
     /**
      * Updates the OATH credential count display on the home screen card.
      */
-    private fun updateOathCount() {
-        lifecycleScope.launch {
-            val count = XKeyDatabase.getInstance(this@MainActivity).oathCredentialDao().count()
-            binding.textOathCount.text = when (count) {
-                0 -> getString(R.string.oath_card_description)
-                1 -> getString(R.string.oath_count_one)
-                else -> getString(R.string.oath_count, count)
-            }
+    private fun updateOathCount() = showCount(binding.textOathCount) {
+        when (val count = XKeyDatabase.getInstance(this).oathCredentialDao().count()) {
+            0 -> getString(R.string.oath_card_description)
+            1 -> getString(R.string.oath_count_one)
+            else -> getString(R.string.oath_count, count)
         }
     }
 
     /**
      * Updates the passkeys count display on the home screen card.
      */
-    private fun updatePasskeysCount() {
-        lifecycleScope.launch {
-            val count = XKeyDatabase.getInstance(this@MainActivity).keyDao().countByType("fido2")
-            binding.textPasskeysCount.text = when (count) {
-                0 -> getString(R.string.passkeys_card_description)
-                1 -> getString(R.string.passkeys_count_one)
-                else -> getString(R.string.passkeys_count, count)
-            }
+    private fun updatePasskeysCount() = showCount(binding.textPasskeysCount) {
+        when (val count = XKeyDatabase.getInstance(this).keyDao().countByType("fido2")) {
+            0 -> getString(R.string.passkeys_card_description)
+            1 -> getString(R.string.passkeys_count_one)
+            else -> getString(R.string.passkeys_count, count)
         }
     }
 
@@ -761,10 +840,23 @@ class MainActivity : AppCompatActivity() {
         pulseAnimator?.cancel()
         stopConnectionDurationUpdater()
 
-        if (serviceBound) {
+        // A connection that still arrives finds nothing to forward: the saved
+        // state holds the accessory for the next activity.
+        waitingUsbAccessory = null
+        unbindGattService()
+    }
+
+    /**
+     * Takes back the bind request, whether or not the connection has arrived.
+     * One unbind covers every bind with [serviceConnection], and an unbind
+     * without a bind throws, so it runs at most once.
+     */
+    private fun unbindGattService() {
+        if (bindRequested) {
+            bindRequested = false
             unbindService(serviceConnection)
-            serviceBound = false
         }
+        serviceBound = false
     }
 
     /**
@@ -801,6 +893,7 @@ class MainActivity : AppCompatActivity() {
             startService(intent)
         }
 
+        bindRequested = true
         bindService(intent, serviceConnection, Context.BIND_AUTO_CREATE)
         AuditLogger.logServiceStarted()
     }
@@ -811,10 +904,7 @@ class MainActivity : AppCompatActivity() {
     private fun stopGattService() {
         gattService?.stopAdvertising()
 
-        if (serviceBound) {
-            unbindService(serviceConnection)
-            serviceBound = false
-        }
+        unbindGattService()
 
         stopService(Intent(this, XKeyGattService::class.java))
         gattService = null
@@ -840,6 +930,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     companion object {
+        /** Saved state key of the USB accessory that waits for the service. */
+        private const val STATE_WAITING_USB_ACCESSORY = "waiting_usb_accessory"
+
         /** The clock the Recent Activity times are measured against; tests replace it. */
         @VisibleForTesting
         internal var recentActivityClock: Clock = Clock.systemDefaultZone()
@@ -848,7 +941,8 @@ class MainActivity : AppCompatActivity() {
     /**
      * Shows the newest audit entries in the Audit Log card's Recent Activity
      * section; tapping the card opens the full audit screen. The relative
-     * times are recomputed once a minute while the activity is resumed.
+     * times are recomputed once a minute while the activity is resumed. If a
+     * read fails, the rows shown before stay.
      */
     private fun observeRecentActivity() {
         val database = XKeyDatabase.getInstance(this)
@@ -864,13 +958,18 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun renderRecentActivity(rows: List<RecentActivityRow>) {
+        if (RecentActivityRow.Unavailable !in rows) {
+            recentActivityShown = true
+        } else if (recentActivityShown) {
+            return
+        }
         val container = binding.layoutRecentActivityRows
         container.removeAllViews()
         val secondary = UIHelpers.resolveThemeColor(this, com.google.android.material.R.attr.colorOnSurfaceVariant)
         val error = UIHelpers.resolveThemeColor(this, androidx.appcompat.R.attr.colorError)
         rows.forEach { row ->
             when (row) {
-                is RecentActivityRow.Empty -> container.addView(TextView(this).apply {
+                is RecentActivityRow.Message -> container.addView(TextView(this).apply {
                     text = getString(row.messageRes)
                     textSize = 13f
                     setTextColor(secondary)

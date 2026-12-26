@@ -46,7 +46,7 @@ import org.robolectric.shadows.ShadowBiometricManager
  * first prompt is still up.
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(application = Application::class, sdk = [34])
+@Config(application = Application::class, sdk = [36])
 class CredentialSelectorRotationTest {
 
     private val held = mutableListOf<String>()
