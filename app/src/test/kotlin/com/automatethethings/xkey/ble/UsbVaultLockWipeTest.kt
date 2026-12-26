@@ -17,18 +17,15 @@ package com.automatethethings.xkey.ble
 import android.app.Application
 import com.automatethethings.xkey.applock.LockWipeRegistry
 import com.automatethethings.xkey.lock.AppLock
-import com.automatethethings.xkey.password.PassphraseHasher
 import com.automatethethings.xkey.password.PasswordRepository
 import com.automatethethings.xkey.password.PasswordVault
 import com.automatethethings.xkey.password.PasswordVaultCredential
-import com.automatethethings.xkey.password.PasswordVaultFactorRecord
-import com.automatethethings.xkey.password.PasswordVaultFactorStore
-import com.automatethethings.xkey.password.VaultUnlockAttemptStore
+import com.automatethethings.xkey.password.VaultAttempts
 import com.automatethethings.xkey.password.VaultUnlockLimits
 import com.automatethethings.xkey.pin.FakeLockoutClock
+import com.automatethethings.xkey.pin.PinHasher
 import com.automatethethings.xkey.protocol.ErrorCodes
 import com.automatethethings.xkey.settings.PinSettingsData
-import com.automatethethings.xkey.settings.VaultUnlockAttempts
 import com.automatethethings.xkey.testing.releaseMocks
 import com.automatethethings.xkey.testing.unlockAppLockForTest
 import com.automatethethings.xkey.usb.PasswordStoreMethods
@@ -38,6 +35,7 @@ import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
+import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -51,11 +49,12 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
-import java.security.MessageDigest
 
 /**
  * A USB session's password vault is locked on each app lock: once unlocked
@@ -71,34 +70,23 @@ class UsbVaultLockWipeTest {
     private lateinit var vault: PasswordVault
     private lateinit var repository: PasswordRepository
 
-    private class InMemoryFactorStore : PasswordVaultFactorStore {
-        val records = mutableListOf<PasswordVaultFactorRecord>()
-        override suspend fun list(): List<PasswordVaultFactorRecord> = records.toList()
-        override suspend fun add(record: PasswordVaultFactorRecord) {
-            records += record
-        }
-    }
+    @get:Rule
+    val filesDir = TemporaryFolder()
 
-    private class InMemoryAttemptStore : VaultUnlockAttemptStore {
-        var counter = VaultUnlockAttempts()
-        override suspend fun limits(): VaultUnlockLimits =
-            PinSettingsData().let { VaultUnlockLimits(it.maxPinAttempts, it.lockoutDurationSeconds) }
-        override suspend fun read(): VaultUnlockAttempts = counter
-        override suspend fun write(attempts: VaultUnlockAttempts) {
-            counter = attempts
-        }
-    }
+    private val argon2id = PinHasher.generator
 
     @Before
     fun setUp() {
         LockWipeRegistry.clear()
         unlockAppLockForTest()
-        vault = PasswordVault(InMemoryFactorStore(), InMemoryAttemptStore(), PassphraseHasher { passphrase, salt ->
-            MessageDigest.getInstance("SHA-256").run {
-                update(salt)
-                digest(passphrase.toByteArray(Charsets.UTF_8))
-            }
-        }, clock = FakeLockoutClock())
+        // The rule under test is the wipe, not the derivation: the passphrase itself is the key.
+        PinHasher.generator = { _, input, out -> input.copyInto(out) }
+        vault = PasswordVault(
+            VaultAttempts(File(filesDir.root, PasswordVault.ATTEMPTS_DIR)),
+            { PinSettingsData().let { VaultUnlockLimits(it.maxPinAttempts, it.lockoutDurationSeconds) } },
+            FakeLockoutClock()
+        ) { PasswordVault.keyringOf(filesDir.root, it) }
+        vault.bind(ByteArray(32) { 7 })
         repository = mockk(relaxed = true)
         coEvery { repository.get(any(), any()) } returns null
     }
@@ -107,6 +95,7 @@ class UsbVaultLockWipeTest {
     fun tearDown() {
         LockWipeRegistry.clear()
         AppLock.resetForTest()
+        PinHasher.generator = argon2id
         releaseMocks()
     }
 
@@ -183,8 +172,7 @@ class UsbVaultLockWipeTest {
     }
 
     private suspend fun unlockedVault() {
-        vault.enrollPassphrase(PASSPHRASE)
-        vault.unlock(PasswordVaultCredential.Passphrase(PASSPHRASE))
+        vault.enroll(PasswordVaultCredential.Passphrase(PASSPHRASE))
         assertTrue(vault.isUnlocked())
     }
 

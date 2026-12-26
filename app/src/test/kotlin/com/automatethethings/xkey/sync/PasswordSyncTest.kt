@@ -12,7 +12,6 @@ import com.automatethethings.xkey.crypto.SyncCodec
 import com.automatethethings.xkey.password.FakePasswordDao
 import com.automatethethings.xkey.password.InMemoryPasswordDeletions
 import com.automatethethings.xkey.password.PasswordDeletionQueries
-import com.automatethethings.xkey.password.PassphraseHasher
 import com.automatethethings.xkey.password.PasswordDao
 import com.automatethethings.xkey.password.PasswordEntity
 import com.automatethethings.xkey.password.PasswordPatch
@@ -20,21 +19,22 @@ import com.automatethethings.xkey.password.PasswordRecord
 import com.automatethethings.xkey.password.PasswordRepository
 import com.automatethethings.xkey.password.PasswordStoreLockedException
 import com.automatethethings.xkey.password.PasswordVault
+import com.automatethethings.xkey.password.PasswordVaultFactorsUnreadableException
+import com.automatethethings.xkey.password.PasswordVaults
+import com.automatethethings.xkey.password.VaultAttempts
 import com.automatethethings.xkey.pin.FakeLockoutClock
 import com.automatethethings.xkey.password.PasswordVaultCredential
-import com.automatethethings.xkey.password.PasswordVaultFactorRecord
-import com.automatethethings.xkey.password.PasswordVaultFactorStore
 import com.automatethethings.xkey.password.SessionPasswordVault
-import com.automatethethings.xkey.password.VaultUnlockAttemptStore
 import com.automatethethings.xkey.password.VaultUnlockLimits
+import com.automatethethings.xkey.pin.PinHasher
 import com.automatethethings.xkey.settings.PinSettingsData
-import com.automatethethings.xkey.settings.VaultUnlockAttempts
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkStatic
 import io.mockk.slot
 import com.automatethethings.xkey.testing.releaseMocks
 import io.mockk.verify
+import java.io.File
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.Flow
@@ -53,8 +53,9 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
-import java.security.MessageDigest
+import org.junit.rules.TemporaryFolder
 
 /**
  * Unit tests for [PasswordSync]: password sync is refused while the password
@@ -64,8 +65,8 @@ import java.security.MessageDigest
  *
  * The Keystore is stubbed with the reversible marker transform
  * [com.automatethethings.xkey.password.PasswordRepositoryTest] uses, the DAO
- * is an in-memory map, and the vault hashes with a counting SHA-256 because
- * Argon2 is native and absent on the JVM.
+ * is an in-memory map, and the vault's Argon2id is a counting stand-in that
+ * costs nothing.
  */
 class PasswordSyncTest {
 
@@ -77,10 +78,13 @@ class PasswordSyncTest {
     private lateinit var cipher: KeystoreAeadCipher
     private lateinit var dao: InMemoryPasswordDao
     private lateinit var repository: PasswordRepository
-    private lateinit var factors: InMemoryFactorStore
     private lateinit var vault: PasswordVault
     private lateinit var sync: PasswordSync
     private var hashes = 0
+    private val argon2id = PinHasher.generator
+
+    @get:Rule
+    val filesDir = TemporaryFolder()
 
     /** The phone's clock, read by both the repository and the sync: an hour after [updatedAt]. */
     private var now = updatedAt + 60 * MINUTE
@@ -180,22 +184,22 @@ class PasswordSyncTest {
         override fun observeCount(): Flow<Int> = flowOf(rows.size)
     }
 
-    private class InMemoryFactorStore : PasswordVaultFactorStore {
-        val records = mutableListOf<PasswordVaultFactorRecord>()
-        override suspend fun list(): List<PasswordVaultFactorRecord> = records.toList()
-        override suspend fun add(record: PasswordVaultFactorRecord) {
-            records += record
-        }
+    /** The vault of the desktop with the static key [key], as one USB session has it. */
+    private fun vaultOf(key: ByteArray) = PasswordVault(
+        VaultAttempts(File(filesDir.root, PasswordVault.ATTEMPTS_DIR)),
+        { PinSettingsData().let { VaultUnlockLimits(it.maxPinAttempts, it.lockoutDurationSeconds) } },
+        FakeLockoutClock()
+    ) { PasswordVault.keyringOf(filesDir.root, it) }.apply { bind(key) }
+
+    /** Enrolls the first factor, which leaves [vault] unlocked. */
+    private suspend fun enrollUnlocked() {
+        vault.enroll(PasswordVaultCredential.Passphrase(passphrase))
+        assertTrue(vault.isUnlocked())
     }
 
-    private class InMemoryAttemptStore : VaultUnlockAttemptStore {
-        var counter = VaultUnlockAttempts()
-        override suspend fun limits(): VaultUnlockLimits =
-            PinSettingsData().let { VaultUnlockLimits(it.maxPinAttempts, it.lockoutDurationSeconds) }
-        override suspend fun read(): VaultUnlockAttempts = counter
-        override suspend fun write(attempts: VaultUnlockAttempts) {
-            counter = attempts
-        }
+    private suspend fun enrollLocked() {
+        enrollUnlocked()
+        vault.lock()
     }
 
     @Before
@@ -207,21 +211,19 @@ class PasswordSyncTest {
         }
         dao = InMemoryPasswordDao()
         repository = PasswordRepository(dao, cipher, clock = { now })
-        factors = InMemoryFactorStore()
-        vault = PasswordVault(factors, InMemoryAttemptStore(), PassphraseHasher { phrase, salt ->
+        PinHasher.generator = { _, input, out ->
             hashes++
-            MessageDigest.getInstance("SHA-256").run {
-                update(salt)
-                digest(phrase.toByteArray(Charsets.UTF_8))
-            }
-        }, clock = FakeLockoutClock())
-        sync = PasswordSync(repository, factors, clock = { now })
+            input.copyInto(out)
+        }
+        vault = vaultOf(ByteArray(32) { 7 })
+        sync = PasswordSync(repository, PasswordVaults(filesDir.root), clock = { now })
         mockkStatic(Log::class)
         every { Log.w(any<String>(), any<String>()) } returns 0
     }
 
     @After
     fun tearDown() {
+        PinHasher.generator = argon2id
         releaseMocks()
     }
 
@@ -265,7 +267,7 @@ class PasswordSyncTest {
     @Test
     fun `a locked session vault refuses the sync read`() = runTest {
         storeLocal()
-        vault.enrollPassphrase(passphrase)
+        enrollLocked()
         val hashesBefore = hashes
 
         withContext(SessionPasswordVault(vault)) {
@@ -278,7 +280,7 @@ class PasswordSyncTest {
     @Test
     fun `a locked session vault refuses the sync merge and writes nothing`() = runTest {
         storeLocal()
-        vault.enrollPassphrase(passphrase)
+        enrollLocked()
         val before = dao.rows.toMap()
 
         withContext(SessionPasswordVault(vault)) {
@@ -292,8 +294,7 @@ class PasswordSyncTest {
     fun `without a session vault an enrolled factor refuses sync even while another session is unlocked`() =
         runTest {
             storeLocal()
-            vault.enrollPassphrase(passphrase)
-            vault.unlock(PasswordVaultCredential.Passphrase(passphrase))
+            enrollUnlocked()
             val before = dao.rows.toMap()
 
             // A BLE or TCP request: the USB session's unlocked vault is not in its context.
@@ -305,13 +306,35 @@ class PasswordSyncTest {
 
     @Test
     fun `locking the session vault again refuses sync`() = runTest {
-        vault.enrollPassphrase(passphrase)
-        vault.unlock(PasswordVaultCredential.Passphrase(passphrase))
+        enrollUnlocked()
         vault.lock()
 
         withContext(SessionPasswordVault(vault)) {
             assertLocked { sync.gather() }
         }
+    }
+
+    @Test
+    fun `another desktop's vault closes sync without a session vault, not this desktop's session`() = runTest {
+        storeLocal()
+        enrollUnlocked()
+        val other = vaultOf(ByteArray(32) { 8 })
+
+        assertLocked { sync.gather() }
+        assertEquals(1, withContext(SessionPasswordVault(other)) { sync.gather() }.length())
+    }
+
+    @Test
+    fun `a vault that cannot be read closes sync without a session vault`() = runTest {
+        storeLocal()
+        File(filesDir.root, "password_vault/${"ab".repeat(32)}").apply { mkdirs() }
+            .resolve("notes.txt").writeText("not a factor")
+
+        val refused = runCatching { sync.gather() }.exceptionOrNull()
+        assertTrue("$refused", refused is PasswordVaultFactorsUnreadableException)
+        val refusedMerge = runCatching { sync.merge(incoming()) }.exceptionOrNull()
+        assertTrue("$refusedMerge", refusedMerge is PasswordVaultFactorsUnreadableException)
+        assertEquals(setOf("local-1"), dao.rows.keys)
     }
 
     // -------------------------------------------------------------------------
@@ -321,8 +344,7 @@ class PasswordSyncTest {
     @Test
     fun `an unlocked session vault syncs as before`() = runTest {
         storeLocal()
-        vault.enrollPassphrase(passphrase)
-        vault.unlock(PasswordVaultCredential.Passphrase(passphrase))
+        enrollUnlocked()
 
         val (counts, out) = withContext(SessionPasswordVault(vault)) {
             sync.merge(incoming()) to sync.gather()
@@ -484,7 +506,7 @@ class PasswordSyncTest {
     fun `an entry added and given an expiry while a merge adds it keeps the expiry`() = runTest {
         val racingDao = FakePasswordDao()
         val racingRepository = PasswordRepository(racingDao, cipher)
-        val racingSync = PasswordSync(racingRepository, factors)
+        val racingSync = PasswordSync(racingRepository, PasswordVaults(filesDir.root))
         // Sync A reads the id absent; before A writes, sync B adds the entry and a PasswordUpdate sets its expiry.
         racingDao.afterRead = {
             racingDao.afterRead = null
@@ -524,7 +546,7 @@ class PasswordSyncTest {
 
         val exported = sync.gather()
         val emptyDao = InMemoryPasswordDao()
-        val counts = PasswordSync(PasswordRepository(emptyDao, cipher), factors).merge(exported)
+        val counts = PasswordSync(PasswordRepository(emptyDao, cipher), PasswordVaults(filesDir.root)).merge(exported)
 
         assertEquals(SyncEngine.ItemCounts(added = 1, updated = 0, skipped = 0), counts)
         assertEquals(setOf("plain"), emptyDao.rows.keys)

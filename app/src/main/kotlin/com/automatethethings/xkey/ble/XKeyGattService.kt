@@ -55,11 +55,9 @@ import com.automatethethings.xkey.storage.SealStore
 import com.automatethethings.xkey.usb.UsbAccessoryServer
 import com.automatethethings.xkey.usb.UsbAccessoryServerSlot
 import com.automatethethings.xkey.usb.UsbAccessoryState
-import com.automatethethings.xkey.password.FilePasswordVaultFactorStore
 import com.automatethethings.xkey.password.PasswordRepository
 import com.automatethethings.xkey.password.PasswordVault
 import com.automatethethings.xkey.password.PasswordVaultException
-import com.automatethethings.xkey.password.PinSettingsVaultUnlockAttemptStore
 import com.automatethethings.xkey.usb.UsbHsmSettingsData
 import com.automatethethings.xkey.usb.UsbHsmSettingsRepository
 import com.automatethethings.xkey.settings.PairedDeviceRepository
@@ -121,7 +119,6 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
         /** The `operation` of a `POLICY_DENIED` entry for a refused BLE start. */
         private const val AUDIT_BLE_ADVERTISING = "bleAdvertising"
         private const val NOTIFICATION_ID = 1001
-        private const val PASSWORD_VAULT_DIR = "password_vault"
         internal const val SEAL_STORE_DIR = "seal_store"
 
         /** How often the service checks the seal timeout. */
@@ -897,12 +894,12 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
             val usbRouter = BidirectionalMessageRouter(handler)
             // The password and seal stores are served over USB only, so their
             // methods go to this session rather than the RequestHandler BLE and
-            // TCP share. A vault per session: every new USB connection starts
-            // locked, while its failed-unlock counter persists with the PINs'.
-            val passwordVault = PasswordVault(
-                FilePasswordVaultFactorStore(java.io.File(filesDir, PASSWORD_VAULT_DIR)),
-                PinSettingsVaultUnlockAttemptStore(PinSettingsRepository(this@XKeyGattService))
-            )
+            // TCP share. A vault per session: it becomes the connected
+            // desktop's once the handshake proves the desktop's static key,
+            // and starts locked, while its failed-unlock counter persists.
+            // It is built once the files of an earlier release's vault are gone.
+            (application as? XKeyApplication)?.retiredVaultRemoval?.join()
+            val passwordVault = PasswordVault(filesDir, PinSettingsRepository(this@XKeyGattService))
             val storeMethods = listOf(
                 PasswordStoreMethods(
                     PasswordRepository(XKeyDatabase.getInstance(this@XKeyGattService).passwordDao()),

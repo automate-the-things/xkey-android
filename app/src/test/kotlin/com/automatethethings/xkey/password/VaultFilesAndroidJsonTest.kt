@@ -40,8 +40,8 @@ class VaultFilesAndroidJsonTest {
     @get:Rule
     val folder = TemporaryFolder()
 
-    /** [file] holds a text with the label "example label", which [labels] reads. */
-    private fun assertStrict(file: File, labels: suspend () -> List<String?>) {
+    /** [file] holds a text whose field [name] is "example label", which [labels] reads. */
+    private fun assertStrict(file: File, name: String, labels: suspend () -> List<String?>) {
         val whole = file.readBytes()
         fun refused(what: String, content: ByteArray) {
             file.writeBytes(content)
@@ -56,9 +56,9 @@ class VaultFilesAndroidJsonTest {
         refused("empty", ByteArray(0))
         val text = String(whole, Charsets.UTF_8)
         val fields = listOf(
-            "\"label\":\"example label\"",
-            "\"label\":\"another label\"",
-            "\"l\\u0061bel\":\"another label\"",
+            "\"$name\":\"example label\"",
+            "\"$name\":\"another label\"",
+            "\"${name.replaceFirst("a", "\\u0061")}\":\"another label\"",
             "\"extra\":{\"a\":1,\"a\":2}",
             "\"extra\":[{\"a\":{\"b\":1,\"b\":1}}]",
             // Not JSON, though Android's parser takes them.
@@ -100,8 +100,10 @@ class VaultFilesAndroidJsonTest {
     private suspend fun VaultKeyring.record(label: String) = wrapRecovery(ByteArray(32), ByteArray(32))
         .run { VaultFactorRecord(id, type, label, createdAt, key, salt, wrappedDek) }
 
-    private fun factor(label: String) =
-        PasswordVaultFactorRecord("factor-1", "passphrase", label, 5, ByteArray(16), ByteArray(32))
+    private val subject = "ab".repeat(32)
+
+    /** A counter whose one free text is [bootId]. */
+    private fun counter(bootId: String) = VaultUnlockAttempts(3, 5, 7, 11, bootId)
 
     @Test
     fun `a keyring record is read whole or not at all`() = runBlocking {
@@ -109,15 +111,15 @@ class VaultFilesAndroidJsonTest {
         val record = keyring.record("example label")
         keyring.put(record)
 
-        assertStrict(File(folder.root, "${"ab".repeat(32)}/${record.id}.json")) { keyring.list().map { it.label } }
+        assertStrict(File(folder.root, "${"ab".repeat(32)}/${record.id}.json"), "label") { keyring.list().map { it.label } }
     }
 
     @Test
-    fun `the factor file is read whole or not at all`() = runBlocking {
-        val store = FilePasswordVaultFactorStore(folder.root)
-        store.add(factor("example label"))
+    fun `a vault's counter is read whole or not at all`() = runBlocking {
+        val attempts = VaultAttempts(folder.root)
+        attempts.write(subject, counter("example label"))
 
-        assertStrict(File(folder.root, "factors.json")) { store.list().map { it.label } }
+        assertStrict(File(folder.root, "$subject.json"), "anchor_boot_id") { listOf(attempts.read(subject).anchorBootId) }
     }
 
     /** [file] is as in [assertStrict]. */
@@ -138,9 +140,10 @@ class VaultFilesAndroidJsonTest {
         keyring.put(record)
         assertReadsAllOfJson(File(folder.root, "${"ab".repeat(32)}/${record.id}.json")) { keyring.list().map { it.label } }
 
-        val store = FilePasswordVaultFactorStore(folder.root)
-        store.add(factor("example label"))
-        assertReadsAllOfJson(File(folder.root, "factors.json")) { store.list().map { it.label } }
+        val counters = folder.newFolder()
+        val attempts = VaultAttempts(counters)
+        attempts.write(subject, counter("example label"))
+        assertReadsAllOfJson(File(counters, "$subject.json")) { listOf(attempts.read(subject).anchorBootId) }
     }
 
     @Test
@@ -150,9 +153,9 @@ class VaultFilesAndroidJsonTest {
             keyring.put(keyring.record(label))
             assertEquals(label, keyring.list().single().label)
 
-            val store = FilePasswordVaultFactorStore(folder.newFolder())
-            store.add(factor(label))
-            assertEquals(label, store.list().single().label)
+            val attempts = VaultAttempts(folder.newFolder())
+            attempts.write(subject, counter(label))
+            assertEquals(counter(label), attempts.read(subject))
         }
     }
 }

@@ -32,8 +32,10 @@ import com.automatethethings.xkey.lock.LockReason
 import com.automatethethings.xkey.lock.SealReason
 import com.automatethethings.xkey.password.PasswordRepository
 import com.automatethethings.xkey.password.PasswordVault
-import com.automatethethings.xkey.password.PasswordVaultFactorStore
-import com.automatethethings.xkey.password.VaultUnlockAttemptStore
+import com.automatethethings.xkey.password.VaultAttempts
+import com.automatethethings.xkey.password.VaultKeyring
+import com.automatethethings.xkey.password.VaultUnlockLimits
+import com.automatethethings.xkey.pin.FakeLockoutClock
 import com.automatethethings.xkey.protocol.ErrorCodes
 import com.automatethethings.xkey.protocol.RequestHandler
 import com.automatethethings.xkey.settings.InMemorySharedPreferences
@@ -53,7 +55,9 @@ import io.mockk.verify
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.security.MessageDigest
 import java.util.UUID
+import java.util.concurrent.CopyOnWriteArraySet
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -115,7 +119,11 @@ class StreamPairingSessionSealedTest {
     private lateinit var context: Context
     private lateinit var repo: PairedDeviceRepository
     private lateinit var passwords: PasswordRepository
-    private lateinit var factors: PasswordVaultFactorStore
+    private lateinit var factors: VaultKeyring
+    private lateinit var attempts: VaultAttempts
+
+    /** Every subject a vault's records were asked for. */
+    private val subjects = CopyOnWriteArraySet<String>()
     private lateinit var sealStore: SealStore
     private lateinit var pairing: StreamPairingSession
     private lateinit var mainThread: ExecutorService
@@ -157,6 +165,7 @@ class StreamPairingSessionSealedTest {
         passwords = mockk(relaxed = true)
         factors = mockk(relaxed = true)
         coEvery { factors.list() } returns emptyList()
+        attempts = mockk(relaxed = true)
         sealStore = mockk(relaxed = true)
         listener = ServerSocket(0, 4, InetAddress.getLoopbackAddress())
 
@@ -202,7 +211,7 @@ class StreamPairingSessionSealedTest {
 
         for (method in STORE_METHODS) assertSealed(method, desktop.call(method))
 
-        confirmVerified(passwords, factors, sealStore)
+        confirmVerified(passwords, factors, attempts, sealStore)
     }
 
     /** Sealing also locks: the answer is still the sealed one, whatever the policy allows while locked. */
@@ -216,7 +225,7 @@ class StreamPairingSessionSealedTest {
             for (method in STORE_METHODS) assertSealed("$method, policy $allowed", desktop.call(method))
         }
 
-        confirmVerified(passwords, factors, sealStore)
+        confirmVerified(passwords, factors, attempts, sealStore)
         verify(exactly = 0) { AuditLogger.logLockedRequestAllowed(any()) }
     }
 
@@ -233,6 +242,41 @@ class StreamPairingSessionSealedTest {
         val refused = desktop.call("PasswordGet").getJSONObject("error")
         assertEquals(ErrorCodes.OPERATION_DENIED, refused.getInt("code"))
         assertEquals(LOCKED, refused.getString("message"))
+    }
+
+    // ---------------------------------------------------------------------
+    // The desktop's own vault (USB)
+    // ---------------------------------------------------------------------
+
+    @Test
+    fun `a paired desktop's session opens the vault named by the SHA-256 of its static key`() = runBlocking {
+        held = mockk()
+        val desktop = connectPaired(USB, Prompt())
+
+        val status = desktop.call("PasswordStoreStatus").getJSONObject("result")
+
+        assertFalse("a bound vault without a factor is not locked: $status", status.getBoolean("is_locked"))
+        assertEquals(setOf(sha256Hex(desktop.publicKeyHex)), subjects.toSet())
+    }
+
+    @Test
+    fun `a new desktop reaches no vault before it is confirmed, and its own after`() = runBlocking {
+        held = mockk()
+        val desktop = connect(USB, Prompt())
+
+        val before = desktop.call("PasswordStoreStatus")
+        assertTrue("answered before the desktop was confirmed: $before", before.has("error"))
+        assertEquals(emptySet<String>(), subjects.toSet())
+
+        assertTrue(desktop.confirm().getJSONObject("result").getBoolean("confirmed"))
+        assertFalse(desktop.call("PasswordStoreStatus").getJSONObject("result").getBoolean("is_locked"))
+        assertEquals(setOf(sha256Hex(desktop.publicKeyHex)), subjects.toSet())
+    }
+
+    /** The lower-case hex SHA-256 of the bytes [hex] stands for. */
+    private fun sha256Hex(hex: String): String {
+        val bytes = hex.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
+        return MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
     }
 
     // ---------------------------------------------------------------------
@@ -339,7 +383,7 @@ class StreamPairingSessionSealedTest {
     private suspend fun assertStoreMethodRefused(method: String) {
         val desktop = connectPaired(USB, Prompt())
         assertSealed(method, desktop.call(method))
-        confirmVerified(passwords, factors, sealStore)
+        confirmVerified(passwords, factors, attempts, sealStore)
     }
 
     private suspend fun assertNewDesktopRefused(transport: String) {
@@ -442,7 +486,11 @@ class StreamPairingSessionSealedTest {
     private suspend fun connect(transport: String, prompt: Prompt, before: (DesktopPeer) -> Unit = {}): DesktopPeer {
         val desktop = DesktopPeer(Socket(listener.inetAddress, listener.localPort))
         before(desktop)
-        val vault = PasswordVault(factors, mockk<VaultUnlockAttemptStore>(relaxed = true))
+        // Not bound here: the session names the vault once the desktop is confirmed.
+        val vault = PasswordVault(attempts, { VaultUnlockLimits(5, 60) }, FakeLockoutClock()) { subject ->
+            subjects += subject
+            factors
+        }
         val session = StreamPairingSession(
             requestHandler = mockk<RequestHandler>(relaxed = true),
             messageRouter = null,

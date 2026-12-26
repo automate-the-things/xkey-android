@@ -16,7 +16,7 @@ import com.automatethethings.xkey.password.PasswordPatch
 import com.automatethethings.xkey.password.PasswordRecord
 import com.automatethethings.xkey.password.PasswordRepository
 import com.automatethethings.xkey.password.PasswordUpdateConflictException
-import com.automatethethings.xkey.password.PasswordVaultFactorStore
+import com.automatethethings.xkey.password.PasswordVaults
 import com.automatethethings.xkey.password.hasSyncablePolicy
 import com.automatethethings.xkey.password.requirePasswordStoreUnlocked
 import org.json.JSONArray
@@ -32,7 +32,7 @@ import org.json.JSONObject
  */
 class PasswordSync(
     private val repository: PasswordRepository,
-    private val factors: PasswordVaultFactorStore,
+    private val vaults: PasswordVaults,
     private val clock: () -> Long = System::currentTimeMillis
 ) {
 
@@ -63,7 +63,7 @@ class PasswordSync(
      *   if the store is locked.
      */
     suspend fun gather(): JSONArray {
-        requirePasswordStoreUnlocked(factors)
+        requirePasswordStoreUnlocked(vaults)
         val out = JSONArray()
         var withheld = 0
         for (rec in repository.list()) {
@@ -139,7 +139,7 @@ class PasswordSync(
 
     /** [merge], answering with what it held back as well as its counts. */
     suspend fun mergeWithDetail(incoming: JSONArray): MergeResult {
-        requirePasswordStoreUnlocked(factors)
+        requirePasswordStoreUnlocked(vaults)
         val now = clock()
         repository.pruneDeletions(now)
         var keptDeleted = 0

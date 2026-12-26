@@ -14,15 +14,13 @@ import com.automatethethings.xkey.crypto.SyncCodec
 import com.automatethethings.xkey.oath.OathRepository
 import com.automatethethings.xkey.oath.OathSecretManager
 import com.automatethethings.xkey.oath.SyncMergeOutcome
-import com.automatethethings.xkey.password.FilePasswordVaultFactorStore
 import com.automatethethings.xkey.password.PasswordRepository
-import com.automatethethings.xkey.password.PasswordVault
+import com.automatethethings.xkey.password.PasswordVaults
 import com.automatethethings.xkey.settings.SyncStateRepository
 import com.automatethethings.xkey.storage.XKeyDatabase
 import com.automatethethings.xkey.truststore.TrustStoreRepository
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.File
 import kotlin.coroutines.cancellation.CancellationException
 
 /**
@@ -251,10 +249,7 @@ class SyncEngine(
      */
     suspend fun mergePasswords(incoming: JSONArray): ItemCounts = passwordSync().merge(incoming)
 
-    private fun passwordSync() = PasswordSync(
-        passwordRepository(),
-        FilePasswordVaultFactorStore(File(context.filesDir, PasswordVault.FACTOR_DIR))
-    )
+    private fun passwordSync() = PasswordSync(passwordRepository(), PasswordVaults(context.filesDir))
 
     // --- Status ---
 
