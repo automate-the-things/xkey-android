@@ -1,10 +1,10 @@
 /*
- * Copyright (c) 2026 Jeremy Hahn
- * Copyright (c) 2026 Automate The Things, LLC
+ * Copyright (c) 2025 Jeremy Hahn
+ * Copyright (c) 2025 Automate The Things, LLC
  *
- * This file is part of xkey-android.
+ * This file is part of xKey.
  *
- * xkey-android is dual-licensed:
+ * xKey is dual-licensed:
  *
  * 1. GNU Affero General Public License v3.0 (AGPL-3.0)
  *    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
@@ -14,343 +14,449 @@
  */
 package com.automatethethings.xkey.protocol
 
-import android.content.Context
-import android.util.Base64
-import android.util.Log
+import android.app.Application
 import com.automatethethings.xkey.R
 import com.automatethethings.xkey.ble.BleClient
+import com.automatethethings.xkey.ble.EnrolledDesktop
+import com.automatethethings.xkey.ble.EnrolledDesktop.Companion.EARLIER_CHECK
+import com.automatethethings.xkey.ble.EnrollmentRequester
+import com.automatethethings.xkey.ca.EnrolledDeviceRepository
+import com.automatethethings.xkey.protocol.AttestationHelper.AttestationResult
+import com.automatethethings.xkey.settings.DeviceLookup
+import com.automatethethings.xkey.settings.PairedDeviceRepository
 import com.automatethethings.xkey.testing.ReleaseMocks
-import com.automatethethings.xkey.truststore.TestCertificates
 import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
-import io.mockk.mockkStatic
-import io.mockk.slot
+import io.mockk.spyk
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.test.runTest
-import org.json.JSONArray
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.launch
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
-import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowLog
 import java.io.IOException
+import java.util.Base64
 
 /**
- * Unit tests for [AttestationHelper], which asks the paired desktop to report
- * about itself (`remote.attestDevice`) rather than attesting the phone.
+ * [AttestationHelper], the later check of an enrolled desktop, against a
+ * software TPM and the phone's real stores.
  *
- * Counterpart: the `remote.attestDevice` responder in go-xkms
- * (`xkey/pkg/pairing`). Nothing about this exchange is compiler-checked across
- * the two implementations, so the tests pin the exact request envelope
- * (`jsonrpc`, `method`, `params.nonce`) and the result field names the phone
- * reads back (`nonce`, `format`, `securityLevel`, `certificateChain`).
- *
- * The desktop must echo the 32-byte challenge nonce verbatim, and a response
- * that does not is rejected as a replay. One that does only shows that the
- * desktop answered: every field in it is the desktop's own word, so it is
- * never a verified result.
- *
- * [BleClient] is mocked so the exchange runs without a radio, and
- * `android.util.Base64`/`android.util.Log` — throwing stubs on the JVM — are
- * statically mocked and delegated to `java.util.Base64` the way
- * [IDevIDMessagesTest] does.
+ * Counterpart: the `remote.getAttestationQuote` responder in go-xkms
+ * (`xkey/pkg/pairing`). A quote that verifies under the key the ceremony
+ * proved is the only thing that records a check; a rejected quote removes an
+ * earlier one; no answer, and nothing asked, change nothing.
  */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36], application = Application::class)
 class AttestationHelperTest {
 
     private companion object {
-        /** Words that say a check was made. */
-        val CLAIMS_A_CHECK = Regex("verified|succe|complete", RegexOption.IGNORE_CASE)
+        val PEER = "0a".repeat(32)
     }
 
     @get:Rule
     val releaseMocks = ReleaseMocks()
 
-    private lateinit var helper: AttestationHelper
-    private lateinit var client: BleClient
+    private val desktop = EnrolledDesktop(PEER)
+    private var useServer = false
 
-    /** The request the helper put on the wire, captured per call. */
-    private val sentRequests = mutableListOf<ByteArray>()
+    /** The params of every request that reached the desktop. */
+    private val asked = mutableListOf<JSONObject>()
 
-    /** Every message the helper logged. */
-    private val logged = mutableListOf<String>()
+    private fun helper(
+        paired: PairedDeviceRepository = desktop.paired,
+        enrolled: EnrolledDeviceRepository = desktop.enrolled
+    ) = AttestationHelper({ paired }, { enrolled }, { useServer })
 
-    @Before
-    fun setUp() {
-        sentRequests.clear()
-
-        mockkStatic(Base64::class)
-        every { Base64.encodeToString(any(), any()) } answers {
-            java.util.Base64.getEncoder().encodeToString(firstArg())
-        }
-        every { Base64.decode(any<String>(), any()) } answers {
-            java.util.Base64.getDecoder().decode(firstArg<String>())
-        }
-
-        mockkStatic(Log::class)
-        every { Log.d(any(), any<String>()) } answers { logged += secondArg<String>(); 0 }
-        every { Log.i(any(), any<String>()) } answers { logged += secondArg<String>(); 0 }
-        every { Log.w(any(), any<String>()) } answers { logged += secondArg<String>(); 0 }
-        every { Log.e(any(), any<String>()) } answers { logged += secondArg<String>(); 0 }
-        every { Log.e(any(), any<String>(), any<Throwable>()) } answers { logged += secondArg<String>(); 0 }
-
-        client = mockk()
-        helper = AttestationHelper(mockk<Context>(relaxed = true))
+    /** A desktop that answers with what [answer] makes of the request's params. */
+    private fun answering(answer: suspend (JSONObject) -> JSONObject) = EnrollmentRequester { method, params ->
+        assertEquals("remote.getAttestationQuote", method)
+        asked += params
+        answer(params)
     }
 
+    private fun check(
+        helper: AttestationHelper = helper(),
+        answer: suspend (JSONObject) -> JSONObject = { desktop.quoteFor(it) }
+    ): AttestationResult = runBlocking { helper.checkDesktop(PEER, answering(answer)) }
+
+    private fun notVerified(reasonRes: Int) = AttestationResult.NotVerified(reasonRes)
+
     // -------------------------------------------------------------------------
-    // Request envelope — what the desktop actually receives
+    // A quote that verifies
     // -------------------------------------------------------------------------
 
     @Test
-    fun `the request is a jsonrpc 2_0 remote_attestDevice call`() = runTest {
-        respondWith { successResult(it) }
+    fun `a quote that verifies under the enrolled key is recorded for its pairing`() {
+        desktop.enroll()
+        val before = System.currentTimeMillis()
 
-        helper.requestLaptopAttestation(client)
+        val at = (check() as AttestationResult.Verified).verifiedAt
 
-        val request = sentRequest()
-        assertEquals("2.0", request.getString("jsonrpc"))
-        assertEquals("remote.attestDevice", request.getString("method"))
-        assertTrue("the request must carry an id", request.has("id"))
-        assertTrue("the request must carry params", request.has("params"))
+        assertTrue("verified at $at", at in before..System.currentTimeMillis())
+        val stored = desktop.stored
+        assertEquals(at, stored.lastAttestationTime)
+        assertEquals("tpm", stored.securityLevel)
+        assertFalse(stored.bootStateVerified)
+        assertNull(stored.bootHashHex)
+        assertTrue(desktop.paired.isDeviceAttestationCurrent(PEER))
+        assertEquals("the enrolled record follows", at, desktop.record.lastVerifiedAt)
     }
 
     @Test
-    fun `the challenge nonce is 32 random bytes carried base64 in params`() = runTest {
-        respondWith { successResult(it) }
+    fun `each check sends a fresh 32-byte nonce and asks for PCRs 0 to 7`() {
+        desktop.enroll()
 
-        helper.requestLaptopAttestation(client)
+        check()
+        check()
 
-        val nonce = java.util.Base64.getDecoder()
-            .decode(sentRequest().getJSONObject("params").getString("nonce"))
+        val nonces = asked.map { it.getString("nonce") }
+        assertEquals(2, nonces.size)
+        assertNotEquals(nonces[0], nonces[1])
+        val nonce = Base64.getDecoder().decode(nonces[0])
         assertEquals(32, nonce.size)
         assertFalse("an all-zero nonce is not random", nonce.all { it == 0.toByte() })
-    }
-
-    @Test
-    fun `each attestation request uses a fresh nonce`() = runTest {
-        respondWith { successResult(it) }
-
-        helper.requestLaptopAttestation(client)
-        helper.requestLaptopAttestation(client)
-
-        assertEquals(2, sentRequests.size)
-        assertNotEquals(nonceOf(0), nonceOf(1))
+        assertEquals("[0,1,2,3,4,5,6,7]", asked[0].getJSONArray("pcrIndices").toString())
+        assertEquals("sha256", asked[0].getString("pcrBank"))
     }
 
     // -------------------------------------------------------------------------
-    // A well-formed answer: the desktop answered, nothing in it is verified
+    // An answer that is not a valid quote
     // -------------------------------------------------------------------------
 
     @Test
-    fun `an answer that echoes the nonce is not verified, whatever it reports`() = runTest {
-        val leaf = TestCertificates.der(TestCertificates.LEAF_C_PEM)
-        val root = TestCertificates.der(TestCertificates.ROOT_CA_C_STRONGBOX_PEM)
-        val reports = mapOf<String, (JSONObject) -> JSONObject>(
-            "no optional field" to { it },
-            "a boot state it calls verified" to {
-                it.put("bootHashHex", "deadbeef").put("bootStateVerified", true)
-            },
-            "a null boot hash" to { it.put("bootHashHex", JSONObject.NULL) },
-            "a certificate chain" to { it.put("certificateChain", chainOf(leaf, root)) },
-            "an empty certificate chain" to { it.put("certificateChain", JSONArray()) }
-        )
+    fun `an answer that is not a valid quote is not verified, names why, and removes an earlier check`() {
+        EnrolledDesktop.REJECTED.forEach { (what, case) ->
+            val (reason, answer) = case
+            desktop.enroll()
+            desktop.recordCheck()
 
-        reports.forEach { (what, report) ->
-            respondWith { nonce -> report(successResult(nonce)) }
+            val result = check { desktop.answer(it) }
 
-            assertEquals(
-                what,
-                AttestationHelper.AttestationResult.NotVerified(R.string.desktop_trust_answered_not_verified),
-                helper.requestLaptopAttestation(client)
-            )
+            assertTrue("$what: $result", result is AttestationResult.NotVerified)
+            result as AttestationResult.NotVerified
+            assertEquals(what, R.string.desktop_check_quote_rejected, result.reasonRes)
+            assertTrue("$what: ${result.detail}", result.detail!!.contains(reason))
+            assertNull("$what leaves no check", desktop.stored.lastAttestationTime)
+            assertNull(what, desktop.stored.securityLevel)
+            assertFalse(what, desktop.paired.isDeviceAttestationCurrent(PEER))
+            assertNull("$what does not count as a verification", desktop.record.lastVerifiedAt)
         }
     }
 
     @Test
-    fun `no log line calls the answer verified, successful or completed`() = runTest {
-        respondWith { nonce -> successResult(nonce).put("bootStateVerified", true) }
+    fun `no log line calls a rejected answer verified, successful or completed`() {
+        desktop.enroll()
+        ShadowLog.clear()
 
-        helper.requestLaptopAttestation(client)
+        check { desktop.quoteFor(it, from = EnrolledDesktop.otherTpm) }
 
-        assertTrue("the answer is logged", logged.any { "tpm2" in it })
-        assertEquals(emptyList<String>(), logged.filter { CLAIMS_A_CHECK.containsMatchIn(it) })
-    }
-
-    @Test
-    fun `a certificate chain that is not base64 is a failure, not a crash`() = runTest {
-        respondWith { nonce -> successResult(nonce).put("certificateChain", JSONArray().put("not base64!")) }
-
-        assertTrue(
-            helper.requestLaptopAttestation(client)
-                is AttestationHelper.AttestationResult.Failure
-        )
-    }
-
-    // -------------------------------------------------------------------------
-    // Replay rejection
-    // -------------------------------------------------------------------------
-
-    @Test
-    fun `a response echoing a different nonce is rejected as a replay`() = runTest {
-        respondWith {
-            // Ignore the challenge and echo a nonce of our own.
-            successResult(ByteArray(32) { 0x5A })
-        }
-
-        val result = helper.requestLaptopAttestation(client)
-
-        assertTrue(result is AttestationHelper.AttestationResult.Failure)
+        val lines = ShadowLog.getLogs().filter { it.tag == "AttestationHelper" }.mapNotNull { it.msg }
+        assertTrue("the rejection is logged; logged: $lines", lines.any { "rejected" in it })
         assertEquals(
-            "Nonce mismatch - attestation rejected",
-            (result as AttestationHelper.AttestationResult.Failure).reason
+            emptyList<String>(),
+            lines.filter { Regex("(?<!not )verified|succe|complete", RegexOption.IGNORE_CASE).containsMatchIn(it) }
         )
     }
 
     // -------------------------------------------------------------------------
-    // Error responses and transport failures
+    // No answer
     // -------------------------------------------------------------------------
 
     @Test
-    fun `a jsonrpc error response surfaces its message`() = runTest {
-        respondWithRaw {
-            JSONObject().put(
-                "error",
-                JSONObject().put("code", -32601).put("message", "method not supported")
-            )
+    fun `no answer, a lost connection and an error answer are failures and change nothing`() {
+        desktop.enroll()
+        desktop.recordCheck()
+        val stored = desktop.stored
+        val record = desktop.record
+        val failures = mapOf(
+            "Request timed out" to ProtocolException("Request timed out: remote.getAttestationQuote"),
+            "method not supported" to ProtocolException("Remote error: method not supported", errorCode = -32601),
+            "BLE link dropped" to IOException("BLE link dropped"),
+            "IOException" to IOException()
+        )
+
+        failures.forEach { (reason, thrown) ->
+            val result = check { throw thrown }
+
+            assertTrue("$reason: $result", result is AttestationResult.Failure)
+            result as AttestationResult.Failure
+            assertTrue("$reason: ${result.reason}", result.reason.contains(reason))
+            assertEquals(reason, R.string.desktop_check_failed, result.messageRes)
+            assertEquals(reason, stored, desktop.stored)
+            assertEquals(reason, record, desktop.record)
         }
-
-        val result = helper.requestLaptopAttestation(client)
-
-        assertEquals(
-            "method not supported",
-            (result as AttestationHelper.AttestationResult.Failure).reason
-        )
+        assertEquals(failures.size, asked.size)
     }
 
     @Test
-    fun `an error response without a message falls back to Unknown error`() = runTest {
-        respondWithRaw { JSONObject().put("error", JSONObject().put("code", -32000)) }
+    fun `a cancelled check is passed on, not reported as a failure`() {
+        desktop.enroll()
 
-        val result = helper.requestLaptopAttestation(client)
-
-        assertEquals("Unknown error", (result as AttestationHelper.AttestationResult.Failure).reason)
-    }
-
-    @Test
-    fun `a response with neither result nor error is a failure, not a crash`() = runTest {
-        respondWithRaw { JSONObject().put("jsonrpc", "2.0").put("id", 1) }
-
-        assertTrue(
-            helper.requestLaptopAttestation(client)
-                is AttestationHelper.AttestationResult.Failure
-        )
-    }
-
-    @Test
-    fun `a result missing a mandatory field is a failure, not a crash`() = runTest {
-        respondWithRaw { nonce ->
-            // No `format`, which the helper reads with getString.
-            JSONObject().put(
-                "result",
-                JSONObject()
-                    .put("nonce", java.util.Base64.getEncoder().encodeToString(nonce))
-                    .put("securityLevel", "hardware")
-            )
-        }
-
-        assertTrue(
-            helper.requestLaptopAttestation(client)
-                is AttestationHelper.AttestationResult.Failure
-        )
-    }
-
-    @Test
-    fun `a non-JSON response body is a failure, not a crash`() = runTest {
-        coEvery { client.sendRequest(any()) } answers {
-            sentRequests.add(firstArg())
-            "not json at all".toByteArray()
-        }
-
-        assertTrue(
-            helper.requestLaptopAttestation(client)
-                is AttestationHelper.AttestationResult.Failure
-        )
-    }
-
-    @Test
-    fun `a transport failure is reported as its message`() = runTest {
-        coEvery { client.sendRequest(any()) } throws IOException("BLE link dropped")
-
-        assertEquals(
-            "BLE link dropped",
-            (helper.requestLaptopAttestation(client)
-                as AttestationHelper.AttestationResult.Failure).reason
-        )
-    }
-
-    @Test
-    fun `a transport failure with no message falls back to Unknown error`() = runTest {
-        coEvery { client.sendRequest(any()) } throws IOException()
-
-        assertEquals(
-            "Unknown error",
-            (helper.requestLaptopAttestation(client)
-                as AttestationHelper.AttestationResult.Failure).reason
-        )
-    }
-
-    @Test
-    fun `a cancelled request is passed on, not reported as a failure`() = runTest {
-        coEvery { client.sendRequest(any()) } throws CancellationException("the screen was left")
-
-        val thrown = runCatching { helper.requestLaptopAttestation(client) }.exceptionOrNull()
+        val thrown = runCatching { check { throw CancellationException("the screen was left") } }.exceptionOrNull()
 
         assertTrue("thrown: $thrown", thrown is CancellationException)
     }
 
-    // -------------------------------------------------------------------------
-    // Helpers
-    // -------------------------------------------------------------------------
+    @Test
+    fun `a cancelled check whose client wraps the cancellation gives no result`() {
+        desktop.enroll()
+        val results = mutableListOf<AttestationResult>()
+        val wrapped = listOf(IOException("send cancelled"), ProtocolException("send cancelled"))
 
-    /** Answers every request with `{"result": <build(challengeNonce)>}`. */
-    private fun respondWith(build: (ByteArray) -> JSONObject) {
-        respondWithRaw { nonce -> JSONObject().put("result", build(nonce)) }
+        wrapped.forEach { exception ->
+            runBlocking {
+                launch {
+                    results += helper().checkDesktop(PEER, answering {
+                        currentCoroutineContext().cancel()
+                        throw exception
+                    })
+                }.join()
+            }
+        }
+
+        assertEquals(wrapped.size, asked.size)
+        assertEquals(emptyList<AttestationResult>(), results)
     }
 
-    /** Answers every request with the exact envelope [build] returns. */
-    private fun respondWithRaw(build: (ByteArray) -> JSONObject) {
-        val captured = slot<ByteArray>()
-        coEvery { client.sendRequest(capture(captured)) } answers {
-            sentRequests.add(captured.captured)
-            val nonce = java.util.Base64.getDecoder().decode(
-                JSONObject(String(captured.captured, Charsets.UTF_8))
-                    .getJSONObject("params")
-                    .getString("nonce")
-            )
-            build(nonce).toString().toByteArray(Charsets.UTF_8)
+    // -------------------------------------------------------------------------
+    // A result that outlives its pairing
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun `a result that arrives after the desktop was unpaired is not recorded`() {
+        listOf<(JSONObject) -> JSONObject>(
+            { desktop.quoteFor(it) },
+            { desktop.quoteFor(it, from = EnrolledDesktop.otherTpm) }
+        ).forEach { answer ->
+            desktop.pairAgain()
+            desktop.enroll()
+
+            val result = check {
+                desktop.paired.removeDevice(PEER)
+                answer(it)
+            }
+
+            assertEquals(notVerified(R.string.desktop_check_pairing_ended), result)
+            assertNull(desktop.paired.getDevice(PEER))
+            assertNull(desktop.record.lastVerifiedAt)
         }
     }
 
-    private fun successResult(
-        nonce: ByteArray,
-        format: String = "tpm2",
-        securityLevel: String = "hardware"
-    ): JSONObject = JSONObject()
-        .put("nonce", java.util.Base64.getEncoder().encodeToString(nonce))
-        .put("format", format)
-        .put("securityLevel", securityLevel)
+    @Test
+    fun `a result that arrives after the desktop was paired again leaves the new pairing alone`() {
+        listOf<(JSONObject) -> JSONObject>(
+            { desktop.quoteFor(it) },
+            { desktop.quoteFor(it, from = EnrolledDesktop.otherTpm) }
+        ).forEach { answer ->
+            desktop.enroll()
 
-    private fun chainOf(vararg certificates: ByteArray): JSONArray = JSONArray().apply {
-        certificates.forEach { put(java.util.Base64.getEncoder().encodeToString(it)) }
+            val result = check {
+                desktop.pairAgain()
+                desktop.enroll()
+                desktop.recordCheck()
+                answer(it)
+            }
+
+            assertEquals(notVerified(R.string.desktop_check_pairing_ended), result)
+            assertEquals("the new pairing's own check", EARLIER_CHECK, desktop.stored.lastAttestationTime)
+            assertNull(desktop.record.lastVerifiedAt)
+        }
     }
 
-    private fun sentRequest(index: Int = 0): JSONObject =
-        JSONObject(String(sentRequests[index], Charsets.UTF_8))
+    // -------------------------------------------------------------------------
+    // Nothing to check the desktop with
+    // -------------------------------------------------------------------------
 
-    private fun nonceOf(index: Int): String =
-        sentRequest(index).getJSONObject("params").getString("nonce")
+    /** The check is [reasonRes], the desktop is asked nothing, and an earlier check stays. */
+    private fun assertNotAsked(what: String, reasonRes: Int) {
+        desktop.recordCheck()
+        val before = desktop.stored
+
+        assertEquals(what, notVerified(reasonRes), check())
+
+        assertEquals("$what: nothing is asked", 0, asked.size)
+        assertEquals("$what: nothing stored changes", before, desktop.stored)
+    }
+
+    @Test
+    fun `a desktop that is not enrolled in this pairing is asked nothing`() {
+        assertNotAsked("no enrolled record", R.string.desktop_check_not_enrolled)
+
+        desktop.enroll()
+        desktop.pairAgain()
+        assertNotAsked("enrolled in an earlier pairing", R.string.desktop_check_not_enrolled)
+
+        desktop.enroll { it.copy(enrolledInPairing = null) }
+        assertNotAsked("no pairing in the record", R.string.desktop_check_not_enrolled)
+    }
+
+    @Test
+    fun `a desktop enrolled without a stored public area is asked nothing`() {
+        desktop.enroll { it.copy(iakPublicArea = null, enrolledInPairing = null) }
+
+        assertNotAsked("no public area", R.string.desktop_check_no_public_area)
+    }
+
+    @Test
+    fun `a stored key that is not the certified one is not used`() {
+        val other = EnrolledDesktop.otherTpm
+        mapOf<String, (com.automatethethings.xkey.ca.EnrolledDevice) -> com.automatethethings.xkey.ca.EnrolledDevice>(
+            "an area that does not parse" to { it.copy(iakPublicArea = byteArrayOf(1, 2, 3)) },
+            "another key's area" to { it.copy(iakPublicArea = other.iakPublicArea) },
+            "another key's certificate" to { it.copy(iakCertificateDER = other.iakCertificate.encoded) },
+            "no certificate" to { it.copy(iakCertificateDER = null) },
+            "a certificate that does not parse" to { it.copy(iakCertificateDER = byteArrayOf(0x30, 1)) }
+        ).forEach { (what, change) ->
+            desktop.enroll(change)
+            assertNotAsked(what, R.string.desktop_check_key_mismatch)
+        }
+    }
+
+    @Test
+    fun `a desktop that is not paired is asked nothing`() {
+        desktop.enroll()
+        desktop.paired.removeDevice(PEER)
+
+        assertEquals(notVerified(R.string.desktop_check_not_paired), check())
+        assertEquals(0, asked.size)
+    }
+
+    @Test
+    fun `with a server as the certificate authority the check does not run`() {
+        desktop.enroll()
+        useServer = true
+
+        assertNotAsked("server configured", R.string.desktop_check_server_configured)
+    }
+
+    // -------------------------------------------------------------------------
+    // The phone's own stores fail
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun `a store that cannot be read is reported as that, and nothing is asked`() {
+        desktop.enroll()
+        val broken = IllegalStateException("the store is damaged")
+        val helpers = mapOf(
+            "paired" to helper(paired = spyk(desktop.paired) {
+                every { lookupDevice(any()) } returns DeviceLookup.Unreadable(broken)
+            }),
+            "enrolled" to helper(enrolled = spyk(desktop.enrolled) {
+                every { requireReadable(any()) } throws broken
+            }),
+            "settings" to AttestationHelper({ desktop.paired }, { desktop.enrolled }, { throw broken })
+        )
+
+        helpers.forEach { (what, helper) ->
+            assertEquals(
+                what,
+                AttestationResult.Failure("the store is damaged", R.string.desktop_check_store_failed),
+                check(helper)
+            )
+        }
+        assertEquals(0, asked.size)
+    }
+
+    @Test
+    fun `a result that cannot be stored is a store error, not a result about the desktop`() {
+        desktop.enroll()
+        val paired = spyk(desktop.paired) {
+            every { updateDeviceAttestation(any(), any(), any()) } throws IllegalStateException("disk full")
+            every { clearDeviceAttestation(any(), any()) } throws IllegalStateException("disk full")
+        }
+
+        listOf(desktop.tpm, EnrolledDesktop.otherTpm).forEach { tpm ->
+            assertEquals(
+                AttestationResult.Failure("disk full", R.string.desktop_check_store_failed),
+                check(helper(paired = paired)) { desktop.quoteFor(it, from = tpm) }
+            )
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // The session this phone opened
+    // -------------------------------------------------------------------------
+
+    private val sent = mutableListOf<JSONObject>()
+
+    /** A phone-opened session whose desktop answers each request with [reply]. */
+    private fun openedClient(reply: (JSONObject) -> String) = mockk<BleClient> {
+        coEvery { sendRequest(any()) } answers {
+            val request = JSONObject(String(firstArg<ByteArray>(), Charsets.UTF_8))
+            sent += request
+            reply(request).toByteArray()
+        }
+    }
+
+    private fun checkOver(client: BleClient): AttestationResult =
+        runBlocking { helper().checkDesktop(PEER, AttestationHelper.requesterFor(client)) }
+
+    @Test
+    fun `on a session the phone opened the request is a jsonrpc 2_0 call and its quote is recorded`() {
+        desktop.enroll()
+        val client = openedClient { request ->
+            JSONObject().put("jsonrpc", "2.0").put("id", request.get("id"))
+                .put("result", desktop.quoteFor(request.getJSONObject("params"))).toString()
+        }
+
+        val result = checkOver(client)
+
+        assertTrue("result: $result", result is AttestationResult.Verified)
+        assertEquals((result as AttestationResult.Verified).verifiedAt, desktop.stored.lastAttestationTime)
+        val request = sent.single()
+        assertEquals("2.0", request.getString("jsonrpc"))
+        assertEquals("remote.getAttestationQuote", request.getString("method"))
+        assertTrue("the request carries an id", request.has("id"))
+    }
+
+    @Test
+    fun `an error answer on a session the phone opened is a failure with its message`() {
+        desktop.enroll()
+        desktop.recordCheck()
+        mapOf(
+            """{"error":{"code":-32601,"message":"method not supported"}}""" to "method not supported",
+            """{"error":{"code":-32000}}""" to "Remote error",
+            """{"error":"refused"}""" to "Unknown error"
+        ).forEach { (reply, reason) ->
+            val result = checkOver(openedClient { reply })
+
+            assertTrue("$reply: $result", result is AttestationResult.Failure)
+            assertTrue("$reply: $result", (result as AttestationResult.Failure).reason.contains(reason))
+            assertEquals(reply, EARLIER_CHECK, desktop.stored.lastAttestationTime)
+        }
+    }
+
+    @Test
+    fun `an answer without a readable result on a session the phone opened is not verified`() {
+        desktop.enroll()
+        listOf("""{"jsonrpc":"2.0","id":1}""", "not json at all", """{"result":"tpm2"}""").forEach { reply ->
+            desktop.recordCheck()
+
+            val result = checkOver(openedClient { reply })
+
+            assertEquals(reply, R.string.desktop_check_quote_rejected, (result as AttestationResult.NotVerified).reasonRes)
+            assertNull(reply, desktop.stored.lastAttestationTime)
+        }
+    }
+
+    @Test
+    fun `a dropped link on a session the phone opened is a failure`() {
+        desktop.enroll()
+        val client = mockk<BleClient> { coEvery { sendRequest(any()) } throws IOException("BLE link dropped") }
+
+        assertEquals(AttestationResult.Failure("BLE link dropped"), checkOver(client))
+    }
 }

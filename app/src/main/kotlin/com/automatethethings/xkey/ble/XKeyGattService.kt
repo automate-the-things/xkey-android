@@ -79,6 +79,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -202,6 +204,14 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
     /** The watcher from [observeBleTransport]; it stops BLE when the policy turns it off. */
     private var bleTransportJob: Job? = null
     private var pairedDeviceRepository: PairedDeviceRepository? = null
+    private var enrolledDeviceRepository: EnrolledDeviceRepository? = null
+
+    /** The later check of a connected desktop, over the stores the ceremony wrote. */
+    private val desktopCheck = AttestationHelper(
+        pairedDevices = { pairedDeviceRepository ?: PairedDeviceRepository(this) },
+        enrolledDevices = { enrolledDeviceRepository ?: EnrolledDeviceRepository(this) },
+        serverConfigured = { trustedComputingSettingsRepository.getSettings().useXkmsCA }
+    )
 
     // WakeLock for keeping BLE radio active during background operation
     private var wakeLock: PowerManager.WakeLock? = null
@@ -411,6 +421,7 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
 
         // Initialize paired device repository first (needed by RequestHandler)
         pairedDeviceRepository = PairedDeviceRepository(this)
+        enrolledDeviceRepository = EnrolledDeviceRepository(this)
 
         // Initialize request handler with auth components
         requestHandler = RequestHandler(
@@ -443,7 +454,7 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
             pairedDeviceRepository = pairedDeviceRepository,
             trustedComputingSettingsRepository = trustedComputingSettingsRepository,
             androidCA = enrollmentCA,
-            enrolledDeviceRepository = EnrolledDeviceRepository(this),
+            enrolledDeviceRepository = enrolledDeviceRepository,
             idevidVerifier = IDevIDVerifier(TrustStoreRepository(this))
         )
 
@@ -535,6 +546,7 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
         fidoGattServer?.destroy()
         fidoGattServer = null
         pairedDeviceRepository = null
+        enrolledDeviceRepository = null
         bleMessageRouter = null
 
         advertiser?.stopAdvertising()
@@ -1305,13 +1317,10 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
     }
 
     /**
-     * Asks the connected laptop/desktop [publicKeyHex] about itself
-     * (`remote.attestDevice`).
-     *
-     * Its reply repeats this phone's nonce and says what the desktop reports,
-     * which any desktop can do, so nothing is stored for it. A desktop that is
-     * not connected, refuses or replies with something malformed is a
-     * [AttestationHelper.AttestationResult.Failure]; cancellation is passed on.
+     * Checks the connected desktop [publicKeyHex] over its own session, as
+     * [AttestationHelper.checkDesktop] describes. A desktop that is not
+     * connected is a [AttestationHelper.AttestationResult.Failure];
+     * cancellation is passed on.
      */
     suspend fun requestDeviceAttestation(publicKeyHex: String): AttestationHelper.AttestationResult {
         val connectedKey = requestHandler?.getConnectedDevicePublicKeyHex()
@@ -1321,24 +1330,18 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
         }
 
         return try {
-            // Generate random nonce
-            val nonce = ByteArray(32)
-            java.security.SecureRandom().nextBytes(nonce)
-
-            Log.d(TAG, "Requesting device attestation for $publicKeyHex")
             // The confirmed peer and its own transport's client, read together;
             // that router's one client, since a second would reuse its request ids.
-            val result = desktopSessions.attestDevice(publicKeyHex, nonce) ?: run {
+            val session = desktopSessions.session()?.takeIf { it.peerPublicKeyHex == publicKeyHex } ?: run {
                 Log.e(TAG, "No single confirmed session with $publicKeyHex for device attestation")
                 return AttestationHelper.AttestationResult.Failure("No confirmed session with the desktop")
             }
-
-            Log.i(TAG, "Desktop answered, nothing in it can be checked: it reports " +
-                "format=${result.format}, securityLevel=${result.securityLevel}")
-            AttestationHelper.AttestationResult.NotVerified(R.string.desktop_trust_answered_not_verified)
+            desktopCheck.checkDesktop(publicKeyHex, EnrollmentRequester(session.client::requestResult))
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            // A client can wrap a cancelled wait in its own exception.
+            currentCoroutineContext().ensureActive()
             Log.e(TAG, "Device attestation failed", e)
             AttestationHelper.AttestationResult.Failure(e.message ?: "Unknown error")
         }
