@@ -166,15 +166,9 @@ class StreamPairingSessionTest {
             assertTrue(first.confirmPairing("Fingerprint Desktop").optBoolean("confirmed"))
         }
 
-        // The user attests the desktop, which records its fingerprint.
+        // Pairing records the fingerprint of the key this phone attested with.
         val fingerprint = "ab".repeat(32)
-        pairedDevices.updateDeviceAttestation(
-            publicKeyHex = peerKeyHex,
-            bootHashHex = "00".repeat(32),
-            securityLevel = "hardware",
-            bootStateVerified = true,
-            deviceFingerprint = fingerprint
-        )
+        pairedDevices.updateDeviceFingerprint(peerKeyHex, fingerprint)
 
         // Reconnect: the responder now recognises the key and binds the prologue.
         RawStreamPeer(TEST_PORT, staticKey).use { second ->
@@ -207,13 +201,7 @@ class StreamPairingSessionTest {
             first.confirmPairing("Short Fingerprint Desktop")
         }
 
-        pairedDevices.updateDeviceAttestation(
-            publicKeyHex = peerKeyHex,
-            bootHashHex = "00",
-            securityLevel = "software",
-            bootStateVerified = false,
-            deviceFingerprint = "abcd" // far too short
-        )
+        pairedDevices.updateDeviceFingerprint(peerKeyHex, "abcd") // far too short
 
         RawStreamPeer(TEST_PORT, staticKey).use { second ->
             second.handshake()
