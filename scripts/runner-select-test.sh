@@ -14,7 +14,9 @@
 # fails the step with an ::error:: and no output (ci-template v1.86.1). On a merge_group run every
 # self-hosted list is replaced by CI_QUEUE_RUNNER_LABEL when it is a valid
 # label (<label>-docker for the host-Docker list); a push to main never takes
-# it (ci-template v1.68, replacing v1.67's append). In a public repository a
+# it (ci-template v1.68, replacing v1.67's append). On a pull request run and
+# a push to main every self-hosted list also carries CI_PR_RUNNER_LABEL when
+# it is a valid label (ci-template v1.88.0). In a public repository a
 # queued job older than 90 s is a backlog that sends the run to the other
 # pool (ci-template v1.79 two-way overflow). Needs bash and jq only.
 # `make runner-select-test`.
@@ -93,7 +95,9 @@ fixture() {
 # passes an unset repository variable; POOL and QL are left out of the
 # environment altogether. want main: the main-only label main-a; queue:
 # the queue label mq appended to each pool list, beside bigdisk and
-# bigdisk-docker (v1.82; v1.68 put mq and mq-docker in their place).
+# bigdisk-docker (v1.82; v1.68 put mq and mq-docker in their place). PL (the
+# pull request label, v1.88.0) is passed and left out like QL; want pr: its
+# label prt appended to each pool list. The step's log stays in ${T}/log.
 extra=()
 pick() {
 	local name=$1 want=$2 calls=$3
@@ -109,6 +113,9 @@ pick() {
 	grep -q '^runner=\["self-hosted","linux","x64","bigdisk"\]$' "${T}/out" && got=self
 	grep -qx 'runner=\["self-hosted","linux","x64","bigdisk","mq"\]' "${T}/out" &&
 		grep -qx 'runner_docker=\["self-hosted","linux","x64","bigdisk-docker","mq"\]' "${T}/out" && got=queue
+	grep -qx 'runner=\["self-hosted","linux","x64","bigdisk","prt"\]' "${T}/out" &&
+		grep -qx 'runner_docker=\["self-hosted","linux","x64","bigdisk-docker","prt"\]' "${T}/out" && got=pr
+	printf '%s\n' "${log}" > "${T}/log"
 	local called=no
 	[ -s "${T}/fake/calls.log" ] && called=yes
 	if [ "${got}" != "${want}" ] || [ "${called}" != "${calls}" ]; then
@@ -266,7 +273,58 @@ extra=(POOL=hosted QL=mq)
 pick "queue label under CI_RUNNER_POOL=hosted: a merge_group run stays hosted" hosted no merge_group "${Q}" "" "" ""
 extra=(QL=mq)
 refuse "queue label without CI_RUNNER_POOL: a merge_group run fails" "CI_RUNNER_POOL='' is not hosted, self-hosted or balanced" merge_group "${Q}" ""
+# v1.88.0: CI_PR_RUNNER_LABEL is appended to every self-hosted list of a pull
+# request run and of a push to main, beside its pool label. A merge_group run,
+# a hosted pick, the main-only lists, and an unset, empty or invalid value
+# never take it. A pull_request_target run is always hosted, so only its
+# warning shows that it reads the value.
+# last_has <name> <file: log|out> <text>, last_lacks: the last pick's file
+# has, or does not have, a line with the text.
+last_has() { if grep -qF -- "$3" "${T}/$2"; then pass "$1"; else fail "$1: no '$3' in: $(cat "${T}/$2")"; fi; }
+last_lacks() { if grep -qF -- "$3" "${T}/$2"; then fail "$1: '$3' in: $(cat "${T}/$2")"; else pass "$1"; fi; }
+extra=(POOL=balanced PL=prt)
+pick "pull request label: a same-repository pull request asks for its pool label and prt" pr yes pull_request refs/pull/1/merge o/r "" "${FULLH}"
+last_has "pull request label: the notice names the event and the variable" log "a pull_request run; every self-hosted job of this run runs only on a runner with its pool label and the label prt from CI_PR_RUNNER_LABEL"
+pick "pull request label: a push to main asks for its pool label and prt" pr yes push "${M}" "" "" "${FULLH}"
+pick "pull request label: a merge_group run never takes it" self yes merge_group "${Q}" "" "" "${FULLH}"
+last_lacks "pull request label: a merge_group run's docker list has no prt" out prt
+pick "pull request label: a pull request the balance sends hosted stays hosted" hosted yes pull_request refs/pull/1/merge o/r "" ""
+last_has "pull request label: the docker list stays hosted too" out 'runner_docker="ubuntu-latest"'
+pick "pull request label: a fork's pull request stays hosted" hosted no pull_request refs/pull/1/merge someone/r "" ""
+pick "pull request label: a pull_request_target run stays hosted" hosted no pull_request_target "${M}" o/r "" ""
+pick "pull request label: a push to another branch stays hosted" hosted no push refs/heads/topic "" "" ""
+extra=(POOL=self-hosted PL=prt)
+pick "pull request label under CI_RUNNER_POOL=self-hosted: a pull request takes it" pr no pull_request refs/pull/1/merge o/r "" ""
+pick "pull request label under CI_RUNNER_POOL=self-hosted: a push to main takes it" pr no push "${M}" "" "" ""
+extra=(POOL=hosted PL=prt)
+pick "pull request label under CI_RUNNER_POOL=hosted: a pull request stays hosted" hosted no pull_request refs/pull/1/merge o/r "" "${FULLH}"
+extra=(POOL=balanced PL=prt QL=mq)
+pick "both labels: a merge_group run takes the queue label only" queue yes merge_group "${Q}" "" "" "${FULLH}"
+last_has "both labels: the merge_group notice names the queue variable" log "a merge_group run; every self-hosted job of this run runs only on a runner with its pool label and the queue runner label mq from CI_QUEUE_RUNNER_LABEL"
+pick "both labels: a pull request takes the pull request label only" pr yes pull_request refs/pull/1/merge o/r "" "${FULLH}"
+extra=(POOL=balanced PL=prt ML=main-a MLD=main-b)
+pick "pull request label: a push to main with the main labels set keeps the main-only lists" main no push "${M}" "" "" ""
+last_has "pull request label: the main-only docker list is unchanged" out 'runner_docker=["self-hosted","linux","x64","main-b"]'
+extra=(POOL=balanced PL=)
+pick "pull request label empty: a pull request is unchanged" self yes pull_request refs/pull/1/merge o/r "" "${FULLH}"
+last_lacks "pull request label empty: no warning" log CI_PR_RUNNER_LABEL
+extra=(POOL=balanced 'PL=p"r')
+PLWARN="::warning::runner selection: CI_PR_RUNNER_LABEL='p?r' is not a runner label"
+pick "pull request label with a quote: refused, a pull request is unchanged" self yes pull_request refs/pull/1/merge o/r "" "${FULLH}"
+last_has "pull request label with a quote: a pull request gives the warning" log "${PLWARN}"
+pick "pull request label with a quote: refused, a push to main is unchanged" self yes push "${M}" "" "" "${FULLH}"
+last_has "pull request label with a quote: a push to main gives the warning" log "${PLWARN}"
+pick "pull request label with a quote: a pull_request_target run stays hosted" hosted no pull_request_target "${M}" o/r "" ""
+last_has "pull request label with a quote: a pull_request_target run gives the warning" log "${PLWARN}"
+pick "pull request label with a quote on a merge_group run: never read" self yes merge_group "${Q}" "" "" "${FULLH}"
+last_lacks "pull request label with a quote on a merge_group run: no warning" log CI_PR_RUNNER_LABEL
 extra=()
+# The cases above pass PL themselves; the step must read it from the variable.
+if grep -qF '          PL: ${{ vars.CI_PR_RUNNER_LABEL }} ' "${CI}"; then
+	pass "pull request label: the step reads PL from CI_PR_RUNNER_LABEL"
+else
+	fail "pull request label: the step does not read PL from CI_PR_RUNNER_LABEL"
+fi
 
 # v1.76: preflight runs on ubuntu-latest on every event; it never reads
 # the main-only labels, which its own step checks after runs-on is resolved.

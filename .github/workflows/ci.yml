@@ -1,4 +1,12 @@
 # ci-template: v1.87.0 — canonical CI for all first-party Go repos.
+# From v1.88.0, this part only: the repository variable CI_PR_RUNNER_LABEL.
+# When it names a valid label, each self-hosted job of a pull request or of a
+# push to main asks for that label beside its pool label, so it cannot take a
+# runner kept for the merge queue, which does not carry it. A merge_group run,
+# a hosted selection and a push that takes the main-only labels never take it.
+# Set it only once runners carry both labels: a job asking for a label no
+# runner has waits for ever. Unset or empty changes nothing; an invalid value
+# changes nothing, with a ::warning. scripts/runner-select-test.sh.
 # v1.87.0: a push to main whose whole diff from the previous main commit is
 # documentation (DOCS_ONLY_PATTERN) runs only the docs checks: Preflight,
 # Lint without the toolchain image, and Lint Gates' releasability check. A
@@ -229,8 +237,9 @@
 # Infra Department sets it in a repository once that repository has
 # runners carrying both labels, because a job asking for a label no runner
 # carries waits for ever. A pull request job can still take a queue runner
-# that carries bigdisk or bigdisk-docker. Only queue jobs are limited to
-# those runners. testdata/runner-select-tests.py part Q holds the cases.
+# that carries bigdisk or bigdisk-docker (v1.88.0: not when
+# CI_PR_RUNNER_LABEL is set and that runner lacks its label). Only queue jobs
+# are limited to those runners. testdata/runner-select-tests.py part Q holds the cases.
 # v1.81.1 (2026-12-04, Tenant Agent order 19:35Z, defect fix found on
 # trusted-firmware #1388, #1400 and #1402): ci.yml's pull_request trigger
 # never takes `labeled` or `unlabeled`, and CI Gate's `name:` is the literal
@@ -1119,6 +1128,9 @@ jobs:
       # push to main never takes it.
       # v1.82: CI_QUEUE_RUNNER_LABEL is appended to each self-hosted list
       # instead, beside the pool label. Tests: runner-select-tests.py part Q.
+      # v1.88.0: on a pull request run or a push to main, CI_PR_RUNNER_LABEL
+      # (PL) is appended to each self-hosted list in the same way; the
+      # main-only lists of v1.63 never take it.
       # v1.85.2 (ruling 1914: hosted runners kept saturated first; the Dells
       # take the overflow and the jobs that need a host): with both pools
       # below their limit the run goes hosted; the Dells count as full when
@@ -1173,6 +1185,7 @@ jobs:
           ML: ${{ vars.CI_MAIN_RUNNER_LABEL }}                # v1.63
           MLD: ${{ vars.CI_MAIN_RUNNER_LABEL_DOCKER }}        # v1.63
           QL: ${{ vars.CI_QUEUE_RUNNER_LABEL }}               # v1.67; v1.68 merge_group only
+          PL: ${{ vars.CI_PR_RUNNER_LABEL }}                  # v1.88.0 pull request and push to main only
         run: |
           set -uo pipefail
           HOSTED='"ubuntu-latest"'
@@ -1202,6 +1215,17 @@ jobs:
                   echo "::warning::runner selection: CI_QUEUE_RUNNER_LABEL='$shown' is not a runner label (^[a-z0-9][a-z0-9-]{0,38}\$); the queue label is not used (ci-template v1.68)"
                 fi
               fi ;;
+            # v1.88.0: a pull request or push job asks for one more label,
+            # which no merge queue unit carries, so it cannot take one.
+            pull_request|pull_request_target|push)
+              if [ -n "${PL:-}" ]; then
+                if [[ "$PL" =~ ^[a-z0-9][a-z0-9-]{0,38}$ ]]; then
+                  QEXTRA=$PL
+                else
+                  shown=$(printf '%s' "$PL" | tr -c 'A-Za-z0-9._-' '?' | cut -c1-60)
+                  echo "::warning::runner selection: CI_PR_RUNNER_LABEL='$shown' is not a runner label (^[a-z0-9][a-z0-9-]{0,38}\$); the label is not used (ci-template v1.88.0)"
+                fi
+              fi ;;
           esac
           selfhosted() { printf '["self-hosted","linux","x64","%s"]' "$1"; }
           # queued <runs-on JSON>: v1.82 (Tenant Agent order 2026-12-09
@@ -1210,7 +1234,8 @@ jobs:
           # [self-hosted, linux, x64, bigdisk-docker, QEXTRA]. Only a runner
           # that carries both labels takes the job. v1.68 replaced the pool
           # label with QEXTRA or QEXTRA-docker, which no runner carried. A
-          # hosted value is unchanged.
+          # hosted value is unchanged. v1.88.0: on a pull request or push run
+          # QEXTRA is the label from CI_PR_RUNNER_LABEL, appended the same way.
           queued() {
             case "$1" in
               '['*']') printf '%s,"%s"]' "${1%]}" "$QEXTRA" ;;
@@ -1221,7 +1246,11 @@ jobs:
             local r=$1 rd=$2
             if [ -n "$QEXTRA" ] && { [ "${r:0:1}" = "[" ] || [ "${rd:0:1}" = "[" ]; }; then
               r=$(queued "$r") rd=$(queued "$rd")
-              echo "::notice::runner selection: a merge_group run; every self-hosted job of this run runs only on a runner with its pool label and the queue runner label $QEXTRA from CI_QUEUE_RUNNER_LABEL (ci-template v1.82)"
+              if [ "$EVENT" != merge_group ]; then
+                echo "::notice::runner selection: a $EVENT run; every self-hosted job of this run runs only on a runner with its pool label and the label $QEXTRA from CI_PR_RUNNER_LABEL, which no merge queue runner carries (ci-template v1.88.0)"
+              else
+                echo "::notice::runner selection: a merge_group run; every self-hosted job of this run runs only on a runner with its pool label and the queue runner label $QEXTRA from CI_QUEUE_RUNNER_LABEL (ci-template v1.82)"
+              fi
             fi
             echo "runner: $r; runner_docker: $rd"
             { echo "runner=$r"; echo "runner_docker=$rd"; } >> "$GITHUB_OUTPUT"
@@ -1296,6 +1325,7 @@ jobs:
             done
             if [ "$mainok" = 1 ]; then
               echo "::notice::runner selection: a push to main with CI_MAIN_RUNNER_LABEL=$ML and CI_MAIN_RUNNER_LABEL_DOCKER=$MLD set; this run's jobs run on the main-only runners, which no pull request job can take, and no count is made (ci-template v1.63)"
+              QEXTRA=   # v1.88.0: a main-only unit carries its own label only
               emit "$(selfhosted "$ML")" "$(selfhosted "$MLD")"
               exit 0
             fi
