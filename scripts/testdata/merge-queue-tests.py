@@ -90,31 +90,30 @@ def main():
     # pull request, so a balanced queue run is placed as that pull request is.
     # v1.76: preflight runs on ubuntu-latest on every event; the balanced
     # placement and CI_PREFLIGHT_RUNS_ON are withdrawn from it.
-    # v1.89.0: a merge_group run with CI_QUEUE_RUNNER_LABEL `merge-queue` takes
-    # a merge queue runner instead.
     ro = pre and re.findall(r"\n    runs-on: (.*)\n", pre.group(1))
-    want = """${{ github.event_name == 'merge_group' && vars.CI_QUEUE_RUNNER_LABEL == 'merge-queue' && fromJSON('["self-hosted","linux","x64","bigdisk","merge-queue"]') || 'ubuntu-latest' }}   # v1.89.0"""
-    check(ro == [want],
-          f"M7 preflight runs on ubuntu-latest, and on a merge queue runner only in a merge_group run with the queue label: {ro}")
-    # L8 of the template's runner-labels-tests.py (v1.89.0): preflight,
-    # gitleaks and queue-sweep, evaluated on every event and label value.
-    unit = ["self-hosted", "linux", "x64", "bigdisk", "merge-queue"]
+    check(ro == ["ubuntu-latest   # v1.76"],
+          f"M7 preflight runs on ubuntu-latest on every event (v1.76): {ro}")
+    # L8 of the template's runner-labels-tests.py: preflight, gitleaks and
+    # queue-sweep are hosted on every event, merge_group included, whatever
+    # CI_QUEUE_RUNNER_LABEL holds. An expression is evaluated, not trusted.
     bad, read = [], 0
     for name in ("preflight", "gitleaks", "queue-sweep"):
         job = re.search(r"\n  " + name + r":\n((?:    .*\n|\s*\n|  #.*\n)*)", text)
-        lines = re.findall(r"^    runs-on: \$\{\{ (.*?) \}\}", job.group(1), re.M) if job else []
-        if len(lines) != 1 or lines[0].count("vars.CI_QUEUE_RUNNER_LABEL") != 1:
+        lines = re.findall(r"^    runs-on: (.*?)(?: +#.*)?$", job.group(1), re.M) if job else []
+        if len(lines) != 1:
             bad.append(f"{name}: {lines}")
             continue
         read += 1
-        expr = re.sub(r"fromJSON\('([^']*)'\)", lambda m: repr(json.loads(m.group(1))), lines[0])
+        expr = re.fullmatch(r"\$\{\{ (.*) \}\}", lines[0])
+        expr = expr.group(1) if expr else repr(lines[0])
+        expr = re.sub(r"fromJSON\('([^']*)'\)", lambda m: repr(json.loads(m.group(1))), expr)
         for value in ("", "merge-queue", "other-label"):
             for event in ("merge_group", "pull_request", "pull_request_target", "push", "schedule", "workflow_dispatch"):
                 got = evaluate(expr, {"event_name": event, "CI_QUEUE_RUNNER_LABEL": value})
-                if got != (unit if value == "merge-queue" and event == "merge_group" else "ubuntu-latest"):
+                if got != "ubuntu-latest":
                     bad.append(f"{name}, {value!r}, {event}: {got}")
     check(read == 3 and not bad,
-          f"L8 preflight, gitleaks and queue-sweep: a merge queue runner only in a merge_group run with the queue label (v1.89.0): {bad}")
+          f"L8 preflight, gitleaks and queue-sweep are hosted on every event and label value: {bad}")
     code = "\n".join(l for l in text.splitlines() if not l.lstrip().startswith("#"))
     check(code.count("vars.CI_PREFLIGHT_RUNS_ON") == 0,
           "M8 CI_PREFLIGHT_RUNS_ON is read nowhere (v1.76)")

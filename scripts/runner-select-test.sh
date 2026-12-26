@@ -370,19 +370,22 @@ else
 	fail "pull request label: the step does not read PL from CI_PR_RUNNER_LABEL"
 fi
 
-# v1.76: preflight runs on ubuntu-latest; it never reads the main-only labels,
-# which its own step checks after runs-on is resolved. v1.89.0: preflight,
-# gitleaks and queue-sweep take a merge queue runner in a merge_group run whose
-# CI_QUEUE_RUNNER_LABEL is merge-queue, and are ubuntu-latest in every other
-# (merge-queue-tests.py L8 evaluates the expression event by event).
+# v1.76: preflight runs on ubuntu-latest on every event; it never reads the
+# main-only labels, which its own step checks after runs-on is resolved.
+# gitleaks and queue-sweep are hosted on every event too, merge_group included
+# (merge-queue-tests.py L8 checks all three event by event).
 runs_on() { awk -v job="  $1:" '$0 == job { on = 1; next } on && /^    runs-on:/ { print; exit }' "${CI}"; }
-QUNIT="    runs-on: \${{ github.event_name == 'merge_group' && vars.CI_QUEUE_RUNNER_LABEL == 'merge-queue' && fromJSON('[\"self-hosted\",\"linux\",\"x64\",\"bigdisk\",\"merge-queue\"]') || 'ubuntu-latest' }}   # v1.89.0"
 for job in preflight gitleaks queue-sweep; do
+	case ${job} in
+	preflight) want="v1.76" ;;
+	gitleaks) want="ruling 999: the literal hosted label, no host split" ;;
+	queue-sweep) want="v1.86.0: hosted, API calls only" ;;
+	esac
 	got=$(runs_on "${job}")
-	if [ "${got%%: a *}" = "${QUNIT}" ]; then
-		pass "${job}'s runs-on is ubuntu-latest, and a merge queue runner only in a merge_group run (v1.89.0)"
+	if [ "${got}" = "    runs-on: ubuntu-latest   # ${want}" ]; then
+		pass "${job}'s runs-on is ubuntu-latest on every event"
 	else
-		fail "${job}'s runs-on is not the v1.89.0 form: ${got}"
+		fail "${job}'s runs-on is not ubuntu-latest on every event: ${got}"
 	fi
 done
 pre=$(runs_on preflight)
