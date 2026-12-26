@@ -22,6 +22,8 @@ import com.automatethethings.xkey.protocol.AttestationHelper.AttestationResult
 import com.automatethethings.xkey.protocol.ErrorCodes
 import com.automatethethings.xkey.protocol.MethodNames
 import com.automatethethings.xkey.protocol.RequestHandler
+import com.automatethethings.xkey.protocol.SessionBinding
+import com.automatethethings.xkey.protocol.SessionBindingProvider
 import com.automatethethings.xkey.remote.BidirectionalMessageRouter
 import com.automatethethings.xkey.remote.ConnectedDesktop
 import com.automatethethings.xkey.remote.ScriptedMessageSender
@@ -29,6 +31,7 @@ import com.automatethethings.xkey.remote.TEST_PEER_KEY_HEX
 import com.automatethethings.xkey.settings.InMemorySharedPreferences
 import com.automatethethings.xkey.settings.PairedDeviceData
 import com.automatethethings.xkey.settings.PairedDeviceRepository
+import com.automatethethings.xkey.settings.TrustedComputingSettingsData
 import com.automatethethings.xkey.tcp.TcpHsmServer
 import com.automatethethings.xkey.testing.ReleaseMocks
 import io.mockk.every
@@ -36,6 +39,8 @@ import io.mockk.mockk
 import io.mockk.mockkStatic
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -44,6 +49,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowLog
 
@@ -120,6 +126,37 @@ class DesktopCheckServiceTest {
         service.requestDeviceAttestation(TEST_PEER_KEY_HEX)
 
         assertEquals(before, stored())
+    }
+
+    /** The same store behind the real request handler: the setting that asks for a recent check still refuses. */
+    @Test
+    fun `after such an answer a request that needs a recent check is refused`() = runBlocking {
+        paired.updateDeviceSettings(
+            TEST_PEER_KEY_HEX, requireAttestationForKeyUse = true, requireAttestationForKeyAttestation = false,
+            attestationGracePeriodMinutes = 60
+        )
+        val handler = RequestHandler(
+            context = RuntimeEnvironment.getApplication(),
+            keystoreManager = mockk(relaxed = true),
+            biometricLauncher = null,
+            sessionAuthManager = null,
+            pairedDeviceRepository = paired,
+            pinManager = mockk(relaxed = true),
+            trustedComputingSettings = { TrustedComputingSettingsData() }
+        )
+        val binding = SessionBindingProvider { SessionBinding(ByteArray(32) { 3 }, ByteArray(32) { 4 }, ByteArray(0)) }
+        val request = """{"id":1,"method":"${MethodNames.LOCAL_GET_PUBLIC_KEY}","params":{"keyId":"k","format":"der"}}"""
+        answerWithTheNonce()
+
+        service.requestDeviceAttestation(TEST_PEER_KEY_HEX)
+
+        val response = withContext(RequestHandler.servedConnection(binding, TEST_PEER_KEY_HEX, "test:connection")) {
+            JSONObject(String(handler.handleRawRequest(request.toByteArray()), Charsets.UTF_8))
+        }
+        assertEquals(
+            "response: $response",
+            ErrorCodes.DEVICE_ATTESTATION_REQUIRED, response.getJSONObject("error").getInt("code")
+        )
     }
 
     @Test
