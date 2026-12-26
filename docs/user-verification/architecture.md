@@ -4,7 +4,7 @@
 >
 > This page describes when xKey asks for a biometric, how it raises the prompt
 > from a background service, how prompts share the one screen, and how the
-> session time window is measured.
+> time window and the length of a session are measured.
 
 ## Overview
 
@@ -24,6 +24,7 @@ settings in the DataStore named `biometric_settings`:
 | `uv_policy` | `REQUIRED`, `DISABLED` | `REQUIRED` |
 | `auth_mode` | `PER_OPERATION`, `TIME_WINDOW`, `PER_SESSION` | `PER_OPERATION` |
 | `time_window_seconds` | seconds; Settings offers 30, 60, 120, 300 and 600 | 120 |
+| `session_length_seconds` | seconds; Settings offers 300, 900, 1800, 3600, 14400 and 28800. No value means "until the desktop disconnects". A stored value outside 300 to 28800 is brought into that range | no value |
 | `attestation_biometric_policy` | `ALWAYS`, `PAIRED_DEVICES_SKIP`, `NEVER` | `ALWAYS` |
 | `strict_user_verification` | `true`, `false` | `true` |
 
@@ -33,10 +34,12 @@ prompt:
 - `uv_policy` `DISABLED`: no prompt is required.
 - `PER_OPERATION`: every operation prompts.
 - `TIME_WINDOW`: a prompt is required once the window has passed.
-- `PER_SESSION`: each connection prompts until it is approved. A connection
-  stays approved while it is up, even with the app in the background or closed,
-  and a disconnect clears the approvals. At most 64 connections stay approved;
-  past that the oldest approval is dropped.
+- `PER_SESSION`: each connection prompts until it is approved. The approval ends
+  when the session length has passed since the user was last verified on that
+  connection, or when the desktop disconnects, whichever is first. With no
+  length stored it ends at the disconnect. It lasts with the app in the
+  background or closed. A disconnect clears the approvals. At most 64
+  connections stay approved; past that the oldest approval is dropped.
 
 A `sign` request still prompts when no prompt was required but the Keystore
 refuses to sign without one. `local.sign` does not: it answers
@@ -52,7 +55,8 @@ The settings apply in this order:
 
 1. `uv_policy` says whether the modes are used at all.
 2. `auth_mode` picks one mode. Only one is in force at a time.
-3. `time_window_seconds` matters only in `TIME_WINDOW`.
+3. `time_window_seconds` matters only in `TIME_WINDOW`, and
+   `session_length_seconds` only in `PER_SESSION`.
 4. A key's own requirement is checked as well, and can ask for the user when the
    settings do not.
 
@@ -64,7 +68,7 @@ settings in force at that moment (`calculateAuthDuration`):
 | `uv_policy` `DISABLED` | -1: no requirement from the settings |
 | `PER_OPERATION` | 0: no window |
 | `TIME_WINDOW` | The chosen window, kept between 30 and 600 seconds |
-| `PER_SESSION` | 300 seconds |
+| `PER_SESSION` | 300 seconds, whatever the session length is |
 
 The key keeps this window when the settings change later.
 
@@ -118,10 +122,11 @@ value.
 | "Biometric Authentication" switch | `uv_policy`: on is `REQUIRED`, off is `DISABLED` | Always |
 | "Per operation", "Time window", "Per session" | `auth_mode` | While the switch is on |
 | Time window list | `time_window_seconds` | While the switch is on and "Time window" is chosen |
+| Session length list | `session_length_seconds`: 5, 15 or 30 minutes, 1, 4 or 8 hours, or "Until the desktop disconnects", which stores no value | While the switch is on and "Per session" is chosen |
 | Attestation choice | `attestation_biometric_policy` | Always |
 
-There is no control for the length of a session. A session approval ends with
-the desktop's connection at the latest.
+A new session length also applies to approvals already given: each is measured
+from its own verification. Every change of the length is an audit entry.
 
 An enterprise policy that requires verification locks the switch. One that sets
 the attestation policy locks that choice. Locked controls say "Set by your
@@ -131,8 +136,15 @@ window locks no control. It applies while `uv_policy` is `REQUIRED`:
 | Mode | Under a limit |
 |---|---|
 | `TIME_WINDOW` | The shorter of the chosen window and the limit |
-| `PER_SESSION` | Becomes `TIME_WINDOW` with the limit as its window, when the limit is under 300 seconds |
+| `PER_SESSION` | Becomes `TIME_WINDOW` with the limit as its window, when the limit is under 300 seconds. Otherwise it stays, with the shorter of the chosen length and the limit; "until the desktop disconnects" becomes the limit |
 | Either mode, limit under 30 seconds | Becomes `PER_OPERATION` |
+
+When the limit cuts the session length to one that is not offered, the list
+shows that length as an entry of its own. Choosing a time window or a session
+length longer than the limit is refused, and so is "until the desktop
+disconnects". While the policy cannot be read, any choice longer than the stored
+one is refused. A refusal stores nothing, leaves an audit entry, and the list
+goes back to the value in force.
 
 ## Inter-process communication
 
@@ -190,7 +202,7 @@ come up within `ACTIVE_DEADLINE_MILLIS` (60 s) of its launch also settles with
 `ERROR_TIMEOUT`. That is longer than the 30 s lock-screen notification and
 shorter than the queue deadline.
 
-## The time window and its clock
+## The time window, the session length and their clock
 
 In the `TIME_WINDOW` auth mode, `SessionAuthManager` requires no prompt until
 the window chosen in Settings has passed since the last successful
@@ -203,7 +215,13 @@ Before the first authentication, and after `invalidateAuth`, there is no
 recorded reading and the prompt is owed, even just after boot. A reading below
 the recorded one counts as expired.
 
-The window and the `PER_SESSION` approvals are in memory only. When a BLE
+The session length is measured on the same clock and by the same rules, but
+from a reading kept for each connection: the last time the user was verified on
+it. Only a passed check moves that reading; a request that needs no prompt does
+not. The length is read as `effectiveSessionLengthSeconds`. When there is none,
+the clock is not consulted.
+
+The window's reading and the `PER_SESSION` approvals are in memory only. When a BLE
 connection ends, `clearSession` drops the `PER_SESSION` approvals of every
 connection and keeps the window. When the app seals, `invalidateAuth` drops
 both.
@@ -215,17 +233,18 @@ tests under `app/src/androidTest/kotlin/com/automatethethings/xkey/`.
 
 | Test class | Covers |
 |---|---|
-| `auth/SessionAuthManagerTest` | Each mode, verification turned off, the window's limits and clock, what `clearSession` and `invalidateAuth` drop |
+| `auth/SessionAuthManagerTest` | Each mode, verification turned off, the limits and clock of the window and of the session length, what `clearSession` and `invalidateAuth` drop |
 | `auth/PromptEntryPointsTest` | Every place that raises a prompt is listed and uses the one queue |
 | `auth/PromptOwnershipTest` | One queue entry per approval; nothing changes a settled one |
 | `auth/PendingAuthenticationsTest` | A result reaches only the request that waits for it |
 | `auth/QueuedPromptIntentTest` | An activity started by the system takes its queue entry once |
 | `auth/BiometricNotificationPrivacyTest` | The lock-screen notification names no relying party |
-| `settings/BiometricSettingsDataTest` | Defaults, and the values of the modes and windows |
+| `settings/BiometricSettingsDataTest` | Defaults, the values of the modes, windows and session lengths, and that the stored session length is read in one place |
 | `settings/BiometricSettingsRepositoryJvmTest` | Storing and reading each setting, unknown stored values, audit entries |
 | `settings/BiometricSettingsPolicyTest` | The enterprise policy over the settings, and refused changes |
 | `settings/TimeWindowChokePointTest` | The stored window is read in one place, which limits it |
 | `settings/PerSessionDescriptionTest` | The "Per session" text says what the code does |
+| `ui/SessionLengthSettingUiTest` | The session length list: when it is shown, the stored value, a choice, a refused choice, a length cut by the policy |
 | `credential/UserVerificationComplianceTest` | Strict verification and the UV flag |
 | `protocol/LegacySignUserVerificationTest` | A signature reports verification only when there was a check |
 | `protocol/SoftwareKeyUserCheckTest`, `protocol/SoftwareKeyCheckPerKeyTest` | The user check of a software key, kept per key |
