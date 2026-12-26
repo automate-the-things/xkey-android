@@ -76,7 +76,7 @@ The sections below follow the status of each feature in [docs/SPEC.md](docs/SPEC
 - **maintenance** — Dependency updates and CI configuration, as continuous work outside the release milestone — [#317](../../issues/317) — open
 - **noise-pairing** — The pairing channel becomes TLS 1.3 with pinned keys in place of Noise, with a dedicated hardware TLS key; minimum Android 12, for the TLS exporter — [#706](../../issues/706) — blocked: waits for go-truststrap's Kotlin SDK and merges together with the desktop's change
 - **device-attestation** — The transcript binds to the TLS session and the Device Attestation Key signs it; the phone's ML-DSA key, held in hardware where the chip makes one, is proven on the same connection by an RFC 9261 exported authenticator — [#706](../../issues/706) — blocked: waits for go-truststrap's Kotlin SDK and merges together with the desktop's change
-- **trust-store-bootstrap** — The Noise bootstrap method is removed; DANE, SPKI-pinned TLS and HTTPS stay — [#706](../../issues/706) — open
+- **trust-store-bootstrap** — The CA bundle is fetched by go-truststrap's Kotlin client: DANE on validated DNS answers only, SPKI-pinned TLS and HTTPS; the Noise method is removed — [#706](../../issues/706) — blocked: waits for go-truststrap's Kotlin SDK
 
 ## Next
 
