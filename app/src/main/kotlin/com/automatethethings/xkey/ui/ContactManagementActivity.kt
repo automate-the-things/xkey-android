@@ -62,6 +62,7 @@ import com.google.android.material.snackbar.Snackbar
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.EncodeHintType
 import com.google.zxing.qrcode.QRCodeWriter
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
@@ -1471,13 +1472,11 @@ class ContactManagementActivity : AppCompatActivity() {
                     getString(R.string.contact_deleted),
                     Snackbar.LENGTH_SHORT
                 ).show()
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                android.util.Log.e("ContactManagement", "Contact deletion failed", e)
-                Snackbar.make(
-                    rootLayout,
-                    getString(R.string.contact_import_error, e.message ?: "Unknown error"),
-                    Snackbar.LENGTH_SHORT
-                ).show()
+                android.util.Log.w("ContactManagement", "Contact not deleted: ${e.javaClass.simpleName}")
+                Snackbar.make(rootLayout, R.string.contact_delete_failed, Snackbar.LENGTH_LONG).show()
             }
         }
     }
