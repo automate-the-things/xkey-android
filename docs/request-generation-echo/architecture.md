@@ -103,7 +103,7 @@ and refuses every other method itself.
   without an answer.
 - Before pairing, a message that is not valid JSON or has no `method` gets no
   answer.
-- Refusals that echo the generation: `PAIRING_REQUIRED` (-32051),
+- Refusals that echo the generation: `PAIRING_REQUIRED` (-32043),
   `PAIRING_REJECTED` (-32017), `OPERATION_DENIED` (-32011) for a USB store
   method while the app is locked and for a reply whose key sharing permission
   was revoked before it was sent, `INTERNAL_ERROR` (-32603) for a USB or TCP

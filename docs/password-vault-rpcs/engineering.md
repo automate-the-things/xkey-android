@@ -179,10 +179,10 @@ too large is left out, and `total` does not count it.
 | A password entry that would not fit a `PasswordGet` frame (`PasswordEntryTooLargeException`), or a sealed secret that would not fit `SealStoreGet` | `INVALID_PARAMS` (nothing written) |
 | Unknown id or name, or an entry in another tenant | `KEY_NOT_FOUND` |
 | Method refused by the [app lock](#app-lock) | `OPERATION_DENIED` (-32011) |
-| Entry method while the store is locked | `PASSWORD_STORE_LOCKED` (-32057) |
-| Unlock or lock with no factor enrolled | `VAULT_NOT_INITIALIZED` (-32055) |
-| No enrolled factor matched | `VAULT_CREDENTIAL_REJECTED` (-32056); the failure is counted |
-| Too many failed unlocks | `PIN_LOCKED` (-32054), with no lockout end or count |
+| Entry method while the store is locked | `PASSWORD_STORE_LOCKED` (-32054) |
+| Unlock or lock with no factor enrolled | `VAULT_NOT_INITIALIZED` (-32044) |
+| No enrolled factor matched | `VAULT_CREDENTIAL_REJECTED` (-32045); the failure is counted |
+| Too many failed unlocks | `PIN_LOCKED` (-32065), with no lockout end or count |
 | A stored entry or secret that does not fit its frame | `INTERNAL_ERROR` |
 | An update that lost the race with another writer twice (`PasswordUpdateConflictException`) | `INTERNAL_ERROR` (nothing written) |
 | Any other failure | `INTERNAL_ERROR`, with a fixed message that never echoes the cause |

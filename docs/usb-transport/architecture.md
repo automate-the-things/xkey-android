@@ -216,7 +216,7 @@ sequenceDiagram
   the identity exchange and the whole Noise handshake; on expiry the streams
   are closed and the connection ends.
 - Before pairing is confirmed every method except `pairing.confirm` answers
-  `ErrorCodes.PAIRING_REQUIRED` (-32051). `pairing.confirm` answers
+  `ErrorCodes.PAIRING_REQUIRED` (-32043). `pairing.confirm` answers
   `ErrorCodes.PAIRING_REJECTED` (-32017) when there is no authenticated peer or
   no paired-device store, when its `publicKeyHex` differs from the Noise peer
   key, when new desktops are refused, when the code cannot be derived, when no

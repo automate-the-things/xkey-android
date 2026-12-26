@@ -105,9 +105,9 @@ Refused before the handler runs:
 
 | Condition | Wire error |
 |-----------|------------|
-| The connection's desktop is not paired | `PAIRING_REQUIRED` (-32051), from the transport |
+| The connection's desktop is not paired | `PAIRING_REQUIRED` (-32043), from the transport |
 | The app is sealed | `OPERATION_DENIED` (-32011) |
-| A trusted-computing requirement is on and the desktop is not onboarded | `DEVICE_ATTESTATION_REQUIRED` (-32050) |
+| A trusted-computing requirement is on and the desktop is not onboarded | `DEVICE_ATTESTATION_REQUIRED` (-32062) |
 
 Failures in the handler:
 
@@ -115,14 +115,14 @@ Failures in the handler:
 |-----------|-----------|------------|
 | Missing params, `protocolVersion` not 2, missing `nonce`, nonce not base64 or not 32 bytes | `ProtocolException` | `INVALID_PARAMS` (-32602) |
 | No Noise session bound to the request | `ProtocolException` | `ATTESTATION_FAILED` (-32009) |
-| UVK cannot be generated, or its chain has fewer than two certificates | `KeyGenerationException` | `KEY_GENERATION_FAILED` (-32043) |
+| UVK cannot be generated, or its chain has fewer than two certificates | `KeyGenerationException` | `KEY_GENERATION_FAILED` (-32055) |
 | Class 3 biometric not enrolled or not available when the key must be minted | `BiometricUnavailableException` | `BIOMETRIC_FAILED` (-32002) |
-| UVK invalidated by a new biometric enrollment (`KeyInvalidatedException`) | The key is regenerated and the prompt asked once more; a second invalidation becomes `SigningException` | `SIGNING_FAILED` (-32044) on the second |
+| UVK invalidated by a new biometric enrollment (`KeyInvalidatedException`) | The key is regenerated and the prompt asked once more; a second invalidation becomes `SigningException` | `SIGNING_FAILED` (-32056) on the second |
 | User cancels | `UserCancelledException` | `USER_CANCELLED` (-32001) |
 | Biometric lockout | `BiometricLockoutException` | `BIOMETRIC_LOCKOUT` (-32042) |
 | The queue turn does not come within `PendingAuthentications.QUEUE_DEADLINE_MILLIS` (120 s), or another biometric error | `BiometricException` | `BIOMETRIC_FAILED` (-32002) |
 | No launcher and no activity for the prompt | `ProtocolException` | `INTERNAL_ERROR` (-32603) |
-| Signing fails after the prompt | `SigningException` | `SIGNING_FAILED` (-32044) |
+| Signing fails after the prompt | `SigningException` | `SIGNING_FAILED` (-32056) |
 
 The attestation and UV policies do not apply: the RPC always prompts. The
 handler neither reads nor writes a pairing record. App lock does not refuse the

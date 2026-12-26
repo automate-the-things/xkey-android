@@ -152,7 +152,7 @@ The rules the code enforces:
   the code from, no dialog to ask, or no paired-device store, pairing is
   refused with `-32017`.
 - Until the session is confirmed, every other request is answered with
-  `-32051` `PAIRING_REQUIRED` ("Device is not paired; send pairing.confirm
+  `-32043` `PAIRING_REQUIRED` ("Device is not paired; send pairing.confirm
   first").
 - An approval that arrives after the session was revoked or replaced gets no
   answer and leaves no record.
@@ -247,10 +247,10 @@ on this path:
 | -32017 | `PAIRING_REJECTED` |
 | -32035 | `FEATURE_UNAVAILABLE` |
 | -32042 | `BIOMETRIC_LOCKOUT` |
-| -32043 | `KEY_GENERATION_FAILED` |
-| -32044 | `SIGNING_FAILED` |
-| -32046 | `STRONGBOX_UNAVAILABLE` |
-| -32051 | `PAIRING_REQUIRED` |
+| -32043 | `PAIRING_REQUIRED` |
+| -32055 | `KEY_GENERATION_FAILED` |
+| -32056 | `SIGNING_FAILED` |
+| -32058 | `STRONGBOX_UNAVAILABLE` |
 
 ## Components
 
