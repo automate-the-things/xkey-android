@@ -490,6 +490,11 @@ class PairedDeviceRepository internal constructor(private val prefs: SharedPrefe
      * @param trustLevel The trust level: "android-ca", "external-ca", or "untrusted"
      * @param subjectDN The certificate subject distinguished name
      * @param notAfter The certificate expiry timestamp in milliseconds
+     * @param quoteVerifiedAt When this phone verified the TPM quote of the
+     *   ceremony the certificate comes from. Set, it is recorded as the
+     *   desktop's check, with no boot hash and no verified boot state: the
+     *   phone has nothing to compare the quoted PCR values with. Null leaves
+     *   the recorded check as it is.
      */
     fun updateDeviceIDevID(
         publicKeyHex: String,
@@ -497,12 +502,20 @@ class PairedDeviceRepository internal constructor(private val prefs: SharedPrefe
         certificateChain: List<ByteArray>?,
         trustLevel: String,
         subjectDN: String,
-        notAfter: Long
+        notAfter: Long,
+        quoteVerifiedAt: Long? = null
     ) = synchronized(storeLock) {
         val devices = storedDevices().toMutableList()
         val idx = devices.indexOfFirst { it.publicKeyHex == publicKeyHex }
         if (idx >= 0) {
-            devices[idx] = devices[idx].copy(
+            val checked = if (quoteVerifiedAt == null) devices[idx] else devices[idx].copy(
+                lastAttestationTime = quoteVerifiedAt,
+                bootHashHex = null,
+                bootStateVerified = false,
+                securityLevel = SECURITY_LEVEL_TPM,
+                attestationVersion = PairedDeviceData.CURRENT_ATTESTATION_VERSION
+            )
+            devices[idx] = checked.copy(
                 idevidCertificateDER = certificateDER,
                 idevidCertificateChain = certificateChain,
                 idevidVerifiedAt = System.currentTimeMillis(),
@@ -799,6 +812,9 @@ class PairedDeviceRepository internal constructor(private val prefs: SharedPrefe
 
     companion object {
         private const val TAG = "PairedDeviceRepository"
+
+        /** The security level of a desktop whose TPM quote this phone verified. */
+        private const val SECURITY_LEVEL_TPM = "tpm"
         private const val PREFS_NAME = "xkey_paired_devices"
         private const val KEY_DEVICES = "paired_devices"
         private const val KEY_PENDING_REVOCATIONS = "pending_grant_revocations"

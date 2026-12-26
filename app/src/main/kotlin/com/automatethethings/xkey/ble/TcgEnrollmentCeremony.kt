@@ -390,6 +390,8 @@ class TcgEnrollmentCeremony(
                     )
                 )
             }
+            // Recorded with the certificate, and only when the ceremony completes.
+            val quoteVerifiedAt = System.currentTimeMillis()
             Log.i(
                 TAG,
                 "Attestation quote verified for $deviceName: ${quote.pcrValues.size} PCRs " +
@@ -507,7 +509,8 @@ class TcgEnrollmentCeremony(
                 certificateChain = idevidCertificate.chain,
                 trustLevel = TRUST_LEVEL_FULL_ATTESTATION,
                 subjectDN = idevidCertificate.subjectDN,
-                notAfter = idevidCertificate.notAfter
+                notAfter = idevidCertificate.notAfter,
+                quoteVerifiedAt = quoteVerifiedAt
             )
 
             AuditLogger.logDeviceAttested(deviceId = publicKeyHex, deviceName = deviceName)
