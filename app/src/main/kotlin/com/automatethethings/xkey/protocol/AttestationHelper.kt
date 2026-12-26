@@ -42,8 +42,8 @@ import java.security.cert.CertificateFactory
  * The later check of an enrolled desktop: the desktop quotes its TPM over a
  * fresh nonce, and the quote must verify under the attestation key this phone
  * proved in the desktop's enrollment ceremony. It is the ceremony's own check
- * ([DesktopQuoteCheck]), and its result is recorded only for the pairing the
- * desktop was asked in.
+ * ([DesktopQuoteCheck]), and its result is recorded only while the desktop is
+ * still enrolled with that key in the pairing it was asked in.
  *
  * @param pairedDevices opens the paired-device store
  * @param enrolledDevices opens the store of what each ceremony proved
@@ -76,8 +76,9 @@ class AttestationHelper internal constructor(
             }
             if (response.has("error") && !response.isNull("error")) {
                 val error = response.optJSONObject("error")
+                val message = error?.optString("message").orEmpty().ifBlank { "Unknown error" }
                 throw ProtocolException(
-                    "Remote error: ${error?.optString("message") ?: "Unknown error"}",
+                    "Remote error: $message",
                     errorCode = error?.optInt("code") ?: ErrorCodes.INTERNAL_ERROR
                 )
             }
@@ -87,7 +88,7 @@ class AttestationHelper internal constructor(
 
     /** What the stores hold for a desktop: a key to check it under, or why there is none. */
     private sealed interface Basis {
-        class Enrolled(val pairing: Long, val deviceId: String, val iak: TpmPublicArea) : Basis
+        class Enrolled(val pairing: Long, val iak: TpmPublicArea) : Basis
         class None(@StringRes val reasonRes: Int) : Basis
     }
 
@@ -135,13 +136,15 @@ class AttestationHelper internal constructor(
             is QuoteCheck.Invalid -> {
                 Log.w(TAG, "The desktop's quote is rejected: ${quote.detail}")
                 record(AttestationResult.NotVerified(R.string.desktop_check_quote_rejected, quote.detail)) {
-                    paired.clearDeviceAttestation(publicKeyHex, known.pairing)
+                    enrolled.recordCheck(publicKeyHex, known.iak.raw, known.pairing, verifiedAt = null) {
+                        paired.clearDeviceAttestation(publicKeyHex, known.pairing)
+                    }
                 }
             }
 
             is QuoteCheck.Verified -> record(AttestationResult.Verified(quote.verifiedAt)) {
-                paired.updateDeviceAttestation(publicKeyHex, known.pairing, quote.verifiedAt).also { recorded ->
-                    if (recorded) enrolled.updateLastVerified(known.deviceId, quote.verifiedAt, known.pairing)
+                enrolled.recordCheck(publicKeyHex, known.iak.raw, known.pairing, quote.verifiedAt) {
+                    paired.updateDeviceAttestation(publicKeyHex, known.pairing, quote.verifiedAt)
                 }
             }
         }
@@ -175,7 +178,7 @@ class AttestationHelper internal constructor(
             null
         }
         if (iak == null || !isCertified(iak, device)) return Basis.None(R.string.desktop_check_key_mismatch)
-        return Basis.Enrolled(pairing, device.deviceId, iak)
+        return Basis.Enrolled(pairing, iak)
     }
 
     /** Whether [iak] is the key in the attestation key certificate the ceremony issued to [device]. */
@@ -189,9 +192,9 @@ class AttestationHelper internal constructor(
         return certified?.publicKey?.encoded?.contentEquals(iak.publicKey.encoded) == true
     }
 
-    /** [outcome] when [write] stored it, else that the pairing it belongs to has ended. */
+    /** [outcome] when [write] stored it, else that the enrollment it belongs to is no longer the stored one. */
     private suspend fun record(outcome: AttestationResult, write: () -> Boolean): AttestationResult = try {
-        if (write()) outcome else AttestationResult.NotVerified(R.string.desktop_check_pairing_ended)
+        if (write()) outcome else AttestationResult.NotVerified(R.string.desktop_check_enrollment_changed)
     } catch (e: Exception) {
         storeFailure(e)
     }

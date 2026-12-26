@@ -26,8 +26,8 @@
     <string name="desktop_check_key_mismatch">Not verified: the attestation key stored for this desktop is not the one in its certificate. Unpair it and pair it again over Bluetooth to enroll it again.</string>
     <string name="desktop_check_not_paired">Not verified: this desktop is not paired with this phone.</string>
     <string name="desktop_check_server_configured">Not checked: a server is the certificate authority, so this phone does not check desktops itself.</string>
-    <!-- The desktop was unpaired, or paired again, while it was being checked. -->
-    <string name="desktop_check_pairing_ended">Not verified: the pairing with this desktop ended during the check. Nothing was recorded.</string>
+    <!-- The desktop was unpaired, paired again or enrolled again while it was being checked. -->
+    <string name="desktop_check_enrollment_changed">Not verified: this desktop was unpaired, or enrolled again, during the check. Nothing was recorded.</string>
     <!-- The check could not be made, which says nothing about the desktop. %1$s is the reason. -->
     <string name="desktop_check_failed">The check could not be made: %1$s</string>
     <string name="desktop_check_store_failed">The check could not be made, this phone\'s own records cannot be used: %1$s</string>

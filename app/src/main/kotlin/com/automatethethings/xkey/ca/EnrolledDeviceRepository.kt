@@ -386,13 +386,38 @@ class EnrolledDeviceRepository internal constructor(private val prefs: SharedPre
     }
 
     /**
-     * Update the last verification time for a device to [at]. With [pairing]
-     * set, only a record whose ceremony ran in that pairing is changed.
+     * Update the last verification time for a device to [at].
      */
-    fun updateLastVerified(deviceId: String, at: Long = System.currentTimeMillis(), pairing: Long? = null) =
-        updateDevice(deviceId) {
-            if (pairing != null && it.enrolledInPairing != pairing) it else it.copy(lastVerifiedAt = at)
-        }
+    fun updateLastVerified(deviceId: String, at: Long = System.currentTimeMillis()) =
+        updateDevice(deviceId) { it.copy(lastVerifiedAt = at) }
+
+    /**
+     * Stores the result of a check that verified a quote under [iakPublicArea],
+     * the key the desktop [publicKeyHex] enrolled with in [pairing].
+     *
+     * [record] writes the result to the paired-device store. It runs only while
+     * the stored enrollment still has that key and that pairing, and under the
+     * store lock, so no other enrollment lands between the comparison and the
+     * write. With [verifiedAt] set, a stored result also becomes the desktop's
+     * last verification here.
+     *
+     * @return whether [record] ran and stored the result
+     */
+    internal fun recordCheck(
+        publicKeyHex: String,
+        iakPublicArea: ByteArray,
+        pairing: Long,
+        verifiedAt: Long?,
+        record: () -> Boolean
+    ): Boolean = synchronized(storeLock) {
+        val device = requireReadable(publicKeyHex)
+        val unchanged = device != null &&
+            device.enrolledInPairing == pairing &&
+            device.iakPublicArea.contentEquals(iakPublicArea)
+        if (!unchanged || !record()) return@synchronized false
+        verifiedAt?.let { updateLastVerified(device.deviceId, it) }
+        true
+    }
 
     /**
      * Update IDevID certificate for an enrolled device.

@@ -125,7 +125,7 @@ class EnrolledDesktop(
                     .put("securityLevel", "tpm").put("bootStateVerified", true)
             }),
             "an empty answer" to ("parse" to { _ -> JSONObject() }),
-            "PCR values that are not an object" to ("parse" to { p -> quoteFor(p).put("pcrValues", JSONArray()) })
+            "PCR values that are not an object" to ("no PCR values" to{ p -> quoteFor(p).put("pcrValues", JSONArray()) })
         )
     }
 }
