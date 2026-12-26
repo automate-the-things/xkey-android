@@ -76,6 +76,20 @@ make_keys() {
         -keymatexportlen "$LENGTH")
 }
 
+# A group as openssl prints it, in one of several forms, by the name the app uses.
+# A name that is not known here stays as it is; no group is empty.
+group_name() {
+    local name=${1#ECDH, }
+    name=${name%%[, ]*}
+    case $name in
+        '<NULL>') ;;
+        X25519 | ecdh_x25519) echo x25519 ;;
+        P-256 | prime256v1 | secp256r1) echo secp256r1 ;;
+        P-384 | secp384r1) echo secp384r1 ;;
+        *) echo "$name" ;;
+    esac
+}
+
 # Reads what openssl prints on standard input. When it has printed the exporter
 # value it tells it, with the group, to the other end by a line on file $2, which
 # is openssl's own standard input. The form is PeerLine in the app. $1 is the label.
@@ -86,12 +100,11 @@ answer() {
         line=${line%$'\r'}
         case $line in
             ACCEPT) group='' in_hello='' ;;
-            *'Negotiated TLS1.3 group: '*) group=${line##*: } ;;
+            *'Negotiated TLS1.3 group: '* | *'Temp Key: '*) group=$(group_name "${line##*: }") ;;
             *'ServerHello, Length='*) in_hello=yes ;;
             *'NamedGroup: '*)
                 if [[ -n $in_hello ]]; then
-                    group=${line##*NamedGroup: }
-                    group=${group%% *}
+                    group=$(group_name "${line##*NamedGroup: }")
                     in_hello=''
                 fi
                 ;;
