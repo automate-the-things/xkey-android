@@ -182,6 +182,23 @@ the same line. If the paired record cannot be read, the detail screen says that
 the device may still be paired and turns its settings off. If unpairing from
 this screen fails, the screen stays open and shows the same message.
 
+Both screens show "Verified by this phone" for a desktop only when this phone's
+own ceremony has completed for it and the certificate the phone issued is in
+date (`ui/DesktopTrustLabel.kt`). The detail screen shows it in the certificate
+badge and in the trust level row; once that certificate is out of date the badge
+says "EXPIRED" and the row "Certificate expired". A stored certificate with any
+other trust level is "NOT VERIFIED", with the stored value in the trust level
+row. The paired list shows the text in the desktop's row, and nothing in its
+place when it does not apply.
+
+This is separate from how recent the desktop's last attestation answer is,
+which the screens show as never, expired or current, with the time as "Last
+Checked" on the detail screen. That state says nothing about the ceremony.
+
+The word "attested" is kept for a desktop that an xkms server has judged. The
+phone does not show such a result yet, so neither screen calls a desktop
+attested. The labels change nothing that is stored or enforced.
+
 | Case (audit name) | Recorded when |
 |-------------------|---------------|
 | `MalformedPackage` (`malformed-package`) | Step 1 reply does not parse (for example a missing `csr`); the CSR does not parse; a public area beside the CSR differs from the one inside it; the CSR self-signature fails; an EK certificate copy does not parse or the two copies disagree; the IAK's name algorithm has no PCR bank. |
