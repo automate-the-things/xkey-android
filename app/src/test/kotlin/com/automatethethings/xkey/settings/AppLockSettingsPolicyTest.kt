@@ -207,4 +207,38 @@ class AppLockSettingsPolicyTest {
         assertFalse(repository.getEffectiveSettings().sealOnReboot)
         assertFalse("the stored user value is not rewritten", repository.getSettings().sealOnReboot)
     }
+
+    @Test
+    fun policySealValuesAreReportedApartFromTheUsers() = runBlocking {
+        repository.updateSealTimeout(2)
+        repository.updateSealOnReboot(true)
+        policy.value = AppLockPolicy()
+        val free = repository.getEffectiveSettings()
+        assertNull("the user's own seal time is not the policy's", free.policySealTimeoutMs)
+        assertFalse("the user's own switch is not forced", free.sealOnRebootForced)
+
+        policy.value = AppLockPolicy(sealTimeout = SealTimeout.After(Duration.ofHours(5)))
+        val timed = repository.getEffectiveSettings()
+        assertEquals("the policy's time, also when the user's is shorter", Duration.ofHours(5).toMillis(), timed.policySealTimeoutMs)
+        assertTrue(timed.sealOnRebootForced)
+
+        policy.value = AppLockPolicy(sealTimeout = SealTimeout.OnReboot)
+        val onReboot = repository.getEffectiveSettings()
+        assertNull(onReboot.policySealTimeoutMs)
+        assertTrue(onReboot.sealOnRebootForced)
+    }
+
+    @Test
+    fun policyRequestsWhileLockedKeepsUnsetApartFromFalse() = runBlocking {
+        assertNull(repository.getEffectiveSettings().policyRequestsWhileLocked)
+
+        policy.value = AppLockPolicy()
+        assertNull(repository.getEffectiveSettings().policyRequestsWhileLocked)
+
+        policy.value = AppLockPolicy(allowRequestsWhileLocked = false)
+        assertEquals(false, repository.getEffectiveSettings().policyRequestsWhileLocked)
+
+        policy.value = AppLockPolicy(allowRequestsWhileLocked = true)
+        assertEquals(true, repository.getEffectiveSettings().policyRequestsWhileLocked)
+    }
 }

@@ -19,6 +19,16 @@
     <string name="app_lock_screen_off_title">Lock when the screen turns off</string>
     <string name="app_lock_screen_off_desc">Turning the screen off locks xKey at once</string>
     <string name="app_lock_set_by_organization">Set by your organization</string>
+    <string name="app_lock_requests_allowed">Set by your organization: a paired computer is allowed to read stored secrets while xKey is locked</string>
+    <string name="app_lock_requests_not_allowed">Set by your organization: a paired computer is not allowed to read stored secrets while xKey is locked</string>
+    <plurals name="app_seal_timeout_by_organization_hours">
+        <item quantity="one">Set by your organization: xKey seals after %d hour without use, or sooner if you choose less</item>
+        <item quantity="other">Set by your organization: xKey seals after %d hours without use, or sooner if you choose less</item>
+    </plurals>
+    <plurals name="app_seal_timeout_by_organization_minutes">
+        <item quantity="one">Set by your organization: xKey seals after %d minute without use, or sooner if you choose less</item>
+        <item quantity="other">Set by your organization: xKey seals after %d minutes without use, or sooner if you choose less</item>
+    </plurals>
     <string name="app_lock_action">Lock xKey</string>
     <string name="app_lock_tile_label">Lock xKey</string>
     <string name="audit_log_op_app_locked">App Locked</string>

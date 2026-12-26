@@ -107,13 +107,21 @@ until you unseal it.
 ## Settings from your organization
 
 Your organization can shorten the time before the lock, turn on the lock at
-screen-off, seal xKey after a time, and make it seal on restart. The app lock
-settings then show "Set by your organization" for the lock time and the
-screen-off lock.
+screen-off, seal xKey after a time, and make it seal on restart. It can also set
+whether a paired computer may read stored secrets while xKey is locked. The app
+lock settings show "Set by your organization" at each of these:
 
-The two seal settings always show your own choice, so xKey can seal even when both
-are off. When your organization requires a seal after a time, xKey also seals on
-every restart. If your organization has set a policy, follow the warning under
+| Setting | What you see |
+|---|---|
+| Lock after inactivity | You can choose any time up to your organization's limit |
+| Lock when the screen turns off | On, and you cannot turn it off |
+| Seal after inactivity | Your own choice, and below it the time your organization requires. The shorter one applies |
+| Seal on restart | On, and you cannot turn it off |
+| Reading stored secrets while xKey is locked | A line that says whether a paired computer is allowed to |
+
+When your organization requires a seal after a time, xKey also seals on every
+restart. Your own choices stay stored and apply again when your organization no
+longer sets a value. If your organization has set a policy, follow the warning under
 [Seal on restart](#seal-on-restart): do not remove the phone's screen lock.
 
 ## Problems
