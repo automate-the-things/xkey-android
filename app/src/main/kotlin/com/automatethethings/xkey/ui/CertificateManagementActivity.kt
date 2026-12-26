@@ -60,7 +60,6 @@ import com.automatethethings.xkey.storage.dao.deleteKeyAndMaterial
 import com.automatethethings.xkey.storage.XKeyDatabase
 import com.automatethethings.xkey.storage.entity.KeyEntity
 import com.automatethethings.xkey.truststore.TrustStoreRepository
-import com.automatethethings.xkey.truststore.removeTrustedCertificate
 import com.google.android.material.card.MaterialCardView
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.floatingactionbutton.ExtendedFloatingActionButton
@@ -957,30 +956,23 @@ class CertificateManagementActivity : AppCompatActivity() {
      */
     private fun deleteCertificate(cert: CertificateEntity) {
         lifecycleScope.launch {
-            try {
-                // The row goes only once the trust store has removed the
-                // certificate; one that stays trusted stays listed.
-                val removed = removeTrustedCertificate(
-                    TrustStoreRepository(this@CertificateManagementActivity),
-                    cert.fingerprint
-                ) { certificateDao.deleteBySerial(cert.serialNumber) }
-                Snackbar.make(
+            // The row goes only once the trust store has removed the
+            // certificate; one that stays trusted stays listed.
+            val outcome = deleteTrustedCertificate(
+                TrustStoreRepository(this@CertificateManagementActivity),
+                cert.fingerprint
+            ) { certificateDao.deleteBySerial(cert.serialNumber) }
+            val failure = outcome.failure
+            when {
+                failure != null -> Snackbar.make(rootLayout, failure, Snackbar.LENGTH_LONG)
+                outcome == TrustedCertificateDelete.DELETED ->
+                    Snackbar.make(rootLayout, R.string.cert_delete_success, Snackbar.LENGTH_SHORT)
+                else -> Snackbar.make(
                     rootLayout,
-                    if (removed) {
-                        getString(R.string.cert_delete_success)
-                    } else {
-                        "Certificate could not be removed; it is still trusted"
-                    },
+                    "Certificate could not be removed; it is still trusted",
                     Snackbar.LENGTH_SHORT
-                ).show()
-            } catch (e: Exception) {
-                android.util.Log.e("CertManagement", "Certificate deletion failed", e)
-                Snackbar.make(
-                    rootLayout,
-                    "Failed to delete certificate",
-                    Snackbar.LENGTH_SHORT
-                ).show()
-            }
+                )
+            }.show()
         }
     }
 

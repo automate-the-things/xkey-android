@@ -14,10 +14,12 @@
  */
 package com.automatethethings.xkey.ui
 
+import android.util.Log
 import com.automatethethings.xkey.storage.KeyMaterial
 import com.automatethethings.xkey.storage.KeyPolicyStore
 import com.automatethethings.xkey.storage.dao.CredentialMetadataDao
 import com.automatethethings.xkey.storage.entity.KeyEntity
+import kotlinx.coroutines.CancellationException
 
 /**
  * The passkey screens' one delete. The passkey is deleted as every other
@@ -26,14 +28,24 @@ import com.automatethethings.xkey.storage.entity.KeyEntity
  * and its material is deleted, so the next key sync cannot copy it back.
  * Only once the key is [UserKeyDelete.DELETED] is its credential_metadata
  * row deleted, so the credential provider stops offering it; a passkey
- * gone, refused or still blocked keeps its row.
+ * gone, refused or still blocked keeps its row. A row that could not be
+ * deleted is [UserKeyDelete.ENTRY_LEFT]: the passkey itself is gone.
  */
 internal suspend fun deletePasskey(
     key: KeyEntity,
     store: KeyPolicyStore,
     material: KeyMaterial,
     credentials: CredentialMetadataDao
-): UserKeyDelete =
-    deleteUserKey(key, store, material).also { outcome ->
-        if (outcome == UserKeyDelete.DELETED) credentials.deleteByCredentialId(key.keyId)
+): UserKeyDelete {
+    val outcome = deleteUserKey(key, store, material)
+    if (outcome != UserKeyDelete.DELETED) return outcome
+    return try {
+        credentials.deleteByCredentialId(key.keyId)
+        outcome
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Log.w("PasskeyDelete", "Sign-in entry not deleted: ${e.javaClass.simpleName}")
+        UserKeyDelete.ENTRY_LEFT
     }
+}

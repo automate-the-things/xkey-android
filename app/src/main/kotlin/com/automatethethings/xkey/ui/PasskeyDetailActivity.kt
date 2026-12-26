@@ -23,6 +23,7 @@ import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
+import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.widget.Toolbar
 import androidx.core.content.ContextCompat
@@ -452,6 +453,13 @@ class PasskeyDetailActivity : AppCompatActivity() {
                     )
                     outcome.refusal?.let { refusal ->
                         Snackbar.make(rootLayout, getString(refusal), Snackbar.LENGTH_LONG).show()
+                        return@launch
+                    }
+                    if (outcome == UserKeyDelete.ENTRY_LEFT) {
+                        // A toast, because the screen closes: its passkey is gone.
+                        Toast.makeText(applicationContext, R.string.passkey_deleted_entry_left, Toast.LENGTH_LONG)
+                            .show()
+                        finish()
                         return@launch
                     }
                     Snackbar.make(
