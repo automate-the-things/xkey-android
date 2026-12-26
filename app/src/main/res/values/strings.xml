@@ -515,6 +515,8 @@
     <string name="trust_store_clear_message">Remove all trusted CA certificates? This will prevent verification of all device IDevID certificates.</string>
     <string name="trust_store_clear_all">Clear All</string>
     <string name="trust_store_cleared">Trust store cleared</string>
+    <string name="trust_record_not_deleted">The certificate is no longer trusted, but its record could not be deleted. Delete it again on the Certificates screen.</string>
+    <string name="trust_records_not_deleted">The removed certificates are no longer trusted, but some records could not be deleted. Delete them on the Certificates screen.</string>
     <string name="trust_store_item_expires">Expires %1$s</string>
     <string name="trust_store_item_expired">Expired %1$s</string>
     <string name="source_internal_ca">AndroidCA</string>
@@ -660,6 +662,7 @@
     <string name="audit_delete_older_confirm">Delete all audit log entries older than 30 days? This cannot be undone.</string>
     <string name="audit_logs_cleared">All audit logs cleared</string>
     <string name="audit_old_logs_deleted">Old audit logs deleted (%1$d removed)</string>
+    <string name="audit_logs_not_deleted">The audit log could not be deleted. Nothing was deleted.</string>
     <string name="audit_delete_auth_subtitle">Confirm it is you before deleting audit history</string>
     <string name="audit_delete_not_authenticated">Not confirmed; nothing was deleted</string>
     <string name="audit_log_card_description">View security event history</string>
@@ -702,6 +705,7 @@
     <string name="passkey_delete_title">Delete Passkey</string>
     <string name="passkey_delete_message">Delete passkey for \"%1$s\"? You won\'t be able to sign in with this passkey anymore.</string>
     <string name="passkey_deleted">Passkey deleted</string>
+    <string name="passkey_deleted_entry_left">The passkey was deleted, but its sign-in entry could not be removed. The system may still offer it.</string>
     <string name="passkey_context_view_details">View Details</string>
     <string name="passkey_context_delete">Delete</string>
     <string name="passkey_last_used_date">Used %1$s</string>
@@ -881,6 +885,7 @@
     <string name="cert_delete_title">Delete Certificate</string>
     <string name="cert_delete_message">Are you sure you want to delete this certificate record? This does not un-issue the certificate.</string>
     <string name="cert_delete_confirm">Delete</string>
+    <string name="cert_delete_failed">The certificate could not be deleted.</string>
 
     <!-- Settings Section Headers -->
     <string name="settings_section_auth">Authentication &amp; Passkeys</string>
@@ -1045,6 +1050,7 @@
     <string name="contact_import_error">Failed to import contact: %1$s</string>
     <string name="contact_import_duplicate">Contact with this key already exists</string>
     <string name="contact_deleted">Contact deleted</string>
+    <string name="contact_delete_failed">The contact could not be deleted. It is still in your list.</string>
     <string name="contact_delete_title">Delete Contact</string>
     <string name="contact_delete_message">Remove \"%1$s\" from your contacts?</string>
     <string name="contact_delete_confirm">Delete</string>
@@ -1221,6 +1227,7 @@
     <string name="piv_generate_message">Select an algorithm for the %s key slot:</string>
     <string name="piv_generate_success">Key generated in slot %s</string>
     <string name="piv_generate_error">Key generation failed: %s</string>
+    <string name="piv_generate_incomplete">The key was not created. The slot may now be empty.</string>
     <string name="piv_section_retired">Retired Key History Slots</string>
     <string name="piv_cert_subject">Subject</string>
     <string name="piv_cert_issuer">Issuer</string>
@@ -1270,6 +1277,7 @@
     <string name="piv_delete_title">Delete Key</string>
     <string name="piv_delete_message">Delete the key in PIV slot %s (%s)? This action cannot be undone.</string>
     <string name="piv_deleted">Key deleted from slot %s</string>
+    <string name="piv_delete_incomplete">The delete did not finish. The key may already be gone. Delete it again to finish.</string>
     <string name="piv_sign_test_success">Signature successful (%d ms)</string>
     <string name="piv_sign_test_error">Signing failed: %s</string>
     <string name="piv_fingerprint_copied">Fingerprint copied to clipboard</string>
@@ -1391,6 +1399,8 @@
     <string name="password_name_required">Enter a name</string>
     <string name="password_password_required">Enter a password</string>
     <string name="password_too_large">This entry is too large to save. Shorten its notes or other fields.</string>
+    <string name="password_not_saved">The password was not saved. Try again.</string>
+    <string name="password_not_deleted">The password could not be deleted. It is still stored.</string>
     <string name="password_unreadable">This entry cannot be decrypted on this device. You can delete it.</string>
     <string name="password_detail_name">Name: %1$s</string>
     <string name="password_detail_username">Username: %1$s</string>

@@ -1844,10 +1844,13 @@ class KeyManagementActivity : AppCompatActivity() {
  * run (an unreadable key store, a failed key-store read), nothing deleted,
  * and the screen shows [Refused.message] (#255 verify r3). [PENDING]: an
  * earlier delete beside the key's row is not finished, nothing deleted,
- * and the screen shows that, never "deleted" (#270 review).
+ * and the screen shows that, never "deleted" (#270 review). [ENTRY_LEFT],
+ * from [deletePasskey] only: the passkey and its key are deleted, its
+ * sign-in entry could not be removed.
  */
 internal sealed interface UserKeyDelete {
     object DELETED : UserKeyDelete
+    object ENTRY_LEFT : UserKeyDelete
     object GONE : UserKeyDelete
     object PENDING : UserKeyDelete
     object PROTECTED : UserKeyDelete
@@ -1867,6 +1870,8 @@ internal sealed interface UserKeyDelete {
  * ([com.automatethethings.xkey.storage.readRefusingUnreadable] and
  * [com.automatethethings.xkey.storage.orRefuse]) and is
  * [UserKeyDelete.Refused], never an exception out of the screen's coroutine.
+ * So is a delete that fails in any other way, such as a failed database
+ * write: its transaction is undone, so the key is still there.
  */
 internal suspend fun deleteUserKey(
     key: KeyEntity,
@@ -1881,6 +1886,11 @@ internal suspend fun deleteUserKey(
         }.orRefuse(R.string.key_delete_failed) { refusal = it }
     } catch (e: com.automatethethings.xkey.storage.InternalKeyException) {
         return UserKeyDelete.PROTECTED
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        android.util.Log.w("KeyManagementActivity", "Key delete failed: ${e.javaClass.simpleName}")
+        return UserKeyDelete.Refused(R.string.key_delete_failed)
     }
     return when (deleted) {
         KeyPolicyStore.KeyDelete.DELETED -> UserKeyDelete.DELETED
@@ -1901,7 +1911,7 @@ internal val UserKeyDelete.refusal: Int?
         UserKeyDelete.PROTECTED -> R.string.key_system_explanation
         is UserKeyDelete.Refused -> message
         UserKeyDelete.PENDING -> R.string.key_delete_pending
-        UserKeyDelete.DELETED, UserKeyDelete.GONE -> null
+        UserKeyDelete.DELETED, UserKeyDelete.ENTRY_LEFT, UserKeyDelete.GONE -> null
     }
 
 /**
