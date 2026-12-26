@@ -1,6 +1,6 @@
 # Phone-initiated pairing sessions architecture
 
-> **Status: REFERENCE** · Scope: the BLE sessions the phone opens to a desktop · Last verified: 2026-12-23
+> **Status: REFERENCE** · Scope: the BLE sessions the phone opens to a desktop · Last verified: 2026-12-26
 > The sessions the phone opens to a desktop over BLE, and how the phone answers the desktop's `local.attestDevice` on them.
 
 ## Summary
@@ -27,11 +27,14 @@ sends anything (see
 
 The one caller is device re-attestation in `DeviceDetailActivity`: when the
 desktop is not already connected and its BLE address is stored, the phone
-opens a session, sends the desktop `remote.attestDevice` through
-`AttestationHelper` and disconnects. The answer is stored nowhere: it repeats
-the phone's nonce and says what the desktop reports about itself, which shows
-that the desktop answered and nothing more. The screen says that the desktop
-answered but this phone could not verify it.
+opens a session, checks the desktop with `AttestationHelper.checkDesktop` and
+disconnects. The check asks for a TPM quote with `remote.getAttestationQuote`
+and verifies it under the attestation key the desktop enrolled with, exactly as
+for a desktop that is already connected. What it needs, its three outcomes and
+what each stores are described in
+[trusted-computing-enrollment](../trusted-computing-enrollment/architecture.md#the-later-check).
+A desktop it cannot check because no attestation key is stored for it has to
+enroll again: unpair it, then pair it again over Bluetooth.
 
 ## Components
 
@@ -49,7 +52,7 @@ Paths are relative to `app/src/main/kotlin/com/automatethethings/xkey/`.
 | `XKeyGattService.phoneInitiatedRequestHandler` | `ble/XKeyGattService.kt` | Returns a `PhoneInitiatedRequestHandler` over `RequestHandler.handleRawRequest(data, binding, peerPublicKeyHex)`; null until the `RequestHandler` exists |
 | `RequestHandler.handleRawRequest` (3-argument form) | `protocol/Handler.kt` | Runs the request under a `CallerSession` with `served = false`, so attestation reads this session's binding and peer |
 | `DeviceDetailActivity.requestReattest` / `initiatePhoneConnection` / `sasConfirmation` | `ui/DeviceDetailActivity.kt` | The re-attest entry point that opens the session, and the SAS dialog it passes (`pairing_dialog_message_sas`, the text the accepted sessions show) |
-| `AttestationHelper.requestLaptopAttestation` | `protocol/AttestationHelper.kt` | Sends `remote.attestDevice` with a fresh 32-byte nonce over the open `BleClient`, checks that the reply is well formed and echoes the nonce, and returns `NotVerified`; an error, a malformed reply or another nonce is a `Failure` |
+| `AttestationHelper.checkDesktop` | `protocol/AttestationHelper.kt` | The later check of an enrolled desktop: `Verified`, `NotVerified` with its reason, or `Failure`. It reaches the desktop through the requester it is given; `AttestationHelper.requesterFor(client)` is the one for an open `BleClient` |
 | `DeviceDetailActivity.showDesktopCheckResult` | `ui/DeviceDetailActivity.kt` | Shows the outcome, the same way for this session and for one the desktop opened |
 
 ## Wire methods and Android entry points
@@ -66,7 +69,7 @@ Paths are relative to `app/src/main/kotlin/com/automatethethings/xkey/`.
   BLE. A pairing over TCP or USB stores a record without one.
 - Served to the desktop: `local.attestDevice` only (see
   [device-attestation](../device-attestation/architecture.md)).
-- Sent by the phone in the re-attest flow: `remote.attestDevice`.
+- Sent by the phone in the re-attest flow: `remote.getAttestationQuote`.
 
 ## Main flow
 
@@ -97,15 +100,19 @@ sequenceDiagram
     Svc->>RH: handleRawRequest(raw, binding, peer)
     RH-->>BC: LocalAttestDeviceResult
     BC-->>Desk: encrypted answer
-    DDA->>AH: requestLaptopAttestation(client)
-    AH->>Desk: remote.attestDevice
-    Desk-->>AH: result
+    DDA->>AH: checkDesktop(publicKeyHex, requesterFor(client))
+    AH->>AH: enrolled in this pairing, with a stored key?
+    AH->>Desk: remote.getAttestationQuote (fresh nonce)
+    Desk-->>AH: quote
+    AH->>AH: verify under the enrolled key, store the result
+    AH-->>DDA: Verified, NotVerified or Failure
     DDA->>BC: disconnect()
-    DDA->>User: the desktop answered, this phone could not verify it (nothing is stored)
+    DDA->>User: the outcome
 ```
 
 The desktop's `local.attestDevice` is answered by its own coroutine once the
-user allows the session, so it can overlap the phone's `remote.attestDevice`.
+user allows the session, so it can overlap the phone's
+`remote.getAttestationQuote`.
 `writeMutex` keeps the two messages from interleaving.
 
 ## Errors and refusals
@@ -155,7 +162,7 @@ JVM tests, under `app/src/test/kotlin/com/automatethethings/xkey/`:
 - `protocol/`: `AttestationHelperTest`, `AttestationPolicyCallerPeerTest`, and
   `ShortAuthStringTest` with the shared `SasTestVectors`.
 - `ui/`: `PhoneInitiatedReattestTest`, and `DesktopTrustScreensTest` for what
-  the screen shows and that nothing is stored.
+  the screen shows for each outcome.
 
 ## Related features
 
