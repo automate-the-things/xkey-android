@@ -15,17 +15,23 @@
 
 package com.automatethethings.xkey.ui
 
+import android.content.Context
 import android.widget.CheckBox
 import android.widget.RadioButton
+import androidx.fragment.app.Fragment
+import androidx.fragment.app.FragmentManager
 import androidx.room.withTransaction
 import com.automatethethings.xkey.R
 import com.automatethethings.xkey.settings.PairedDeviceRepository
 import com.automatethethings.xkey.storage.KeyPolicyStore
+import com.automatethethings.xkey.storage.XKeyDatabase
+import com.automatethethings.xkey.storage.dao.KeyDao
 import com.automatethethings.xkey.storage.dao.KeyPolicyDao
 import com.automatethethings.xkey.storage.entity.KeyEntity
 import com.automatethethings.xkey.storage.entity.KeyPolicyEntity
 import com.automatethethings.xkey.storage.entity.KeySharingPolicy
 import com.automatethethings.xkey.storage.entity.SharingPolicyType
+import io.mockk.every
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -73,12 +79,15 @@ class KeySharingWriteFailureTest : WriteFailureTestBase() {
         }
     }
 
+    private val store by lazy {
+        KeyPolicyStore(policies, object : KeyPolicyStore.Transactor {
+            override suspend fun <T> run(block: suspend () -> T): T = real.withTransaction { block() }
+        })
+    }
+
     @Before
     fun openSheet() {
         PairedDeviceRepository(context).addDevice(desktop, "desktop-a")
-        val store = KeyPolicyStore(policies, object : KeyPolicyStore.Transactor {
-            override suspend fun <T> run(block: suspend () -> T): T = real.withTransaction { block() }
-        })
         runBlocking {
             store.insertKey(
                 KeyEntity(
@@ -87,13 +96,29 @@ class KeySharingWriteFailureTest : WriteFailureTestBase() {
                 )
             )
         }
+        showSheet()
+    }
+
+    /**
+     * Shows the sheet over [store]. The sheet has it before it is attached,
+     * because it reads its key while it is shown and keeps the store it finds
+     * then. The one it would open itself is over the mocked database, whose
+     * transactions never run: an edit there would hold the lock every sharing
+     * edit of the process takes, and each later test would wait for it.
+     */
+    private fun showSheet() {
         controller = open(KeySharingBottomSheetDesktopSendTest.HostActivity::class.java)
         val fragments = controller.get().supportFragments()
+        fragments.registerFragmentLifecycleCallbacks(object : FragmentManager.FragmentLifecycleCallbacks() {
+            override fun onFragmentPreAttached(fm: FragmentManager, f: Fragment, context: Context) {
+                if (f !is KeySharingBottomSheet) return
+                KeySharingBottomSheet::class.java.getDeclaredField("keyPolicyStore\$delegate")
+                    .apply { isAccessible = true }.set(f, lazyOf(store))
+            }
+        }, false)
         KeySharingBottomSheet.show(fragments, "key-1")
         fragments.executePendingTransactions()
         sheet = fragments.fragments.filterIsInstance<KeySharingBottomSheet>().single()
-        KeySharingBottomSheet::class.java.getDeclaredField("keyPolicyStore\$delegate").apply { isAccessible = true }
-            .set(sheet, lazyOf(store))
         await("the policies and the desktop are listed") {
             sheetViews().filterIsInstance<RadioButton>().let { it.size == 3 && it.all(RadioButton::isEnabled) } &&
                 sheetViews().any { it is CheckBox }
@@ -201,6 +226,20 @@ class KeySharingWriteFailureTest : WriteFailureTestBase() {
 
         failingWrites = emptySet()
         await("the denial is stored") { !shown() }
+    }
+
+    @Test
+    fun `an edit reaches the store under test when the key is read before the sheet is shown`() {
+        // The read answers before its caller suspends, as a fast database thread can.
+        val keys = real.keyDao()
+        val readAtOnce = object : KeyDao by keys {
+            override suspend fun getByKeyId(keyId: String) = runBlocking { keys.getByKeyId(keyId) }
+        }
+        every { XKeyDatabase.getInstance(context).keyDao() } returns readAtOnce
+        showSheet()
+
+        choose(SharingPolicyType.ALL_PEERS)
+        await("the policy is stored") { storedPolicy() == SharingPolicyType.ALL_PEERS }
     }
 
     private fun sheetTexts() = shownTexts(sheet.requireDialog().window!!.decorView)
