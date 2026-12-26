@@ -136,10 +136,10 @@ Each stored check carries the version of the rule it was recorded under
 its check time, boot hash, boot state and security level are dropped; the
 pairing, its settings and the reconnect fingerprint are kept.
 
-Two settings use the check: `requireAttestationForKeyUse` and
-`requireAttestationForKeyAttestation`. Each is set per desktop, on its detail
-screen, as is the number of minutes a check stays recent
-(`attestationGracePeriodMinutes`). With a setting on, a request it covers from a
+Two settings use the check: `requireAttestationForKeyUse`, off by default, and
+`requireAttestationForKeyAttestation`, on by default. Each is set per desktop,
+on its detail screen, as is the number of minutes a check stays recent
+(`attestationGracePeriodMinutes`, 5 by default). With a setting on, a request it covers from a
 desktop with no recent check is refused with `DEVICE_ATTESTATION_REQUIRED`. The
 ceremony runs once, right after a pairing over BLE. So a desktop with no
 completed ceremony cannot meet a setting that requires a recent check, and one
