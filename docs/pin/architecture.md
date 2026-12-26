@@ -166,7 +166,8 @@ clearing the app's storage, which deletes all of the app's data.
 | Wrong PIN (`PinIncorrectException`; the failed attempt is counted) | `PIN_INCORRECT` |
 | Locked PIN on verify, set, change or reset lockout | `PIN_LOCKED` with `lockoutUntil` and `failedAttempts` in the error data |
 | Supplied `pin`, `currentPin` or `soPin` outside 6 to 63 UTF-8 bytes (not counted as an attempt) | `INTERNAL_ERROR` |
-| Any other exception, `Argon2MemoryException` included | `INTERNAL_ERROR` |
+| Too little memory to derive the hash (`Argon2MemoryException`; nothing is derived or stored, and no attempt is counted) | `INTERNAL_ERROR`, never `PIN_INCORRECT` |
+| Any other exception | `INTERNAL_ERROR` |
 
 The request gates that apply to every method run before these handlers: a
 sealed app answers `OPERATION_DENIED`, and a desktop that trusted computing

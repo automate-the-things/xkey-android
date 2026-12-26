@@ -24,8 +24,16 @@ The steps start from an existing Play Console account.
 - [ ] **Create the app in the Play Console** under package
   `com.automatethethings.xkey`. The package name cannot change after the first
   upload.
-- [ ] **Enrol in Play App Signing.** Google holds the app signing key; the key
-  the release workflow signs with is the upload key.
+- [ ] **Enrol in Play App Signing with the default: Google makes and holds the
+  app signing key.** The key the release workflow signs with is the upload key.
+  Do not choose "Change key" and do not upload the release key to Google: that
+  key also signs the APK on GitHub and stays with the owner alone. Settle this
+  before the first tester installs. After a later change every tester has to
+  uninstall, and uninstalling deletes the phone's keys.
+- [ ] **Hand the app signing certificates to the desktop project.** Once the app
+  exists, the console shows them under App signing. Every SHA-256 listed there
+  goes into the desktop's `signing_digests` beside the digest of the GitHub APK
+  ([go-xkey issue 70](https://github.com/automate-the-things/go-xkey/issues/70)).
 - [ ] **Generate the upload key, or approve one generated for you, and store
   it as repository secrets.** The release workflow reads four secrets:
 
@@ -66,7 +74,7 @@ The steps start from an existing Play Console account.
   Keep an offline copy of the keystore and its passwords. If the upload key is
   lost, Play can reset it on request, but it takes days.
 
-  **Decide which key signs the GitHub pre-release APK.** The workflow signs
+  **The APK on GitHub is signed with this same key.** The workflow signs
   both the APK and the `.aab` with the key in these secrets. A phone that
   installed the APK from a GitHub release cannot update it from Play (and the
   other way round): Play installs carry Google's app signing key, not the

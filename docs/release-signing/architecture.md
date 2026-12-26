@@ -86,6 +86,17 @@ keytool -genkeypair -storetype PKCS12 -keystore release.jks -alias xkey \
 one password, so `storePassword` and `keyPassword` are the same. `keyAlias` is
 the `-alias` value.
 
+### Certificates of a released app
+
+| Where the app comes from | Signed by | Digest |
+|---|---|---|
+| The APK of a GitHub release | the release key, which is also the upload key for Google Play | `signer-cert-sha256.txt` of the release |
+| Google Play | Google's app signing key (Play App Signing) | the Play Console, under App signing; every SHA-256 it lists |
+
+The two are different apps to Android: a phone moves from one to the other only
+by uninstalling, which deletes its keys. A desktop accepts the digests its
+allow-list names, so an organization can accept one source and refuse the other.
+
 ## Release workflow
 
 `release.yml` runs on a pushed `v*-alpha*` tag or on a manual dispatch, and
