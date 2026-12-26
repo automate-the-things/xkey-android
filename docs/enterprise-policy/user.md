@@ -43,6 +43,8 @@ The file is one JSON object with exactly four members, at most 65536 bytes:
 | `kid` | SHA-256 of the signing key's SubjectPublicKeyInfo, 64 lowercase hex digits |
 | `sig` | The 64-byte `r \|\| s` signature in unpadded base64url |
 
+This is the format the app reads today; a JWS is to replace it.
+
 The signature covers the payload in RFC 8785 canonical form. The SO key is a
 P-256 key. The app verifies policies; it has no function to create or sign one.
 
@@ -263,8 +265,10 @@ both are signed with the same key; see
 application ID `com.automatethethings.xkey.debug` and is a separate app with
 separate data.
 
-The build file sets version code 1 and version name 1.0.0, and the release
-workflow does not change them, so these values do not tell two releases apart.
+A release build takes its version code and version name from the release tag, so
+these values tell two releases apart; see
+[versioning](../play-store/versioning.md). A build made without them has version
+code 1 and version name 1.0.0.
 
 An upgrade keeps the app's storage and its Android Keystore keys: keys,
 pairings, settings, the audit log, and the policy with its SO key and serial.

@@ -44,7 +44,7 @@ with a missing required field or a wrong type is rejected. In the
 ### OATH methods
 
 `RemoteOathClient` sends both methods to the desktop it was built from (see
-[Session binding](#session-binding)). Shapes follow go-xkms `pkg/pairing/protocol_oath.go` at `xkey/v0.64.2-alpha`:
+[Session binding](#session-binding)). Shapes follow go-xkms `pkg/pairingproto/protocol_oath.go` at `xkey/v0.64.2-alpha`:
 
 | Method | Params | Result |
 |--------|--------|--------|

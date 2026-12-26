@@ -118,9 +118,11 @@ began (`SharePermissionLedger`).
 | Encrypt, decrypt or HMAC without a current device attestation | `ErrorCodes.DEVICE_ATTESTATION_REQUIRED` |
 | Encrypt, decrypt or HMAC when the required user check is refused or unavailable | `ErrorCodes.OPERATION_DENIED` |
 | An AES key used for HMAC, or an HMAC key used for AES | `ErrorCodes.KEY_NOT_FOUND` ("... cannot be used for ...") |
+| Encrypt, decrypt or HMAC with a software key whose stored algorithm that operation does not run | `ErrorCodes.INVALID_PARAMS` ("Key ... has algorithm ..., which ... does not support"). The AES or HMAC type check in the row above comes first |
 | Encrypt, decrypt or HMAC with a software key that has no `KeyEntity` row and was not shared in by a peer | `ErrorCodes.OPERATION_DENIED` ("... has no policy row and cannot be used") |
 | AES-GCM fails | `ErrorCodes.ENCRYPTION_FAILED` or `ErrorCodes.DECRYPTION_FAILED` |
 | `local.importSharedKey` / `local.shareSymmetric` with no confirmed peer | `ErrorCodes.OPERATION_DENIED` ("... requires a confirmed peer identity") |
+| `local.importSharedKey` with no reply scope (`SharePermissionLedger.ReplyScope`) | `ErrorCodes.OPERATION_DENIED` ("importSharedKey is answered only on a served connection"); nothing is disclosed |
 | `local.importSharedKey` for an unknown key | `ErrorCodes.KEY_NOT_FOUND` |
 | Key has no `KeyEntity` row, or its sharing policy does not admit the peer | `ErrorCodes.OPERATION_DENIED` ("Key is not shareable with this peer") |
 | Software key not marked exportable and shareable in both stores | Success with `exportable: false` and no material |

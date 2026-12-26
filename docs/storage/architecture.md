@@ -324,7 +324,7 @@ Settings are kept in Jetpack DataStore:
 
 | Repository | File | Settings |
 |------------|------|--------------|
-| `BiometricSettingsRepository` | `biometric_settings` | Auth mode, UV policy, attestation policy, session duration |
+| `BiometricSettingsRepository` | `biometric_settings` | Auth mode, UV policy, time window, attestation biometric policy, strict user verification |
 | `BootstrapSettingsRepository` | `bootstrap_settings` | Auto-bootstrap enable, bootstrap methods |
 | `TrustedComputingSettingsRepository` | `trusted_computing_settings` | IDevID verification, remote attestation |
 | `UsbHsmSettingsRepository` | `usb_hsm_settings` | Native USB enable, ADB TCP enable, port config |
@@ -339,7 +339,7 @@ Settings are kept in Jetpack DataStore:
 | File | Holds |
 |------|-------|
 | `xkey_noise_keys` | Noise_XX static key pair (X25519) |
-| `xkey_ed25519_keys` | Legacy software Ed25519 private keys from earlier builds. Nothing writes or reads them now; their aliases are listed and can be deleted |
+| `xkey_ed25519_keys` | Legacy software Ed25519 private keys from earlier builds. Nothing writes new entries. The app lists them and can delete them. It reads an entry only to derive its public key, to check which key a row names, and to hash it, to notice that the entry changed. Such a key never signs |
 | `xkey_paired_devices` | Paired desktops: device name, public key, attestation state and trust level (`PairedDeviceRepository`) |
 | `xkey_enrolled_devices` | Enrolled devices |
 

@@ -6,8 +6,9 @@
 
 Builds run either on a machine set up as in [From source](../README.md#from-source) or in the
 devcontainer image (`build/docker/devcontainer/`).
-`make docker-run CMD="make build test"` runs build, unit-test and lint targets
-inside the image. It needs Docker with Compose. Gradle runs offline in the
+`make docker-run CMD="make build test"` runs the build and unit-test targets
+inside the image. `CMD` can also name other targets, such as `make lint` or
+`make ci-fast`. It needs Docker with Compose. Gradle runs offline in the
 container, from the dependencies in the image.
 Targets that use a device, the network, Docker or `python3` run on the host. Tool
 versions and checksums are pinned in `scripts/tool-pins.sh`.
@@ -100,7 +101,10 @@ an emulator. Before the first test it:
   while the phone is powered, and raises `screen_off_timeout` to 30 minutes;
 - shows every activity of the app's test process over the keyguard and turns
   the screen on for it. A PIN, pattern or password lock is never removed or
-  bypassed; only a swipe keyguard is dismissed.
+  bypassed; only a swipe keyguard is dismissed;
+- keeps the app's own lock open in the test process while
+  `XKeyTestRunner.keepAppUnlocked` is true, which is the default. A test of the
+  app lock sets it to false and back to true at its end.
 
 After the last test it writes every changed setting back to the value it read
 (or deletes it, if it had none). The original values sit in `Settings.Global`
@@ -141,10 +145,11 @@ cd ~/sources/go-xkey && go run ./cmd/e2eprobe --enable-tcp localhost:8444
 `make e2e-setup` first checks that `GOXKMS` (default `~/sources/go-xkey`) is a
 go-xkey checkout, and prints the probe command to run from it, with
 `--enable-tcp` when that checkout has the flag. `make e2e-device` sets the phone
-up only and needs no desktop checkout. Both also set user verification to Disabled, because an emulator
-has no enrolled biometric and Keystore will not create auth-bound keys without
-one. On a real phone with a fingerprint enrolled, turn it back on and approve
-each prompt.
+up only and needs no desktop checkout. Both also set user verification to
+Disabled and the attestation biometric policy to Never, because an emulator has
+no enrolled biometric and Keystore will not create auth-bound keys without one.
+On a real phone with a fingerprint enrolled, turn both settings back on and
+approve each prompt.
 
 The same sweep over USB, on a dedicated test phone, is described in [usb-transport/engineering.md](usb-transport/engineering.md).
 

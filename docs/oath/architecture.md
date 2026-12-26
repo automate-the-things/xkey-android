@@ -34,7 +34,7 @@ the desktop for that copy's code, through `remote.oathAdd` and
 | `OathCurrentCode` | `app/src/main/kotlin/com/automatethethings/xkey/oath/OathCurrentCode.kt` | The code shown on the list and the details screen; never advances a counter |
 | `OathEngine` | `app/src/main/kotlin/com/automatethethings/xkey/oath/OathEngine.kt` | `generateHotpCode`, `generateTotpCode`; stateless |
 | `OathSecretManager` | `app/src/main/kotlin/com/automatethethings/xkey/oath/OathSecretManager.kt` | `encryptSecret` / `decryptSecret`: Keystore AES-256-GCM, output `IV(12) || ciphertext || tag` |
-| `OathCredentialEntity`, `OathCredentialDao` | `app/src/main/kotlin/com/automatethethings/xkey/oath/OathCredentialEntity.kt`, `OathCredentialDao.kt` | Table `oath_credentials`: `oathId`, `oathType`, `algorithm`, `digits`, `periodSeconds`, `counter`, `issuer`, `accountName`, `secretEncrypted`, `source`, `remoteDeviceId`, `createdAt`, `lastUsedAt`, `useCount`. `claimAndRecordUsage` advances an HOTP counter by compare-and-set and records the use in one transaction |
+| `OathCredentialEntity`, `OathCredentialDao` | `app/src/main/kotlin/com/automatethethings/xkey/oath/OathCredentialEntity.kt`, `OathCredentialDao.kt` | Table `oath_credentials`: `id` (generated key), `oath_id`, `oath_type`, `algorithm`, `digits`, `period_seconds`, `counter`, `issuer`, `account_name`, `secret_encrypted`, `source`, `remote_device_id`, `created_at`, `last_used_at`, `use_count`. `claimAndRecordUsage` advances an HOTP counter by compare-and-set and records the use in one transaction |
 | `OathDeletionEntity` | `app/src/main/kotlin/com/automatethethings/xkey/oath/OathDeletionEntity.kt` | Table `oath_deletions`: ids deleted on the phone, so a sync does not add them back |
 | `parseOathLabel`, `parseStructuredOathLabel` | `app/src/main/kotlin/com/automatethethings/xkey/oath/OathLabel.kt` | Split an `otpauth://` label into issuer and account |
 | `OathActivity`, `OathAdapter` (`OathRowLayout`), `AddOathDialog`, `QrScannerActivity` | `app/src/main/kotlin/com/automatethethings/xkey/ui/` | On-phone screens: the list with live codes, manual entry, QR import |
@@ -63,7 +63,7 @@ the desktop for that copy's code, through `remote.oathAdd` and
 | `remote.oathAdd` | `REMOTE_OATH_ADD` | `credential`: `name` (the phone's `oathId`), `secret`, `type`, `algorithm`, `digits`; `issuer` and `account_name` when not empty; `period` for TOTP only; `counter` for HOTP only, when above 0 | `success`, `credential_id` (the desktop's id for its copy), optional `message` |
 | `remote.oathGenerate` | `REMOTE_OATH_GENERATE` | `credential_id` (the desktop's id) | `code`, optional `expires_in` |
 
-The wire shapes follow go-xkms `pkg/pairing/protocol_oath.go`. A request times
+The wire shapes follow go-xkms `pkg/pairingproto/protocol_oath.go`. A request times
 out after 30 seconds. Replies are type checked strictly; an off-shape reply, or
 `success: false`, throws `ProtocolException`. The "Show desktop code" entry
 appears only for a credential this phone has already copied to the connected
