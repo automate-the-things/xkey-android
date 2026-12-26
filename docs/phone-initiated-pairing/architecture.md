@@ -28,7 +28,10 @@ sends anything (see
 The one caller is device re-attestation in `DeviceDetailActivity`: when the
 desktop is not already connected and its BLE address is stored, the phone
 opens a session, sends the desktop `remote.attestDevice` through
-`AttestationHelper`, disconnects, and records a successful result.
+`AttestationHelper` and disconnects. The answer is stored nowhere: it repeats
+the phone's nonce and says what the desktop reports about itself, which shows
+that the desktop answered and nothing more. The screen says that the desktop
+answered but this phone could not verify it.
 
 ## Components
 
@@ -46,14 +49,14 @@ Paths are relative to `app/src/main/kotlin/com/automatethethings/xkey/`.
 | `XKeyGattService.phoneInitiatedRequestHandler` | `ble/XKeyGattService.kt` | Returns a `PhoneInitiatedRequestHandler` over `RequestHandler.handleRawRequest(data, binding, peerPublicKeyHex)`; null until the `RequestHandler` exists |
 | `RequestHandler.handleRawRequest` (3-argument form) | `protocol/Handler.kt` | Runs the request under a `CallerSession` with `served = false`, so attestation reads this session's binding and peer |
 | `DeviceDetailActivity.requestReattest` / `initiatePhoneConnection` / `sasConfirmation` | `ui/DeviceDetailActivity.kt` | The re-attest entry point that opens the session, and the SAS dialog it passes (`pairing_dialog_message_sas`, the text the accepted sessions show) |
-| `AttestationHelper.requestLaptopAttestation` | `protocol/AttestationHelper.kt` | Sends `remote.attestDevice` with a fresh 32-byte nonce over the open `BleClient`, checks the echoed nonce and returns the reported fields |
-| `PairedDeviceRepository.updateDeviceAttestation` | `settings/PairedDeviceRepository.kt` | Records the attestation time, `bootHashHex`, `securityLevel` and `bootStateVerified`; keeps `deviceFingerprint` when none is passed |
+| `AttestationHelper.requestLaptopAttestation` | `protocol/AttestationHelper.kt` | Sends `remote.attestDevice` with a fresh 32-byte nonce over the open `BleClient`, checks that the reply is well formed and echoes the nonce, and returns `NotVerified`; an error, a malformed reply or another nonce is a `Failure` |
+| `DeviceDetailActivity.showDesktopCheckResult` | `ui/DeviceDetailActivity.kt` | Shows the outcome, the same way for this session and for one the desktop opened |
 
 ## Wire methods and Android entry points
 
 - Entry point: the "Re-attest Now" button on a paired device's detail screen
   (`DeviceDetailActivity.requestReattest`). If that desktop is the one already
-  connected to the phone, the phone attests over that session instead
+  connected to the phone, the phone asks over that session instead
   (`XKeyGattService.requestDeviceAttestation`).
 - With no stored BLE address, or when `connect` fails, the screen starts
   advertising if it is off and shows instructions for connecting from the
@@ -98,7 +101,7 @@ sequenceDiagram
     AH->>Desk: remote.attestDevice
     Desk-->>AH: result
     DDA->>BC: disconnect()
-    DDA->>DDA: on success: PairedDeviceRepository.updateDeviceAttestation (deviceFingerprint untouched)
+    DDA->>User: the desktop answered, this phone could not verify it (nothing is stored)
 ```
 
 The desktop's `local.attestDevice` is answered by its own coroutine once the
@@ -147,10 +150,12 @@ JVM tests, under `app/src/test/kotlin/com/automatethethings/xkey/`:
 
 - `ble/`: `BleClientPhoneInitiatedAttestTest`, `BleClientPhoneInitiatedSasTest`,
   `BleClientNewDeviceGateTest`, `BleClientNewDevicePairingTest` and
-  `BleClientGenerationEchoTest`, all on `BleClientHarness`.
+  `BleClientGenerationEchoTest`, all on `BleClientHarness`, and
+  `DesktopCheckServiceTest` for asking a desktop that is already connected.
 - `protocol/`: `AttestationHelperTest`, `AttestationPolicyCallerPeerTest`, and
   `ShortAuthStringTest` with the shared `SasTestVectors`.
-- `ui/`: `PhoneInitiatedReattestTest`.
+- `ui/`: `PhoneInitiatedReattestTest`, and `DesktopTrustScreensTest` for what
+  the screen shows and that nothing is stored.
 
 ## Related features
 

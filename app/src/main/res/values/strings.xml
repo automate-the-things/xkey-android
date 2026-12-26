@@ -382,7 +382,6 @@
     <string name="device_reattest_button">Re-attest Now</string>
     <string name="device_reattest_requires_connection">Re-attestation requires an active desktop connection</string>
     <string name="device_reattest_in_progress">Requesting device attestation…</string>
-    <string name="device_reattest_success">Desktop check completed</string>
     <string name="device_reattest_failed">Device attestation failed</string>
     <string name="device_require_attest_key_use">Require attestation for key use</string>
     <string name="device_require_attest_key_attest">Require attestation for key attestation</string>

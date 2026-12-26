@@ -1584,62 +1584,50 @@ class DeviceDetailActivity : AppCompatActivity() {
                     sasConfirmation(),
                     newDevicePairingGate = NewDevicePairingGate { settings.getSettings() }
                 )
-                val connected = client.connect(
-                    address = bleAddress,
-                    localStaticKey = keyPair.privateKey,
-                    expectedRemoteKey = expectedRemoteKey
-                )
+                // The link this phone opened ends with this step, also when the
+                // screen is left while the desktop is being asked.
+                val attestResult = try {
+                    val connected = client.connect(
+                        address = bleAddress,
+                        localStaticKey = keyPair.privateKey,
+                        expectedRemoteKey = expectedRemoteKey
+                    )
 
-                if (!connected) {
+                    if (!connected) {
+                        snackbar.dismiss()
+                        if (isFinishing || isDestroyed) return@step
+                        gattService?.let { ensureAdvertisingAndShowInstructions(it) }
+                            ?: showReattestInstructions()
+                        return@step
+                    }
+
                     snackbar.dismiss()
-                    if (isFinishing || isDestroyed) return@step
-                    gattService?.let { ensureAdvertisingAndShowInstructions(it) }
-                        ?: showReattestInstructions()
-                    return@step
+                    Snackbar.make(
+                        rootLayout,
+                        getString(R.string.device_reattest_in_progress),
+                        Snackbar.LENGTH_SHORT
+                    ).show()
+
+                    AttestationHelper(this@DeviceDetailActivity).requestLaptopAttestation(client)
+                } finally {
+                    client.disconnect()
                 }
 
-                snackbar.dismiss()
-                Snackbar.make(
-                    rootLayout,
-                    getString(R.string.device_reattest_in_progress),
-                    Snackbar.LENGTH_SHORT
-                ).show()
-
-                val attestationHelper = AttestationHelper(this@DeviceDetailActivity)
-                val attestResult = attestationHelper.requestLaptopAttestation(client)
-
-                client.disconnect()
-
-                when (attestResult) {
-                    is AttestationHelper.AttestationResult.Success -> {
-                        // Re-attesting the PEER (`remote.attestDevice`) records its
-                        // boot state, but must NOT touch deviceFingerprint — that
-                        // field is the phone's own attested-key SPKI bound at
-                        // pairing and echoed on reconnect (#93). Omitting it
-                        // preserves the reconnect binding.
-                        repository.updateDeviceAttestation(
-                            publicKeyHex = publicKeyHex,
-                            bootHashHex = attestResult.bootHashHex ?: "",
-                            securityLevel = attestResult.securityLevel,
-                            bootStateVerified = attestResult.bootStateVerified
-                        )
-
-                        Snackbar.make(
-                            rootLayout,
-                            getString(R.string.device_reattest_success),
-                            Snackbar.LENGTH_LONG
-                        ).show()
-                        loadDevice()
-                    }
-                    is AttestationHelper.AttestationResult.Failure -> {
-                        Snackbar.make(
-                            rootLayout,
-                            getString(R.string.device_reattest_failed) + ": ${attestResult.reason}",
-                            Snackbar.LENGTH_LONG
-                        ).show()
-                    }
-                }
+                showDesktopCheckResult(attestResult)
         }
+    }
+
+    /**
+     * Shows what came of asking the desktop about itself, whichever side opened
+     * the session. Nothing is stored for either outcome.
+     */
+    private fun showDesktopCheckResult(result: AttestationHelper.AttestationResult) {
+        val text = when (result) {
+            is AttestationHelper.AttestationResult.NotVerified -> getString(result.reasonRes)
+            is AttestationHelper.AttestationResult.Failure ->
+                getString(R.string.device_reattest_failed) + ": ${result.reason}"
+        }
+        Snackbar.make(rootLayout, text, Snackbar.LENGTH_LONG).show()
     }
 
     /**
@@ -1672,7 +1660,7 @@ class DeviceDetailActivity : AppCompatActivity() {
     /**
      * Asks the user to compare this session's SAS with the code the desktop
      * shows, in the same dialog the sessions the phone accepts use. The session
-     * is trusted, and the attestation recorded, only on Allow (#137).
+     * is trusted, and the desktop asked about itself, only on Allow (#137).
      */
     @VisibleForTesting
     internal fun sasConfirmation(): PairingConfirmationCallback = object : PairingConfirmationCallback {
@@ -1700,7 +1688,7 @@ class DeviceDetailActivity : AppCompatActivity() {
     }
 
     /**
-     * Performs attestation when already connected.
+     * Asks a desktop that is already connected about itself.
      */
     private fun performAttestation(service: XKeyGattService) {
         val snackbar = Snackbar.make(
@@ -1711,32 +1699,9 @@ class DeviceDetailActivity : AppCompatActivity() {
         snackbar.show()
 
         activityScope.launch {
-            try {
-                val success = service.requestDeviceAttestation(publicKeyHex)
-                snackbar.dismiss()
-
-                if (success) {
-                    Snackbar.make(
-                        rootLayout,
-                        getString(R.string.device_reattest_success),
-                        Snackbar.LENGTH_LONG
-                    ).show()
-                    loadDevice()
-                } else {
-                    Snackbar.make(
-                        rootLayout,
-                        getString(R.string.device_reattest_failed),
-                        Snackbar.LENGTH_LONG
-                    ).show()
-                }
-            } catch (e: Exception) {
-                snackbar.dismiss()
-                Snackbar.make(
-                    rootLayout,
-                    getString(R.string.device_reattest_failed),
-                    Snackbar.LENGTH_LONG
-                ).show()
-            }
+            val result = service.requestDeviceAttestation(publicKeyHex)
+            snackbar.dismiss()
+            showDesktopCheckResult(result)
         }
     }
 
