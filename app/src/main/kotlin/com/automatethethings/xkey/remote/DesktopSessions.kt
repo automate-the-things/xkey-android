@@ -14,9 +14,7 @@
  */
 package com.automatethethings.xkey.remote
 
-import com.automatethethings.xkey.protocol.RemoteAttestDeviceResult
 import java.lang.ref.WeakReference
-import java.util.Base64
 import java.util.WeakHashMap
 
 /**
@@ -114,15 +112,6 @@ class DesktopSessions(
         val peer = active.confirmedPeer ?: return null
         val connection = confirmed(active, peer) ?: return null
         return DesktopPeerSession(peer, clientFor(active, connection))
-    }
-
-    /**
-     * Asks [peer] for its device attestation (`remote.attestDevice`) over
-     * [nonce], or returns null when [peer] is not the desktop [session] names.
-     */
-    suspend fun attestDevice(peer: String, nonce: ByteArray): RemoteAttestDeviceResult? {
-        val session = session()?.takeIf { it.peerPublicKeyHex == peer } ?: return null
-        return session.client.attestDevice(Base64.getEncoder().encodeToString(nonce))
     }
 
     /** [transport]'s live connection when it is confirmed for [peer], else null. */

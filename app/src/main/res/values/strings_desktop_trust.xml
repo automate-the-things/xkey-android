@@ -15,6 +15,20 @@
     <!-- Paired list: the desktop's last check is within its grace period. -->
     <string name="paired_devices_check_current">Current</string>
 
-    <!-- Shown when a desktop answered a check and nothing in its answer can be verified by this phone. -->
-    <string name="desktop_trust_answered_not_verified">The desktop answered, but this phone could not verify it.</string>
+    <!-- The outcome of a check of a desktop. The first is the only one that is a success. -->
+    <!-- %1$s is a date and time. -->
+    <string name="desktop_check_verified">Verified by this phone at %1$s</string>
+    <!-- The desktop's TPM answered with a quote this phone rejects. %1$s says what is wrong with it. -->
+    <string name="desktop_check_quote_rejected">Not verified: %1$s</string>
+    <!-- Nothing was asked: there is no key from an enrollment to check the desktop with. -->
+    <string name="desktop_check_not_enrolled">Not verified: this desktop has not completed an enrollment in this pairing. Unpair it and pair it again over Bluetooth to enroll it.</string>
+    <string name="desktop_check_no_public_area">Not verified: this phone has no attestation key stored for this desktop. Unpair it and pair it again over Bluetooth to enroll it again.</string>
+    <string name="desktop_check_key_mismatch">Not verified: the attestation key stored for this desktop is not the one in its certificate. Unpair it and pair it again over Bluetooth to enroll it again.</string>
+    <string name="desktop_check_not_paired">Not verified: this desktop is not paired with this phone.</string>
+    <string name="desktop_check_server_configured">Not checked: a server is the certificate authority, so this phone does not check desktops itself.</string>
+    <!-- The desktop was unpaired, or paired again, while it was being checked. -->
+    <string name="desktop_check_pairing_ended">Not verified: the pairing with this desktop ended during the check. Nothing was recorded.</string>
+    <!-- The check could not be made, which says nothing about the desktop. %1$s is the reason. -->
+    <string name="desktop_check_failed">The check could not be made: %1$s</string>
+    <string name="desktop_check_store_failed">The check could not be made, this phone\'s own records cannot be used: %1$s</string>
 </resources>

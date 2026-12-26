@@ -15,124 +15,220 @@
 package com.automatethethings.xkey.protocol
 
 import android.content.Context
-import android.util.Base64
 import android.util.Log
 import androidx.annotation.StringRes
 import com.automatethethings.xkey.R
 import com.automatethethings.xkey.ble.BleClient
+import com.automatethethings.xkey.ble.DesktopQuoteCheck
+import com.automatethethings.xkey.ble.EnrollmentRequester
+import com.automatethethings.xkey.ble.QuoteCheck
+import com.automatethethings.xkey.ca.EnrolledDevice
+import com.automatethethings.xkey.ca.EnrolledDeviceRepository
+import com.automatethethings.xkey.crypto.TpmPublicArea
+import com.automatethethings.xkey.crypto.TpmStructureException
+import com.automatethethings.xkey.settings.DeviceLookup
+import com.automatethethings.xkey.settings.PairedDeviceRepository
+import com.automatethethings.xkey.settings.TrustedComputingSettingsRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import org.json.JSONException
 import org.json.JSONObject
-import java.security.SecureRandom
+import java.io.ByteArrayInputStream
+import java.security.cert.CertificateException
+import java.security.cert.CertificateFactory
 
 /**
- * Asks a paired laptop/desktop about itself (`remote.attestDevice`).
+ * The later check of an enrolled desktop: the desktop quotes its TPM over a
+ * fresh nonce, and the quote must verify under the attestation key this phone
+ * proved in the desktop's enrollment ceremony. It is the ceremony's own check
+ * ([DesktopQuoteCheck]), and its result is recorded only for the pairing the
+ * desktop was asked in.
  *
- * When the user clicks "Re-attest" on a paired device, this class:
- * 1. Generates a challenge nonce
- * 2. Sends `remote.attestDevice` to the laptop
- * 3. Checks that the reply is well formed and repeats this request's nonce
- *
- * Any desktop can give such a reply, so it shows that the desktop answered and
- * nothing about its state. The result says so, and there is nothing in it to
- * store.
+ * @param pairedDevices opens the paired-device store
+ * @param enrolledDevices opens the store of what each ceremony proved
+ * @param serverConfigured whether a server is the certificate authority; the
+ *   phone then does not check a desktop itself
  */
-class AttestationHelper(private val context: Context) {
+class AttestationHelper internal constructor(
+    private val pairedDevices: () -> PairedDeviceRepository,
+    private val enrolledDevices: () -> EnrolledDeviceRepository,
+    private val serverConfigured: suspend () -> Boolean
+) {
+    constructor(context: Context) : this(
+        pairedDevices = { PairedDeviceRepository(context) },
+        enrolledDevices = { EnrolledDeviceRepository(context) },
+        serverConfigured = { TrustedComputingSettingsRepository(context).getSettings().useXkmsCA }
+    )
 
     companion object {
         private const val TAG = "AttestationHelper"
-        private const val METHOD_REMOTE_ATTEST_DEVICE = "remote.attestDevice"
-        private const val JSONRPC_VERSION = "2.0"
-        private const val NONCE_SIZE = 32
-        private const val BASE64_FLAGS = Base64.NO_WRAP
+
+        /** Sends the check's request on [client], a session this phone opened. */
+        fun requesterFor(client: BleClient) = EnrollmentRequester { method, params ->
+            val request = Request(System.currentTimeMillis(), method, params)
+            val reply = String(client.sendRequest(request.toJson()), Charsets.UTF_8)
+            val response = try {
+                JSONObject(reply)
+            } catch (_: JSONException) {
+                // An answer with nothing in it: the check says what is missing.
+                JSONObject()
+            }
+            if (response.has("error") && !response.isNull("error")) {
+                val error = response.optJSONObject("error")
+                throw ProtocolException(
+                    "Remote error: ${error?.optString("message") ?: "Unknown error"}",
+                    errorCode = error?.optInt("code") ?: ErrorCodes.INTERNAL_ERROR
+                )
+            }
+            response.optJSONObject("result") ?: JSONObject()
+        }
     }
 
-    private val secureRandom = SecureRandom()
+    /** What the stores hold for a desktop: a key to check it under, or why there is none. */
+    private sealed interface Basis {
+        class Enrolled(val pairing: Long, val deviceId: String, val iak: TpmPublicArea) : Basis
+        class None(@StringRes val reasonRes: Int) : Basis
+    }
 
     /**
-     * Asks the laptop on [client] about itself. A refused, malformed or stale
-     * reply and a lost link are a [AttestationResult.Failure]; cancellation is
-     * passed on.
+     * Checks the desktop paired as [publicKeyHex], which [requester] reaches.
+     *
+     * A desktop with no completed ceremony in its current pairing is asked
+     * nothing. A quote that verifies is recorded as the desktop's check; one
+     * that does not removes an earlier check. No answer, and an error answer,
+     * change nothing stored. Cancellation is passed on.
      */
-    suspend fun requestLaptopAttestation(client: BleClient): AttestationResult {
-        try {
-            // Generate challenge nonce
-            val nonce = ByteArray(NONCE_SIZE)
-            secureRandom.nextBytes(nonce)
-            Log.d(TAG, "Generated challenge nonce: ${nonce.size} bytes")
-
-            // Build remote.attestDevice request
-            val params = JSONObject().apply {
-                put("nonce", Base64.encodeToString(nonce, BASE64_FLAGS))
-            }
-
-            val request = JSONObject().apply {
-                put("jsonrpc", JSONRPC_VERSION)
-                put("id", System.currentTimeMillis())
-                put("method", METHOD_REMOTE_ATTEST_DEVICE)
-                put("params", params)
-            }
-
-            Log.d(TAG, "Sending remote.attestDevice request to laptop")
-            val responseBytes = client.sendRequest(request.toString().toByteArray(Charsets.UTF_8))
-            val response = JSONObject(String(responseBytes, Charsets.UTF_8))
-
-            // Check for error
-            if (response.has("error")) {
-                val error = response.getJSONObject("error")
-                val message = error.optString("message", "Unknown error")
-                Log.e(TAG, "Laptop attestation request failed: $message")
-                return AttestationResult.Failure(message)
-            }
-
-            // Parse result
-            val result = response.getJSONObject("result")
-
-            // The reply must answer this request
-            val returnedNonce = Base64.decode(result.getString("nonce"), BASE64_FLAGS)
-            if (!returnedNonce.contentEquals(nonce)) {
-                Log.e(TAG, "Nonce mismatch - possible replay attack")
-                return AttestationResult.Failure("Nonce mismatch - attestation rejected")
-            }
-
-            val format = result.getString("format")
-            val securityLevel = result.getString("securityLevel")
-
-            // A leaf certificate that does not parse makes the reply malformed.
-            val certChainArray = result.optJSONArray("certificateChain")
-            if (certChainArray != null && certChainArray.length() > 0) {
-                AttestedKeyFingerprint.hexOf(Base64.decode(certChainArray.getString(0), BASE64_FLAGS))
-            }
-
-            Log.i(TAG, "Laptop answered, nothing in it can be checked: it reports " +
-                "format=$format, securityLevel=$securityLevel")
-
-            return AttestationResult.NotVerified(R.string.desktop_trust_answered_not_verified)
+    suspend fun checkDesktop(publicKeyHex: String, requester: EnrollmentRequester): AttestationResult {
+        val paired: PairedDeviceRepository
+        val enrolled: EnrolledDeviceRepository
+        val basis = try {
+            paired = pairedDevices()
+            enrolled = enrolledDevices()
+            basisFor(publicKeyHex, paired, enrolled)
         } catch (e: Exception) {
-            // The client wraps a cancelled wait in its own exception.
-            currentCoroutineContext().ensureActive()
-            if (e is CancellationException) throw e
-            Log.e(TAG, "Laptop attestation request failed", e)
-            return AttestationResult.Failure(e.message ?: "Unknown error")
+            return storeFailure(e)
+        }
+        val known = when (basis) {
+            is Basis.None -> return AttestationResult.NotVerified(basis.reasonRes)
+            is Basis.Enrolled -> basis
+        }
+
+        val quote = try {
+            DesktopQuoteCheck(requester).run(known.iak)
+        } catch (e: Exception) {
+            passCancellationOn(e)
+            Log.e(TAG, "The desktop could not be asked for a quote", e)
+            return AttestationResult.Failure(e.reason())
+        }
+        return when (quote) {
+            // The key itself has no PCR bank, so the desktop was asked nothing.
+            is QuoteCheck.NoPcrBank ->
+                AttestationResult.NotVerified(R.string.desktop_check_quote_rejected, quote.detail)
+
+            is QuoteCheck.NoAnswer -> {
+                currentCoroutineContext().ensureActive()
+                Log.w(TAG, "The desktop gave no quote: ${quote.detail}")
+                AttestationResult.Failure(quote.detail)
+            }
+
+            is QuoteCheck.Invalid -> {
+                Log.w(TAG, "The desktop's quote is rejected: ${quote.detail}")
+                record(AttestationResult.NotVerified(R.string.desktop_check_quote_rejected, quote.detail)) {
+                    paired.clearDeviceAttestation(publicKeyHex, known.pairing)
+                }
+            }
+
+            is QuoteCheck.Verified -> record(AttestationResult.Verified(quote.verifiedAt)) {
+                paired.updateDeviceAttestation(publicKeyHex, known.pairing, quote.verifiedAt).also { recorded ->
+                    if (recorded) enrolled.updateLastVerified(known.deviceId, quote.verifiedAt, known.pairing)
+                }
+            }
         }
     }
 
     /**
-     * What came of asking a desktop about itself. There is no result for a
-     * verified desktop: the reply carries nothing this phone can verify.
+     * The pairing number is read before the enrolled record, so a record that
+     * names it was made in the pairing the result will be stored for.
      */
+    private suspend fun basisFor(
+        publicKeyHex: String,
+        paired: PairedDeviceRepository,
+        enrolled: EnrolledDeviceRepository
+    ): Basis {
+        when (val found = paired.lookupDevice(publicKeyHex)) {
+            is DeviceLookup.Paired -> Unit
+            DeviceLookup.NotPaired -> return Basis.None(R.string.desktop_check_not_paired)
+            is DeviceLookup.Unreadable -> throw found.cause
+        }
+        val pairing = paired.pairingGeneration(publicKeyHex)
+            ?: return Basis.None(R.string.desktop_check_not_paired)
+        if (serverConfigured()) return Basis.None(R.string.desktop_check_server_configured)
+
+        val device = enrolled.requireReadable(publicKeyHex)
+            ?: return Basis.None(R.string.desktop_check_not_enrolled)
+        val area = device.iakPublicArea ?: return Basis.None(R.string.desktop_check_no_public_area)
+        if (device.enrolledInPairing != pairing) return Basis.None(R.string.desktop_check_not_enrolled)
+        val iak = try {
+            TpmPublicArea.parse(area)
+        } catch (_: TpmStructureException) {
+            null
+        }
+        if (iak == null || !isCertified(iak, device)) return Basis.None(R.string.desktop_check_key_mismatch)
+        return Basis.Enrolled(pairing, device.deviceId, iak)
+    }
+
+    /** Whether [iak] is the key in the attestation key certificate the ceremony issued to [device]. */
+    private fun isCertified(iak: TpmPublicArea, device: EnrolledDevice): Boolean {
+        val certificate = device.iakCertificateDER ?: return false
+        val certified = try {
+            CertificateFactory.getInstance("X.509").generateCertificate(ByteArrayInputStream(certificate))
+        } catch (_: CertificateException) {
+            return false
+        }
+        return certified?.publicKey?.encoded?.contentEquals(iak.publicKey.encoded) == true
+    }
+
+    /** [outcome] when [write] stored it, else that the pairing it belongs to has ended. */
+    private suspend fun record(outcome: AttestationResult, write: () -> Boolean): AttestationResult = try {
+        if (write()) outcome else AttestationResult.NotVerified(R.string.desktop_check_pairing_ended)
+    } catch (e: Exception) {
+        storeFailure(e)
+    }
+
+    /** This phone's own store failed, which says nothing about the desktop. */
+    private suspend fun storeFailure(e: Exception): AttestationResult {
+        passCancellationOn(e)
+        Log.e(TAG, "This phone's records cannot be used", e)
+        return AttestationResult.Failure(e.reason(), R.string.desktop_check_store_failed)
+    }
+
+    /** A client can wrap a cancelled wait in its own exception. */
+    private suspend fun passCancellationOn(e: Exception) {
+        currentCoroutineContext().ensureActive()
+        if (e is CancellationException) throw e
+    }
+
+    private fun Exception.reason(): String = message ?: javaClass.simpleName
+
+    /** What came of checking a desktop. */
     sealed class AttestationResult {
-        /**
-         * The desktop answered this request, and this phone could not verify
-         * the answer. [reasonRes] is the text a screen shows for it.
-         */
-        data class NotVerified(@StringRes val reasonRes: Int) : AttestationResult()
+        /** This phone verified the desktop's quote at [verifiedAt], and recorded it. */
+        data class Verified(val verifiedAt: Long) : AttestationResult()
 
         /**
-         * The desktop could not be asked, refused, or its reply is malformed
-         * or answers another request.
+         * This phone could not verify the desktop. [reasonRes] is the text a
+         * screen shows for it; it takes [detail] as its argument when there is one.
          */
-        data class Failure(val reason: String) : AttestationResult()
+        data class NotVerified(@StringRes val reasonRes: Int, val detail: String? = null) : AttestationResult()
+
+        /**
+         * The check could not be made, so it says nothing about the desktop.
+         * [messageRes] is the text a screen shows, with [reason] as its argument.
+         */
+        data class Failure(
+            val reason: String,
+            @StringRes val messageRes: Int = R.string.desktop_check_failed
+        ) : AttestationResult()
     }
 }
