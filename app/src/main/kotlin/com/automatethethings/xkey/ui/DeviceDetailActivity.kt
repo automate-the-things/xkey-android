@@ -1275,28 +1275,12 @@ class DeviceDetailActivity : AppCompatActivity() {
      * Updates the identity card with IDevID certificate information.
      */
     private fun updateIdentityCard(d: PairedDeviceData) {
-        if (d.hasVerifiedIDevID()) {
-            val isExpired = d.isIDevIDExpired()
+        val now = System.currentTimeMillis()
+        val trust = desktopTrustLabel(d, now)
+        showTrustBadge(trust)
 
-            if (isExpired) {
-                idevidStatusBadge.text = getString(R.string.device_idevid_expired)
-                idevidStatusBadge.setTextColor(
-                    UIHelpers.resolveThemeColor(this, com.google.android.material.R.attr.colorOnErrorContainer)
-                )
-                idevidStatusBadge.background = UIHelpers.createRoundedDrawable(
-                    UIHelpers.resolveThemeColor(this, com.google.android.material.R.attr.colorErrorContainer),
-                    UIHelpers.dpToPx(this, 12f)
-                )
-            } else {
-                idevidStatusBadge.text = getString(R.string.device_idevid_verified)
-                idevidStatusBadge.setTextColor(
-                    UIHelpers.resolveThemeColor(this, com.google.android.material.R.attr.colorOnTertiaryContainer)
-                )
-                idevidStatusBadge.background = UIHelpers.createRoundedDrawable(
-                    UIHelpers.resolveThemeColor(this, com.google.android.material.R.attr.colorTertiaryContainer),
-                    UIHelpers.dpToPx(this, 12f)
-                )
-            }
+        if (d.hasVerifiedIDevID()) {
+            val isExpired = d.isIDevIDExpired(now)
 
             idevidSubjectText.text = d.idevidSubjectDN ?: getString(R.string.device_unknown)
 
@@ -1315,23 +1299,48 @@ class DeviceDetailActivity : AppCompatActivity() {
                 idevidExpiresText.text = getString(R.string.device_na)
             }
 
-            idevidTrustLevelText.text = d.idevidTrustLevel?.uppercase() ?: getString(R.string.device_na)
+            idevidTrustLevelText.text = when (trust) {
+                DesktopTrustLabel.VERIFIED_BY_THIS_PHONE ->
+                    getString(R.string.desktop_trust_verified_by_this_phone)
+                DesktopTrustLabel.CERTIFICATE_EXPIRED -> getString(R.string.desktop_trust_certificate_expired)
+                DesktopTrustLabel.NOT_VERIFIED ->
+                    d.idevidTrustLevel?.uppercase() ?: getString(R.string.device_na)
+            }
             idevidFingerprintText.text = d.idevidCertificateDER?.let { computeFingerprint(it) }
                 ?: getString(R.string.device_na)
         } else {
-            idevidStatusBadge.text = getString(R.string.device_idevid_not_verified)
-            idevidStatusBadge.setTextColor(
-                UIHelpers.resolveThemeColor(this, com.google.android.material.R.attr.colorOnSurfaceVariant)
-            )
-            idevidStatusBadge.background = UIHelpers.createRoundedDrawable(
-                UIHelpers.resolveThemeColor(this, com.google.android.material.R.attr.colorSurfaceVariant),
-                UIHelpers.dpToPx(this, 12f)
-            )
             idevidSubjectText.text = getString(R.string.device_na)
             idevidExpiresText.text = getString(R.string.device_na)
             idevidTrustLevelText.text = getString(R.string.device_na)
             idevidFingerprintText.text = getString(R.string.device_na)
         }
+    }
+
+    /** Shows [trust] in the identity card's badge. */
+    private fun showTrustBadge(trust: DesktopTrustLabel) {
+        val (label, textColor, fillColor) = when (trust) {
+            DesktopTrustLabel.VERIFIED_BY_THIS_PHONE -> Triple(
+                R.string.desktop_trust_verified_by_this_phone,
+                com.google.android.material.R.attr.colorOnTertiaryContainer,
+                com.google.android.material.R.attr.colorTertiaryContainer
+            )
+            DesktopTrustLabel.CERTIFICATE_EXPIRED -> Triple(
+                R.string.device_idevid_expired,
+                com.google.android.material.R.attr.colorOnErrorContainer,
+                com.google.android.material.R.attr.colorErrorContainer
+            )
+            DesktopTrustLabel.NOT_VERIFIED -> Triple(
+                R.string.device_idevid_not_verified,
+                com.google.android.material.R.attr.colorOnSurfaceVariant,
+                com.google.android.material.R.attr.colorSurfaceVariant
+            )
+        }
+        idevidStatusBadge.text = getString(label)
+        idevidStatusBadge.setTextColor(UIHelpers.resolveThemeColor(this, textColor))
+        idevidStatusBadge.background = UIHelpers.createRoundedDrawable(
+            UIHelpers.resolveThemeColor(this, fillColor),
+            UIHelpers.dpToPx(this, 12f)
+        )
     }
 
     /**

@@ -22,6 +22,7 @@ import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.automatethethings.xkey.R
 import com.automatethethings.xkey.settings.PairedDeviceRepository
+import com.automatethethings.xkey.settings.TrustedComputingPolicy
 import org.junit.After
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -34,7 +35,7 @@ import java.util.Date
  * suite cannot produce.
  *
  * `PairedDevicesActivityUiTest` seeds a never-attested device and a freshly
- * attested one with a valid IDevID, which covers the "Never" and "Verified"
+ * attested one with a valid IDevID, which covers the "Never" and "Current"
  * ends of the attestation badge and the trust badge's visible state. The two
  * remaining branches both depend on a *stale* record, and the repository stamps
  * its own timestamps: attestation staleness is therefore produced by setting the
@@ -95,7 +96,7 @@ class PairedDevicesFlowTest {
                 notAfter = Date(yesterday)
             ).encoded,
             certificateChain = null,
-            trustLevel = "android-ca",
+            trustLevel = TrustedComputingPolicy.ONBOARDED_TRUST_LEVEL,
             subjectDN = "CN=xKey Flow Expired IDevID",
             notAfter = yesterday
         )
@@ -140,7 +141,9 @@ class PairedDevicesFlowTest {
         val scenario = ActivityScenario.launch(PairedDevicesActivity::class.java)
         assertShownTextInList(scenario, EXPIRED_IDEVID_NAME)
 
-        val trusted = withActivity(scenario) { it.getString(R.string.paired_devices_trusted) }
+        val trusted = withActivity(scenario) {
+            it.getString(R.string.desktop_trust_verified_by_this_phone)
+        }
         val shown = withActivity(scenario) { activity ->
             findShownTextViewContaining(
                 rowCard(activity.window.decorView, EXPIRED_IDEVID_NAME),

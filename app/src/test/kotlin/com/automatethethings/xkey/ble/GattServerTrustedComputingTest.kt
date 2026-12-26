@@ -21,7 +21,10 @@ import android.bluetooth.BluetoothGattServer
 import android.content.Context
 import android.util.Log
 import com.automatethethings.xkey.audit.AuditLogger
+import com.automatethethings.xkey.ca.AndroidCA
+import com.automatethethings.xkey.ca.EnrolledDeviceRepository
 import com.automatethethings.xkey.protocol.ErrorCodes
+import com.automatethethings.xkey.protocol.MethodNames
 import com.automatethethings.xkey.protocol.RequestHandler
 import com.automatethethings.xkey.remote.BidirectionalMessageRouter
 import com.automatethethings.xkey.settings.CertificateAuthoritySource
@@ -32,6 +35,7 @@ import com.automatethethings.xkey.settings.TrustedComputingSettingsData
 import com.automatethethings.xkey.settings.TrustedComputingSettingsRepository
 import com.automatethethings.xkey.testing.ThreadWait
 import com.automatethethings.xkey.testing.releaseMocks
+import io.mockk.Called
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
@@ -47,12 +51,17 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.coroutines.intrinsics.suspendCoroutineUninterceptedOrReturn
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Before
@@ -69,6 +78,9 @@ import org.junit.Test
  *   unable to run (`refuseUnonboardable`): the certificate authority is not
  *   this phone, or this phone's authority is not configured. Either refuses
  *   the desktop with one refusal row and unpairs it.
+ * - `performPostPairingEnrollment` with an xkms server selected and this
+ *   phone's authority configured: the desktop is asked nothing and issued
+ *   nothing. With this phone selected the same desktop is asked.
  *
  * Drives the server's private message path by reflection, as
  * [GattServerIdEchoTest] does.
@@ -234,6 +246,71 @@ class GattServerTrustedComputingTest {
         verify(exactly = 0) { AuditLogger.logDeviceEnrollmentRefused(any(), any(), any(), any()) }
     }
 
+    // performPostPairingEnrollment: whose certificate authority is selected
+
+    @Test
+    fun withAServerSelectedTheDesktopIsAskedNothingAndIssuedNothing() = runBlocking<Unit> {
+        coEvery { tcSettings.getSettings() } returns TrustedComputingSettingsData(
+            enabled = true,
+            caSource = CertificateAuthoritySource.XKMS
+        )
+        val (ca, enrolled) = configureOwnAuthority()
+        val desktop = connect()
+        val keyHex = confirmPairing(desktop)
+        val fragments = captureFragments()
+
+        call("performPostPairingEnrollment", keyHex, NAME, getField<NoiseSession>("noiseSession"))
+
+        assertEquals("nothing is sent to the desktop", 0, fragments.size)
+        coVerify(exactly = 0) { ca.issueForPublicKey(any(), any(), any(), any()) }
+        verify { listOf(ca, enrolled) wasNot Called }
+        val stored = repo.getDevice(keyHex)
+        assertNotNull("the desktop stays paired", stored)
+        assertNull("no certificate is stored for it", stored?.idevidCertificateDER)
+        assertNull(stored?.idevidTrustLevel)
+    }
+
+    /** The counterpart: only the selected authority differs, and the desktop is asked. */
+    @Test
+    fun withThisPhoneSelectedTheDesktopIsAskedForItsEnrollmentPackage() = runBlocking<Unit> {
+        coEvery { tcSettings.getSettings() } returns TrustedComputingSettingsData(
+            enabled = true,
+            caSource = CertificateAuthoritySource.THIS_DEVICE
+        )
+        configureOwnAuthority()
+        val desktop = connect()
+        val keyHex = confirmPairing(desktop)
+        val fragments = captureFragments()
+
+        val enrollment = launch(Dispatchers.Default) {
+            call("performPostPairingEnrollment", keyHex, NAME, getField<NoiseSession>("noiseSession"))
+        }
+        try {
+            ThreadWait.until("a request reaches the desktop") { reassemble(fragments).isNotEmpty() }
+            val request = String(desktop.decrypt(reassemble(fragments).single()), Charsets.UTF_8)
+            assertEquals(MethodNames.REMOTE_GET_TCG_CSR_IDEVID, JSONObject(request).getString("method"))
+        } finally {
+            enrollment.cancelAndJoin()
+        }
+    }
+
+    /** Gives the server this phone's own certificate authority and enrolled-device store. */
+    private fun configureOwnAuthority(): Pair<AndroidCA, EnrolledDeviceRepository> {
+        val ca = mockk<AndroidCA>(relaxed = true)
+        val enrolled = mockk<EnrolledDeviceRepository>(relaxed = true)
+        setField("androidCA", ca)
+        setField("enrolledDeviceRepository", enrolled)
+        return ca to enrolled
+    }
+
+    /** Leaves the connected [desktop] paired and confirmed on its session; returns its key. */
+    private suspend fun confirmPairing(desktop: NoiseInitiatorSession): String {
+        val keyHex = desktop.getLocalStaticPublicKey().hex()
+        repo.addDevice(keyHex, NAME)
+        setField("pairingConfirmed", true)
+        return keyHex
+    }
+
     /**
      * A paired desktop's post-pairing enrollment is refused with one refusal
      * row naming [setting] and a detail containing [why], and the desktop is
@@ -292,6 +369,15 @@ class GattServerTrustedComputingTest {
 
     /** Sends [request] on the desktop's session and returns the one decrypted answer. */
     private suspend fun ask(desktop: NoiseInitiatorSession, request: ByteArray): String {
+        val fragments = captureFragments()
+
+        call("handleApplicationMessage", device, desktop.encrypt(request))
+
+        return String(desktop.decrypt(reassemble(fragments).single()), Charsets.UTF_8)
+    }
+
+    /** Collects every fragment the server sends from here on. */
+    private fun captureFragments(): List<ByteArray> {
         val fragments = CopyOnWriteArrayList<ByteArray>()
         val characteristic = mockk<BluetoothGattCharacteristic>(relaxed = true)
         every { characteristic.setValue(any<ByteArray>()) } answers {
@@ -299,12 +385,13 @@ class GattServerTrustedComputingTest {
             true
         }
         setField("responseCharacteristic", characteristic)
+        return fragments
+    }
 
-        call("handleApplicationMessage", device, desktop.encrypt(request))
-
+    /** The complete encrypted frames in [fragments]. */
+    private fun reassemble(fragments: List<ByteArray>): List<ByteArray> {
         val reassembler = FragmentReassembler()
-        val frame = fragments.mapNotNull { reassembler.addFragment(it) }.single()
-        return String(desktop.decrypt(frame), Charsets.UTF_8)
+        return fragments.mapNotNull { reassembler.addFragment(it) }
     }
 
     private fun errorCode(answer: String): Int =

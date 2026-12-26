@@ -72,12 +72,12 @@ data class PairedDeviceData(
     fun hasVerifiedIDevID(): Boolean = idevidCertificateDER != null && idevidTrustLevel != null
 
     /**
-     * Returns true if the IDevID certificate has expired.
+     * Returns true if the IDevID certificate has expired at [now].
      * Returns true if no expiry is set (conservative default).
      */
-    fun isIDevIDExpired(): Boolean {
+    fun isIDevIDExpired(now: Long = System.currentTimeMillis()): Boolean {
         val notAfter = idevidNotAfter ?: return true
-        return System.currentTimeMillis() > notAfter
+        return now > notAfter
     }
 
     fun toJson(): JSONObject {

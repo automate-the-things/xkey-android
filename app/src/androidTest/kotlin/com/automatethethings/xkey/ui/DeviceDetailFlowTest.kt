@@ -33,6 +33,7 @@ import androidx.test.espresso.matcher.ViewMatchers.withText
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.automatethethings.xkey.R
 import com.automatethethings.xkey.settings.PairedDeviceRepository
+import com.automatethethings.xkey.settings.TrustedComputingPolicy
 import org.junit.After
 import org.junit.AfterClass
 import org.junit.Assert.assertEquals
@@ -96,18 +97,18 @@ class DeviceDetailFlowTest {
 
         assertShownTextInTree(scenario, string(R.string.device_idevid_expired))
         assertEquals(
-            TRUST_LEVEL.uppercase(),
+            string(R.string.desktop_trust_certificate_expired),
             valueForLabel(scenario, string(R.string.device_idevid_trust_level))
         )
     }
 
-    /** A certificate still inside its window is badged VERIFIED, not EXPIRED. */
+    /** A certificate still inside its window is badged verified by this phone, not EXPIRED. */
     @Test
     fun identityCard_reportsVerifiedForACurrentCertificate() {
         storeIdevid(notAfter = System.currentTimeMillis() + 365L * ONE_DAY_MS)
         val scenario = launch()
 
-        assertShownTextInTree(scenario, string(R.string.device_idevid_verified))
+        assertShownTextInTree(scenario, string(R.string.desktop_trust_verified_by_this_phone))
         assertTextNotInTree(scenario, string(R.string.device_idevid_expired))
     }
 
@@ -490,7 +491,7 @@ class DeviceDetailFlowTest {
         private const val IDEVID_ALIAS = "xkey_uitest_devicedetail_flow_idevid"
         private const val IDEVID_CN = "xKey UI Flow Device"
         private const val IDEVID_SUBJECT_DN = "CN=xKey UI Flow Device,O=Automate The Things"
-        private const val TRUST_LEVEL = "external-ca"
+        private const val TRUST_LEVEL = TrustedComputingPolicy.ONBOARDED_TRUST_LEVEL
 
         /** Index of "1 hour" in `DeviceDetailActivity.GRACE_PERIOD_OPTIONS`. */
         private const val ONE_HOUR_OPTION_INDEX = 3

@@ -16,6 +16,7 @@ package com.automatethethings.xkey.ui
 
 import android.content.Context
 import android.content.Intent
+import android.view.View
 import android.widget.CompoundButton
 import androidx.lifecycle.Lifecycle
 import androidx.test.core.app.ActivityScenario
@@ -31,6 +32,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.automatethethings.xkey.R
 import com.automatethethings.xkey.settings.PairedDeviceRepository
+import com.automatethethings.xkey.settings.TrustedComputingPolicy
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -192,9 +194,16 @@ class DeviceDetailActivityUiTest {
         val scenario = launch(VERIFIED_KEY_HEX)
         assertShownTextInTree(scenario, VERIFIED_NAME)
 
-        assertTextInTree(scenario, withString(scenario, R.string.device_idevid_verified))
+        val verified = withString(scenario, R.string.desktop_trust_verified_by_this_phone)
+        assertTextInTree(scenario, verified)
         assertTextInTree(scenario, IDEVID_SUBJECT_DN)
-        assertTextInTree(scenario, TRUST_LEVEL.uppercase())
+        val shownTwice = withActivity(scenario) { activity ->
+            val root = activity.window.decorView
+            val found = ArrayList<View>()
+            root.findViewsWithText(found, verified, View.FIND_VIEWS_WITH_TEXT)
+            found.size
+        }
+        assertEquals("the badge and the trust level row", 2, shownTwice)
     }
 
     // -----------------------------------------------------------------
@@ -370,6 +379,6 @@ class DeviceDetailActivityUiTest {
         const val IDEVID_ALIAS = "xkey_uitest_devicedetail_idevid"
         const val IDEVID_CN = "xKey UI Test Device"
         const val IDEVID_SUBJECT_DN = "CN=xKey UI Test Device,O=Automate The Things"
-        const val TRUST_LEVEL = "android-ca"
+        const val TRUST_LEVEL = TrustedComputingPolicy.ONBOARDED_TRUST_LEVEL
     }
 }

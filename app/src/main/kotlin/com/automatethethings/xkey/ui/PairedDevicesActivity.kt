@@ -657,7 +657,7 @@ class PairedDevicesActivity : AppCompatActivity() {
  * - Fingerprint preview (monospace, truncated)
  * - Last connected timestamp
  * - Connection status indicator
- * - Trust level badge (IDevID verified)
+ * - Trust badge (verified by this phone)
  * - Navigation chevron
  *
  * @param onClick Callback invoked when a device item is tapped.
@@ -822,24 +822,15 @@ class PairedDeviceAdapter(
         }
         infoColumn.addView(lastConnectedText)
 
-        // Badge row
-        val badgeRow = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
+        // Trust badge (verified by this phone), on a line of its own: its text is
+        // too long to share one with the check badge on a narrow screen.
+        val trustBadge = TextView(context).apply {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply {
                 topMargin = UIHelpers.dpToPxInt(context, 8)
             }
-            gravity = Gravity.CENTER_VERTICAL
-        }
-
-        // Trust badge (IDevID verified)
-        val trustBadge = TextView(context).apply {
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            )
             visibility = View.GONE
             setPadding(
                 UIHelpers.dpToPxInt(context, 8),
@@ -850,15 +841,15 @@ class PairedDeviceAdapter(
             textSize = 10f
             typeface = Typeface.DEFAULT_BOLD
         }
-        badgeRow.addView(trustBadge)
+        infoColumn.addView(trustBadge)
 
-        // Attestation badge
+        // Attestation badge: how recent the last check is
         val attestationBadge = TextView(context).apply {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply {
-                marginStart = UIHelpers.dpToPxInt(context, 6)
+                topMargin = UIHelpers.dpToPxInt(context, 8)
             }
             setPadding(
                 UIHelpers.dpToPxInt(context, 8),
@@ -869,9 +860,7 @@ class PairedDeviceAdapter(
             textSize = 10f
             typeface = Typeface.DEFAULT_BOLD
         }
-        badgeRow.addView(attestationBadge)
-
-        infoColumn.addView(badgeRow)
+        infoColumn.addView(attestationBadge)
         row.addView(infoColumn)
 
         // Navigation chevron
@@ -921,10 +910,10 @@ class PairedDeviceAdapter(
         // Connection status indicator (would need real connection state)
         holder.statusIndicator.visibility = View.GONE
 
-        // Trust badge (IDevID verified)
-        if (device.hasVerifiedIDevID() && !device.isIDevIDExpired()) {
+        // Trust badge
+        if (desktopTrustLabel(device, System.currentTimeMillis()) == DesktopTrustLabel.VERIFIED_BY_THIS_PHONE) {
             holder.trustBadge.visibility = View.VISIBLE
-            holder.trustBadge.text = context.getString(R.string.paired_devices_trusted)
+            holder.trustBadge.text = context.getString(R.string.desktop_trust_verified_by_this_phone)
             holder.trustBadge.setTextColor(
                 UIHelpers.resolveThemeColor(context, com.google.android.material.R.attr.colorOnTertiaryContainer)
             )
@@ -949,7 +938,7 @@ class PairedDeviceAdapter(
                 UIHelpers.resolveThemeColor(context, com.google.android.material.R.attr.colorOnErrorContainer)
             )
             else -> Triple(
-                R.string.paired_devices_attestation_verified,
+                R.string.paired_devices_check_current,
                 UIHelpers.resolveThemeColor(context, com.google.android.material.R.attr.colorTertiaryContainer),
                 UIHelpers.resolveThemeColor(context, com.google.android.material.R.attr.colorOnTertiaryContainer)
             )

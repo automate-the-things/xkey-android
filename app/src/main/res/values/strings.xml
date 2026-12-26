@@ -346,10 +346,8 @@
     <string name="paired_devices_last_seen">Last seen %1$s</string>
     <string name="paired_devices_never_connected">Never connected</string>
     <string name="paired_devices_connected_count">%1$d connected</string>
-    <string name="paired_devices_trusted">Trusted</string>
     <string name="paired_devices_attestation_never">Never</string>
     <string name="paired_devices_attestation_expired">Expired</string>
-    <string name="paired_devices_attestation_verified">Verified</string>
     <!-- %1$s is the refusal case, such as "Activation not completed". -->
     <string name="paired_devices_refused_case">Not paired, enrollment refused: %1$s</string>
     <string name="paired_devices_refused_description">%1$s. Not paired, enrollment refused: %2$s. Tap to see what failed.</string>
@@ -375,7 +373,7 @@
     <string name="device_unpair_warning">Unpairing will remove this device and require re-pairing to reconnect.</string>
     <string name="device_fingerprint_copied">Fingerprint copied to clipboard</string>
     <string name="device_attestation_status">Status</string>
-    <string name="device_last_attested">Last Attested</string>
+    <string name="device_last_attested">Last Checked</string>
     <string name="device_grace_period">Grace Period</string>
     <string name="device_time_remaining">Time Remaining</string>
     <string name="device_boot_verified">Boot Verified</string>
@@ -384,7 +382,7 @@
     <string name="device_reattest_button">Re-attest Now</string>
     <string name="device_reattest_requires_connection">Re-attestation requires an active desktop connection</string>
     <string name="device_reattest_in_progress">Requesting device attestation…</string>
-    <string name="device_reattest_success">Device attestation verified successfully</string>
+    <string name="device_reattest_success">Desktop check completed</string>
     <string name="device_reattest_failed">Device attestation failed</string>
     <string name="device_require_attest_key_use">Require attestation for key use</string>
     <string name="device_require_attest_key_attest">Require attestation for key attestation</string>
@@ -460,7 +458,6 @@
     <string name="device_idevid_expires">Expires</string>
     <string name="device_idevid_trust_level">Trust Level</string>
     <string name="device_idevid_fingerprint">Fingerprint</string>
-    <string name="device_idevid_verified">VERIFIED</string>
     <string name="device_idevid_not_verified">NOT VERIFIED</string>
     <string name="device_idevid_expired">EXPIRED</string>
     <string name="device_idevid_self_signed">SELF-SIGNED (REJECTED)</string>
