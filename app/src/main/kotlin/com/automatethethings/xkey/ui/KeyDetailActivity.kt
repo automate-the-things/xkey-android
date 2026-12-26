@@ -1295,7 +1295,7 @@ class KeyDetailActivity : AppCompatActivity() {
         }
         content.addView(okButton)
 
-        bottomSheet.setContentView(content)
+        bottomSheet.setContentView(NestedScrollView(this).apply { addView(content) })
         SecureScreens.show(bottomSheet)
     }
 
