@@ -22,3 +22,5 @@ dependencyResolutionManagement {
 
 rootProject.name = "xKey"
 include(":app")
+// The TLS test app (tlsproof/README.md): never released, and :app does not depend on it.
+include(":tlsproof")

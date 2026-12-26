@@ -99,9 +99,10 @@ RUN useradd --uid 1000 --create-home --shell /bin/bash builder \
 USER 1000
 ENV PATH=/opt/gradle/bin:/opt/jbr/bin:${PATH} GRADLE_USER_HOME=/tmp/gradle-home
 WORKDIR /src
-# The stub app makes every gate task resolve the real app's dependencies; directories made as uid 1000 so Gradle can write.
+# The stub modules make every gate task resolve the real modules' dependencies; directories made as uid 1000 so Gradle can write.
 RUN mkdir -p gradle/wrapper app/src/main/res/values app/src/main/res/layout \
-      app/src/main/kotlin/com/automatethethings/xkey/warm app/src/test/kotlin/com/automatethethings/xkey/warm
+      app/src/main/kotlin/com/automatethethings/xkey/warm app/src/test/kotlin/com/automatethethings/xkey/warm \
+      tlsproof/src/main/kotlin tlsproof/src/test/kotlin
 COPY --chown=1000:1000 <<EOF app/src/main/AndroidManifest.xml
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
@@ -140,6 +141,14 @@ class WarmTest {
     }
 }
 EOF
+COPY --chown=1000:1000 <<EOF tlsproof/src/main/AndroidManifest.xml
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application android:label="warm" />
+</manifest>
+EOF
+RUN cp app/src/main/kotlin/com/automatethethings/xkey/warm/Warm.kt tlsproof/src/main/kotlin/; \
+    cp app/src/test/kotlin/com/automatethethings/xkey/warm/WarmTest.kt tlsproof/src/test/kotlin/
 # gradle-quiesce: stop the Gradle daemons and wait for every java process before the cache is copied or deleted (TERM 10 s, KILL 20 s, fail 30 s).
 COPY --chmod=0755 <<'EOF' /usr/local/bin/gradle-quiesce
 #!/bin/bash
@@ -195,6 +204,7 @@ COPY --chown=1000:1000 settings.gradle.kts build.gradle.kts gradle.properties ./
 COPY --chown=1000:1000 gradle/libs.versions.toml gradle/gradle-daemon-jvm.properties gradle/
 COPY --chown=1000:1000 gradle/wrapper/gradle-wrapper.properties gradle/wrapper/
 COPY --chown=1000:1000 app/build.gradle.kts app/
+COPY --chown=1000:1000 tlsproof/build.gradle.kts tlsproof/
 # Run the gates online to download every dependency; still unresolved after retries fails the build.
 RUN gradle-retry /tmp/warm.log --no-daemon --console=plain -Pkotlin.compiler.execution.strategy=in-process \
       assembleDebug testDebugUnitTest coverageReport lintDebug; \
@@ -239,7 +249,7 @@ RUN cd /tmp; \
     done; \
     rm -rf kc kc.jar
 # The proof: the same tasks offline from a fresh GRADLE_USER_HOME holding only the cache.
-RUN rm -rf build app/build .gradle .kotlin "${GRADLE_USER_HOME}"; \
+RUN rm -rf build app/build tlsproof/build .gradle .kotlin "${GRADLE_USER_HOME}"; \
     mkdir -p /tmp/proof-home/caches; \
     cp -a /opt/gradle-ro-cache/modules-2 /tmp/proof-home/caches/; \
     GRADLE_USER_HOME=/tmp/proof-home gradle --no-daemon --console=plain --offline --no-build-cache \
@@ -247,7 +257,7 @@ RUN rm -rf build app/build .gradle .kotlin "${GRADLE_USER_HOME}"; \
       assembleDebug testDebugUnitTest coverageReport lintDebug > /tmp/proof.log 2>&1 \
       || { tail -n 60 /tmp/proof.log; exit 1; }; \
     GRADLE_USER_HOME=/tmp/proof-home gradle-quiesce; \
-    rm -rf /tmp/proof-home build app/build .gradle .kotlin
+    rm -rf /tmp/proof-home build app/build tlsproof/build .gradle .kotlin
 
 # ---- base: the toolchain, the dependency cache and a non-root user ----
 FROM ${BASE_IMAGE} AS base

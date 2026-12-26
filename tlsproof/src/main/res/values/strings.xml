@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">xKey TLS proof</string>
+    <string name="start_a">Start part A: this phone alone</string>
+    <string name="start_b_server">Part B: TLS server for a computer</string>
+    <string name="start_b_client">Part B: TLS client of a computer</string>
+    <string name="start_c_server">Part C: GATT and TLS server</string>
+    <string name="start_c_client">Part C: GATT and TLS client</string>
+    <string name="ready">Ready. Keep this screen open until the run ends.</string>
+    <string name="no_permission">Part C needs the Bluetooth permissions.</string>
+</resources>

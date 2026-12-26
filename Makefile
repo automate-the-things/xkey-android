@@ -5,7 +5,7 @@
 	tools-check tools-check-trivy tools-check-actionlint tools-check-gradle \
 	deps-check deps-check-test sbom sbom-check-test licence-check licence-check-test docker-build docker-build-toolchain docker-build-it \
 	docker-run toolchain-image it-image toolchain-image-id it-image-id image-history-check device-check coverage it-jvm-test it-jvm-test-shard \
-	reaper-test revert-red-main-test code-review-test runner-select-test ci-tier-test build-image-test image-build-args-test image-tag-test fetch-test e2eprobe-args-test goxkey-layout e2e-setup e2e-setup-usb e2e-device e2e-device-usb apt-retry-test in-toolchain-image-test gradle-retry-test ci-verify-signatures-test release-check release-version-test release-bundle-verify-test store-graphics test-pkgs-test
+	reaper-test revert-red-main-test code-review-test runner-select-test ci-tier-test build-image-test image-build-args-test image-tag-test fetch-test e2eprobe-args-test goxkey-layout e2e-setup e2e-setup-usb e2e-device e2e-device-usb apt-retry-test in-toolchain-image-test gradle-retry-test ci-verify-signatures-test release-check release-version-test release-bundle-verify-test store-graphics test-pkgs-test tlsproof
 
 .DEFAULT_GOAL := help
 
@@ -13,6 +13,7 @@
 include scripts/tool-pins.sh
 
 DEBUG_APK := app/build/outputs/apk/debug/app-debug.apk
+TLSPROOF_APK := tlsproof/build/outputs/apk/debug/tlsproof-debug.apk
 # adb, first found: ADB=, $ANDROID_HOME, $ANDROID_SDK_ROOT, local.properties
 # sdk.dir (escapes such as C\:\\sdk undone), adb on PATH, then the old default.
 ADB_DEFAULT := $(HOME)/Android/Sdk/platform-tools/adb
@@ -107,6 +108,11 @@ build: ## Build debug APK
 	@echo ""
 	@echo "APK: $(DEBUG_APK)"
 
+tlsproof: ## Build the TLS proof test app (tlsproof/README.md), never part of a release, and print its APK's path
+	$(GRADLE) :tlsproof:assembleDebug
+	@echo ""
+	@echo "APK: $(TLSPROOF_APK)"
+
 # A throwaway keystore in build/release-check/ (deleted on exit, never
 # committed) signs the release APK and App Bundle, the bundle with the version
 # of RELEASE_CHECK_TAG (default v0.1.1-alpha, scripts/release-version.sh); the
@@ -122,12 +128,13 @@ release-check: ## Build a release APK and App Bundle signed with a throwaway key
 	GRADLE="$(GRADLE)" ./scripts/release-check.sh
 
 # build/docker/ is tracked source (the devcontainer image), so the root build/
-# is emptied around it, never removed. Gradle's clean is app:clean (the root
-# project applies no plugin, so has no clean task) and only touches app/build.
+# is emptied around it, never removed. Gradle's clean is app:clean and
+# tlsproof:clean (the root project applies no plugin, so has no clean task) and
+# only touches app/build and tlsproof/build.
 clean: ## Clean all build artifacts and .class files
 	$(GRADLE) clean
 	find . -name "*.class" -type f -delete
-	rm -rf app/build .gradle/build-cache
+	rm -rf app/build tlsproof/build .gradle/build-cache
 	[ ! -d build ] || find build -mindepth 1 -maxdepth 1 ! -name docker -exec rm -rf {} +
 
 # GO_TEST_PKGS (the CI template's name for the packages a change touched):
@@ -287,7 +294,7 @@ release-bundle-verify-test: ## Test scripts/release-bundle-verify.sh with stubbe
 	./scripts/release-bundle-verify-test.sh
 
 store-graphics: ## Redraw the Play store graphics drafts in docs/play-store/graphics (icon, feature graphic, OATH screenshots with example data) from the app via Robolectric
-	XKEY_STORE_GRAPHICS_DIR=$(CURDIR)/docs/play-store/graphics $(GRADLE) testDebugUnitTest --tests '*StoreGraphicsTest' --rerun
+	XKEY_STORE_GRAPHICS_DIR=$(CURDIR)/docs/play-store/graphics $(GRADLE) :app:testDebugUnitTest --tests '*StoreGraphicsTest' --rerun
 
 security: tools-check-trivy trivy-fs ## Security suite: trivy fs (vuln + secret, CRITICAL/HIGH blocking)
 
@@ -298,7 +305,7 @@ security: tools-check-trivy trivy-fs ## Security suite: trivy fs (vuln + secret,
 TRIVY_FS := $(TRIVY) fs --scanners vuln,secret --severity CRITICAL,HIGH --exit-code 1 \
 	--format table --no-progress --ignorefile .trivyignore
 trivy-fs: ## Trivy filesystem scan for dependency CVEs and leaked secrets
-	$(TRIVY_FS) --skip-dirs build --skip-dirs app/build --skip-dirs .gradle --skip-dirs .kotlin .
+	$(TRIVY_FS) --skip-dirs build --skip-dirs app/build --skip-dirs tlsproof/build --skip-dirs .gradle --skip-dirs .kotlin .
 	$(TRIVY_FS) build/docker
 
 install-tools: ## Install the pinned, checksum-verified trivy into $(TOOLS_BIN)
