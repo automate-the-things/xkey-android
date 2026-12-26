@@ -31,6 +31,7 @@ import com.automatethethings.xkey.crypto.KeystoreManager
 import com.automatethethings.xkey.crypto.SoftwareKey
 import com.automatethethings.xkey.crypto.SoftwareKeyStore
 import com.automatethethings.xkey.settings.DeviceLookup
+import com.automatethethings.xkey.settings.InMemorySharedPreferences
 import com.automatethethings.xkey.settings.PairedDeviceData
 import com.automatethethings.xkey.settings.PairedDeviceRepository
 import com.automatethethings.xkey.settings.TrustedComputingPolicy
@@ -44,7 +45,7 @@ import io.mockk.mockk
 import io.mockk.mockkConstructor
 import io.mockk.mockkObject
 import io.mockk.mockkStatic
-import com.automatethethings.xkey.testing.releaseMocks
+import com.automatethethings.xkey.testing.ReleaseMocks
 import com.automatethethings.xkey.testing.unlockAppLockForTest
 import java.security.KeyStore
 import java.util.Base64
@@ -82,6 +83,9 @@ import org.junit.rules.TemporaryFolder
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class KeyUseHandlerTest {
+
+    @get:Rule
+    val releaseMocks = ReleaseMocks()
 
     @get:Rule
     val tmp = TemporaryFolder()
@@ -285,7 +289,6 @@ class KeyUseHandlerTest {
         holder<AuditLogDao>("daoRef").set(null)
         holder<CoroutineScope>("scopeRef").set(null)
         Dispatchers.resetMain()
-        releaseMocks()
     }
 
     // ---------------------------------------------------------------------
@@ -631,6 +634,35 @@ class KeyUseHandlerTest {
             assertCleanError(method, ErrorCodes.DEVICE_ATTESTATION_REQUIRED, response)
         }
         assertNoKeyOperation()
+    }
+
+    @Test
+    fun `a desktop that must have a recent check is served from its ceremony until the minutes run out`() = runTest {
+        mockkStatic(android.util.Base64::class)
+        every { android.util.Base64.encodeToString(any(), any()) } answers { b64(firstArg()) }
+        every { android.util.Base64.decode(any<String>(), any()) } answers { unb64(firstArg()) }
+        val store = PairedDeviceRepository(InMemorySharedPreferences())
+        store.addDevice(publicKeyHex = PEER_STORED, deviceName = "Desktop C")
+        store.updateDeviceSettings(
+            PEER_STORED, requireAttestationForKeyUse = true, requireAttestationForKeyAttestation = false,
+            attestationGracePeriodMinutes = 5
+        )
+        every { pairedDevices.lookupDevice(PEER_STORED) } answers { store.lookupDevice(PEER_STORED) }
+        suspend fun ask() = servedBy(PEER_STORED) { call(MethodNames.LOCAL_GET_PUBLIC_KEY, GET_PUBLIC_KEY_PARAMS) }
+        fun ceremonyCompleted(minutesAgo: Int) = store.updateDeviceIDevID(
+            publicKeyHex = PEER_STORED, certificateDER = byteArrayOf(0x30, 0x00), certificateChain = null,
+            trustLevel = TrustedComputingPolicy.ONBOARDED_TRUST_LEVEL, subjectDN = "CN=desk", notAfter = Long.MAX_VALUE,
+            quoteVerifiedAt = System.currentTimeMillis() - minutesAgo * 60_000L
+        )
+
+        assertCleanError("never checked", ErrorCodes.DEVICE_ATTESTATION_REQUIRED, ask())
+        assertNoKeyOperation()
+
+        ceremonyCompleted(minutesAgo = 4)
+        result(ask())
+
+        ceremonyCompleted(minutesAgo = 6)
+        assertCleanError("minutes run out", ErrorCodes.DEVICE_ATTESTATION_REQUIRED, ask())
     }
 
     // Trusted computing policy: requireTrustedIDevID and requireFullAttestation
@@ -1104,6 +1136,7 @@ class KeyUseHandlerTest {
         const val PEER_UNREADABLE = "dd04"
         const val PEER_UNPAIRED = "ee05"
         const val PEER_ONBOARDED = "ab07"
+        const val PEER_STORED = "ac08"
 
         /** A local.getPublicKey request for the hardware EC key. */
         const val GET_PUBLIC_KEY_PARAMS = """{"keyId":"$HW_EC","format":"der"}"""

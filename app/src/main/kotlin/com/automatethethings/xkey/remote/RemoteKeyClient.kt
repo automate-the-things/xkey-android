@@ -385,9 +385,8 @@ class RemoteKeyClient(
     /**
      * Requests device-level attestation from the connected laptop/desktop.
      *
-     * This provides information about the laptop's security posture, including
-     * whether hardware security (TPM2) is available and a stable device fingerprint
-     * for trust tracking.
+     * The result is what the laptop reports about itself. A returned result is
+     * well formed and answers this request; nothing in it is verified.
      *
      * @param nonce Base64-encoded 32-byte challenge nonce.
      * @return The device attestation result.
@@ -397,7 +396,7 @@ class RemoteKeyClient(
         val response = sendRequest(MethodNames.REMOTE_ATTEST_DEVICE, params.toJson())
         val result = RemoteAttestDeviceResult.fromJson(response.result!!)
 
-        verifyDeviceAttestationResult(result, nonce)
+        requireDeviceAnswerTo(nonce, result)
 
         return result
     }
@@ -624,18 +623,15 @@ class RemoteKeyClient(
     }
 
     /**
-     * Verifies basic integrity of a device attestation result from the laptop.
+     * Requires a device attestation reply to be well formed and to answer the
+     * request that carried [expectedNonce]. The laptop writes every field
+     * itself, so passing says nothing about its state. The certificate chain
+     * is optional for software-only laptops.
      *
-     * Device attestation is simpler than key attestation - it verifies nonce
-     * freshness and validates the format. Certificate chain is optional for
-     * software-only laptops.
-     *
-     * @param result The device attestation result to verify.
-     * @param expectedNonce The nonce that was sent in the request.
-     * @throws ProtocolException if verification fails.
+     * @throws ProtocolException if the reply is malformed or answers another request.
      */
-    private fun verifyDeviceAttestationResult(result: RemoteAttestDeviceResult, expectedNonce: String) {
-        // 1. Nonce freshness: the echoed nonce must match what we sent
+    private fun requireDeviceAnswerTo(expectedNonce: String, result: RemoteAttestDeviceResult) {
+        // 1. The reply answers this request: the echoed nonce must match what we sent
         if (result.nonce != expectedNonce) {
             throw ProtocolException(
                 "Device attestation nonce mismatch: expected echoed nonce does not match request",
@@ -661,7 +657,7 @@ class RemoteKeyClient(
             )
         }
 
-        Log.d(TAG, "Device attestation verified: format=$format, securityLevel=$securityLevel")
+        Log.d(TAG, "Device attestation reply is well formed: it reports format=$format, securityLevel=$securityLevel")
     }
 }
 

@@ -27,6 +27,7 @@ import com.automatethethings.xkey.ble.fido.Ctap2Authenticator
 import com.automatethethings.xkey.ble.fido.FidoGattServer
 import com.automatethethings.xkey.ble.fido.FilePendingKeyDeletions
 import com.automatethethings.xkey.credential.PasskeySignCounter
+import com.automatethethings.xkey.protocol.AttestationHelper
 import com.automatethethings.xkey.protocol.RequestHandler
 import com.automatethethings.xkey.protocol.SharePermission
 import com.automatethethings.xkey.protocol.SessionBindingProvider
@@ -71,6 +72,7 @@ import com.automatethethings.xkey.ca.EnrolledDeviceRepository
 import com.automatethethings.xkey.settings.TrustedComputingSettingsRepository
 import com.automatethethings.xkey.truststore.IDevIDVerifier
 import com.automatethethings.xkey.truststore.TrustStoreRepository
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.CoroutineScope
@@ -1303,20 +1305,19 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
     }
 
     /**
-     * Requests device attestation from the connected laptop/desktop.
+     * Asks the connected laptop/desktop [publicKeyHex] about itself
+     * (`remote.attestDevice`).
      *
-     * This performs a remote.attestDevice request to get the laptop's security
-     * posture and stores the result in PairedDeviceRepository.
-     *
-     * @param publicKeyHex The public key hex of the device to attest.
-     * @return True if attestation succeeded, false otherwise.
-     * @throws IllegalStateException if not connected to the specified device.
+     * Its reply repeats this phone's nonce and says what the desktop reports,
+     * which any desktop can do, so nothing is stored for it. A desktop that is
+     * not connected, refuses or replies with something malformed is a
+     * [AttestationHelper.AttestationResult.Failure]; cancellation is passed on.
      */
-    suspend fun requestDeviceAttestation(publicKeyHex: String): Boolean {
+    suspend fun requestDeviceAttestation(publicKeyHex: String): AttestationHelper.AttestationResult {
         val connectedKey = requestHandler?.getConnectedDevicePublicKeyHex()
         if (connectedKey != publicKeyHex) {
             Log.w(TAG, "Cannot attest device $publicKeyHex - not connected (connected: $connectedKey)")
-            return false
+            return AttestationHelper.AttestationResult.Failure("The desktop is not connected")
         }
 
         return try {
@@ -1329,26 +1330,17 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
             // that router's one client, since a second would reuse its request ids.
             val result = desktopSessions.attestDevice(publicKeyHex, nonce) ?: run {
                 Log.e(TAG, "No single confirmed session with $publicKeyHex for device attestation")
-                return false
+                return AttestationHelper.AttestationResult.Failure("No confirmed session with the desktop")
             }
 
-            // Store the PEER's boot state. deviceFingerprint is intentionally
-            // omitted: it is the phone's own attested-key SPKI bound at pairing
-            // and echoed on reconnect (#93), not the peer's boot hash. Passing
-            // the boot hash here previously corrupted the reconnect binding.
-            pairedDeviceRepository?.updateDeviceAttestation(
-                publicKeyHex = publicKeyHex,
-                bootHashHex = result.bootHashHex ?: "",
-                securityLevel = result.securityLevel,
-                bootStateVerified = result.bootStateVerified
-            )
-
-            Log.i(TAG, "Device attestation succeeded: format=${result.format}, " +
-                    "securityLevel=${result.securityLevel}")
-            true
+            Log.i(TAG, "Desktop answered, nothing in it can be checked: it reports " +
+                "format=${result.format}, securityLevel=${result.securityLevel}")
+            AttestationHelper.AttestationResult.NotVerified(R.string.desktop_trust_answered_not_verified)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e(TAG, "Device attestation failed", e)
-            false
+            AttestationHelper.AttestationResult.Failure(e.message ?: "Unknown error")
         }
     }
 

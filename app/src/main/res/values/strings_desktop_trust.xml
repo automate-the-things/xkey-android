@@ -15,4 +15,6 @@
     <!-- Paired list: the desktop's last check is within its grace period. -->
     <string name="paired_devices_check_current">Current</string>
 
+    <!-- Shown when a desktop answered a check and nothing in its answer can be verified by this phone. -->
+    <string name="desktop_trust_answered_not_verified">The desktop answered, but this phone could not verify it.</string>
 </resources>

@@ -17,15 +17,15 @@ package com.automatethethings.xkey.settings
 import android.util.Base64
 import io.mockk.every
 import io.mockk.mockkStatic
-import com.automatethethings.xkey.testing.releaseMocks
+import com.automatethethings.xkey.testing.ReleaseMocks
 import org.json.JSONObject
-import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
 
 /**
@@ -46,6 +46,9 @@ import org.junit.Test
  */
 class PairedDeviceDataTest {
 
+    @get:Rule
+    val releaseMocks = ReleaseMocks()
+
     @Before
     fun setUp() {
         mockkStatic(Base64::class)
@@ -55,11 +58,6 @@ class PairedDeviceDataTest {
         every { Base64.decode(any<String>(), any()) } answers {
             java.util.Base64.getDecoder().decode(firstArg<String>())
         }
-    }
-
-    @After
-    fun tearDown() {
-        releaseMocks()
     }
 
     private fun minimal() = PairedDeviceData(
@@ -191,6 +189,47 @@ class PairedDeviceDataTest {
     }
 
     @Test
+    fun `a check stored without a version is dropped on load and every other field stays`() {
+        val json = full().toJson().apply { remove("attestationVersion") }
+
+        assertEquals(withoutCheck(), PairedDeviceData.fromJson(json))
+    }
+
+    @Test
+    fun `a check stored with an older version is dropped on load and every other field stays`() {
+        val json = full().toJson().put("attestationVersion", PairedDeviceData.CURRENT_ATTESTATION_VERSION - 1)
+
+        assertEquals(withoutCheck(), PairedDeviceData.fromJson(json))
+    }
+
+    @Test
+    fun `a dropped check stays dropped when the record is stored again`() {
+        val loaded = PairedDeviceData.fromJson(full().toJson().apply { remove("attestationVersion") })
+
+        assertEquals(withoutCheck(), PairedDeviceData.fromJson(loaded.toJson()))
+    }
+
+    @Test
+    fun `a check stored with the current version is kept`() {
+        val json = full().toJson()
+
+        assertEquals(1, json.getInt("attestationVersion"))
+        val restored = PairedDeviceData.fromJson(json)
+        assertEquals(1_700_000_100_000L, restored.lastAttestationTime)
+        assertEquals("deadbeef", restored.bootHashHex)
+        assertEquals("strongbox", restored.securityLevel)
+        assertTrue(restored.bootStateVerified)
+    }
+
+    /** [full] with none of the four fields a check records. */
+    private fun withoutCheck() = full().copy(
+        lastAttestationTime = null,
+        bootHashHex = null,
+        bootStateVerified = false,
+        securityLevel = null
+    )
+
+    @Test
     fun `toJson writes the identity and counter fields verbatim`() {
         val json = full().toJson()
 
@@ -290,6 +329,8 @@ class PairedDeviceDataTest {
         assertNotEquals(base, base.copy(pairedAt = 1L))
         assertNotEquals(base, base.copy(bleAddress = "AA:BB"))
         assertNotEquals(base, base.copy(bootStateVerified = true))
+        assertNotEquals(base, base.copy(attestationVersion = 0))
+        assertNotEquals(base.hashCode(), base.copy(attestationVersion = 0).hashCode())
         assertNotEquals(base, base.copy(connectionCount = 1L))
         assertNotEquals(base, base.copy(attestationGracePeriodMinutes = 6))
         assertNotEquals(base, base.copy(idevidSubjectDN = "CN=x"))
