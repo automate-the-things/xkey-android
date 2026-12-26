@@ -20,6 +20,10 @@ import com.automatethethings.xkey.storage.KeyPolicyStore
 import com.automatethethings.xkey.storage.dao.CredentialMetadataDao
 import com.automatethethings.xkey.storage.entity.KeyEntity
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 
 /**
  * The passkey screens' one delete. The passkey is deleted as every other
@@ -30,6 +34,9 @@ import kotlinx.coroutines.CancellationException
  * row deleted, so the credential provider stops offering it; a passkey
  * gone, refused or still blocked keeps its row. A row that could not be
  * deleted is [UserKeyDelete.ENTRY_LEFT]: the passkey itself is gone.
+ * Both deletes run to their end when the caller is cancelled, which then
+ * gets the cancellation in place of the outcome: a screen closed between
+ * the two leaves no sign-in entry for a passkey that is gone.
  */
 internal suspend fun deletePasskey(
     key: KeyEntity,
@@ -37,15 +44,19 @@ internal suspend fun deletePasskey(
     material: KeyMaterial,
     credentials: CredentialMetadataDao
 ): UserKeyDelete {
-    val outcome = deleteUserKey(key, store, material)
-    if (outcome != UserKeyDelete.DELETED) return outcome
-    return try {
-        credentials.deleteByCredentialId(key.keyId)
-        outcome
-    } catch (e: CancellationException) {
-        throw e
-    } catch (e: Exception) {
-        Log.w("PasskeyDelete", "Sign-in entry not deleted: ${e.javaClass.simpleName}")
-        UserKeyDelete.ENTRY_LEFT
+    val result = withContext(NonCancellable) {
+        val outcome = deleteUserKey(key, store, material)
+        if (outcome != UserKeyDelete.DELETED) return@withContext outcome
+        try {
+            credentials.deleteByCredentialId(key.keyId)
+            outcome
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w("PasskeyDelete", "Sign-in entry not deleted: ${e.javaClass.simpleName}")
+            UserKeyDelete.ENTRY_LEFT
+        }
     }
+    currentCoroutineContext().ensureActive()
+    return result
 }
