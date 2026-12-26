@@ -24,6 +24,9 @@ import com.automatethethings.xkey.testing.MainLooperWait
 import java.time.Clock
 import java.time.Instant
 import java.time.ZoneOffset
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -66,8 +69,15 @@ class SessionLengthSettingUiTest {
         FakeAndroidKeyStore.clear()
     }
 
-    private fun store(settings: BiometricSettingsData) = runBlocking {
-        BiometricSettingsRepository(context).updateSettings(settings)
+    /**
+     * Stores [settings] off the main thread and keeps the main looper running
+     * meanwhile: a write the screen started may still need it, and this one
+     * waits behind that write.
+     */
+    private fun store(settings: BiometricSettingsData) {
+        val write = CoroutineScope(Dispatchers.IO).async { BiometricSettingsRepository(context).updateSettings(settings) }
+        MainLooperWait.until("the settings were never stored") { write.isCompleted }
+        runBlocking { write.await() }
     }
 
     private fun storeSession(seconds: Int?) =
@@ -192,14 +202,17 @@ class SessionLengthSettingUiTest {
     }
 
     @Test
-    fun aLengthCutByTheLimitIsShownAsItIsAndNotStored() {
-        for (seconds in listOf(28_800, null)) {
-            storeSession(seconds)
-            storeLimit("2h")
-            onSettings { assertEquals("2 hours", list(it).selectedItem) }
-            removePolicy()
-            assertEquals("the user's own choice is not rewritten", seconds, storedLength())
-        }
+    fun aLengthCutByTheLimitIsShownAsItIsAndNotStored() = assertCutTo2Hours(28_800)
+
+    @Test
+    fun noLengthUnderALimitIsShownAsTheLimitAndNotStored() = assertCutTo2Hours(null)
+
+    private fun assertCutTo2Hours(seconds: Int?) {
+        storeSession(seconds)
+        storeLimit("2h")
+        onSettings { assertEquals("2 hours", list(it).selectedItem) }
+        removePolicy()
+        assertEquals("the user's own choice is not rewritten", seconds, storedLength())
     }
 
     @Test
