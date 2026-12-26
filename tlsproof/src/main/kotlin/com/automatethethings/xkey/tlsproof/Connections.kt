@@ -154,8 +154,8 @@ object Connections {
         try {
             found["engine_supported"] = source.supports(mine.engine)
             found["exporter_before_handshake"] = beforeHandshake(source.of(mine.engine))
-            own.prepare(mine.engine)
-            peer.prepare(theirs.engine)
+            at(OWN) { own.prepare(mine.engine) }
+            at(PEER) { peer.prepare(theirs.engine) }
             at(OWN) { mine.start() }
             at(PEER) { theirs.start() }
             while (!mine.finished || !theirs.finished) {
@@ -184,7 +184,8 @@ object Connections {
 
     private fun say(text: String, from: EngineEnd, to: EngineEnd) {
         to.take(from.write(text.toByteArray()))
-        to.pump()
+        // What the engine sends of its own accord, such as a key update, reaches the other end too.
+        to.pump().let { if (it.isNotEmpty()) from.take(it) }
         val heard = to.read().decodeToString()
         if (heard != text) throw SSLException("sent $text, received $heard")
     }

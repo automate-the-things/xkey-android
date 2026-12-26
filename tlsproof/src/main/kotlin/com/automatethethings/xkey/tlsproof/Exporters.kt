@@ -11,25 +11,29 @@ class Exported(val label: String, val withContext: Boolean, val length: Int, val
 /**
  * What one end tells the other after the handshake, as one line: the group it
  * saw and its exporter values, over the connection they belong to. Fields are
- * separated by tabs: the group (empty when not read), then for each value the
- * label, 1 with the context or 0 without, the length and the hexadecimal value
- * (empty for none).
+ * separated by tabs: the word peer (openssl takes some first letters of a line as
+ * commands), the group (empty when not read), then for each value the label, 1
+ * with the context or 0 without, the length and the hexadecimal value (empty for
+ * none).
  */
 object PeerLine {
     fun write(group: String?, values: List<Exported>): String =
-        (listOf(group.orEmpty()) + values.flatMap { one ->
+        (listOf(START, group.orEmpty()) + values.flatMap { one ->
             listOf(one.label, if (one.withContext) "1" else "0", "${one.length}", one.value?.toHexString().orEmpty())
         }).joinToString("\t")
 
     fun parse(line: String): Pair<String?, List<Exported>> {
         val fields = line.split('\t')
-        require(fields.size > FIELDS && (fields.size - 1) % FIELDS == 0) { "a peer line of ${fields.size} fields" }
-        return fields[0].ifEmpty { null } to fields.drop(1).chunked(FIELDS) { (label, context, length, value) ->
+        require(fields[0] == START && fields.size > FIELDS && fields.size % FIELDS == 2) {
+            "no peer line: ${fields.size} fields, ${line.length} characters"
+        }
+        return fields[1].ifEmpty { null } to fields.drop(2).chunked(FIELDS) { (label, context, length, value) ->
             require(context == "0" || context == "1") { "context $context" }
             Exported(label, context == "1", length.toInt(), value.ifEmpty { null }?.hexToByteArray(), null)
         }
     }
 
+    private const val START = "peer"
     private const val FIELDS = 4
 }
 
@@ -78,14 +82,15 @@ object Exporters {
             "label" to mine.label,
             "context" to if (mine.withContext) "both SPKI hashes" else "none",
             "length" to mine.length,
-            "present" to when {
-                mine.error != null -> ResultFile.NOT_READ
-                else -> mine.value != null
-            },
+            "present" to present(mine),
+            "present_at_peer" to present(theirs),
             "error" to (mine.error ?: theirs?.error?.let { "peer: $it" } ?: ""),
             "equal_to_peer" to (equal(mine, theirs) ?: ResultFile.NOT_READ),
         )
     }
+
+    private fun present(one: Exported?): Any =
+        if (one == null || one.error != null) ResultFile.NOT_READ else one.value != null
 
     /** Whether both ends have the same value of the asked length; null when an end has none. */
     private fun equal(mine: Exported, theirs: Exported?): Boolean? {

@@ -1,6 +1,11 @@
 package com.automatethethings.xkey.tlsproof
 
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.Socket
 import java.security.PrivateKey
+import java.util.concurrent.FutureTask
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 import javax.net.ssl.SSLEngine
 import javax.net.ssl.SSLSocket
@@ -141,6 +146,46 @@ class ConnectionsTest {
     }
 
     @Test
+    fun `two ends in two threads compare their values and groups`() {
+        for (peerTells in listOf(true, false)) ServerSocket(0, 1, InetAddress.getLoopbackAddress()).use { listener ->
+            fun end(socket: Socket, mine: Identity, other: Identity, client: Boolean, tell: Boolean) = Findings().also {
+                val carrier = StreamCarrier(socket)
+                val engine = EngineEnd(Tls.engine(side(mine, other).context, client))
+                Connections.withPeer(engine, carrier, null, mine, Hashes(), tell, it)
+            }.snapshot()
+
+            // The peer's line is the first thing after the handshake, as the openssl script sends it.
+            val far = FutureTask { listener.accept().use { end(it, peer, own, client = false, tell = peerTells) } }
+            Thread(far).apply { isDaemon = true }.start()
+            val run = Socket(listener.inetAddress, listener.localPort).use {
+                it.soTimeout = 20_000
+                if (peerTells) end(it, own, peer, client = true, tell = true) else {
+                    val engine = EngineEnd(Tls.engine(side(own, peer).context, true))
+                    val carrier = StreamCarrier(it)
+                    engine.handshake(carrier)
+                    val short = Exported(Exporters.AUTHENTICATOR[0], false, 16, ByteArray(16), null)
+                    engine.write((PeerLine.write("group", listOf(short)) + "\n").toByteArray(), carrier)
+                    assertEquals("ok", engine.readLine(carrier))
+                    null
+                }
+            }
+            val theirs = far.get(20, TimeUnit.SECONDS)
+            @Suppress("UNCHECKED_CAST") val exporters = theirs["exporters"] as List<Map<String, Any>>
+            if (run != null) {
+                assertEquals("x25519", theirs["group_peer"])
+                assertTrue(exporters.all { it["equal_to_peer"] == true && it["present_at_peer"] == true })
+                assertEquals("x25519", run["group_peer"])
+            } else {
+                assertEquals("group", theirs["group_peer"])
+                val one = exporters.single { it["present_at_peer"] == true }
+                assertEquals(16, one["length"])
+                assertEquals(false, one["equal_to_peer"])
+                assertEquals(7, exporters.count { it["equal_to_peer"] == ResultFile.NOT_READ })
+            }
+        }
+    }
+
+    @Test
     fun `what an end tells its peer comes back as it was`() {
         val value = byteArrayOf(0, -1, 0x7F)
         val sent = listOf(
@@ -154,7 +199,10 @@ class ConnectionsTest {
         assertTrue(value.contentEquals(read[0].value))
         assertEquals(null, read[1].value)
         assertEquals(null, PeerLine.parse(PeerLine.write(null, sent)).first)
-        for (line in listOf("", "g\tl\t0\t32", "g\tl\t2\t32\t00", "g\tl\t0\tx\t00", "g\tl\t0\t1\tzz", "g\tl\t0\t1\t0")) {
+        for (line in listOf(
+            "", "peer\tg", "peer\tg\tl\t0\t32", "other\tg\tl\t0\t1\t00", "peer\tg\tl\t2\t32\t00", "peer\tg\tl\t0\tx\t00",
+            "peer\tg\tl\t0\t1\tzz", "peer\tg\tl\t0\t1\t0"
+        )) {
             assertThrows(line, IllegalArgumentException::class.java) { PeerLine.parse(line) }
         }
     }

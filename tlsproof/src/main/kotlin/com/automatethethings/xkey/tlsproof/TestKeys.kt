@@ -27,7 +27,13 @@ object PlatformExporters : ExporterSource {
 }
 
 /** How a key under test is made. */
-class KeySetting(val curve: String, val strongBox: Boolean, val purposes: Int, val digests: List<String>) {
+class KeySetting(
+    val curve: String, val strongBox: Boolean, val purposes: Int, val allowDigests: KeyGenParameterSpec.Builder.() -> Unit
+) {
+    /** The digests as the finished specification names them. */
+    private val digests =
+        KeyGenParameterSpec.Builder("names only", purposes).apply(allowDigests).build().digests.toList()
+
     fun fields(): Map<String, Any> = mapOf(
         "key_curve" to if (curve == P256) "P-256" else "P-384",
         "key_asked_location" to if (strongBox) "StrongBox" else "trusted environment",
@@ -39,12 +45,12 @@ class KeySetting(val curve: String, val strongBox: Boolean, val purposes: Int, v
         const val P256 = "secp256r1"
         private const val P384 = "secp384r1"
 
-        private val DIGESTS = listOf(
-            listOf(KeyProperties.DIGEST_SHA256),
-            listOf(KeyProperties.DIGEST_SHA384),
-            listOf(KeyProperties.DIGEST_SHA256, KeyProperties.DIGEST_SHA384, KeyProperties.DIGEST_SHA512),
-            listOf(KeyProperties.DIGEST_NONE),
-            listOf(KeyProperties.DIGEST_NONE, KeyProperties.DIGEST_SHA256),
+        private val DIGESTS = listOf<KeyGenParameterSpec.Builder.() -> Unit>(
+            { setDigests(KeyProperties.DIGEST_SHA256) },
+            { setDigests(KeyProperties.DIGEST_SHA384) },
+            { setDigests(KeyProperties.DIGEST_SHA256, KeyProperties.DIGEST_SHA384, KeyProperties.DIGEST_SHA512) },
+            { setDigests(KeyProperties.DIGEST_NONE) },
+            { setDigests(KeyProperties.DIGEST_NONE, KeyProperties.DIGEST_SHA256) },
         )
 
         val ALL: List<KeySetting> = listOf(P256, P384).flatMap { curve ->
@@ -93,10 +99,12 @@ object TestKeys {
         return left.size
     }
 
+    fun delete(name: String) = store.deleteEntry(PREFIX + name)
+
     fun create(setting: KeySetting, name: String): TestKey =
         create(KeyProperties.KEY_ALGORITHM_EC, name, setting.purposes, setting.strongBox) {
             setAlgorithmParameterSpec(ECGenParameterSpec(setting.curve))
-            setDigests(*setting.digests.toTypedArray())
+            apply(setting.allowDigests)
         }
 
     fun create(
