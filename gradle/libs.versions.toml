@@ -8,7 +8,7 @@ kotlin = "2.5.0"
 # AndroidX
 coreKtx = "1.20.0"
 appcompat = "1.8.0"
-activity = "1.13.0"
+activity = "1.13.1"
 fragment = "1.9.2"
 lifecycle = "2.11.1"
 securityCrypto = "1.1.0"
@@ -30,7 +30,7 @@ coroutines = "1.11.0"
 bouncycastle = "1.87"
 
 # QR Code
-zxingCore = "3.5.4"
+zxingCore = "3.6.0"
 
 # ML Kit & CameraX
 mlkitBarcode = "17.3.0"
