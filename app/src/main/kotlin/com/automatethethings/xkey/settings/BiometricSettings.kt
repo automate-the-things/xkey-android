@@ -89,11 +89,11 @@ public enum class BiometricAuthMode {
     TIME_WINDOW,
 
     /**
-     * Require biometric authentication once per session.
+     * Require biometric authentication once per desktop connection.
      *
-     * Authentication is required when the app starts or resumes from background.
-     * Subsequent operations proceed without additional prompts until the
-     * session ends (app is closed or moved to background).
+     * The approval ends when the desktop disconnects, or
+     * [BiometricSettingsData.sessionLengthSeconds] after the user was
+     * verified, whichever is first.
      */
     PER_SESSION
 }
@@ -215,6 +215,49 @@ public enum class AuthTimeWindow(public val seconds: Int) {
 }
 
 /**
+ * The lengths offered for one [BiometricAuthMode.PER_SESSION] approval.
+ *
+ * No length at all, null in [BiometricSettingsData.sessionLengthSeconds],
+ * means the approval ends only when the desktop disconnects. The shortest
+ * length is the window a key made in this mode gets, so a session is never
+ * shorter than its keys' window.
+ *
+ * @property seconds The length in seconds.
+ */
+public enum class SessionLength(public val seconds: Int) {
+    /** 5 minutes, the shortest length offered. */
+    MINUTES_5(300),
+
+    /** 15 minutes. */
+    MINUTES_15(900),
+
+    /** 30 minutes. */
+    MINUTES_30(1_800),
+
+    /** 1 hour. */
+    HOURS_1(3_600),
+
+    /** 4 hours. */
+    HOURS_4(14_400),
+
+    /** 8 hours, the longest length offered. */
+    HOURS_8(28_800);
+
+    public companion object {
+        /**
+         * Clamp a stored length into the offered range, [MINUTES_5] to
+         * [HOURS_8]. The result is always a length, never "until the desktop
+         * disconnects".
+         *
+         * @param seconds The stored length in seconds, which may be out of range.
+         * @return The length clamped to 300-28800 s.
+         */
+        public fun clampSeconds(seconds: Int): Int =
+            seconds.coerceIn(MINUTES_5.seconds, HOURS_8.seconds)
+    }
+}
+
+/**
  * Data class containing biometric authentication settings.
  *
  * This immutable data class encapsulates all biometric-related configuration
@@ -259,7 +302,13 @@ public data class BiometricSettingsData(
      * parties will reject those assertions, which is the correct outcome; the
      * option exists for local testing and for lenient internal deployments.
      */
-    val strictUserVerification: Boolean = true
+    val strictUserVerification: Boolean = true,
+    /**
+     * How long one [BiometricAuthMode.PER_SESSION] approval lasts, in seconds
+     * from the user verification, or null for "until the desktop
+     * disconnects". The disconnect ends the approval in either case.
+     */
+    val sessionLengthSeconds: Int? = null
 ) {
     /**
      * Indicates whether biometric authentication is enabled.
@@ -275,6 +324,16 @@ public data class BiometricSettingsData(
      */
     val effectiveTimeWindowSeconds: Int
         get() = AuthTimeWindow.clampSeconds(timeWindowSeconds)
+
+    /**
+     * The session length in seconds, at least [SessionLength.MINUTES_5], or
+     * null for "until the desktop disconnects"; read this, never
+     * [sessionLengthSeconds]. It has no upper bound of its own: a stored
+     * length is clamped to [SessionLength.HOURS_8] when it is read, and an
+     * enterprise limit past that is a session's length when the user chose none.
+     */
+    val effectiveSessionLengthSeconds: Int?
+        get() = sessionLengthSeconds?.coerceAtLeast(SessionLength.MINUTES_5.seconds)
 
     /**
      * Get the [AuthTimeWindow] enum value matching [timeWindowSeconds].
