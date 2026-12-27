@@ -8,6 +8,9 @@
 The phone holds OATH credentials in the Room table behind
 `OathCredentialDao` (`OathCredentialEntity`). Each shared secret is encrypted
 at rest by `OathSecretManager` with an AES-256-GCM key in the Android Keystore.
+Once the app data key exists, the secret is first encrypted under that key and
+the Keystore key encrypts the result, so a sealed app cannot decrypt it (see
+[app lock](../app-lock/architecture.md)).
 `OathEngine` computes HOTP (RFC 4226) and TOTP (RFC 6238) codes with SHA1,
 SHA256 or SHA512 and 6, 7 or 8 digits. `OathRepository` ties them together:
 it imports credentials, generates codes (advancing the HOTP counter), records
@@ -30,12 +33,12 @@ the desktop for that copy's code, through `remote.oathAdd` and
 | Component | File | Role |
 |-----------|------|------|
 | `RequestHandler` (`handleOathList`, `handleOathGenerate`, `handleOathAdd`, `handleOathRemove`) | `app/src/main/kotlin/com/automatethethings/xkey/protocol/Handler.kt` | Wire handlers; `handleOathList` uses the DAO directly, the others build an `OathRepository(db.oathCredentialDao(), OathSecretManager())` |
-| `OathRepository`, `OathCredentialWithCode`, `otpauthUri` | `app/src/main/kotlin/com/automatethethings/xkey/oath/OathRepository.kt` | `addCredential` (new random UUID `oathId`), `importStructured` (app-held fields), `importFromUri` (external URIs), `upsertStructured` (sync merge under the peer's id), `generateCode`, `observeAll`, `deleteCredential`, `getCredentialsForSync`; RFC 4648 Base32 decoding; audits each add, delete and generated code |
+| `OathRepository`, `OathCredentialWithCode`, `otpauthUri` | `app/src/main/kotlin/com/automatethethings/xkey/oath/OathRepository.kt` | `addCredential` (new random UUID `oathId`), `importStructured` (app-held fields), `importFromUri` (external URIs), `upsertStructured` (sync merge under the peer's id), `generateCode`, `observeAll`, `deleteCredential`, `getCredentialsForSync`; RFC 4648 Base32 decoding; audits each add, delete, generated code and sync conflict |
 | `OathCurrentCode` | `app/src/main/kotlin/com/automatethethings/xkey/oath/OathCurrentCode.kt` | The code shown on the list and the details screen; never advances a counter |
 | `OathEngine` | `app/src/main/kotlin/com/automatethethings/xkey/oath/OathEngine.kt` | `generateHotpCode`, `generateTotpCode`; stateless |
-| `OathSecretManager` | `app/src/main/kotlin/com/automatethethings/xkey/oath/OathSecretManager.kt` | `encryptSecret` / `decryptSecret`: Keystore AES-256-GCM, output `IV(12) || ciphertext || tag` |
+| `OathSecretManager` | `app/src/main/kotlin/com/automatethethings/xkey/oath/OathSecretManager.kt` | `encryptSecret` / `decryptSecret`: Keystore AES-256-GCM through `KeystoreAeadCipher`, output `IV(12) || ciphertext || tag`. With the app data key in place, the ciphertext is of an inner AES-256-GCM record under that key, `XKS2 || IV(12) || ciphertext || tag` |
 | `OathCredentialEntity`, `OathCredentialDao` | `app/src/main/kotlin/com/automatethethings/xkey/oath/OathCredentialEntity.kt`, `OathCredentialDao.kt` | Table `oath_credentials`: `id` (generated key), `oath_id`, `oath_type`, `algorithm`, `digits`, `period_seconds`, `counter`, `issuer`, `account_name`, `secret_encrypted`, `source`, `remote_device_id`, `created_at`, `last_used_at`, `use_count`. `claimAndRecordUsage` advances an HOTP counter by compare-and-set and records the use in one transaction |
-| `OathDeletionEntity` | `app/src/main/kotlin/com/automatethethings/xkey/oath/OathDeletionEntity.kt` | Table `oath_deletions`: ids deleted on the phone, so a sync does not add them back |
+| `OathDeletionEntity` | `app/src/main/kotlin/com/automatethethings/xkey/oath/OathDeletionEntity.kt` | Table `oath_deletions`: ids deleted on the phone or by `local.oathRemove`, with the deletion time, so a sync does not add them back |
 | `parseOathLabel`, `parseStructuredOathLabel` | `app/src/main/kotlin/com/automatethethings/xkey/oath/OathLabel.kt` | Split an `otpauth://` label into issuer and account |
 | `OathActivity`, `OathAdapter` (`OathRowLayout`), `AddOathDialog`, `QrScannerActivity` | `app/src/main/kotlin/com/automatethethings/xkey/ui/` | On-phone screens: the list with live codes, manual entry, QR import |
 | `OathCodeClipboard` | `app/src/main/kotlin/com/automatethethings/xkey/ui/OathCodeClipboard.kt` | The one copy path: `copy(oathId)` takes the code from `generateCode` when it runs; sensitive clip |
@@ -45,7 +48,7 @@ the desktop for that copy's code, through `remote.oathAdd` and
 | `RemoteOathClient` | `app/src/main/kotlin/com/automatethethings/xkey/remote/RemoteOathClient.kt` | `remote.oathAdd` and `remote.oathGenerate`; builds the add request without putting the Base32 secret in a `String`, and zeroes the secret and the encoded body after sending |
 | `DesktopCodeDeadline`, `MonotonicClock` | `app/src/main/kotlin/com/automatethethings/xkey/ui/DesktopCodeDeadline.kt` | How long a desktop code is shown |
 | `SensitiveClipboard`, `ClipboardFocusRetry` | `app/src/main/kotlin/com/automatethethings/xkey/ui/` | Sets the sensitive clip and clears it later |
-| `AuditLogger` (`logOathCodeGenerated`, `logOathCredentialCreated`, `logOathCredentialDeleted`) | `app/src/main/kotlin/com/automatethethings/xkey/audit/AuditLogger.kt` | Audit records |
+| `AuditLogger` (`logOathCodeGenerated`, `logOathCredentialCreated`, `logOathCredentialDeleted`, `logOathSyncConflict`) | `app/src/main/kotlin/com/automatethethings/xkey/audit/AuditLogger.kt` | Audit records |
 
 ## Wire methods served
 
