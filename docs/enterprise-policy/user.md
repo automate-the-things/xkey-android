@@ -82,8 +82,8 @@ Durations are strings of hours, minutes and seconds in that order, such as
 | `phone_allow_store_sync` | boolean | `false` refuses store sync |
 | `phone_allow_desktop_backup` | boolean | `false` refuses to store a desktop backup on the phone. A stored one can still be fetched |
 | `phone_trusted_boot_keys` | list of 64-digit hex strings | When set, even to an empty list, requires a locked bootloader. A phone with a self-signed operating system passes only if its boot key is listed. Checked only when a desktop asks the phone to attest itself (`local.attestDevice`) |
-| `attestation_mode` | string | Any value other than `auto`, `software` or the empty string turns on "require full attestation" and "require trusted IDevID" |
-| `pairing_allow_unattestable_devices` | boolean | `false` turns "trust new devices" off |
+| `attestation_mode` | string | Any value other than `auto`, `software` or the empty string turns on "require full attestation" and "require trusted IDevID". Has no effect while Trusted computing is off, which no policy field turns on |
+| `pairing_allow_unattestable_devices` | boolean | `false` turns "trust new devices" off. Has no effect while Trusted computing is off |
 | `fido2_always_uv` | boolean | `true` forces user verification on |
 | `phone_attestation_biometric_policy` | string | `always`, `paired_devices_skip` or `never`, in any case. Any other value counts as `always` |
 | `phone_auth_time_window_max` | duration | Longest time one user verification may serve further operations. Below 30 seconds every operation is verified. Has no effect while user verification is not required, so set `fido2_always_uv` too |
@@ -99,7 +99,9 @@ integer), `phone_sync_allow_secret_export` (boolean) and every field that starts
 with `lock_` (boolean).
 
 A known field with the wrong type, or a `phone_` field the app does not know,
-makes the app refuse the whole policy. Other unknown fields are ignored.
+makes the app refuse the whole policy. Other unknown fields are ignored. A number
+that is not a 64-bit integer, or a member name used twice in one object, makes
+the app refuse the file wherever it stands.
 
 A policy covers the user's choice and does not overwrite it. In Settings,
 a control for user verification, attestation, new devices, native USB or the TCP
@@ -188,8 +190,9 @@ or uninstall the app. Both also delete everything else the app stores on the
 phone.
 
 If the stored policy cannot be read, the app applies its strictest rules and
-refuses every new policy. Settings then says that the app's storage must be
-cleared.
+refuses every new policy. Settings then says that the policy cannot be read and
+is treated as in force. If this stays so, only clearing the app's storage or
+uninstalling the app ends it.
 
 ## App settings to know
 
