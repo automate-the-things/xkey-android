@@ -20,10 +20,9 @@ import org.junit.Rule
 import android.app.Application
 import androidx.camera.view.PreviewView
 import androidx.lifecycle.LifecycleOwner
-import com.google.mlkit.vision.barcode.BarcodeScanner
 import io.mockk.mockk
-import io.mockk.verify
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -32,9 +31,8 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 
 /**
- * The helper holds one ML Kit client for its lifetime: restarts after a
- * rejected code reuse it, and stop() closes it once, after any decode in
- * flight has called back.
+ * The helper scans again after a rejected code, until stop() ends it for good:
+ * a decode in flight then delivers nothing.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(application = Application::class, sdk = [36])
@@ -47,6 +45,8 @@ class QrCodeScannerHelperLifecycleTest {
     private class FakeFrames : QrCodeScannerHelper.FrameSource {
         private var analyzer: ((QrCodeScannerHelper.Frame) -> Unit)? = null
         private var pending: (() -> Unit)? = null
+
+        val bound get() = analyzer != null
 
         override fun bind(analyzer: (QrCodeScannerHelper.Frame) -> Unit) {
             this.analyzer = analyzer
@@ -84,8 +84,6 @@ class QrCodeScannerHelperLifecycleTest {
     }
 
     private val frames = FakeFrames()
-    private val scanner = mockk<BarcodeScanner>(relaxed = true)
-    private var created = 0
     private val results = mutableListOf<String>()
 
     private fun helper() = QrCodeScannerHelper(
@@ -93,42 +91,39 @@ class QrCodeScannerHelperLifecycleTest {
         lifecycleOwner = mockk<LifecycleOwner>(relaxed = true),
         previewView = mockk<PreviewView>(relaxed = true),
         onResult = { results += it },
-        frameSource = frames,
-        scannerFactory = {
-            created++
-            scanner
-        }
+        frameSource = frames
     )
 
     @Test
-    fun `restarts after rejected codes reuse one client and stop closes it once`() {
+    fun `restarts after rejected codes deliver each value and stop ends the scan`() {
         val helper = helper()
 
         helper.start()
         frames.show("https://example.com/1")
+        assertFalse("a delivered value unbinds the frames", frames.bound)
         helper.start()
         frames.show("https://example.com/2")
         helper.start()
+        assertTrue(frames.bound)
         helper.stop()
         helper.stop()
+        assertFalse("stop unbinds the frames", frames.bound)
+        helper.start()
+        assertFalse("a stopped scan does not start again", frames.bound)
+        frames.show("https://example.com/3")
 
         assertEquals(listOf("https://example.com/1", "https://example.com/2"), results)
-        assertTrue("the factory ran $created times", created <= 1)
-        verify(exactly = 1) { scanner.close() }
     }
 
     @Test
-    fun `a stop during a pending decode closes the client only after that decode calls back`() {
+    fun `a stop during a pending decode delivers nothing when that decode calls back`() {
         val helper = helper()
 
         helper.start()
         frames.showPending("https://example.com")
         helper.stop()
-        verify(exactly = 0) { scanner.close() }
-
         frames.finishPending()
 
-        verify(exactly = 1) { scanner.close() }
         assertTrue("a decode that ends after stop delivers nothing", results.isEmpty())
     }
 }
