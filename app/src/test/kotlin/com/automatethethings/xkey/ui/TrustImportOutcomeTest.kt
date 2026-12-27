@@ -25,6 +25,7 @@ import com.automatethethings.xkey.truststore.TestCertificates
 import com.automatethethings.xkey.truststore.TrustStoreRepository
 import io.mockk.coEvery
 import io.mockk.mockk
+import java.io.IOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -95,6 +96,30 @@ class TrustImportOutcomeTest {
         importMessage(good, other)
 
         assertEquals(context.getString(R.string.trust_store_import_all_exist), importMessage(good, other))
+    }
+
+    @Test
+    fun `one duplicate and one unreadable certificate do not say that all are imported already`() {
+        importMessage(good)
+
+        val outcome = runBlocking { repository.importAll(listOf(good, byteArrayOf(1, 2, 3)), "bundle") }
+
+        assertEquals(listOf(0, 1, 0, 1), listOf(outcome.imported, outcome.skipped, outcome.rejected, outcome.errors.size))
+        assertEquals(
+            context.getString(R.string.trust_store_import_failed, outcome.errors.single()),
+            context.importOutcomeMessage(outcome)
+        )
+    }
+
+    @Test
+    fun `one duplicate and one certificate that cannot be stored say why it failed`() {
+        importMessage(good)
+        val failing = TrustStoreRepository(context, caFetcher, fileWriter = { _, _ -> throw IOException("disk full") })
+
+        assertEquals(
+            context.getString(R.string.trust_store_import_failed, "disk full"),
+            importMessage(good, other, store = failing)
+        )
     }
 
     @Test

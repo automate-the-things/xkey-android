@@ -103,7 +103,7 @@ internal fun Context.importOutcomeMessage(
         getString(R.string.trust_store_import_success, outcome.imported) + successSuffix
     outcome.imported > 0 ->
         getString(R.string.trust_store_import_partial, outcome.imported, outcome.errors.size)
-    outcome.skipped > 0 ->
+    outcome.skipped > 0 && outcome.errors.isEmpty() ->
         getString(R.string.trust_store_import_all_exist)
     else ->
         getString(
