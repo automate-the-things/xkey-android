@@ -23,6 +23,7 @@ import com.automatethethings.xkey.enterprise.PolicyIntake
 import com.automatethethings.xkey.enterprise.PolicyPreview
 import com.automatethethings.xkey.enterprise.PolicySourceKind
 import com.automatethethings.xkey.enterprise.RefusalReason
+import com.automatethethings.xkey.policy.PolicyFile
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import java.io.ByteArrayOutputStream
 import java.io.IOException
@@ -152,7 +153,7 @@ class PolicyImportActivity : AppCompatActivity() {
 
     /** The bytes the intent carries: a shared or opened stream, else shared text. */
     private fun readIntent(intent: Intent): PolicyImportReader.ReadResult {
-        val limit = PolicyIntake.MAX_ENVELOPE_BYTES
+        val limit = PolicyFile.MAX_BYTES
         val uri = if (intent.action == Intent.ACTION_SEND) {
             IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
         } else {

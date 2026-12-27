@@ -64,9 +64,6 @@ class PolicyIntake(
     }
 
     companion object {
-        /** The largest policy file accepted, the store's own limit. */
-        const val MAX_ENVELOPE_BYTES = 65536
-
         /** An intake in front of [store]: the only place that names the store's import and preview calls. */
         fun of(
             store: EnterprisePolicyStore,
