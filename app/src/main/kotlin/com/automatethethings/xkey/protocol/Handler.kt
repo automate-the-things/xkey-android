@@ -6723,8 +6723,8 @@ class RequestHandler private constructor(
     private suspend fun handlePinVerify(request: Request): Response {
         val pm = pinManager ?: return Response.error(request.id, ErrorCodes.FEATURE_UNAVAILABLE, "PIN support is not available on this transport")
         val params = request.params ?: return Response.error(request.id, ErrorCodes.INVALID_PARAMS, "Missing params")
-        val pin = params.optString("pin", "")
-        val pinType = params.optString("pinType", "USER_PIN")
+        val pin = params.getStringOrNull("pin").orEmpty()
+        val pinType = params.getStringOrNull("pinType") ?: "USER_PIN"
         if (pinType != "SO_PIN" && pinType != "USER_PIN") {
             return Response.error(request.id, ErrorCodes.INVALID_PARAMS, "Invalid pinType: $pinType")
         }
@@ -6750,16 +6750,16 @@ class RequestHandler private constructor(
     private suspend fun handlePinSet(request: Request): Response {
         val pm = pinManager ?: return Response.error(request.id, ErrorCodes.FEATURE_UNAVAILABLE, "PIN support is not available on this transport")
         val params = request.params ?: return Response.error(request.id, ErrorCodes.INVALID_PARAMS, "Missing params")
-        val pinType = params.optString("pinType", "")
-        val currentPin = params.optString("currentPin", "").ifEmpty { null }
-        val newPin = params.optString("newPin", "")
+        val pinType = params.getStringOrNull("pinType").orEmpty()
+        val currentPin = params.getStringOrNull("currentPin").orEmpty().ifEmpty { null }
+        val newPin = params.getStringOrNull("newPin").orEmpty()
         if (newPin.isEmpty()) return Response.error(request.id, ErrorCodes.INVALID_PARAMS, "New PIN is required")
         newPinLengthError(request, newPin)?.let { return it }
         return try {
             when (pinType) {
                 "SO_PIN" -> pm.setSOPIN(currentPin, newPin)
                 "USER_PIN" -> {
-                    val soPin = params.optString("soPin", "")
+                    val soPin = params.getStringOrNull("soPin").orEmpty()
                     if (soPin.isEmpty()) return Response.error(request.id, ErrorCodes.PIN_REQUIRED, "SO PIN required to set User PIN")
                     pm.setUserPIN(soPin, newPin)
                 }
@@ -6778,9 +6778,9 @@ class RequestHandler private constructor(
     private suspend fun handlePinChange(request: Request): Response {
         val pm = pinManager ?: return Response.error(request.id, ErrorCodes.FEATURE_UNAVAILABLE, "PIN support is not available on this transport")
         val params = request.params ?: return Response.error(request.id, ErrorCodes.INVALID_PARAMS, "Missing params")
-        val pinType = params.optString("pinType", "")
-        val currentPin = params.optString("currentPin", "")
-        val newPin = params.optString("newPin", "")
+        val pinType = params.getStringOrNull("pinType").orEmpty()
+        val currentPin = params.getStringOrNull("currentPin").orEmpty()
+        val newPin = params.getStringOrNull("newPin").orEmpty()
         if (newPin.isEmpty()) return Response.error(request.id, ErrorCodes.INVALID_PARAMS, "New PIN required")
         if (currentPin.isEmpty()) return Response.error(request.id, ErrorCodes.PIN_REQUIRED, "Current PIN required")
         newPinLengthError(request, newPin)?.let { return it }
@@ -6803,7 +6803,7 @@ class RequestHandler private constructor(
     private suspend fun handlePinResetLockout(request: Request): Response {
         val pm = pinManager ?: return Response.error(request.id, ErrorCodes.FEATURE_UNAVAILABLE, "PIN support is not available on this transport")
         val params = request.params ?: return Response.error(request.id, ErrorCodes.INVALID_PARAMS, "Missing params")
-        val soPin = params.optString("soPin", "")
+        val soPin = params.getStringOrNull("soPin").orEmpty()
         if (soPin.isEmpty()) return Response.error(request.id, ErrorCodes.PIN_REQUIRED, "SO PIN required")
         return try {
             pm.resetLockout(soPin)
