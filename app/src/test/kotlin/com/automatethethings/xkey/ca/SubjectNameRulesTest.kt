@@ -62,6 +62,47 @@ class SubjectNameRulesTest {
         }
     }
 
+    /** Each attribute of [name] after a round trip through its encoding, in order. */
+    private fun attributes(name: X500Name): List<Pair<String, String>> =
+        X500Name.getInstance(name.encoded).rdNs.flatMap { it.typesAndValues.toList() }
+            .map { it.type.id to (it.value as ASN1String).string }
+
+    @Test
+    fun `a subject says exactly what was typed`() {
+        val values = listOf(
+            "Acme, Inc.", "a, O=Other", "a+b", "a+OU=Other", "say \"hi\"", "\"quoted\"",
+            "back\\slash", "\\leading", "\\\\two", "\\,", "trailing\\", "a;b", "a=b", "=",
+            "#leading", "#0c0141", "\\#both", "mid#dle", "<a>", " padded ", "Zoë", "CN=x"
+        )
+        val wrong = values.filter { value ->
+            val expected = listOf(BCStyle.CN.id to value, BCStyle.O.id to value)
+            runCatching { attributes(subjectName(value, value)) }.getOrNull() != expected
+        }
+        assertEquals(emptyList<String>(), wrong)
+    }
+
+    @Test
+    fun `an ordinary subject keeps its encoding`() {
+        assertEquals(
+            X500Name("CN=Pixel 9, O=xKey").encoded.toList(),
+            subjectName("Pixel 9", "xKey").encoded.toList()
+        )
+        assertEquals(
+            X500Name("CN=leaf.example.com").encoded.toList(),
+            subjectName("leaf.example.com").encoded.toList()
+        )
+        assertEquals(listOf(BCStyle.CN.id to "a"), attributes(subjectName("a", " ")))
+    }
+
+    @Test
+    fun `a subject keeps the 64 character limit, also for escaped values`() {
+        for (first in listOf("d", "#", "\\")) {
+            val longest = first + "d".repeat(63)
+            assertEquals(longest, commonName(subjectName(longest, "xKey")))
+            assertThrows(IllegalArgumentException::class.java) { subjectName(longest + "d", "xKey") }
+        }
+    }
+
     @Test
     fun `a stored name with an over-length common name still decodes`() {
         val longCn = "d".repeat(80)

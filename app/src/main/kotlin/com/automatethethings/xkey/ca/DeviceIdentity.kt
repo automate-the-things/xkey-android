@@ -301,7 +301,7 @@ class DeviceIdentity(private val context: Context) {
     }
 
     private fun defaultSubject(): X500Name =
-        X500Name("CN=${Build.MODEL ?: "Android device"}, O=xKey")
+        subjectName(Build.MODEL ?: "Android device", "xKey")
 
     /**
      * Reads the attestation security level from the leaf.

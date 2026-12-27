@@ -13,6 +13,7 @@ import com.automatethethings.xkey.R
 import com.automatethethings.xkey.audit.AuditLogger
 import com.automatethethings.xkey.ca.DeviceIdentity
 import com.automatethethings.xkey.ca.DeviceIdentityException
+import com.automatethethings.xkey.ca.subjectName
 import org.bouncycastle.asn1.x500.X500Name
 import com.automatethethings.xkey.auth.BiometricNotificationHelper
 import com.automatethethings.xkey.auth.BiometricActivityLauncher
@@ -4352,7 +4353,7 @@ class RequestHandler private constructor(
                     deviceIdentity.createEnrollmentRequest(
                         challenge = challenge,
                         subject = enrollParams.subject?.let { X500Name(it) }
-                            ?: X500Name("CN=${android.os.Build.MODEL ?: "Android device"}, O=xKey")
+                            ?: subjectName(android.os.Build.MODEL ?: "Android device", "xKey")
                     )
                 }
             } catch (e: DeviceIdentityException) {
