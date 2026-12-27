@@ -79,6 +79,7 @@ Some features need a newer release than the minimum:
 - `local.ecdh` needs Android 12 (API 31), the first release where Keystore EC
   keys can do key agreement. Below that the phone refuses the call and
   `local.getCapabilities` does not list ECDH.
+- Ed25519 keys need Android 13 (API 33). Below that the phone refuses to make one.
 - Keys bound to biometric authentication use `setUserAuthenticationParameters`
   on Android 11 (API 30) and later, and the older validity-duration call below
   that.
@@ -92,12 +93,13 @@ USB accessory support are declared optional.
 **Key storage.** When the phone reports a StrongBox (`FEATURE_STRONGBOX_KEYSTORE`),
 P-256, RSA 2048 and hardware ML-DSA keys are requested in it; other general keys
 do not ask for it. Some phones report StrongBox and then fail to generate a key in
-it. A P-256 or RSA 2048 signing key is then made in the TEE, unless the caller
-asked for StrongBox only. An RSA decryption key or a passkey is made in the TEE
+it. A P-256 or RSA 2048 signing key is then made in the TEE, unless an
+organization policy requires StrongBox, which refuses the key. An RSA decryption key or a passkey is made in the TEE
 only when StrongBox reports itself unavailable; any other failure is an error.
 Each key records where it ended up (`software`, `tee` or `strongbox`, the
 `securityLevel` on the wire), read from the key's own `KeyInfo` rather than from
-what was requested. Two kinds of usable key are kept in software: exportable
+what was requested. A passkey made through the Android credential provider is the
+exception: its record says whether the phone has a StrongBox. Two kinds of usable key are kept in software: exportable
 symmetric keys, and post-quantum (ML-DSA) keys that are not made in Keystore.
 
 **Biometrics.** Requests from the desktop and the keys bound to them accept
