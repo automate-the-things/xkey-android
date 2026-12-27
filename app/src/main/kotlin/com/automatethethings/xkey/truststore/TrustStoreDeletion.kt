@@ -16,6 +16,8 @@ package com.automatethethings.xkey.truststore
 
 import com.automatethethings.xkey.audit.AuditLogger
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 
 /**
  * Removes one certificate from the trust store, then its database row.
@@ -42,26 +44,30 @@ public suspend fun removeTrustedCertificate(
 /**
  * Runs [delete], a deletion of an issued certificate through
  * [removeTrustedCertificate], and writes its one audit entry: a successful one
- * only when the certificate's row is gone, else a failed one that names the
- * exception's class, never its message. The result or exception of [delete]
- * is passed on.
+ * only when this call removed the certificate's row, else a failed one that
+ * names the exception's class, never its message. A row that was already gone
+ * writes none: the deletion that removed it wrote its own. The result or
+ * exception of [delete] is passed on.
  *
- * @param deleteRow deletes the certificate's database row
+ * A row deletion that has started is not cancelled, so its count is known
+ * also when the screen closes meanwhile.
+ *
+ * @param deleteRow deletes the certificate's database row and returns the
+ *   number of rows removed
  * @param delete removes the certificate, with the row deletion it must use
  */
 internal suspend fun <T> recordCertificateDeletion(
     serialNumber: String,
     subjectDN: String,
-    deleteRow: suspend () -> Unit,
+    deleteRow: suspend () -> Int,
     delete: suspend (deleteRow: suspend () -> Unit) -> T
 ): T {
-    var rowDeleted = false
+    var rowsDeleted: Int? = null
     var error: Throwable? = null
     try {
         return delete {
             try {
-                deleteRow()
-                rowDeleted = true
+                withContext(NonCancellable) { rowsDeleted = deleteRow() }
             } catch (e: Throwable) {
                 error = e
                 throw e
@@ -71,14 +77,15 @@ internal suspend fun <T> recordCertificateDeletion(
         error = e
         throw e
     } finally {
-        if (AuditLogger.isInitialized()) {
+        val rows = rowsDeleted
+        if (rows != 0 && AuditLogger.isInitialized()) {
             val failure = error
             AuditLogger.logCertificateDeleted(
                 serialNumber,
                 subjectDN,
-                success = rowDeleted,
+                success = rows != null,
                 errorMessage = when {
-                    rowDeleted -> null
+                    rows != null -> null
                     failure == null -> "the certificate was not removed from the trust store"
                     failure is CancellationException -> "cancelled"
                     else -> failure.javaClass.simpleName
