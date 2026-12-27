@@ -1,6 +1,6 @@
 # Media auto-signing
 
-> **Status: REFERENCE** · Scope: the media signing service's lifecycle, hashing, storage format, settings and limits · Last verified: 2026-12-23
+> **Status: REFERENCE** · Scope: the media signing service's lifecycle, hashing, storage format, settings and limits · Last verified: 2026-12-27
 > Engineering reference for `MediaSigningService`: lifecycle, hashing, storage format, settings, manifest entries and limits.
 
 The flow is in [architecture.md](architecture.md).
@@ -125,15 +125,19 @@ Co-signatures added later go in the same `signatures` array; see
 
 ## Storage
 
-`XmpMetadataHelper` decides with `MediaHasher.isJpegFile`, by the file name or
-the first bytes, not by MIME type.
+With a file path, `XmpMetadataHelper` decides with `MediaHasher.isJpegFile`, by
+the file name or the first bytes, not by MIME type:
 
 | File | Write | Read (`readSignature`) |
 |------|-------|------------------------|
 | Name ends in `.jpg` or `.jpeg`, or first bytes `FF D8 FF` | `ExifInterface` `TAG_USER_COMMENT` = `XKEY_SIG:` + JSON, then `saveAttributes()` | EXIF first, then the sidecar |
 | Anything else | `<path>.xkeysig`, the JSON alone | Sidecar only |
 
-When that write is refused, `persistSignature` keeps the signature in
+Without a file path, the service decides by the content resolver's MIME type. A
+JPEG gets the same EXIF block, written through the `ContentResolver`. Any other
+item stays unfinished until its row has a path.
+
+When the write is refused, `persistSignature` keeps the signature in
 `PrivateSignatureStore`; see
 [architecture.md](architecture.md#where-the-signature-goes).
 
@@ -236,7 +240,7 @@ While signing is paused, this one takes its place on the same channel:
 | Text | "Auto-signing is paused. Open xKey to resume it and sign what it missed." |
 | Ongoing | No |
 | Tap | Opens the app's launcher activity |
-| Removed | When the service runs again, or auto-sign is turned off |
+| Removed | When the user taps it, the service runs again, or auto-sign is turned off |
 
 ## Audit events
 
