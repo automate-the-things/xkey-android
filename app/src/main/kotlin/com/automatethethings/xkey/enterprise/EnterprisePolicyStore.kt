@@ -206,7 +206,8 @@ class EnterprisePolicyStore(
         if (current != null && current.file.contentEquals(stored)) return ApplyResult.Unchanged
 
         val verified = PolicyFileVerifier.verify(
-            bytes, current?.pin, managedPin, offeredKey, current?.serial, current?.policy?.orgId, clock.instant()
+            bytes, current?.pin, managedPin, offeredKey, current?.serial, current?.policy?.orgId,
+            current?.policy?.requiredSignatureClass, clock.instant()
         )
         val accepted = when (verified) {
             is VerifyResult.Refused -> return refuse(verified.reason, source, verified.serial, origin)
@@ -250,7 +251,8 @@ class EnterprisePolicyStore(
             return PolicyPreview.Refused(RefusalReason.LOW_SERIAL, current.serial)
         }
         val verified = PolicyFileVerifier.verify(
-            bytes, current?.pin, null, offeredKey, current?.serial, current?.policy?.orgId, clock.instant()
+            bytes, current?.pin, null, offeredKey, current?.serial, current?.policy?.orgId,
+            current?.policy?.requiredSignatureClass, clock.instant()
         )
         when (verified) {
             is VerifyResult.Refused -> PolicyPreview.Refused(verified.reason, verified.serial)

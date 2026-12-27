@@ -4,6 +4,7 @@ import com.automatethethings.xkey.policy.JsonObject
 import com.automatethethings.xkey.policy.PolicyFile
 import com.automatethethings.xkey.policy.PolicyPayload
 import com.automatethethings.xkey.policy.PolicySignature
+import com.automatethethings.xkey.policy.PolicySignatureClass
 import com.automatethethings.xkey.policy.StrictJson
 import com.automatethethings.xkey.settings.AppLockPolicy
 import java.security.MessageDigest
@@ -33,7 +34,10 @@ enum class RefusalReason {
     /** Not a policy file, a payload the phone cannot read or enforce, or a bad `next_so_key_spki`. */
     BAD_FORMAT,
 
-    /** The file's `alg` is not the one algorithm the chosen key signs with, see [PolicySignature.algOfKey]. */
+    /**
+     * The file's `alg` is not the one algorithm the chosen key signs with, see
+     * [PolicySignature.algOfKey], or the key is not of the required class.
+     */
     BAD_ALG,
 
     /** The signature does not verify under the chosen key. */
@@ -60,7 +64,11 @@ enum class RefusalReason {
     /** The offered key's SHA-256 is not the managed pin. */
     PIN_MISMATCH,
 
-    /** The store holds a record it cannot open, so the pin and serial cannot be checked. Store only. */
+    /**
+     * The store holds a record it cannot open, so the pin and serial cannot be
+     * checked, or the managed configuration cannot be read, so the required
+     * signature class is not known. Store only.
+     */
     STORE_UNREADABLE,
 
     /** The store could not write the new record; the applied policy is unchanged. Store only. */
@@ -106,7 +114,6 @@ sealed interface VerifyResult {
  */
 object PolicyFileVerifier {
     private const val PIN_BYTES = 32
-    private const val SIGNATURE_CLASS = "policy_signature_class"
 
     /**
      * Verifies [bytes], a policy file, and never throws.
@@ -129,6 +136,13 @@ object PolicyFileVerifier {
      * over the file's bytes as delivered. The key a policy names as the next
      * one may be of either type, whichever type signed the policy.
      *
+     * [requiredClass] is the signature class the caller requires, null for
+     * none. A chosen key of another class is refused [RefusalReason.BAD_ALG]
+     * before the signature is checked. The requirement comes only from the
+     * caller and never from the payload being checked: the
+     * [PolicyPayload.requiredSignatureClass] of an accepted policy counts for
+     * the files after it.
+     *
      * Only after the signature verifies is the payload read as JSON, so an
      * unsigned file never reaches the JSON reader with its payload. A payload
      * whose app lock fields [AppLockPolicy.from] refuses is refused as a
@@ -148,6 +162,7 @@ object PolicyFileVerifier {
         offeredKey: ByteArray?,
         storedSerial: Long?,
         storedOrgId: String?,
+        requiredClass: PolicySignatureClass?,
         now: Instant,
     ): VerifyResult {
         val file = try {
@@ -167,6 +182,9 @@ object PolicyFileVerifier {
             offeredKey == null -> return VerifyResult.Refused(RefusalReason.NO_KEY)
             else -> PinnedKey(offeredKey)
         }
+        if (requiredClass != null && PolicySignature.classOfKey(key.spkiDer) != requiredClass) {
+            return VerifyResult.Refused(RefusalReason.BAD_ALG)
+        }
         // A key of no accepted type accepts no algorithm at all: its file is
         // held to ES256 here and fails the signature check below.
         val acceptedAlg = PolicySignature.algOfKey(key.spkiDer) ?: PolicyFile.ALG_ES256
@@ -179,11 +197,6 @@ object PolicyFileVerifier {
         val policy = try {
             val payload = StrictJson.parse(file.payload) as? JsonObject
                 ?: return VerifyResult.Refused(RefusalReason.BAD_FORMAT)
-            // The app cannot enforce a required signature class yet. PolicyPayload
-            // ignores an unknown member without the `phone_` prefix, so the member
-            // is refused here, whatever its value: the administrator must not
-            // believe that a rule applies which the app dropped.
-            if (SIGNATURE_CLASS in payload.members) return VerifyResult.Refused(RefusalReason.BAD_FORMAT)
             PolicyPayload.from(payload).also { AppLockPolicy.from(it.phone) }
         } catch (e: Exception) {
             return VerifyResult.Refused(RefusalReason.BAD_FORMAT)

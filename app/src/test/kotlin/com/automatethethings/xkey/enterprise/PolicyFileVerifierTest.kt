@@ -5,6 +5,7 @@ import com.automatethethings.xkey.enterprise.PolicyTestSigner.payload
 import com.automatethethings.xkey.enterprise.PolicyTestSigner.pinOf
 import com.automatethethings.xkey.enterprise.PolicyTestSigner.sign
 import com.automatethethings.xkey.enterprise.PolicyTestSigner.spki
+import com.automatethethings.xkey.policy.PolicySignatureClass
 import java.time.Instant
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -29,8 +30,10 @@ class PolicyFileVerifierTest {
         offeredKey: ByteArray? = null,
         storedSerial: Long? = null,
         storedOrgId: String? = null,
+        requiredClass: PolicySignatureClass? = null,
         at: Instant = now,
-    ): VerifyResult = PolicyFileVerifier.verify(bytes, pin, managedPin, offeredKey, storedSerial, storedOrgId, at)
+    ): VerifyResult =
+        PolicyFileVerifier.verify(bytes, pin, managedPin, offeredKey, storedSerial, storedOrgId, requiredClass, at)
 
     private fun refusal(result: VerifyResult): RefusalReason? = (result as? VerifyResult.Refused)?.reason
 
@@ -139,8 +142,8 @@ class PolicyFileVerifierTest {
     }
 
     @Test
-    fun `a policy that names a signature class is refused BAD_FORMAT`() {
-        for (value in listOf("\"classical\"", "\"composite\"", "\"\"", "null", "1", "false", "[]")) {
+    fun `a policy that names a signature class other than hybrid is refused BAD_FORMAT`() {
+        for (value in listOf("\"classical\"", "\"composite\"", "\"Hybrid\"", "\"\"", "null", "1", "false", "[]")) {
             val policy = payload(7, extra = "\"policy_signature_class\":$value")
 
             assertEquals(value, RefusalReason.BAD_FORMAT, refusal(verify(sign(policy, soKey))))
@@ -561,12 +564,65 @@ class PolicyFileVerifierTest {
     }
 
     @Test
-    fun `a required signature class is still a bad format under a composite key`() {
-        for (value in listOf("\"hybrid\"", "\"classical\"", "null")) {
+    fun `a signature class other than hybrid is a bad format under a composite key too`() {
+        for (value in listOf("\"classical\"", "null")) {
             val bytes = sign(payload(7, extra = "\"policy_signature_class\":$value"), compositeKey)
 
             assertEquals(value, RefusalReason.BAD_FORMAT, refusal(verify(bytes, pin = compositePin)))
         }
+    }
+
+    @Test
+    fun `a policy that requires hybrid is accepted whatever key signed it when nothing is required`() {
+        // The requirement in the file counts for the files after it, never for itself.
+        val policy = payload(7, extra = "\"policy_signature_class\":\"hybrid\"")
+
+        for ((key, pin) in listOf(soKey to soPin, compositeKey to compositePin)) {
+            val result = accepted(verify(sign(policy, key), pin = pin))
+
+            assertEquals(PolicySignatureClass.HYBRID, result.policy.requiredSignatureClass)
+        }
+    }
+
+    @Test
+    fun `a required class refuses a key of the other class BAD_ALG and takes its own`() {
+        val es256 = sign(payload(7), soKey)
+        val composite = sign(payload(7), compositeKey)
+        fun hybrid(bytes: ByteArray, pin: PinnedKey?, offered: ByteArray? = null, managed: ByteArray? = null) =
+            verify(bytes, pin, managed, offered, requiredClass = PolicySignatureClass.HYBRID)
+
+        assertEquals(RefusalReason.BAD_ALG, refusal(hybrid(es256, soPin)))
+        assertEquals(RefusalReason.BAD_ALG, refusal(hybrid(es256, null, spki(soKey))))
+        assertEquals(RefusalReason.BAD_ALG, refusal(hybrid(es256, null, spki(soKey), pinOf(soKey))))
+        accepted(hybrid(composite, compositePin))
+        accepted(hybrid(composite, null, spki(compositeKey)))
+        accepted(hybrid(composite, soPin, spki(compositeKey), pinOf(compositeKey)))
+
+        val classical = PolicySignatureClass.CLASSICAL
+        accepted(verify(es256, requiredClass = classical))
+        assertEquals(RefusalReason.BAD_ALG, refusal(verify(composite, compositePin, requiredClass = classical)))
+    }
+
+    @Test
+    fun `a required class refuses before the kid and the signature are checked`() {
+        val hybrid = PolicySignatureClass.HYBRID
+        val badSignature = PolicyTestSigner.tampered(payload(8), signedPayload = payload(7), signer = soKey)
+
+        assertEquals(RefusalReason.BAD_ALG, refusal(verify(badSignature, requiredClass = hybrid)))
+        assertEquals(RefusalReason.BAD_ALG, refusal(verify(sign(payload(7), otherKey), requiredClass = hybrid)))
+        // A key of no accepted type is of no class.
+        val p384 = PolicyTestSigner.keyPair("secp384r1")
+        val signed = sign(payload(7), soKey, kidKey = p384)
+        assertEquals(RefusalReason.BAD_ALG, refusal(verify(signed, PinnedKey(spki(p384)), requiredClass = hybrid)))
+    }
+
+    @Test
+    fun `a policy that requires hybrid does not lower what the caller requires`() {
+        val policy = payload(7, extra = "\"policy_signature_class\":\"hybrid\"")
+        val hybrid = PolicySignatureClass.HYBRID
+
+        assertEquals(RefusalReason.BAD_ALG, refusal(verify(sign(policy, soKey), requiredClass = hybrid)))
+        accepted(verify(sign(policy, compositeKey), pin = compositePin, requiredClass = hybrid))
     }
 
     @Test
