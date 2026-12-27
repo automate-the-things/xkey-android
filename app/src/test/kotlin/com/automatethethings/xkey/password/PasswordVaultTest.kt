@@ -922,6 +922,36 @@ class PasswordVaultTest {
     }
 
     @Test
+    fun `a key credential with a malformed secret or fingerprint is refused and not counted`() = runBlocking {
+        val (enrolled, _) = enrolled()
+        val pair = ecKey()
+        enrolled.enroll(keyEnrollment(pair))
+        val good = keyUnlock(pair)
+        val fingerprint = checkNotNull(good.keyFingerprint)
+        val secret = checkNotNull(good.secret)
+        val vault = vault()
+        failTimes(vault, 2)
+        val counted = counter()
+        val malformed = listOf(0, 31, 33).map { PasswordVaultCredential.Key("piv", fingerprint, secret.copyOf(it)) } +
+            listOf("", "ab", fingerprint.dropLast(1), fingerprint + "a", fingerprint.uppercase(), "SHA256:$fingerprint", "g".repeat(64))
+                .map { PasswordVaultCredential.Key("piv", it, secret) }
+
+        for (credential in malformed) {
+            val what = "${credential.keyFingerprint} ${credential.secret?.size}"
+            refused<VaultCredentialInvalidException>(what) { vault.unlock(credential) }
+            assertEquals(what, counted, counter())
+        }
+
+        // The counter is not even read.
+        val stored = counterFile.readText()
+        counterFile.writeText("{}")
+        for (credential in malformed) refused<VaultCredentialInvalidException> { vault.unlock(credential) }
+        counterFile.writeText(stored)
+        assertTrue(vault.isLocked())
+        vault.unlock(good)
+    }
+
+    @Test
     fun `unlock and lock before any enrollment are not initialized, and the store stays open`() = runBlocking {
         val vault = vault()
 

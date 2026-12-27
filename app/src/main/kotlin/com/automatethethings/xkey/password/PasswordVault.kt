@@ -871,6 +871,7 @@ class PasswordVault internal constructor(
         is PasswordVaultCredential.Passkey -> throw passkeyRefused()
     }
 
+    /** Refuses a credential that can open no factor for its form, before the counter is read. */
     private fun requireUnlockBody(credential: PasswordVaultCredential) {
         when (credential) {
             is PasswordVaultCredential.Passphrase -> Unit
@@ -878,6 +879,14 @@ class PasswordVault internal constructor(
                 requireKeyFactor(credential)
                 if (credential.keyFingerprint == null || credential.secret == null) {
                     throw VaultCredentialInvalidException("key_fingerprint and secret are required")
+                }
+                if (credential.secret.size != PasswordVaultCredential.KEY_SECRET_SIZE) {
+                    throw VaultCredentialInvalidException(
+                        "secret must be ${PasswordVaultCredential.KEY_SECRET_SIZE} bytes"
+                    )
+                }
+                if (!VaultKeySeal.isFingerprint(credential.keyFingerprint)) {
+                    throw VaultCredentialInvalidException("key_fingerprint must be a lower-case hex SHA-256")
                 }
             }
             is PasswordVaultCredential.Passkey -> throw passkeyRefused()

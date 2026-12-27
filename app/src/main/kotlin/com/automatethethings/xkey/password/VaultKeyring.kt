@@ -106,7 +106,6 @@ class VaultFactorRecord internal constructor(
         private val ARGON_COSTS = mapOf("argon_time" to 3, "argon_memory_kib" to 65536, "argon_threads" to 4)
 
         private val FACTOR_ID = Regex("[0-9a-f]{16}")
-        private val FINGERPRINT = Regex("[0-9a-f]{64}")
 
         fun isFactorId(id: String): Boolean = FACTOR_ID.matches(id)
 
@@ -151,7 +150,7 @@ class VaultFactorRecord internal constructor(
             }
             return VaultFactorKey(
                 fingerprint = json.requiredText("key_fingerprint")
-                    .also { if (!FINGERPRINT.matches(it)) throw malformedField("key_fingerprint") },
+                    .also { if (!VaultKeySeal.isFingerprint(it)) throw malformedField("key_fingerprint") },
                 algorithm = algorithm,
                 challenge = challenge,
                 check = json.requiredBytes("key_check", KEY_CHECK_SIZE),
