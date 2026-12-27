@@ -63,6 +63,9 @@ interface CertificateDao {
     @Query("SELECT * FROM certificates WHERE serial_number = :serialNumber")
     suspend fun getBySerial(serialNumber: String): CertificateEntity?
 
+    @Query("SELECT * FROM certificates WHERE fingerprint = :fingerprint")
+    suspend fun getByFingerprint(fingerprint: String): CertificateEntity?
+
     @Query("SELECT * FROM certificates WHERE profile = :profile ORDER BY created_at DESC")
     suspend fun getByProfile(profile: String): List<CertificateEntity>
 
@@ -131,11 +134,13 @@ interface CertificateDao {
     // Delete
     // -------------------------------------------------------------------------
 
+    /** @return the number of rows removed: 0 if the serial is unknown. */
     @Query("DELETE FROM certificates WHERE serial_number = :serialNumber")
-    suspend fun deleteBySerial(serialNumber: String)
+    suspend fun deleteBySerial(serialNumber: String): Int
 
+    /** @return the number of rows removed: 0 if the fingerprint is unknown. */
     @Query("DELETE FROM certificates WHERE fingerprint = :fingerprint")
-    suspend fun deleteByFingerprint(fingerprint: String)
+    suspend fun deleteByFingerprint(fingerprint: String): Int
 
     @Query("DELETE FROM certificates WHERE id = :id")
     suspend fun deleteById(id: Long)
