@@ -334,13 +334,30 @@ class PasswordVault internal constructor(
      * desktops, and no request enrolls a factor yet, so a desktop without a
      * factor sees them as before.
      *
+     * An unlocked vault is told without reading its records. A vault that is
+     * closed while this waits for the lock or for the records is locked.
+     *
      * @throws PasswordVaultFactorsUnreadableException if that cannot be told.
      */
     suspend fun isLocked(): Boolean {
         val owner = owner ?: return true
-        if (isClosed()) return true
-        if (isUnlocked()) return false
-        return owner.lock.withLock { !isUnlocked() && owner.keyring.list().any { it.unlocks } }
+        lockedWithoutRecords()?.let { return it }
+        return owner.lock.withLock {
+            lockedWithoutRecords() ?: run {
+                val hasFactor = owner.keyring.list().any { it.unlocks }
+                // Asked again: a close does not wait for the lock.
+                lockedWithoutRecords() ?: hasFactor
+            }
+        }
+    }
+
+    /** Whether the vault is locked, from one view of its state; null if its records decide. */
+    private fun lockedWithoutRecords(): Boolean? = synchronized(dekMonitor) {
+        when {
+            closed -> true
+            dek != null -> false
+            else -> null
+        }
     }
 
     /**
