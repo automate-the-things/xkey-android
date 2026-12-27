@@ -10,6 +10,8 @@ import java.util.Base64
  * header = { "alg": "ES256", "kid": "<hex SHA-256 of the signer's SPKI>", "typ": "xkey-policy+jws" }
  * ```
  *
+ * `alg` is [ALG_ES256] or [ALG_ML_DSA_65_ES384], whichever the signer's key makes.
+ *
  * The signature covers [signedBytes], the characters as they were delivered.
  * [read] checks the outer form only: that [alg] is accepted, that [kid] names
  * the signer, the length of [signature], the signature itself and what
@@ -46,8 +48,11 @@ class PolicyFile private constructor(
         /** The one `typ` of a policy file, compared as exact characters. */
         const val TYP = "xkey-policy+jws"
 
-        /** The only accepted signature algorithm: ECDSA on P-256 with SHA-256. */
+        /** The signature algorithm of a P-256 key: ECDSA on P-256 with SHA-256. */
         const val ALG_ES256 = "ES256"
+
+        /** The signature algorithm of a composite key: ML-DSA-65 and ECDSA on P-384 with SHA-384, both. */
+        const val ALG_ML_DSA_65_ES384 = "ML-DSA-65-ES384"
 
         /** The largest accepted file in bytes, a line break at its end included. */
         const val MAX_BYTES = 65536
