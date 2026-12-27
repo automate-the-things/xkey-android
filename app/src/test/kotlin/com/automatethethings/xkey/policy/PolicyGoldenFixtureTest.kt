@@ -23,7 +23,7 @@ class PolicyGoldenFixtureTest {
 
     private val fixture: ByteArray = resource("golden-policy.json")
 
-    private fun fixtureObject(): JsonObject = CanonicalJson.parse(fixture) as JsonObject
+    private fun fixtureObject(): JsonObject = StrictJson.parse(fixture) as JsonObject
 
     private val desktopOnlyAndUnknownKeys = listOf(
         "allowed_backends",
