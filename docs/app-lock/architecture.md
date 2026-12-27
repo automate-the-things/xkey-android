@@ -1,6 +1,6 @@
 # App lock architecture
 
-> **Status: REFERENCE** · Scope: app lock and seal states, what each hides, wipes and refuses, and the policy fields · Last verified: 2026-12-25
+> **Status: REFERENCE** · Scope: app lock and seal states, what each hides, wipes and refuses, and the policy fields · Last verified: 2026-12-27
 
 Code paths are relative to
 `app/src/main/kotlin/com/automatethethings/xkey/`.
@@ -107,6 +107,11 @@ Requests from a paired desktop still arrive while the app is locked:
 | USB password store and seal store: `PasswordGet`, `PasswordList`, `PasswordStoreUnlock`, `SealStoreGet`, `SealStoreList` | Refused | Served |
 | USB password store and seal store: `PasswordStoreStatus`, `PasswordStoreLock`, `SealStoreStatus` | Served | Served |
 | USB password store and seal store: every other method | Refused | Refused |
+
+"Served" means that the app lock lets the request through. The password vault
+has a lock of its own (`password/PasswordVault.kt`), which can still refuse
+password reads and `local.syncPasswords` with `PASSWORD_STORE_LOCKED`. A
+desktop connected over USB opens its vault with `PasswordStoreUnlock`.
 
 Each request the policy lets through is audited as
 `APP_LOCKED_REQUEST_ALLOWED`. `RequestHandler` (`protocol/Handler.kt`) holds
