@@ -1,6 +1,6 @@
 # Implemented standards
 
-> **Status: REFERENCE** · Scope: industry standards the app's code implements or encodes · Last verified: 2026-12-26
+> **Status: REFERENCE** · Scope: industry standards the app's code implements or encodes · Last verified: 2026-12-27
 
 This page lists each industry standard that the app implements, encodes, or uses
 through a library, and the code that does so. A standard that only a document
@@ -51,8 +51,11 @@ publishers have withdrawn, superseded or updated.
 | RFC 8410 | Algorithm Identifiers for Ed25519, Ed448, X25519, and X448 for Use in the Internet X.509 Public Key Infrastructure | RFC 8410 | DER headers of X25519 and Ed25519 keys | `ble.X25519`, `piv.PivPublicKeyEncoding` |
 | RFC 8017 | PKCS #1: RSA Cryptography Specifications Version 2.2 | RFC 8017 | RSASSA-PKCS1-v1_5 signatures; RSA-PSS salt length of TPM signatures; RSA-OAEP decryption, key wrapping and encryption to an endorsement key | Android Keystore, called by `crypto.KeystoreManager` and `piv.PivKeyManager`; platform `Signature`, called by `media.SignatureVerifier`; `crypto.TpmSignature`; platform `Cipher`, called by `crypto.AppSealKeyring`, `password.VaultKeySeal` and `crypto.TpmMakeCredential` |
 | RFC 5208 | Public-Key Cryptography Standards (PKCS) #8: Private-Key Information Syntax Specification Version 1.2 | RFC 5208 | The wrapping of X25519 private keys | `ble.X25519`, `ble.NoiseSession` |
+| SEC 1 | Elliptic Curve Cryptography | Not pinned in the code | Uncompressed elliptic curve points in PIV and SSH public keys | `piv.PivPublicKeyEncoding`, `crypto.KeystoreManager`, `crypto.SSHCertificateEncoder` |
 | SEC 2 | Recommended Elliptic Curve Domain Parameters | Not pinned in the code | The secp256r1 parameters a policy signing key must have | `policy.PolicySignature` |
 | RFC 5280 | Internet X.509 Public Key Infrastructure Certificate and Certificate Revocation List (CRL) Profile | RFC 5280 | Issuing certificates and CRLs, revocation reasons, chain validation | Bouncy Castle, called by `ca.AndroidCA`; platform `CertPathValidator`, called by `truststore.TrustStoreRepository` |
+| RFC 3161 | Internet X.509 Public Key Infrastructure Time-Stamp Protocol (TSP) | RFC 3161 | The critical `id-kp-timeStamping` extended key usage of a timestamping certificate; the app does not speak the protocol | `ca.CertificateProfile` (`Timestamping`) |
+| RFC 2253 | Lightweight Directory Access Protocol (v3): UTF-8 String Representation of Distinguished Names | RFC 2253 | Certificate subject and issuer names as text | Platform `X500Principal`, called by `ca.AndroidCA`, `truststore.TrustStoreRepository` and `password.VaultKeyring` |
 | RFC 2986 | PKCS #10: Certification Request Syntax Specification Version 1.7 | RFC 2986 | Certificate signing requests | Bouncy Castle, called by `ca.AndroidCA` and `ca.DeviceIdentity` |
 | RFC 7468 | Textual Encodings of PKIX, PKCS, and CMS Structures | RFC 7468 | PEM certificates and public keys | `crypto.SyncCodec`, `crypto.KeystoreManager`, `ca.AndroidCA` |
 | IEEE 802.1AR | IEEE Standard for Local and Metropolitan Area Networks: Secure Device Identity | Not pinned in the code | The phone's own device identity (LDevID) and the check of a desktop's IDevID certificate | `ca.DeviceIdentity`, `truststore.IDevIDVerifier` |
@@ -61,7 +64,9 @@ publishers have withdrawn, superseded or updated.
 | TCG EK profile | TCG EK Credential Profile for TPM Family 2.0 | Not pinned in the code | The name algorithm and AES size for an endorsement key | `crypto.TpmMakeCredential` (`ekProfile`) |
 | RFC 4253 | The Secure Shell (SSH) Transport Layer Protocol | RFC 4253 | RSA public keys in OpenSSH format and in SSH certificates | `crypto.KeystoreManager` (`getPublicKeySSH`), `crypto.SSHCertificateEncoder` |
 | RFC 5656 | Elliptic Curve Algorithm Integration in the Secure Shell Transport Layer | RFC 5656 | ECDSA public keys in OpenSSH format and in SSH certificates | `crypto.KeystoreManager` (`getPublicKeySSH`), `crypto.SSHCertificateEncoder` |
+| RFC 8709 | Ed25519 and Ed448 Public Key Algorithms for the Secure Shell (SSH) Protocol | Not pinned in the code | The `ssh-ed25519` key type in SSH certificates | `crypto.SSHCertificateEncoder` |
 | PROTOCOL.certkeys | OpenSSH certificate format (`PROTOCOL.certkeys`) | Not pinned in the code | SSH user and host certificates | `crypto.SSHCertificateEncoder`, `ca.SSHCertificateAuthority` |
+| TLS | The Transport Layer Security (TLS) Protocol Version 1.3 | 1.3 | The app's own HTTPS and DNS over TLS connections, with no fallback to TLS 1.2 | Platform TLS and OkHttp, restricted by `bootstrap.TlsPolicy` for `bootstrap.BootstrapClient`, `truststore.CABundleFetcher` and `bootstrap.DnsTlsaResolver` |
 | RFC 6698 | The DNS-Based Authentication of Named Entities (DANE) Transport Layer Security (TLS) Protocol: TLSA | RFC 6698 | TLSA records and matching a server certificate to them | `bootstrap.TlsaRecord`, `bootstrap.DnsTlsaResolver`, `bootstrap.DaneVerifier` |
 | RFC 7671 | The DNS-Based Authentication of Named Entities (DANE) Protocol: Updates and Operational Guidance | RFC 7671 | Name checks for each certificate usage | `bootstrap.DaneVerifier` |
 | RFC 9525 | Service Identity in TLS | RFC 9525 | Host name check against a certificate's DNS names | `bootstrap.DaneVerifier` |
@@ -79,6 +84,7 @@ publishers have withdrawn, superseded or updated.
 | RFC 8259 | The JavaScript Object Notation (JSON) Data Interchange Format | RFC 8259 | Strict parsing of a DPoP proof's header and payload | `protocol.StrictJsonScan` (in `DpopProofInput.kt`) |
 | RFC 8785 | JSON Canonicalization Scheme (JCS) | RFC 8785 | The signed bytes of an organization policy | `policy.CanonicalJson`, `policy.PolicyEnvelope` |
 | RFC 3339 | Date and Time on the Internet: Timestamps | RFC 3339 | Times in sync, password entries and policies | `crypto.SyncCodec`, `usb.PasswordStoreMethods`, `policy.PolicyPayload` |
+| ISO 8601 | Date and time: Representations for information interchange | Not pinned in the code | Timestamps of media signatures | Platform `Instant`, called by `media.CoSignPayload` and `media.MediaSigningService` |
 | RFC 4180 | Common Format and MIME Type for Comma-Separated Values (CSV) Files | RFC 4180 | Audit log export | `audit.AuditCsv` |
 | Exif | Exchangeable image file format for digital still cameras: Exif | Not pinned in the code | Storing a signature in an image's `UserComment` tag | AndroidX ExifInterface, called by `media.XmpMetadataHelper` |
 
@@ -104,6 +110,8 @@ the Revision column until a change says otherwise.
 | RFC 8017 | updated | RFC 8017; 2 technical errata | EID 5154: missing SHA-224 identifier; EID 5111: wording |
 | RFC 5208 | superseded | RFC 5958, August 2010 | One key package format with version 2, which can carry the public key |
 | RFC 5280 | updated | RFC 5280 + RFC 6818, 8398, 8399, 9549, 9598, 9608, 9618, 9925, 10007; 5 technical errata | RFC 10007 (June 2026): CRL validation must check cRLSign in the issuer keyUsage; RFC 9608: noRevAvail; RFC 9618: policy validation algorithm; RFC 9549, 9598: internationalized names; RFC 9925: unsigned certificates; EID 9259: a failed step 6.1.5(f) terminates with failure; EID 6414: digitalSignature and/or the others |
+| RFC 3161 | updated | RFC 3161 + RFC 5816 | RFC 5816 (March 2010): a time-stamp token may identify its signing certificate with a hash other than SHA-1 |
+| RFC 2253 | superseded | RFC 4514, June 2006 | Revised text form of distinguished names for the current LDAP specification |
 | RFC 2986 | updated | RFC 2986 + RFC 5967; 0 technical errata | RFC 5967 adds only the media type |
 | RFC 7468 | updated | RFC 7468; 1 technical errata | EID 4508: BEGIN and END are case-sensitive |
 | RFC 4253 | updated | RFC 4253 + RFC 6668, 8268, 8308, 8332, 8709, 8758, 9142; 1 technical errata | RFC 8332: RSA with SHA-256/512 signatures; RFC 9142: key-exchange status; RFC 8758: RC4 deprecated; EID 4533: reserved field handling |
