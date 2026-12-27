@@ -771,7 +771,7 @@ class DesktopKeyShare(
     }
 
     /** One export entry for [entity]'s public key, sent to [peer]; failed when [error] is given. */
-    private fun auditExport(entity: KeyEntity, peer: String, error: String?) {
+    private fun auditExport(entity: KeyEntity, peer: String?, error: String?) {
         if (!AuditLogger.isInitialized()) return
         AuditLogger.logKeyExported(
             keyId = entity.keyId,
