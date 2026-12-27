@@ -90,7 +90,7 @@ class DeviceDetailFlowTest {
     @After
     fun tearDown() {
         repository.removeDevice(DEVICE_KEY_HEX)
-        EnrolledDeviceRepository(ApplicationProvider.getApplicationContext()).removeDevice(DEVICE_KEY_HEX)
+        EnrolledDeviceRepository(ApplicationProvider.getApplicationContext<Context>()).removeDevice(DEVICE_KEY_HEX)
     }
 
     // -----------------------------------------------------------------
@@ -332,9 +332,9 @@ class DeviceDetailFlowTest {
 
     /**
      * With no BLE address stored and no desktop session, re-attestation of an
-     * enrolled desktop cannot proceed on its own, so the screen explains what to do instead. Both
-     * branches of that fallback (service bound or not) raise the same titled
-     * dialog, which is what this asserts.
+     * enrolled desktop cannot proceed on its own, so the screen explains what
+     * to do instead. Both branches of that fallback (service bound or not)
+     * raise the same titled dialog, which is what this asserts.
      */
     @Test
     fun reattest_explainsHowToCompleteItWhenNoSessionIsAvailable() {
@@ -370,7 +370,7 @@ class DeviceDetailFlowTest {
      */
     private fun storeEnrollment() {
         storeIdevid(notAfter = System.currentTimeMillis() + ONE_DAY_MS)
-        EnrolledDeviceRepository(ApplicationProvider.getApplicationContext()).enroll(
+        EnrolledDeviceRepository(ApplicationProvider.getApplicationContext<Context>()).enroll(
             EnrolledDevice(
                 deviceId = DEVICE_KEY_HEX,
                 publicKeyHex = DEVICE_KEY_HEX,
