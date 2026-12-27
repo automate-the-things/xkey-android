@@ -62,7 +62,6 @@ import com.automatethethings.xkey.ca.AndroidCA
 import com.automatethethings.xkey.ca.CertificateDao
 import com.automatethethings.xkey.ca.commonNameOf
 import com.automatethethings.xkey.settings.BootstrapMethod
-import com.automatethethings.xkey.settings.BootstrapSettingsData
 import com.automatethethings.xkey.settings.BootstrapSettingsRepository
 import com.automatethethings.xkey.storage.XKeyDatabase
 import com.automatethethings.xkey.truststore.CABundleFetchException
@@ -1079,41 +1078,31 @@ class TrustStoreActivity : AppCompatActivity() {
                     else -> BootstrapMethod.DANE
                 }
 
-                // Build settings from dialog inputs
-                var settings = BootstrapSettingsData().deriveFromUrl(url)
-                settings = when (selectedMethod) {
-                    BootstrapMethod.DANE -> settings.copy(
-                        daneEnabled = true,
-                        noiseEnabled = false,
-                        spkiEnabled = false,
-                        directEnabled = false
-                    )
-                    BootstrapMethod.NOISE -> settings.copy(
-                        daneEnabled = false,
-                        noiseEnabled = true,
-                        spkiEnabled = false,
-                        directEnabled = false,
-                        noiseServerStaticKey = noiseKeyInput.text.toString().trim()
-                    )
-                    BootstrapMethod.SPKI -> settings.copy(
-                        daneEnabled = false,
-                        noiseEnabled = false,
-                        spkiEnabled = true,
-                        directEnabled = false,
-                        spkiPinSha256 = spkiPinInput.text.toString().trim()
-                    )
-                    BootstrapMethod.DIRECT -> settings.copy(
-                        daneEnabled = false,
-                        noiseEnabled = false,
-                        spkiEnabled = false,
-                        directEnabled = true
-                    )
-                }
+                val noiseKey = noiseKeyInput.text.toString().trim()
+                val spkiPin = spkiPinInput.text.toString().trim()
 
                 bootstrapProgress.visibility = View.VISIBLE
 
                 lifecycleScope.launch {
                     try {
+                        // Read only: this one import must not change the stored settings.
+                        val settings = bootstrapDialogSettings(
+                            stored = bootstrapSettingsRepository.getSettings(),
+                            url = url,
+                            method = selectedMethod,
+                            noiseKey = noiseKey,
+                            spkiPin = spkiPin
+                        )
+                        if (settings == null) {
+                            bootstrapProgress.visibility = View.GONE
+                            Snackbar.make(
+                                rootLayout,
+                                getString(R.string.bootstrap_ca_url_refused),
+                                Snackbar.LENGTH_LONG
+                            ).show()
+                            return@launch
+                        }
+
                         val client = BootstrapClient(settings)
                         val result = client.fetchWithMethod(selectedMethod)
 
