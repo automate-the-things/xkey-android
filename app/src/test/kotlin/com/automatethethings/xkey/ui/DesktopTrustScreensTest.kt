@@ -38,6 +38,7 @@ import com.automatethethings.xkey.settings.TrustedComputingPolicy
 import com.automatethethings.xkey.storage.XKeyDatabase
 import com.automatethethings.xkey.testing.MainLooperWait
 import com.automatethethings.xkey.testing.ReleaseMocks
+import com.google.android.material.snackbar.Snackbar
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
@@ -64,6 +65,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import java.lang.ref.WeakReference
 import java.text.DateFormat
 import java.util.Date
 
@@ -313,6 +315,47 @@ class DesktopTrustScreensTest {
         assertEquals(
             "${failed}method not supported", outcomeWithoutSuccess(textsAfterReattest(serviceAnswering(result)))
         )
+    }
+
+    /** Asks for garbage collections until one has cleared a weak reference, 20 times at most. */
+    private fun collectGarbage() {
+        val collected = WeakReference(Any())
+        repeat(20) {
+            System.gc()
+            if (collected.get() == null) return
+            Thread.sleep(50)
+        }
+        fail("no garbage collection cleared a weak reference")
+    }
+
+    /** The SnackbarManager holds a waiting Snackbar only weakly. */
+    @Test
+    fun `an outcome that waits behind another message is shown after a garbage collection`() {
+        onLoadedDetail { activity ->
+            val root = activity.window.decorView
+            val inProgress = Snackbar.make(
+                activity.findViewById(android.R.id.content),
+                R.string.device_reattest_in_progress,
+                Snackbar.LENGTH_INDEFINITE
+            )
+            inProgress.show()
+            assertTrue("a message is on the screen", MainLooperWait.holds { inProgress.view.isShown })
+
+            inProgress.dismiss()
+            activity.showDesktopCheckResult(AttestationHelper.AttestationResult.Failure("no answer"))
+            assertTrue("the outcome waits behind the message", inProgress.isShown)
+            // Work posted while the outcome was built still reaches it; one
+            // looper step at a time gets past that, before the message is gone.
+            var steps = 0
+            while (inProgress.isShown && steps++ < 100) {
+                collectGarbage()
+                shadowOf(Looper.getMainLooper()).runOneTask()
+            }
+            assertFalse("the message has left the screen", inProgress.isShown)
+
+            val told = MainLooperWait.holds { "${failed}no answer" in shownLabels(root).texts() }
+            assertTrue("the outcome is shown; shown: ${shownLabels(root).texts()}", told)
+        }
     }
 
     /** A result that comes back while the screen is closing. */
