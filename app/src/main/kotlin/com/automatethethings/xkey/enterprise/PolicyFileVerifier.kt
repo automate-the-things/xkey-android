@@ -33,7 +33,7 @@ enum class RefusalReason {
     /** Not a policy file, a payload the phone cannot read or enforce, or a bad `next_so_key_spki`. */
     BAD_FORMAT,
 
-    /** The file's `alg` is not ES256. */
+    /** The file's `alg` is not the one algorithm the chosen key signs with, see [PolicySignature.algOfKey]. */
     BAD_ALG,
 
     /** The signature does not verify under the chosen key. */
@@ -122,9 +122,12 @@ object PolicyFileVerifier {
      * (its `next_so_key_spki`). With neither (first import), the key is
      * [offeredKey].
      *
-     * The chosen key decides the algorithm. The file's `alg` must agree with
-     * it, but never chooses a check. Then `kid` must name that key and the
-     * signature must verify over the file's bytes as delivered.
+     * The chosen key alone decides the algorithm: ES256 for a P-256 key,
+     * ML-DSA-65-ES384 for a composite key of ML-DSA-65 and P-384. The file's
+     * `alg` must be that one, but never chooses a check. Then `kid` must name
+     * that key and the signature, both parts of a composite one, must verify
+     * over the file's bytes as delivered. The key a policy names as the next
+     * one may be of either type, whichever type signed the policy.
      *
      * Only after the signature verifies is the payload read as JSON, so an
      * unsigned file never reaches the JSON reader with its payload. A payload
@@ -164,9 +167,10 @@ object PolicyFileVerifier {
             offeredKey == null -> return VerifyResult.Refused(RefusalReason.NO_KEY)
             else -> PinnedKey(offeredKey)
         }
-        // Every accepted key is P-256, which signs ES256 only. A key of any
-        // other type fails the signature check below.
-        if (file.alg != PolicyFile.ALG_ES256) return VerifyResult.Refused(RefusalReason.BAD_ALG)
+        // A key of no accepted type accepts no algorithm at all: its file is
+        // held to ES256 here and fails the signature check below.
+        val acceptedAlg = PolicySignature.algOfKey(key.spkiDer) ?: PolicyFile.ALG_ES256
+        if (file.alg != acceptedAlg) return VerifyResult.Refused(RefusalReason.BAD_ALG)
         if (file.kid != key.keyId) return VerifyResult.Refused(RefusalReason.WRONG_KEY)
         if (!PolicySignature.verify(file.signedBytes(), file.signature, key.spkiDer)) {
             return VerifyResult.Refused(RefusalReason.BAD_SIGNATURE)
@@ -185,7 +189,7 @@ object PolicyFileVerifier {
             return VerifyResult.Refused(RefusalReason.BAD_FORMAT)
         }
         val next = policy.nextSoKeySpki
-        if (next != null && !PolicySignature.isP256Spki(next)) {
+        if (next != null && PolicySignature.algOfKey(next) == null) {
             return VerifyResult.Refused(RefusalReason.BAD_FORMAT, policy.policySerial)
         }
         val replacedPin = pin?.takeIf { managedPin != null && it.keyId != key.keyId }
