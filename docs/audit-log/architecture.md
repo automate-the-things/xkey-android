@@ -26,13 +26,16 @@ reaches the keystore writes one `KEY_ATTESTED` entry with the key id, label,
 type (`unknown` for a key with no stored row), the duration and, on success,
 the attestation security level. The entry is a failed one when the keystore throws, returns
 no certificate chain (the reply is then `ATTESTATION_FAILED`) or returns a
-chain that cannot be read. A request refused before the keystore is asked
+chain that cannot be read, and when the request's nonce is not valid Base64.
+Any other request refused before the keystore is asked
 (missing parameters, a stale device attestation, a refused user-presence
 check) records none.
 
 Key-use requests write one entry per successful operation, naming the key,
 the requesting device and the duration; the output and the inputs (data,
-MAC, shared secret, peer key) are never logged:
+MAC, shared secret, peer key) are never logged. The entry is written before the
+last check that releases the output, so it stays when that check refuses the
+request (the key was deleted or replaced while the prompt was shown):
 
 | Request | Operation type | Writer |
 |---------|----------------|--------|
