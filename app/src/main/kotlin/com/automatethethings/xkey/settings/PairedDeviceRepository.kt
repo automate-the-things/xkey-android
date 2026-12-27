@@ -58,6 +58,8 @@ data class PairedDeviceData(
     val requireAttestationForKeyUse: Boolean = false,
     val requireAttestationForKeyAttestation: Boolean = true,
     val attestationGracePeriodMinutes: Int = 5,  // Default 5 minutes
+    // A new check at every operation the two requirements above cover; the minutes then do not apply
+    val freshCheckForEveryOperation: Boolean = false,
     // Connection tracking
     val lastConnectedAt: Long? = null,
     val connectionCount: Long = 0,
@@ -104,6 +106,7 @@ data class PairedDeviceData(
             put("requireAttestationForKeyUse", requireAttestationForKeyUse)
             put("requireAttestationForKeyAttestation", requireAttestationForKeyAttestation)
             put("attestationGracePeriodMinutes", attestationGracePeriodMinutes)
+            put("freshCheckForEveryOperation", freshCheckForEveryOperation)
             lastConnectedAt?.let { put("lastConnectedAt", it) }
             put("connectionCount", connectionCount)
             // IDevID certificate fields
@@ -145,6 +148,7 @@ data class PairedDeviceData(
         if (requireAttestationForKeyUse != other.requireAttestationForKeyUse) return false
         if (requireAttestationForKeyAttestation != other.requireAttestationForKeyAttestation) return false
         if (attestationGracePeriodMinutes != other.attestationGracePeriodMinutes) return false
+        if (freshCheckForEveryOperation != other.freshCheckForEveryOperation) return false
         if (lastConnectedAt != other.lastConnectedAt) return false
         if (connectionCount != other.connectionCount) return false
         if (idevidCertificateDER != null) {
@@ -182,6 +186,7 @@ data class PairedDeviceData(
         result = 31 * result + requireAttestationForKeyUse.hashCode()
         result = 31 * result + requireAttestationForKeyAttestation.hashCode()
         result = 31 * result + attestationGracePeriodMinutes
+        result = 31 * result + freshCheckForEveryOperation.hashCode()
         result = 31 * result + (lastConnectedAt?.hashCode() ?: 0)
         result = 31 * result + connectionCount.hashCode()
         result = 31 * result + (idevidCertificateDER?.contentHashCode() ?: 0)
@@ -249,6 +254,7 @@ data class PairedDeviceData(
                 requireAttestationForKeyUse = obj.optBoolean("requireAttestationForKeyUse", false),
                 requireAttestationForKeyAttestation = obj.optBoolean("requireAttestationForKeyAttestation", true),
                 attestationGracePeriodMinutes = obj.optInt("attestationGracePeriodMinutes", 5),
+                freshCheckForEveryOperation = obj.optBoolean("freshCheckForEveryOperation", false),
                 lastConnectedAt = if (obj.has("lastConnectedAt")) obj.getLong("lastConnectedAt") else null,
                 connectionCount = obj.optLong("connectionCount", 0),
                 idevidCertificateDER = certDer,
@@ -443,7 +449,8 @@ class PairedDeviceRepository internal constructor(private val prefs: SharedPrefe
         publicKeyHex: String,
         requireAttestationForKeyUse: Boolean,
         requireAttestationForKeyAttestation: Boolean,
-        attestationGracePeriodMinutes: Int
+        attestationGracePeriodMinutes: Int,
+        freshCheckForEveryOperation: Boolean = false
     ) = synchronized(storeLock) {
         val devices = storedDevices().toMutableList()
         val idx = devices.indexOfFirst { it.publicKeyHex == publicKeyHex }
@@ -451,7 +458,8 @@ class PairedDeviceRepository internal constructor(private val prefs: SharedPrefe
             devices[idx] = devices[idx].copy(
                 requireAttestationForKeyUse = requireAttestationForKeyUse,
                 requireAttestationForKeyAttestation = requireAttestationForKeyAttestation,
-                attestationGracePeriodMinutes = attestationGracePeriodMinutes
+                attestationGracePeriodMinutes = attestationGracePeriodMinutes,
+                freshCheckForEveryOperation = freshCheckForEveryOperation
             )
             saveDevices(devices)
         }
