@@ -343,6 +343,9 @@ class FileOperationActivity : AppCompatActivity() {
         // 6. Result card
         contentLayout.addView(buildResultCard(dp))
 
+        // Above the cards, until the user dismisses it
+        FormatChangeNotice(this).showIn(contentLayout)
+
         scrollView.addView(contentLayout)
         rootLayout.addView(scrollView)
 

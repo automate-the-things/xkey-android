@@ -361,6 +361,8 @@ class SettingsActivity : AppCompatActivity() {
         detachFromParent(binding.cardSecurityInfo)
         detachFromParent(binding.cardCredentialProvider)
 
+        FormatChangeNotice(this).showIn(rootLinearLayout)
+
         // Build all section cards
         buildAuthPasskeysSection(rootLinearLayout)
         buildCertificateAuthoritySection(rootLinearLayout)
