@@ -70,6 +70,12 @@ class QrScannerChokePointTest {
     }
 
     @Test
+    fun onlyTheScannerScreenCollectsASetOfCodes() {
+        assertEquals(setOf("QrScannerActivity.kt"), filesContaining("PolicyQrSet()"))
+        assertEquals(setOf("QrScannerActivity.kt"), filesContaining("joinSet = "))
+    }
+
+    @Test
     fun theScannerDecodesOnlyThroughTheFrameDecoder() {
         assertEquals(setOf("QrFrameDecoder.kt"), filesContaining("QRCodeReader("))
         // A Google scanner library sends diagnostics and brings permissions of its own.
