@@ -26,8 +26,9 @@ class PolicyEnvelopeVerifierTest {
         managedPin: ByteArray? = null,
         offeredKey: ByteArray? = null,
         storedSerial: Long? = null,
+        storedOrgId: String? = null,
         at: Instant = now,
-    ): VerifyResult = PolicyEnvelopeVerifier.verify(bytes, pin, managedPin, offeredKey, storedSerial, at)
+    ): VerifyResult = PolicyEnvelopeVerifier.verify(bytes, pin, managedPin, offeredKey, storedSerial, storedOrgId, at)
 
     private fun refusal(result: VerifyResult): RefusalReason? = (result as? VerifyResult.Refused)?.reason
 
@@ -301,6 +302,111 @@ class PolicyEnvelopeVerifierTest {
         assertEquals(RefusalReason.LOW_SERIAL, refusal(verify(sign(payload(4), soKey), storedSerial = 5)))
         assertEquals(4L, (verify(sign(payload(4), soKey), storedSerial = 5) as VerifyResult.Refused).serial)
         accepted(verify(sign(payload(6), soKey), storedSerial = 5))
+    }
+
+    @Test
+    fun `a policy of another organization is refused`() {
+        val other = sign(payload(6, orgId = "example.net"), soKey)
+
+        assertEquals(
+            VerifyResult.Refused(RefusalReason.WRONG_ORG, 6),
+            verify(other, storedSerial = 5, storedOrgId = "example.org"),
+        )
+        accepted(verify(other, storedSerial = 5, storedOrgId = "example.net"))
+    }
+
+    @Test
+    fun `the organization ids are compared as exact characters`() {
+        // Another letter case, surrounding blanks, and the two Unicode forms of one accented letter.
+        val pairs = listOf(
+            "example.org" to "Example.org",
+            "example.org" to "EXAMPLE.ORG",
+            "example.org" to " example.org",
+            "example.org" to "example.org ",
+            "café" to "café",
+        )
+        for ((stored, delivered) in pairs) {
+            val bytes = sign(payload(6, orgId = delivered), soKey)
+
+            assertEquals(delivered, RefusalReason.WRONG_ORG, refusal(verify(bytes, storedSerial = 5, storedOrgId = stored)))
+            accepted(verify(bytes, storedSerial = 5, storedOrgId = delivered))
+        }
+    }
+
+    @Test
+    fun `the organization is checked after the next key and before the serial and the times`() {
+        val p384 = PolicyTestSigner.keyPair("secp384r1")
+        val ended = "2026-05-01T00:00:00Z"
+        val cases = listOf(
+            sign(payload(5, orgId = "example.net"), soKey) to RefusalReason.WRONG_ORG,
+            sign(payload(4, orgId = "example.net"), soKey) to RefusalReason.WRONG_ORG,
+            sign(payload(6, expires = ended, orgId = "example.net"), soKey) to RefusalReason.WRONG_ORG,
+            sign(payload(6, next = spki(p384), orgId = "example.net"), soKey) to RefusalReason.BAD_FORMAT,
+            sign(payload(6, orgId = "example.net"), otherKey, kidKey = soKey) to RefusalReason.BAD_SIGNATURE,
+            sign(payload(6, orgId = "example.net"), otherKey) to RefusalReason.WRONG_KEY,
+        )
+        for ((index, case) in cases.withIndex()) {
+            val (bytes, reason) = case
+
+            assertEquals("case $index", reason, refusal(verify(bytes, storedSerial = 5, storedOrgId = "example.org")))
+        }
+    }
+
+    @Test
+    fun `a first import takes any organization`() {
+        val bytes = sign(payload(1, orgId = "example.net"), soKey)
+
+        assertEquals("example.net", accepted(verify(bytes, pin = null, offeredKey = spki(soKey))).policy.orgId)
+        accepted(verify(bytes, pin = null, managedPin = pinOf(soKey), offeredKey = spki(soKey)))
+    }
+
+    @Test
+    fun `a rotation of the key must carry the stored organization`() {
+        val other = sign(payload(6, next = spki(nextKey), orgId = "example.net"), soKey)
+        val same = sign(payload(6, next = spki(nextKey)), soKey)
+
+        assertEquals(RefusalReason.WRONG_ORG, refusal(verify(other, storedSerial = 5, storedOrgId = "example.org")))
+        val newPin = accepted(verify(same, storedSerial = 5, storedOrgId = "example.org")).rotatedTo
+
+        val after = sign(payload(7, orgId = "example.net"), nextKey)
+        assertEquals(
+            RefusalReason.WRONG_ORG,
+            refusal(verify(after, pin = newPin, storedSerial = 6, storedOrgId = "example.org")),
+        )
+    }
+
+    @Test
+    fun `only a managed pin that replaces the stored key lifts the organization check`() {
+        val replacing = sign(payload(6, orgId = "example.net"), otherKey)
+        val result = accepted(
+            verify(
+                replacing,
+                managedPin = pinOf(otherKey),
+                offeredKey = spki(otherKey),
+                storedSerial = 5,
+                storedOrgId = "example.org",
+            )
+        )
+        assertEquals("example.net", result.policy.orgId)
+        assertEquals(soPin, result.replacedPin)
+
+        // The managed pin names the stored key: whether or not a key is offered, the id is checked.
+        val sameKey = sign(payload(6, orgId = "example.net"), soKey)
+        for (offered in listOf(null, spki(soKey), spki(otherKey))) {
+            val refused = verify(
+                sameKey,
+                managedPin = pinOf(soKey),
+                offeredKey = offered,
+                storedSerial = 5,
+                storedOrgId = "example.org",
+            )
+            assertEquals(RefusalReason.WRONG_ORG, refusal(refused))
+        }
+    }
+
+    @Test
+    fun `a policy of another organization does not pass later`() {
+        assertFalse(RefusalReason.WRONG_ORG.mayPassLater)
     }
 
     @Test
