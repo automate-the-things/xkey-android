@@ -98,6 +98,45 @@ class CborDecoderBoundsTest {
         refused(0xA2, 0x01, 0x02, 0x03)
     }
 
+    // --- one item at an offset ---
+
+    @Test
+    fun `an item at an offset is read up to its own end`() {
+        // 0xFF belongs to no item; then {1: h'02'}, then "a", then 0x18 alone.
+        val bytes = b(0xFF, 0xA1, 0x01, 0x41, 0x02, 0x61, 0x61, 0x18)
+        val map = CborDecoder.decodeAt(bytes, 1)
+        assertEquals(5, map.end)
+        assertArrayEquals(b(0x02), (map.value as Map<*, *>)[1L] as ByteArray)
+        val text = CborDecoder.decodeAt(bytes, map.end)
+        assertEquals("a", text.value)
+        assertEquals(7, text.end)
+    }
+
+    @Test
+    fun `an item at the end of the input ends at its size`() {
+        val item = CborDecoder.decodeAt(b(0x00, 0xF6), 1)
+        assertNull(item.value)
+        assertEquals(2, item.end)
+    }
+
+    @Test
+    fun `a malformed item at an offset is refused`() {
+        fun refusedAt(offset: Int, vararg values: Int) {
+            val thrown = runCatching { CborDecoder.decodeAt(b(*values), offset) }.exceptionOrNull()
+            assertTrue("offset $offset: $thrown", thrown is CborDecodingException)
+        }
+        refusedAt(1, 0x00, 0x43, 0x01, 0x02)
+        refusedAt(1, 0x00, 0xA1, 0x01)
+        refusedAt(1, 0x00, 0x5F, 0x41, 0x01, 0xFF)
+        refusedAt(1, 0x00, *IntArray(CborDecoder.MAX_DEPTH + 1) { 0x81 }, 0x00)
+        refusedAt(0)
+        refusedAt(1, 0x00)
+        refusedAt(2, 0x00)
+        refusedAt(Int.MAX_VALUE, 0x00)
+        refusedAt(-1, 0x00)
+        refusedAt(Int.MIN_VALUE, 0x00)
+    }
+
     // --- declared lengths beyond the input ---
 
     @Test(timeout = 5_000)
