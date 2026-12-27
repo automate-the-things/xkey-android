@@ -481,10 +481,13 @@ class PasswordVault internal constructor(
      * recovery is stored succeeds even if the counter cannot be cleared.
      *
      * @throws PasswordStoreLockedException if the vault is not bound.
-     * @throws VaultCredentialInvalidException if the credential cannot be enrolled.
+     * @throws VaultCredentialInvalidException if the credential cannot be
+     *   enrolled, or [code] is not 32 base32 digits once
+     *   [VaultRecoveryCode.normalize] has read it. No key is derived and
+     *   nothing is counted.
      * @throws VaultRecoveryFactorException if it names the recovery factor.
      * @throws VaultNotInitializedException if no factor is enrolled.
-     * @throws VaultUnlockLockedOutException if the lockout has not ended. The code is not checked.
+     * @throws VaultUnlockLockedOutException if the lockout has not ended. The code is not tried.
      * @throws VaultCredentialRejectedException if [code] is not the vault's. The failure is counted.
      * @throws VaultKeyExistsException if the credential's key is enrolled.
      * @throws PasswordVaultFactorsUnreadableException if the factors or the
@@ -495,20 +498,35 @@ class PasswordVault internal constructor(
      */
     suspend fun recover(code: CharArray, credential: PasswordVaultCredential): VaultEnrollment = serialised { owner ->
         val fingerprint = requireEnrollable(credential)
+        val secret = VaultRecoveryCode.normalize(code)
+        try {
+            if (!VaultRecoveryCode.isWellFormed(secret)) {
+                throw VaultCredentialInvalidException(
+                    "the recovery code is not ${VaultRecoveryCode.CODE_DIGITS} base32 digits"
+                )
+            }
+            recoverWith(owner, secret, credential, fingerprint)
+        } finally {
+            secret.fill(0)
+        }
+    }
+
+    /** [recover] with the code's well-formed [secret], which stays the caller's to zero. */
+    private suspend fun recoverWith(
+        owner: Owner,
+        secret: ByteArray,
+        credential: PasswordVaultCredential,
+        fingerprint: String?
+    ): VaultEnrollment {
         val records = owner.keyring.list()
         if (records.none { it.unlocks }) throw VaultNotInitializedException()
         val recoveries = records.filterNot { it.unlocks }
         var used: VaultFactorRecord? = null
-        attempt(
+        return attempt(
             owner,
             evaluate = {
-                val secret = VaultRecoveryCode.normalize(code)
-                try {
-                    firstOpened(recoveries) { record ->
-                        owner.keyring.unwrapRecovery(record, secret).also { used = record }
-                    }
-                } finally {
-                    secret.fill(0)
+                firstOpened(recoveries) { record ->
+                    owner.keyring.unwrapRecovery(record, secret).also { used = record }
                 }
             },
             accepted = { dek, clear ->
