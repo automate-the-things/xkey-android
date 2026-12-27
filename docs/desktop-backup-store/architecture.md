@@ -1,6 +1,6 @@
 # Desktop backup store architecture
 
-> **Status: REFERENCE** · Scope: how the phone stores and returns a paired desktop's encrypted backups · Last verified: 2026-12-23
+> **Status: REFERENCE** · Scope: how the phone stores and returns a paired desktop's encrypted backups · Last verified: 2026-12-27
 > How xKey holds a paired desktop's encrypted backups and hands them back.
 
 ## Summary
@@ -53,7 +53,8 @@ generates the id; the `label` is only echoed in the message.
   `local.createBackup`, even when the policy allows requests while locked. See
   [app-lock](../app-lock/architecture.md).
 - When trusted computing requires enrollment, both methods are refused to a
-  desktop that has not completed it.
+  desktop that has not completed it. They are also refused when the trusted
+  computing settings cannot be read.
 - `local.createBackup` is refused when the enterprise policy sets
   `phone_allow_desktop_backup` to false or cannot be read. `BackupStore.store`
   makes the same check itself and throws `PolicyLockedException`, for callers
@@ -79,7 +80,8 @@ log.
 A failed call (missing or invalid `backup_data`, no backup stored, an unknown
 id, an unreadable or cut-short record) writes neither entry. A call answered
 `OPERATION_DENIED` writes one `POLICY_DENIED` entry, unless its connection
-authenticated no peer. Backups `XKeyGattService` stores directly write no
+authenticated no peer. A call refused for a missing enrollment writes one failed
+`DEVICE_ATTESTED` entry. Backups `XKeyGattService` stores directly write no
 `BACKUP_CREATED` entry; a policy refusal there writes a `POLICY_DENIED` entry.
 
 ## Backup ids
@@ -186,7 +188,7 @@ sequenceDiagram
 |-----------|--------|
 | Either method while the app is sealed | `ErrorCodes.OPERATION_DENIED`, "App is sealed" |
 | `local.createBackup` while the app is locked | `ErrorCodes.OPERATION_DENIED`, "phone app is locked" |
-| Either method from a desktop that has not completed a required enrollment | `ErrorCodes.DEVICE_ATTESTATION_REQUIRED`, "Desktop has not completed trusted computing enrollment" |
+| Either method from a desktop that has not completed a required enrollment, or while the trusted computing settings cannot be read | `ErrorCodes.DEVICE_ATTESTATION_REQUIRED`, "Desktop has not completed trusted computing enrollment" |
 | `local.createBackup` when the policy forbids desktop backups | `ErrorCodes.OPERATION_DENIED`, "enterprise policy does not allow desktop backup" |
 | `local.createBackup` when the policy cannot be read | `ErrorCodes.OPERATION_DENIED`, "enterprise policy unreadable: desktop backup refused" |
 | `local.createBackup` with no params | `ErrorCodes.INVALID_PARAMS`, "Missing params" |
