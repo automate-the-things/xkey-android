@@ -18,6 +18,7 @@ import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Bundle
+import android.widget.TextView
 import androidx.activity.result.ActivityResult
 import androidx.annotation.VisibleForTesting
 import androidx.activity.result.contract.ActivityResultContracts
@@ -26,6 +27,8 @@ import androidx.camera.view.PreviewView
 import androidx.core.content.ContextCompat
 import com.automatethethings.xkey.R
 import com.automatethethings.xkey.policy.PolicyFile
+import com.automatethethings.xkey.qr.DecodedQrCode
+import com.automatethethings.xkey.qr.PolicyQrSet
 import com.automatethethings.xkey.qr.QrCodeScannerHelper
 import com.google.android.material.snackbar.Snackbar
 import org.json.JSONException
@@ -85,7 +88,9 @@ class QrScannerActivity : AppCompatActivity() {
             lifecycleOwner = this,
             previewView = previewView,
             onResult = { value -> onQrScanned(value) },
-            frameSource = frameSourceForTest
+            frameSource = frameSourceForTest,
+            // Only a policy may be split over several codes.
+            joinSet = if (payloadKind == QrPayloadKind.POLICY) ::onSetCodeRead else null
         )
 
         scannerHelper.start()
@@ -100,6 +105,56 @@ class QrScannerActivity : AppCompatActivity() {
 
     private val payloadKind: QrPayloadKind by lazy {
         QrPayloadKind.fromExtra(intent?.getStringExtra(EXTRA_PAYLOAD_KIND))
+    }
+
+    /**
+     * The codes of a policy read so far. They live in this instance of the screen only:
+     * they are not saved, so closing or rotating the scanner drops them.
+     */
+    private val policySet = PolicyQrSet()
+
+    /** The last code of a set that was read. It stays in view for many frames. */
+    private var lastSetCode: DecodedQrCode? = null
+
+    /**
+     * Takes one code of a set, on the main thread. Returns the whole file when the set is
+     * complete and its parity fits, else null: the camera keeps reading.
+     */
+    private fun onSetCodeRead(part: String, place: DecodedQrCode.PlaceInSet): String? {
+        val code = DecodedQrCode(part, place)
+        if (code == lastSetCode) return null
+        lastSetCode = code
+        return when (val answer = policySet.add(place.position, place.count, place.parity, part)) {
+            is PolicyQrSet.Answer.Added -> {
+                showSetProgress(getString(R.string.policy_qr_set_progress, answer.read, answer.total))
+                null
+            }
+            PolicyQrSet.Answer.AlreadyRead -> null
+            is PolicyQrSet.Answer.Refused -> {
+                onSetCodeRefused(answer.reason)
+                null
+            }
+            is PolicyQrSet.Answer.Complete -> {
+                showSetProgress("")
+                answer.text
+            }
+        }
+    }
+
+    private fun onSetCodeRefused(reason: PolicyQrSet.Refusal) {
+        val message = when (reason) {
+            PolicyQrSet.Refusal.BAD_POSITION, PolicyQrSet.Refusal.BAD_CONTENT -> R.string.policy_qr_set_bad_code
+            PolicyQrSet.Refusal.OTHER_SET, PolicyQrSet.Refusal.OTHER_CONTENT -> R.string.policy_qr_set_other_policy
+            PolicyQrSet.Refusal.WRONG_PARITY -> {
+                showSetProgress("")
+                R.string.policy_qr_set_wrong_parity
+            }
+        }
+        Snackbar.make(findViewById(R.id.snackbarAnchor), message, Snackbar.LENGTH_LONG).show()
+    }
+
+    private fun showSetProgress(text: String) {
+        findViewById<TextView>(R.id.textSetProgress).text = text
     }
 
     private fun onQrScanned(value: String) {
@@ -189,7 +244,7 @@ enum class QrPayloadKind {
     /** A co-sign request or response JSON object. */
     COSIGN,
 
-    /** A signed organization policy file, carried whole in one code. */
+    /** A signed organization policy file, whole in one code or split over a set of codes. */
     POLICY;
 
     companion object {
