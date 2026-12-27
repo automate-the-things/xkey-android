@@ -5,6 +5,8 @@ import com.automatethethings.xkey.audit.AuditLogger
 import com.automatethethings.xkey.crypto.KeystoreAeadCipher
 import com.automatethethings.xkey.policy.CanonicalJson
 import com.automatethethings.xkey.policy.JsonObject
+import com.automatethethings.xkey.policy.PolicyFile
+import com.automatethethings.xkey.policy.PolicyFormatException
 import com.automatethethings.xkey.policy.PolicyPayload
 import java.io.ByteArrayOutputStream
 import java.io.DataOutputStream
@@ -88,7 +90,7 @@ sealed interface ApplyResult {
     /** Nothing changed; [reason] says why. */
     data class Refused(val reason: RefusalReason) : ApplyResult
 
-    /** The bytes are the policy already in force: nothing written, nothing logged. */
+    /** The file is the policy already in force: nothing written, nothing logged. */
     data object Unchanged : ApplyResult
 }
 
@@ -126,7 +128,7 @@ class EnterprisePolicyStore(
         audit: PolicyAuditSink = PolicyAuditSink.Default,
     ) : this(File(context.filesDir, FILE_NAME), clock, audit)
 
-    /** What the sealed record holds. */
+    /** What the sealed record holds; [envelope] is the policy file without its line break. */
     private class Record(val pin: PinnedKey, val serial: Long, val envelope: ByteArray, val policy: PolicyPayload)
 
     private sealed interface Loaded {
@@ -156,14 +158,16 @@ class EnterprisePolicyStore(
      * Verifies [bytes] against the stored pin and serial at the clock's now
      * ([PolicyEnvelopeVerifier.verify]) and, when accepted, stores the new pin
      * (the policy's next key if it names one, else its signing key), its
-     * serial and [bytes] in one atomic write.
+     * serial and the file, without the line break at its end, in one atomic
+     * write.
      *
      * A [managedPin], when present, is authoritative and replaces a stored pin
      * that differs from it; without one, [offeredKey] counts only on first
-     * import (no stored pin). Bytes identical to the policy in force are [ApplyResult.Unchanged],
-     * with no write and no audit entry, so a carrier may deliver the same
-     * policy at every start. While the store is unreadable every apply is
-     * refused ([RefusalReason.STORE_UNREADABLE]) and nothing is written.
+     * import (no stored pin). The file already in force, with or without its
+     * line break, is [ApplyResult.Unchanged], with no write and no audit
+     * entry, so a carrier may deliver the same policy at every start. While
+     * the store is unreadable every apply is refused
+     * ([RefusalReason.STORE_UNREADABLE]) and nothing is written.
      *
      * Every store on the same file in this process shares one lock, and each
      * apply re-reads the record under it, so a store that loaded an older
@@ -185,7 +189,8 @@ class EnterprisePolicyStore(
             Loaded.Empty -> null
             is Loaded.Ok -> now.record
         }
-        if (current != null && current.envelope.contentEquals(bytes)) return ApplyResult.Unchanged
+        val stored = storedForm(bytes)
+        if (current != null && current.envelope.contentEquals(stored)) return ApplyResult.Unchanged
 
         val verified = PolicyEnvelopeVerifier.verify(
             bytes, current?.pin, managedPin, offeredKey, current?.serial, clock.instant()
@@ -195,7 +200,8 @@ class EnterprisePolicyStore(
             is VerifyResult.Accepted -> verified
         }
         val policy = accepted.policy
-        val record = Record(accepted.rotatedTo ?: accepted.key, policy.policySerial, bytes.copyOf(), policy)
+        // The verifier accepts only what has the form, so there is a stored form.
+        val record = Record(accepted.rotatedTo ?: accepted.key, policy.policySerial, checkNotNull(stored), policy)
         try {
             write(record)
         } catch (e: Exception) {
@@ -216,8 +222,8 @@ class EnterprisePolicyStore(
      * managed pin: the same verification against the stored pin and serial at
      * the clock's now, under the same lock. It writes nothing, changes no
      * state and audits nothing. [offeredKey] counts only when no pin is
-     * stored. Bytes identical to the policy in force are refused
-     * [RefusalReason.LOW_SERIAL], since their serial is not above its own.
+     * stored. The file already in force, with or without its line break, is
+     * refused [RefusalReason.LOW_SERIAL], since its serial is not above its own.
      */
     suspend fun previewPolicy(bytes: ByteArray, offeredKey: ByteArray?): PolicyPreview = mutex.withLock {
         val current = when (val now = loaded) {
@@ -225,7 +231,7 @@ class EnterprisePolicyStore(
             Loaded.Empty -> null
             is Loaded.Ok -> now.record
         }
-        if (current != null && current.envelope.contentEquals(bytes)) {
+        if (current != null && current.envelope.contentEquals(storedForm(bytes))) {
             return PolicyPreview.Refused(RefusalReason.LOW_SERIAL, current.serial)
         }
         when (val verified = PolicyEnvelopeVerifier.verify(bytes, current?.pin, null, offeredKey, current?.serial, clock.instant())) {
@@ -246,7 +252,7 @@ class EnterprisePolicyStore(
     }
 
     /**
-     * Reads the record. The stored envelope's signature is not checked again:
+     * Reads the record. The stored file's signature is not checked again:
      * after a rotation the pin is the next key, not the one that signed it,
      * and the GCM seal already covers the record's integrity.
      *
@@ -397,14 +403,14 @@ class EnterprisePolicyStore(
         private fun header(generation: Long, serial: Long): ByteArray =
             ByteBuffer.allocate(HEADER_BYTES).putLong(generation).putLong(serial).array()
 
-        /** The largest pin (an SPKI DER) and envelope a record holds. */
+        /** The largest pin (an SPKI DER) and policy file a record holds. */
         private const val MAX_PIN_BYTES = 1024
         private const val MAX_ENVELOPE_BYTES = 65536
 
         /** Starts every record and is the AAD of its seal: format version 1. */
         private val MAGIC = "XEP1".toByteArray(Charsets.US_ASCII)
 
-        /** `MAGIC | serial (8) | pin length (4) | pin | envelope length (4) | envelope`, big-endian. */
+        /** `MAGIC | serial (8) | pin length (4) | pin | file length (4) | policy file`, big-endian. */
         private fun encode(record: Record): ByteArray {
             val out = ByteArrayOutputStream()
             DataOutputStream(out).use { data ->
@@ -429,7 +435,7 @@ class EnterprisePolicyStore(
             val envelope = readBlock(buf, MAX_ENVELOPE_BYTES) ?: return null
             if (buf.hasRemaining() || serial <= 0) return null
             val policy = try {
-                PolicyPayload.from(storedEnvelopePayload(envelope) ?: return null)
+                PolicyPayload.from(CanonicalJson.parse(PolicyFile.read(envelope).payload) as? JsonObject ?: return null)
             } catch (e: Exception) {
                 return null
             }
@@ -438,15 +444,15 @@ class EnterprisePolicyStore(
         }
 
         /**
-         * The `payload` of a stored policy file: [stored] is one strict JSON
-         * object, in which `-0` is 0 ([CanonicalJson.parseStoredRecord]), whose
-         * `payload` member is an object, else this is null or throws. It reads
-         * only bytes from the store's own sealed record, whose signature was
-         * checked when it was accepted, and checks no signature; it is no way
-         * in for a delivered file.
+         * [bytes] as a record keeps them: the policy file without the line
+         * break at its end. Null when they have not the form of a policy file;
+         * the verifier refuses those.
          */
-        private fun storedEnvelopePayload(stored: ByteArray): JsonObject? =
-            (CanonicalJson.parseStoredRecord(stored) as? JsonObject)?.members?.get("payload") as? JsonObject
+        private fun storedForm(bytes: ByteArray): ByteArray? = try {
+            PolicyFile.read(bytes).text.toByteArray(Charsets.US_ASCII)
+        } catch (e: PolicyFormatException) {
+            null
+        }
 
         private fun readBlock(buf: ByteBuffer, max: Int): ByteArray? {
             if (buf.remaining() < Int.SIZE_BYTES) return null
