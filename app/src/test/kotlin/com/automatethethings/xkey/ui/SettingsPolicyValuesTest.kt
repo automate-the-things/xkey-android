@@ -54,6 +54,7 @@ import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -93,6 +94,9 @@ class SettingsPolicyValuesTest {
     private var serial = 0L
     private val audited: MutableList<AuditLogEntity> = Collections.synchronizedList(mutableListOf())
 
+    /** Holds the first store read of a test that needs the load to wait; [tearDown] releases it. */
+    private val firstRead = CompletableDeferred<Unit>()
+
     private lateinit var controller: ActivityController<SettingsActivity>
     private val activity get() = controller.get()
 
@@ -121,6 +125,9 @@ class SettingsPolicyValuesTest {
 
     @After
     fun tearDown() {
+        // First: a test that failed half way has not released the read, and
+        // the waits below would wait for it.
+        firstRead.complete(Unit)
         try {
             // The settings stores outlive a test: a read cut off here never
             // ends, and the next screen would wait for it.
@@ -133,10 +140,13 @@ class SettingsPolicyValuesTest {
             EnterprisePolicyStoreHolder.resetForTest()
             FakeAndroidKeyStore.clear()
             app.filesDir.resolve(EnterprisePolicyStore.FILE_NAME).delete()
-            storeUserValues(attestation = false, others = false)
-            EnterprisePolicyStoreHolder.resetForTest()
-            XKeyDatabase.closeAndClear()
-            FakeAndroidKeyStore.clear()
+            try {
+                storeUserValues(attestation = false, others = false)
+            } finally {
+                EnterprisePolicyStoreHolder.resetForTest()
+                XKeyDatabase.closeAndClear()
+                FakeAndroidKeyStore.clear()
+            }
         }
     }
 
@@ -228,7 +238,6 @@ class SettingsPolicyValuesTest {
     fun theInitialLoadDoesNotPutAnOlderValueBack() {
         // The load reads the USB settings first, then waits here.
         val reads = AtomicInteger()
-        val firstRead = CompletableDeferred<Unit>()
         useTrustedComputingStore(flow {
             if (reads.incrementAndGet() == 1) firstRead.await()
             emit(emptyPreferences())
@@ -287,15 +296,18 @@ class SettingsPolicyValuesTest {
         assertTrue("policy applied: $result", result is ApplyResult.Applied)
     }
 
+    /** Stores the user's values; fails after [STORE_LIMIT_MS] instead of waiting for ever on a store that is stuck. */
     private fun storeUserValues(attestation: Boolean, others: Boolean) = runBlocking {
-        TrustedComputingSettingsRepository(app).apply {
-            updateRequireTrustedIDevID(attestation)
-            updateRequireFullAttestation(attestation)
-            updateTrustNewDevices(others)
-        }
-        UsbHsmSettingsRepository(app).apply {
-            setNativeUsbEnabled(others)
-            setTcpHsmEnabled(others)
+        withTimeout(STORE_LIMIT_MS) {
+            TrustedComputingSettingsRepository(app).apply {
+                updateRequireTrustedIDevID(attestation)
+                updateRequireFullAttestation(attestation)
+                updateTrustNewDevices(others)
+            }
+            UsbHsmSettingsRepository(app).apply {
+                setNativeUsbEnabled(others)
+                setTcpHsmEnabled(others)
+            }
         }
     }
 
@@ -370,6 +382,9 @@ class SettingsPolicyValuesTest {
             .get(AuditLogger) as AtomicReference<T?>
 
     private companion object {
+        /** Far longer than the writes take on a busy host. */
+        const val STORE_LIMIT_MS = 60_000L
+
         /** A policy that decides all five switches. */
         const val DECIDING = "\"attestation_mode\":\"strict\",\"pairing_allow_unattestable_devices\":false," +
             "\"phone_allow_native_usb\":false,\"phone_allow_tcp_transport\":false"
