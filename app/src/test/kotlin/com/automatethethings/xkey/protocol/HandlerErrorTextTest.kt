@@ -633,6 +633,60 @@ class HandlerErrorTextTest {
         assertTrue("the exception was not logged: $loggedTexts", loggedCauses.any { it is CertificateException })
     }
 
+    // --- The source ---------------------------------------------------------
+
+    /**
+     * The behaviour tests above reach one failure per handler. This scan holds
+     * for every general catch in them, also one added later.
+     */
+    @Test
+    fun `no general catch of these handlers reads the text of its exception`() {
+        val source = handlerSource()
+        val offenders = FIXED_TEXT_HANDLERS.flatMap { name ->
+            val blocks = generalCatches(functionSource(source, name))
+            assertTrue("$name has no general catch; is the scan stale?", blocks.isNotEmpty())
+            blocks.filter { (caught, block) -> readsTextOf(caught).containsMatchIn(block) }.map { name }
+        }
+        assertTrue(
+            "these handlers read an exception's text in a general catch: $offenders. Answer a fixed " +
+                "sentence, and pass the exception itself to Log.e (a PIN handler logs its class name only).",
+            offenders.isEmpty()
+        )
+    }
+
+    private fun handlerSource(): String {
+        val path = "src/main/kotlin/com/automatethethings/xkey/protocol/Handler.kt"
+        val file = listOf(File(path), File("app/$path")).firstOrNull { it.isFile }
+            ?: error("$path not found from ${File(".").absolutePath}")
+        return file.readText()
+    }
+
+    /** The member function [name], up to the next member of the class or its comment. */
+    private fun functionSource(source: String, name: String): String {
+        val start = source.indexOf(" fun $name(")
+        assertTrue("$name is gone; is the scan stale?", start >= 0)
+        val end = NEXT_MEMBER.find(source, start)?.range?.first ?: source.length
+        return source.substring(start, end)
+    }
+
+    /** Each `catch` of [Exception] or [Throwable] in [function]: the caught name and the block. */
+    private fun generalCatches(function: String): List<Pair<String, String>> =
+        GENERAL_CATCH.findAll(function).map { match ->
+            var depth = 1
+            var end = match.range.last + 1
+            while (depth > 0) {
+                when (function[end++]) {
+                    '{' -> depth++
+                    '}' -> depth--
+                }
+            }
+            match.groupValues[1] to function.substring(match.range.last + 1, end - 1)
+        }.toList()
+
+    /** `e.message`, `e.localizedMessage`, `e.toString()`, `$e` and the like, for a caught `e`. */
+    private fun readsTextOf(caught: String) =
+        Regex("""\b$caught\??\.(message|localizedMessage|cause|toString|stackTraceToString)\b|\$$caught\b|\$\{$caught}""")
+
     // --- Helpers ------------------------------------------------------------
 
     /** The handler's answer to [method], as one arriving on [PEER]'s served connection. */
@@ -670,5 +724,32 @@ class HandlerErrorTextTest {
 
         /** The base64 form of "not a certificate". */
         const val NO_CERTIFICATE = "bm90IGEgY2VydGlmaWNhdGU="
+
+        val GENERAL_CATCH = Regex("""catch \((\w+): (?:Exception|Throwable)\) \{""")
+        val NEXT_MEMBER = Regex("""\n    (?:/\*\*|//|private |internal |suspend |fun |class |val )""")
+
+        /** The handlers that answer a fixed sentence for an exception they do not know. */
+        val FIXED_TEXT_HANDLERS = listOf(
+            "handleSyncTrustStore",
+            "auditedInboundSync",
+            "handleSyncStatus",
+            "handleCreateBackup",
+            "handleRestoreBackup",
+            "handleSharePublicKey",
+            "handleShareSymmetric",
+            "handleImportSharedKey",
+            "handleCosignRequest",
+            "handlePinVerify",
+            "handlePinSet",
+            "handlePinChange",
+            "handlePinResetLockout",
+            "handlePivListSlots",
+            "handlePivGenerateKey",
+            "handlePivImportCert",
+            "handlePivSign",
+            "handlePivGetCert",
+            "handleLocalSetKeyPolicy",
+            "handleLocalStoreDeviceCredential"
+        )
     }
 }
