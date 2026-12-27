@@ -283,10 +283,10 @@ com.automatethethings.xkey.piv.PivPublicKeyEncodingTest	0.488
 com.automatethethings.xkey.piv.PivSlotEntityTest	0.026
 com.automatethethings.xkey.piv.PivSlotReplaceFailureTest	13.887
 com.automatethethings.xkey.piv.PivSlotTest	0.019
-com.automatethethings.xkey.policy.CanonicalJsonTest	0.089
 com.automatethethings.xkey.policy.PolicyGoldenFixtureTest	0.015
 com.automatethethings.xkey.policy.PolicyPayloadTest	0.131
 com.automatethethings.xkey.policy.PolicySignatureTest	0.184
+com.automatethethings.xkey.policy.StrictJsonTest	0.089
 com.automatethethings.xkey.protocol.AnonymousRefusalCallerStateTest	0.253
 com.automatethethings.xkey.protocol.AppLockPolicyRequestTest	47.855
 com.automatethethings.xkey.protocol.AppLockedRequestTest	24.694
