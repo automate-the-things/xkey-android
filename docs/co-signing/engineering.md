@@ -89,14 +89,27 @@ request's `alg`. This matches how Sign in file operations signs and how
 
 ## Storing co-signatures
 
-All signatures live in the `signatures` array of the one
-`ContentAuthenticityData` block in the JPEG's EXIF `UserComment`
-(`XKEY_SIG:` followed by JSON). The owner's phone first checks that the block
-in the file still carries the request's content hash.
+All signatures of a photo live in the `signatures` array of one
+`ContentAuthenticityData`. It is in one of two places:
+
+| Place | When | How a co-signature is written |
+|-------|------|-------------------------------|
+| The JPEG's EXIF `UserComment` (`XKEY_SIG:` followed by JSON) | The photo has such a block | `XmpMetadataHelper.appendSignature` on the temporary copy, which is then written back over the photo |
+| `PrivateSignatureStore`, under the photo's content hash | The photo has no block, because the app may not write to it | `PrivateSignatureStore.put` replaces the entry through a temporary file and a rename. The photo is not opened for writing |
+
+`CoSignActivity.appendToMedia` reads the block of the temporary copy first.
+Only when there is none does it hash the copy
+(`XmpMetadataHelper.readPrivateSignature`) and look the hash up in the private
+store. With data in neither place the append is refused. A failed write is
+reported and never moved to the other place. A co-signature in the private
+store stays on the device and does not travel with a shared copy.
+
+Both places then follow the same rules. The owner's phone first checks that
+the data still carries the request's content hash.
 `CoSignPayload.appendAttestor` then adds the new entry with role `ATTESTOR`
 and the current time, and refuses it when an entry with the same fingerprint
-(compared without case) is already there. `XmpMetadataHelper.appendSignature`
-writes the block back.
+(compared without case) is already there. A refused entry changes neither
+place.
 
 Every signer signs the same content hash. It is the canonical JPEG hash,
 which skips the `APPn` and `COM` segments, so rewriting the EXIF block to add
