@@ -35,9 +35,6 @@ class PolicyEnvelope(val payload: JsonObject, val alg: String, val kid: String, 
     override fun toString(): String = "PolicyEnvelope(alg=$alg, kid=$kid, sig=${sig.size} bytes)"
 
     companion object {
-        /** The only accepted signature algorithm: ECDSA on P-256 with SHA-256. */
-        const val ALG_ES256 = "ES256"
-
         private val MEMBERS = setOf("payload", "alg", "kid", "sig")
 
         /**
@@ -58,7 +55,7 @@ class PolicyEnvelope(val payload: JsonObject, val alg: String, val kid: String, 
             val payload = top.members["payload"] as? JsonObject
                 ?: throw PolicyFormatException("policy payload is not a JSON object")
             val alg = (top.members["alg"] as? JsonString)?.value
-            if (alg != ALG_ES256) throw PolicyFormatException("policy alg is not $ALG_ES256")
+            if (alg != PolicyFile.ALG_ES256) throw PolicyFormatException("policy alg is not ${PolicyFile.ALG_ES256}")
             val kid = (top.members["kid"] as? JsonString)?.value
             if (kid.isNullOrEmpty()) throw PolicyFormatException("policy kid is not a non-empty string")
             val sigText = (top.members["sig"] as? JsonString)?.value

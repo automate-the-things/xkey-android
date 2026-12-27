@@ -65,7 +65,7 @@ object PolicySignature {
      * signature or input gives false; this never throws.
      */
     fun verify(envelope: PolicyEnvelope, soSpkiDer: ByteArray): Boolean {
-        if (envelope.alg != PolicyEnvelope.ALG_ES256) return false
+        if (envelope.alg != PolicyFile.ALG_ES256) return false
         if (envelope.kid != keyId(soSpkiDer)) return false
         val signedBytes = try {
             envelope.signedBytes()
