@@ -46,6 +46,7 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.yield
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
@@ -452,6 +453,28 @@ class DesktopBackupServiceTest {
         cancelOnceSent { service.createDesktopBackup(password(), all) }
 
         assertOneEntry(AuditOperationType.BACKUP_CREATED, "", 0, "cancelled")
+    }
+
+    @Test
+    fun `a backup cancelled once it is stored writes one successful entry`() = runBlocking {
+        connectDesktop()
+        sender.succeedWith(createReply())
+
+        // The call runs on this thread until it hands the envelope to the
+        // store. This thread is then held, so the call cannot take the
+        // store's result before it is cancelled.
+        val job = launch { service.createDesktopBackup(password(), all) }
+        withTimeout(10_000) { while (sender.sent.isEmpty()) yield() }
+        val deadline = System.nanoTime() + 10_000_000_000
+        while (store().latestId() == null) {
+            assertTrue("the envelope was not stored", System.nanoTime() < deadline)
+            Thread.sleep(5)
+        }
+        job.cancel()
+        job.join()
+
+        assertTrue("the cancellation is passed on", job.isCancelled)
+        assertOneEntry(AuditOperationType.BACKUP_CREATED, "desk-1", envelope.size, null)
     }
 
     @Test
