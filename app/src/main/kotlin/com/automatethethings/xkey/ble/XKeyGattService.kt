@@ -920,9 +920,9 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
                 ),
                 SealStoreMethods(SealStore(java.io.File(filesDir, SEAL_STORE_DIR)))
             )
-            // Each app lock locks this session's vault, so the desktop must
-            // unlock it again; the vault is closed when the server closes or
-            // is never opened.
+            // Each app lock and each seal locks this session's vault, so the
+            // desktop must unlock it again; the vault is closed when the
+            // server closes or is never opened.
             // The slot drops a server that closes, so the next attach builds
             // a fresh one without a service restart (#134).
             UsbVaultLockWipe.serve(passwordVault, serviceScope) {
@@ -1384,24 +1384,44 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
 
 /**
  * Locks a USB session's [PasswordVault] on each app lock, through
- * [LockWipeRegistry]. Every session registers under its own name, from its
- * attach until its server closes; the vault is then closed for good, so its
- * data key does not outlive the session.
+ * [LockWipeRegistry], and on each app seal, through [AppSeal]: a seal of an
+ * app that is locked already is no app lock. Every session registers under
+ * its own name, from its attach until its server closes; the vault is then
+ * closed for good, so its data key does not outlive the session.
  *
- * The lock runs on the given scope because [PasswordVault.lock] waits for
- * the vault's own lock; until it lands, the session's store methods are
- * already refused for the app lock.
+ * The data key is wiped before the lock or the seal returns. The rest of
+ * [PasswordVault.lock] runs on the given scope, because it waits for a call
+ * under way and wipes what that call opened; until it lands, the session's
+ * store methods are already refused for the app lock.
  */
 internal object UsbVaultLockWipe {
 
     private const val TAG = "UsbVaultLockWipe"
     private val sessions = AtomicLong()
 
-    /** Registers the wipe of [vault] and returns its name. */
-    fun register(vault: PasswordVault, scope: CoroutineScope): String {
-        val name = "usb-session-vault-${sessions.incrementAndGet()}"
-        LockWipeRegistry.register(name) {
-            scope.launch {
+    /** A session's registration: its [name] with [LockWipeRegistry], and its listener for the app seal. */
+    class Session internal constructor(
+        val name: String,
+        private val vault: PasswordVault,
+        private val scope: CoroutineScope
+    ) {
+        private val onSeal = AppSeal.Listener { sealed, _ -> if (sealed) wipe() }
+
+        internal fun start() {
+            LockWipeRegistry.register(name) { wipe() }
+            AppSeal.addListener(onSeal)
+        }
+
+        /** Drops both registrations and closes the vault for good. */
+        fun end() {
+            LockWipeRegistry.unregister(name)
+            AppSeal.removeListener(onSeal)
+            vault.close()
+        }
+
+        // Undispatched: the data key is wiped before the first wait.
+        private fun wipe() {
+            scope.launch(start = CoroutineStart.UNDISPATCHED) {
                 try {
                     vault.lock()
                 } catch (e: PasswordVaultException) {
@@ -1410,8 +1430,11 @@ internal object UsbVaultLockWipe {
                 }
             }
         }
-        return name
     }
+
+    /** Registers the wipe of [vault] and returns its session. */
+    fun register(vault: PasswordVault, scope: CoroutineScope): Session =
+        Session("usb-session-vault-${sessions.incrementAndGet()}", vault, scope).apply { start() }
 
     /**
      * Registers the wipe of [vault], opens its session's server with [attach]
@@ -1424,37 +1447,32 @@ internal object UsbVaultLockWipe {
         scope: CoroutineScope,
         attach: suspend () -> UsbAccessoryServer?
     ): UsbAccessoryServer? {
-        val name = register(vault, scope)
+        val session = register(vault, scope)
         val server = try {
             attach()
         } catch (e: Throwable) {
-            end(name, vault)
+            session.end()
             throw e
         }
         if (server == null) {
-            end(name, vault)
+            session.end()
             return null
         }
         // Undispatched: a scope that is cancelled already must still end the session.
-        scope.launch(start = CoroutineStart.UNDISPATCHED) { endOnClose(name, vault, server) }
+        scope.launch(start = CoroutineStart.UNDISPATCHED) { endOnClose(session, server) }
         return server
     }
 
     /**
      * Waits until [server] closes (disconnected, or failed to open), then ends
-     * the session of [vault]. A cancelled wait ends it too.
+     * [session]. A cancelled wait ends it too.
      */
-    private suspend fun endOnClose(name: String, vault: PasswordVault, server: UsbAccessoryServer) {
+    private suspend fun endOnClose(session: Session, server: UsbAccessoryServer) {
         try {
             server.state.first { it is UsbAccessoryState.Disconnected || it is UsbAccessoryState.Error }
         } finally {
-            end(name, vault)
+            session.end()
         }
-    }
-
-    private fun end(name: String, vault: PasswordVault) {
-        LockWipeRegistry.unregister(name)
-        vault.close()
     }
 }
 

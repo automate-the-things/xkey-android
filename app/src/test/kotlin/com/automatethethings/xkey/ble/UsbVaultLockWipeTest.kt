@@ -16,7 +16,13 @@ package com.automatethethings.xkey.ble
 
 import android.app.Application
 import com.automatethethings.xkey.applock.LockWipeRegistry
+import com.automatethethings.xkey.audit.AuditLogDao
+import com.automatethethings.xkey.audit.AuditLogger
+import com.automatethethings.xkey.crypto.AppSealKeyring
 import com.automatethethings.xkey.lock.AppLock
+import com.automatethethings.xkey.lock.AppSeal
+import com.automatethethings.xkey.lock.LockReason
+import com.automatethethings.xkey.lock.SealReason
 import com.automatethethings.xkey.password.PasswordRepository
 import com.automatethethings.xkey.password.PasswordStoreLockedException
 import com.automatethethings.xkey.password.PasswordVault
@@ -29,6 +35,7 @@ import com.automatethethings.xkey.protocol.ErrorCodes
 import com.automatethethings.xkey.settings.PinSettingsData
 import com.automatethethings.xkey.testing.releaseMocks
 import com.automatethethings.xkey.testing.unlockAppLockForTest
+import com.automatethethings.xkey.ui.FakeAndroidKeyStore
 import com.automatethethings.xkey.usb.PasswordStoreMethods
 import com.automatethethings.xkey.usb.UsbAccessoryServer
 import com.automatethethings.xkey.usb.UsbAccessoryState
@@ -39,6 +46,7 @@ import io.mockk.mockk
 import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -71,7 +79,8 @@ import org.robolectric.annotation.Config
 /**
  * A USB session's password vault is locked on each app lock: once unlocked
  * by the desktop, a lock leaves it locked, so the desktop must unlock it
- * again before any entry is read. The wipe is registered for as long as
+ * again before any entry is read. An app seal locks it too, also when the
+ * app is locked already. The wipe is registered for as long as
  * the session's server is open. When the session ends, on whichever path, the
  * wipe is dropped and the vault is closed for good.
  */
@@ -92,9 +101,14 @@ class UsbVaultLockWipeTest {
     @Volatile
     private var duringDerivation: () -> Unit = {}
 
+    /** The sessions [register] made, ended after the test: the seal's listeners outlive it otherwise. */
+    private val registered = mutableListOf<UsbVaultLockWipe.Session>()
+
     @Before
     fun setUp() {
         LockWipeRegistry.clear()
+        AppSealKeyring.uninstallForTest()
+        AppSeal.resetForTest()
         unlockAppLockForTest()
         // The rule under test is the wipe, not the derivation: the passphrase itself is the key.
         PinHasher.generator = { _, input, out ->
@@ -115,7 +129,13 @@ class UsbVaultLockWipeTest {
 
     @After
     fun tearDown() {
+        registered.forEach { it.end() }
         LockWipeRegistry.clear()
+        auditHolder<AuditLogDao>("daoRef").set(null)
+        auditHolder<CoroutineScope>("scopeRef").set(null)
+        AppSealKeyring.uninstallForTest()
+        AppSeal.resetForTest()
+        FakeAndroidKeyStore.clear()
         AppLock.resetForTest()
         PinHasher.generator = argon2id
         releaseMocks()
@@ -124,7 +144,7 @@ class UsbVaultLockWipeTest {
     @Test
     fun `an unlocked session vault is locked after wipeAll`() = runTest {
         unlockedVault()
-        UsbVaultLockWipe.register(vault, wipeScope())
+        register()
 
         val failures = LockWipeRegistry.wipeAll()
 
@@ -135,7 +155,7 @@ class UsbVaultLockWipeTest {
     @Test
     fun `after the wipe PasswordGet answers PASSWORD_STORE_LOCKED and no entry is read`() = runTest {
         unlockedVault()
-        UsbVaultLockWipe.register(vault, wipeScope())
+        register()
         val server = UsbAccessoryServer(
             requestHandler = mockk(relaxed = true),
             storeMethods = listOf(PasswordStoreMethods(repository, vault))
@@ -155,7 +175,7 @@ class UsbVaultLockWipeTest {
 
     @Test
     fun `a vault with no factor enrolled is wiped without a failure`() = runTest {
-        UsbVaultLockWipe.register(vault, wipeScope())
+        register()
 
         val failures = LockWipeRegistry.wipeAll()
 
@@ -238,11 +258,78 @@ class UsbVaultLockWipeTest {
 
     @Test
     fun `each session registers under its own name`() = runTest {
-        val first = UsbVaultLockWipe.register(vault, wipeScope())
-        val second = UsbVaultLockWipe.register(vault, wipeScope())
+        val first = register()
+        val second = register()
 
-        assertTrue(first != second)
+        assertTrue(first.name != second.name)
+        assertEquals(setOf(first.name, second.name), LockWipeRegistry.registeredNames())
     }
+
+    @Test
+    fun `sealing an app that is locked already wipes the vault`() = runTest {
+        installSeal()
+        unlockedVault()
+        register()
+        AppLock.machine.lock(LockReason.ACTION)
+        vault.unlock(PasswordVaultCredential.Passphrase(PASSPHRASE))
+        assertTrue(vault.isUnlocked())
+
+        assertTrue(AppSeal.seal(SealReason.ACTION))
+
+        assertFalse("the seal locks the vault", vault.isUnlocked())
+        // A seal locks the vault, it does not close it: the session is still open.
+        vault.unlock(PasswordVaultCredential.Passphrase(PASSPHRASE))
+        assertTrue(vault.isUnlocked())
+    }
+
+    @Test
+    fun `a seal during an unlock wipes at once and again after the unlock`() = runTest {
+        installSeal()
+        unlockedVault()
+        register()
+        duringDerivation = {
+            AppSeal.seal(SealReason.TIMEOUT)
+            assertFalse("wiped before the seal returned", vault.isUnlocked())
+        }
+
+        vault.unlock(PasswordVaultCredential.Passphrase(PASSPHRASE))
+        // The vault serves one call at a time, so this one ends after the wipe that waited.
+        assertTrue(vault.isLocked())
+
+        assertFalse(vault.isUnlocked())
+    }
+
+    @Test
+    fun `the seal no longer reaches a vault whose session ended, nor does an unseal wipe one`() = runTest {
+        unlockedVault()
+        register()
+        installSeal()
+        assertTrue("an unseal wipes nothing", vault.isUnlocked())
+        registered.removeAt(0).end()
+
+        val other = newVault()
+        other.unlock(PasswordVaultCredential.Passphrase(PASSPHRASE))
+        assertTrue(AppSeal.seal(SealReason.ACTION))
+
+        assertTrue("no session holds this vault", other.isUnlocked())
+        assertTrue(LockWipeRegistry.registeredNames().isEmpty())
+        other.close()
+    }
+
+    /** Installs the app seal, unsealed. */
+    private fun installSeal() {
+        FakeAndroidKeyStore.install()
+        FakeAndroidKeyStore.clear()
+        auditHolder<AuditLogDao>("daoRef").set(mockk(relaxed = true))
+        auditHolder<CoroutineScope>("scopeRef").set(CoroutineScope(Dispatchers.Unconfined))
+        assertTrue(AppSeal.createAtLaunch(AppSealKeyring(filesDir.newFolder("app_seal"), bootCount = { 1 })))
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun <T> auditHolder(name: String): AtomicReference<T?> =
+        AuditLogger::class.java.getDeclaredField(name)
+            .apply { isAccessible = true }
+            .get(AuditLogger) as AtomicReference<T?>
 
     /** Runs [end] while an unlock with the right passphrase is under way: neither leaves the vault unlocked. */
     private suspend fun assertEndedDuringUnlock(end: suspend () -> Unit) {
@@ -289,6 +376,9 @@ class UsbVaultLockWipeTest {
         vault.enroll(PasswordVaultCredential.Passphrase(PASSPHRASE))
         assertTrue(vault.isUnlocked())
     }
+
+    private fun TestScope.register(): UsbVaultLockWipe.Session =
+        UsbVaultLockWipe.register(vault, wipeScope()).also { registered += it }
 
     private fun TestScope.wipeScope(): CoroutineScope = CoroutineScope(UnconfinedTestDispatcher(testScheduler))
 
