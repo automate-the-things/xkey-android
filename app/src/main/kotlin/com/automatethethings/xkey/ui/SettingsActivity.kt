@@ -156,6 +156,9 @@ class SettingsActivity : AppCompatActivity() {
      * screen: the one-shot repositories read in [loadOneShotSettings], and every
      * emission of [BiometricSettingsRepository.settingsFlow]. They overlap, so
      * the flag is driven by [populateUi] rather than assigned at either site.
+     *
+     * A dropped input must not look accepted, so the [guardedControls] are
+     * disabled until the initial load ends.
      */
     private var isInitializing: Boolean = true
 
@@ -176,6 +179,9 @@ class SettingsActivity : AppCompatActivity() {
 
     /** True once a biometric settings emission has been applied to the UI. */
     private var biometricSettingsLoaded: Boolean = false
+
+    /** True once the stored values are shown and the [guardedControls] take input. */
+    private var initialLoadEnded: Boolean = false
 
     /** Cached time window values for spinner selection mapping. */
     private val timeWindowValues: List<AuthTimeWindow> = listOf(
@@ -263,6 +269,8 @@ class SettingsActivity : AppCompatActivity() {
     private var policyUnreadableBanner: View? = null
     /** The "Set by your organisation" line under each locked control. */
     private val policyLockSummaries = mutableMapOf<View, TextView>()
+    /** The controls the enterprise policy locks now; see [updateControlEnabled]. */
+    private val policyLockedViews = mutableSetOf<View>()
 
     // Bootstrap Configuration UI elements
     private var bootstrapMethodsContainer: LinearLayout? = null
@@ -318,6 +326,7 @@ class SettingsActivity : AppCompatActivity() {
 
         setupActionBar()
         buildSettingsUI()
+        guardedControls().forEach { updateControlEnabled(it) }
         loadSettings()
     }
 
@@ -2832,7 +2841,8 @@ class SettingsActivity : AppCompatActivity() {
      *
      * The remaining repositories have no such external writers and are read
      * once. Both passes run under [populateUi], and the listener guard is not
-     * released until both have landed.
+     * released until both have landed. The [guardedControls] are disabled
+     * before this is called and enabled when the guard is first released.
      */
     private fun loadSettings() {
         lifecycleScope.launch {
@@ -2864,7 +2874,8 @@ class SettingsActivity : AppCompatActivity() {
      * [policyLockedControls] is disabled and carries a "Set by your
      * organisation" line (the repositories already show the enforced value),
      * and an unreadable policy adds a banner saying the app must be cleared.
-     * A control the policy stops locking is enabled again.
+     * A control the policy stops locking is enabled again, once the initial
+     * load has ended.
      */
     internal fun applyPolicyLocks(policy: EffectivePolicy) {
         val locked = policyLockedControls(policy)
@@ -2895,15 +2906,14 @@ class SettingsActivity : AppCompatActivity() {
     }
 
     /**
-     * Enables or disables [control] and adds or removes its "Set by your
+     * Records whether the policy locks [control], brings it to its state with
+     * [updateControlEnabled] and adds or removes its "Set by your
      * organisation" line: in the text column of a switch row, or under any
      * other control.
      */
     private fun showPolicyLock(control: View, locked: Boolean) {
-        control.isEnabled = !locked
-        if (control is ViewGroup) {
-            for (i in 0 until control.childCount) control.getChildAt(i).isEnabled = !locked
-        }
+        if (locked) policyLockedViews.add(control) else policyLockedViews.remove(control)
+        updateControlEnabled(control)
         val existing = policyLockSummaries[control]
         if (!locked) {
             existing?.let { (it.parent as? ViewGroup)?.removeView(it) }
@@ -2933,6 +2943,12 @@ class SettingsActivity : AppCompatActivity() {
      * once no pass is in flight *and* both initial passes have been applied.
      * Everything here runs on the main dispatcher, so the counters need no
      * further synchronisation.
+     *
+     * The first release ends the initial load, and only it enables the
+     * [guardedControls], just before the guard goes; if a value is never
+     * applied they stay disabled. A later pass leaves them enabled while it
+     * drops their input, so its [block] must not suspend: read first, then call
+     * this.
      */
     private suspend fun populateUi(block: suspend () -> Unit) {
         populationPasses++
@@ -2942,8 +2958,72 @@ class SettingsActivity : AppCompatActivity() {
         } finally {
             populationPasses--
             if (populationPasses == 0 && oneShotSettingsLoaded && biometricSettingsLoaded) {
+                if (!initialLoadEnded) {
+                    initialLoadEnded = true
+                    guardedControls().forEach { updateControlEnabled(it) }
+                }
                 isInitializing = false
             }
+        }
+    }
+
+    /**
+     * The controls whose listeners drop their input while [isInitializing] is
+     * true. A control whose listener gets that check belongs in this list.
+     */
+    private fun guardedControls(): List<View> = listOfNotNull(
+        switchBiometricAuth,
+        authModeRadioGroup,
+        spinnerTimeWindow,
+        attestationPolicyRadioGroup,
+        switchCredentialProvider,
+        switchTrustedComputing,
+        radioCAxkms,
+        radioCAThisDevice,
+        radioCANone,
+        editTextCAUrl,
+        editTextCAOrg,
+        editTextCAOU,
+        editTextCALocality,
+        editTextCAProvince,
+        editTextCACountry,
+        editTextCACN,
+        platformCARadioGroup,
+        switchRequireIDevID,
+        switchFullAttestation,
+        switchTrustNewDevices,
+        mediaSigningViews?.autoSign,
+        mediaSigningViews?.signPhotos,
+        mediaSigningViews?.signVideos,
+        switchUsbNative,
+        switchTcpHsm,
+        switchAutoBootstrap,
+        checkboxDane,
+        checkboxNoise,
+        checkboxSpki,
+        checkboxDirect,
+        switchDaneDot,
+        switchDaneDnssec,
+        editTextDaneServerUrl,
+        editTextDaneDnsServer,
+        editTextNoiseServerAddress,
+        editTextNoiseStaticKey,
+        editTextSpkiServerUrl,
+        editTextSpkiPinSha256,
+        editTextDirectServerUrl,
+        spinnerBootstrapTimeout
+    )
+
+    /**
+     * Enables [control] when the initial load has ended and the policy does not
+     * lock it, and disables it otherwise. The buttons of a radio group follow
+     * the group.
+     */
+    private fun updateControlEnabled(control: View) {
+        val enabled = initialLoadEnded && control !in policyLockedViews
+        control.isEnabled = enabled
+        if (control is RadioGroup) {
+            for (i in 0 until control.childCount) control.getChildAt(i).isEnabled = enabled
         }
     }
 
