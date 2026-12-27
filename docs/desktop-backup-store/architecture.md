@@ -77,12 +77,20 @@ device and the call still succeeds. `details` holds `backupId` and `sizeBytes`
 only; the backup bytes, their base64 and the desktop's `label` never enter the
 log.
 
-A failed call (missing or invalid `backup_data`, no backup stored, an unknown
+A failed `local.*` call (missing or invalid `backup_data`, no backup stored, an unknown
 id, an unreadable or cut-short record) writes neither entry. A call answered
 `OPERATION_DENIED` writes one `POLICY_DENIED` entry, unless its connection
 authenticated no peer. A call refused for a missing enrollment writes one failed
-`DEVICE_ATTESTED` entry. Backups `XKeyGattService` stores directly write no
-`BACKUP_CREATED` entry; a policy refusal there writes a `POLICY_DENIED` entry.
+`DEVICE_ATTESTED` entry.
+
+A backup or restore started on the phone (`XKeyGattService.createDesktopBackup`
+and `restoreDesktopBackup`) writes one `BACKUP_CREATED` or `BACKUP_RESTORED`
+entry whose `details` also hold `startedOn`: `phone`, with the desktop's key and
+no device name. A backup is logged as successful as soon as it is stored, also
+when the call is cancelled after that. A backup or restore that does not finish
+writes a failed entry; a backup that stored nothing has an empty `backupId` and
+size 0. A backup refused by the enterprise policy writes only a `POLICY_DENIED`
+entry.
 
 ## Backup ids
 
