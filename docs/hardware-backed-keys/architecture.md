@@ -1,6 +1,6 @@
 # Hardware-backed keys architecture
 
-> **Status: REFERENCE** · Scope: xKey's key hierarchy, key lifecycle, signing flows and `local.*` key RPCs · Last verified: 2026-12-24
+> **Status: REFERENCE** · Scope: xKey's key hierarchy, key lifecycle, signing flows and `local.*` key RPCs · Last verified: 2026-12-27
 
 This document covers the keys xKey holds: which algorithms it supports, where
 each key lives, how a key is generated, used and deleted, and the `local.*`
@@ -168,6 +168,8 @@ A key with a time window (`authDurationSeconds > 0`) cannot be bound to a
 the key under the alias and signs only if its public key is still the one
 selected before the prompt. A per-operation key (0) is initialised
 first and the prompt unlocks that `Signature` through its `CryptoObject`.
+Either prompt of `sign` also accepts the screen lock when the caller allows it
+and the key does. Android Credential Manager sign-ins can allow it.
 
 Devices refuse an auth-bound key in two ways. Most throw
 `UserNotAuthenticatedException` from `initSign`; some accept the init and fail
@@ -249,6 +251,9 @@ FIDO2 credentials ask for StrongBox too. A FIDO2 credential also falls back
 only when StrongBox reports itself unavailable. For both, any other failure is an
 error.
 
+When the enterprise policy requires StrongBox, a key that ended up outside it
+is deleted and its creation is refused (see `docs/enterprise-policy/`).
+
 The `securityLevel` that `generateKey` and `local.generateKey` report, and the
 `strongBoxBacked` flag those handlers store with the key, come from the
 generated key's own `KeyInfo`, not from whether the device has StrongBox. Each
@@ -276,8 +281,8 @@ generators record, per process, each alias whose StrongBox spec succeeded
 (`markStrongBoxSpec`). After a restart such a key reads `tee`: an
 under-claim, never an over-claim. A Keystore Ed25519 key (API 33+) reports
 from its `KeyInfo` like any Keystore key; its private key names the algorithm
-`EdDSA`, which has no AndroidKeyStore `KeyFactory`, so the `KeyInfo` is read
-through the EC factory. StrongBox makes no Ed25519 keys, so such a key
+`EdDSA`, `Ed25519` or, on API 37, its OID `1.3.101.112`. None of these has an
+AndroidKeyStore `KeyFactory`, so the `KeyInfo` is read through the EC factory. StrongBox makes no Ed25519 keys, so such a key
 reports `tee` (or `software` where its `KeyInfo` says so), never `strongbox`.
 Exportable keys and legacy software Ed25519 keys live outside Keystore and
 report `software`.
@@ -334,7 +339,7 @@ OKM  = 32 bytes (AES-256 key)
 | Alias | Holds |
 |-------|-------|
 | `xkey_credential_<id>` | FIDO2 credential keys |
-| `xkey_key_<keyId>` | General keys made by `local.generateKey` and the key screens (signing, ECDH, AES, HMAC) |
+| `xkey_key_<keyId>` | Keys made by `local.generateKey` and the key screens (signing, ECDH, AES, HMAC, hardware ML-DSA, and passkeys made with key type `fido2`) |
 | `xkey_attest_<keyId>_<nanos>` | Temporary key for `getKeyAttestationWithChallenge`, deleted after use |
 | `xkey_key_ephemeral_<uuid>` | Ephemeral ECDH key for one file encryption (`FileEncryptor.EPHEMERAL_KEY_PREFIX`), deleted after use |
 | `xkey_piv_<slot>` | PIV slot keys |
@@ -344,6 +349,7 @@ OKM  = 32 bytes (AES-256 key)
 | `xkey_device_identity_<...>` | Device identity keys issued by the local CA |
 | `xkey_oath_secret_encryption_key`, `xkey_password_encryption_key`, `xkey_seal_store_key`, `xkey_software_key_store` | AES keys that encrypt OATH secrets, vault entries, sealed blobs and exportable key material in the database |
 | `xkey_pqc_wrap`, `xkey_pqc_wrap_<id>` | AES keys that wrap software ML-DSA keys (see `docs/pqc-keys/`) |
+| `xkey_pqc_probe_<...>` | Temporary key that tests whether the device makes an ML-DSA set in hardware, deleted after the test |
 | `xkey_app_seal_credential`, `xkey_app_seal_resume` | The two keys that hold the app data key while the app is sealed and unsealed (see `docs/app-lock/`) |
 | `xkey_enterprise_policy_key`, `xkey_enterprise_policy_key.<generation>` | Keys of the enterprise policy store (see `docs/enterprise-policy/`) |
 
@@ -404,16 +410,22 @@ already `ALL_PEERS` need no prompt.
 Every stored policy change is written to the audit log as
 `KEY_SHARING_CHANGED`, with the old and new policy.
 
-The write is a compare-and-set (`KeyDao.compareAndSetSharingPolicy`) against
-the policy the decision was taken on, so a change that lands between the read
-and the write is never overwritten. A key already at the requested policy is
-not written or audited. If the policy moves while the approval prompt is up,
-the widening is refused with `OPERATION_DENIED`, since the approval covered
-the old state; a narrowing re-reads and narrows the new state. The audit
-entry names the policy the write actually replaced. The write is also bound to
-the row the request read (its immutable id): a key deleted and re-created under
-the same `keyId` meanwhile is another key, so it is not written and the
-request answers `OPERATION_DENIED`.
+The write is one database transaction (`KeyPolicyStore.setPolicy`), which reads
+the policy again and checks the decision against it. A widening lands only with
+the owner's approval, and only if the key's policy revision and enforced policy
+are still the ones the request read. If either moved while the approval prompt
+was up, even to a policy changed away and back, the widening is refused with
+`OPERATION_DENIED`. A narrowing needs no such match and applies to the policy
+as it is then. A key already at the requested policy is not written or audited.
+The audit entry names the policy the write actually replaced. The write is also
+bound to the row the request read (its immutable id): a key deleted and
+re-created under the same `keyId` meanwhile is another key, so it is not
+written and the request answers `OPERATION_DENIED`.
+
+If a narrowing cannot be stored, the request answers `INTERNAL_ERROR` and the
+key is denied to every peer until a later policy change is stored. The policy
+in force for a key includes such a denial, so `shareable: true` on that key
+needs the owner's approval even if its stored policy is `ALL_PEERS`.
 
 On a locked phone the lock-screen notification opens the same prompt the
 biometric launcher is waiting on, under the launcher's own request id, so
