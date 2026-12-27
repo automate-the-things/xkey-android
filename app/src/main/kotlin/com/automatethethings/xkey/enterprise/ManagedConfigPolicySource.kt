@@ -4,6 +4,9 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.os.Bundle
 import androidx.core.content.edit
+import com.automatethethings.xkey.policy.PolicyFormatException
+import com.automatethethings.xkey.policy.PolicyPayload
+import com.automatethethings.xkey.policy.PolicySignatureClass
 import java.io.ByteArrayOutputStream
 import java.io.DataOutputStream
 import java.security.MessageDigest
@@ -73,6 +76,7 @@ class ManagedConfigPolicySource(
         const val KEY_POLICY = "so_policy"
         const val KEY_PIN = "so_key_pin"
         const val KEY_KEY = "so_key"
+        const val KEY_SIGNATURE_CLASS = "so_signature_class"
 
         /** The app-private preferences that remember the last handled values. */
         const val PREFS_NAME = "enterprise_managed_config"
@@ -114,6 +118,26 @@ class ManagedConfigPolicySource(
                 SoKeyPin.parseKey(keyText) ?: return ManagedConfigResult.Malformed(RefusalReason.BAD_FORMAT)
             }
             return ManagedConfigResult.Deliver(PolicyDelivery(policy.toByteArray(Charsets.UTF_8), pin, key))
+        }
+
+        /**
+         * The signature class [bundle] requires of every policy file, or null
+         * when `so_signature_class` is absent or blank.
+         *
+         * @throws PolicyFormatException for any value but `hybrid`.
+         */
+        fun requiredSignatureClass(bundle: Bundle): PolicySignatureClass? =
+            signatureClassText(bundle)?.let { PolicyPayload.requiredClassOf(it, KEY_SIGNATURE_CLASS) }
+
+        /**
+         * The text of `so_signature_class`, or null when it is not set. A value
+         * that is no string reads as an empty text, which names no class, so it
+         * does not pass for a value that is not set.
+         */
+        private fun signatureClassText(bundle: Bundle): String? {
+            if (!bundle.containsKey(KEY_SIGNATURE_CLASS)) return null
+            val text = bundle.getString(KEY_SIGNATURE_CLASS) ?: return ""
+            return text.takeIf { it.isNotBlank() }
         }
 
         /** The hex SHA-256 of the three values, each written as present, length and UTF-8 bytes. */
