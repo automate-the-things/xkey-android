@@ -6,6 +6,7 @@ import com.automatethethings.xkey.enterprise.PolicyTestSigner.p256
 import com.automatethethings.xkey.enterprise.PolicyTestSigner.payload
 import com.automatethethings.xkey.enterprise.PolicyTestSigner.sign
 import com.automatethethings.xkey.enterprise.PolicyTestSigner.spki
+import com.automatethethings.xkey.policy.PolicyFormatException
 import com.automatethethings.xkey.policy.PolicySignature
 import com.automatethethings.xkey.policy.PolicySignatureClass
 import com.automatethethings.xkey.ui.FakeAndroidKeyStore
@@ -166,6 +167,59 @@ class PolicyPreviewTest {
         }
         assertEquals(3L, appliedSerial())
         assertArrayEquals(sealed, file.readBytes())
+    }
+
+    /** What a preview by a store on the same file, with this managed requirement, answers. */
+    private fun previewWith(
+        bytes: ByteArray,
+        offeredKey: ByteArray? = null,
+        managed: () -> PolicySignatureClass?,
+    ): PolicyPreview =
+        runBlocking { EnterprisePolicyStore(file, clock, storeAudit, managed).previewPolicy(bytes, offeredKey) }
+
+    @Test
+    fun `the preview holds a file to the class the managed configuration requires`() {
+        val composite = PolicyTestSigner.composite()
+        val hybrid = { PolicySignatureClass.HYBRID }
+
+        assertEquals(PolicyPreview.Refused(RefusalReason.BAD_ALG), previewWith(serial3, spki(soKey), hybrid))
+        val first = previewWith(sign(payload(3), composite), spki(composite), hybrid)
+        assertTrue("accepted: $first", (first as PolicyPreview.Accepted).firstPin)
+        assertTrue(previewWith(serial3, spki(soKey)) { null } is PolicyPreview.Accepted)
+
+        applyFirst()
+        assertEquals(PolicyPreview.Refused(RefusalReason.BAD_ALG), previewWith(serial4, managed = hybrid))
+        assertTrue(previewWith(serial4) { null } is PolicyPreview.Accepted)
+        // The policy in force is refused for its serial, as before.
+        assertEquals(PolicyPreview.Refused(RefusalReason.LOW_SERIAL, 3), previewWith(serial3, managed = hybrid))
+        assertEquals(emptyList<String>(), storeAudit.events)
+    }
+
+    @Test
+    fun `the preview holds a file to the class the policy in force requires`() {
+        val composite = PolicyTestSigner.composite()
+        val requires = "\"policy_signature_class\":\"hybrid\""
+        val offered = spki(soKey)
+        runBlocking { store.applyPolicy(sign(payload(1, extra = requires), soKey), PolicySourceKind.USER_IMPORT, null, offered) }
+        assertEquals(PolicyPreview.Refused(RefusalReason.BAD_ALG), previewWith(serial2) { null })
+
+        val rotating = sign(payload(2, next = spki(composite), extra = requires), composite)
+        runBlocking {
+            store.applyPolicy(
+                rotating, PolicySourceKind.MANAGED_CONFIGURATION, PolicyTestSigner.pinOf(composite), spki(composite)
+            )
+        }
+        val next = previewWith(sign(payload(3), composite)) { null }
+        assertTrue("accepted: $next", next is PolicyPreview.Accepted)
+    }
+
+    @Test
+    fun `the preview refuses every file while the managed requirement is unknown or unreadable`() {
+        val unknown = previewWith(serial3, spki(soKey)) { throw PolicyFormatException("unknown class") }
+        assertEquals(PolicyPreview.Refused(RefusalReason.BAD_FORMAT), unknown)
+        val unreadable = previewWith(serial3, spki(soKey)) { throw SecurityException("no access") }
+        assertEquals(PolicyPreview.Refused(RefusalReason.STORE_UNREADABLE), unreadable)
+        assertEquals(emptyList<String>(), storeAudit.events)
     }
 
     @Test

@@ -117,18 +117,24 @@ sealed interface ApplyResult {
  * @param file The sealed record.
  * @param clock The clock a policy's validity window is checked against.
  * @param audit Where each apply, refusal and key rotation is reported.
+ * @param managedSignatureClass Reads the signature class the managed
+ *   configuration requires at the time of the call, null for none. It throws
+ *   [PolicyFormatException] for a value that names no class. The store asks it
+ *   for every file, whichever way the file came.
  */
 class EnterprisePolicyStore(
     private val file: File,
     private val clock: Clock = Clock.systemUTC(),
     private val audit: PolicyAuditSink = PolicyAuditSink.Default,
+    private val managedSignatureClass: () -> PolicySignatureClass? = { null },
 ) {
     /** The store kept at [FILE_NAME] in [context]'s files directory. */
     constructor(
         context: Context,
         clock: Clock = Clock.systemUTC(),
         audit: PolicyAuditSink = PolicyAuditSink.Default,
-    ) : this(File(context.filesDir, FILE_NAME), clock, audit)
+        managedSignatureClass: () -> PolicySignatureClass? = { null },
+    ) : this(File(context.filesDir, FILE_NAME), clock, audit, managedSignatureClass)
 
     /**
      * What the sealed record holds; [file] is the policy file without its line
@@ -182,6 +188,11 @@ class EnterprisePolicyStore(
      * the store is unreadable every apply is refused
      * ([RefusalReason.STORE_UNREADABLE]) and nothing is written.
      *
+     * A signature class that the policy in force or the managed configuration
+     * requires binds every other file ([RefusalReason.BAD_ALG]), a first import
+     * included. The file already in force stays [ApplyResult.Unchanged] whatever
+     * its own class is.
+     *
      * Every store on the same file in this process shares one lock, and each
      * apply re-reads the record under it, so a store that loaded an older
      * record cannot write a lower serial over a higher one.
@@ -205,11 +216,7 @@ class EnterprisePolicyStore(
         val stored = storedForm(bytes)
         if (current != null && current.file.contentEquals(stored)) return ApplyResult.Unchanged
 
-        val verified = PolicyFileVerifier.verify(
-            bytes, current?.pin, managedPin, offeredKey, current?.serial, current?.policy?.orgId,
-            current?.policy?.requiredSignatureClass, clock.instant()
-        )
-        val accepted = when (verified) {
+        val accepted = when (val verified = verifyNow(bytes, current, managedPin, offeredKey)) {
             is VerifyResult.Refused -> return refuse(verified.reason, source, verified.serial, origin)
             is VerifyResult.Accepted -> verified
         }
@@ -236,8 +243,8 @@ class EnterprisePolicyStore(
     /**
      * What [applyPolicy] would do with [bytes] now, from any carrier with no
      * managed pin: the same verification against the stored pin, serial and
-     * organization at the clock's now, under the same lock. It writes nothing, changes no
-     * state and audits nothing. [offeredKey] counts only when no pin is
+     * organization at the clock's now and the same required signature class,
+     * under the same lock. It writes nothing, changes no state and audits nothing. [offeredKey] counts only when no pin is
      * stored. The file already in force, with or without its line break, is
      * refused [RefusalReason.LOW_SERIAL], since its serial is not above its own.
      */
@@ -250,16 +257,42 @@ class EnterprisePolicyStore(
         if (current != null && current.file.contentEquals(storedForm(bytes))) {
             return PolicyPreview.Refused(RefusalReason.LOW_SERIAL, current.serial)
         }
-        val verified = PolicyFileVerifier.verify(
-            bytes, current?.pin, null, offeredKey, current?.serial, current?.policy?.orgId,
-            current?.policy?.requiredSignatureClass, clock.instant()
-        )
-        when (verified) {
+        when (val verified = verifyNow(bytes, current, managedPin = null, offeredKey)) {
             is VerifyResult.Refused -> PolicyPreview.Refused(verified.reason, verified.serial)
             is VerifyResult.Accepted -> PolicyPreview.Accepted(
                 verified.policy, verified.key.keyId, firstPin = current == null, signatureClass = classOf(verified)
             )
         }
+    }
+
+    /**
+     * The one check of a file, for [applyPolicy] and [previewPolicy] alike:
+     * [PolicyFileVerifier.verify] against [current], the record in force.
+     *
+     * The signature class is required when the policy in force requires it or
+     * the managed configuration does; either is enough. A managed value that
+     * names no class refuses the file [RefusalReason.BAD_FORMAT], and a managed
+     * configuration that cannot be read refuses it
+     * [RefusalReason.STORE_UNREADABLE], also when the policy in force already
+     * requires a class: an unknown requirement is never taken for none.
+     */
+    private fun verifyNow(
+        bytes: ByteArray,
+        current: Record?,
+        managedPin: ByteArray?,
+        offeredKey: ByteArray?,
+    ): VerifyResult {
+        val managedClass = try {
+            managedSignatureClass()
+        } catch (e: PolicyFormatException) {
+            return VerifyResult.Refused(RefusalReason.BAD_FORMAT)
+        } catch (e: Exception) {
+            return VerifyResult.Refused(RefusalReason.STORE_UNREADABLE)
+        }
+        return PolicyFileVerifier.verify(
+            bytes, current?.pin, managedPin, offeredKey, current?.serial, current?.policy?.orgId,
+            current?.policy?.requiredSignatureClass ?: managedClass, clock.instant()
+        )
     }
 
     private fun refuse(reason: RefusalReason, source: PolicySourceKind, serial: Long?, origin: String?): ApplyResult {

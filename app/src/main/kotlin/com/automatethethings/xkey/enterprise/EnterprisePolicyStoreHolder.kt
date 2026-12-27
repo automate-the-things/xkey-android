@@ -27,8 +27,17 @@ object EnterprisePolicyStoreHolder {
     fun get(context: Context): EnterprisePolicyStore {
         store?.let { return it }
         return synchronized(lock) {
-            store ?: EnterprisePolicyStore(context.applicationContext).also { store = it }
+            store ?: build(context.applicationContext).also { store = it }
         }
+    }
+
+    /** The store reads the managed configuration anew for each file, so a changed requirement counts at once. */
+    private fun build(context: Context): EnterprisePolicyStore {
+        val restrictions = ManagedConfigWatcher.defaultRestrictions(context)
+        return EnterprisePolicyStore(
+            context,
+            managedSignatureClass = { ManagedConfigPolicySource.requiredSignatureClass(restrictions()) },
+        )
     }
 
     /** Drops the held store so the next [get] builds a new one; the file is left as it is. */
