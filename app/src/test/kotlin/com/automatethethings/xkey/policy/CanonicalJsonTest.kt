@@ -82,6 +82,23 @@ class CanonicalJsonTest {
     }
 
     @Test
+    fun readsNegativeZeroAsZeroOnlyInAStoredRecord() {
+        fun stored(text: String) = CanonicalJson.parseStoredRecord(text.toByteArray(Charsets.UTF_8))
+
+        assertEquals(JsonInteger(0), stored("-0"))
+        assertEquals(parse("""{"a":{"b":[0,-1]}}"""), stored("""{"a":{"b":[-0,-1]}}"""))
+        // Everything else is as strict as in parse.
+        val refused = listOf("-", "-00", "-01", "-0.0", "-0e1", "[-0,]", "-0 1", """{"a":-0,"a":0}""", "\"\\ud83d\"", "")
+        for (text in refused) {
+            assertRejected(text)
+            assertThrows(text, PolicyFormatException::class.java) { stored(text) }
+        }
+        assertThrows(PolicyFormatException::class.java) {
+            CanonicalJson.parseStoredRecord(ByteArray(CanonicalJson.MAX_INPUT_BYTES + 1) { ' '.code.toByte() })
+        }
+    }
+
+    @Test
     fun roundTripIsIdempotent() {
         val pretty = """
             {
