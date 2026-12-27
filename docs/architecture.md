@@ -1,6 +1,6 @@
 # Application architecture
 
-> **Status: REFERENCE** · Scope: the app as a whole: its context, layers, screens, services, packages and build settings · Last verified: 2026-12-24
+> **Status: REFERENCE** · Scope: the app as a whole: its context, layers, screens, services, packages and build settings · Last verified: 2026-12-27
 
 This document describes the xKey app as a whole: a hardware-backed
 security key for FIDO2/WebAuthn, file cryptography, media signing and
@@ -124,7 +124,7 @@ Every activity below is in `ui/` unless a package is given, and is declared in
 | `PivActivity`, `PivSlotDetailActivity` | PIV slots |
 | `ContactManagementActivity` | Import and manage recipient public keys, show your own public key as a QR code |
 | `FileOperationActivity` | Sign, verify, encrypt and decrypt files received from the share sheet |
-| `CoSignActivity` | Multi-party co-signing by QR or BLE |
+| `CoSignActivity` | Multi-party co-signing by QR code; the Bluetooth choice only shows a waiting card |
 | `VerifiedMediaViewerActivity` | Media with signature verification badges |
 | `PairedDevicesActivity` | Paired desktops |
 | `DeviceDetailActivity` | One paired desktop: details and attestation state |
@@ -133,7 +133,7 @@ Every activity below is in `ui/` unless a package is given, and is declared in
 | `CertificateManagementActivity`, `CertificateDetailActivity` | Certificates issued by the local CA |
 | `AuditLogActivity` | Security audit log |
 | `QrScannerActivity` | Camera QR scanner |
-| `TransparentBiometricActivity` | Shows a biometric prompt for a background service |
+| `TransparentBiometricActivity` | Shows a biometric prompt, or a list of accounts to choose from, for a background service |
 | `CryptoSigningActivity` | Runs a biometric prompt bound to a signature for a background service |
 | `credential/ui/CredentialSelectorActivity` | Passkey picker for the Android Credential Manager |
 | `UnsealActivity` | Asks for the device credential to open the sealed app data key |
@@ -332,13 +332,14 @@ graph TB
 
 | Component | KeystoreManager use |
 |-----------|---------------------|
-| `XKeyGattService` | Creates one `KeystoreManager` and hands it to `RequestHandler`, which serves every `local.*` and FIDO2 RPC from it |
+| `XKeyGattService` | Creates one `KeystoreManager` and hands it to `RequestHandler`, which uses it for the key and FIDO2 RPCs, and to the FIDO GATT service's credential backend. PIV RPCs use `PivKeyManager` |
 | `MediaSigningService` | `publicKeyDERAt()`, `signApproved()` |
-| `CreateCredentialHandler` (passkey provider) | `generateKeyWithAuthDuration()`, `getPublicKey()`, `deleteKey()` |
+| `CreateCredentialHandler` (passkey provider) | `isStrongBoxAvailable()`, `generateKeyWithAuthDuration()`, `getPublicKey()`, `deleteKey()` |
 | `GetCredentialHandler` (passkey provider) | `sign()`, `signWithoutBiometric()` |
 
 Each component creates its own `KeystoreManager`. It holds a `KeyStore`
-reference and little else, so there is nothing to share.
+reference; the store of software ML-DSA keys, `PqcSoftwareKeyStore`, is one
+instance for the whole app.
 
 The DAOs each service uses are listed under
 [Database access](storage/architecture.md#database-access).
