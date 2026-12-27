@@ -33,6 +33,7 @@ import com.automatethethings.xkey.audit.AuditLogEntity
 import com.automatethethings.xkey.audit.AuditOperationType
 import com.automatethethings.xkey.storage.XKeyDatabase
 import com.automatethethings.xkey.storage.entity.KeyEntity
+import com.automatethethings.xkey.testing.MainLooperWait
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -141,33 +142,24 @@ class MainActivityRecentActivityTest {
     /**
      * Runs [action] on the activity once the rows container has rows and no
      * layout is pending. The rows come from a database read on another thread,
-     * so an idle main looper alone does not mean that they are there: this
-     * idles it again and again, up to [ROWS_TIMEOUT] of real time, and then
-     * fails with the state it found. A container that is not shown never gets
-     * a layout, so [action] runs at once and its own checks decide. The state
-     * is checked in the same main thread turn as [action], so no new rows can
-     * come in between.
+     * so an idle main looper alone does not mean that they are there. If they
+     * never are, this fails with the state it found. A container that is not
+     * shown never gets a layout, so [action] runs at once and its own checks
+     * decide. [action] follows the wait in the same main thread turn, so no
+     * new rows come in between.
      */
     private fun onceRowsAreLaidOut(scenario: ActivityScenario<MainActivity>, action: (MainActivity) -> Unit) {
-        val start = System.nanoTime()
-        var done = false
-        while (!done) {
-            idleMainLooper()
-            scenario.onActivity { activity ->
-                val rows = activity.findViewById<LinearLayout>(R.id.layoutRecentActivityRows)
-                val layoutPending = generateSequence<ViewParent>(rows.parent) { it.parent }
-                    .any { it.isLayoutRequested } || rows.isLayoutRequested
-                if (!rows.isShown || (rows.childCount > 0 && !layoutPending)) {
-                    action(activity)
-                    done = true
-                } else if (System.nanoTime() - start > ROWS_TIMEOUT.toNanos()) {
-                    fail(
-                        "Recent Activity is not laid out after ${ROWS_TIMEOUT.seconds} s: ${rows.childCount} rows, " +
-                            "container ${rows.width}x${rows.height}, layout pending: $layoutPending"
-                    )
-                }
+        scenario.onActivity { activity ->
+            val rows = activity.findViewById<LinearLayout>(R.id.layoutRecentActivityRows)
+            fun layoutPending() = rows.isLayoutRequested ||
+                generateSequence<ViewParent>(rows.parent) { it.parent }.any { it.isLayoutRequested }
+            if (!MainLooperWait.holds { !rows.isShown || (rows.childCount > 0 && !layoutPending()) }) {
+                fail(
+                    "Recent Activity is not laid out: ${rows.childCount} rows, " +
+                        "container ${rows.width}x${rows.height}, layout pending: ${layoutPending()}"
+                )
             }
-            if (!done) Thread.sleep(POLL_MILLIS)
+            action(activity)
         }
     }
 
@@ -334,14 +326,6 @@ class MainActivityRecentActivityTest {
                 activity.findViewById<View>(R.id.layoutRecentActivity).visibility = View.GONE
             }
         }
-    }
-
-    private companion object {
-        /** The real time the rows get to arrive and be laid out. */
-        val ROWS_TIMEOUT: Duration = Duration.ofSeconds(10)
-
-        /** The real time between two looks at the rows. */
-        const val POLL_MILLIS = 10L
     }
 }
 
