@@ -20,8 +20,12 @@ import android.content.Context
 import android.os.Looper
 import android.util.Log
 import androidx.biometric.BiometricManager
+import com.automatethethings.xkey.auth.BiometricActivityLauncher
+import com.automatethethings.xkey.auth.SessionAuthManager
 import com.automatethethings.xkey.crypto.KeystoreManager
+import com.automatethethings.xkey.crypto.UserCancelledException
 import com.automatethethings.xkey.crypto.UserKeyKind
+import com.automatethethings.xkey.settings.UserVerificationPolicy
 import com.automatethethings.xkey.settings.BiometricAuthMode
 import com.automatethethings.xkey.settings.BiometricSettingsData
 import com.automatethethings.xkey.settings.DeviceLookup
@@ -40,6 +44,7 @@ import io.mockk.mockkObject
 import io.mockk.mockkStatic
 import com.automatethethings.xkey.testing.releaseMocks
 import java.security.KeyStore
+import java.util.Base64
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -51,6 +56,7 @@ import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -61,6 +67,9 @@ import org.junit.rules.TemporaryFolder
  * key bound to each use could never be used.
  * `local.generateKey` refuses such a key before any prompt, key or row; a
  * time-window setting still generates it, and EC keys are never refused.
+ *
+ * In the mode PER_SESSION a generation the user verified approves its
+ * connection, and a key made then gets a use window within the session length.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class PerOperationKeyGenerationTest {
@@ -71,6 +80,8 @@ class PerOperationKeyGenerationTest {
     private lateinit var handler: RequestHandler
     private lateinit var keystore: KeystoreManager
     private lateinit var policies: KeyPolicyDao
+    private lateinit var launcher: BiometricActivityLauncher
+    private var now = 1_000L
 
     @Before
     fun setUp() {
@@ -115,6 +126,13 @@ class PerOperationKeyGenerationTest {
         every { keystore.rowKeyKind(any(), any(), any(), any()) } returns UserKeyKind.GENERAL
         every { keystore.userKeyIdInUse(any()) } returns false
         coEvery { keystore.generateKeyForAlgorithm(any(), any(), any(), any(), any()) } returns ByteArray(91) { 1 }
+        // The passkey that sign() uses; the Keystore's own window is open.
+        every { keystore.soleKind("credential-1") } returns UserKeyKind.CREDENTIAL
+        every { keystore.resolveKeystoreAlias(any(), any()) } answers { "xkey_credential_${firstArg<String>()}" }
+        every { keystore.publicKeyDERAt(any(), any()) } returns ByteArray(91) { 3 }
+        coEvery { keystore.signWithoutBiometric(any(), any(), any()) } returns ByteArray(64) { 7 }
+        coEvery { keystore.signApproved(any(), any(), any(), any()) } returns ByteArray(64) { 7 }
+        launcher = mockk(relaxed = true)
 
         val context = mockk<Context>(relaxed = true)
         every { context.filesDir } returns tmp.root
@@ -130,8 +148,8 @@ class PerOperationKeyGenerationTest {
         handler = RequestHandler(
             context = context,
             keystoreManager = keystore,
-            biometricLauncher = mockk(relaxed = true),
-            sessionAuthManager = null,
+            biometricLauncher = launcher,
+            sessionAuthManager = SessionAuthManager(clock = { now }),
             pairedDeviceRepository = pairedDevices,
             pinManager = mockk(relaxed = true)
         )
@@ -197,6 +215,101 @@ class PerOperationKeyGenerationTest {
         coVerify(exactly = 1) { keystore.generateKeyForAlgorithm("rsa", any(), 0, any(), any()) }
     }
 
+    @Test
+    fun `a generation the user verified approves its connection for the session's length`() = runTest {
+        handler.updateSettings(perSession(HOUR_S))
+        assertFalse(generateEc().has("error"))
+        assertPrompts(1)
+
+        now += HOUR_S * 1000L - 1
+        assertFalse(sign().has("error"))
+        assertPrompts(1)
+
+        sign("test:other")
+        assertPrompts(2)
+
+        now += 1
+        sign()
+        assertPrompts(3)
+    }
+
+    @Test
+    fun `a generation with no verification asked approves nothing`() = runTest {
+        handler.updateSettings(perSession(HOUR_S))
+        assertFalse(generateEc(verify = false).has("error"))
+        assertPrompts(0)
+
+        sign()
+        assertPrompts(1)
+    }
+
+    @Test
+    fun `a generation with verification turned off approves nothing`() = runTest {
+        handler.updateSettings(perSession(HOUR_S).copy(uvPolicy = UserVerificationPolicy.DISABLED))
+        assertFalse(generateEc().has("error"))
+        assertPrompts(0)
+
+        handler.updateSettings(perSession(HOUR_S))
+        sign()
+        assertPrompts(1)
+    }
+
+    @Test
+    fun `a cancelled generation approves nothing`() = runTest {
+        handler.updateSettings(perSession(HOUR_S))
+        coEvery { launcher.requestAuthentication(any(), any(), any(), any(), any()) } throws UserCancelledException()
+        assertTrue(generateEc().has("error"))
+        assertPrompts(1)
+
+        coEvery { launcher.requestAuthentication(any(), any(), any(), any(), any()) } returns Unit
+        sign()
+        assertPrompts(2)
+    }
+
+    @Test
+    fun `a generation does not open the time window`() = runTest {
+        handler.updateSettings(BiometricSettingsData(authMode = BiometricAuthMode.TIME_WINDOW))
+        assertFalse(generateEc().has("error"))
+        assertPrompts(1)
+
+        sign()
+        assertPrompts(2)
+    }
+
+    @Test
+    fun `an approval that ran out before the length was changed asks again`() = runTest {
+        for ((changes, later) in listOf(8 * HOUR_S, null).withIndex()) {
+            handler.updateSettings(perSession(HOUR_S))
+            sign("test:$later")
+            now += HOUR_S * 1000L
+
+            handler.updateSettings(perSession(later))
+
+            sign("test:$later")
+            assertPrompts(2 * (changes + 1))
+        }
+    }
+
+    private fun perSession(seconds: Int?) =
+        BiometricSettingsData(authMode = BiometricAuthMode.PER_SESSION, sessionLengthSeconds = seconds)
+
+    private suspend fun generateEc(verify: Boolean = true): JSONObject = generate(
+        """{"keyId":"ec","algorithm":${CoseAlgorithms.ES256},"keyType":"signing","requireUserVerification":$verify}"""
+    )
+
+    /** Signs with a passkey on [connection], asking for verification. */
+    private suspend fun sign(connection: String = CONNECTION): JSONObject {
+        val hash = Base64.getEncoder().encodeToString(ByteArray(32) { 1 })
+        return serve(
+            MethodNames.SIGN,
+            """{"credentialId":"credential-1","dataHash":"$hash","userVerificationRequired":true}""",
+            connection
+        ).also { assertFalse(it.toString(), it.has("error")) }
+    }
+
+    private fun assertPrompts(count: Int) =
+        coVerify(exactly = count) { launcher.requestAuthentication(any(), any(), any(), any(), any()) }
+
     private fun assertError(code: Int, response: JSONObject) {
         val error = response.optJSONObject("error")
         assertEquals(response.toString(), code, error?.getInt("code"))
@@ -207,14 +320,18 @@ class PerOperationKeyGenerationTest {
         every { requireAttestationForKeyUse } returns false
     }
 
-    private suspend fun generate(params: String): JSONObject =
-        withContext(RequestHandler.servedConnection(binding, PEER, "test:connection")) {
-            val request = """{"id":1,"method":"${MethodNames.LOCAL_GENERATE_KEY}","params":$params}"""
+    private suspend fun generate(params: String): JSONObject = serve(MethodNames.LOCAL_GENERATE_KEY, params, CONNECTION)
+
+    private suspend fun serve(method: String, params: String, connection: String): JSONObject =
+        withContext(RequestHandler.servedConnection(binding, PEER, connection)) {
+            val request = """{"id":1,"method":"$method","params":$params}"""
             JSONObject(String(handler.handleRawRequest(request.toByteArray(Charsets.UTF_8)), Charsets.UTF_8))
         }
 
     private companion object {
         const val PEER = "aa01"
+        const val CONNECTION = "test:connection"
+        const val HOUR_S = 3600
         val binding = SessionBindingProvider {
             SessionBinding(ByteArray(32) { 3 }, ByteArray(32) { 4 }, ByteArray(0))
         }

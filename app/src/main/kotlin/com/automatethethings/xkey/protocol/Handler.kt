@@ -2021,7 +2021,10 @@ class RequestHandler private constructor(
         )
     }
 
-    /** Asks the owner to approve a `local.generateKey` when verification applies. */
+    /**
+     * Asks the owner to approve a `local.generateKey` when verification
+     * applies. In the mode PER_SESSION the approval counts for the connection.
+     */
     private suspend fun approveLocalKeyGeneration(genParams: LocalGenerateKeyParams) {
         // Biometric verification before key generation
         if (genParams.requireUserVerification && currentSettings.uvPolicy != UserVerificationPolicy.DISABLED) {
@@ -2049,6 +2052,11 @@ class RequestHandler private constructor(
                     title = "Key Generation",
                     subtitle = "Verify your identity to create a new key"
                 )
+            }
+            // The prompt returned, so the user was verified on this connection.
+            // It approves the session only: it does not open the time window.
+            if (currentSettings.authMode == BiometricAuthMode.PER_SESSION) {
+                sessionAuthManager?.recordAuthentication(requestSessionId())
             }
         }
     }
