@@ -79,7 +79,8 @@ import java.util.Locale
 /**
  * Activity for managing PIV (Personal Identity Verification) smart card key slots.
  *
- * Displays all 25 PIV slots defined by NIST SP 800-73-4 in a scrollable card layout.
+ * Displays the 24 standard certificate slots of NIST SP 800-73-5 and the YubiKey
+ * attestation slot (F9) in a scrollable card layout.
  * Primary slots (9A, 9C, 9D, 9E, F9) are shown prominently, while retired key history
  * slots (82-95) are grouped in a collapsible section.
  *

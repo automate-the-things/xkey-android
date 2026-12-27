@@ -42,6 +42,7 @@ import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Before
@@ -143,6 +144,10 @@ class BiometricSettingsPolicyTest {
         authMode = authMode,
         timeWindowSeconds = seconds
     )
+
+    /** "Per session" with a length of [seconds], or until the desktop disconnects. */
+    private fun session(seconds: Int?) =
+        window(BiometricAuthMode.PER_SESSION, 120).copy(sessionLengthSeconds = seconds)
 
     private fun cap(max: Duration) = applied(PhonePolicy(phoneAuthTimeWindowMax = max))
 
@@ -286,7 +291,88 @@ class BiometricSettingsPolicyTest {
         userChooses(window(BiometricAuthMode.PER_SESSION, 600))
         policy.value = cap(Duration.ofMinutes(5))
 
-        assertEquals(window(BiometricAuthMode.PER_SESSION, 600), repository.getSettings())
+        assertEquals(session(300).copy(timeWindowSeconds = 600), repository.getSettings())
+    }
+
+    @Test
+    fun `under a cap a session lasts the shorter of its length and the cap`() = runBlocking {
+        policy.value = cap(Duration.ofHours(2))
+        // Chosen length to the length in force; null is "until the desktop disconnects".
+        val cases = listOf(null to 7200, 28_800 to 7200, 7200 to 7200, 3600 to 3600, 300 to 300)
+        for ((chosen, inForce) in cases) {
+            userChooses(session(chosen))
+
+            assertEquals("chosen $chosen", session(inForce), repository.getSettings())
+            assertEquals("chosen $chosen", inForce, repository.getSettings().effectiveSessionLengthSeconds)
+            assertEquals("the stored choice is kept", chosen, storedInt("session_length_seconds"))
+        }
+
+        userChooses(session(null))
+        policy.value = EffectivePolicy.None
+        assertNull(repository.getSettings().effectiveSessionLengthSeconds)
+    }
+
+    @Test
+    fun `a cap over the longest length offered is still the length of a session without one`() = runBlocking {
+        userChooses(session(null))
+        policy.value = cap(Duration.ofHours(24))
+
+        assertEquals(86_400, repository.getSettings().effectiveSessionLengthSeconds)
+    }
+
+    @Test
+    fun `a cap leaves the session length while verification is not required`() = runBlocking {
+        val unverified = session(null).copy(uvPolicy = UserVerificationPolicy.DISABLED)
+        userChooses(unverified)
+        policy.value = cap(Duration.ofHours(1))
+
+        assertEquals(unverified, repository.getSettings())
+    }
+
+    @Test
+    fun `the cap refuses a longer session length or none and stores one up to it`() {
+        userChooses(session(900))
+        policy.value = cap(Duration.ofHours(1))
+
+        assertRefused("phone_auth_time_window_max", "sessionLengthSeconds") {
+            repository.updateSessionLength(SessionLength.HOURS_4)
+        }
+        assertRefused("phone_auth_time_window_max", "sessionLengthSeconds") {
+            repository.updateSessionLength(null)
+        }
+        assertRefused("phone_auth_time_window_max", "sessionLengthSeconds") {
+            repository.updateSessionLength(3601)
+        }
+        assertEquals(900, storedInt("session_length_seconds"))
+
+        assertAllowed { repository.updateSessionLength(SessionLength.HOURS_1) }
+        assertEquals(3600, storedInt("session_length_seconds"))
+        assertAllowed { repository.updateSessionLength(SessionLength.MINUTES_5) }
+        assertEquals(300, storedInt("session_length_seconds"))
+    }
+
+    @Test
+    fun `an unreadable policy refuses a session length longer than the stored one`() {
+        userChooses(session(3600))
+        policy.value = EffectivePolicy.Unreadable
+
+        assertRefused("phone_auth_time_window_max", "sessionLengthSeconds") {
+            repository.updateSessionLength(SessionLength.HOURS_4)
+        }
+        assertRefused("phone_auth_time_window_max", "sessionLengthSeconds") {
+            repository.updateSessionLength(null)
+        }
+        assertAllowed { repository.updateSessionLength(SessionLength.MINUTES_15) }
+        assertEquals(900, storedInt("session_length_seconds"))
+    }
+
+    @Test
+    fun `an unreadable policy with no stored length accepts any length`() {
+        userChooses(session(null))
+        policy.value = EffectivePolicy.Unreadable
+
+        assertAllowed { repository.updateSessionLength(SessionLength.HOURS_8) }
+        assertEquals(28_800, storedInt("session_length_seconds"))
     }
 
     @Test

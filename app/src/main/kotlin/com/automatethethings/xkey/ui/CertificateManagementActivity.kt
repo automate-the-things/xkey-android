@@ -54,12 +54,14 @@ import com.automatethethings.xkey.audit.AuditLogger
 import com.automatethethings.xkey.ca.AndroidCA
 import com.automatethethings.xkey.ca.CertificateEntity
 import com.automatethethings.xkey.ca.CertificateProfile
+import com.automatethethings.xkey.ca.subjectName
 import com.automatethethings.xkey.crypto.KeystoreManager
 import com.automatethethings.xkey.storage.KeyPolicyStore
 import com.automatethethings.xkey.storage.dao.deleteKeyAndMaterial
 import com.automatethethings.xkey.storage.XKeyDatabase
 import com.automatethethings.xkey.storage.entity.KeyEntity
 import com.automatethethings.xkey.truststore.TrustStoreRepository
+import com.automatethethings.xkey.truststore.recordCertificateDeletion
 import com.google.android.material.card.MaterialCardView
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.floatingactionbutton.ExtendedFloatingActionButton
@@ -68,7 +70,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import org.bouncycastle.asn1.x500.X500Name
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -958,10 +959,17 @@ class CertificateManagementActivity : AppCompatActivity() {
         lifecycleScope.launch {
             // The row goes only once the trust store has removed the
             // certificate; one that stays trusted stays listed.
-            val outcome = deleteTrustedCertificate(
-                TrustStoreRepository(this@CertificateManagementActivity),
-                cert.fingerprint
-            ) { certificateDao.deleteBySerial(cert.serialNumber) }
+            val outcome = recordCertificateDeletion(
+                cert.serialNumber,
+                cert.subjectDN,
+                deleteRow = { certificateDao.deleteBySerial(cert.serialNumber) }
+            ) { deleteRow ->
+                deleteTrustedCertificate(
+                    TrustStoreRepository(this@CertificateManagementActivity),
+                    cert.fingerprint,
+                    deleteRow
+                )
+            }
             val failure = outcome.failure
             when {
                 failure != null -> Snackbar.make(rootLayout, failure, Snackbar.LENGTH_LONG)
@@ -1216,14 +1224,12 @@ class CertificateManagementActivity : AppCompatActivity() {
 
                 // The signing key now exists, but the certificate that gives it
                 // a purpose does not. Everything from here on can throw --- a
-                // subject the DN parser refuses, a CSR that will not build, a CA
+                // subject the name rules refuse, a CSR that will not build, a CA
                 // that will not sign --- and none of it cleans up after itself,
                 // so an orphaned alias and key row would survive with nothing
                 // pointing at them and nothing to notice.
                 try {
-                    val subjectParts = mutableListOf("CN=$cn")
-                    if (org.isNotEmpty()) subjectParts.add("O=$org")
-                    val x500Name = X500Name(subjectParts.joinToString(", "))
+                    val x500Name = subjectName(cn, org)
 
                     val csrDER = withContext(Dispatchers.IO) {
                         androidCA.createCSR(x500Name, keystoreAlias)

@@ -59,9 +59,43 @@ class CanonicalJsonTest {
 
     @Test
     fun encodesIntegersInPlainDecimal() {
-        assertEquals("[0,0,-1,1234567890,9223372036854775807,-9223372036854775808]",
-            canonical("[0, -0, -1, 1234567890, 9223372036854775807, -9223372036854775808]"))
+        assertEquals("[0,-1,1234567890,9223372036854775807,-9223372036854775808]",
+            canonical("[0, -1, 1234567890, 9223372036854775807, -9223372036854775808]"))
         assertEquals("[true,false,null,[],{}]", canonical(" [ true , false , null , [ ] , { } ] "))
+    }
+
+    /** RFC 8785 erratum 7920: `-0` is an error, not another spelling of `0`. */
+    @Test
+    fun rejectsNegativeZero() {
+        assertRejected("-0")
+        assertRejected(" -0 ")
+        assertRejected("[1,-0]")
+        assertRejected("[-0,1]")
+        assertRejected("""{"a":-0}""")
+        assertRejected("""{"a":{"b":[-0]}}""")
+        val error = assertThrows(PolicyFormatException::class.java) { parse("[1,-0]") }
+        assertEquals("negative zero at character 3", error.message)
+
+        assertEquals(JsonInteger(0), parse("0"))
+        assertEquals(JsonInteger(-1), parse("-1"))
+        assertEquals(JsonInteger(-10), parse("-10"))
+    }
+
+    @Test
+    fun readsNegativeZeroAsZeroOnlyInAStoredRecord() {
+        fun stored(text: String) = CanonicalJson.parseStoredRecord(text.toByteArray(Charsets.UTF_8))
+
+        assertEquals(JsonInteger(0), stored("-0"))
+        assertEquals(parse("""{"a":{"b":[0,-1]}}"""), stored("""{"a":{"b":[-0,-1]}}"""))
+        // Everything else is as strict as in parse.
+        val refused = listOf("-", "-00", "-01", "-0.0", "-0e1", "[-0,]", "-0 1", """{"a":-0,"a":0}""", "\"\\ud83d\"", "")
+        for (text in refused) {
+            assertRejected(text)
+            assertThrows(text, PolicyFormatException::class.java) { stored(text) }
+        }
+        assertThrows(PolicyFormatException::class.java) {
+            CanonicalJson.parseStoredRecord(ByteArray(CanonicalJson.MAX_INPUT_BYTES + 1) { ' '.code.toByte() })
+        }
     }
 
     @Test

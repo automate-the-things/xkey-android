@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_session_length_title">Session Length</string>
+    <string name="settings_session_length_description">How long one approval lasts. It also ends when the desktop disconnects.</string>
+    <string name="session_length_until_disconnect">Until the desktop disconnects</string>
+    <plurals name="session_length_hours">
+        <item quantity="one">%d hour</item>
+        <item quantity="other">%d hours</item>
+    </plurals>
+    <plurals name="session_length_minutes">
+        <item quantity="one">%d minute</item>
+        <item quantity="other">%d minutes</item>
+    </plurals>
+    <plurals name="session_length_seconds">
+        <item quantity="one">%d second</item>
+        <item quantity="other">%d seconds</item>
+    </plurals>
+</resources>

@@ -7,9 +7,11 @@ stubbed; nothing reaches the network.
   F. findings_ok (lib.sh): the shape findings.schema.json states, with
      `unread` a list of paths; the image before `unread` still passes.
   C. The review step: files codex left unread get one more pass, on those
-     files only, in the time the job has left (at most the first pass's
-     limit, none under 600 s); only paths of the change count; the merged
-     answer keeps both passes' findings and the files still unread.
+     files only, in the time the job has left less the 60 s lock margin (at
+     most the first pass's limit, none under 600 s), and a further one only
+     while a pass reads some of them (v5.21.1); only paths of the change
+     count; the merged answer keeps every pass's findings and the files
+     still unread.
   V. The post step: P0/P1 findings request changes; no P0/P1 with files
      unread posts nothing and fails with the reason; nothing unread and no
      P0/P1 approves. No finding is read by its text.
@@ -155,15 +157,21 @@ codex_pass() {{ echo "$1 $2 $3" >> "$WORK/calls"; cp "$WORK/second.json" "$3"; }
               f"C6 still unread after the second pass: only files the first left unread count ({unread!r})")
         rc, out, calls, unread, _ = cont_run(doc([], ["/etc/passwd", "not/in/change.go"]))
         check(rc == 0 and calls == [] and unread == "", f"C7 paths outside the change are ignored ({calls} {unread!r})")
-        rc, out, calls, unread, _ = cont_run(doc([], ["a.go"]), left=599)
+        rc, out, calls, unread, _ = cont_run(doc([], ["a.go"]), left=659)
         check(rc == 0 and calls == [] and unread == "a.go" and "No time left" in out,
-              f"C8 under 600 s left: no second pass, the file stays unread ({calls} {out})")
+              f"C8 under 600 s left after the 60 s lock margin (v5.21.1): no second pass, the file stays unread ({calls} {out})")
         rc, out, calls, unread, _ = cont_run(doc([], ["a.go"]), left=4000, limit=1500)
         check(len(calls) == 1 and calls[0].split()[1] == "1500", f"C9 the second pass gets at most the first's limit ({calls})")
         rc, out, calls, unread, _ = cont_run(doc([], ["a.go"]), left=900, limit=1500)
-        check(len(calls) == 1 and 880 <= int(calls[0].split()[1]) <= 900, f"C10 ... and no more than the job has left ({calls})")
-        check(codex.count("codex_pass ") == 2 + codex.count("codex_pass() {") - 1 and codex.count("\n          codex_pass \"$WORK/prompt.md\"") == 1
-              and codex.count("codex_pass \"$WORK/prompt2.md\"") == 1, "C11 codex runs at most twice per job")
+        check(len(calls) == 1 and 820 <= int(calls[0].split()[1]) <= 840,
+              f"C10 ... and no more than the job has left, less the 60 s lock margin (v5.21.1) ({calls})")
+        # v5.21.1: continuation passes repeat, from one place, and only while
+        # each reads at least one of the files it was given.
+        rc, out, calls, unread, _ = cont_run(doc([], ["a.go", "b.go"]), doc([], ["a.go", "b.go"]))
+        check(rc == 0 and len(calls) == 1 and unread == "a.go\nb.go"
+              and codex.count("codex_pass \"") == 2 and codex.count("\n          codex_pass \"$WORK/prompt.md\"") == 1
+              and codex.count("codex_pass \"$WORK/prompt$passes.md\"") == 1,
+              f"C11 codex runs from two places, and a continuation pass that reads nothing is the last ({calls} {unread!r})")
 
         # ---- V ---------------------------------------------------------------
         def decide(d, unread):
@@ -173,6 +181,7 @@ codex_pass() {{ echo "$1 $2 $3" >> "$WORK/calls"; cp "$WORK/second.json" "$3"; }
                 (work / "unread").unlink(missing_ok=True)
             else:
                 (work / "unread").write_text(unread)
+            (work / "passes").write_text("2")   # v5.21.1: the review step's count
             harness = f"""set -euo pipefail
 WORK=$1
 die() {{ echo "DIE: $*"; exit 7; }}
@@ -185,7 +194,7 @@ echo "EVENT=$event"
         rc, out = decide(doc([finding("P1")], ["a.go"]), "a.go")
         check(rc == 0 and "EVENT=REQUEST_CHANGES" in out, f"V1 a real P1 with a file unread: REQUEST_CHANGES ({out})")
         rc, out = decide(doc([finding("P2")], ["a.go", "b.go"]), "a.go\nb.go")
-        check(rc == 7 and "review incomplete: 2 changed files still unread" in out and "a.go b.go" in out and "EVENT=" not in out,
+        check(rc == 7 and "review incomplete: 2 changed files still unread after codex pass 2" in out and "a.go b.go" in out and "EVENT=" not in out,
               f"V2 no P0/P1 with files unread: no verdict, the step fails with the reason ({out})")
         rc, out = decide(doc([finding("P2")], []), "")
         check(rc == 0 and "EVENT=APPROVED" in out, f"V3 nothing unread, no P0/P1: APPROVED ({out})")

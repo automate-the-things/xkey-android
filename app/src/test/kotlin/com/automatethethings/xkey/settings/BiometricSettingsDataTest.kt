@@ -19,6 +19,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
 
 /**
  * Unit tests for [BiometricSettingsData], [AuthTimeWindow] and the biometric
@@ -155,6 +156,51 @@ class BiometricSettingsDataTest {
     fun `fromSecondsOrDefault falls back to two minutes for unknown values`() {
         assertEquals(AuthTimeWindow.MINUTES_2, AuthTimeWindow.fromSecondsOrDefault(9999))
         assertEquals(AuthTimeWindow.SECONDS_30, AuthTimeWindow.fromSecondsOrDefault(30))
+    }
+
+    // -------------------------------------------------------------------------
+    // SessionLength
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun `SessionLength exposes the documented lengths`() {
+        assertEquals(listOf(300, 900, 1800, 3600, 14_400, 28_800), SessionLength.entries.map { it.seconds })
+    }
+
+    @Test
+    fun `no session length is the default and stays none`() {
+        assertNull(BiometricSettingsData.DEFAULT.effectiveSessionLengthSeconds)
+        assertNull(BiometricSettingsData.CONVENIENCE.effectiveSessionLengthSeconds)
+    }
+
+    @Test
+    fun `a session length is never under five minutes and never read as none`() {
+        for ((seconds, effective) in listOf(Int.MIN_VALUE to 300, 0 to 300, 299 to 300, 301 to 301, 86_400 to 86_400)) {
+            assertEquals(
+                "$seconds s",
+                effective,
+                BiometricSettingsData(sessionLengthSeconds = seconds).effectiveSessionLengthSeconds
+            )
+        }
+    }
+
+    /** A raw read elsewhere would take a stored value past its limits; this scan fails on one. */
+    @Test
+    fun `the raw session length is read only in BiometricSettings`() {
+        val mainSources = listOf("src/main/kotlin", "app/src/main/kotlin").map(::File).first { it.isDirectory }
+        val sources = mainSources.walkTopDown().filter { it.isFile && it.extension == "kt" }.toList()
+        assertTrue("no main sources found under $mainSources", sources.size > 10)
+
+        val offenders = sources
+            .filter { it.name != "BiometricSettings.kt" }
+            .filter { file ->
+                file.readLines().any { line ->
+                    val code = line.trimStart()
+                    !code.startsWith("*") && !code.startsWith("//") && code.contains(".sessionLengthSeconds")
+                }
+            }
+            .map { it.relativeTo(mainSources).path }
+        assertEquals(emptyList<String>(), offenders)
     }
 
     // -------------------------------------------------------------------------
