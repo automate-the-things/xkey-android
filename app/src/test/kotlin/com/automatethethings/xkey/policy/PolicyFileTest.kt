@@ -66,6 +66,26 @@ class PolicyFileTest {
     }
 
     @Test
+    fun `writing into a returned payload does not change the file`() {
+        val file = read(fileText())
+
+        file.payload.fill(0)
+
+        assertArrayEquals(payload, file.payload)
+        assertArrayEquals(PolicyFile.decodeBase64Url(file.text.split('.')[1]), file.payload)
+    }
+
+    @Test
+    fun `writing into a returned signature does not change the file`() {
+        val file = read(fileText())
+
+        file.signature.fill(0)
+
+        assertArrayEquals(signature, file.signature)
+        assertArrayEquals(PolicyFile.decodeBase64Url(file.text.split('.')[2]), file.signature)
+    }
+
+    @Test
     fun `the signed bytes are the delivered characters up to the second dot`() {
         // White space in the header would be lost if it were written again.
         val spaced = header.replace(",", " , ")
