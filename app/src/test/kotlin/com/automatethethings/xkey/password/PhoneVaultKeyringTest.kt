@@ -36,10 +36,17 @@ import java.security.Provider
 import java.security.ProviderException
 import java.security.Security
 import java.security.UnrecoverableKeyException
+import java.util.Collections
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import javax.crypto.Cipher
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
@@ -464,6 +471,43 @@ class PhoneVaultKeyringTest {
         val vault = vault()
         vault.open()
         assertArrayEquals(dek, dekOf(vault))
+    }
+
+    @Test
+    fun `two instances that create at once make one key and one vault`() = runBlocking<Unit> {
+        val questions = AtomicInteger()
+        onLockQuestion = { questions.incrementAndGet() }
+        val keysSeen = Collections.synchronizedSet(mutableSetOf<Key>())
+        val underWay = CountDownLatch(1)
+        val goOn = CountDownLatch(1)
+        // The first one stops after it found no vault and before it makes a key.
+        onSync = {
+            FakeAndroidKeyStore.keys[ALIAS]?.let(keysSeen::add)
+            underWay.countDown()
+            assertTrue(goOn.await(30, TimeUnit.SECONDS))
+        }
+        val first = vault()
+        val second = vault()
+
+        val firstCode = async(Dispatchers.IO) { runCatching { first.create() } }
+        assertTrue(underWay.await(30, TimeUnit.SECONDS))
+        val askedByFirst = questions.get()
+        // Runs here until it has to wait.
+        val secondCode = async(start = CoroutineStart.UNDISPATCHED) { runCatching { second.create() } }
+        val askedByBoth = questions.get()
+        goOn.countDown()
+
+        val code = firstCode.await().getOrThrow()
+        val refusal = secondCode.await().exceptionOrNull()
+        assertTrue("the second is refused: $refusal", refusal is PhoneVaultExistsException)
+        assertEquals("the second waits before it looks at anything", askedByFirst, askedByBoth)
+        assertFalse(second.isOpen())
+        assertEquals("one key is made", setOf(FakeAndroidKeyStore.keys.getValue(ALIAS)), keysSeen.toSet())
+        assertEquals("one recovery record is stored", 1, recoveryRecords().size)
+        val dek = dekOf(first)
+        second.open()
+        assertArrayEquals("the one key opens the one vault", dek, dekOf(second))
+        assertCodeOpens("the one code opens it", code, dek)
     }
 
     @Test
