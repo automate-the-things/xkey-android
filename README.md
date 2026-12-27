@@ -48,7 +48,7 @@ Each feature has a folder under `docs/` with the detail.
 - **PIV**: smart-card slots, each with a key and an optional certificate. [docs/piv](docs/piv/architecture.md)
 - **OATH**: TOTP and HOTP codes the desktop can read. [docs/oath](docs/oath/architecture.md)
 - **Passwords**: an encrypted password store, synced with the desktop. [docs/password-vault](docs/password-vault/architecture.md)
-- **Password store over USB**: the `Password*` and `SealStore*` methods for a paired desktop. [docs/password-vault-rpcs](docs/password-vault-rpcs/engineering.md)
+- **Password store over USB**: the `Password*` and `SealStore*` methods for a paired desktop. Each desktop has its own vault, which locks the password methods. [docs/password-vault-rpcs](docs/password-vault-rpcs/engineering.md)
 - **Sync**: one engine merges the trust store, OATH accounts and passwords with the desktop. [docs/store-sync](docs/store-sync/architecture.md)
 - **Backups**: the phone keeps encrypted backups for a paired desktop. [docs/desktop-backup-store](docs/desktop-backup-store/architecture.md)
 - **Remote backup password**: the phone sends the password the desktop's backup methods require. [docs/remote-backup-password](docs/remote-backup-password/architecture.md)
@@ -205,10 +205,11 @@ jq -r '.components[] | [.name, .version, (.licenses[] | .expression // .license.
 
 Starting the BLE service asks for the Nearby devices permission (Bluetooth) on
 Android 12 and later. The camera permission is asked for the first time you scan
-a QR code. The app does not ask for the notification permission itself; on
-Android 13 and later, allow notifications for xKey in system settings, or the
-service notification and the prompts that bring up a biometric request while
-the app is in the background will not show.
+a QR code. Turning on media signing asks for access to photos and videos, and on
+Android 13 and later for notifications. Nothing else asks for the notification
+permission: without media signing, on Android 13 and later, allow notifications
+for xKey in system settings, or the service notification and the prompts that
+bring up a biometric request while the app is in the background will not show.
 
 ## Quick start
 
