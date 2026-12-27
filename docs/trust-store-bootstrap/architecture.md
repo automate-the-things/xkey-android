@@ -25,8 +25,8 @@ Certificates reach the store in four ways:
   [store-sync](../store-sync/architecture.md)).
 
 The store is then used to check chains: `verifyIDevIDChain` runs PKIX
-validation (revocation checking off) against the stored CAs, leaving out those
-that came by sync. TPM enrollment uses it on the endorsement key (EK)
+validation (revocation checking off) against the stored CAs that may sign
+certificates and are valid now, leaving out those that came by sync. TPM enrollment uses it on the endorsement key (EK)
 certificate, through `IDevIDVerifier`.
 
 ## Components
@@ -173,9 +173,12 @@ Trust store:
 - `importFromURL` returns an `ImportResult` (`imported`, `skipped`, `errors`);
   a self-signed certificate is skipped with an error entry.
 - `verifyIDevIDChain` returns `VerificationResult`: `Valid(trustLevel)`,
-  `Invalid(error)`, `SelfSigned` or `NoTrustAnchors`. Certificates that came
-  by sync never anchor a chain, so a store that holds only those answers
-  `NoTrustAnchors`.
+  `Invalid(error)`, `SelfSigned` or `NoTrustAnchors`. A stored certificate
+  anchors a chain when it is a CA, has keyCertSign if it carries a KeyUsage
+  extension, is valid at the time of the check, and did not come by sync. A
+  store without such a certificate answers `NoTrustAnchors`; the others stay
+  stored and shown. A stored intermediate CA anchors a chain whether the
+  chain ends with that intermediate or with the certificate it issued.
 
 Deleting on a certificate screen (`deleteTrustedCertificate`) ends as `DELETED`,
 `STILL_TRUSTED` (the store did not remove it), `RECORD_LEFT` (no longer trusted,
@@ -194,8 +197,8 @@ builds over the `TrustStoreRepository` and `GattServer` passes on. Only
 `Trusted` lets enrollment continue. Every other result, and a missing
 verifier, refuses with `EnrollmentRefusal.UntrustedEndorsement` and the
 reason, never the certificate bytes. TPM enrollment is therefore refused until
-the store holds a CA certificate that the EK certificate chains to, added on
-the phone and not by sync. The other refusals are in
+the store holds a CA certificate that the EK certificate chains to, that may
+sign certificates and is valid now, added on the phone and not by sync. The other refusals are in
 [trusted-computing-enrollment](../trusted-computing-enrollment/architecture.md).
 
 ## Tests
@@ -210,7 +213,7 @@ the phone and not by sync. The other refusals are in
 | `BootstrapSpkiTlsTest` (`app/src/test/.../bootstrap/`) | SPKI pinning over a real TLS handshake |
 | `BootstrapSettingsDataTest`, `BootstrapSettingsRepositoryJvmTest` (`app/src/test/.../settings/`) | Enabled methods, stored settings, URL derivation |
 | `CABundleFetcherTest` (`app/src/test/.../truststore/`) | `/acme/ca-bundle` fetch |
-| `TrustStoreRepositoryTest`, `TrustStorePersistenceTest` (`app/src/test/.../truststore/`) | Import, refusals, persistence, chain checks |
+| `TrustStoreRepositoryTest`, `TrustStorePersistenceTest` (`app/src/test/.../truststore/`) | Import, refusals, persistence, chain checks, which stored certificates anchor |
 | `TrustStoreDeletionTest` (`app/src/test/.../truststore/`), `TrustStoreScreenDeleteTest`, `TrustCertificateWriteFailureTest` (`app/src/test/.../ui/`) | Deletion, a delete that fails, and a row that cannot be deleted |
 | `TrustStoreDetailSheetLayoutTest` (`app/src/test/.../ui/`) | The buttons of the certificate detail sheet stay reachable |
 | `IDevIDVerifierTest` (`app/src/test/.../truststore/`) | `IDevIDVerifier` results |
