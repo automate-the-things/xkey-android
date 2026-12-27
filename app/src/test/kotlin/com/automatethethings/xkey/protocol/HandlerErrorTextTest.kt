@@ -1,0 +1,274 @@
+/*
+ * Copyright (c) 2026 Jeremy Hahn
+ * Copyright (c) 2026 Automate The Things, LLC
+ *
+ * This file is part of xkey-android.
+ *
+ * xkey-android is dual-licensed:
+ *
+ * 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+ *    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+ *
+ * 2. Commercial License
+ *    Contact licensing@automatethethings.com for commercial licensing options.
+ */
+
+package com.automatethethings.xkey.protocol
+
+import android.app.KeyguardManager
+import android.app.NotificationManager
+import android.content.Context
+import android.content.Intent
+import android.os.Looper
+import android.util.Log
+import com.automatethethings.xkey.auth.BiometricActivityLauncher
+import com.automatethethings.xkey.auth.BiometricNotificationHelper
+import com.automatethethings.xkey.backup.BackupStore
+import com.automatethethings.xkey.crypto.KeystoreManager
+import com.automatethethings.xkey.crypto.PqcSoftwareKeyStore
+import com.automatethethings.xkey.crypto.SoftwareKeyStore
+import com.automatethethings.xkey.crypto.SyncCodec
+import com.automatethethings.xkey.crypto.UserKeyKind
+import com.automatethethings.xkey.enterprise.withNoEnterprisePolicy
+import com.automatethethings.xkey.pin.PinManager
+import com.automatethethings.xkey.piv.FakePivKeystore
+import com.automatethethings.xkey.piv.PivKeyManager
+import com.automatethethings.xkey.piv.PivSlotDao
+import com.automatethethings.xkey.piv.PivTestCertificates
+import com.automatethethings.xkey.piv.testPivKeyManager
+import com.automatethethings.xkey.settings.DeviceLookup
+import com.automatethethings.xkey.settings.PairedDeviceData
+import com.automatethethings.xkey.settings.PairedDeviceRepository
+import com.automatethethings.xkey.storage.XKeyDatabase
+import com.automatethethings.xkey.storage.dao.ContactDao
+import com.automatethethings.xkey.storage.dao.KeyDao
+import com.automatethethings.xkey.storage.dao.KeyPolicyDao
+import com.automatethethings.xkey.storage.entity.KeyEntity
+import com.automatethethings.xkey.sync.SyncEngine
+import com.automatethethings.xkey.testing.ReleaseMocks
+import com.automatethethings.xkey.testing.unlockAppLockForTest
+import io.mockk.coEvery
+import io.mockk.every
+import io.mockk.mockk
+import io.mockk.mockkConstructor
+import io.mockk.mockkObject
+import io.mockk.mockkStatic
+import io.mockk.verify
+import java.io.File
+import java.security.KeyStore
+import java.security.ProviderException
+import java.security.cert.CertificateException
+import java.util.Base64
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+
+/**
+ * A paired computer gets an error code and a sentence written in this
+ * project. What a library, the database or the Keystore wrote into an
+ * exception goes to the phone's log only.
+ *
+ * Each test lets a dependency throw an exception with a marker text and
+ * drives the real handler: the answer has the fixed sentence and the code of
+ * its method, and the marker is nowhere in it.
+ */
+@OptIn(ExperimentalCoroutinesApi::class)
+class HandlerErrorTextTest {
+
+    @get:Rule
+    val releaseMocks = ReleaseMocks()
+
+    @get:Rule
+    val tmp = TemporaryFolder()
+
+    private lateinit var context: Context
+    private lateinit var database: XKeyDatabase
+    private lateinit var keystoreManager: KeystoreManager
+    private lateinit var pairedDevices: PairedDeviceRepository
+    private lateinit var keyDao: KeyDao
+    private lateinit var contactDao: ContactDao
+    private lateinit var keyguard: KeyguardManager
+    private lateinit var launcher: BiometricActivityLauncher
+    private lateinit var handler: RequestHandler
+
+    /** The exceptions the handler passed to the log. */
+    private val loggedCauses = mutableListOf<Throwable?>()
+
+    /** Every text the handler wrote to the log. */
+    private val loggedTexts = mutableListOf<String>()
+
+    @Before
+    fun setUp() {
+        mockkStatic(Log::class)
+        every { Log.v(any(), any<String>()) } returns 0
+        every { Log.d(any(), any<String>()) } returns 0
+        every { Log.i(any(), any<String>()) } returns 0
+        every { Log.w(any(), any<String>()) } answers { loggedTexts += secondArg<String>(); 0 }
+        every { Log.e(any(), any<String>()) } answers { loggedTexts += secondArg<String>(); 0 }
+        every { Log.w(any(), any<String>(), any()) } answers {
+            loggedTexts += secondArg<String>()
+            loggedCauses += thirdArg<Throwable?>()
+            0
+        }
+        every { Log.e(any(), any<String>(), any()) } answers {
+            loggedTexts += secondArg<String>()
+            loggedCauses += thirdArg<Throwable?>()
+            0
+        }
+
+        mockkStatic(Looper::class)
+        every { Looper.getMainLooper() } returns mockk(relaxed = true)
+
+        keyDao = mockk(relaxed = true)
+        coEvery { keyDao.getByKeyId(any()) } returns null
+        contactDao = mockk(relaxed = true)
+        val policyDao = mockk<KeyPolicyDao>(relaxed = true)
+        // No key has a pending deletion or a policy row.
+        coEvery { policyDao.deletion(any()) } returns null
+        coEvery { policyDao.policyRow(any()) } returns null
+        database = mockk(relaxed = true)
+        every { database.keyDao() } returns keyDao
+        every { database.contactDao() } returns contactDao
+        every { database.keyPolicyDao() } returns policyDao
+        mockkObject(XKeyDatabase.Companion)
+        every { XKeyDatabase.getInstance(any()) } returns database
+
+        Dispatchers.setMain(UnconfinedTestDispatcher())
+
+        context = mockk(relaxed = true)
+        every { context.filesDir } returns tmp.root
+        every { context.applicationContext } returns context
+        keyguard = mockk(relaxed = true)
+        every { context.getSystemService(Context.KEYGUARD_SERVICE) } returns keyguard
+        every { context.getSystemService(NotificationManager::class.java) } returns
+            mockk<NotificationManager>(relaxed = true)
+
+        pairedDevices = mockk(relaxed = true)
+        every { pairedDevices.lookupDevice(any()) } returns DeviceLookup.NotPaired
+        every { pairedDevices.lookupDevice(PEER) } returns
+            DeviceLookup.Paired(PairedDeviceData(PEER, "desk.example.com", 0L))
+        every { pairedDevices.isDeviceKnown(PEER) } returns true
+
+        keystoreManager = mockk(relaxed = true)
+        // Every key here is a general key.
+        every { keystoreManager.exportKind(any()) } returns UserKeyKind.GENERAL
+        every { keystoreManager.rowKeyKind(any(), any(), any(), any()) } returns UserKeyKind.GENERAL
+        // Main's shared ML-DSA store is per process: each test starts with none.
+        PqcSoftwareKeyStore.clearSharedForTest()
+        launcher = mockk(relaxed = true)
+        handler = handler()
+        // The app lock starts locked, and locked it refuses these requests.
+        unlockAppLockForTest()
+    }
+
+    @After
+    fun tearDown() {
+        PqcSoftwareKeyStore.clearSharedForTest()
+        Dispatchers.resetMain()
+    }
+
+    private fun handler(pinManager: PinManager? = null, pivKeyManager: PivKeyManager? = null) = RequestHandler(
+        context = context,
+        keystoreManager = keystoreManager,
+        biometricLauncher = launcher,
+        sessionAuthManager = null,
+        pairedDeviceRepository = pairedDevices,
+        pinManager = pinManager,
+        pivKeyManager = pivKeyManager
+    ).withNoEnterprisePolicy().also { it.setConnectedDevicePublicKeyHex(PEER) }
+
+    // --- Sync ---------------------------------------------------------------
+
+    @Test
+    fun `a failed syncTrustStore answers a fixed sentence`() = runTest {
+        mockkConstructor(SyncEngine::class)
+        coEvery { anyConstructed<SyncEngine>().mergeCertificates(any()) } throws FAULT
+
+        val answer = call(MethodNames.LOCAL_SYNC_TRUST_STORE, JSONObject().put("certificates", JSONArray()))
+
+        assertFixedAnswer(ErrorCodes.INTERNAL_ERROR, "syncTrustStore failed", answer)
+        assertCauseLogged()
+    }
+
+    @Test
+    fun `a failed syncOATH answers a fixed sentence`() = runTest {
+        mockkConstructor(SyncEngine::class)
+        coEvery { anyConstructed<SyncEngine>().mergeOath(any()) } throws FAULT
+
+        val answer = call(MethodNames.LOCAL_SYNC_OATH, JSONObject().put("credentials", JSONArray()))
+
+        assertFixedAnswer(ErrorCodes.INTERNAL_ERROR, "syncOATH failed", answer)
+        assertCauseLogged()
+    }
+
+    @Test
+    fun `a failed syncPasswords answers a fixed sentence`() = runTest {
+        mockkConstructor(SyncEngine::class)
+        coEvery { anyConstructed<SyncEngine>().mergePasswords(any()) } throws FAULT
+
+        val answer = call(MethodNames.LOCAL_SYNC_PASSWORDS, JSONObject().put("passwords", JSONArray()))
+
+        assertFixedAnswer(ErrorCodes.INTERNAL_ERROR, "syncPasswords failed", answer)
+        assertCauseLogged()
+    }
+
+    @Test
+    fun `a failed syncStatus answers a fixed sentence`() = runTest {
+        mockkConstructor(SyncEngine::class)
+        coEvery { anyConstructed<SyncEngine>().lastSyncRfc3339() } throws FAULT
+
+        val answer = call(MethodNames.LOCAL_SYNC_STATUS, JSONObject())
+
+        assertFixedAnswer(ErrorCodes.INTERNAL_ERROR, "syncStatus failed", answer)
+        assertCauseLogged()
+    }
+
+    // --- Helpers ------------------------------------------------------------
+
+    /** The handler's answer to [method], as one arriving on [PEER]'s served connection. */
+    private suspend fun call(method: String, params: JSONObject): Response = Response.fromJson(
+        com.automatethethings.xkey.remote.SharePermissionLedger.withReplyScope {
+            withContext(RequestHandler.servedConnection(SessionBindingProvider { null }, PEER, "test:connection")) {
+                handler.handleRawRequest(Request(id = 7, method = method, params = params).toJson())
+            }
+        }
+    )
+
+    private fun assertFixedAnswer(code: Int, sentence: String, answer: Response) {
+        val whole = String(answer.toJson(), Charsets.UTF_8)
+        assertFalse("the answer carries the text of an exception: $whole", whole.contains(MARKER))
+        assertEquals(sentence, answer.error?.message)
+        assertEquals(code, answer.error?.code)
+    }
+
+    /**
+     * The exception itself is in the phone's log, perhaps as the cause of
+     * another: a coroutine may rethrow a copy that names the first one.
+     */
+    private fun assertCauseLogged() = assertTrue(
+        "the exception was not logged: $loggedTexts",
+        loggedCauses.any { logged -> generateSequence(logged) { it.cause }.any { it === FAULT } }
+    )
+
+    private companion object {
+        const val PEER = "aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11"
+        const val MARKER = "marker-7f3a in table x"
+        val FAULT = IllegalStateException(MARKER)
+        const val KEY_ID = "key-1"
+    }
+}

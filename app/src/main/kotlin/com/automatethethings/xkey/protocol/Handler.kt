@@ -5662,7 +5662,7 @@ class RequestHandler private constructor(
                 peerId, peerName, 0, AuditLogger.SYNC_INBOUND,
                 success = false, errorMessage = "syncTrustStore failed: ${e.javaClass.simpleName}"
             )
-            Response.error(request.id, ErrorCodes.INTERNAL_ERROR, "syncTrustStore failed: ${e.message}")
+            Response.error(request.id, ErrorCodes.INTERNAL_ERROR, "syncTrustStore failed")
         }
     }
 
@@ -5737,7 +5737,7 @@ class RequestHandler private constructor(
         } catch (e: Exception) {
             Log.e(TAG, "$label failed", e)
             failed("$label failed: ${e.javaClass.simpleName}")
-            Response.error(request.id, ErrorCodes.INTERNAL_ERROR, "$label failed: ${e.message}")
+            Response.error(request.id, ErrorCodes.INTERNAL_ERROR, "$label failed")
         }
     }
 
@@ -5778,7 +5778,7 @@ class RequestHandler private constructor(
             })
         } catch (e: Exception) {
             Log.e(TAG, "syncStatus failed", e)
-            Response.error(request.id, ErrorCodes.INTERNAL_ERROR, "syncStatus failed: ${e.message}")
+            Response.error(request.id, ErrorCodes.INTERNAL_ERROR, "syncStatus failed")
         }
     }
 
