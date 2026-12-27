@@ -466,12 +466,17 @@ class DesktopBackupServiceTest {
         // The entry is written inside the call's store block, once the envelope
         // is stored: a cancel from there always lands before the call can take
         // the block's result.
-        val job = launch(start = CoroutineStart.LAZY) { service.createDesktopBackup(password(), all) }
+        var returned = false
+        val job = launch(start = CoroutineStart.LAZY) {
+            service.createDesktopBackup(password(), all)
+            returned = true
+        }
         onLogged = { job.cancel() }
         job.start()
         withTimeout(10_000) { job.join() }
 
         assertTrue("the cancellation is passed on", job.isCancelled)
+        assertFalse("the cancelled call returned a result", returned)
         assertOneEntry(AuditOperationType.BACKUP_CREATED, "desk-1", envelope.size, null)
     }
 
