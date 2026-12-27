@@ -949,6 +949,57 @@ class PasswordVaultTest {
     }
 
     @Test
+    fun `a close zeroes the data key and refuses every later call`() = runBlocking {
+        val (vault, code) = enrolled()
+        val dek = checkNotNull(dekOf(vault))
+        val factor = records().last().id
+
+        vault.close()
+
+        assertArrayEquals(ByteArray(32), dek)
+        assertTrue(vault.isLocked())
+        refused<PasswordStoreLockedException>("status") { vault.status() }
+        refused<PasswordStoreLockedException>("enroll") { vault.enroll(passphrase(2)) }
+        refused<PasswordStoreLockedException>("rotate") { vault.rotate(factor, passphrase(2)) }
+        refused<PasswordStoreLockedException>("remove") { vault.removeFactor(factor) }
+        refused<PasswordStoreLockedException>("recover") { vault.recover(code, passphrase(2)) }
+        refused<PasswordStoreLockedException>("unlock") { vault.unlock(passphrase(1)) }
+        refused<PasswordStoreLockedException>("lock") { vault.lock() }
+        assertNull(dekOf(vault))
+        assertEquals(VaultUnlockAttempts(), counter())
+        vault().unlock(passphrase(1))
+    }
+
+    @Test
+    fun `a close during an unlock does not wait, and the vault stays locked`() = runBlocking {
+        val (vault, _) = enrolled()
+        duringDerivation = {
+            vault.close()
+            assertNull("wiped at once", dekOf(vault))
+        }
+
+        refused<PasswordStoreLockedException> { vault.unlock(passphrase(1)) }
+
+        assertFalse(vault.isUnlocked())
+        assertNull(dekOf(vault))
+        assertEquals("the credential was right", VaultUnlockAttempts(), counter())
+    }
+
+    @Test
+    fun `a recovery that is stored when the vault closes stands and opens nothing`() = runBlocking {
+        val (_, code) = enrolled()
+        val vault = vault()
+        duringDerivation = vault::close
+
+        val new = checkNotNull(vault.recover(code, passphrase(2)).recoveryCode)
+
+        assertNull(dekOf(vault))
+        duringDerivation = {}
+        vault().unlock(passphrase(2))
+        assertNotNull(vault().recover(new, passphrase(3)).recoveryCode)
+    }
+
+    @Test
     fun `a lock that cannot read the factors still locks an unlocked vault`() = runBlocking {
         val (vault, _) = enrolled()
         val dek = checkNotNull(dekOf(vault))

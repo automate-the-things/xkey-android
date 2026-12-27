@@ -272,6 +272,8 @@ class PasswordVaults internal constructor(
  * none, so an attempt that cannot be counted is refused unchecked, and a
  * process that dies during the check costs the user one attempt.
  *
+ * [close] ends the vault with its session, and it does not open again.
+ *
  * All calls on one desktop's vault run one after the other, across instances.
  * A credential or code passed in stays the caller's to zero.
  */
@@ -305,6 +307,9 @@ class PasswordVault internal constructor(
     /** The open data key; null while locked. Guarded by [dekMonitor]. */
     private var dek: ByteArray? = null
 
+    /** Whether [close] was called. Guarded by [dekMonitor]. */
+    private var closed = false
+
     /**
      * Makes this the vault of the desktop with the Noise static key
      * [peerStaticKey]. Reads and writes nothing. The same key again changes nothing.
@@ -324,13 +329,16 @@ class PasswordVault internal constructor(
     fun isUnlocked(): Boolean = synchronized(dekMonitor) { dek != null }
 
     /**
-     * Whether the store is gated: the vault is not bound yet, or it is
-     * initialized and not unlocked.
+     * Whether the store is gated: the vault is not bound yet or is closed, or
+     * it is initialized and not unlocked. The entries are in one store for all
+     * desktops, and no request enrolls a factor yet, so a desktop without a
+     * factor sees them as before.
      *
      * @throws PasswordVaultFactorsUnreadableException if that cannot be told.
      */
     suspend fun isLocked(): Boolean {
         val owner = owner ?: return true
+        if (isClosed()) return true
         if (isUnlocked()) return false
         return owner.lock.withLock { !isUnlocked() && owner.keyring.list().any { it.unlocks } }
     }
@@ -531,7 +539,7 @@ class PasswordVault internal constructor(
             },
             accepted = { dek, clear ->
                 clear()
-                open(dek)
+                if (!open(dek)) throw PasswordStoreLockedException()
             }
         )
     }
@@ -558,10 +566,26 @@ class PasswordVault internal constructor(
         }
     }
 
-    /** Runs [block] alone among all calls on this desktop's vault, once there is one. */
+    /**
+     * Ends the vault with its session: zeroes the data key at once, without
+     * waiting for a call under way, and keeps the vault locked for good. An
+     * unlock under way can no longer open it, and every later call but [lock]'s
+     * zeroing is refused with [PasswordStoreLockedException].
+     */
+    fun close() = synchronized(dekMonitor) {
+        closed = true
+        wipe()
+    }
+
+    private fun isClosed(): Boolean = synchronized(dekMonitor) { closed }
+
+    /** Runs [block] alone among all calls on this desktop's vault, once there is one and until it is closed. */
     private suspend inline fun <T> serialised(block: (Owner) -> T): T {
         val owner = owner ?: throw PasswordStoreLockedException()
-        return owner.lock.withLock { block(owner) }
+        return owner.lock.withLock {
+            if (isClosed()) throw PasswordStoreLockedException()
+            block(owner)
+        }
     }
 
     /** Runs [block] on a copy of the open data key, and zeroes the copy. */
@@ -575,10 +599,16 @@ class PasswordVault internal constructor(
         }
     }
 
-    /** Keeps a copy of [opened] as the open data key. */
-    private fun open(opened: ByteArray) = synchronized(dekMonitor) {
+    /**
+     * Keeps a copy of [opened] as the open data key, unless the vault is
+     * closed. Returns whether it is open now: a call that has stored its
+     * records by then stands either way.
+     */
+    private fun open(opened: ByteArray): Boolean = synchronized(dekMonitor) {
+        if (closed) return false
         dek?.fill(0)
         dek = opened.copyOf()
+        true
     }
 
     private fun wipe() = synchronized(dekMonitor) {
