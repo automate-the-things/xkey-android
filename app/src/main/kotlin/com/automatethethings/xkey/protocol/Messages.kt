@@ -81,7 +81,7 @@ data class Request(
 
                 return Request(id, method, params, readGeneration(json))
             } catch (e: JSONException) {
-                throw ProtocolException("Invalid JSON: ${e.message}", e)
+                throw ProtocolException("Invalid JSON", e)
             }
         }
     }
@@ -363,7 +363,7 @@ data class Response(
 
                 return Response(RpcId.of(id), result, error, readGeneration(json))
             } catch (e: JSONException) {
-                throw ProtocolException("Invalid JSON: ${e.message}", e)
+                throw ProtocolException("Invalid JSON", e)
             }
         }
     }
