@@ -6932,7 +6932,8 @@ class RequestHandler private constructor(
             result.put("slots", slotsArray)
             Response.success(request.id, result)
         } catch (e: Exception) {
-            Response.error(request.id, ErrorCodes.INTERNAL_ERROR, e.message ?: "List slots failed")
+            Log.e(TAG, "pivListSlots failed", e)
+            Response.error(request.id, ErrorCodes.INTERNAL_ERROR, "List slots failed")
         }
     }
 
@@ -6976,7 +6977,8 @@ class RequestHandler private constructor(
         } catch (e: UnsupportedAlgorithmException) {
             Response.error(request.id, ErrorCodes.FEATURE_UNAVAILABLE, "${algorithm.displayName} is not available with this storage")
         } catch (e: Exception) {
-            Response.error(request.id, ErrorCodes.KEY_GENERATION_FAILED, e.message ?: "PIV key generation failed")
+            Log.e(TAG, "pivGenerateKey failed", e)
+            Response.error(request.id, ErrorCodes.KEY_GENERATION_FAILED, "PIV key generation failed")
         }
     }
 
@@ -7023,7 +7025,8 @@ class RequestHandler private constructor(
         } catch (e: com.automatethethings.xkey.piv.PivSlotEmptyException) {
             Response.error(request.id, ErrorCodes.PIV_SLOT_NOT_FOUND, e.message ?: "No key in slot $slotId")
         } catch (e: Exception) {
-            Response.error(request.id, ErrorCodes.INTERNAL_ERROR, e.message ?: "Certificate import failed")
+            Log.e(TAG, "pivImportCert failed", e)
+            Response.error(request.id, ErrorCodes.INTERNAL_ERROR, "Certificate import failed")
         }
     }
 
@@ -7052,7 +7055,8 @@ class RequestHandler private constructor(
         } catch (e: PivAlgorithmMismatchException) {
             Response.error(request.id, ErrorCodes.INVALID_ALGORITHM, e.message ?: "Algorithm does not match the slot key")
         } catch (e: Exception) {
-            Response.error(request.id, ErrorCodes.PIV_SIGN_FAILED, e.message ?: "PIV signing failed")
+            Log.e(TAG, "pivSign failed", e)
+            Response.error(request.id, ErrorCodes.PIV_SIGN_FAILED, "PIV signing failed")
         }
     }
 
@@ -7073,7 +7077,8 @@ class RequestHandler private constructor(
                 Response.error(request.id, ErrorCodes.PIV_SLOT_NOT_FOUND, "No certificate in slot $slotId")
             }
         } catch (e: Exception) {
-            Response.error(request.id, ErrorCodes.INTERNAL_ERROR, e.message ?: "Get certificate failed")
+            Log.e(TAG, "pivGetCert failed", e)
+            Response.error(request.id, ErrorCodes.INTERNAL_ERROR, "Get certificate failed")
         }
     }
 

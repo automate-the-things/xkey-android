@@ -471,6 +471,115 @@ class HandlerErrorTextTest {
         }
     }
 
+    // --- PIV ----------------------------------------------------------------
+
+    @Test
+    fun `a failed pivListSlots answers a fixed sentence`() = runTest {
+        val piv = mockk<PivKeyManager>()
+        coEvery { piv.listSlots() } throws FAULT
+        handler = handler(pivKeyManager = piv)
+
+        val answer = call(MethodNames.LOCAL_PIV_LIST_SLOTS, JSONObject())
+
+        assertFixedAnswer(ErrorCodes.INTERNAL_ERROR, "List slots failed", answer)
+        assertCauseLogged()
+    }
+
+    @Test
+    fun `a failed pivGenerateKey answers a fixed sentence`() = runTest {
+        val piv = mockk<PivKeyManager>()
+        coEvery { piv.generateKey(any(), any()) } throws FAULT
+        handler = handler(pivKeyManager = piv)
+
+        val answer = call(
+            MethodNames.LOCAL_PIV_GENERATE_KEY,
+            JSONObject().put("slot", "9A").put("algorithm", "ES256")
+        )
+
+        assertFixedAnswer(ErrorCodes.KEY_GENERATION_FAILED, "PIV key generation failed", answer)
+        assertCauseLogged()
+    }
+
+    @Test
+    fun `a failed pivImportCert answers a fixed sentence`() = runTest {
+        val piv = mockk<PivKeyManager>()
+        coEvery { piv.importCertificate(any(), any()) } throws FAULT
+        handler = handler(pivKeyManager = piv)
+
+        val answer = importCertificate()
+
+        assertFixedAnswer(ErrorCodes.INTERNAL_ERROR, "Certificate import failed", answer)
+        assertCauseLogged()
+    }
+
+    @Test
+    fun `a failed pivSign answers a fixed sentence`() = runTest {
+        val piv = mockk<PivKeyManager>()
+        coEvery { piv.sign(any(), any(), any()) } throws FAULT
+        handler = handler(pivKeyManager = piv)
+
+        val answer = call(MethodNames.LOCAL_PIV_SIGN, JSONObject().put("slot", "9A").put("data", "AQID"))
+
+        assertFixedAnswer(ErrorCodes.PIV_SIGN_FAILED, "PIV signing failed", answer)
+        assertCauseLogged()
+    }
+
+    @Test
+    fun `a failed pivGetCert answers a fixed sentence`() = runTest {
+        val piv = mockk<PivKeyManager>()
+        coEvery { piv.getCertificate(any()) } throws FAULT
+        handler = handler(pivKeyManager = piv)
+
+        val answer = call(MethodNames.LOCAL_PIV_GET_CERT, JSONObject().put("slot", "9A"))
+
+        assertFixedAnswer(ErrorCodes.INTERNAL_ERROR, "Get certificate failed", answer)
+        assertCauseLogged()
+    }
+
+    @Test
+    fun `pivImportCert of bytes that are no certificate leaves out the parser's text`() = runTest {
+        handler = handler(pivKeyManager = testPivKeyManager(slotWithKey()))
+
+        val answer = importCertificate()
+
+        assertFixedAnswer(ErrorCodes.INVALID_PARAMS, "Not an X.509 certificate", answer)
+    }
+
+    @Test
+    fun `pivGenerateKey of a curve the Keystore cannot create leaves out the Keystore's text`() = runTest {
+        val piv = testPivKeyManager(
+            slotWithKey(),
+            generateKeyPair = { _, _ -> throw ProviderException(MARKER) },
+            pqcStore = mockk(relaxed = true)
+        )
+        handler = handler(pivKeyManager = piv)
+
+        val answer = call(
+            MethodNames.LOCAL_PIV_GENERATE_KEY,
+            JSONObject().put("slot", "9A").put("algorithm", "Ed25519")
+        )
+
+        assertFixedAnswer(
+            ErrorCodes.FEATURE_UNAVAILABLE,
+            "Ed25519 PIV keys need Android 13 secure hardware: the Keystore cannot create it",
+            answer
+        )
+    }
+
+    private suspend fun importCertificate(): Response = call(
+        MethodNames.LOCAL_PIV_IMPORT_CERT,
+        JSONObject().put("slot", "9A").put("certificate_der", NO_CERTIFICATE)
+    )
+
+    /** The rows of a PIV slot 9A whose key the Keystore holds. */
+    private fun slotWithKey(): PivSlotDao {
+        val slotKey = PivTestCertificates.ecKeyPair()
+        FakePivKeystore(slotKey).install()
+        return mockk(relaxed = true) {
+            coEvery { getBySlotId("9A") } returns PivTestCertificates.slotRow(slotKey.public.encoded)
+        }
+    }
+
     // --- Helpers ------------------------------------------------------------
 
     /** The handler's answer to [method], as one arriving on [PEER]'s served connection. */
@@ -505,5 +614,8 @@ class HandlerErrorTextTest {
         const val KEY_ID = "key-1"
         const val PIN = "482915"
         const val OTHER_PIN = "73920164"
+
+        /** The base64 form of "not a certificate". */
+        const val NO_CERTIFICATE = "bm90IGEgY2VydGlmaWNhdGU="
     }
 }
