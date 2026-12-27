@@ -33,6 +33,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -179,6 +180,11 @@ class PasswordVaultTest {
     private fun types() = records().map { it.type }
 
     private suspend fun counter(desktop: ByteArray = DESKTOP) = attempts.read(sha256Hex(desktop))
+
+    /** Makes the counter readable and not writable: a directory stands where its temporary file goes. */
+    private fun blockCounterWrites() {
+        assertTrue(File(filesDir, "password_vault_attempts/${sha256Hex(DESKTOP)}.json.tmp/example").mkdirs())
+    }
 
     private fun dekOf(vault: PasswordVault): ByteArray? =
         PasswordVault::class.java.getDeclaredField("dek").apply { isAccessible = true }.get(vault) as ByteArray?
@@ -1015,6 +1021,84 @@ class PasswordVaultTest {
 
         assertEquals(derived, derivations.get())
         assertEquals("{}", file.readText())
+    }
+
+    @Test
+    fun `an attempt is on disk as a failed one before its credential is checked`() = runBlocking {
+        enrolled()
+        val vault = vault()
+        val seen = mutableListOf<Int>()
+        duringDerivation = { seen += runBlocking { counter().failedAttempts } }
+
+        failTimes(vault, 1)
+        vault.unlock(passphrase(1))
+
+        assertEquals(listOf(1, 2), seen)
+        assertEquals(VaultUnlockAttempts(), counter())
+    }
+
+    @Test
+    fun `a counter that cannot be written refuses a right and a wrong credential without checking it`() = runBlocking {
+        val (_, code) = enrolled()
+        failTimes(vault(), 1)
+        val vault = vault()
+        val derived = derivations.get()
+        blockCounterWrites()
+
+        for (n in listOf(1, 9)) refused<IOException>("passphrase $n") { vault.unlock(passphrase(n)) }
+        for (typed in listOf(code, WRONG_CODE.toCharArray())) {
+            refused<IOException> { vault.recover(typed, passphrase(2)) }
+        }
+
+        assertEquals(derived, derivations.get())
+        assertEquals(1, counter().failedAttempts)
+        assertTrue(vault.isLocked())
+        assertEquals(2, records().size)
+    }
+
+    @Test
+    fun `a malformed, an unreadable and a cancelled attempt leave the count as it was`() = runBlocking {
+        val (enrolled, _) = enrolled()
+        val pair = ecKey()
+        val key = enrolled.enroll(keyEnrollment(pair)).factor
+        val vault = vault()
+        failTimes(vault, limits.maxAttempts - 1)
+        val counted = counter()
+
+        refused<VaultCredentialInvalidException> {
+            vault.unlock(PasswordVaultCredential.Key(key.type, key.keyFingerprint, secret = null))
+        }
+        assertEquals("malformed", counted, counter())
+
+        val file = File(directoryOf(), "${key.id}.json")
+        val record = file.readText()
+        file.writeText(record.dropLast(1))
+        refused<PasswordVaultFactorsUnreadableException> { vault.unlock(passphrase(1)) }
+        file.writeText(record)
+        assertEquals("unreadable", counted, counter())
+
+        val unlock = launch(Dispatchers.IO, CoroutineStart.LAZY) { vault.unlock(passphrase(1)) }
+        duringDerivation = { unlock.cancel() }
+        unlock.join()
+        duringDerivation = {}
+        assertTrue(unlock.isCancelled)
+        assertTrue(vault.isLocked())
+        assertEquals("cancelled", counted, counter())
+
+        vault.unlock(passphrase(1))
+    }
+
+    @Test
+    fun `an attempt whose count cannot be put back stays counted and throws its own failure`() = runBlocking {
+        enrolled()
+        duringDerivation = {
+            blockCounterWrites()
+            throw Crash()
+        }
+
+        refused<Crash> { vault().unlock(passphrase(1)) }
+
+        assertEquals(1, counter().failedAttempts)
     }
 
     // --- Two sessions of one desktop at once ---
