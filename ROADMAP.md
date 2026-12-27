@@ -58,10 +58,10 @@ The sections below follow the status of each feature in [docs/SPEC.md](docs/SPEC
 - **desktop-tcp-opt-in** — The phone parses both transport policy fields and keeps its TCP server off when the policy forbids it; the desktop side is [go-xkey issue 39](https://github.com/automate-the-things/go-xkey/issues/39) — [#442](../../issues/442) — done
 - **usb-host-probe** — The `make` targets that set up the phone for the desktop probe's USB mode, whose side is [go-xkey issue 122](https://github.com/automate-the-things/go-xkey/issues/122) — [#443](../../issues/443) — done
 - **oidc-dpop-signer** — A test pins the phone's `local.sign` contract that a generic DPoP signer relies on; the desktop side is [go-xkey issue 124](https://github.com/automate-the-things/go-xkey/issues/124) — [#452](../../issues/452) — done
+- **user-verification** — Biometric authentication mode, user-verification policy and session duration — [#732](../../issues/732) — done
 
 ## Now
 
-- **user-verification** — Biometric authentication mode, user-verification policy and session duration; a setting for the session duration is left — [v0.1.12-alpha](../../releases/tag/v0.1.12-alpha) — open
 - **request-generation-echo** — Pairing responses echo the generation of their request; the reply to a Bluetooth message that could not be processed is left — [#10](../../issues/10) — open
 - **signed-policy-envelope** — The policy file becomes a JWS (RFC 7515), signed in the class policy selects (hybrid by default, as one composite signature), which replaces the envelope parser and the canonicalizer; the desktop side is [go-xkey issue 40](https://github.com/automate-the-things/go-xkey/issues/40) — [#695](https://github.com/automate-the-things/xkey-android/issues/695) — open
 - **argon2-bouncycastle** — PIN and password-vault key derivation run Argon2 through Bouncy Castle, with output byte-identical to Signal's Argon2 library — [#648](../../issues/648) — blocked: device timings are not measured
