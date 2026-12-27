@@ -183,8 +183,15 @@ class PasswordVaultTest {
 
     /** Makes the counter readable and not writable: a directory stands where its temporary file goes. */
     private fun blockCounterWrites() {
-        assertTrue(File(filesDir, "password_vault_attempts/${sha256Hex(DESKTOP)}.json.tmp/example").mkdirs())
+        assertTrue(File(counterTmp, "example").mkdirs())
     }
+
+    private fun unblockCounterWrites() {
+        assertTrue(counterTmp.deleteRecursively())
+    }
+
+    private val counterTmp: File
+        get() = File(filesDir, "password_vault_attempts/${sha256Hex(DESKTOP)}.json.tmp")
 
     private fun dekOf(vault: PasswordVault): ByteArray? =
         PasswordVault::class.java.getDeclaredField("dek").apply { isAccessible = true }.get(vault) as ByteArray?
@@ -683,13 +690,33 @@ class PasswordVaultTest {
         val pair = ecKey()
         vault.enroll(keyEnrollment(pair))
         val session = vault()
+        failTimes(session, 2)
 
         refused<VaultKeyExistsException> { session.recover(code, keyEnrollment(pair)) }
 
         assertTrue(session.isLocked())
         assertEquals(3, records().size)
+        assertEquals("the count stays", 2, counter().failedAttempts)
         session.recover(code, passphrase(2))
-        Unit
+        assertEquals(VaultUnlockAttempts(), counter())
+    }
+
+    @Test
+    fun `a recovery that is stored stands when the counter cannot be cleared`() = runBlocking {
+        val (_, code) = enrolled()
+        val session = vault()
+        onSync = {
+            onSync = {}
+            blockCounterWrites()
+        }
+
+        val new = checkNotNull(session.recover(code, passphrase(2)).recoveryCode)
+
+        assertTrue(session.isUnlocked())
+        assertEquals("the attempt stays counted", 1, counter().failedAttempts)
+        unblockCounterWrites()
+        vault().unlock(passphrase(2))
+        assertNotNull(vault().recover(new, passphrase(3)).recoveryCode)
     }
 
     @Test
@@ -720,11 +747,13 @@ class PasswordVaultTest {
         val pair = ecKey()
         val before = records().map { it.id }
         val vault = vault()
+        failTimes(vault, 1)
         for (records in 3..4) {
             failOnceAt(records) { IOException("no sync") }
             refused<IOException> { vault.recover(code, keyEnrollment(pair)) }
             assertEquals(before, records().map { it.id })
             assertTrue(vault.isLocked())
+            assertEquals("the count stays", 1, counter().failedAttempts)
         }
 
         vault.recover(code, keyEnrollment(pair))

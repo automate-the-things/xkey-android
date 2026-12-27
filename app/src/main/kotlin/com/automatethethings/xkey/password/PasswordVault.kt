@@ -446,7 +446,9 @@ class PasswordVault internal constructor(
     /**
      * Opens the vault with the recovery [code], enrolls [credential] as a new
      * factor and replaces the code: [code] opens nothing afterwards. The other
-     * factors stay.
+     * factors stay. The counter is cleared once that is stored: a call that
+     * fails after [code] matched leaves the counter as it was, and one whose
+     * recovery is stored succeeds even if the counter cannot be cleared.
      *
      * @throws PasswordStoreLockedException if the vault is not bound.
      * @throws VaultCredentialInvalidException if the credential cannot be enrolled.
@@ -479,7 +481,6 @@ class PasswordVault internal constructor(
                 }
             },
             accepted = { dek, clear ->
-                clear()
                 requireNewKey(fingerprint, records)
                 withNewRecoveryCode(owner.keyring, dek) { recovery ->
                     val factor = owner.keyring.wrap(dek, credential)
@@ -487,6 +488,12 @@ class PasswordVault internal constructor(
                         exchange(owner.keyring, added = listOf(factor, recovery), replaced = used)
                         open(dek)
                         removeUnneeded(owner.keyring, recoveries.filterNot { it.id == used?.id })
+                        try {
+                            clear()
+                        } catch (e: IOException) {
+                            // The recovery is stored, and its code must reach the user.
+                            Unit
+                        }
                     }
                     factor
                 }
