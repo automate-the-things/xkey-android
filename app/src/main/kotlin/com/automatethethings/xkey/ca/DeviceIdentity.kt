@@ -231,11 +231,12 @@ class DeviceIdentity(private val context: Context) {
     }
 
     /**
-     * Puts the values [storeCredential] writes back to what [before] holds.
+     * Puts every stored value back to what [before] holds, after a save by
+     * [storeCredential] or [reset] failed.
      *
      * A failed `commit()` has still changed the values in memory, so without
-     * this the running app would answer with the new generation while the file
-     * names the old one. The answer of this second write does not matter: it
+     * this the running app would answer with the new state while the file
+     * holds the old one. The answer of this second write does not matter: it
      * restores memory either way, and the file never took the new values.
      */
     private fun restoreCredentialState(before: Map<String, *>) {
@@ -252,28 +253,43 @@ class DeviceIdentity(private val context: Context) {
     }
 
     /**
-     * Deletes the key of the generation a stored credential replaced.
+     * Deletes an identity key that the stored state no longer names.
      *
-     * Called only once the new state is saved: until then the file still names
-     * this key, and deleting it first would leave the device without an
+     * Called only once the new state is saved: until then the file may still
+     * name this key, and deleting it first would leave the device without an
      * identity if the process ended or the write failed. A key that cannot be
-     * deleted is no longer named by anything and stays unused until [reset], so
-     * the new credential stands.
+     * deleted stays unused until the next stored credential or [reset], so the
+     * new state stands.
      */
     private fun retireKey(alias: String) {
         try {
             if (keyStore.containsAlias(alias)) keyStore.deleteEntry(alias)
         } catch (e: Exception) {
-            Log.w(TAG, "The replaced device identity key was not deleted: ${e.javaClass.simpleName}")
+            Log.w(TAG, "An unused device identity key was not deleted:${e.javaClass.simpleName}")
         }
     }
 
-    /** Discards the credential and every identity key, leaving no enrollment. */
+    /**
+     * Discards the credential, a waiting request and every identity key,
+     * leaving no enrollment.
+     *
+     * The stored state is cleared, and the write checked, before the first key
+     * is deleted: a process that ends in between leaves keys that nothing
+     * names, never a credential whose key is gone. A key that cannot be deleted
+     * does not keep the others; the next stored credential or reset tries again.
+     *
+     * @throws DeviceIdentityException when the cleared state could not be
+     *   saved. The credential, the request and every key then stay as they were.
+     */
     fun reset() {
-        keyStore.aliases().toList()
-            .filter { it.startsWith(ALIAS_PREFIX) }
-            .forEach { keyStore.deleteEntry(it) }
-        prefs.edit().clear().apply()
+        val identityKeys = keyStore.aliases().toList().filter { it.startsWith(ALIAS_PREFIX) }
+        val before = prefs.all
+        if (!prefs.edit().clear().commit()) {
+            restoreCredentialState(before)
+            throw DeviceIdentityException("The device identity could not be reset on this device")
+        }
+
+        identityKeys.forEach { retireKey(it) }
         Log.i(TAG, "Device identity reset")
     }
 
@@ -434,7 +450,7 @@ class DeviceIdentity(private val context: Context) {
         private const val PREF_ACTIVE_GENERATION = "active_generation"
         private const val PREF_PENDING_ALIAS = "pending_alias"
 
-        /** Every value [storeCredential] writes, and so has to put back when the save fails. */
+        /** Every value this class stores, and so has to put back when a save fails. */
         private val CREDENTIAL_KEYS = listOf(
             PREF_ACTIVE_GENERATION,
             PREF_PENDING_ALIAS,

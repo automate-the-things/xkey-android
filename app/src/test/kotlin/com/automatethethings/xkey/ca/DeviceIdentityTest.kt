@@ -21,6 +21,7 @@ import com.automatethethings.xkey.testing.ReleaseMocks
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkStatic
+import io.mockk.verify
 import java.math.BigInteger
 import java.security.KeyPair
 import java.security.KeyPairGenerator
@@ -44,9 +45,9 @@ import org.junit.Rule
 import org.junit.Test
 
 /**
- * The order in which [DeviceIdentity.storeCredential] writes: the new state is
- * saved before the key it replaces is deleted, so a process that ends or a
- * write that fails in between leaves a credential the device can use.
+ * The order in which [DeviceIdentity.storeCredential] and [DeviceIdentity.reset]
+ * write: the new state is saved before a key is deleted, so a process that ends
+ * or a write that fails in between never leaves a credential without its key.
  *
  * The preferences are a fake that keeps memory and file apart, because a
  * `commit()` that answers false has still changed the values in memory. A new
@@ -185,6 +186,86 @@ class DeviceIdentityTest {
         assertInForce(identity, FIRST_ALIAS, original)
     }
 
+    @Test
+    fun `a reset clears the file before it deletes the first key`() {
+        enrol()
+        val renewed = certificateFor(pendingKey(1), "CN=Second CA")
+        deletionFailure = KeyStoreException("busy")
+        identity.storeCredential(renewed)
+        deletionFailure = null
+        assertEquals(setOf(FIRST_ALIAS, SECOND_ALIAS), keys.keys)
+
+        identity.reset()
+
+        assertEquals(listOf(FIRST_ALIAS to null, SECOND_ALIAS to null), deletions)
+        assertNothingLeft()
+    }
+
+    @Test
+    fun `a reset that cannot be saved keeps the credential and its key`() {
+        val original = enrol()
+        val before = prefs.all
+        prefs.failCommits = true
+
+        assertThrows(DeviceIdentityException::class.java) { identity.reset() }
+
+        assertTrue(deletions.isEmpty())
+        assertEquals(setOf(FIRST_ALIAS), keys.keys)
+        assertEquals("Memory must agree with the file again", before, prefs.all)
+        assertInForce(identity, FIRST_ALIAS, original)
+        assertInForce(identityOver(prefs.restarted()), FIRST_ALIAS, original)
+
+        prefs.failCommits = false
+        identity.reset()
+
+        assertNothingLeft()
+    }
+
+    @Test
+    fun `a key that cannot be deleted does not keep the credential or the other keys`() {
+        enrol()
+        pendingKey(1)
+        failNextDeletionOf(FIRST_ALIAS)
+
+        identity.reset()
+
+        assertEquals("The other key is deleted", setOf(FIRST_ALIAS), keys.keys)
+        assertFalse(identity.isEnrolled())
+        assertFalse(identityOver(prefs.restarted()).isEnrolled())
+        verify(exactly = 1) {
+            Log.w(any(), match<String> { "KeyStoreException" in it && "busy" !in it })
+        }
+
+        identity.reset()
+
+        assertNothingLeft()
+    }
+
+    @Test
+    fun `a reset with a request waiting removes the request and both keys`() {
+        enrol()
+        val answer = certificateFor(pendingKey(1), "CN=Second CA")
+
+        identity.reset()
+
+        assertNothingLeft()
+        assertThrows(DeviceIdentityException::class.java) { identity.storeCredential(answer) }
+        assertFalse(identity.isEnrolled())
+    }
+
+    private fun assertNothingLeft() {
+        assertTrue(keys.isEmpty())
+        assertTrue(prefs.file.isEmpty())
+        assertTrue(prefs.all.isEmpty())
+    }
+
+    /** The Keystore refuses to delete [alias] once, and does it after that. */
+    private fun failNextDeletionOf(alias: String) {
+        val keyStore = KeyStore.getInstance("AndroidKeyStore")
+        every { keyStore.deleteEntry(alias) } throws
+            KeyStoreException("busy") andThenAnswer { keys.remove(alias) }
+    }
+
     private fun assertInForce(answering: DeviceIdentity, alias: String, certificate: X509Certificate) {
         assertTrue(answering.isEnrolled())
         assertEquals(alias, answering.activeAlias())
@@ -264,6 +345,7 @@ class DeviceIdentityTest {
 
         private inner class Editor : SharedPreferences.Editor {
             private val changes = mutableMapOf<String, Any?>()
+            private var cleared = false
 
             private fun change(key: String, value: Any?) = apply { changes[key] = value }
 
@@ -275,9 +357,12 @@ class DeviceIdentityTest {
             override fun putStringSet(key: String, values: MutableSet<String>?) = unused()
             override fun putFloat(key: String, value: Float) = unused()
             override fun putBoolean(key: String, value: Boolean) = unused()
-            override fun clear() = unused()
+
+            /** Applies before the other changes of this edit, whatever the order of the calls. */
+            override fun clear() = apply { cleared = true }
 
             override fun commit(): Boolean {
+                if (cleared) memory.clear()
                 for ((key, value) in changes) {
                     if (value == null) memory.remove(key) else memory[key] = value
                 }
