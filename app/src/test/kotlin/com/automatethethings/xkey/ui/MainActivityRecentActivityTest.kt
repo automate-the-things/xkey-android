@@ -19,6 +19,7 @@ import android.content.Context
 import android.graphics.Rect
 import android.os.Looper
 import android.view.View
+import android.view.ViewParent
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.view.children
@@ -38,6 +39,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -112,17 +114,15 @@ class MainActivityRecentActivityTest {
             activity.findViewById<BottomNavigationView>(R.id.bottomNavigation).selectedItemId = tab
             alter(activity)
         }
-        idleMainLooper()
-        scenario.onActivity { activity ->
+        onceRowsAreLaidOut(scenario) { activity ->
             val scroll = activity.findViewById<NestedScrollView>(R.id.nestedScrollView)
             val card = activity.findViewById<View>(R.id.cardAuditLog)
             val offset = Rect()
             scroll.offsetDescendantRectToMyCoords(card, offset)
             scroll.scrollTo(0, offset.top)
         }
-        idleMainLooper()
         var texts = emptyList<String>()
-        scenario.onActivity { activity ->
+        onceRowsAreLaidOut(scenario) { activity ->
             listOf(R.id.containerManagement, R.id.cardAuditLog, R.id.layoutRecentActivity).forEach { id ->
                 assertShown(activity.resources.getResourceEntryName(id), activity.findViewById(id))
             }
@@ -136,6 +136,39 @@ class MainActivityRecentActivityTest {
             }.toList()
         }
         return texts
+    }
+
+    /**
+     * Runs [action] on the activity once the rows container has rows and no
+     * layout is pending. The rows come from a database read on another thread,
+     * so an idle main looper alone does not mean that they are there: this
+     * idles it again and again, up to [ROWS_TIMEOUT] of real time, and then
+     * fails with the state it found. A container that is not shown never gets
+     * a layout, so [action] runs at once and its own checks decide. The state
+     * is checked in the same main thread turn as [action], so no new rows can
+     * come in between.
+     */
+    private fun onceRowsAreLaidOut(scenario: ActivityScenario<MainActivity>, action: (MainActivity) -> Unit) {
+        val start = System.nanoTime()
+        var done = false
+        while (!done) {
+            idleMainLooper()
+            scenario.onActivity { activity ->
+                val rows = activity.findViewById<LinearLayout>(R.id.layoutRecentActivityRows)
+                val layoutPending = generateSequence<ViewParent>(rows.parent) { it.parent }
+                    .any { it.isLayoutRequested } || rows.isLayoutRequested
+                if (!rows.isShown || (rows.childCount > 0 && !layoutPending)) {
+                    action(activity)
+                    done = true
+                } else if (System.nanoTime() - start > ROWS_TIMEOUT.toNanos()) {
+                    fail(
+                        "Recent Activity is not laid out after ${ROWS_TIMEOUT.seconds} s: ${rows.childCount} rows, " +
+                            "container ${rows.width}x${rows.height}, layout pending: $layoutPending"
+                    )
+                }
+            }
+            if (!done) Thread.sleep(POLL_MILLIS)
+        }
     }
 
     private fun assertShown(name: String, view: View) {
@@ -301,6 +334,14 @@ class MainActivityRecentActivityTest {
                 activity.findViewById<View>(R.id.layoutRecentActivity).visibility = View.GONE
             }
         }
+    }
+
+    private companion object {
+        /** The real time the rows get to arrive and be laid out. */
+        val ROWS_TIMEOUT: Duration = Duration.ofSeconds(10)
+
+        /** The real time between two looks at the rows. */
+        const val POLL_MILLIS = 10L
     }
 }
 
