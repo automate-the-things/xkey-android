@@ -48,4 +48,14 @@ class SoKeyPinTest {
         assertNull(SoKeyPin.parseKey("not base64!"))
         assertNull(SoKeyPin.parseKey(Base64.getEncoder().encodeToString(ByteArray(SoKeyPin.MAX_KEY_BYTES + 1))))
     }
+
+    @Test
+    fun `parseKey reads a composite key and any value up to 4096 bytes`() {
+        val composite = spki(PolicyTestSigner.composite())
+        assertArrayEquals(composite, SoKeyPin.parseKey(Base64.getEncoder().encodeToString(composite)))
+
+        val longest = ByteArray(4096) { 1 }
+        assertArrayEquals(longest, SoKeyPin.parseKey(Base64.getEncoder().encodeToString(longest)))
+        assertNull(SoKeyPin.parseKey(Base64.getEncoder().encodeToString(longest + 1)))
+    }
 }
