@@ -105,6 +105,10 @@ sequenceDiagram
   `StreamPairingSession.CONFIRM_TIMEOUT_MS` (60 s) of the handshake is
   disconnected. A `pairing.confirm` that does not confirm the peer ends the
   connection after its answer.
+- While the app is sealed, `pairing.confirm` is refused with
+  `OPERATION_DENIED` before its parameters are read, so no prompt is shown and
+  nothing is stored. An unconfirmed connection ends after that answer. If the
+  app seals while the prompt is open, the approval is dropped.
 - The handshake deadline, the pairing gate (`PAIRING_REQUIRED`,
   `PAIRING_REJECTED`), oversize frames and revocation on unpair behave as on
   USB, since all of it lives in `StreamPairingSession`.
