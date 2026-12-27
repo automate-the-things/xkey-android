@@ -6,6 +6,7 @@ import com.automatethethings.xkey.enterprise.PolicyTestSigner.pinOf
 import com.automatethethings.xkey.enterprise.PolicyTestSigner.sign
 import com.automatethethings.xkey.enterprise.PolicyTestSigner.spki
 import com.automatethethings.xkey.policy.JsonObject
+import com.automatethethings.xkey.policy.PolicyFile
 import com.automatethethings.xkey.policy.PolicyPayload
 import com.automatethethings.xkey.policy.StrictJson
 import kotlinx.coroutines.runBlocking
@@ -70,17 +71,17 @@ class PolicyIntakeTest {
 
     @Test
     fun `the intake limit is the store's limit`() {
-        assertEquals(65536, PolicyIntake.MAX_ENVELOPE_BYTES)
+        assertEquals(65536, PolicyFile.MAX_BYTES)
     }
 
     @Test
     fun `a file over the limit is refused and the store is never called`() {
         // Four characters for each three bytes, so the sizes run past the limit.
-        val spaces = (PolicyIntake.MAX_ENVELOPE_BYTES - policyFile.size) * 3 / 4
+        val spaces = (PolicyFile.MAX_BYTES - policyFile.size) * 3 / 4
         val (fits, over) = (-3..3).map { sign(payload(3) + " ".repeat(spaces + it), soKey) }
-            .partition { it.size <= PolicyIntake.MAX_ENVELOPE_BYTES }
+            .partition { it.size <= PolicyFile.MAX_BYTES }
         assertTrue(PolicyIntake.isPolicyFile(fits.last()))
-        assertTrue("only just over", over.first().size <= PolicyIntake.MAX_ENVELOPE_BYTES + 2)
+        assertTrue("only just over", over.first().size <= PolicyFile.MAX_BYTES + 2)
         assertRefusedBeforeStore(over.first(), PolicySourceKind.MANAGED_CONFIGURATION)
     }
 
