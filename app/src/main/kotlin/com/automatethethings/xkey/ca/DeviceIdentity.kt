@@ -219,7 +219,7 @@ class DeviceIdentity(private val context: Context) {
             .commit()
         if (!saved) {
             restoreCredentialState(before)
-            throw DeviceIdentityException("The issued certificate could not be saved on this device")
+            throw DeviceIdentitySaveException("The issued certificate could not be saved on this device")
         }
 
         if (previous != null && previous != pendingAlias) {
@@ -481,4 +481,7 @@ data class StoredCredential(
 )
 
 /** This device cannot enroll, or the credential offered does not fit. */
-class DeviceIdentityException(message: String) : Exception(message)
+open class DeviceIdentityException(message: String) : Exception(message)
+
+/** The credential offered fits, but this device could not write it to its storage. */
+class DeviceIdentitySaveException(message: String) : DeviceIdentityException(message)
