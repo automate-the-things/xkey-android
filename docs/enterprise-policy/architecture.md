@@ -1,6 +1,6 @@
 # Enterprise policy architecture
 
-> **Status: REFERENCE** · Scope: how the enterprise policy is signed, delivered, pinned and applied, and what it locks · Last verified: 2026-12-24
+> **Status: REFERENCE** · Scope: how the enterprise policy is signed, delivered, pinned and applied, and what it locks · Last verified: 2026-12-27
 
 The phone side of the signed policy is built: the envelope check, the store,
 the three carriers, the locks and the TCP gate. The envelope format is to change
@@ -29,7 +29,8 @@ the policy decides the value in force:
 
 Backup is off: `android:allowBackup="false"` and
 `android:fullBackupContent="false"` (`app/src/main/AndroidManifest.xml`), and
-the data extraction rules exclude every domain.
+the data extraction rules exclude the root, file, database, shared preference
+and external domains from cloud backup and device transfer.
 
 ## Work items
 
@@ -110,8 +111,10 @@ wizard run per machine.
   present, is used instead and beats trust-on-first-use.
 - **Monotonic serial.** Every later policy must verify under the pinned key
   and carry a `policy_serial` greater than the stored one. A lower or equal
-  serial is refused, so an old policy can never be replayed. The exact bytes
-  already in force are reported as unchanged and are not stored again.
+  serial is refused, so an old policy can never be replayed. When the
+  exact bytes already in force arrive by managed configuration or desktop push
+  they are reported as unchanged and are not stored again; a user import of
+  them is refused `LOW_SERIAL`.
 - **Validity.** A policy is refused before `not_before` and from `expires` on.
   A policy already applied stays in force after it expires.
 - **Key rotation.** A policy signed by the current SO key may name the next
@@ -185,8 +188,8 @@ or operation throws `PolicyLockedException` and is audited; over the wire it is
 | Area | Fields | Effect on the phone |
 |---|---|---|
 | Transports | `phone_allow_tcp_transport`, `phone_allow_native_usb`, `phone_allow_ble` | `false` forces the transport off and disables its switch; BLE has no switch, and `false` stops its advertising |
-| Algorithms | `phone_allowed_key_algorithms`, `phone_require_strongbox` | Key creation refuses other algorithms; names are compared without case, `-` or `_`. StrongBox required refuses every new key outside StrongBox, so also software and exportable keys |
-| Attestation | `attestation_mode`, `pairing_allow_unattestable_devices` | `attestation_mode` turns `requireFullAttestation` and `requireTrustedIDevID` on, unless it is `auto`, `software` or empty. `pairing_allow_unattestable_devices` `false` turns `trustNewDevices` off. What each setting refuses is in [trusted-computing-enrollment](../trusted-computing-enrollment/architecture.md) |
+| Algorithms | `phone_allowed_key_algorithms`, `phone_require_strongbox` | Key creation refuses other algorithms; names are compared without case, `-` or `_`, and `EdDSA` and `Ed25519` are the same name. StrongBox required refuses every new key outside StrongBox, so also software and exportable keys |
+| Attestation | `attestation_mode`, `pairing_allow_unattestable_devices` | `attestation_mode` turns `requireFullAttestation` and `requireTrustedIDevID` on, unless it is `auto`, `software` or empty. `pairing_allow_unattestable_devices` `false` turns `trustNewDevices` off. All three settings are enforced only while the user's `enabled` (Trusted computing) is on; it is off by default and no policy field sets it. What each setting refuses is in [trusted-computing-enrollment](../trusted-computing-enrollment/architecture.md) |
 | User verification | `fido2_always_uv`, `phone_attestation_biometric_policy`, `phone_auth_time_window_max` | `fido2_always_uv` `true` sets `UserVerificationPolicy.REQUIRED`; `phone_attestation_biometric_policy` sets `AttestationBiometricPolicy` (`paired_devices_skip`, `never`, any other value is `ALWAYS`); the time window and the length of a session are capped |
 | PIN | `min_pin_length`, `pin_max_attempts` | Read and type-checked only; the app does not apply them to its PINs yet |
 | Backup and export | `phone_allow_desktop_backup`, `phone_allow_key_export`, `phone_allowed_sharing_policies` | Refuses backup storage, export and the creation of exportable keys, or sharing policies outside the list; `PRIVATE` is always allowed |

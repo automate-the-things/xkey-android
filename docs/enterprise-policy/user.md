@@ -1,6 +1,6 @@
 # Administrator guide
 
-> **Status: REFERENCE** · Scope: deploying the app in an organization with a signed policy · Last verified: 2026-12-24
+> **Status: REFERENCE** · Scope: deploying the app in an organization with a signed policy · Last verified: 2026-12-27
 > How to deploy the app in an organization: managed configuration, the signed policy, the settings to know, backup and upgrades.
 
 The app takes its rules from one policy file signed by a security officer (SO).
@@ -75,7 +75,7 @@ Durations are strings of hours, minutes and seconds in that order, such as
 | `phone_allow_tcp_transport` | boolean | `false` turns the TCP pairing server off and refuses to turn it on |
 | `phone_allow_native_usb` | boolean | `false` turns native USB off and refuses to turn it on |
 | `phone_allow_ble` | boolean | `false` stops Bluetooth LE advertising and the Bluetooth LE server |
-| `phone_allowed_key_algorithms` | list of strings | New keys may use only these algorithms. Case, `-` and `_` are ignored. An empty list allows none |
+| `phone_allowed_key_algorithms` | list of strings | New keys may use only these algorithms. Case, `-` and `_` are ignored, and `EdDSA` and `Ed25519` are the same. An empty list allows none |
 | `phone_require_strongbox` | boolean | `true` refuses to create a key outside StrongBox |
 | `phone_allow_key_export` | boolean | `false` refuses to export a key and to create an exportable key |
 | `phone_allowed_sharing_policies` | list of strings | A key may be given only these sharing policies. `PRIVATE` is always allowed |
@@ -90,7 +90,7 @@ Durations are strings of hours, minutes and seconds in that order, such as
 | `phone_max_idle_timeout` | duration, 1 to 60 minutes | Longest idle time before the app locks. A shorter user value stays |
 | `phone_lock_on_screen_off` | boolean | `true` makes the app lock when the screen turns off. `false` does not turn the user's setting off |
 | `phone_seal_timeout` | duration or `on_reboot` | Longest time without use before the app seals. Any value also makes the app start sealed every time it starts, not only after a reboot; `on_reboot` sets only that. Must not be shorter than `phone_max_idle_timeout` |
-| `phone_allow_requests_while_locked` | boolean | `true` lets a paired desktop read stored secrets while the app is locked: one-time passwords, one-time-password and password sync, and reads of the password and seal stores over USB. These requests show no prompt on the phone, locked or unlocked. Key operations ask when the key requires it. Backups stay refused while locked |
+| `phone_allow_requests_while_locked` | boolean | `true` lets a paired desktop read stored secrets while the app is locked: one-time passwords, one-time-password and password sync, and reads of the password and seal stores over USB. These requests show no prompt on the phone, locked or unlocked. Key operations ask when the key requires it. Passwords also need an unlocked vault: an app lock locks a USB session's vault that has a factor, until the desktop unlocks it again. Over any other link password sync is refused as soon as one desktop's vault has a factor. Backups stay refused while locked |
 | `user_can_view_audit_log` | boolean | `false` hides the audit log screen |
 
 These fields are read and checked for their type, but the app does not act on
