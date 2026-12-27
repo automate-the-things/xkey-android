@@ -60,8 +60,9 @@ Ed25519 and ML-DSA keys are not offered for Sign. Signing uses the alias
 not held under that alias, such as a FIDO2 credential key, fails with
 `KeyNotFoundException`.
 
-A Decrypt key must be an EC key generated with `PURPOSE_AGREE_KEY` on
-Android 12 or later. Any other key in the list fails at the ECDH step.
+A Decrypt key must be a P-256 (`ES256`) key generated with
+`PURPOSE_AGREE_KEY` on Android 12 or later, because the ephemeral key in the
+file is a P-256 key. Any other key in the list fails at the ECDH step.
 
 After a successful sign or decrypt the activity calls `keyDao.recordUsage`
 for the key. If the count cannot be stored, the activity logs a warning and
