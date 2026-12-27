@@ -644,6 +644,8 @@
     <string name="restriction_so_key_pin_description">The SHA-256 of the security officer key\'s SubjectPublicKeyInfo, as 64 hex digits. The first policy applies only if its key matches.</string>
     <string name="restriction_so_key_title">Security officer key</string>
     <string name="restriction_so_key_description">The security officer key\'s SubjectPublicKeyInfo DER in standard base64, needed for the first policy on this phone.</string>
+    <string name="restriction_so_signature_class_title">Required signature class</string>
+    <string name="restriction_so_signature_class_description">Set to hybrid to refuse every policy that is not signed with a composite key of ML-DSA-65 and P-384. Leave empty to require nothing. Any other value refuses every policy.</string>
     <string name="audit_log_op_service_started">Service Started</string>
     <string name="audit_log_op_service_stopped">Service Stopped</string>
     <string name="audit_log_op_cert_issued">Certificate Issued</string>

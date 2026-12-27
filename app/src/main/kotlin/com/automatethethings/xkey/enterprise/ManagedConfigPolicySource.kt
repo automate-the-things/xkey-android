@@ -30,11 +30,14 @@ sealed interface ManagedConfigResult {
  * signed policy file `so_policy`, the optional SO key pin `so_key_pin` (64
  * hex digits) and the optional SO key `so_key` (its SPKI DER in standard
  * base64), which a first import needs. Every delivery goes through [intake].
+ * The optional `so_signature_class` is no part of the delivery: the store reads
+ * it itself, for the files of every carrier.
  *
  * The SHA-256 of the last handled values is kept in [prefs], so the same
  * values are handed over once, not at every start: a managed policy that a
  * newer one from another carrier replaced is then not refused and audited
- * again each time. A refusal the same values may pass later
+ * again each time. `so_signature_class` counts among these values, so a
+ * policy it refused is tried again when it changes. A refusal the same values may pass later
  * ([RefusalReason.mayPassLater]: outside the policy's time window, or a store
  * fault) is not remembered, so they are tried again at the next sync. A policy
  * outside its time window thus costs one refusal entry in the audit log per
@@ -55,7 +58,7 @@ class ManagedConfigPolicySource(
     suspend fun syncRestrictions(bundle: Bundle): ApplyResult? = mutex.withLock {
         val policy = bundle.getString(KEY_POLICY)
         if (policy.isNullOrBlank()) return@withLock null
-        val digest = digestOf(policy, bundle.getString(KEY_PIN), bundle.getString(KEY_KEY))
+        val digest = digestOf(bundle)
         if (digest == prefs.getString(PREF_LAST_HANDLED, null)) return@withLock null
         val result = when (val found = deliveryFrom(bundle)) {
             ManagedConfigResult.None -> return@withLock null
@@ -140,8 +143,14 @@ class ManagedConfigPolicySource(
             return text.takeIf { it.isNotBlank() }
         }
 
-        /** The hex SHA-256 of the three values, each written as present, length and UTF-8 bytes. */
-        private fun digestOf(vararg values: String?): String {
+        /**
+         * The hex SHA-256 of [bundle]'s values, each written as present, length
+         * and UTF-8 bytes. The signature class is written only when it is set:
+         * without it the digest is the one an older version remembered.
+         */
+        private fun digestOf(bundle: Bundle): String {
+            val values = listOf(KEY_POLICY, KEY_PIN, KEY_KEY).map(bundle::getString) +
+                listOfNotNull(signatureClassText(bundle))
             val bytes = ByteArrayOutputStream()
             DataOutputStream(bytes).use { out ->
                 for (value in values) {

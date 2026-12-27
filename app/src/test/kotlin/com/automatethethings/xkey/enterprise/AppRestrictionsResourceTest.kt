@@ -1,12 +1,15 @@
 package com.automatethethings.xkey.enterprise
 
 import android.app.Application
+import android.content.Context
 import android.content.RestrictionEntry
+import android.content.RestrictionsManager
 import android.content.pm.PackageManager
 import android.content.res.XmlResourceParser
 import androidx.test.core.app.ApplicationProvider
 import com.automatethethings.xkey.R
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -24,17 +27,29 @@ class AppRestrictionsResourceTest {
     private val context: Application = ApplicationProvider.getApplicationContext()
 
     @Test
-    fun `the resource declares exactly the three string keys the source reads`() {
+    fun `the resource declares exactly the four string keys the source reads`() {
         val restrictions = readRestrictions(context.resources.getXml(R.xml.app_restrictions))
         assertEquals(
             mapOf(
                 ManagedConfigPolicySource.KEY_POLICY to "string",
                 ManagedConfigPolicySource.KEY_PIN to "string",
                 ManagedConfigPolicySource.KEY_KEY to "string",
+                ManagedConfigPolicySource.KEY_SIGNATURE_CLASS to "string",
             ),
             restrictions,
         )
-        assertEquals(listOf("so_policy", "so_key_pin", "so_key"), restrictions.keys.toList())
+        assertEquals(listOf("so_policy", "so_key_pin", "so_key", "so_signature_class"), restrictions.keys.toList())
+    }
+
+    @Test
+    fun `every key has a title and a description`() {
+        val manager = context.getSystemService(Context.RESTRICTIONS_SERVICE) as RestrictionsManager
+        val entries = manager.getManifestRestrictions(context.packageName)
+        assertEquals(4, entries.size)
+        for (entry in entries) {
+            assertFalse(entry.key, entry.title.isNullOrBlank())
+            assertFalse(entry.key, entry.description.isNullOrBlank())
+        }
     }
 
     @Test

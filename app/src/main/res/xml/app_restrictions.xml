@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- The managed configuration keys an EMM may set for the app. Each value is
-     only a carrier: a policy applies only if its signature verifies. -->
+<!-- The managed configuration keys an EMM may set for the app. The first
+     three only carry a policy, which applies only if its signature verifies.
+     so_signature_class narrows which signatures the app accepts. -->
 <restrictions xmlns:android="http://schemas.android.com/apk/res/android">
     <restriction
         android:key="so_policy"
@@ -17,4 +18,9 @@
         android:restrictionType="string"
         android:title="@string/restriction_so_key_title"
         android:description="@string/restriction_so_key_description" />
+    <restriction
+        android:key="so_signature_class"
+        android:restrictionType="string"
+        android:title="@string/restriction_so_signature_class_title"
+        android:description="@string/restriction_so_signature_class_description" />
 </restrictions>
