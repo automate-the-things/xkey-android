@@ -99,6 +99,9 @@ class DesktopTrustScreensTest {
 
     @Before
     fun setUp() {
+        // The SnackbarManager outlives each test: forget a Snackbar an earlier
+        // one left behind, or the outcome would queue behind it, unseen.
+        DesktopKeysTestService.resetSnackbars()
         FakeAndroidKeyStore.install()
         mockkObject(AuditLogger)
         every { AuditLogger.logDeviceUnpaired(any(), any()) } just runs
