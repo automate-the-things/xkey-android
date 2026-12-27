@@ -299,9 +299,10 @@ read out, by the app or anyone else. Only software keys marked `exportable` and
 refuses an exportable asymmetric key.
 
 Every transport carries Noise XX, and the phone answers nothing until you have
-approved the desktop on the phone. The BLE characteristics do not require
-Bluetooth link encryption; the Noise session is what protects the traffic. With
-protocol version 2 the phone proves itself with a Device Attestation Key
+approved the desktop on the phone. The BLE characteristics of the pairing
+service do not require Bluetooth link encryption; the Noise session is what
+protects the traffic. The CTAP2 service requires an encrypted, authenticated
+Bluetooth link. With protocol version 2 the phone proves itself with a Device Attestation Key
 attested to the Android hardware root
 ([docs/device-attestation](docs/device-attestation/architecture.md)).
 
