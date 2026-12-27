@@ -19,6 +19,8 @@ class PolicyFileVerifierTest {
     private val nextKey = p256()
     private val otherKey = p256()
     private val soPin = PinnedKey(spki(soKey))
+    private val compositeKey by lazy { PolicyTestSigner.composite() }
+    private val compositePin by lazy { PinnedKey(spki(compositeKey)) }
 
     private fun verify(
         bytes: ByteArray,
@@ -458,11 +460,131 @@ class PolicyFileVerifierTest {
     }
 
     @Test
-    fun `a next key that is not P-256 is a bad format`() {
+    fun `a next key that is neither P-256 nor composite is a bad format`() {
         val p384 = PolicyTestSigner.keyPair("secp384r1")
+        val composite = spki(compositeKey)
 
-        assertEquals(RefusalReason.BAD_FORMAT, refusal(verify(sign(payload(2, next = spki(p384)), soKey))))
-        assertEquals(RefusalReason.BAD_FORMAT, refusal(verify(sign(payload(2, next = byteArrayOf(1, 2, 3)), soKey))))
+        for (next in listOf(spki(p384), byteArrayOf(1, 2, 3), composite + 0, composite.copyOf(composite.size - 1))) {
+            assertEquals(RefusalReason.BAD_FORMAT, refusal(verify(sign(payload(2, next = next), soKey))))
+            assertEquals(
+                RefusalReason.BAD_FORMAT,
+                refusal(verify(sign(payload(2, next = next), compositeKey), pin = compositePin)),
+            )
+        }
+    }
+
+    @Test
+    fun `a file signed by a pinned composite key is accepted`() {
+        val bytes = sign(payload(7, extra = "\"phone_allow_tcp_transport\":false"), compositeKey)
+
+        val result = accepted(verify(bytes, pin = compositePin, storedSerial = 6, storedOrgId = "example.org"))
+
+        assertEquals(7L, result.policy.policySerial)
+        assertEquals(false, result.policy.phone.phoneAllowTcpTransport)
+        assertEquals(compositePin, result.key)
+        assertNull(result.rotatedTo)
+    }
+
+    @Test
+    fun `a composite key is offered and pinned like a P-256 key`() {
+        val bytes = sign(payload(1), compositeKey)
+
+        assertEquals(compositePin, accepted(verify(bytes, pin = null, offeredKey = spki(compositeKey))).key)
+        val managed = verify(bytes, pin = null, managedPin = pinOf(compositeKey), offeredKey = spki(compositeKey))
+        assertEquals(compositePin, accepted(managed).key)
+        assertEquals(
+            RefusalReason.PIN_MISMATCH,
+            refusal(verify(bytes, pin = null, managedPin = pinOf(soKey), offeredKey = spki(compositeKey))),
+        )
+        val other = PolicyTestSigner.composite()
+        assertEquals(RefusalReason.WRONG_KEY, refusal(verify(sign(payload(1), other), pin = compositePin)))
+        assertEquals(
+            RefusalReason.BAD_SIGNATURE,
+            refusal(verify(sign(payload(1), other, kidKey = compositeKey), pin = compositePin)),
+        )
+    }
+
+    @Test
+    fun `a composite file with either part altered is refused BAD_SIGNATURE`() {
+        val otherSignature = PolicyTestSigner.signComposite(PolicyTestSigner.composite(), byteArrayOf(1))
+        val split = PolicyTestSigner.ML_DSA_SIGNATURE_BYTES
+        val changes = mapOf<String, (ByteArray) -> ByteArray>(
+            "the ML-DSA part altered" to PolicyTestSigner::alterMlDsaPart,
+            "the ECDSA part altered" to PolicyTestSigner::alterEcdsaPart,
+            "another ML-DSA part" to { otherSignature.copyOf(split) + it.copyOfRange(split, it.size) },
+            "another ECDSA part" to { it.copyOf(split) + otherSignature.copyOfRange(split, otherSignature.size) },
+            "the ML-DSA part alone" to { it.copyOf(split) },
+            "the ECDSA part alone" to { it.copyOfRange(split, it.size) },
+        )
+        for ((name, change) in changes) {
+            val bytes = sign(payload(7), compositeKey, changeSignature = change)
+
+            assertEquals(name, RefusalReason.BAD_SIGNATURE, refusal(verify(bytes, pin = compositePin)))
+        }
+        val tampered = PolicyTestSigner.tampered(payload(8), signedPayload = payload(7), signer = compositeKey)
+        assertEquals(RefusalReason.BAD_SIGNATURE, refusal(verify(tampered, pin = compositePin)))
+    }
+
+    @Test
+    fun `the key alone decides the algorithm`() {
+        // Each file is a good one for its own key.
+        accepted(verify(sign(payload(7), soKey)))
+        accepted(verify(sign(payload(7), compositeKey), pin = compositePin))
+
+        val es256 = sign(payload(7), soKey, kidKey = compositeKey)
+        val composite = sign(payload(7), compositeKey, kidKey = soKey)
+        assertEquals(RefusalReason.BAD_ALG, refusal(verify(es256, pin = compositePin)))
+        assertEquals(RefusalReason.BAD_ALG, refusal(verify(composite)))
+        // With the `alg` of the key and a signature of the other kind, the check itself refuses.
+        assertEquals(
+            RefusalReason.BAD_SIGNATURE,
+            refusal(verify(sign(payload(7), soKey, kidKey = compositeKey, alg = "ML-DSA-65-ES384"), pin = compositePin)),
+        )
+        assertEquals(
+            RefusalReason.BAD_SIGNATURE,
+            refusal(verify(sign(payload(7), compositeKey, kidKey = soKey, alg = "ES256"))),
+        )
+        for (alg in listOf("ES384", "ML-DSA-65", "ML-DSA-87-ES384", "ml-dsa-65-es384", "none", "")) {
+            val bytes = sign(payload(7), compositeKey, alg = alg)
+            assertEquals(alg, RefusalReason.BAD_ALG, refusal(verify(bytes, pin = compositePin)))
+        }
+    }
+
+    @Test
+    fun `a plain P-384 key signs no accepted file`() {
+        val pin = PinnedKey(spki(PolicyTestSigner.keyPair("secp384r1")))
+        fun file(alg: String) = sign(payload(7), soKey, kid = pin.keyId, alg = alg)
+
+        assertEquals(RefusalReason.BAD_SIGNATURE, refusal(verify(file("ES256"), pin = pin)))
+        assertEquals(RefusalReason.BAD_ALG, refusal(verify(file("ES384"), pin = pin)))
+        assertEquals(RefusalReason.BAD_ALG, refusal(verify(file("ML-DSA-65-ES384"), pin = pin)))
+    }
+
+    @Test
+    fun `a required signature class is still a bad format under a composite key`() {
+        for (value in listOf("\"hybrid\"", "\"classical\"", "null")) {
+            val bytes = sign(payload(7, extra = "\"policy_signature_class\":$value"), compositeKey)
+
+            assertEquals(value, RefusalReason.BAD_FORMAT, refusal(verify(bytes, pin = compositePin)))
+        }
+    }
+
+    @Test
+    fun `the pin moves from a P-256 key to a composite key and on to another key`() {
+        val rotation = accepted(verify(sign(payload(2, next = spki(compositeKey)), soKey)))
+        assertEquals(soPin, rotation.key)
+        assertEquals(compositePin, rotation.rotatedTo)
+
+        val afterwards = accepted(verify(sign(payload(3), compositeKey), pin = rotation.rotatedTo, storedSerial = 2))
+        assertEquals(compositePin, afterwards.key)
+        val old = sign(payload(3), soKey)
+        assertEquals(RefusalReason.BAD_ALG, refusal(verify(old, pin = rotation.rotatedTo, storedSerial = 2)))
+
+        val further = PolicyTestSigner.composite()
+        val toComposite = accepted(verify(sign(payload(4, next = spki(further)), compositeKey), pin = compositePin))
+        assertEquals(PinnedKey(spki(further)), toComposite.rotatedTo)
+        val toP256 = accepted(verify(sign(payload(4, next = spki(nextKey)), compositeKey), pin = compositePin))
+        assertEquals(PinnedKey(spki(nextKey)), toP256.rotatedTo)
     }
 
     @Test
