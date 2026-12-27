@@ -2059,7 +2059,7 @@ class RequestHandler private constructor(
             // The prompt returned, so the user was verified on this connection.
             // It approves the session only: it does not open the time window.
             if (currentSettings.authMode == BiometricAuthMode.PER_SESSION) {
-                sessionAuthManager?.recordAuthentication(requestSessionId())
+                sessionAuthManager?.approveSession(requestSessionId())
             }
         }
     }
