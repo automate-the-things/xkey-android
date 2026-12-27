@@ -23,9 +23,9 @@ xKey keeps your keys, contacts and logs on your phone, unless you share a key
 with a paired computer or export a log. Passwords and one-time-password
 secrets are stored on your phone. They are also copied to a computer you have
 paired when you, or that computer, sync them. We do not run a server for the
-app, have no account system and receive none of your data. Google can receive
-two things: diagnostics that its ML Kit library sends, and the name of a
-server you download CA certificates from (both below).
+app, have no account system and receive none of your data. When you download
+CA certificates, Google can receive the name of the server and your phone's IP
+address (see DNS below).
 
 ## What stays on your phone
 
@@ -94,14 +94,6 @@ phone by Android.
   downloads started in Settings you can choose another DNS server or DNS over
   TLS. Downloads started on the Trust Store screen with DANE always use Google
   Public DNS.
-- **Google ML Kit diagnostics.** The QR scanner uses Google's ML Kit barcode
-  library, which runs on the phone. ML Kit sends Google
-  diagnostic and usage data: device and app information (such as model, OS
-  version, app version), a per-installation identifier that is not meant to
-  identify you, performance metrics and error codes. It is sent over HTTPS
-  and Google states it is not shared with third parties. See
-  <https://developers.google.com/ml-kit/android-data-disclosure> and Google's
-  privacy policy, <https://policies.google.com/privacy>.
 
 We do not sell data, show ads, or use analytics or crash-reporting services
 of our own.
@@ -117,9 +109,7 @@ remove the photo's metadata or delete the photo. Copies you shared keep their
 signature. Anything you sent to a paired computer has to be deleted there.
 
 We hold no data about you, so there is nothing for us to delete on request.
-We also cannot delete the diagnostics that Google's ML Kit library has already
-sent to Google: the app has no way to request that. You can still write to us
-at the address below.
+You can still write to us at the address below.
 
 ## Children
 
