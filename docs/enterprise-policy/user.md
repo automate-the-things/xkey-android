@@ -17,13 +17,13 @@ are strings and none has a default.
 |---|---|---|
 | `so_policy` | The text of the signed policy file | The policy to apply. Blank or absent delivers nothing and removes nothing |
 | `so_key_pin` | SHA-256 of the SO public key (SubjectPublicKeyInfo, DER), 64 hex digits | The only SO key the app accepts from managed configuration |
-| `so_key` | The SO public key (SubjectPublicKeyInfo, DER) in standard padded base64, at most 1024 bytes | The key itself. The first policy needs it |
+| `so_key` | The SO public key (SubjectPublicKeyInfo, DER) in standard padded base64, at most 4096 bytes before the encoding | The key itself. The first policy needs it |
 
 There is no managed configuration key for a single app setting. Settings are
 controlled only through the fields of the signed policy.
 
 A pin that is not 64 hex digits is refused with `PIN_MISMATCH`. A key that is
-not valid base64, or is longer than 1024 bytes, is refused with `BAD_FORMAT`.
+not valid base64, or is longer than 4096 bytes, is refused with `BAD_FORMAT`.
 
 The app reads the managed configuration when its process starts and when Android
 reports a change while the process runs. It handles the same three values only
@@ -43,11 +43,11 @@ bytes. Its media type is `application/xkey-policy+jws` and its name ends in
 |---|---|
 | header | A JSON object with exactly the three members below |
 | payload | The policy, a JSON object |
-| signature | The 64-byte `r \|\| s` signature |
+| signature | The signature, in the form of its algorithm, see [Key types](#key-types) |
 
 | Header member | Value |
 |---|---|
-| `alg` | `ES256` |
+| `alg` | `ES256` or `ML-DSA-65-ES384`, as the signing key requires |
 | `kid` | SHA-256 of the signing key's SubjectPublicKeyInfo, 64 lowercase hex digits |
 | `typ` | `xkey-policy+jws` |
 
@@ -57,8 +57,26 @@ Nothing may be changed after signing, not even the layout of the payload's JSON.
 One line break at the end of the file is allowed. Any other white space, before,
 in or after the three segments, makes the app refuse the file.
 
-The SO key is a P-256 key. The app verifies policies; it has no function to
-create or sign one.
+The app verifies policies; it has no function to create or sign one.
+
+### Key types
+
+The SO key has one of two types. The type alone decides the algorithm: a file
+signed with the other one is refused with `BAD_ALG`.
+
+| SO key | `alg` | Signature | Class shown |
+|---|---|---|---|
+| P-256 | `ES256` | 64 bytes, `r \|\| s` | classical |
+| Composite of ML-DSA-65 and P-384 | `ML-DSA-65-ES384` | The 3309 bytes of the ML-DSA-65 signature, then the ECDSA signature in DER form | hybrid |
+
+The composite key is a SubjectPublicKeyInfo as in
+[RFC 10073](https://www.rfc-editor.org/rfc/rfc10073), and the signature follows
+[draft-ietf-jose-pq-composite-sigs-06](https://datatracker.ietf.org/doc/draft-ietf-jose-pq-composite-sigs/06/).
+The app accepts such a file only when both parts of the signature verify.
+
+The signature of a composite file is about 4550 characters long in the file,
+against 86 for `ES256`. Such a file does not fit in one QR code: import it as a
+file, or deliver it another way.
 
 ### Files in the older format
 
@@ -83,7 +101,7 @@ format any more:
 | `not_before` | time | yes | The policy is refused before this time |
 | `expires` | time, after `not_before` | yes | The policy is refused from this time on |
 | `organization_name` | string | no | Name shown to the user |
-| `next_so_key_spki` | unpadded base64url | no | Next SO key (P-256). Once this policy applies, the app accepts only that key |
+| `next_so_key_spki` | unpadded base64url | no | Next SO key, of either [type](#key-types). Once this policy applies, the app accepts only that key |
 
 Times are RFC 3339 in UTC, for example `2030-01-01T00:00:00Z`. The validity
 dates are checked when a policy is applied. A policy already in force stays in
@@ -137,6 +155,10 @@ server that the policy decides is disabled and shows "Set by your organisation".
 ## Deliver a policy
 
 ### Prepare the key and the file
+
+These steps make a P-256 key and an `ES256` file. For a composite key, make the
+key and the files with a tool that supports `ML-DSA-65-ES384`. `so_key`,
+`so_key_pin` and `kid` are made from its SubjectPublicKeyInfo in the same way.
 
 1. Create a P-256 key and keep it off the phone:
    `openssl ecparam -name prime256v1 -genkey -noout -out so-key.pem`.
@@ -204,9 +226,9 @@ confirms.
 
 The class is "classical" for a signature with one classical algorithm and
 "hybrid" for one that combines a classical algorithm with ML-DSA. A policy signed
-`ES256`, the only algorithm the app accepts, shows "Signature: classical". The
-"Organization policy" card in Settings shows the same line for the policy in
-force.
+`ES256` shows "Signature: classical", one signed `ML-DSA-65-ES384` shows
+"Signature: hybrid". The "Organization policy" card in Settings shows the same
+line for the policy in force.
 
 Android offers the app for a file with the media type
 `application/xkey-policy+jws` or `application/json`, and for a shared text. It
@@ -216,7 +238,8 @@ when that address has at most two dots before the ending's own. If the app is no
 offered, use "Import policy file".
 
 A QR code holds the text of the file. One code carries at most 2953 characters
-(version 40 at error correction level L). Deliver a longer file another way.
+(version 40 at error correction level L). Deliver a longer file another way. A
+file signed with a composite key is always longer.
 
 This works only on a phone that already has an SO key. The first policy must
 come through managed configuration or from a paired desktop.
@@ -236,8 +259,8 @@ A refused policy changes nothing: the policy in force stays.
 | Reason | Cause |
 |---|---|
 | `BAD_FORMAT` | The file, a field or the key is malformed, the file is in the older format, or the policy has the field `policy_signature_class` |
-| `BAD_ALG` | `alg` is not `ES256` |
-| `BAD_SIGNATURE` | The signature does not verify |
+| `BAD_ALG` | `alg` is not the algorithm of the SO key, see [Key types](#key-types) |
+| `BAD_SIGNATURE` | The signature does not verify. For a composite key, at least one of its two parts does not |
 | `WRONG_KEY` | The policy is signed with another key than the accepted one |
 | `NO_KEY` | The phone has no SO key and none was delivered |
 | `PIN_MISMATCH` | No available key matches `so_key_pin`, or the pin is malformed |
