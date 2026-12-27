@@ -19,6 +19,7 @@ import android.app.Activity
 import android.app.Application
 import android.content.Intent
 import android.os.Looper
+import com.automatethethings.xkey.qr.DecodedQrCode
 import com.automatethethings.xkey.qr.QrCodeScannerHelper
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -53,10 +54,10 @@ class QrScannerRejectedCodeTest {
             analyzer = null
         }
 
-        fun show(value: String) {
+        fun show(value: String, place: DecodedQrCode.PlaceInSet? = null) {
             analyzer?.invoke(object : QrCodeScannerHelper.Frame {
-                override fun decode(onBarcodes: (List<String?>) -> Unit, onFailure: () -> Unit) {
-                    onBarcodes(listOf(value))
+                override fun decode(onBarcodes: (List<DecodedQrCode>) -> Unit, onFailure: () -> Unit) {
+                    onBarcodes(listOf(DecodedQrCode(value, place)))
                 }
 
                 override fun close() = Unit

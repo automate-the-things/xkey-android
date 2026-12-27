@@ -27,12 +27,20 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleOwner
 import java.util.concurrent.Executors
 
+/**
+ * Reads codes and delivers the text of one to [onResult], on the main thread.
+ *
+ * A caller that collects the codes of a set passes [joinSet]. Each code of a set then goes
+ * to it, on the main thread, and not to [onResult]: null keeps the camera reading, a text is
+ * the whole set and is delivered. Without it a code of a set is a code like any other.
+ */
 class QrCodeScannerHelper(
     private val context: Context,
     private val lifecycleOwner: LifecycleOwner,
     private val previewView: PreviewView,
     private val onResult: (String) -> Unit,
-    frameSource: FrameSource? = null
+    frameSource: FrameSource? = null,
+    private val joinSet: ((String, DecodedQrCode.PlaceInSet) -> String?)? = null
 ) {
     /**
      * Where the frames come from: the back camera, unless a test passes a
@@ -50,10 +58,10 @@ class QrCodeScannerHelper(
     interface Frame {
         /**
          * Decodes the frame and calls back once, on the main thread:
-         * [onBarcodes] with the values of the codes found (possibly none), or
-         * [onFailure]. The frame is released once decoded.
+         * [onBarcodes] with the codes found (possibly none), or [onFailure]. The
+         * frame is released once decoded.
          */
-        fun decode(onBarcodes: (List<String?>) -> Unit, onFailure: () -> Unit)
+        fun decode(onBarcodes: (List<DecodedQrCode>) -> Unit, onFailure: () -> Unit)
 
         /** Releases a frame that is not decoded. */
         fun close()
@@ -114,9 +122,9 @@ class QrCodeScannerHelper(
             return
         }
         frame.decode(
-            onBarcodes = { values ->
+            onBarcodes = { codes ->
                 if (running()) {
-                    val value = values.firstOrNull { it != null }
+                    val value = codes.firstOrNull()?.let(::valueOf)
                     if (value != null) {
                         // Unbind first: onResult may call start() to scan again.
                         frames.unbind()
@@ -128,6 +136,12 @@ class QrCodeScannerHelper(
             },
             onFailure = { if (running()) processing = false }
         )
+    }
+
+    /** The text to deliver for [code], or null when it is one of a set that is still open. */
+    private fun valueOf(code: DecodedQrCode): String? {
+        val place = code.place
+        return if (joinSet == null || place == null) code.text else joinSet.invoke(code.text, place)
     }
 
     /** The back camera. */
