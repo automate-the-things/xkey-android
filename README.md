@@ -35,7 +35,7 @@ Each feature has a folder under `docs/` with the detail.
 - **Exportable symmetric keys**: software keys whose material can be shared or synced. [docs/exportable-symmetric-keys](docs/exportable-symmetric-keys/architecture.md)
 - **Post-quantum keys**: ML-DSA signing keys, in software or in Android Keystore. [docs/pqc-keys](docs/pqc-keys/architecture.md)
 - **Device attestation**: the phone proves to a desktop which device it is. [docs/device-attestation](docs/device-attestation/architecture.md)
-- **Phone-initiated pairing**: the phone opens the Bluetooth session itself to attest a paired desktop again. [docs/phone-initiated-pairing](docs/phone-initiated-pairing/architecture.md)
+- **Phone-initiated pairing**: the phone opens the Bluetooth session itself to check an enrolled desktop again. [docs/phone-initiated-pairing](docs/phone-initiated-pairing/architecture.md)
 - **Request matching**: a response repeats the `generation` number of its request. [docs/request-generation-echo](docs/request-generation-echo/architecture.md)
 - **Key sharing**: a sharing policy per key and per paired desktop. [docs/key-sharing](docs/key-sharing/architecture.md)
 - **User verification**: a biometric per operation, per time window or per session. [docs/user-verification](docs/user-verification/architecture.md)
@@ -55,7 +55,7 @@ Each feature has a folder under `docs/` with the detail.
 - **Desktop keys from the phone**: the phone uses the keys of the paired desktop. [docs/remote-key-access](docs/remote-key-access/architecture.md)
 - **Certificate authority**: a local CA that issues X.509 certificates by profile. [docs/certificate-authority](docs/certificate-authority/architecture.md)
 - **Trust store**: fetches the platform CA bundle and verifies IDevID certificates. [docs/trust-store-bootstrap](docs/trust-store-bootstrap/architecture.md)
-- **Trusted computing enrollment**: the phone enrolls the TPM of a paired desktop; tested against a software TPM only. [docs/trusted-computing-enrollment](docs/trusted-computing-enrollment/architecture.md)
+- **Trusted computing enrollment**: the phone enrolls the TPM of a paired desktop and can check it later by a TPM quote; tested against a software TPM only. [docs/trusted-computing-enrollment](docs/trusted-computing-enrollment/architecture.md)
 - **Contacts**: other people's public keys, to encrypt to them and verify their signatures. [docs/contacts](docs/contacts/architecture.md)
 - **Files**: sign, verify, encrypt or decrypt any file shared to xKey. [docs/file-operations](docs/file-operations/architecture.md)
 - **Media signing**: a background service signs new photos and videos. [docs/media-signing](docs/media-signing/architecture.md)
@@ -106,7 +106,8 @@ symmetric keys, and post-quantum (ML-DSA) keys that are not made in Keystore.
 Class 3 (`BIOMETRIC_STRONG`) biometrics only. Class 2 face unlock does not
 qualify. The app unlock prompt, the Audit Log and the passkey screens also accept
 the device PIN, pattern or password (`DEVICE_CREDENTIAL`), and unsealing the app
-accepts only that. A phone with no strong biometric enrolled can still run the
+accepts only that. On Android 9 and 10 a prompt that accepts the screen lock also
+accepts a Class 2 biometric. A phone with no strong biometric enrolled can still run the
 app with user verification turned off, but it cannot create keys that need a
 Class 3 biometric.
 
