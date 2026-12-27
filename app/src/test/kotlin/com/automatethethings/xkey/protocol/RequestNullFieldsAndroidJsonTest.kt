@@ -419,6 +419,62 @@ class RequestNullFieldsAndroidJsonTest {
     }
 
     // -----------------------------------------------------------------
+    // PIN
+    // -----------------------------------------------------------------
+
+    @Test
+    fun `a null pin, newPin or soPin never reaches the PIN manager`() = runTest {
+        assertRefused(
+            "verify", "PIN is required",
+            call(MethodNames.LOCAL_PIN_VERIFY, """{"pin":null}"""), ErrorCodes.PIN_REQUIRED
+        )
+        assertRefused(
+            "set newPin", "New PIN is required",
+            call(MethodNames.LOCAL_PIN_SET, """{"pinType":"SO_PIN","newPin":null}""")
+        )
+        assertRefused(
+            "set soPin", "SO PIN required to set User PIN",
+            call(MethodNames.LOCAL_PIN_SET, """{"pinType":"USER_PIN","newPin":"$NEW_PIN","soPin":null}"""),
+            ErrorCodes.PIN_REQUIRED
+        )
+        assertRefused(
+            "change newPin", "New PIN required",
+            call(MethodNames.LOCAL_PIN_CHANGE, """{"pinType":"USER_PIN","currentPin":"$PIN","newPin":null}""")
+        )
+        assertRefused(
+            "change currentPin", "Current PIN required",
+            call(MethodNames.LOCAL_PIN_CHANGE, """{"pinType":"USER_PIN","currentPin":null,"newPin":"$NEW_PIN"}"""),
+            ErrorCodes.PIN_REQUIRED
+        )
+        assertRefused(
+            "reset soPin", "SO PIN required",
+            call(MethodNames.LOCAL_PIN_RESET_LOCKOUT, """{"soPin":null}"""), ErrorCodes.PIN_REQUIRED
+        )
+        verify { pinManager wasNot Called }
+    }
+
+    @Test
+    fun `a null currentPin sets the first SO PIN`() = runTest {
+        val response = call(MethodNames.LOCAL_PIN_SET, """{"pinType":"SO_PIN","currentPin":null,"newPin":"$NEW_PIN"}""")
+
+        assertTrue(response.toString(), response.has("result"))
+        coVerify { pinManager.setSOPIN(null, NEW_PIN) }
+    }
+
+    @Test
+    fun `a null pinType verifies the user PIN and is refused where one must be named`() = runTest {
+        coEvery { pinManager.verifyUserPIN(PIN) } returns true
+
+        val verified = call(MethodNames.LOCAL_PIN_VERIFY, """{"pin":"$PIN","pinType":null}""")
+        assertTrue(verified.toString(), verified.has("result"))
+
+        val set = call(MethodNames.LOCAL_PIN_SET, """{"pinType":null,"newPin":"$NEW_PIN"}""")
+        assertRefused("set", "Invalid pinType: ", set)
+        val change = call(MethodNames.LOCAL_PIN_CHANGE, """{"pinType":null,"currentPin":"$PIN","newPin":"$NEW_PIN"}""")
+        assertRefused("change", "Invalid pinType: ", change)
+    }
+
+    // -----------------------------------------------------------------
 
     private fun assertRefused(
         what: String,
