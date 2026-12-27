@@ -266,7 +266,6 @@ class PolicyFileTest {
     @Test
     fun `the four-member envelope is refused`() {
         val envelope = """{"payload":{"policy_serial":1},"alg":"ES256","kid":"$kid","sig":"${b64(signature)}"}"""
-        PolicyEnvelope.parse(envelope.toByteArray(Charsets.UTF_8))
 
         assertRefused(envelope)
         assertRefused(envelope + "\n")
