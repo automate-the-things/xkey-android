@@ -213,16 +213,22 @@ class KeySharingWriteFailureTest : WriteFailureTestBase() {
         val arrived = AtomicInteger()
     }
 
-    /** Makes the answer to the next policy choice late; every later one arrives as it is given. */
+    /**
+     * Makes the answer to the next policy choice late; every later one arrives
+     * as it is given. The store calls the ledger too, inside a choice: only
+     * the sheet's own calls are choices.
+     */
     private fun answerLate(): LateAnswer {
         val late = LateAnswer()
         val choices = AtomicInteger()
         mockkObject(SharePermissionLedger)
         coEvery { SharePermissionLedger.revoking<Boolean>("key-1", any()) } coAnswers {
-            val first = choices.incrementAndGet() == 1
-            val stored = secondArg<suspend () -> Boolean>().invoke()
-            if (first) late.mayArrive.await()
-            stored.also { late.arrived.incrementAndGet() }
+            val edit = secondArg<suspend () -> Boolean>()
+            val choice = if (edit.javaClass.name.startsWith(KeySharingBottomSheet::class.java.name)) choices.incrementAndGet() else 0
+            val stored = edit()
+            if (choice == 1) late.mayArrive.await()
+            if (choice > 0) late.arrived.incrementAndGet()
+            stored
         }
         return late
     }
