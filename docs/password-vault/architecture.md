@@ -1,7 +1,7 @@
 # Password vault architecture
 
-> **Status: REFERENCE** · Scope: the phone's password store, its vault lock and its sync · Last verified: 2026-12-26
-> As-built description of the phone's password store, the vault lock in front of it, and its sync with the desktop.
+> **Status: REFERENCE** · Scope: the phone's password store, its vault lock and its sync · Last verified: 2026-12-27
+> As-built description of the phone's password store, the vault lock in front of it, the phone's own vault key, and the store's sync with the desktop.
 
 ## Summary
 
@@ -24,6 +24,11 @@ an app seal, also when the app is locked already (`UsbVaultLockWipe`). When the
 session ends, its vault is closed for good. The entries themselves are not
 encrypted under the data key: the vault only gates them.
 
+`PhoneVaultKeyring` keeps the data key of a vault of the phone's own, which
+belongs to no desktop: see [the phone's own vault](#the-phones-own-vault). No
+screen, no wire method and no sync uses it yet, and no entry is encrypted under
+its key.
+
 The store syncs with the desktop through `local.syncPasswords` and
 `remote.syncPasswords` (see [store-sync](../store-sync/architecture.md)), via
 `PasswordSync`, which checks the lock before it reads or writes anything. The
@@ -41,7 +46,10 @@ USB `Password*` methods are described in
 | `PasswordEntryLimit`, `PasswordEntryTooLargeException` | `app/src/main/kotlin/com/automatethethings/xkey/password/PasswordEntryLimit.kt` | Every write is held to `MAX_ENTRY_SIZE`, so go-xkms can read each entry back |
 | `PasswordVault` | `app/src/main/kotlin/com/automatethethings/xkey/password/PasswordVault.kt` | One desktop's vault: `bind`, `status`, `enroll`, `rotate`, `removeFactor`, `recover`, `unlock`, `lock`, `close`, `isUnlocked`, `isLocked` |
 | `PasswordVaults` | same file | Every desktop's vault: `anyHasFactor`, for the paths without a session vault |
-| `VaultAttempts`, `VaultUnlockAttempts` | `app/src/main/kotlin/com/automatethethings/xkey/password/VaultAttempts.kt` | The failed-attempt counters, one file per vault in `filesDir/password_vault_attempts/`, durable once written. A counter that cannot be read whole is an error, never zero |
+| `PhoneVaultKeyring` | `app/src/main/kotlin/com/automatethethings/xkey/password/PhoneVaultKeyring.kt` | The data key of the phone's own vault: `create`, `open`, `recover`, `dataKey`, `close`, `isOpen`, `isRecoveryCodeConfirmed`, `confirmRecoveryCode`, `renewRecoveryCode`. No production code makes one yet |
+| `DeviceLockFollower` | `app/src/main/kotlin/com/automatethethings/xkey/password/DeviceLockFollower.kt` | Closes the phone's own vault when the device locks, also when it locks some time after the screen went off. No production code makes one yet |
+| `VaultLockout` | `app/src/main/kotlin/com/automatethethings/xkey/password/VaultLockout.kt` | Runs one check of a credential or recovery code under the lockout: refuses it while locked out, counts it before it is checked, and takes the count back when it was no failure. Used by `PasswordVault` and `PhoneVaultKeyring` |
+| `VaultAttempts`, `VaultUnlockAttempts` | `app/src/main/kotlin/com/automatethethings/xkey/password/VaultAttempts.kt` | The failed-attempt counters, one file per vault, durable once written: the desktops' in `filesDir/password_vault_attempts/`, the phone's own in its vault's directory. A counter that cannot be read whole is an error, never zero |
 | `VaultFiles` | `app/src/main/kotlin/com/automatethethings/xkey/password/VaultFiles.kt` | File access shared by the counters and the keyring: replaces a file durably, creates directories durably, and reads JSON strictly (UTF-8, no repeated field name, no unknown escape, no missing element, and only whitespace after the value) |
 | `Argon2PassphraseHasher` | `app/src/main/kotlin/com/automatethethings/xkey/password/PasswordVault.kt` | Argon2id of a string with the vault's parameters: 64 MiB, 3 iterations, 4 lanes, 32-byte output |
 | `SessionPasswordVault` | same file | Coroutine-context element naming the session's vault for code below the transport |
@@ -49,8 +57,8 @@ USB `Password*` methods are described in
 | `PasswordVaultCredential` | `app/src/main/kotlin/com/automatethethings/xkey/password/PasswordVaultCredential.kt` | Credential types `Passphrase`, `Passkey`, `Key` |
 | `VaultKeyRef` | same file | The optional `key_ref` object of a key factor's enroll body: `backend`, `key_id` and `tpm_policy`, all optional strings. A `key_ref` that is not an object is refused. A key factor's enroll body carries exactly one of `public_key` and `certificate`; a `certificate` factor must send `certificate` |
 | `VaultKeySeal` | `app/src/main/kotlin/com/automatethethings/xkey/password/VaultKeySeal.kt` | Seals a key factor's secret to its public key: ECDH-ES and HKDF-SHA256 on P-256, P-384 or P-521, or RSA-OAEP-256 (at least 2048 bits). `VaultKeyring` calls it |
-| `VaultRecoveryCode` | `app/src/main/kotlin/com/automatethethings/xkey/password/VaultRecoveryCode.kt` | A recovery code: 20 random bytes in unpadded base32, in groups of four joined by "-". `PasswordVault` makes one at the first enrollment and at each recovery |
-| `VaultKeyring`, `VaultFactorRecord` | `app/src/main/kotlin/com/automatethethings/xkey/password/VaultKeyring.kt` | Keeps one record file per factor in `<root>/<subject>/`. Each record wraps the vault's data key with AES-256-GCM, under a key from Argon2id of a passphrase, HKDF-SHA256 of a key factor's secret, or HKDF-SHA256 of the recovery code; a passkey is refused. A stored or removed record survives a power loss once `put` or `remove` returns. A failed sync is an `IOException`, and the call can be repeated. `PasswordVault` is its only caller and serialises the calls for one vault |
+| `VaultRecoveryCode` | `app/src/main/kotlin/com/automatethethings/xkey/password/VaultRecoveryCode.kt` | A recovery code: 20 random bytes in unpadded base32, in groups of four joined by "-". `PasswordVault` makes one at the first enrollment and at each recovery, `PhoneVaultKeyring` when its vault is made, recovered or given a new code |
+| `VaultKeyring`, `VaultFactorRecord` | `app/src/main/kotlin/com/automatethethings/xkey/password/VaultKeyring.kt` | Keeps one record file per factor in `<root>/<subject>/`. Each record wraps the vault's data key with AES-256-GCM, under a key from Argon2id of a passphrase, HKDF-SHA256 of a key factor's secret, or HKDF-SHA256 of the recovery code; a passkey is refused. A stored or removed record survives a power loss once `put` or `remove` returns. A failed sync is an `IOException`, and the call can be repeated. `exchange` stores new records and then removes the one they replace, and takes the change back if either fails. `PasswordVault` and `PhoneVaultKeyring` are its callers, and each serialises the calls for one vault |
 | `PasswordSync` | `app/src/main/kotlin/com/automatethethings/xkey/sync/PasswordSync.kt` | Sync gather and merge behind the lock |
 | `PasswordStoreMethods` | `app/src/main/kotlin/com/automatethethings/xkey/usb/PasswordStoreMethods.kt` | USB `Password*` methods; `routingContext()` adds `SessionPasswordVault` to every USB request |
 | `XKeyGattService` | `app/src/main/kotlin/com/automatethethings/xkey/ble/XKeyGattService.kt` | Builds one `PasswordVault` per USB accessory attach, and only when "Native USB Mode" is on; BLE and TCP get no vault |
@@ -115,8 +123,8 @@ that the old record is put back, the new ones are removed and the call throws.
 When the old record cannot be put back, the new ones stay, so that the vault
 still opens, and the exception carries both failures.
 
-Wrong credentials and wrong recovery codes count together, per vault, under the
-PIN's `maxPinAttempts`, `lockoutDurationSeconds` and backoff on the same
+Wrong credentials and wrong recovery codes count together, per vault, in
+`VaultLockout`, under the PIN's `maxPinAttempts`, `lockoutDurationSeconds` and backoff on the same
 monotonic clock ([PIN lockout](../pin/architecture.md#lockout)), without the
 permanent block. A malformed credential or recovery code, a store that cannot be
 read and a cancelled call do not count. While locked out, no key is derived.
@@ -135,6 +143,91 @@ counter that cannot be written therefore refuses the attempt, right or wrong,
 without checking it. The attempts that do not count get the earlier count
 written back; if that write fails, the attempt stays counted. A process that
 dies during the check costs one attempt.
+
+## The phone's own vault
+
+`PhoneVaultKeyring` keeps one random 32-byte data key for a vault that belongs
+to the phone and to no desktop. The key is on disk only encrypted, once under an
+Android Keystore key and once under a recovery code, and in memory only while
+the vault is open. The class is complete and tested, and **nothing in the app
+uses it yet**: no screen, no wire method and no sync makes the vault, opens it
+or encrypts an entry with its key.
+
+### Keys and files
+
+The Keystore key has the alias `password_vault_phone`
+(`KeystoreAeadCipher.PASSWORD_VAULT_PHONE_ALIAS`). It is one of the internal
+aliases, so it is never listed, used or deleted as a user's key. It is AES-256
+in GCM mode without padding, and `setUnlockedDeviceRequired(true)` makes the
+Keystore refuse it while the device is locked.
+
+The vault has a directory of its own, apart from the desktops' vaults:
+
+| Entry | Content |
+|-------|---------|
+| `dek` | One version byte (1), the 12-byte IV, and the data key under AES-256-GCM with its tag; associated data `xkey/password-vault/phone/v1` |
+| `recovery/<subject>/` | The recovery record, in the form `VaultKeyring` gives a desktop vault's. The subject is the SHA-256 of `xkey/password-vault/phone/v1` in lower-case hex, the tenant is `xkey` |
+| `attempts/<subject>.json` | The counter of wrong recovery codes, a `VaultAttempts` |
+| `confirmed.json` | The id of the recovery record whose code the user confirmed |
+
+Every file is replaced durably, through `VaultFiles`. A vault exists once `dek`
+or `confirmed.json` does. Recovery records with neither are left by a `create`
+that was cut short, and the next `create` removes them.
+
+### Opening and closing
+
+| State | How the vault gets there | What `open` answers |
+|-------|--------------------------|---------------------|
+| No vault | Nothing was made | `VaultNotInitializedException` |
+| Closed | `close`, a locked device, a new process | Opens |
+| Open | `create`, `open` or `recover` | Stays open |
+| Key gone | Android deleted or invalidated the Keystore key, as it does when the screen lock is removed | `PhoneVaultKeyGoneException`; the recovery code opens the vault |
+| Key refused | The Keystore refuses the key now | `PhoneVaultKeyRefusedException`; the vault can open later, and the recovery code is not taken |
+| Unreadable | `dek` is missing beside `confirmed.json`, damaged, or not made with the present key | `PhoneVaultUnreadableException`; the recovery code opens the vault |
+
+`create`, `open`, `recover` and `renewRecoveryCode` need a device that has a
+screen lock and is unlocked. No refusal deletes a file or makes a key, so a
+vault that does not open is never replaced by an empty one.
+
+`close` zeroes the data key at once and waits for nothing. An `open`, `create`
+or `recover` that is under way ends closed.
+
+Android tells an app that the screen went off, not that the device locked, and
+the lock can come later: after the screen lock's own delay, or when a trust
+agent lets go. Two checks close the vault then:
+
+- `dataKey`, which gives out the key for one operation, asks each time whether
+  the device is locked. If it is, the vault closes and the call throws
+  `PhoneVaultDeviceLockedException`. This is the firm check.
+- `DeviceLockFollower` asks when the screen goes off or on. While the screen is
+  off and the vault is open, it asks again after a fixed delay, until the device
+  is locked, the vault is closed or the screen is on. This shortens the time the
+  key stays in memory. A sleeping device runs no such check until it wakes.
+
+### The recovery code
+
+`create` returns the recovery code, once. It is a `VaultRecoveryCode`, like a
+desktop vault's.
+
+- **Recover**: `recover` takes the code only when the Keystore key is gone or
+  `dek` does not open; a vault that opens refuses it with
+  `PhoneVaultRecoveryNotNeededException`. It makes a new Keystore key, stores
+  the same data key under it, replaces the recovery record and returns a new
+  code. The used code is rejected from then on. If a step fails, the used code
+  stays valid. The one exception is a record that can be neither removed durably
+  nor put back: the vault then opens with its Keystore key, and
+  `renewRecoveryCode` makes a new code.
+- **Confirm**: a new code is unconfirmed, also after a recovery, because
+  `confirmed.json` names the record before it. `confirmRecoveryCode` confirms
+  the code that the same `PhoneVaultKeyring` returned last.
+  `isRecoveryCodeConfirmed` tells whether the present code is confirmed; one
+  that cannot be read counts as unconfirmed.
+- **Renew**: `renewRecoveryCode` replaces a code that was never confirmed, for a
+  user who did not write it down. It needs the vault open, and refuses a
+  confirmed code with `PhoneVaultCodeConfirmedException`.
+- **Lockout**: wrong codes count in the vault's own counter, through the same
+  `VaultLockout` as a desktop vault's. A malformed code does not count. A
+  recovery clears the counter once it is stored.
 
 ## The lock check
 
@@ -224,6 +317,15 @@ not per entry: see [store-sync](../store-sync/architecture.md).
 | `VaultLastFactorException` | `removeFactor` of the last factor besides recovery |
 | `VaultRecoveryFactorException` | The recovery factor given to `enroll`, `rotate`, `removeFactor` or `unlock` |
 | `VaultKeyExistsException` | The key of a new factor is enrolled already |
+| `PhoneVaultNoScreenLockException` | The device has no screen lock; the phone's own vault is neither made nor opened |
+| `PhoneVaultDeviceLockedException` | The device is locked; the phone's own vault is closed |
+| `PhoneVaultExistsException` | `create` with a phone vault in place, also one that does not open |
+| `PhoneVaultKeyGoneException` | The Keystore key of the phone's own vault is gone for good; the recovery code opens the vault |
+| `PhoneVaultKeyRefusedException` | The Keystore refuses that key now, or makes none; trying later can succeed |
+| `PhoneVaultUnreadableException` | The file of the phone's own vault is missing, damaged or made with another key; never taken as "no vault" |
+| `PhoneVaultRecoveryNotNeededException` | `recover` on a phone vault that opens without its code |
+| `PhoneVaultNoCodeToConfirmException` | `confirmRecoveryCode` without a code returned before, or with one that was replaced since |
+| `PhoneVaultCodeConfirmedException` | `renewRecoveryCode` with a code the user has confirmed |
 
 A successful unlock clears the failure counter. A recovery clears it once it is
 stored: one refused after its code matched leaves the count as it was, and one
@@ -236,6 +338,10 @@ the store open.
 | Test class | Covers |
 |------------|--------|
 | `PasswordVaultTest`, `PasswordVaultCredentialTest` (`app/src/test/.../password/`) | Binding, unlock, lock, enrollment, rotation, removal, recovery, lockout, interrupted and concurrent changes; credential parsing |
+| `PhoneVaultKeyringTest` (`app/src/test/.../password/`) | The phone's own vault: its Keystore key and file, opening, closing, a locked device, a gone and a refused key, a damaged file, recovery, confirming and renewing the code, lockout, failed writes |
+| `DeviceLockFollowerTest` (`app/src/test/.../password/`) | Closing at screen off, a lock that comes later, a screen that turns on again, stopping |
+| `PhoneVaultKeyringInstrumentedTest` (`app/src/androidTest/.../password/`) | The phone's own vault with the real Keystore: the screen lock closes it, and the recovery code opens it once the screen lock is removed. For an emulator without a screen lock |
+| `KeystoreManagerPqcLifecycleTest` (`app/src/test/.../crypto/`) | The alias of the phone's own vault is never resolved or deleted as a user's key |
 | `VaultAttemptsTest` (`app/src/test/.../password/`) | The persisted counter of each vault |
 | `ExistingInstallUpgradeTest` (`app/src/test/.../pin/`) | The start-up deletion keeps the PIN's settings and the vaults |
 | `StreamPairingSessionSealedTest` (`app/src/test/.../transport/`) | A confirmed desktop's key names the session's vault |
