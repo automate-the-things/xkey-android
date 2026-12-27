@@ -1456,13 +1456,13 @@ class SettingsActivity : AppCompatActivity() {
                         .setTitle("Bootstrap Failed")
                         .setMessage(details.toString().trim())
                         .setPositiveButton("OK", null)
-                        .show()
+                        .showCounted()
                 } catch (e: NoMethodsConfiguredException) {
                     MaterialAlertDialogBuilder(this@SettingsActivity)
                         .setTitle("Bootstrap Failed")
                         .setMessage("No bootstrap methods are configured. Please enable at least one method in the Bootstrap Settings section.")
                         .setPositiveButton("OK", null)
-                        .show()
+                        .showCounted()
                 } catch (e: Exception) {
                     Snackbar.make(card, "Failed: ${e.message}", Snackbar.LENGTH_LONG).show()
                 } finally {
@@ -1801,7 +1801,7 @@ class SettingsActivity : AppCompatActivity() {
                 )
             }
             .setNegativeButton(android.R.string.cancel, null)
-            .show()
+            .showCounted()
     }
 
     /** Shows the [mediaSigningStatus] line, from the store and the access as they are now. */
@@ -2201,7 +2201,7 @@ class SettingsActivity : AppCompatActivity() {
                 lifecycleScope.launch { repository.updateSealTimeout(hours) }
             }
             .setNegativeButton(android.R.string.cancel, null)
-            .show()
+            .showCounted()
     }
 
     /**
@@ -2224,7 +2224,7 @@ class SettingsActivity : AppCompatActivity() {
                 lifecycleScope.launch { repository.updateIdleTimeout(minutes) }
             }
             .setNegativeButton(android.R.string.cancel, null)
-            .show()
+            .showCounted()
     }
 
     // -------------------------------------------------------------------------
@@ -2700,7 +2700,7 @@ class SettingsActivity : AppCompatActivity() {
                     Snackbar.make(binding.root, message, Snackbar.LENGTH_LONG).show()
                 }
             }
-            .show()
+            .showCounted()
     }
 
     private suspend fun importCACertToTrustStore(cert: X509Certificate, label: String) {

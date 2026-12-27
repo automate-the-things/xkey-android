@@ -862,7 +862,7 @@ class CoSignActivity : AppCompatActivity() {
             )
             .setPositiveButton(R.string.cosign_approve) { _, _ -> signAsWitness(request, keyId) }
             .setNegativeButton(R.string.cosign_deny, null)
-            .show()
+            .showCounted()
     }
 
     /**
