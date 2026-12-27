@@ -79,7 +79,7 @@ enum class RefusalReason {
         }
 }
 
-/** The outcome of [PolicyEnvelopeVerifier.verify]. */
+/** The outcome of [PolicyFileVerifier.verify]. */
 sealed interface VerifyResult {
     /**
      * The policy verified. [key] signed it; [rotatedTo] is the key the policy
@@ -104,7 +104,7 @@ sealed interface VerifyResult {
  * organization, the anti-rollback serial and the validity window, on top of
  * the format checks of [PolicyFile], [PolicySignature] and [PolicyPayload].
  */
-object PolicyEnvelopeVerifier {
+object PolicyFileVerifier {
     private const val PIN_BYTES = 32
     private const val SIGNATURE_CLASS = "policy_signature_class"
 
