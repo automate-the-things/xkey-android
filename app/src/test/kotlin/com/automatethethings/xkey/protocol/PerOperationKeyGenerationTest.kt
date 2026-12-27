@@ -442,6 +442,47 @@ class PerOperationKeyGenerationTest {
     }
 
     @Test
+    fun `a key made after a limit arrived with the prompt takes the window of the limit`() = runTest {
+        limitArrivesWithThePrompt()
+        assertFalse(generateEc().has("error"))
+
+        coVerify(exactly = 1) { keystore.generateKeyForAlgorithm("ec", any(), 90, any(), any()) }
+        coVerify(exactly = 1) { policies.insertKey(match { it.keyId == "ec" && it.authDurationSeconds == 90 }) }
+    }
+
+    @Test
+    fun `a passkey made after a limit arrived with the prompt takes the window of the limit`() = runTest {
+        limitArrivesWithThePrompt()
+        assertFalse(register().has("error"))
+
+        coVerify(exactly = 1) { keystore.generateKeyWithAuthDuration("made", 90, any()) }
+    }
+
+    /** A session of an hour whose next prompt ends with a limit of 90 seconds in force. */
+    private suspend fun limitArrivesWithThePrompt() {
+        val limit = limited(90)
+        handler.updateSettings(perSession(HOUR_S))
+        coEvery { launcher.requestAuthentication(any(), any(), any(), any(), any()) } answers {
+            handler.updateSettings(limit)
+        }
+    }
+
+    @Test
+    fun `an AES key whose prompt ends under verification for each use is refused`() = runTest {
+        handler.updateSettings(BiometricSettingsData(authMode = BiometricAuthMode.TIME_WINDOW))
+        coEvery { launcher.requestAuthentication(any(), any(), any(), any(), any()) } answers {
+            handler.updateSettings(BiometricSettingsData(authMode = BiometricAuthMode.PER_OPERATION))
+        }
+
+        val response = generate("""{"keyId":"aes","algorithm":${CoseAlgorithms.A256GCM},"keyType":"secret"}""")
+
+        assertError(ErrorCodes.INVALID_PARAMS, response)
+        assertPrompts(1)
+        coVerify(exactly = 0) { keystore.generateSymmetricKey(any(), any(), any()) }
+        coVerify(exactly = 0) { policies.insertKey(any()) }
+    }
+
+    @Test
     fun `an approval that ran out before the length was changed asks again`() = runTest {
         for ((changes, later) in listOf(8 * HOUR_S, null).withIndex()) {
             handler.updateSettings(perSession(HOUR_S))
