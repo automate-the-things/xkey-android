@@ -30,7 +30,7 @@ The DTO field names follow the go-xkms pairing contract
 | `RequestHandler` | `app/src/main/kotlin/com/automatethethings/xkey/protocol/Handler.kt` | Inbound handlers `handleSyncTrustStore`, `handleSyncOATH`, `handleSyncPasswords`, `handleSyncStatus` |
 | `XKeyGattService` | `app/src/main/kotlin/com/automatethethings/xkey/ble/XKeyGattService.kt` | `syncNow()` builds the client from `connectedDesktop()` (BLE, then TCP, then USB; the sender is bound to that desktop's session) and runs `RemoteSyncClient.syncAll()`; `desktopSyncStatus()` runs `RemoteSyncClient.syncStatus()` |
 | `MainActivity` | `app/src/main/kotlin/com/automatethethings/xkey/ui/MainActivity.kt` | Calls `syncNow()`, then `desktopSyncStatus()`, from the Sync with Desktop card |
-| `SyncStatusText` | `app/src/main/kotlin/com/automatethethings/xkey/ui/SyncStatusText.kt` | The result line about the desktop's status: its last sync time in the phone's zone, never synced, or unavailable |
+| `SyncStatusText` | `app/src/main/kotlin/com/automatethethings/xkey/ui/SyncStatusText.kt` | The result text: the totals and, when a store did not sync, which stores did and did not and why; then the line about the desktop's status: its last sync time in the phone's zone, never synced, or unavailable |
 | `SyncCodec` | `app/src/main/kotlin/com/automatethethings/xkey/crypto/SyncCodec.kt` | PEM/DER conversion, RFC 3339 times, store checksums |
 | `SyncStateRepository` | `app/src/main/kotlin/com/automatethethings/xkey/settings/SyncStateRepository.kt` | Stores the last successful sync time |
 | `TrustStoreRepository` | `app/src/main/kotlin/com/automatethethings/xkey/truststore/TrustStoreRepository.kt` | The trust store read and written by the certificate leg |
@@ -155,8 +155,10 @@ sequenceDiagram
     RSC->>Desk: remote.syncPasswords {passwords}
     Desk-->>RSC: {local, added, updated}
     RSC->>Eng: mergePasswords(local)
-    RSC->>Eng: markSynced()
-    RSC-->>UI: SyncResult (pushed / pulled per store)
+    opt every store synced
+        RSC->>Eng: markSynced()
+    end
+    RSC-->>UI: SyncResult (pushed / pulled and outcome per store)
     UI->>Svc: desktopSyncStatus()
     Svc->>RSC: syncStatus()
     RSC->>Desk: remote.syncStatus {}
@@ -206,11 +208,18 @@ policy, calls the store's merge on a `SyncEngine`, then its gather, then
 - A locked password vault throws `PasswordStoreLockedException` before anything
   is read or written. `syncAll()` catches it, logs it and still syncs the other
   stores. `handleSyncPasswords` answers `ErrorCodes.PASSWORD_STORE_LOCKED`
-  (-32054).
+  (-32054). Each paired desktop has its own vault. For a request on a USB
+  session, that session's vault decides (`SessionPasswordVault`). A request
+  over BLE or TCP and a phone-initiated sync, also over USB, have no session
+  vault: they are refused once any desktop's vault has a factor that unlocks it
+  (`PasswordVaults.anyHasFactor`). When the vault factors cannot be read, the
+  password leg fails and nothing is read or written.
 - In `syncAll()` a failed trust-store leg is logged and the other legs still
   run. A failed OATH leg, or a password leg that fails for any reason other
-  than a locked vault, ends the run with that error and records no sync time.
-  A run with a failed trust-store leg or a locked vault does record one.
+  than a locked vault, ends the run with that error. `SyncResult` names the
+  outcome of each store (`SYNCED`, `FAILED` or `SKIPPED_VAULT_LOCKED`), and
+  `syncAll()` records the sync time only when every store is `SYNCED`: a run
+  with a failed trust-store leg or a locked vault records none.
 - Any other failure in an inbound sync handler answers
   `ErrorCodes.INTERNAL_ERROR` with the method name in the message.
 - `markSynced()` logs and ignores a failure to record the sync time.
