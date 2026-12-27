@@ -14,7 +14,8 @@ below are relative to `app/src/main/kotlin/com/automatethethings/xkey/`.
 
 `protocol/Messages.kt` names them in `MethodNames`. The `Remote*Client`
 classes live in `remote/`. The enrollment requests are built by
-`ble/TcgEnrollmentCeremony.kt` and sent by `ble/GattServer.kt`, so they go
+`ble/TcgEnrollmentCeremony.kt`, its quote request by
+`ble/DesktopQuoteCheck.kt`, and sent by `ble/GattServer.kt`, so they go
 over BLE only. Each row draws request ids from its own range. The
 `RemoteKeyClient` counter is held per router and the enrollment counter per
 `GattServer`; each other counter is shared by all instances of its client.
