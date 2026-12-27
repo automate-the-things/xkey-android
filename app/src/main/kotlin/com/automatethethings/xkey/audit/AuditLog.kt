@@ -110,6 +110,8 @@ enum class AuditOperationType {
     CERTIFICATE_ISSUED,
     /** A certificate was revoked. */
     CERTIFICATE_REVOKED,
+    /** An issued certificate was deleted. */
+    CERTIFICATE_DELETED,
     /** A CSR was signed by the local CA. */
     CSR_SIGNED,
     /** A CRL was generated. */

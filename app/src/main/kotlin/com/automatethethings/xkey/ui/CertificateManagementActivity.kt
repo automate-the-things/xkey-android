@@ -61,6 +61,7 @@ import com.automatethethings.xkey.storage.dao.deleteKeyAndMaterial
 import com.automatethethings.xkey.storage.XKeyDatabase
 import com.automatethethings.xkey.storage.entity.KeyEntity
 import com.automatethethings.xkey.truststore.TrustStoreRepository
+import com.automatethethings.xkey.truststore.recordCertificateDeletion
 import com.google.android.material.card.MaterialCardView
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.floatingactionbutton.ExtendedFloatingActionButton
@@ -958,10 +959,17 @@ class CertificateManagementActivity : AppCompatActivity() {
         lifecycleScope.launch {
             // The row goes only once the trust store has removed the
             // certificate; one that stays trusted stays listed.
-            val outcome = deleteTrustedCertificate(
-                TrustStoreRepository(this@CertificateManagementActivity),
-                cert.fingerprint
-            ) { certificateDao.deleteBySerial(cert.serialNumber) }
+            val outcome = recordCertificateDeletion(
+                cert.serialNumber,
+                cert.subjectDN,
+                deleteRow = { certificateDao.deleteBySerial(cert.serialNumber) }
+            ) { deleteRow ->
+                deleteTrustedCertificate(
+                    TrustStoreRepository(this@CertificateManagementActivity),
+                    cert.fingerprint,
+                    deleteRow
+                )
+            }
             val failure = outcome.failure
             when {
                 failure != null -> Snackbar.make(rootLayout, failure, Snackbar.LENGTH_LONG)

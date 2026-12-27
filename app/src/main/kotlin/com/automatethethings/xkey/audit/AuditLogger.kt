@@ -1402,6 +1402,33 @@ object AuditLogger {
     }
 
     /**
+     * Log the deletion of an issued certificate, or a failed attempt at it.
+     *
+     * @param serialNumber The certificate serial number (hex).
+     * @param subjectDN The certificate subject distinguished name.
+     * @param errorMessage Why it failed: our own text or a class name.
+     */
+    fun logCertificateDeleted(
+        serialNumber: String,
+        subjectDN: String,
+        success: Boolean = true,
+        errorMessage: String? = null
+    ) {
+        val details = JSONObject().apply {
+            put("serialNumber", serialNumber)
+            put("subjectDN", subjectDN)
+        }
+        log(
+            AuditLogEntity(
+                operationType = AuditOperationType.CERTIFICATE_DELETED,
+                success = success,
+                errorMessage = errorMessage,
+                details = details.toString()
+            )
+        )
+    }
+
+    /**
      * Log a CSR signing event.
      *
      * @param serialNumber The issued certificate serial number (hex).

@@ -57,6 +57,7 @@ object AuditOperationLabels {
         AuditOperationType.SERVICE_STOPPED -> R.string.audit_log_op_service_stopped
         AuditOperationType.CERTIFICATE_ISSUED -> R.string.audit_log_op_cert_issued
         AuditOperationType.CERTIFICATE_REVOKED -> R.string.audit_log_op_cert_revoked
+        AuditOperationType.CERTIFICATE_DELETED -> R.string.audit_log_op_cert_deleted
         AuditOperationType.CSR_SIGNED -> R.string.audit_log_op_csr_signed
         AuditOperationType.CRL_GENERATED -> R.string.audit_log_op_crl_generated
         AuditOperationType.CERTIFICATE_EXPORTED -> R.string.audit_log_op_cert_exported
@@ -150,6 +151,7 @@ object AuditOperationLabels {
         AuditOperationType.SERVICE_STOPPED,
         AuditOperationType.CERTIFICATE_ISSUED,
         AuditOperationType.CERTIFICATE_REVOKED,
+        AuditOperationType.CERTIFICATE_DELETED,
         AuditOperationType.CSR_SIGNED,
         AuditOperationType.CRL_GENERATED,
         AuditOperationType.CERTIFICATE_EXPORTED,
