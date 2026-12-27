@@ -1,6 +1,6 @@
 # Passkey provider architecture
 
-> **Status: REFERENCE** · Scope: the Android Credential Provider service for passkeys · Last verified: 2026-12-23
+> **Status: REFERENCE** · Scope: the Android Credential Provider service for passkeys · Last verified: 2026-12-27
 > As-built description of xKey's Android Credential Provider service.
 
 ## Summary
@@ -124,11 +124,12 @@ that ends any other way (the system dismissed it, it timed out, a lockout, or
 its turn in the prompt queue expired) ends with
 `CreateCredentialInterruptedException` or
 `GetCredentialInterruptedException`, which the caller may retry. The create
-and signing prompts agree: a temporary or permanent lockout, or any other
-prompt error, at either prompt is an interruption. Only a real failure (a
-Keystore or signing error after the user authenticated, or no usable
-authenticator for a key that needs one) is reported as an unknown-type
-failure.
+and signing prompts agree on a temporary or permanent lockout and on most
+other prompt errors: each is an interruption. They differ when the prompt
+itself reports no usable authenticator (none enrolled, no hardware, hardware
+unavailable, or a security update required): the create prompt answers an
+interruption, the signing prompt an unknown-type failure. A Keystore or
+signing error after the user authenticated is an unknown-type failure too.
 
 ## User verification
 
@@ -190,9 +191,10 @@ empty response and the handlers are not called, so the system picker shows no
 xKey entry and no new final phase starts. Turning it back on takes
 effect on the next request. Stored passkeys are kept either way.
 
-While the app is sealed (`AppSeal.sealedForRequest`), both begin calls answer
-an empty response before the switch is read. `CredentialSelectorActivity` is
-exempt from the app lock screen (`AppLockGate`).
+While the app is sealed (`appSealed` in `lock/AppSealState.kt`), both begin
+calls answer an empty response before the switch is read.
+`CredentialSelectorActivity` is exempt from the app lock screen and the unseal
+screen (`AppLockGate.EXEMPT`).
 
 ## Tables
 
@@ -240,7 +242,7 @@ false and 0).
 
 - Unit (`app/src/test`):
   - Service, settings and errors: `XKeyCredentialServiceTest`, `XKeyCredentialServiceSealTest`, `CredentialProviderEnableGateTest`, `CredentialProviderSettingsUnitTest`, `CredentialProviderErrorsTest`, `CredentialsLibraryUpgradeTest`.
-  - Ceremonies: `PasskeyCallerOriginTest`, `RelyingPartyOriginTest`, `BrowserAllowlistTest`, `UserVerificationComplianceTest`, `PasskeyTimeWindowUvTest`, `AttestationObjectCborLengthTest`, `CredentialPendingIntentHelperTest`.
+  - Ceremonies: `PasskeyCallerOriginTest`, `RelyingPartyOriginTest`, `BrowserAllowlistTest`, `UserVerificationComplianceTest`, `PasskeyTimeWindowUvTest`, `PasskeyScreenLockTest`, `AttestationObjectCborLengthTest`, `CredentialPendingIntentHelperTest`.
   - Counter and storage: `PasskeySignCounterTest`, `PasskeySignCounterHandlerTest`, `AssertionSignCountTest`, `CredentialMetadataEntityTest`.
   - Activity: `CredentialSelectorRotationTest`, `CredentialSelectorStopTest`.
 - Instrumented (`app/src/androidTest`): `CreateCredentialHandlerTest`, `GetCredentialHandlerTest`, `CredentialHandlerResidueTest`, `CredentialProviderSettingsRepositoryTest`, `CredentialSelectorErrorPathTest`, `CredentialSelectorActivityTest`, `WebAuthnE2ETest` (drives the system picker and turns the switch on in its setup).
