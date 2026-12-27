@@ -1,10 +1,12 @@
 # Implemented standards
 
-> **Status: REFERENCE** · Scope: industry standards the app's code implements or encodes · Last verified: 2026-12-23
+> **Status: REFERENCE** · Scope: industry standards the app's code implements or encodes · Last verified: 2026-12-26
 
 This page lists each industry standard that the app implements, encodes, or uses
 through a library, and the code that does so. A standard that only a document
 mentions is not listed. The build state of a feature is in [SPEC.md](../SPEC.md).
+[Current editions](#current-editions) shows which of these standards their
+publishers have withdrawn, superseded or updated.
 
 - **Revision** is the edition the code names. An RFC number is its own revision.
   "Not pinned in the code" means the code names the standard without an edition,
@@ -30,7 +32,7 @@ mentions is not listed. The build state of a feature is in [SPEC.md](../SPEC.md)
 | RFC 3986 | Uniform Resource Identifier (URI): Generic Syntax | RFC 3986 | Percent-encoding in `otpauth://` URIs | `oath.OathRepository` (`otpauthUri`) |
 | RFC 4648 | The Base16, Base32, and Base64 Data Encodings | RFC 4648 | Base32 OATH secrets; the base64 security officer key | `crypto.Base32`, `oath.OathRepository`; platform `Base64`, called by `enterprise.SoKeyPin` |
 | ISO/IEC 18004 | QR Code bar code symbology specification | Not pinned in the code | Drawing and scanning QR codes | ZXing, called by `qr.QrCodeGenerator`; ML Kit, called by `qr.QrCodeScannerHelper` |
-| SP 800-73 | Interfaces for Personal Identity Verification | SP 800-73-4 | PIV slots | `piv.PivSlot` |
+| SP 800-73 | Interfaces for Personal Identity Verification | SP 800-73-5 | PIV slots | `piv.PivSlot` |
 | SP 800-78 | Cryptographic Algorithms and Key Sizes for Personal Identity Verification | Not pinned in the code | PIV algorithm ids for RSA 2048, RSA 3072, P-256 and P-384 | `piv.PivAlgorithm` |
 | FIPS 204 | Module-Lattice-Based Digital Signature Standard | FIPS 204 | ML-DSA-44, ML-DSA-65 and ML-DSA-87 signing keys | `crypto.MlDsaParameterSet`; Bouncy Castle, called by `crypto.PqcSoftwareKeyStore`; Android Keystore for hardware keys |
 | FIPS 186 | Digital Signature Standard (DSS) | Not pinned in the code | ECDSA signatures | Android Keystore, called by `crypto.KeystoreManager`; platform `Signature`, called by `policy.PolicySignature` |
@@ -61,7 +63,7 @@ mentions is not listed. The build state of a feature is in [SPEC.md](../SPEC.md)
 | PROTOCOL.certkeys | OpenSSH certificate format (`PROTOCOL.certkeys`) | Not pinned in the code | SSH user and host certificates | `crypto.SSHCertificateEncoder`, `ca.SSHCertificateAuthority` |
 | RFC 6698 | The DNS-Based Authentication of Named Entities (DANE) Transport Layer Security (TLS) Protocol: TLSA | RFC 6698 | TLSA records and matching a server certificate to them | `bootstrap.TlsaRecord`, `bootstrap.DnsTlsaResolver`, `bootstrap.DaneVerifier` |
 | RFC 7671 | The DNS-Based Authentication of Named Entities (DANE) Protocol: Updates and Operational Guidance | RFC 7671 | Name checks for each certificate usage | `bootstrap.DaneVerifier` |
-| RFC 6125 | Representation and Verification of Domain-Based Application Service Identity within Internet Public Key Infrastructure Using X.509 (PKIX) Certificates in the Context of Transport Layer Security (TLS) | RFC 6125 | Host name check against a certificate's DNS names | `bootstrap.DaneVerifier` |
+| RFC 9525 | Service Identity in TLS | RFC 9525 | Host name check against a certificate's DNS names | `bootstrap.DaneVerifier` |
 | RFC 1034 | Domain names - concepts and facilities | RFC 1034 | Following CNAME chains | `bootstrap.DnsTlsaResolver` |
 | RFC 1035 | Domain names - implementation and specification | RFC 1035 | DNS messages, name compression and TCP framing | `bootstrap.DnsTlsaResolver` |
 | RFC 6891 | Extension Mechanisms for DNS (EDNS(0)) | RFC 6891 | The OPT record in TLSA queries | `bootstrap.DnsTlsaResolver` |
@@ -78,3 +80,40 @@ mentions is not listed. The build state of a feature is in [SPEC.md](../SPEC.md)
 | RFC 3339 | Date and Time on the Internet: Timestamps | RFC 3339 | Times in sync, password entries and policies | `crypto.SyncCodec`, `usb.PasswordStoreMethods`, `policy.PolicyPayload` |
 | RFC 4180 | Common Format and MIME Type for Comma-Separated Values (CSV) Files | RFC 4180 | Audit log export | `audit.AuditCsv` |
 | Exif | Exchangeable image file format for digital still cameras: Exif | Not pinned in the code | Storing a signature in an image's `UserComment` tag | AndroidX ExifInterface, called by `media.XmpMetadataHelper` |
+
+## Current editions
+
+A standard that is not listed here is current as named, and an entry says what the
+publisher has issued, not that the app follows it: the code follows the edition in
+the Revision column until a change says otherwise.
+
+| Standard | State | Current edition and updating documents | What it changes |
+|----------|-------|----------------------------------------|-----------------|
+| CTAP | superseded | 2.3 Proposed Standard, 26 February 2026 (2.2: 14 July 2025; 2.1 errata: 21 June 2022) | Adds hybrid (QR) transport, hmac-secret at creation, persistent PIN/UV token, PIN complexity policy, long-touch reset, third-party payment, and the version string `FIDO_2_3` |
+| RFC 8949 | updated | RFC 8949; 1 technical errata | EID 8589: NaN equivalence as map keys |
+| RFC 9052 | updated | RFC 9052 + RFC 9338; 0 technical errata | RFC 9338 (December 2022): countersignature version 2 |
+| RFC 9053 | updated | RFC 9053 + RFC 9864; 0 technical errata | RFC 9864 (October 2025): fully specified algorithms such as ESP256; polymorphic ES256 and EdDSA deprecated |
+| RFC 4226 | updated | RFC 4226; 2 technical errata | EID 4994, 5130: text and sample-code corrections, no algorithm change |
+| RFC 6238 | updated | RFC 6238; 2 technical errata | EID 2866: the SHA-256 and SHA-512 test secrets are 32 and 64 bytes, not the 20-byte one |
+| RFC 3986 | updated | RFC 3986 + RFC 7320, 8820; 1 technical errata | RFC 8820 (URI ownership practice); EID 2525 is a reference fix |
+| RFC 8439 | updated | RFC 8439; 4 technical errata | EID 5689, 7880: loop bounds in the pseudocode |
+| RFC 7748 | updated | RFC 7748; 2 technical errata | EID 4730: curve448 base point V; EID 7625: notation |
+| RFC 8032 | updated | RFC 8032; 4 technical errata | EID 5968: S range includes 0; others are notation and sample code |
+| RFC 8410 | updated | RFC 8410 + RFC 9295; 2 technical errata | RFC 9295: key usage bits; EID 7384: missing Ed448 definitions |
+| RFC 8017 | updated | RFC 8017; 2 technical errata | EID 5154: missing SHA-224 identifier; EID 5111: wording |
+| RFC 5208 | superseded | RFC 5958, August 2010 | One key package format with version 2, which can carry the public key |
+| RFC 5280 | updated | RFC 5280 + RFC 6818, 8398, 8399, 9549, 9598, 9608, 9618, 9925, 10007; 5 technical errata | RFC 10007 (June 2026): CRL validation must check cRLSign in the issuer keyUsage; RFC 9608: noRevAvail; RFC 9618: policy validation algorithm; RFC 9549, 9598: internationalized names; RFC 9925: unsigned certificates; EID 9259: a failed step 6.1.5(f) terminates with failure; EID 6414: digitalSignature and/or the others |
+| RFC 2986 | updated | RFC 2986 + RFC 5967; 0 technical errata | RFC 5967 adds only the media type |
+| RFC 7468 | updated | RFC 7468; 1 technical errata | EID 4508: BEGIN and END are case-sensitive |
+| RFC 4253 | updated | RFC 4253 + RFC 6668, 8268, 8308, 8332, 8709, 8758, 9142; 1 technical errata | RFC 8332: RSA with SHA-256/512 signatures; RFC 9142: key-exchange status; RFC 8758: RC4 deprecated; EID 4533: reserved field handling |
+| RFC 5656 | updated | RFC 5656; 1 technical errata | EID 1960: method name text |
+| RFC 6698 | updated | RFC 6698 + RFC 7218, 7671, 8749; 0 technical errata | RFC 7671 (names, usage and digest rules), RFC 7218 (acronyms), RFC 8749 (DLV historic) |
+| RFC 1034 | updated | RFC 1034 + RFC 1101, 1183, 1348, 1876, 1982, 2065, 2181, 2308, 2535, 4033, 4034, 4035, 4343, 4592, 5936, 8020, 8482, 8767, 9471; 2 technical errata | EID 4740: the additional section belongs to the response; updates clarify NXDOMAIN (RFC 8020) and glue (RFC 9471) |
+| RFC 1035 | updated | RFC 1035 + RFC 1101, 1183, 1348, 1876, 1982, 1995, 1996, 2065, 2136, 2137, 2181, 2308, 2535, 2673, 2845, 3425, 3658, 4033, 4034, 4035, 4343, 5936, 5966, 6604, 7766, 8482, 8490, 8767, 9619; 3 technical errata | EID 2130: TTL is an unsigned 32-bit value; RFC 9619: QDCOUNT is at most 1 for a query; RFC 7766: TCP is required |
+| RFC 4035 | updated | RFC 4035 + RFC 4470, 6014, 6840, 8198, 9077, 9520, 9824; 2 technical errata | EID 5226: DS query handling across zone cuts; RFC 9824, 9520, 9077, 8198, 6840, 6014, 4470 update it |
+| RFC 6066 | updated | RFC 6066 + RFC 8446, 8449, 9325, 9846; 1 technical errata | RFC 9846, 9325, 8449; EID 3283: one name per name type |
+| RFC 7518 | updated | RFC 7518 + RFC 9864; 1 technical errata | RFC 9864 (October 2025): fully specified algorithm names, polymorphic `EdDSA` deprecated |
+| RFC 8259 | updated | RFC 8259; 3 technical errata | EID 7600, 7603, 7383: wording and ABNF case |
+| RFC 8785 | updated | RFC 8785; 1 technical errata | EID 7920: `-0` SHOULD be an error |
+| RFC 3339 | updated | RFC 3339 + RFC 9557; 1 technical errata | RFC 9557: `Z` no longer means UTC is the preferred reference point; adds the bracketed suffix |
+| RFC 4180 | updated | RFC 4180 + RFC 7111; 0 technical errata | RFC 7111 adds only fragment identifiers |

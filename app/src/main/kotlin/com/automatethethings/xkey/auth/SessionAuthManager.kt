@@ -29,10 +29,11 @@ import java.util.concurrent.atomic.AtomicReference
  * - **PER_OPERATION**: Biometric required for every operation
  * - **TIME_WINDOW**: Biometric valid for a configurable duration after authentication
  * - **PER_SESSION**: Biometric required once per connection; each live
- *   connection (USB, BLE, TCP) keeps its own approval
+ *   connection (USB, BLE, TCP) keeps its own approval, until the user's
+ *   session length has passed or the desktop disconnects, whichever is first
  *
  * Clock:
- * - The TIME_WINDOW window is measured on [clock], by default
+ * - The TIME_WINDOW window and the session length are measured on [clock], by default
  *   `SystemClock.elapsedRealtime()`: milliseconds since boot, monotonic, and
  *   unaffected by the user or the network setting the wall clock
  * - A reading below the recorded authentication counts as expired
@@ -74,12 +75,13 @@ class SessionAuthManager(
 
     /**
      * The connection ids approved for [BiometricAuthMode.PER_SESSION], oldest
-     * first. A request on one connection never changes another's approval, so
-     * a BLE request between two USB requests leaves USB approved. Bounded by
-     * [MAX_SESSIONS]: past it the oldest approval is dropped, which only
-     * costs that connection a prompt. A null id is a session of its own.
+     * first, each with the [clock] reading of its approval. A request on one
+     * connection never changes another's approval, so a BLE request between
+     * two USB requests leaves USB approved. Bounded by [MAX_SESSIONS]: past it
+     * the oldest approval is dropped, which only costs that connection a
+     * prompt. A null id is a session of its own.
      */
-    private val authenticatedSessions = LinkedHashSet<String>()
+    private val authenticatedSessions = LinkedHashMap<String, Long>()
 
     /**
      * Determines whether biometric authentication is required for the current operation.
@@ -90,7 +92,9 @@ class SessionAuthManager(
      * - **UV DISABLED**: Always returns `false` - only user presence required
      * - **PER_OPERATION**: Always returns `true` - every operation requires biometric
      * - **TIME_WINDOW**: Returns `true` if elapsed time since last auth >= [BiometricSettingsData.timeWindowSeconds]
-     * - **PER_SESSION**: Returns `true` until [sessionId] has been approved
+     * - **PER_SESSION**: Returns `true` until [sessionId] has been approved, and again once
+     *   elapsed time since that approval >= [BiometricSettingsData.effectiveSessionLengthSeconds]
+     *   (never, when no length is set)
      *
      * The check has no side effect: it never changes another connection's approval.
      *
@@ -112,19 +116,28 @@ class SessionAuthManager(
             }
 
             BiometricAuthMode.TIME_WINDOW -> {
-                // Check if the time window has expired; a clock below the
-                // recorded reading cannot vouch for the window, so it has
                 val authTime = lastAuthTime.get() ?: return true
-                val now = clock()
-                val windowMs = settings.effectiveTimeWindowSeconds * MILLIS_PER_SECOND
-                now < authTime || now - authTime >= windowMs
+                hasExpired(authTime, settings.effectiveTimeWindowSeconds)
             }
 
             BiometricAuthMode.PER_SESSION -> {
-                // Require biometric until this connection has been approved
-                synchronized(authenticatedSessions) { key(sessionId) !in authenticatedSessions }
+                // Require biometric until this connection has been approved,
+                // and again once the approval is as old as the length set
+                val approvedAt = synchronized(authenticatedSessions) { authenticatedSessions[key(sessionId)] }
+                    ?: return true
+                val length = settings.effectiveSessionLengthSeconds ?: return false
+                hasExpired(approvedAt, length)
             }
         }
+    }
+
+    /**
+     * Whether [seconds] have passed since the [clock] read [since]. A clock
+     * below that reading cannot vouch for the time in between, so they have.
+     */
+    private fun hasExpired(since: Long, seconds: Int): Boolean {
+        val now = clock()
+        return now < since || now - since >= seconds * MILLIS_PER_SECOND
     }
 
     /**
@@ -133,18 +146,21 @@ class SessionAuthManager(
      * This method should be called after the user successfully completes
      * biometric verification. It updates:
      * - [lastAuthTime] to the current [clock] reading (for TIME_WINDOW mode)
-     * - [authenticatedSessions] to include [sessionId] (for PER_SESSION mode)
+     * - [authenticatedSessions] to hold [sessionId] with the same reading (for
+     *   PER_SESSION mode), so a session's length starts again
      *
      * @param sessionId The id of the connection the user approved, or null.
      */
     fun recordAuthentication(sessionId: String?) {
-        lastAuthTime.set(clock())
+        val now = clock()
+        lastAuthTime.set(now)
         synchronized(authenticatedSessions) {
             val id = key(sessionId)
+            // Removed first, so that the connection moves to the newest place.
             authenticatedSessions.remove(id)
-            authenticatedSessions.add(id)
+            authenticatedSessions[id] = now
             if (authenticatedSessions.size > MAX_SESSIONS) {
-                authenticatedSessions.remove(authenticatedSessions.first())
+                authenticatedSessions.remove(authenticatedSessions.keys.first())
             }
         }
     }
@@ -153,7 +169,8 @@ class SessionAuthManager(
      * Clears the session state.
      *
      * This method should be called when a BLE connection is disconnected.
-     * It drops every connection's PER_SESSION approval ([authenticatedSessions]).
+     * It drops every connection's PER_SESSION approval ([authenticatedSessions]),
+     * whatever is left of its session length.
      *
      * Note: [lastAuthTime] is intentionally NOT cleared, allowing
      * [BiometricAuthMode.TIME_WINDOW] to maintain its window across sessions.
@@ -181,7 +198,7 @@ class SessionAuthManager(
         synchronized(authenticatedSessions) { authenticatedSessions.clear() }
     }
 
-    /** The set key for [sessionId]; null maps to a key no connection id uses. */
+    /** The map key for [sessionId]; null maps to a key no connection id uses. */
     private fun key(sessionId: String?): String = sessionId?.let { "id:$it" } ?: NULL_SESSION
 
     private companion object {

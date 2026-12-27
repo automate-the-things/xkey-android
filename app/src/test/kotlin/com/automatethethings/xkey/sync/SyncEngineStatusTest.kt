@@ -13,8 +13,7 @@ import com.automatethethings.xkey.oath.OathCredentialDao
 import com.automatethethings.xkey.password.PasswordDao
 import com.automatethethings.xkey.password.PasswordEntity
 import com.automatethethings.xkey.password.PasswordRepository
-import com.automatethethings.xkey.password.PasswordVaultFactorRecord
-import com.automatethethings.xkey.password.PasswordVaultFactorStore
+import com.automatethethings.xkey.password.PasswordVaults
 import com.automatethethings.xkey.storage.XKeyDatabase
 import com.automatethethings.xkey.truststore.TrustStoreRepository
 import io.mockk.coEvery
@@ -32,8 +31,10 @@ import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
 import javax.crypto.AEADBadTagException
+import org.junit.rules.TemporaryFolder
 
 /**
  * Unit tests for the password half of `local.syncStatus`
@@ -47,6 +48,9 @@ import javax.crypto.AEADBadTagException
  * store are mocks.
  */
 class SyncEngineStatusTest {
+
+    @get:Rule
+    val filesDir = TemporaryFolder()
 
     private val marker: Byte = 0x7f
     private lateinit var dao: PasswordDao
@@ -156,12 +160,8 @@ class SyncEngineStatusTest {
                 updatedAt = any()
             )
         } returns 1
-        val noFactors = object : PasswordVaultFactorStore {
-            override suspend fun list(): List<PasswordVaultFactorRecord> = emptyList()
-            override suspend fun add(record: PasswordVaultFactorRecord) = Unit
-        }
         val cipher = failingCipher()
-        val sync = PasswordSync(PasswordRepository(dao, cipher), noFactors)
+        val sync = PasswordSync(PasswordRepository(dao, cipher), PasswordVaults(filesDir.root))
         val incoming = JSONArray().put(
             JSONObject().put("id", "pw-a").put("name", "Alpha").put("password", "rotated")
                 .put("updated_at", "2023-11-14T22:13:20Z")

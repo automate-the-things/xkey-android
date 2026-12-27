@@ -1,6 +1,6 @@
 # App lock and seal
 
-> **Status: REFERENCE** · Scope: locking and sealing xKey on the phone · Last verified: 2026-12-25
+> **Status: REFERENCE** · Scope: locking and sealing xKey on the phone · Last verified: 2026-12-27
 > What the lock and the seal do, how to set them, and what xKey still answers.
 
 xKey has two levels of protection:
@@ -18,7 +18,8 @@ cannot unlock xKey, and you cannot seal it.
 
 ## The lock
 
-xKey opens locked. Tap **Unlock** and use your biometric or your screen lock.
+xKey opens locked and asks for your biometric or your screen lock. If you closed
+that prompt, tap **Unlock** to see it again.
 
 xKey locks again when:
 
@@ -43,13 +44,16 @@ computer do not.
 
 > **Warning: you can lose your keys.** Do not remove or reset the phone's
 > screen lock while xKey is sealed. If you do, xKey can never again open the
-> software keys, passwords and one-time code secrets it stores.
+> software keys, passwords, one-time code secrets and seal store entries it
+> holds.
 
 To seal, choose **Seal xKey** at the top of the main screen, or in its menu, and
-confirm. The tile only locks. If xKey says it cannot seal yet, set a screen lock and restart xKey.
+confirm. The tile only locks. If xKey says it cannot seal yet, set a screen lock
+and restart xKey.
 
-To unseal, open xKey, tap **Unseal** and enter your PIN, pattern or password. A
-fingerprint or face does not unseal. If you cancel, xKey stays sealed.
+To unseal, open xKey and enter your PIN, pattern or password when it asks. A
+fingerprint or face does not unseal. If you cancel, xKey stays sealed; tap
+**Unseal** to try again.
 Unsealing also unlocks the app.
 
 A sealed app stays sealed when the phone restarts.
@@ -75,10 +79,10 @@ still opens locked. After you turn the setting off, seal and unseal xKey once, s
 that this takes effect.
 
 If you remove the screen lock while xKey is unsealed, xKey stays unsealed, and it
-cannot seal until you set a screen lock again. **Seal xKey** then does nothing and
-shows no message. What it stores is safe only if
-**Seal on restart** was already off when you last unsealed xKey, and your
-organization does not require a seal.
+cannot seal until you set a screen lock again. Until then **Seal xKey** still asks
+you to confirm, but xKey does not seal and shows no message. What it stores is
+safe only if **Seal on restart** was already off when you last unsealed xKey, and
+your organization does not require a seal.
 
 ## What xKey still answers
 
@@ -94,7 +98,9 @@ organization does not require a seal.
 
 Your organization's policy can allow a paired computer to read and sync one-time
 codes and passwords, and to read seal store entries, while xKey is locked. It
-cannot allow a backup or a change to the password store or the seal store.
+cannot allow a backup or a change to the password store or the seal store. If a
+paired computer has set a lock on its password store, passwords can be read or
+synced only over USB, and a computer with such a lock must unlock its store first.
 
 While xKey is locked but not sealed, a paired computer can ask over USB whether
 the password store and the seal store are open, and can lock the password store.
@@ -130,7 +136,7 @@ longer sets a value. If your organization has set a policy, follow the warning u
 |---|---|
 | "Set a screen lock (PIN, pattern or password) in the phone's settings to unlock xKey." | Set a screen lock, then tap **Unlock** |
 | "xKey can seal once the phone has a screen lock and xKey has been restarted." | Set a screen lock, then restart xKey |
-| "The screen lock changed while xKey was sealed, so its keys can no longer be opened." | The software keys, passwords and one-time code secrets that xKey stored cannot be opened again |
+| "The screen lock changed while xKey was sealed, so its keys can no longer be opened." | The software keys, passwords, one-time code secrets and seal store entries that xKey stored cannot be opened again |
 | "xKey could not be unsealed. Tap Unseal to try again.", each time you try | If the phone's screen lock was removed or reset while xKey was sealed, what xKey stored cannot be opened again |
 | A paired computer says "phone app is locked" | Unlock xKey on the phone and try again |
 | A paired computer says "App is sealed" | Unseal xKey on the phone and try again |

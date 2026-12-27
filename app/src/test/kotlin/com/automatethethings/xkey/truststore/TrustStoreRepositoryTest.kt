@@ -644,6 +644,21 @@ class TrustStoreRepositoryTest {
     }
 
     @Test
+    fun `importFromURL reports self-signed roots as rejected and duplicates as not`() = runTest {
+        repository.importCertificate(TestCertificates.der(TestCertificates.LEAF_A_PEM))
+        coEvery { caFetcher.fetchBundle(any()) } returns bundleOf(
+            TestCertificates.ROOT_CA_A_PEM,
+            TestCertificates.ROOT_CA_B_ANDROID_PEM
+        ) andThen bundleOf(TestCertificates.LEAF_A_PEM)
+
+        val roots = repository.importFromURL("https://ca.example.com")
+        val duplicate = repository.importFromURL("https://ca.example.com")
+
+        assertEquals(listOf(0, 2, 2), listOf(roots.imported, roots.skipped, roots.rejected))
+        assertEquals(listOf(0, 1, 0), listOf(duplicate.imported, duplicate.skipped, duplicate.rejected))
+    }
+
+    @Test
     fun `importFromURL skips certificates that are already present`() = runTest {
         coEvery { caFetcher.fetchBundle(any()) } returns bundleOf(TestCertificates.LEAF_A_PEM)
 
@@ -999,6 +1014,74 @@ class TrustStoreRepositoryTest {
         assertTrue(deletes[0].success)
         assertEquals(fingerprintA, details(deletes[0]).getString("fingerprint"))
         assertFalse(newRepository().hasCertificate(fingerprintA))
+    }
+
+    /** A repository whose metadata writes fail after writing a fragment. */
+    private fun repositoryFailingToWrite() = TrustStoreRepository(
+        context,
+        caFetcher,
+        fileWriter = { file, text ->
+            file.writeText(text.take(3))
+            throw java.io.IOException("disk full")
+        }
+    )
+
+    @Test
+    fun `a new certificate whose metadata write fails leaves no file and can be imported again`() = runTest {
+        repository.importCertificate(TestCertificates.der(TestCertificates.LEAF_B_PEM))
+        val der = TestCertificates.der(TestCertificates.LEAF_A_PEM)
+        val fingerprint = TestCertificates.fingerprint(TestCertificates.LEAF_A_PEM)
+
+        assertFails(java.io.IOException::class.java) { repositoryFailingToWrite().importCertificate(der) }
+
+        assertFalse("the certificate file stayed", File(storeDir, "$fingerprint.der").exists())
+        assertEquals(emptyList<String>(), tempFiles())
+        assertEquals(fingerprint, repository.importCertificate(der)?.fingerprint)
+        assertEquals(
+            setOf(fingerprint, TestCertificates.fingerprint(TestCertificates.LEAF_B_PEM)),
+            newRepository().getAllCertificates().map { it.fingerprint }.toSet()
+        )
+    }
+
+    @Test
+    fun `an internal CA whose metadata write fails leaves no file and can be imported again`() = runTest {
+        val root = TestCertificates.cert(TestCertificates.ROOT_CA_A_PEM)
+        val fingerprint = TestCertificates.fingerprint(TestCertificates.ROOT_CA_A_PEM)
+
+        assertFails(java.io.IOException::class.java) {
+            repositoryFailingToWrite().importInternalCACertificate(root, "xKey Root CA")
+        }
+
+        assertFalse("the certificate file stayed", File(storeDir, "$fingerprint.der").exists())
+        repository.importInternalCACertificate(root, "xKey Root CA")
+        assertEquals("internal-ca", newRepository().getCertificate(fingerprint)?.source)
+    }
+
+    @Test
+    fun `a failed re-store of a synced certificate keeps its file and its row`() = runTest {
+        val der = TestCertificates.der(TestCertificates.LEAF_A_PEM)
+        val fingerprint = TestCertificates.fingerprint(TestCertificates.LEAF_A_PEM)
+        val synced = repository.importSyncedCertificate(der, "from desktop")
+
+        assertFails(java.io.IOException::class.java) { repositoryFailingToWrite().importCertificate(der) }
+
+        assertArrayEqualsBytes(der, File(storeDir, "$fingerprint.der").readBytes())
+        assertEquals(listOf(synced), newRepository().getAllCertificates())
+    }
+
+    @Test
+    fun `a certificate file without a metadata row is not stored until an import lists it`() = runTest {
+        val der = TestCertificates.der(TestCertificates.LEAF_A_PEM)
+        val fingerprint = TestCertificates.fingerprint(TestCertificates.LEAF_A_PEM)
+        repository.importCertificate(TestCertificates.der(TestCertificates.LEAF_B_PEM))
+        File(storeDir, "$fingerprint.der").writeBytes(der)
+
+        assertFalse(repository.hasCertificate(fingerprint))
+        assertEquals(fingerprint, repository.importCertificate(der, "laptop")?.fingerprint)
+
+        assertTrue(repository.hasCertificate(fingerprint))
+        assertEquals("laptop", newRepository().getCertificate(fingerprint)?.label)
+        assertEquals(2, repository.getCertificateCount())
     }
 
     @Test
