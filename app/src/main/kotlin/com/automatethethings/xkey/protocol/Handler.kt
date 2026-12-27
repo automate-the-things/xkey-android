@@ -421,6 +421,20 @@ class RequestHandler private constructor(
     private var currentSettings: BiometricSettingsData = BiometricSettingsData()
 
     /**
+     * Held while settings are replaced ([updateSettings]) and while a prompt is
+     * recorded ([recordPrompt]), so each sees the other as one step. Never held
+     * over a suspending call.
+     */
+    private val settingsLock = Any()
+
+    /**
+     * Counts the changes of the mode and of the verification policy, so that an
+     * approval asked for before such a change is told from one asked for after
+     * it, even when the mode is the same again. Guarded by [settingsLock].
+     */
+    private var sessionRuleChanges = 0L
+
+    /**
      * When this handler last checked the user for each software key's use, by
      * key id: the row the user approved and the time of that check, on
      * [PqcSoftwareKeyStore.userAuthenticationTime]'s clock. A key's own stored
@@ -596,14 +610,61 @@ class RequestHandler private constructor(
      * This should be called whenever the user changes their biometric preferences
      * in the settings UI. The new settings take effect immediately for subsequent
      * operations. A PER_SESSION approval that has run out under the settings
-     * so far stays run out under the new ones.
+     * so far stays run out under the new ones, and a prompt that is open while
+     * the mode or the verification policy changes approves no session.
      *
      * @param settings The new biometric settings to apply.
      */
     fun updateSettings(settings: BiometricSettingsData) {
-        sessionAuthManager?.dropEndedSessions(currentSettings)
-        currentSettings = settings
+        synchronized(settingsLock) {
+            val before = currentSettings
+            if (settings.authMode != before.authMode || settings.uvPolicy != before.uvPolicy) sessionRuleChanges++
+            sessionAuthManager?.dropEndedSessions(before)
+            currentSettings = settings
+        }
         Log.d(TAG, "Settings updated: uvPolicy=${settings.uvPolicy}, authMode=${settings.authMode}")
+    }
+
+    /**
+     * What a prompt about to be shown may approve: the [connection] its request
+     * came on and the PER_SESSION [rules] in force before it, or null when no
+     * session approval counted.
+     */
+    private class PromptSession(val connection: String, val rules: Long?)
+
+    /**
+     * The [PromptSession] for [recordPrompt]. Read before the prompt, since the
+     * owner approves what is in force when they are asked.
+     */
+    private suspend fun sessionBeforePrompt(): PromptSession {
+        val connection = requestSessionId()
+        return synchronized(settingsLock) {
+            val inSession = currentSettings.uvPolicy == UserVerificationPolicy.REQUIRED &&
+                currentSettings.authMode == BiometricAuthMode.PER_SESSION
+            PromptSession(connection, if (inSession) sessionRuleChanges else null)
+        }
+    }
+
+    /**
+     * Records a completed prompt; the only place that does
+     * (UserVerifiedEvidenceChokePointTest).
+     *
+     * The prompt approves its connection only when the mode was PER_SESSION
+     * before it was shown and neither the mode nor the verification policy has
+     * changed since. [session] is the [sessionBeforePrompt] of that moment. The
+     * time of the prompt is kept in every mode, unless [opensTimeWindow] is
+     * false: a key generation counts for its session only.
+     */
+    private fun recordPrompt(session: PromptSession, opensTimeWindow: Boolean = true) {
+        val sessions = sessionAuthManager ?: return
+        synchronized(settingsLock) {
+            val approves = session.rules == sessionRuleChanges
+            when {
+                approves && opensTimeWindow -> sessions.recordAuthentication(session.connection)
+                approves -> sessions.approveSession(session.connection)
+                opensTimeWindow -> sessions.recordVerification()
+            }
+        }
     }
 
     /**
@@ -1110,6 +1171,7 @@ class RequestHandler private constructor(
         // If user verification required (not DISABLED), prompt for biometric BEFORE generating the key
         // This ensures user explicitly approves credential creation
         if (generateParams.requireUserVerification && currentSettings.uvPolicy != UserVerificationPolicy.DISABLED) {
+            val session = sessionBeforePrompt()
             // Try BiometricActivityLauncher first (for service context)
             if (biometricLauncher != null) {
                 // On a locked phone the notification opens this same prompt;
@@ -1140,9 +1202,7 @@ class RequestHandler private constructor(
             }
             // The prompt returned, so the user was verified on this connection.
             // It approves the session only: it does not open the time window.
-            if (currentSettings.authMode == BiometricAuthMode.PER_SESSION) {
-                sessionAuthManager?.approveSession(requestSessionId())
-            }
+            recordPrompt(session, opensTimeWindow = false)
         }
     }
 
@@ -1315,6 +1375,7 @@ class RequestHandler private constructor(
         // On a locked phone the notification opens the launcher's own prompt
         // (OwnNotifications), so its result completes this request.
         val notice = OwnNotifications(operationType = "sign", rpName = null)
+        val session = sessionBeforePrompt()
 
         try {
             // Check if we're in PER_OPERATION mode (requires crypto-bound biometric every time)
@@ -1349,7 +1410,7 @@ class RequestHandler private constructor(
                     ) { requirePasskeyUse(signParams.credentialId, peer) }
 
                     // Record successful authentication for session tracking
-                    sessionAuthManager?.recordAuthentication(requestSessionId())
+                    recordPrompt(session)
 
                     val signatureBase64 = Base64.getEncoder().encodeToString(signature)
                     val result = SignResult(
@@ -1419,7 +1480,7 @@ class RequestHandler private constructor(
                     )
 
                     // Record successful authentication for session tracking
-                    sessionAuthManager?.recordAuthentication(requestSessionId())
+                    recordPrompt(session)
 
                     // Now sign within the fresh auth window
                     Log.d(TAG, "Biometric succeeded, signing within auth window")
@@ -1513,7 +1574,7 @@ class RequestHandler private constructor(
             }
 
             // Only a prompt this request completed is an authentication to record.
-            if (prompted) sessionAuthManager?.recordAuthentication(requestSessionId())
+            if (prompted) recordPrompt(session)
 
             val signatureBase64 = Base64.getEncoder().encodeToString(signature)
             val result = SignResult(
@@ -2039,6 +2100,7 @@ class RequestHandler private constructor(
     private suspend fun approveLocalKeyGeneration(genParams: LocalGenerateKeyParams) {
         // Biometric verification before key generation
         if (genParams.requireUserVerification && currentSettings.uvPolicy != UserVerificationPolicy.DISABLED) {
+            val session = sessionBeforePrompt()
             if (biometricLauncher != null) {
                 // On a locked phone the notification opens this same prompt;
                 // the request takes down only its own notification.
@@ -2066,9 +2128,7 @@ class RequestHandler private constructor(
             }
             // The prompt returned, so the user was verified on this connection.
             // It approves the session only: it does not open the time window.
-            if (currentSettings.authMode == BiometricAuthMode.PER_SESSION) {
-                sessionAuthManager?.approveSession(requestSessionId())
-            }
+            recordPrompt(session, opensTimeWindow = false)
         }
     }
 
@@ -2659,6 +2719,7 @@ class RequestHandler private constructor(
         var userAuthenticatedAt: Long? = null
 
         val launcher = biometricLauncher
+        val session = sessionBeforePrompt()
         // Whether the key's own prompt ran for this request.
         var cryptoPrompted = false
         // The per-operation prompt reserves the key's use once its turn has come (#255 review at 9b6c00f5).
@@ -2678,7 +2739,7 @@ class RequestHandler private constructor(
                         signatureAlgorithm = jcaAlgorithm
                     ).also {
                         cryptoPrompted = true
-                        sessionAuthManager?.recordAuthentication(requestSessionId())
+                        recordPrompt(session)
                     }
                 } finally {
                     notice.close()
@@ -2699,7 +2760,7 @@ class RequestHandler private constructor(
                     onLaunch = notice.onLaunch
                 )
                 if (keyRequiresUserAuth) userAuthenticatedAt = PqcSoftwareKeyStore.userAuthenticationTime()
-                sessionAuthManager?.recordAuthentication(requestSessionId())
+                recordPrompt(session)
                 approved = true
             } finally {
                 notice.close()
@@ -3017,6 +3078,7 @@ class RequestHandler private constructor(
     private suspend fun authenticateKeyUse(operationType: String, purpose: String) {
         val title = "Key Use"
         val subtitle = "Verify your identity to $purpose with this key"
+        val session = sessionBeforePrompt()
         if (biometricLauncher != null) {
             val notice = OwnNotifications(operationType = operationType, rpName = null)
             try {
@@ -3037,7 +3099,7 @@ class RequestHandler private constructor(
                 )
             helper.authenticateWithoutCrypto(title = title, subtitle = subtitle)
         }
-        sessionAuthManager?.recordAuthentication(requestSessionId())
+        recordPrompt(session)
     }
 
     /**
@@ -3653,6 +3715,7 @@ class RequestHandler private constructor(
             errorCode = ErrorCodes.OPERATION_DENIED
         )
         val notice = OwnNotifications(operationType = "key use", rpName = null)
+        val session = sessionBeforePrompt()
         try {
             launcher.requestAuthentication(
                 title = "Key Use Request",
@@ -3660,8 +3723,8 @@ class RequestHandler private constructor(
                 showOnLockScreen = keyguardManager.isKeyguardLocked,
                 onLaunch = notice.onLaunch
             )
-            sessionAuthManager?.let { sessions ->
-                sessions.recordAuthentication(requestSessionId())
+            if (sessionAuthManager != null) {
+                recordPrompt(session)
                 softwareKeyCheckedAt[keyId] = row to PqcSoftwareKeyStore.userAuthenticationTime()
             }
         } catch (e: kotlin.coroutines.cancellation.CancellationException) {
@@ -5235,6 +5298,7 @@ class RequestHandler private constructor(
         val presenceOnly = !perOperation &&
             currentSettings.uvPolicy == UserVerificationPolicy.DISABLED &&
             (!assertionParams.userVerificationRequired || !currentSettings.strictUserVerification)
+        val session = sessionBeforePrompt()
         val check = if (perOperation) {
             AssertionUserCheck.KEY_BOUND
         } else if (presenceOnly) {
@@ -5264,7 +5328,7 @@ class RequestHandler private constructor(
                 AssertionUserCheck.VERIFIED
             } finally {
                 notice.close()
-            }.also { sessionAuthManager?.recordAuthentication(requestSessionId()) }
+            }.also { recordPrompt(session) }
         }
         requireCompliant(check)
 
@@ -5301,7 +5365,7 @@ class RequestHandler private constructor(
                                 keyAlias = alias,
                                 onLaunch = notice.onLaunch,
                                 signatureAlgorithm = jcaAlgorithm
-                            ).also { sessionAuthManager?.recordAuthentication(requestSessionId()) }
+                            ).also { recordPrompt(session) }
                         } finally {
                             notice.close()
                         }

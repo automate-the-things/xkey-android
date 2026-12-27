@@ -54,8 +54,10 @@ import io.mockk.spyk
 import com.automatethethings.xkey.testing.releaseMocks
 import java.security.KeyStore
 import java.util.Base64
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
@@ -352,6 +354,94 @@ class PerOperationKeyGenerationTest {
     }
 
     @Test
+    fun `a prompt answered while the mode changes approves no session`() = runTest {
+        val shown = CompletableDeferred<Unit>()
+        val answer = CompletableDeferred<Unit>()
+        onSignaturePrompt {
+            shown.complete(Unit)
+            answer.await()
+        }
+        // The user answers once the ended sessions are gone and before the new mode is out.
+        every { sessions.dropEndedSessions(any()) } answers {
+            callOriginal()
+            answer.complete(Unit)
+        }
+
+        val signing = async { sign() }
+        shown.await()
+        handler.updateSettings(perSession(HOUR_S))
+        signing.await()
+        assertPrompts(0)
+
+        sign()
+        assertPrompts(1)
+        sign()
+        assertPrompts(1)
+    }
+
+    @Test
+    fun `a prompt answered before the mode changes and recorded after it approves no session`() = runTest {
+        var answered = false
+        onSignaturePrompt { answered = true }
+        // The key's row is read again after the prompt, before it is recorded.
+        coEvery { keyDao.getByKeyId(any()) } answers {
+            if (answered) {
+                answered = false
+                handler.updateSettings(perSession(HOUR_S))
+            }
+            null
+        }
+
+        sign()
+        assertPrompts(0)
+
+        sign()
+        assertPrompts(1)
+    }
+
+    @Test
+    fun `a session that began again while a prompt was open is not approved by it`() = runTest {
+        handler.updateSettings(perSession(HOUR_S))
+        coEvery { launcher.requestAuthentication(any(), any(), any(), any(), any()) } answers {
+            handler.updateSettings(perSession(HOUR_S).copy(uvPolicy = UserVerificationPolicy.DISABLED))
+            handler.updateSettings(perSession(HOUR_S))
+        }
+        sign()
+        assertPrompts(1)
+
+        coEvery { launcher.requestAuthentication(any(), any(), any(), any(), any()) } returns Unit
+        sign()
+        assertPrompts(2)
+    }
+
+    @Test
+    fun `a generation whose prompt began in another mode approves no session`() = runTest {
+        for ((made, method) in listOf<suspend () -> JSONObject>({ generateEc() }, { register() }).withIndex()) {
+            handler.updateSettings(BiometricSettingsData(authMode = BiometricAuthMode.TIME_WINDOW))
+            coEvery { launcher.requestAuthentication(any(), any(), any(), any(), any()) } answers {
+                handler.updateSettings(perSession(HOUR_S))
+            }
+            assertFalse(method().has("error"))
+            assertPrompts(2 * made + 1)
+
+            coEvery { launcher.requestAuthentication(any(), any(), any(), any(), any()) } returns Unit
+            sign()
+            assertPrompts(2 * made + 2)
+        }
+    }
+
+    @Test
+    fun `a prompt answered in another mode still opens the time window`() = runTest {
+        onSignaturePrompt {}
+        sign()
+        assertPrompts(0)
+
+        handler.updateSettings(BiometricSettingsData(authMode = BiometricAuthMode.TIME_WINDOW))
+        sign("test:other")
+        assertPrompts(0)
+    }
+
+    @Test
     fun `an approval that ran out before the length was changed asks again`() = runTest {
         for ((changes, later) in listOf(8 * HOUR_S, null).withIndex()) {
             handler.updateSettings(perSession(HOUR_S))
@@ -431,6 +521,17 @@ class PerOperationKeyGenerationTest {
             """{"credentialId":"credential-1","dataHash":"$hash","userVerificationRequired":true}""",
             connection
         ).also { assertFalse(it.toString(), it.has("error")) }
+    }
+
+    /** Runs [answer] while the prompt that signs is open; it then gives a signature. */
+    private fun onSignaturePrompt(answer: suspend () -> Unit) {
+        coEvery {
+            launcher.requestCryptoSignatureOnTurn(any(), any(), any(), any(), any(), any(), any(), any())
+        } coAnswers {
+            secondArg<suspend () -> ByteArray>().invoke()
+            answer()
+            ByteArray(64) { 7 }
+        }
     }
 
     /** Counts the prompts that carry no signature. */

@@ -24,8 +24,9 @@ import org.junit.Test
  * A signature's `userVerified` comes from one evidence check,
  * `userVerifiedBy`: a prompt the request completed, or a window or approved
  * session the session manager holds. Fails when a result sets it any other
- * way, when an authentication is recorded with no prompt before it, or when
- * a signature made without a prompt stands without that check.
+ * way, when an authentication is recorded with no prompt before it or around
+ * `recordPrompt`, which decides whether it approves a session, or when a
+ * signature made without a prompt stands without that check.
  */
 class UserVerifiedEvidenceChokePointTest {
 
@@ -36,6 +37,9 @@ class UserVerifiedEvidenceChokePointTest {
     private val scanner = GateScopeScanner(source, emptyList())
 
     private val signingFunctions = setOf("handleSign", "signWithBiometric", "handleLocalSign")
+
+    private val prompt =
+        Regex("""\.(requestAuthentication|requestCryptoSignature(OnTurn)?|authenticateWithoutCrypto)\(""")
 
     private fun functionOf(offset: Int): String = scanner.enclosingFunction(offset)?.name ?: "<top>"
 
@@ -73,12 +77,13 @@ class UserVerifiedEvidenceChokePointTest {
 
     @Test
     fun anAuthenticationIsRecordedOnlyAfterAPrompt() {
-        val prompt = Regex("""\.(requestAuthentication|requestCryptoSignature(OnTurn)?|authenticateWithoutCrypto)\(""")
         val silent = Regex("""keystoreManager\.(sign|signWithoutBiometric|signApproved)\(""")
         val events = (scanner.calls(prompt).map { it.offset to true } + scanner.calls(silent).map { it.offset to false })
             .sortedBy { it.first }
-        val unprompted = scanner.calls(Regex("""\.recordAuthentication\("""))
+        val records = scanner.calls(Regex("""(\brecordPrompt|\.recordAuthentication)\("""))
             .filter { functionOf(it.offset) in signingFunctions }
+        assertTrue("no signing function records its prompt", records.isNotEmpty())
+        val unprompted = records
             .filterNot { call ->
                 // Recorded only on this request's own prompt: guarded by it,
                 // or with a prompt, not a signature, the last step before it.
@@ -89,6 +94,29 @@ class UserVerifiedEvidenceChokePointTest {
             }
             .map { "line ${it.line + 1}" }
         assertEquals("an authentication recorded with no prompt before it", emptyList<String>(), unprompted)
+    }
+
+    @Test
+    fun aPromptIsRecordedOnlyThroughTheOneHelper() {
+        val around = scanner.calls(Regex("""\b(recordAuthentication|recordVerification|approveSession)\("""))
+            .filter { functionOf(it.offset) != "recordPrompt" }
+            .map { "line ${it.line + 1}: ${lineAt(it.offset).trim()}" }
+        assertEquals("a prompt recorded around recordPrompt", emptyList<String>(), around)
+        assertTrue("recordPrompt takes the lock of updateSettings", "synchronized(settingsLock)" in bodyOf("recordPrompt"))
+        assertTrue("updateSettings takes its lock", "synchronized(settingsLock)" in bodyOf("updateSettings"))
+    }
+
+    @Test
+    fun whatAPromptMayApproveIsReadBeforeIt() {
+        val recording = scanner.calls(Regex("""\brecordPrompt\("""))
+            .map { functionOf(it.offset) }.filter { it != "recordPrompt" && it != "<top>" }.toSet()
+        assertTrue("no function records a prompt", recording.isNotEmpty())
+        val late = recording.filter { name ->
+            val body = bodyOf(name)
+            val read = body.indexOf("val session = sessionBeforePrompt()")
+            read < 0 || (prompt.find(body)?.range?.first ?: -1) < read
+        }
+        assertEquals("a prompt shown before its session is read", emptyList<String>(), late)
     }
 
     @Test
