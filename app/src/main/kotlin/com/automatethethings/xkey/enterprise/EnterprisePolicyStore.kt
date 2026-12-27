@@ -439,13 +439,14 @@ class EnterprisePolicyStore(
 
         /**
          * The `payload` of a stored policy file: [stored] is one strict JSON
-         * object ([CanonicalJson.parse]) whose `payload` member is an object,
-         * else this is null or throws. It reads only bytes from the store's own
-         * sealed record, whose signature was checked when it was accepted, and
-         * checks no signature; it is no way in for a delivered file.
+         * object, in which `-0` is 0 ([CanonicalJson.parseStoredRecord]), whose
+         * `payload` member is an object, else this is null or throws. It reads
+         * only bytes from the store's own sealed record, whose signature was
+         * checked when it was accepted, and checks no signature; it is no way
+         * in for a delivered file.
          */
         private fun storedEnvelopePayload(stored: ByteArray): JsonObject? =
-            (CanonicalJson.parse(stored) as? JsonObject)?.members?.get("payload") as? JsonObject
+            (CanonicalJson.parseStoredRecord(stored) as? JsonObject)?.members?.get("payload") as? JsonObject
 
         private fun readBlock(buf: ByteBuffer, max: Int): ByteArray? {
             if (buf.remaining() < Int.SIZE_BYTES) return null

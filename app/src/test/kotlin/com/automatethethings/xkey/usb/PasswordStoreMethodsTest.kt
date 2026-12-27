@@ -16,7 +16,6 @@ package com.automatethethings.xkey.usb
 
 import android.util.Log
 import com.automatethethings.xkey.crypto.KeystoreAeadCipher
-import com.automatethethings.xkey.password.PassphraseHasher
 import com.automatethethings.xkey.password.InMemoryPasswordDeletions
 import com.automatethethings.xkey.password.PasswordDao
 import com.automatethethings.xkey.password.PasswordDeletionQueries
@@ -27,26 +26,34 @@ import com.automatethethings.xkey.password.PasswordPatch
 import com.automatethethings.xkey.password.PasswordRecord
 import com.automatethethings.xkey.password.PasswordRepository
 import com.automatethethings.xkey.password.PasswordVault
+import com.automatethethings.xkey.password.PasswordVaultCredential
+import com.automatethethings.xkey.password.PasswordVaults
+import com.automatethethings.xkey.password.VaultAttempts
+import com.automatethethings.xkey.password.VaultCredentialInvalidException
+import com.automatethethings.xkey.password.VaultFactorNotFoundException
+import com.automatethethings.xkey.password.VaultKeyExistsException
+import com.automatethethings.xkey.password.VaultLastFactorException
+import com.automatethethings.xkey.password.VaultRecoveryFactorException
 import com.automatethethings.xkey.pin.FakeLockoutClock
-import com.automatethethings.xkey.password.PasswordVaultFactorRecord
-import com.automatethethings.xkey.password.PasswordVaultFactorStore
 import com.automatethethings.xkey.password.PasswordVaultFactorsUnreadableException
 import com.automatethethings.xkey.password.SessionPasswordVault
-import com.automatethethings.xkey.password.VaultUnlockAttemptStore
 import com.automatethethings.xkey.password.VaultUnlockLimits
+import com.automatethethings.xkey.pin.PinHasher
 import com.automatethethings.xkey.protocol.ErrorCodes
 import com.automatethethings.xkey.protocol.Request
 import com.automatethethings.xkey.protocol.Response
 import com.automatethethings.xkey.settings.PinSettingsData
-import com.automatethethings.xkey.settings.VaultUnlockAttempts
 import com.automatethethings.xkey.sync.PasswordSync
 import com.automatethethings.xkey.sync.SyncEngine
 import com.automatethethings.xkey.transport.StreamMessageFraming
+import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkStatic
 import com.automatethethings.xkey.testing.releaseMocks
 import io.mockk.verify
+import java.io.File
+import java.util.Base64
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.runTest
@@ -61,10 +68,11 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
 import java.io.ByteArrayOutputStream
 import java.io.IOException
-import java.security.MessageDigest
+import org.junit.rules.TemporaryFolder
 
 /**
  * Unit tests for [PasswordStoreMethods]: each of the nine password-store
@@ -72,18 +80,21 @@ import java.security.MessageDigest
  *
  * The Keystore is stubbed with the reversible marker transform
  * [com.automatethethings.xkey.password.PasswordRepositoryTest] uses, the DAO
- * is an in-memory map, and the vault hashes with SHA-256 because Argon2 is
- * native and absent on the JVM.
+ * is an in-memory map, and the vault's Argon2id is a stand-in that
+ * costs nothing.
  */
 class PasswordStoreMethodsTest {
 
+    @get:Rule
+    val filesDir = TemporaryFolder()
+
+    private val argon2id = PinHasher.generator
     private val marker: Byte = 0x7f
     private val createdAt = 1_700_000_000_000L
     private val createdAtIso = "2023-11-14T22:13:20Z"
 
     private lateinit var dao: InMemoryPasswordDao
     private lateinit var cipher: KeystoreAeadCipher
-    private lateinit var factors: InMemoryFactorStore
     private lateinit var vault: PasswordVault
     private lateinit var repository: PasswordRepository
     private lateinit var methods: PasswordStoreMethods
@@ -180,29 +191,17 @@ class PasswordStoreMethodsTest {
         override fun observeCount(): Flow<Int> = flowOf(rows.size)
     }
 
-    private class InMemoryFactorStore : PasswordVaultFactorStore {
-        val records = mutableListOf<PasswordVaultFactorRecord>()
+    /** A session's vault with its files under [root]; no desktop is confirmed yet. */
+    private fun unboundVault(root: File) = PasswordVault(
+        VaultAttempts(File(root, PasswordVault.ATTEMPTS_DIR)),
+        { PinSettingsData().let { VaultUnlockLimits(it.maxPinAttempts, it.lockoutDurationSeconds) } },
+        FakeLockoutClock()
+    ) { PasswordVault.keyringOf(root, it) }
 
-        /** Fails every read as `FilePasswordVaultFactorStore` does when factors.json cannot be read. */
-        var unreadable = false
-
-        override suspend fun list(): List<PasswordVaultFactorRecord> {
-            if (unreadable) throw PasswordVaultFactorsUnreadableException(IOException("factors.json is a directory"))
-            return records.toList()
-        }
-        override suspend fun add(record: PasswordVaultFactorRecord) {
-            records += record
-        }
-    }
-
-    private class InMemoryAttemptStore : VaultUnlockAttemptStore {
-        var counter = VaultUnlockAttempts()
-        override suspend fun limits(): VaultUnlockLimits =
-            PinSettingsData().let { VaultUnlockLimits(it.maxPinAttempts, it.lockoutDurationSeconds) }
-        override suspend fun read(): VaultUnlockAttempts = counter
-        override suspend fun write(attempts: VaultUnlockAttempts) {
-            counter = attempts
-        }
+    /** Enrolls the first factor, the passphrase, and locks the vault. */
+    private suspend fun enrollLocked() {
+        vault.enroll(PasswordVaultCredential.Passphrase("correct horse"))
+        vault.lock()
     }
 
     @Before
@@ -213,19 +212,17 @@ class PasswordStoreMethodsTest {
             firstArg<ByteArray>().copyOfRange(1, firstArg<ByteArray>().size)
         }
         dao = InMemoryPasswordDao()
-        factors = InMemoryFactorStore()
-        vault = PasswordVault(factors, InMemoryAttemptStore(), PassphraseHasher { passphrase, salt ->
-            MessageDigest.getInstance("SHA-256").run {
-                update(salt)
-                digest(passphrase.toByteArray(Charsets.UTF_8))
-            }
-        }, clock = FakeLockoutClock())
+        // What the vault answers is under test, not the derivation: the passphrase itself is the key.
+        PinHasher.generator = { _, input, out -> input.copyInto(out) }
+        vault = unboundVault(filesDir.root)
+        vault.bind(DESKTOP_KEY)
         repository = PasswordRepository(dao, cipher)
         methods = PasswordStoreMethods(repository, vault, clock = { createdAt })
     }
 
     @After
     fun tearDown() {
+        PinHasher.generator = argon2id
         releaseMocks()
     }
 
@@ -694,7 +691,7 @@ class PasswordStoreMethodsTest {
         val incoming = JSONArray()
             .put(JSONObject().put("id", "a".repeat(PasswordEntryLimit.MAX_ENTRY_SIZE)).put("password", "pw"))
 
-        val counts = PasswordSync(repository, factors).merge(incoming)
+        val counts = PasswordSync(repository, PasswordVaults(filesDir.root)).merge(incoming)
 
         assertEquals(SyncEngine.ItemCounts(added = 0, updated = 0, skipped = 1), counts)
         assertTrue(dao.rows.isEmpty())
@@ -723,7 +720,7 @@ class PasswordStoreMethodsTest {
             )
             .put(JSONObject().put("id", "pwd-small").put("name", "small").put("password", "pw"))
 
-        val counts = PasswordSync(repository, factors).merge(incoming)
+        val counts = PasswordSync(repository, PasswordVaults(filesDir.root)).merge(incoming)
 
         assertEquals(SyncEngine.ItemCounts(added = 1, updated = 0, skipped = 1), counts)
         assertSame(before, dao.rows.getValue("pwd-big"))
@@ -867,7 +864,7 @@ class PasswordStoreMethodsTest {
 
     @Test
     fun `PasswordStoreUnlock with the enrolled passphrase unlocks the store`() = runTest {
-        vault.enrollPassphrase("correct horse")
+        enrollLocked()
         assertEquals(ErrorCodes.PASSWORD_STORE_LOCKED, call("PasswordList").code())
 
         val result = call("PasswordStoreUnlock", """{"factor":"passphrase","passphrase":"correct horse"}""").ok()
@@ -878,7 +875,7 @@ class PasswordStoreMethodsTest {
 
     @Test
     fun `PasswordStoreUnlock with a wrong passphrase is rejected without detail`() = runTest {
-        vault.enrollPassphrase("correct horse")
+        enrollLocked()
 
         val response = call("PasswordStoreUnlock", """{"factor":"passphrase","passphrase":"wrong"}""")
 
@@ -890,7 +887,7 @@ class PasswordStoreMethodsTest {
 
     @Test
     fun `PasswordStoreUnlock past the PIN attempt limit answers PIN_LOCKED without detail`() = runTest {
-        vault.enrollPassphrase("correct horse")
+        enrollLocked()
         repeat(PinSettingsData().maxPinAttempts) {
             call("PasswordStoreUnlock", """{"factor":"passphrase","passphrase":"wrong"}""")
         }
@@ -905,7 +902,7 @@ class PasswordStoreMethodsTest {
 
     @Test
     fun `PasswordStoreUnlock with the old user_pin body is invalid params`() = runTest {
-        vault.enrollPassphrase("correct horse")
+        enrollLocked()
 
         val response = call("PasswordStoreUnlock", """{"user_pin":"123456"}""")
 
@@ -920,13 +917,125 @@ class PasswordStoreMethodsTest {
         assertEquals(ErrorCodes.VAULT_NOT_INITIALIZED, response.code())
     }
 
+    @Test
+    fun `before a desktop is confirmed every method that needs the vault is refused as locked`() = runTest {
+        methods = PasswordStoreMethods(repository, unboundVault(filesDir.root), clock = { createdAt })
+
+        assertEquals(ErrorCodes.PASSWORD_STORE_LOCKED, call("PasswordList").code())
+        assertEquals(ErrorCodes.PASSWORD_STORE_LOCKED, call("PasswordAdd", """{"name":"a","password":"b"}""").code())
+        assertEquals(ErrorCodes.PASSWORD_STORE_LOCKED, call("PasswordStoreLock").code())
+        assertEquals(
+            ErrorCodes.PASSWORD_STORE_LOCKED,
+            call("PasswordStoreUnlock", """{"factor":"passphrase","passphrase":"correct horse"}""").code()
+        )
+        assertTrue(call("PasswordStoreStatus").ok().getBoolean("is_locked"))
+        assertTrue(dao.rows.isEmpty())
+        assertEquals("nothing is written", emptyList<String>(), filesDir.root.list().orEmpty().toList())
+
+        methods.onPeerAuthenticated(DESKTOP_KEY)
+        assertNotNull(call("PasswordList").result)
+    }
+
+    @Test
+    fun `the confirmed desktop's key names the vault, so one desktop's factor does not lock another's session`() = runTest {
+        enrollLocked()
+        val second = unboundVault(filesDir.root)
+        methods = PasswordStoreMethods(repository, second, clock = { createdAt })
+
+        methods.onPeerAuthenticated(ByteArray(32) { 8 })
+
+        assertNotNull(call("PasswordList").result)
+        assertEquals(
+            ErrorCodes.VAULT_NOT_INITIALIZED,
+            call("PasswordStoreUnlock", """{"factor":"passphrase","passphrase":"correct horse"}""").code()
+        )
+        // A session of the first desktop finds its own vault, locked.
+        methods = PasswordStoreMethods(repository, unboundVault(filesDir.root), clock = { createdAt })
+        methods.onPeerAuthenticated(DESKTOP_KEY)
+        assertEquals(ErrorCodes.PASSWORD_STORE_LOCKED, call("PasswordList").code())
+    }
+
+    @Test
+    fun `PasswordStoreUnlock with the recovery factor answers the recovery factor error and counts nothing`() = runTest {
+        enrollLocked()
+
+        repeat(PinSettingsData().maxPinAttempts + 1) {
+            val response = call("PasswordStoreUnlock", """{"factor":"recovery","recovery_code":"ABCD"}""")
+            assertEquals(ErrorCodes.VAULT_RECOVERY_FACTOR, response.code())
+        }
+
+        call("PasswordStoreUnlock", """{"factor":"passphrase","passphrase":"correct horse"}""").ok()
+    }
+
+    @Test
+    fun `PasswordStoreUnlock with a credential no vault takes is an invalid credential and counts nothing`() = runTest {
+        enrollLocked()
+        val short = Base64.getEncoder().encodeToString(ByteArray(16))
+        val secret = Base64.getEncoder().encodeToString(ByteArray(32))
+
+        repeat(PinSettingsData().maxPinAttempts + 1) {
+            for (body in listOf(
+                """{"factor":"voiceprint"}""",
+                """{"factor":"tpm","key_fingerprint":"ab","secret":"$short"}""",
+                """{"factor":"passkey","credential_id":"AAAA","secret":"$secret"}"""
+            )) {
+                assertEquals(body, ErrorCodes.VAULT_INVALID_CREDENTIAL, call("PasswordStoreUnlock", body).code())
+            }
+        }
+
+        call("PasswordStoreUnlock", """{"factor":"passphrase","passphrase":"correct horse"}""").ok()
+    }
+
+    @Test
+    fun `PasswordStoreUnlock with a missing or mistyped field is invalid params`() = runTest {
+        enrollLocked()
+        val secret = Base64.getEncoder().encodeToString(ByteArray(32))
+
+        for (body in listOf(
+            null,
+            "{}",
+            """{"factor":7}""",
+            """{"factor":"passphrase"}""",
+            """{"factor":"passphrase","passphrase":7}""",
+            """{"factor":"tpm","key_fingerprint":"ab"}""",
+            """{"factor":"tpm","key_fingerprint":"ab","secret":"not base64"}""",
+            """{"factor":"passkey","secret":"AAAA"}""",
+            """{"factor":"passkey","credential_id":"AAAA","secret":"$secret","prf_salt":7}""",
+            """{"factor":"passkey","credential_id":"AAAA","secret":"$secret","prf_salt":{}}""",
+            """{"factor":"passkey","credential_id":"AAAA","secret":"$secret","prf_salt":"not base64"}"""
+        )) {
+            assertEquals("$body", ErrorCodes.INVALID_PARAMS, call("PasswordStoreUnlock", body).code())
+        }
+    }
+
+    @Test
+    fun `each refusal of the vault has its own error code`() = runTest {
+        val refusals = mapOf(
+            VaultCredentialInvalidException("bad credential") to ErrorCodes.VAULT_INVALID_CREDENTIAL,
+            VaultFactorNotFoundException() to ErrorCodes.VAULT_FACTOR_NOT_FOUND,
+            VaultLastFactorException() to ErrorCodes.VAULT_LAST_FACTOR,
+            VaultRecoveryFactorException() to ErrorCodes.VAULT_RECOVERY_FACTOR,
+            VaultKeyExistsException() to ErrorCodes.VAULT_KEY_EXISTS
+        )
+        for ((refusal, code) in refusals) {
+            val refusing = mockk<PasswordVault>()
+            coEvery { refusing.lock() } throws refusal
+            methods = PasswordStoreMethods(repository, refusing, clock = { createdAt })
+
+            val response = call("PasswordStoreLock")
+
+            assertEquals(refusal.message, code, response.code())
+            assertEquals(refusal.message, response.error!!.message)
+        }
+    }
+
     // -------------------------------------------------------------------------
     // PasswordStoreLock
     // -------------------------------------------------------------------------
 
     @Test
     fun `PasswordStoreLock relocks the store and answers an empty result`() = runTest {
-        vault.enrollPassphrase("correct horse")
+        enrollLocked()
         call("PasswordStoreUnlock", """{"factor":"passphrase","passphrase":"correct horse"}""").ok()
 
         val result = call("PasswordStoreLock").ok()
@@ -946,17 +1055,20 @@ class PasswordStoreMethodsTest {
 
     @Test
     fun `PasswordStoreLock that cannot read the factors fails and still locks the store`() = runTest {
-        vault.enrollPassphrase("correct horse")
+        enrollLocked()
         call("PasswordStoreUnlock", """{"factor":"passphrase","passphrase":"correct horse"}""").ok()
         val id = addEntry()
-        factors.unreadable = true
+        // A vault's directory with anything but its own records in it is not read past.
+        val records = File(filesDir.root, "${PasswordVault.VAULTS_DIR}/${PasswordVault.subjectOf(DESKTOP_KEY)}")
+        assertTrue(records.isDirectory)
+        File(records, "notes.txt").writeText("not a factor")
 
         assertEquals(ErrorCodes.INTERNAL_ERROR, call("PasswordStoreLock").code())
 
         assertFalse("a failed lock must not leave the vault unlocked", vault.isUnlocked())
         assertEquals(ErrorCodes.INTERNAL_ERROR, call("PasswordGet", """{"id":"$id"}""").error?.code)
         // local.syncPasswords: the shared handler's sync under this session's routing context.
-        val sync = PasswordSync(repository, factors)
+        val sync = PasswordSync(repository, PasswordVaults(filesDir.root))
         val before = dao.rows.toMap()
         withContext(methods.routingContext()) {
             assertFactorsUnreadable { sync.gather() }
@@ -987,7 +1099,7 @@ class PasswordStoreMethodsTest {
 
     @Test
     fun `PasswordStoreStatus reports a locked vault as is_locked`() = runTest {
-        vault.enrollPassphrase("correct horse")
+        enrollLocked()
 
         assertTrue(call("PasswordStoreStatus").ok().getBoolean("is_locked"))
     }
@@ -1081,5 +1193,10 @@ class PasswordStoreMethodsTest {
         val belowMin = call("PasswordGenerate", """{"length":-2147483649}""")
         assertEquals(ErrorCodes.INVALID_PARAMS, belowMin.code())
         assertEquals("length must be an integer", belowMin.error!!.message)
+    }
+
+    private companion object {
+        /** The static key of the desktop whose session is under test. */
+        val DESKTOP_KEY = ByteArray(32) { 7 }
     }
 }

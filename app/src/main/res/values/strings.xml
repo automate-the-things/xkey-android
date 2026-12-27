@@ -648,6 +648,7 @@
     <string name="audit_log_op_service_stopped">Service Stopped</string>
     <string name="audit_log_op_cert_issued">Certificate Issued</string>
     <string name="audit_log_op_cert_revoked">Certificate Revoked</string>
+    <string name="audit_log_op_cert_deleted">Certificate Deleted</string>
     <string name="audit_log_op_csr_signed">CSR Signed</string>
     <string name="audit_log_op_crl_generated">CRL Generated</string>
     <string name="audit_log_op_cert_exported">Certificate Exported</string>

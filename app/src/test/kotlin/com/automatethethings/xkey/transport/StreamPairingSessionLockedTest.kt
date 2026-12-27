@@ -21,8 +21,10 @@ import com.automatethethings.xkey.lock.AppLock
 import com.automatethethings.xkey.lock.LockReason
 import com.automatethethings.xkey.password.PasswordRepository
 import com.automatethethings.xkey.password.PasswordVault
-import com.automatethethings.xkey.password.PasswordVaultFactorStore
-import com.automatethethings.xkey.password.VaultUnlockAttemptStore
+import com.automatethethings.xkey.password.VaultAttempts
+import com.automatethethings.xkey.password.VaultKeyring
+import com.automatethethings.xkey.password.VaultUnlockLimits
+import com.automatethethings.xkey.pin.FakeLockoutClock
 import com.automatethethings.xkey.protocol.ErrorCodes
 import com.automatethethings.xkey.storage.SealStore
 import com.automatethethings.xkey.testing.releaseMocks
@@ -66,7 +68,8 @@ import org.robolectric.annotation.Config
 class StreamPairingSessionLockedTest {
 
     private lateinit var repository: PasswordRepository
-    private lateinit var factors: PasswordVaultFactorStore
+    private lateinit var factors: VaultKeyring
+    private lateinit var attempts: VaultAttempts
     private lateinit var sealStore: SealStore
     private lateinit var server: UsbAccessoryServer
     private var nextId = 1L
@@ -78,7 +81,9 @@ class StreamPairingSessionLockedTest {
         factors = mockk(relaxed = true)
         coEvery { factors.list() } returns emptyList()
         sealStore = mockk(relaxed = true)
-        val vault = PasswordVault(factors, mockk<VaultUnlockAttemptStore>(relaxed = true))
+        attempts = mockk(relaxed = true)
+        val vault = PasswordVault(attempts, { VaultUnlockLimits(5, 60) }, FakeLockoutClock()) { factors }
+        vault.bind(ByteArray(32))
         server = UsbAccessoryServer(
             requestHandler = mockk(relaxed = true),
             storeMethods = listOf(PasswordStoreMethods(repository, vault), SealStoreMethods(sealStore))
@@ -101,7 +106,7 @@ class StreamPairingSessionLockedTest {
             assertRefused(method, call(method, """{"id":"entry-1","name":"seal-1","passphrase":"pass"}"""))
         }
 
-        confirmVerified(repository, factors, sealStore)
+        confirmVerified(repository, factors, attempts, sealStore)
     }
 
     @Test
@@ -112,7 +117,7 @@ class StreamPairingSessionLockedTest {
             assertRefused(method, call(method, "{}"))
         }
 
-        confirmVerified(repository, factors, sealStore)
+        confirmVerified(repository, factors, attempts, sealStore)
     }
 
     @Test
@@ -153,7 +158,7 @@ class StreamPairingSessionLockedTest {
             assertRefused(method, call(method, """{"id":"entry-1","name":"seal-1"}"""))
         }
 
-        confirmVerified(repository, factors, sealStore)
+        confirmVerified(repository, factors, attempts, sealStore)
     }
 
     @Test
@@ -204,7 +209,7 @@ class StreamPairingSessionLockedTest {
             assertRefused(method, call(method, "{}"))
         }
 
-        confirmVerified(repository, factors, sealStore)
+        confirmVerified(repository, factors, attempts, sealStore)
     }
 
     @Test

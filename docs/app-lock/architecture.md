@@ -1,6 +1,6 @@
 # App lock architecture
 
-> **Status: REFERENCE** · Scope: app lock and seal states, what each hides, wipes and refuses, and the policy fields · Last verified: 2026-12-25
+> **Status: REFERENCE** · Scope: app lock and seal states, what each hides, wipes and refuses, and the policy fields · Last verified: 2026-12-27
 
 Code paths are relative to
 `app/src/main/kotlin/com/automatethethings/xkey/`.
@@ -108,6 +108,13 @@ Requests from a paired desktop still arrive while the app is locked:
 | USB password store and seal store: `PasswordStoreStatus`, `PasswordStoreLock`, `SealStoreStatus` | Served | Served |
 | USB password store and seal store: every other method | Refused | Refused |
 
+"Served" means that the app lock lets the request through. The password vault
+has a lock of its own (`password/PasswordVault.kt`), which can still refuse
+password reads and `local.syncPasswords` with `PASSWORD_STORE_LOCKED`. A
+desktop connected over USB opens its vault with `PasswordStoreUnlock`. On the
+other transports no vault can be opened, so `local.syncPasswords` is refused
+once any desktop's vault has a factor that unlocks it.
+
 Each request the policy lets through is audited as
 `APP_LOCKED_REQUEST_ALLOWED`. `RequestHandler` (`protocol/Handler.kt`) holds
 the gate for the `local.*` methods and `StreamPairingSession`
@@ -160,8 +167,10 @@ unmarked, its old records still read, and the next run tries it again.
 
 These are fields of the signed policy
 ([enterprise-policy](../enterprise-policy/architecture.md)). `PhonePolicy`
-(`policy/PolicyPayload.kt`) parses them and `settings/AppLockPolicy.kt` applies
-them.
+(`policy/PolicyPayload.kt`) parses them, `AppLockPolicy`
+(`settings/AppLockPolicy.kt`) checks their ranges, and
+`AppLockSettingsData.effective` (`settings/AppLockSettings.kt`) applies them to
+the user's settings.
 
 | Field | Effect |
 |---|---|

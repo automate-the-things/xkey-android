@@ -30,11 +30,13 @@ import com.automatethethings.xkey.lock.AppLockGate
 import com.automatethethings.xkey.lock.AppSeal
 import com.automatethethings.xkey.oath.OathSecretManager
 import com.automatethethings.xkey.password.PasswordRepository
+import com.automatethethings.xkey.password.PasswordVault
 import com.automatethethings.xkey.settings.AppLockSettingsRepository
 import com.automatethethings.xkey.settings.AppSealStartupSettings
 import com.automatethethings.xkey.settings.AppSealStartupValues
 import com.automatethethings.xkey.settings.PairedDeviceGrantCleanup
 import com.automatethethings.xkey.settings.PairedDeviceRepository
+import com.automatethethings.xkey.settings.PinSettingsRepository
 import com.automatethethings.xkey.storage.KeyPolicyStore
 import com.automatethethings.xkey.storage.SealStore
 import com.automatethethings.xkey.storage.XKeyDatabase
@@ -43,9 +45,11 @@ import com.automatethethings.xkey.ui.PromptActivityTracker
 import com.automatethethings.xkey.ui.SystemBarInsets
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import java.io.File
+import java.nio.file.Files
 
 /**
  * xKey Application class.
@@ -54,6 +58,13 @@ import java.io.File
  * audit logging, and dependency injection setup.
  */
 class XKeyApplication : Application() {
+
+    /**
+     * The start-up's [removeRetiredVaultAtStartup]. A USB session's vault is
+     * built after it has ended, whether it could remove everything or not.
+     */
+    internal var retiredVaultRemoval: Job? = null
+        private set
 
     override fun onCreate() {
         super.onCreate()
@@ -79,6 +90,7 @@ class XKeyApplication : Application() {
         // Media signatures the app may not write into the file (API 30+).
         com.automatethethings.xkey.media.XmpMetadataHelper.usePrivateStore(this)
         replayOwedKeyDeletions()
+        removeRetiredVault()
         wipeSecretsOnLock()
     }
 
@@ -105,6 +117,13 @@ class XKeyApplication : Application() {
                 openStore = { KeyPolicyStore.of(XKeyDatabase.getInstance(app), com.automatethethings.xkey.crypto.KeystoreManager(app)) },
                 replay = { store -> com.automatethethings.xkey.storage.replayKeyDeletions(app, store) }
             )
+        }
+    }
+
+    private fun removeRetiredVault() {
+        val app = this
+        retiredVaultRemoval = CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+            removeRetiredVaultAtStartup(filesDir) { PinSettingsRepository(app) }
         }
     }
 
@@ -360,4 +379,33 @@ internal suspend fun replayOwedKeyDeletionsAtStartup(
     }
     replay(store)
     return true
+}
+
+/**
+ * Removes what earlier releases kept of their one password vault: its factor
+ * file under [filesDir], with the temporary file of an interrupted write, and
+ * its failed-unlock counter among the PIN [settings]. The PIN's own settings
+ * and the desktops' vaults, which are directories beside that file, stay. A
+ * failure is logged, never thrown, and the removal is tried again at the next
+ * start. No caller ever enrolled a factor into the retired file, so its removal
+ * ungates no entry.
+ *
+ * @return Whether nothing is left.
+ */
+internal suspend fun removeRetiredVaultAtStartup(filesDir: File, settings: () -> PinSettingsRepository): Boolean {
+    suspend fun removed(what: String, remove: suspend () -> Unit): Boolean = try {
+        remove()
+        true
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        android.util.Log.w("XKeyApplication", "removing $what failed; tried again next start: ${e.javaClass.simpleName}")
+        false
+    }
+    val vaults = File(filesDir, PasswordVault.VAULTS_DIR)
+    val files = listOf("factors.json", "factors.json.tmp").map { name ->
+        removed("the retired vault's $name") { Files.deleteIfExists(File(vaults, name).toPath()) }
+    }
+    val counter = removed("the retired vault's counter") { settings().removeVaultUnlockCounter() }
+    return files.all { it } && counter
 }

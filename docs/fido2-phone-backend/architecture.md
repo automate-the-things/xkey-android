@@ -1,6 +1,6 @@
 # FIDO2 phone backend architecture
 
-> **Status: REFERENCE** · Scope: phone passkeys as a FIDO2 backend · Last verified: 2026-12-24
+> **Status: REFERENCE** · Scope: phone passkeys as a FIDO2 backend · Last verified: 2026-12-27
 > How a paired desktop discovers and uses passkeys held on the phone, and how the phone serves the same passkeys as a CTAP2 authenticator over BLE.
 
 ## Overview
@@ -253,8 +253,10 @@ the client gets ERROR ERR_REQ_TIMEOUT, the partial message is dropped, and
 the next command on the connection starts afresh.
 Every outgoing message (MSG, PING, ERROR, KEEPALIVE) is queued whole under
 one lock, and the keepalive is joined before the MSG response. A session stays
-busy until its request has sent its response and cleaned up, so a MSG during
-a cancelled request's unwind answers ERR_BUSY. No private key leaves Keystore; the
+busy until its request has finished and cleaned up, so a MSG during a
+cancelled request's unwind answers ERR_BUSY. It is free again just before the
+response frames leave, so a client can send its next MSG as soon as it has
+them. No private key leaves Keystore; the
 response carries only the public COSE key and signatures.
 
 ### Refusals

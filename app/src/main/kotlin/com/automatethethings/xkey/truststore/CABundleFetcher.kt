@@ -16,6 +16,7 @@ package com.automatethethings.xkey.truststore
 
 import android.util.Log
 import com.automatethethings.xkey.bootstrap.TlsPolicy
+import com.automatethethings.xkey.bootstrap.TlsPolicy.narrowedToTls13
 import com.automatethethings.xkey.bootstrap.TlsPolicy.tls13Only
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -93,11 +94,16 @@ class CABundleFetchException(message: String, cause: Throwable? = null) : Except
  * }
  * ```
  *
- * @property httpClient The OkHttpClient instance used for HTTP requests
+ * @param httpClient The OkHttpClient instance used for HTTP requests. Its TLS
+ *   connections are restricted to TLS 1.3 ([TlsPolicy]); the rest of it is used
+ *   as supplied.
  */
 class CABundleFetcher(
-    private val httpClient: OkHttpClient = defaultHttpClient()
+    httpClient: OkHttpClient = defaultHttpClient()
 ) {
+    /** Narrowed here, so that no path can use the client as it was supplied. */
+    private val httpClient: OkHttpClient = httpClient.narrowedToTls13()
+
     companion object {
         /** The client used when none is injected: TLS 1.3 only ([TlsPolicy]). */
         internal fun defaultHttpClient(): OkHttpClient = OkHttpClient.Builder()

@@ -15,16 +15,29 @@
 package com.automatethethings.xkey.truststore
 
 import android.content.Context
+import android.util.Log
+import com.automatethethings.xkey.audit.AuditLogDao
+import com.automatethethings.xkey.audit.AuditLogEntity
+import com.automatethethings.xkey.audit.AuditLogger
+import com.automatethethings.xkey.audit.AuditOperationType
+import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
+import io.mockk.mockkStatic
 import com.automatethethings.xkey.testing.releaseMocks
 import java.io.File
 import java.io.IOException
+import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.test.runTest
+import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -48,8 +61,22 @@ class TrustStoreDeletionTest {
     private val fingerprintB = TestCertificates.fingerprint(TestCertificates.LEAF_B_PEM)
     private val rootA = TestCertificates.fingerprint(TestCertificates.ROOT_CA_A_PEM)
 
+    private val auditDao = mockk<AuditLogDao>(relaxed = true)
+    private val logged = mutableListOf<AuditLogEntity>()
+
+    @Suppress("UNCHECKED_CAST")
+    private fun <T> auditHolder(name: String): AtomicReference<T?> =
+        AuditLogger::class.java.getDeclaredField(name).apply { isAccessible = true }
+            .get(AuditLogger) as AtomicReference<T?>
+
     @Before
     fun setUp() {
+        coEvery { auditDao.insert(any()) } answers {
+            logged += firstArg<AuditLogEntity>()
+            logged.size.toLong()
+        }
+        auditHolder<AuditLogDao>("daoRef").set(auditDao)
+        auditHolder<CoroutineScope>("scopeRef").set(CoroutineScope(Dispatchers.Unconfined))
         val storeDir = tempFolder.newFolder("trust_store")
         context = mockk()
         every { context.getDir("trust_store", Context.MODE_PRIVATE) } returns storeDir
@@ -58,6 +85,8 @@ class TrustStoreDeletionTest {
 
     @After
     fun tearDown() {
+        auditHolder<AuditLogDao>("daoRef").set(null)
+        auditHolder<CoroutineScope>("scopeRef").set(null)
         releaseMocks()
     }
 
@@ -101,6 +130,91 @@ class TrustStoreDeletionTest {
 
         assertTrue(removed)
         assertEquals(listOf(fingerprintA), deletedRows)
+    }
+
+    /** The one entry of a deletion of leaf A: successful, or failed with [error]. */
+    private fun assertOneDeletion(error: String?) {
+        assertEquals(listOf(AuditOperationType.CERTIFICATE_DELETED), logged.map { it.operationType })
+        val entry = logged.single()
+        assertEquals(error == null, entry.success)
+        assertEquals(error, entry.errorMessage)
+        val details = JSONObject(entry.details!!)
+        assertEquals("0a1b", details.getString("serialNumber"))
+        assertEquals("CN=leaf a", details.getString("subjectDN"))
+        assertEquals(2, details.length())
+    }
+
+    private suspend fun deleteLeafA(from: TrustStoreRepository, deleteRow: suspend () -> Unit): Boolean =
+        recordCertificateDeletion("0a1b", "CN=leaf a", deleteRow) { removeTrustedCertificate(from, fingerprintA, it) }
+
+    @Test
+    fun `deleting an issued certificate writes one entry once its row is gone`() = runTest {
+        var loggedBeforeRow = -1
+
+        assertTrue(deleteLeafA(repository) { loggedBeforeRow = logged.size })
+
+        assertEquals(0, loggedBeforeRow)
+        assertOneDeletion(null)
+    }
+
+    @Test
+    fun `a certificate the trust store keeps writes one failed deletion`() = runTest {
+        repository.importCertificate(TestCertificates.der(TestCertificates.LEAF_A_PEM))
+        logged.clear()
+
+        assertFalse(deleteLeafA(refusingToDelete(fingerprintA)) { error("row must stay") })
+
+        // The trust store writes its own entry for the refusal, as before.
+        val trustStoreEntry = logged.removeAt(0)
+        assertEquals(AuditOperationType.TRUST_STORE_DELETE, trustStoreEntry.operationType)
+        assertFalse(trustStoreEntry.success)
+        assertOneDeletion("the certificate was not removed from the trust store")
+    }
+
+    @Test
+    fun `a row that cannot be deleted writes one failed deletion and is passed on`() = runTest {
+        val refused = IOException("secret detail")
+
+        val thrown = runCatching { deleteLeafA(repository) { throw refused } }.exceptionOrNull()
+
+        assertSame(refused, thrown)
+        assertOneDeletion("IOException")
+    }
+
+    @Test
+    fun `a failed row deletion the caller turns into an outcome is still a failed deletion`() = runTest {
+        val outcome = recordCertificateDeletion("0a1b", "CN=leaf a", { throw IOException("secret detail") }) { row ->
+            runCatching { row() }
+            "record left"
+        }
+
+        assertEquals("record left", outcome)
+        assertOneDeletion("IOException")
+    }
+
+    @Test
+    fun `a cancelled deletion writes one failed deletion and is passed on`() = runTest {
+        val cancelled = CancellationException("closed")
+
+        val thrown = runCatching { deleteLeafA(repository) { throw cancelled } }.exceptionOrNull()
+
+        assertSame(cancelled, thrown)
+        assertOneDeletion("cancelled")
+    }
+
+    @Test
+    fun `a certificate is deleted when its audit entry cannot be written`() = runTest {
+        mockkStatic(Log::class)
+        every { Log.e(any(), any(), any()) } returns 0
+        var attempts = 0
+        coEvery { auditDao.insert(any()) } answers {
+            attempts++
+            throw IllegalStateException("audit log unavailable")
+        }
+
+        assertTrue(deleteLeafA(repository) { })
+
+        assertEquals(1, attempts)
     }
 
     @Test

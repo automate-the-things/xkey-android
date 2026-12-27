@@ -1,6 +1,6 @@
 # Enterprise policy architecture
 
-> **Status: REFERENCE** · Scope: how the enterprise policy is signed, delivered, pinned and applied, and what it locks · Last verified: 2026-12-24
+> **Status: REFERENCE** · Scope: how the enterprise policy is signed, delivered, pinned and applied, and what it locks · Last verified: 2026-12-27
 
 The phone side of the signed policy is built: the envelope check, the store,
 the three carriers, the locks and the TCP gate. The envelope format is to change
@@ -29,7 +29,8 @@ the policy decides the value in force:
 
 Backup is off: `android:allowBackup="false"` and
 `android:fullBackupContent="false"` (`app/src/main/AndroidManifest.xml`), and
-the data extraction rules exclude every domain.
+the data extraction rules exclude the root, file, database, shared preference
+and external domains from cloud backup and device transfer.
 
 ## Work items
 
@@ -43,7 +44,7 @@ repository, go-xkey.
 | T2 | desktop-tcp-opt-in | desktop | phone side shipped; desktop side in [go-xkey issue 39](https://github.com/automate-the-things/go-xkey/issues/39) | The desktop relay and its TCP transport refuse unless explicitly enabled; policy field and lock |
 | U1 | usb-host-probe | desktop | phone side shipped; desktop side in [go-xkey issue 122](https://github.com/automate-the-things/go-xkey/issues/122) | A USB mode for the desktop conformance probe, and a udev rule for the AOA IDs |
 | U2 | usb-live-run | both | planned | Live AOA run on a dedicated test phone, results recorded in [usb-transport](../usb-transport/engineering.md) |
-| U3 | usb-desktop-scheme | desktop | in progress | A `usb://` scheme in the desktop CLI for the store methods |
+| U3 | usb-desktop-scheme | desktop | phone side shipped; desktop side in [go-xkey issue 123](https://github.com/automate-the-things/go-xkey/issues/123) | A `usb://` scheme in the desktop CLI for the store methods |
 | E1 | signed-policy-envelope | both | in progress: the phone reads the four-member envelope today, and a JWS in compact form replaces it ([#695](https://github.com/automate-the-things/xkey-android/issues/695)); desktop side in [go-xkey issue 40](https://github.com/automate-the-things/go-xkey/issues/40) | The signed envelope format, pinning and anti-rollback, which the phone has; the desktop's sign and import commands |
 | E2 | policy-golden-fixture | both | phone side shipped; desktop side in [go-xkey issue 40](https://github.com/automate-the-things/go-xkey/issues/40) | One shared golden policy fixture parsed by a unit test on each side; the phone has the fixture and its test |
 | E3 | enterprise-policy-store | xkey-android | shipped | Verify, pin, enforce the serial, apply the locks, locked UI states, audit |
@@ -110,8 +111,10 @@ wizard run per machine.
   present, is used instead and beats trust-on-first-use.
 - **Monotonic serial.** Every later policy must verify under the pinned key
   and carry a `policy_serial` greater than the stored one. A lower or equal
-  serial is refused, so an old policy can never be replayed. The exact bytes
-  already in force are reported as unchanged and are not stored again.
+  serial is refused, so an old policy can never be replayed. When the
+  exact bytes already in force arrive by managed configuration or desktop push
+  they are reported as unchanged and are not stored again; a user import of
+  them is refused `LOW_SERIAL`.
 - **Validity.** A policy is refused before `not_before` and from `expires` on.
   A policy already applied stays in force after it expires.
 - **Key rotation.** A policy signed by the current SO key may name the next
@@ -185,8 +188,8 @@ or operation throws `PolicyLockedException` and is audited; over the wire it is
 | Area | Fields | Effect on the phone |
 |---|---|---|
 | Transports | `phone_allow_tcp_transport`, `phone_allow_native_usb`, `phone_allow_ble` | `false` forces the transport off and disables its switch; BLE has no switch, and `false` stops its advertising |
-| Algorithms | `phone_allowed_key_algorithms`, `phone_require_strongbox` | Key creation refuses other algorithms; names are compared without case, `-` or `_`. StrongBox required refuses every new key outside StrongBox, so also software and exportable keys |
-| Attestation | `attestation_mode`, `pairing_allow_unattestable_devices` | `attestation_mode` turns `requireFullAttestation` and `requireTrustedIDevID` on, unless it is `auto`, `software` or empty. `pairing_allow_unattestable_devices` `false` turns `trustNewDevices` off. What each setting refuses is in [trusted-computing-enrollment](../trusted-computing-enrollment/architecture.md) |
+| Algorithms | `phone_allowed_key_algorithms`, `phone_require_strongbox` | Key creation refuses other algorithms; names are compared without case, `-` or `_`, and `EdDSA` and `Ed25519` are the same name. StrongBox required refuses every new key outside StrongBox, so also software and exportable keys |
+| Attestation | `attestation_mode`, `pairing_allow_unattestable_devices` | `attestation_mode` turns `requireFullAttestation` and `requireTrustedIDevID` on, unless it is `auto`, `software` or empty. `pairing_allow_unattestable_devices` `false` turns `trustNewDevices` off. All three settings are enforced only while the user's `enabled` (Trusted computing) is on; it is off by default and no policy field sets it. What each setting refuses is in [trusted-computing-enrollment](../trusted-computing-enrollment/architecture.md) |
 | User verification | `fido2_always_uv`, `phone_attestation_biometric_policy`, `phone_auth_time_window_max` | `fido2_always_uv` `true` sets `UserVerificationPolicy.REQUIRED`; `phone_attestation_biometric_policy` sets `AttestationBiometricPolicy` (`paired_devices_skip`, `never`, any other value is `ALWAYS`); the time window and the length of a session are capped |
 | PIN | `min_pin_length`, `pin_max_attempts` | Read and type-checked only; the app does not apply them to its PINs yet |
 | Backup and export | `phone_allow_desktop_backup`, `phone_allow_key_export`, `phone_allowed_sharing_policies` | Refuses backup storage, export and the creation of exportable keys, or sharing policies outside the list; `PRIVATE` is always allowed |

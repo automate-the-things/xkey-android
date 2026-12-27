@@ -1,6 +1,6 @@
 # Protected memory architecture
 
-> **Status: REFERENCE** · Scope: overwriting Noise key material in memory, and its limits · Last verified: 2026-12-23
+> **Status: REFERENCE** · Scope: overwriting Noise key material in memory, and its limits · Last verified: 2026-12-27
 > How `NoiseSession` overwrites Noise key material on the heap with `fill(0)`, and the limits of that on Android's managed heap.
 
 ## Overview
@@ -112,7 +112,7 @@ zeroes it at once, under `noiseMutex` only.
 | The platform has no X25519 provider | `X25519` uses Bouncy Castle, which needs no PKCS#8 wrapping |
 | X25519 fails for any other reason, or the result is all zeros | `X25519` throws `NoiseException`; there is no second attempt |
 | The static key cannot be loaded or saved | `loadStaticKey` zeroes and drops the static private key the session holds, and throws `NoiseException`. The transport does not serve the connection |
-| A handshake fails part way | The transport ends the connection, and its teardown calls `reset()` |
+| A handshake fails part way | The transport ends the session, and its teardown calls `reset()`. TCP and USB also close the connection; the failed BLE handshake does not itself drop the link |
 | Teardown reached twice | `GattServer.zeroOnce` and `StreamPairingSession`'s `zeroKeys` reset only once |
 
 Zeroization raises no errors of its own.

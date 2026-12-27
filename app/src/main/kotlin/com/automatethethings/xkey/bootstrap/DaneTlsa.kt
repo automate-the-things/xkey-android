@@ -94,14 +94,30 @@ class DaneTlsaException(message: String, cause: Throwable? = null) : Exception(m
  * truncation) or DNS-over-TLS. Sets the EDNS0 DO bit and, when
  * [requireDnssec] is set, requires the Authenticated Data flag in the
  * response — the same trust model as go-truststrap's resolver (`RequireAD`).
+ *
+ * DNS-over-TLS uses the platform's default socket factory; only code of this
+ * module can supply another one.
  */
-class DnsTlsaResolver(
+class DnsTlsaResolver internal constructor(
     dnsServer: String,
-    private val dnsOverTls: Boolean = false,
-    private val requireDnssec: Boolean = true,
-    private val timeoutMs: Int = 5000,
-    private val tlsSocketFactory: SSLSocketFactory = SSLSocketFactory.getDefault() as SSLSocketFactory
+    private val dnsOverTls: Boolean,
+    private val requireDnssec: Boolean,
+    private val timeoutMs: Int,
+    private val tlsSocketFactory: SSLSocketFactory
 ) {
+    constructor(
+        dnsServer: String,
+        dnsOverTls: Boolean = false,
+        requireDnssec: Boolean = true,
+        timeoutMs: Int = 5000
+    ) : this(
+        dnsServer,
+        dnsOverTls,
+        requireDnssec,
+        timeoutMs,
+        SSLSocketFactory.getDefault() as SSLSocketFactory
+    )
+
     private val serverHost: String
     private val serverPort: Int
 

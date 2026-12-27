@@ -272,7 +272,6 @@ com.automatethethings.xkey.password.PasswordRepositoryTest	13.958
 com.automatethethings.xkey.password.PasswordRepositoryUpdateTest	4.886
 com.automatethethings.xkey.password.PasswordVaultCredentialTest	0.015
 com.automatethethings.xkey.password.PasswordVaultTest	0.541
-com.automatethethings.xkey.password.PinSettingsVaultUnlockAttemptStoreTest	0.633
 com.automatethethings.xkey.password.WebAuthnPrfTest	0.003
 com.automatethethings.xkey.pin.PinHasherTest	0.005
 com.automatethethings.xkey.pin.PinHasherVerifyTest	0.839

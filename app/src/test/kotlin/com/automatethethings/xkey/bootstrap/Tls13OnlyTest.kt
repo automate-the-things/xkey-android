@@ -15,12 +15,15 @@
 package com.automatethethings.xkey.bootstrap
 
 import android.util.Log
+import com.automatethethings.xkey.bootstrap.TlsPolicy.narrowedToTls13
 import com.automatethethings.xkey.settings.BootstrapMethod
 import com.automatethethings.xkey.settings.BootstrapSettingsData
 import com.automatethethings.xkey.testing.releaseMocks
 import com.automatethethings.xkey.truststore.CABundleFetchException
 import com.automatethethings.xkey.truststore.CABundleFetcher
 import io.mockk.every
+import io.mockk.mockk
+import io.mockk.mockkConstructor
 import io.mockk.mockkStatic
 import kotlinx.coroutines.runBlocking
 import okhttp3.ConnectionSpec
@@ -37,6 +40,7 @@ import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -45,7 +49,9 @@ import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.IOException
 import java.math.BigInteger
+import java.net.ConnectException
 import java.net.InetAddress
+import java.net.ServerSocket
 import java.net.Socket
 import java.net.UnknownServiceException
 import java.security.KeyStore
@@ -53,8 +59,10 @@ import java.security.MessageDigest
 import java.security.SecureRandom
 import java.security.cert.CertificateException
 import java.security.cert.X509Certificate
+import java.time.Duration
 import java.util.Date
 import java.util.concurrent.atomic.AtomicInteger
+import javax.net.SocketFactory
 import javax.net.ssl.HandshakeCompletedListener
 import javax.net.ssl.KeyManagerFactory
 import javax.net.ssl.SSLContext
@@ -143,7 +151,8 @@ class Tls13OnlyTest {
     private fun spkiClient(
         port: Int,
         pin: String,
-        http: OkHttpClient = TlsBootstrapServer.loopbackClient()
+        http: OkHttpClient = TlsBootstrapServer.loopbackClient(),
+        scheme: String = "https"
     ) = BootstrapClient(
         BootstrapSettingsData(
             methodOrder = listOf(BootstrapMethod.SPKI),
@@ -151,14 +160,14 @@ class Tls13OnlyTest {
             daneEnabled = false,
             noiseEnabled = false,
             spkiEnabled = true,
-            spkiServerUrl = "https://$host:$port",
+            spkiServerUrl = "$scheme://$host:$port",
             spkiPinSha256 = pin,
             directEnabled = false
         ),
         http
     )
 
-    private fun directClient(port: Int, http: OkHttpClient) = BootstrapClient(
+    private fun directClient(port: Int, http: OkHttpClient, scheme: String = "https") = BootstrapClient(
         BootstrapSettingsData(
             methodOrder = listOf(BootstrapMethod.DIRECT),
             perMethodTimeoutSeconds = 15,
@@ -166,7 +175,7 @@ class Tls13OnlyTest {
             noiseEnabled = false,
             spkiEnabled = false,
             directEnabled = true,
-            directServerUrl = "https://$host:$port"
+            directServerUrl = "$scheme://$host:$port"
         ),
         http
     )
@@ -191,7 +200,8 @@ class Tls13OnlyTest {
     private fun daneClient(
         port: Int,
         certificate: X509Certificate,
-        http: OkHttpClient = TlsBootstrapServer.loopbackClient()
+        http: OkHttpClient = TlsBootstrapServer.loopbackClient(),
+        scheme: String = "https"
     ): BootstrapClient {
         val dns = DnsStubServer { query, _ ->
             DnsWire.replyTo(
@@ -211,21 +221,20 @@ class Tls13OnlyTest {
                 flags = DnsWire.FLAGS_OK
             )
         }.also { closeables.add(it) }
-        return BootstrapClient(
-            BootstrapSettingsData(
-                methodOrder = listOf(BootstrapMethod.DANE),
-                perMethodTimeoutSeconds = 15,
-                daneEnabled = true,
-                daneServerUrl = "https://$host:$port",
-                daneDnsServer = dns.address,
-                daneRequireDnssec = true,
-                noiseEnabled = false,
-                spkiEnabled = false,
-                directEnabled = false
-            ),
-            http
-        )
+        return BootstrapClient(daneSettings(port, dns.address, scheme), http)
     }
+
+    private fun daneSettings(port: Int, dnsServer: String, scheme: String = "https") = BootstrapSettingsData(
+        methodOrder = listOf(BootstrapMethod.DANE),
+        perMethodTimeoutSeconds = 15,
+        daneEnabled = true,
+        daneServerUrl = "$scheme://$host:$port",
+        daneDnsServer = dnsServer,
+        daneRequireDnssec = true,
+        noiseEnabled = false,
+        spkiEnabled = false,
+        directEnabled = false
+    )
 
     /**
      * A client whose every call runs on sockets without TLS 1.3. The pinned and
@@ -240,8 +249,6 @@ class Tls13OnlyTest {
             .addInterceptor { inner.newCall(it.request()).execute() }
             .build()
     }
-
-    private fun unusedPort(): Int = DnsStubServer.unusedAddress().substringAfter(':').toInt()
 
     /** The message a screen shows for [client]'s failed [method], which must fail with [type]. */
     private fun <T : Throwable> messageOf(type: Class<T>, client: BootstrapClient, method: BootstrapMethod): String =
@@ -334,7 +341,7 @@ class Tls13OnlyTest {
         every { SSLSocketFactory.getDefault() } returns NoTls13SocketFactory()
         assertEquals(
             "$lookupPrefix: the connection needs TLS 1.3, which this Android version does not support",
-            messageOf(DANEException::class.java, dotClient(unusedPort()), BootstrapMethod.DANE)
+            messageOf(DANEException::class.java, dotClient(UNDIALLED_PORT), BootstrapMethod.DANE)
         )
     }
 
@@ -378,35 +385,63 @@ class Tls13OnlyTest {
         )
     }
 
-    @Test(timeout = 30_000)
+    /**
+     * The refusal is injected, so no port is opened or dialled: a stubbed lookup
+     * hands the DANE client its record. No timeout: it would run the body, and
+     * so make the static and constructor mocks, on another thread.
+     */
+    @Test
     fun aRefusedConnectionKeepsItsMessage() {
         val leaf = leaf()
-        val port = unusedPort()
+        val port = UNDIALLED_PORT
+        val refusal = "injected refusal"
+        val plainSockets = mockk<SocketFactory> { every { createSocket() } throws ConnectException(refusal) }
+        val tlsSockets = mockk<SSLSocketFactory> { every { createSocket() } throws ConnectException(refusal) }
+        fun refusing(base: OkHttpClient) = base.newBuilder().socketFactory(plainSockets).build()
+        fun assertRefused(expected: String, type: Class<out Throwable>, fetch: suspend () -> Unit) {
+            val failure = assertThrows(type) { runBlocking { fetch() } }
+            assertEquals(expected, failure.message)
+            assertTrue(
+                "not the injected refusal: $failure",
+                generateSequence<Throwable>(failure) { it.cause }
+                    .any { it is ConnectException && refusal in it.message.orEmpty() }
+            )
+        }
 
-        assertEquals(
-            directPrefix(port),
-            messageOf(
-                DirectException::class.java,
-                directClient(port, loopback(BootstrapClient.defaultHttpClient(10), leaf)),
-                BootstrapMethod.DIRECT
+        assertRefused(directPrefix(port), DirectException::class.java) {
+            directClient(port, refusing(loopback(BootstrapClient.defaultHttpClient(10), leaf)))
+                .fetchWithMethod(BootstrapMethod.DIRECT)
+        }
+        assertRefused(spkiPrefix(port), DirectException::class.java) {
+            spkiClient(port, pinOf(leaf.certificate), refusing(TlsBootstrapServer.loopbackClient()))
+                .fetchWithMethod(BootstrapMethod.SPKI)
+        }
+        assertRefused(fetcherPrefix(port), CABundleFetchException::class.java) {
+            CABundleFetcher(refusing(loopback(CABundleFetcher.defaultHttpClient(), leaf)))
+                .fetchBundle("https://$host:$port")
+        }
+
+        mockkStatic(SSLSocketFactory::class)
+        every { SSLSocketFactory.getDefault() } returns tlsSockets
+        assertRefused(lookupPrefix, DANEException::class.java) {
+            dotClient(port).fetchWithMethod(BootstrapMethod.DANE)
+        }
+
+        mockkConstructor(DnsTlsaResolver::class)
+        every { anyConstructed<DnsTlsaResolver>().lookupTlsa(host, port) } returns listOf(
+            TlsaRecord(
+                TlsaRecord.USAGE_DANE_EE,
+                TlsaRecord.SELECTOR_SPKI,
+                TlsaRecord.MATCHING_SHA256,
+                MessageDigest.getInstance("SHA-256").digest(leaf.certificate.publicKey.encoded)
             )
         )
-        assertEquals(
-            spkiPrefix(port),
-            messageOf(DirectException::class.java, spkiClient(port, pinOf(leaf.certificate)), BootstrapMethod.SPKI)
-        )
-        assertEquals(
-            danePrefix(port),
-            messageOf(DANEException::class.java, daneClient(port, leaf.certificate), BootstrapMethod.DANE)
-        )
-        assertEquals(
-            fetcherPrefix(port),
-            fetcherMessage(loopback(CABundleFetcher.defaultHttpClient(), leaf), port)
-        )
-        assertEquals(
-            lookupPrefix,
-            messageOf(DANEException::class.java, dotClient(port), BootstrapMethod.DANE)
-        )
+        assertRefused(danePrefix(port), DANEException::class.java) {
+            BootstrapClient(
+                daneSettings(port, "127.0.0.1:$UNDIALLED_PORT"),
+                refusing(TlsBootstrapServer.loopbackClient())
+            ).fetchWithMethod(BootstrapMethod.DANE)
+        }
     }
 
     /** Android's TLS provider words its failures differently from the JVM's. */
@@ -485,6 +520,112 @@ class Tls13OnlyTest {
         assertEquals(1, modern.handshakes)
     }
 
+    /** [specs] on a client a caller could supply: loopback names, trusting [leaf]. */
+    private fun supplied(leaf: TestCertificate, vararg specs: ConnectionSpec): OkHttpClient =
+        loopback(OkHttpClient.Builder().connectionSpecs(specs.toList()).build(), leaf)
+
+    @Test(timeout = 30_000)
+    fun aSuppliedClientThatAllowsTls12IsNarrowedOnTheDirectPath() {
+        val leaf = leaf()
+        val http = supplied(leaf, ConnectionSpec.MODERN_TLS)
+
+        val old = serve(leaf, "TLSv1.2")
+        assertThrows(DirectException::class.java) {
+            runBlocking { directClient(old.port, http).fetchWithMethod(BootstrapMethod.DIRECT) }
+        }
+        assertEquals(0, old.handshakes)
+        assertEquals(emptyList<String>(), old.requests)
+
+        val modern = serve(leaf, "TLSv1.3")
+        val result = runBlocking { directClient(modern.port, http).fetchWithMethod(BootstrapMethod.DIRECT) }
+        assertEquals(2, result.certificateCount)
+    }
+
+    @Test(timeout = 30_000)
+    fun aSuppliedClientThatAllowsTls12IsNarrowedInTheCaBundleFetcher() {
+        val leaf = leaf()
+        val fetcher = CABundleFetcher(supplied(leaf, ConnectionSpec.MODERN_TLS))
+
+        val old = serve(leaf, "TLSv1.2")
+        assertThrows(CABundleFetchException::class.java) {
+            runBlocking { fetcher.fetchBundle("https://$host:${old.port}") }
+        }
+        assertEquals(0, old.handshakes)
+        assertEquals(emptyList<String>(), old.requests)
+
+        val modern = serve(leaf, "TLSv1.3")
+        val result = runBlocking { fetcher.fetchBundle("https://$host:${modern.port}") }
+        assertEquals(2, result.certificates.size)
+    }
+
+    @Test
+    fun narrowingReplacesTheTlsSpecsAndKeepsTheRestOfTheClient() {
+        fun narrowed(vararg specs: ConnectionSpec) =
+            OkHttpClient.Builder().connectionSpecs(specs.toList()).build().narrowedToTls13().connectionSpecs
+
+        val tls13 = TlsPolicy.TLS_1_3_ONLY
+        val cleartext = ConnectionSpec.CLEARTEXT
+        assertEquals(listOf(tls13), narrowed(ConnectionSpec.MODERN_TLS))
+        assertEquals(listOf(tls13), narrowed(ConnectionSpec.MODERN_TLS, ConnectionSpec.COMPATIBLE_TLS))
+        assertEquals(listOf(tls13, cleartext), narrowed(ConnectionSpec.MODERN_TLS, cleartext))
+        assertEquals(listOf(cleartext), narrowed(cleartext))
+
+        val leaf = leaf()
+        val base = supplied(leaf, ConnectionSpec.MODERN_TLS).newBuilder()
+            .addInterceptor { it.proceed(it.request()) }
+            .readTimeout(Duration.ofMillis(1_234))
+            .build()
+        val result = base.narrowedToTls13()
+        assertEquals(base.interceptors, result.interceptors)
+        assertEquals(1_234, result.readTimeoutMillis)
+        assertSame(base.x509TrustManager, result.x509TrustManager)
+        assertSame(base.sslSocketFactory, result.sslSocketFactory)
+        assertSame(base.dns, result.dns)
+    }
+
+    /** The fetch of every path that takes a supplied client, over `http://`. */
+    private fun cleartextFetches(leaf: TestCertificate, port: Int, http: OkHttpClient): Map<String, suspend () -> Int> {
+        val certificate = leaf.certificate
+        return mapOf(
+            "direct" to {
+                directClient(port, http, "http").fetchWithMethod(BootstrapMethod.DIRECT).certificateCount
+            },
+            "SPKI" to {
+                spkiClient(port, pinOf(certificate), http, "http").fetchWithMethod(BootstrapMethod.SPKI).certificateCount
+            },
+            "DANE" to {
+                daneClient(port, certificate, http, "http").fetchWithMethod(BootstrapMethod.DANE).certificateCount
+            },
+            "fetcher" to { CABundleFetcher(http).fetchBundle("http://$host:$port").certificates.size }
+        )
+    }
+
+    @Test(timeout = 30_000)
+    fun aSuppliedClientWithoutACleartextSpecRefusesHttpOnEveryPath() {
+        val leaf = leaf()
+        val server = CleartextServer().also { closeables.add(it) }
+        cleartextFetches(leaf, server.port, supplied(leaf, ConnectionSpec.MODERN_TLS)).forEach { (path, fetch) ->
+            val failure = runCatching { runBlocking { fetch() } }.exceptionOrNull()
+            assertTrue(
+                "$path: $failure",
+                generateSequence(failure) { it.cause }.any { it is UnknownServiceException }
+            )
+        }
+        assertEquals("no connection may be made", 0, server.connections.get())
+    }
+
+    @Test(timeout = 30_000)
+    fun aSuppliedClientWithACleartextSpecStillReachesHttpOnEveryPath() {
+        val leaf = leaf()
+        val server = CleartextServer().also { closeables.add(it) }
+        val http = supplied(leaf, ConnectionSpec.MODERN_TLS, ConnectionSpec.CLEARTEXT)
+        cleartextFetches(leaf, server.port, http).forEach { (path, fetch) ->
+            assertEquals(path, 2, runBlocking { fetch() })
+        }
+        val default = loopback(CABundleFetcher.defaultHttpClient(), leaf)
+        assertEquals(2, runBlocking { CABundleFetcher(default).fetchBundle("http://$host:${server.port}") }.certificates.size)
+    }
+
     @Test(timeout = 30_000)
     fun theSpkiPinnedClientRefusesTls12AndAcceptsTls13() {
         val leaf = leaf()
@@ -552,7 +693,7 @@ class Tls13OnlyTest {
     fun theDotResolverOnASocketWithoutTls13FailsClosed() {
         val noTls13 = NoTls13SocketFactory()
         val failure = assertThrows(DaneTlsaException::class.java) {
-            resolver(DnsStubServer.unusedAddress().substringAfter(':').toInt(), noTls13).lookupTlsa(host, 443)
+            resolver(UNDIALLED_PORT, noTls13).lookupTlsa(host, 443)
         }
         assertNotNull(failure.message)
         assertTrue(failure.message!!, failure.message!!.contains("TLS 1.3"))
@@ -587,6 +728,52 @@ class Tls13OnlyTest {
             )
             .build(JcaContentSignerBuilder("SHA256withECDSA").build(keyPair.private))
         return TestCertificate(JcaX509CertificateConverter().getCertificate(holder), keyPair, subject)
+    }
+
+    private companion object {
+        /** For tests whose sockets fail before they connect: this number is never dialled. */
+        const val UNDIALLED_PORT = 8_853
+    }
+
+    /** A loopback `http://` server that answers every request with a bundle of two. */
+    private class CleartextServer : AutoCloseable {
+        val connections = AtomicInteger()
+        private val body = TestPki.bundle(2).toByteArray(Charsets.UTF_8)
+        private val server = ServerSocket(0, 8, InetAddress.getLoopbackAddress())
+        val port: Int = server.localPort
+
+        init {
+            Thread({ serve() }, "cleartext-server").apply { isDaemon = true }.start()
+        }
+
+        private fun serve() {
+            while (!server.isClosed) {
+                val socket = try {
+                    server.accept()
+                } catch (_: Exception) {
+                    return
+                }
+                connections.incrementAndGet()
+                runCatching {
+                    socket.use {
+                        it.soTimeout = 10_000
+                        val head = it.getInputStream().bufferedReader(Charsets.ISO_8859_1)
+                        while (!head.readLine().isNullOrEmpty()) { /* skip the request head */ }
+                        val output = it.getOutputStream()
+                        output.write(
+                            "HTTP/1.1 200 OK\r\nContent-Length: ${body.size}\r\nConnection: close\r\n\r\n"
+                                .toByteArray(Charsets.ISO_8859_1)
+                        )
+                        output.write(body)
+                        output.flush()
+                    }
+                }
+            }
+        }
+
+        override fun close() {
+            runCatching { server.close() }
+        }
     }
 
     /** A loopback DNS-over-TLS server offering only [version], answering one TLSA record. */

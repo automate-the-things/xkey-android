@@ -1,10 +1,11 @@
-# Privacy policy draft
+# Privacy policy
 
-> **Status: REFERENCE** · Scope: the text of the app's privacy policy · Last verified: 2026-12-23
-> For the owner to fill in the placeholders (in angle brackets), review and
-> publish at a public URL, then enter that URL in the Play Console. Everything
-> below the line is the policy text. It matches
-> [data-safety.md](data-safety.md); change both together.
+> **Status: REFERENCE** · Scope: the text of the app's privacy policy · Last verified: 2026-12-27
+> The policy is published at <https://automatethethings.com/privacy/xkey-android/>,
+> the address to enter in the Play Console. Everything below the line is the
+> policy text, with the publisher's details as placeholders in angle brackets.
+> Change it together with [data-safety.md](data-safety.md) and the published
+> page.
 
 ---
 
