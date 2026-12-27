@@ -15,8 +15,8 @@ Each row in the `keys` table (`KeyEntity`) has a `sharingPolicy`. The default is
 - `SELECTED_PEERS`: only peers granted in `key_sharing_policies` may receive it.
 
 `SharePermission.canShare` (`protocol/SharePermission.kt`) makes this decision
-for keys a desktop asks for and for keys the phone sends. It reads the policy
-through `KeyPolicyStore.enforcedPolicy`, so a change that narrows the policy
+for keys a desktop asks for, for keys the phone sends, and for the passkeys a
+desktop may list or use. It reads the policy through `KeyPolicyStore.enforcedPolicy`, so a change that narrows the policy
 stays enforced when writing it to the database failed.
 
 `local.importSharedKey` in `protocol/Handler.kt` checks the policy through
@@ -25,11 +25,18 @@ again before it returns anything. The check needs a confirmed peer identity for
 the session. A refusal answers `OPERATION_DENIED`, and an unknown key answers
 `KEY_NOT_FOUND`.
 
-The policy is set from the sharing sheet or with
-[`local.setKeyPolicy`](../hardware-backed-keys/architecture.md#localsetkeypolicy).
+A key generated with `shareable` set to true starts as `ALL_PEERS`, and so does
+a passkey registered through the phone's Bluetooth FIDO authenticator
+(`ble/fido/AndroidFidoCredentialBackend.kt`). The policy is changed from the
+sharing sheet or with
+[`local.setKeyPolicy`](../hardware-backed-keys/architecture.md#localsetkeypolicy),
+which sets only `ALL_PEERS` or `PRIVATE`.
 The sheet opens from Key Management and, for a FIDO2 key, from the key's detail
 screen, where it sets which paired desktops may use the passkey: none, all or
-selected ones.
+selected ones. The sheet offers the policy choices only once it has read the
+key and its peers. When a change cannot be stored, it says so and shows the
+stored policy again.
+
 An enterprise policy can limit both sides: `phone_allowed_sharing_policies`
 limits which policies other than `PRIVATE` can be set, and
 `phone_allow_key_export` can stop `local.importSharedKey` from returning key
