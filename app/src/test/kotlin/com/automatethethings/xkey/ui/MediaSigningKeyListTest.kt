@@ -17,13 +17,23 @@ package com.automatethethings.xkey.ui
 
 import android.os.Looper
 import android.widget.Spinner
+import com.automatethethings.xkey.credential.CredentialProviderSettingsRepository
 import com.automatethethings.xkey.crypto.KeystoreManager
+import com.automatethethings.xkey.settings.BiometricSettingsRepository
+import com.automatethethings.xkey.settings.BootstrapSettingsRepository
+import com.automatethethings.xkey.settings.MediaSigningSettingsRepository
+import com.automatethethings.xkey.settings.PinSettingsRepository
+import com.automatethethings.xkey.settings.TrustedComputingSettingsRepository
 import com.automatethethings.xkey.storage.entity.KeyEntity
 import com.automatethethings.xkey.testing.ReleaseMocks
 import io.mockk.every
 import io.mockk.mockkConstructor
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
@@ -93,13 +103,38 @@ class MediaSigningKeyListTest : LoadFailureTestBase() {
 
     // --- the screen ----------------------------------------------------
 
+    private var settings: ActivityController<SettingsActivity>? = null
+
+    /**
+     * Closes Settings and waits until its stores take a write. They live as
+     * long as the test JVM and run an edit on the main thread of its caller: an
+     * edit still queued there when the looper is reset would block every later
+     * write, also those of other test classes.
+     */
+    @After
+    fun closeSettings() {
+        val controller = settings ?: return
+        controller.pause().stop().destroy()
+        val writes = CoroutineScope(Dispatchers.IO).launch {
+            BootstrapSettingsRepository(context).clearSettings()
+            BiometricSettingsRepository(context).clearSettings()
+            CredentialProviderSettingsRepository(context).clearSettings()
+            TrustedComputingSettingsRepository(context).clearSettings()
+            PinSettingsRepository(context).clearSettings()
+            // The spinner stored the first key it listed.
+            MediaSigningSettingsRepository(context).setSigningKeyId(null)
+        }
+        await("the settings stores take a write") { writes.isCompleted }
+        assertFalse("a settings store refused the write", writes.isCancelled)
+    }
+
     /** Opens Settings with all [rows] stored and returns the keys its spinner lists. */
     private fun listed(alias: (String) -> String): List<String> {
         runBlocking { rows.forEach { real.keyDao().insert(it) } }
         mockkConstructor(KeystoreManager::class)
         every { anyConstructed<KeystoreManager>().keyRowAlias(any(), any(), any()) } answers { alias(firstArg()) }
 
-        val controller = open(SettingsActivity::class.java)
+        val controller = open(SettingsActivity::class.java).also { settings = it }
         await("the media keys are listed") { mediaKeys(controller).isNotEmpty() }
         return mediaKeys(controller)
     }
