@@ -110,6 +110,8 @@ enum class AuditOperationType {
     CERTIFICATE_ISSUED,
     /** A certificate was revoked. */
     CERTIFICATE_REVOKED,
+    /** An issued certificate was deleted. */
+    CERTIFICATE_DELETED,
     /** A CSR was signed by the local CA. */
     CSR_SIGNED,
     /** A CRL was generated. */
@@ -191,10 +193,11 @@ enum class AuditOperationType {
     /** A password entry was deleted on the phone. */
     PASSWORD_DELETED,
 
-    // Desktop backups (local.createBackup / local.restoreBackup)
-    /** A paired desktop stored an encrypted backup on the phone. */
+    // Desktop backups, started by the desktop (local.createBackup /
+    // local.restoreBackup) or on the phone
+    /** An encrypted backup from a paired desktop was stored on the phone, or a phone-started one failed. */
     BACKUP_CREATED,
-    /** A paired desktop fetched a stored backup from the phone. */
+    /** A stored backup went from the phone to a paired desktop, or a phone-started restore failed. */
     BACKUP_RESTORED,
 
     // Audit log maintenance (stored by name, so no schema change)

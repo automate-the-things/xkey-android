@@ -1238,9 +1238,19 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
         password: CharArray,
         include: RemoteBackupClient.Include
     ): RemoteBackupClient.CreateResult {
+        var peer: String? = null
+        var id = ""
+        var size = 0
+        fun audit(error: String?) {
+            if (!AuditLogger.isInitialized()) return
+            AuditLogger.logBackupCreated(
+                id, size, peer, null, startedOnPhone = true, success = error == null, errorMessage = error
+            )
+        }
         try {
             val desktop = connectedDesktop()
                 ?: throw IllegalStateException("No desktop connected; pair and connect before a backup")
+            peer = desktop.peerKeyHex
             Log.i(TAG, "Starting phone-initiated backup")
             val policy = com.automatethethings.xkey.enterprise.enterprisePolicyFlow(applicationContext)
             val result = RemoteBackupClient(desktop, enterprisePolicy = policy)
@@ -1251,10 +1261,19 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
             // since createBackup's check refuses here and writes that row
             // (createBackup wrote none, it passed).
             val storedId = withContext(Dispatchers.IO) {
-                BackupStore(applicationContext, policy).store(result.backupId, result.backupData)
+                BackupStore(applicationContext, policy).store(result.backupId, result.backupData).also {
+                    id = it
+                    size = result.backupData.size
+                }
             }
+            audit(null)
             if (storedId == result.backupId) return result
             return RemoteBackupClient.CreateResult(result.backupData, storedId, result.itemCount)
+        } catch (e: com.automatethethings.xkey.enterprise.PolicyLockedException) {
+            throw e // the check that refused has written its entry
+        } catch (e: Throwable) {
+            audit(auditError(e))
+            throw e
         } finally {
             password.fill('\u0000')
         }
@@ -1297,17 +1316,36 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
      *   send fails.
      */
     suspend fun restoreDesktopBackup(backupId: String, password: CharArray): RemoteBackupClient.RestoreResult {
+        var peer: String? = null
+        var size = 0
+        fun audit(error: String?) {
+            if (!AuditLogger.isInitialized()) return
+            AuditLogger.logBackupRestored(
+                backupId, size, peer, null, startedOnPhone = true, success = error == null, errorMessage = error
+            )
+        }
         try {
             val desktop = connectedDesktop()
                 ?: throw IllegalStateException("No desktop connected; pair and connect before a restore")
+            peer = desktop.peerKeyHex
             val envelope = withContext(Dispatchers.IO) { BackupStore(applicationContext).load(backupId) }
                 ?: throw IllegalStateException("No stored backup $backupId")
+            size = envelope.size
             Log.i(TAG, "Starting phone-initiated restore")
-            return RemoteBackupClient(desktop).restoreBackup(envelope, password)
+            val result = RemoteBackupClient(desktop).restoreBackup(envelope, password)
+            audit(if (result.success) null else "the desktop did not complete the restore")
+            return result
+        } catch (e: Throwable) {
+            audit(auditError(e))
+            throw e
         } finally {
             password.fill('\u0000')
         }
     }
+
+    /** What the audit log says about [e]: never its message, which can be the desktop's text. */
+    private fun auditError(e: Throwable): String =
+        if (e is CancellationException) "cancelled" else e.javaClass.simpleName
 
     /**
      * Checks the connected desktop [publicKeyHex] over its own session, as

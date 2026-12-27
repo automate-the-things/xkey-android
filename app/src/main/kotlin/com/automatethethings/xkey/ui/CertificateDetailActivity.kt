@@ -49,6 +49,7 @@ import com.automatethethings.xkey.ca.AndroidCA
 import com.automatethethings.xkey.ca.CertificateEntity
 import com.automatethethings.xkey.storage.XKeyDatabase
 import com.automatethethings.xkey.truststore.TrustStoreRepository
+import com.automatethethings.xkey.truststore.recordCertificateDeletion
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -966,10 +967,17 @@ class CertificateDetailActivity : AppCompatActivity() {
             // The row goes only once the trust store has removed the
             // certificate; one that stays trusted stays listed.
             val outcome = withContext(Dispatchers.IO) {
-                deleteTrustedCertificate(
-                    TrustStoreRepository(this@CertificateDetailActivity),
-                    cert.fingerprint
-                ) { certificateDao.deleteBySerial(cert.serialNumber) }
+                recordCertificateDeletion(
+                    cert.serialNumber,
+                    cert.subjectDN,
+                    deleteRow = { certificateDao.deleteBySerial(cert.serialNumber) }
+                ) { deleteRow ->
+                    deleteTrustedCertificate(
+                        TrustStoreRepository(this@CertificateDetailActivity),
+                        cert.fingerprint,
+                        deleteRow
+                    )
+                }
             }
             if (outcome != TrustedCertificateDelete.DELETED) {
                 Snackbar.make(
