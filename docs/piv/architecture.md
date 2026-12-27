@@ -1,14 +1,15 @@
 # PIV architecture
 
-> **Status: REFERENCE** · Scope: the phone's PIV slots, their keys, wire methods and storage · Last verified: 2026-12-23
+> **Status: REFERENCE** · Scope: the phone's PIV slots, their keys, wire methods and storage · Last verified: 2026-12-27
 > As-built description of the phone's PIV slots: the `local.piv*` wire family, the Keystore keys behind each slot, the `piv_slots` table, and the `remote.piv*` calls that show the paired desktop's slots.
 
 ## Summary
 
-The phone emulates PIV smart-card slots. Each slot (`PivSlot`: the primary
-slots 9A, 9C, 9D, 9E, F9 and the retired slots 82 to 95) can hold one key pair
-under the alias `xkey_piv_<hexId>`, plus an optional imported X.509
-certificate. Metadata (algorithm, public key DER, certificate, created /
+The phone emulates PIV smart-card slots (`PivSlot`): the NIST SP 800-73-5
+slots 9A, 9C, 9D and 9E, the retired slots 82 to 95, and F9, the YubiKey's own
+attestation slot, which is not a NIST slot. `isPrimarySlot` counts F9 with the
+primary slots. Each slot can hold one key pair under the alias
+`xkey_piv_<hexId>`, plus an optional imported X.509 certificate. Metadata (algorithm, public key DER, certificate, created /
 last-used time, use count) lives in the Room table `piv_slots`
 (`PivSlotEntity`, `PivSlotDao`). Keys are ECDSA P-256, ECDSA P-384, RSA 2048,
 RSA 3072, RSA 4096, Ed25519, X25519, ML-DSA-44, ML-DSA-65 or ML-DSA-87
@@ -58,8 +59,15 @@ one `RequestHandler` built in `XKeyGattService` with
 (`GattServer`), TCP (`TcpHsmServer`) and USB (`UsbAccessoryServer`) servers.
 On the phone, `PivActivity` and `PivSlotDetailActivity` use their own
 `PivKeyManager`. The generate dialog offers the algorithms from
-`availableAlgorithms()` that the enterprise policy allows, then a storage
-choice for an ML-DSA key.
+`availableAlgorithms()` that the enterprise policy allows. An ML-DSA set the
+device makes in hardware gets a storage choice next; any other set is made in
+software without asking.
+
+`PivActivity` shows a notice when the `piv_slots` table could not be read, and
+`PivSlotDetailActivity` shows a message when the slot's row could not be read.
+A generation the policy refuses shows the reason. Any other failed generation
+says that the key was not created and the slot may now be empty, and a failed
+delete says that it did not finish and can be repeated.
 
 The PIV screens also show the paired desktop's slots while a desktop is
 connected. `PivActivity` lists them in a separate read-only section from
