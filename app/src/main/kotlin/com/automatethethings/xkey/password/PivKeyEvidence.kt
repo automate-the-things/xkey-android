@@ -15,7 +15,6 @@
 package com.automatethethings.xkey.password
 
 import java.security.cert.X509Certificate
-import org.bouncycastle.asn1.ASN1OctetString
 
 /**
  * Reads a PIV slot's attestation certificate, as Yubico documents it
@@ -53,8 +52,7 @@ internal object PivKeyEvidence {
      * another value says nothing, so the answer is no.
      */
     fun needsPin(slot: X509Certificate): Boolean {
-        val value = slot.getExtensionValue(POLICY_EXTENSION) ?: return false
-        val policy = ASN1OctetString.getInstance(value).octets
+        val policy = slot.extensionOctets(POLICY_EXTENSION) ?: return false
         return policy.size == POLICY_BYTES && (policy[0] == PIN_POLICY_ONCE || policy[0] == PIN_POLICY_ALWAYS)
     }
 }
