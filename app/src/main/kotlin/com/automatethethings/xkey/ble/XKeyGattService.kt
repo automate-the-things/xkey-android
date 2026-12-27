@@ -74,6 +74,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
@@ -920,11 +921,11 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
                 SealStoreMethods(SealStore(java.io.File(filesDir, SEAL_STORE_DIR)))
             )
             // Each app lock locks this session's vault, so the desktop must
-            // unlock it again; the wipe goes when the server closes.
-            val vaultWipe = UsbVaultLockWipe.register(passwordVault, serviceScope)
+            // unlock it again; the vault is closed when the server closes or
+            // is never opened.
             // The slot drops a server that closes, so the next attach builds
             // a fresh one without a service restart (#134).
-            val server = try {
+            UsbVaultLockWipe.serve(passwordVault, serviceScope) {
                 usbAttachPath.attach {
                     open(
                         context = this@XKeyGattService,
@@ -936,15 +937,10 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
                         storeMethods = storeMethods,
                     )
                 }
-            } catch (e: Throwable) {
-                LockWipeRegistry.unregister(vaultWipe)
-                throw e
             } ?: run {
-                LockWipeRegistry.unregister(vaultWipe)
                 Log.w(TAG, "USB accessory not served: its open was refused, or a server is already active")
                 return@launch
             }
-            serviceScope.launch { UsbVaultLockWipe.unregisterOnClose(vaultWipe, server) }
             Log.i(TAG, "USB accessory server started")
             AuditLogger.logConnectionEstablished(
                 deviceId = accessory.toString(),
@@ -1389,7 +1385,8 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
 /**
  * Locks a USB session's [PasswordVault] on each app lock, through
  * [LockWipeRegistry]. Every session registers under its own name, from its
- * attach until its server closes.
+ * attach until its server closes; the vault is then closed for good, so its
+ * data key does not outlive the session.
  *
  * The lock runs on the given scope because [PasswordVault.lock] waits for
  * the vault's own lock; until it lands, the session's store methods are
@@ -1417,15 +1414,47 @@ internal object UsbVaultLockWipe {
     }
 
     /**
-     * Waits until [server] closes (disconnected, or failed to open), then
-     * unregisters the wipe [name]. A cancelled wait unregisters it too.
+     * Registers the wipe of [vault], opens its session's server with [attach]
+     * and returns that server without waiting for its end. The session ends,
+     * and [vault] is closed, when the server closes or [scope] is cancelled,
+     * and at once when [attach] throws, is cancelled or returns no server.
      */
-    suspend fun unregisterOnClose(name: String, server: UsbAccessoryServer) {
+    suspend fun serve(
+        vault: PasswordVault,
+        scope: CoroutineScope,
+        attach: suspend () -> UsbAccessoryServer?
+    ): UsbAccessoryServer? {
+        val name = register(vault, scope)
+        val server = try {
+            attach()
+        } catch (e: Throwable) {
+            end(name, vault)
+            throw e
+        }
+        if (server == null) {
+            end(name, vault)
+            return null
+        }
+        // Undispatched: a scope that is cancelled already must still end the session.
+        scope.launch(start = CoroutineStart.UNDISPATCHED) { endOnClose(name, vault, server) }
+        return server
+    }
+
+    /**
+     * Waits until [server] closes (disconnected, or failed to open), then ends
+     * the session of [vault]. A cancelled wait ends it too.
+     */
+    private suspend fun endOnClose(name: String, vault: PasswordVault, server: UsbAccessoryServer) {
         try {
             server.state.first { it is UsbAccessoryState.Disconnected || it is UsbAccessoryState.Error }
         } finally {
-            LockWipeRegistry.unregister(name)
+            end(name, vault)
         }
+    }
+
+    private fun end(name: String, vault: PasswordVault) {
+        LockWipeRegistry.unregister(name)
+        vault.close()
     }
 }
 

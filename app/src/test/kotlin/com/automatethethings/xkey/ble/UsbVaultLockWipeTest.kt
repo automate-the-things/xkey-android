@@ -18,6 +18,7 @@ import android.app.Application
 import com.automatethethings.xkey.applock.LockWipeRegistry
 import com.automatethethings.xkey.lock.AppLock
 import com.automatethethings.xkey.password.PasswordRepository
+import com.automatethethings.xkey.password.PasswordStoreLockedException
 import com.automatethethings.xkey.password.PasswordVault
 import com.automatethethings.xkey.password.PasswordVaultCredential
 import com.automatethethings.xkey.password.VaultAttempts
@@ -36,17 +37,28 @@ import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
 import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -60,7 +72,8 @@ import org.robolectric.annotation.Config
  * A USB session's password vault is locked on each app lock: once unlocked
  * by the desktop, a lock leaves it locked, so the desktop must unlock it
  * again before any entry is read. The wipe is registered for as long as
- * the session's server is open and dropped when it closes.
+ * the session's server is open. When the session ends, on whichever path, the
+ * wipe is dropped and the vault is closed for good.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
@@ -75,21 +88,30 @@ class UsbVaultLockWipeTest {
 
     private val argon2id = PinHasher.generator
 
+    /** Runs inside each derivation, so a test can act while an unlock is under way. */
+    @Volatile
+    private var duringDerivation: () -> Unit = {}
+
     @Before
     fun setUp() {
         LockWipeRegistry.clear()
         unlockAppLockForTest()
         // The rule under test is the wipe, not the derivation: the passphrase itself is the key.
-        PinHasher.generator = { _, input, out -> input.copyInto(out) }
-        vault = PasswordVault(
-            VaultAttempts(File(filesDir.root, PasswordVault.ATTEMPTS_DIR)),
-            { PinSettingsData().let { VaultUnlockLimits(it.maxPinAttempts, it.lockoutDurationSeconds) } },
-            FakeLockoutClock()
-        ) { PasswordVault.keyringOf(filesDir.root, it) }
-        vault.bind(ByteArray(32) { 7 })
+        PinHasher.generator = { _, input, out ->
+            duringDerivation()
+            input.copyInto(out)
+        }
+        vault = newVault()
         repository = mockk(relaxed = true)
         coEvery { repository.get(any(), any()) } returns null
     }
+
+    /** A session's vault over the same files, bound to the same desktop. */
+    private fun newVault(): PasswordVault = PasswordVault(
+        VaultAttempts(File(filesDir.root, PasswordVault.ATTEMPTS_DIR)),
+        { PinSettingsData().let { VaultUnlockLimits(it.maxPinAttempts, it.lockoutDurationSeconds) } },
+        FakeLockoutClock()
+    ) { PasswordVault.keyringOf(filesDir.root, it) }.apply { bind(ByteArray(32) { 7 }) }
 
     @After
     fun tearDown() {
@@ -144,23 +166,74 @@ class UsbVaultLockWipeTest {
     @Test
     fun `the wipe is dropped when the session's server closes`() = runTest {
         unlockedVault()
-        val name = UsbVaultLockWipe.register(vault, wipeScope())
         val state = MutableStateFlow<UsbAccessoryState>(UsbAccessoryState.Handshaking)
-        val server = mockk<UsbAccessoryServer> { every { this@mockk.state } returns state }
-        val watcher = launch(UnconfinedTestDispatcher(testScheduler)) {
-            UsbVaultLockWipe.unregisterOnClose(name, server)
-        }
+        val server = serverIn(state)
+        assertSame(server, UsbVaultLockWipe.serve(vault, wipeScope()) { server })
 
         state.value = UsbAccessoryState.Connected("desktop")
         LockWipeRegistry.wipeAll()
         assertFalse("still registered while connected", vault.isUnlocked())
 
         vault.unlock(PasswordVaultCredential.Passphrase(PASSPHRASE))
+        assertTrue(vault.isUnlocked())
         state.value = UsbAccessoryState.Disconnected
-        LockWipeRegistry.wipeAll()
 
-        assertTrue("dropped once the server closed", vault.isUnlocked())
-        assertTrue(watcher.isCompleted)
+        assertFalse("locked by the close", vault.isUnlocked())
+        assertTrue("dropped once the server closed", LockWipeRegistry.registeredNames().isEmpty())
+        assertVaultClosed()
+    }
+
+    @Test
+    fun `an unlock running when the server closes leaves the vault locked`() = runTest {
+        val state = MutableStateFlow<UsbAccessoryState>(UsbAccessoryState.Connected("desktop"))
+        assertEndedDuringUnlock {
+            UsbVaultLockWipe.serve(vault, wipeScope()) { serverIn(state) }
+            state.value = UsbAccessoryState.Error("read failed")
+        }
+    }
+
+    @Test
+    fun `an open that throws closes the vault, also during an unlock`() = runTest {
+        assertEndedDuringUnlock {
+            val thrown = runCatching {
+                UsbVaultLockWipe.serve(vault, wipeScope()) { throw IllegalStateException("no accessory") }
+            }.exceptionOrNull()
+            assertEquals("no accessory", thrown?.message)
+        }
+    }
+
+    @Test
+    fun `an open that is refused closes the vault, also during an unlock`() = runTest {
+        assertEndedDuringUnlock {
+            assertNull(UsbVaultLockWipe.serve(vault, wipeScope()) { null })
+        }
+    }
+
+    @Test
+    fun `an open that is cancelled closes the vault, also during an unlock`() = runTest {
+        assertEndedDuringUnlock {
+            val opening = launch(UnconfinedTestDispatcher(testScheduler)) {
+                UsbVaultLockWipe.serve(vault, wipeScope()) { awaitCancellation() }
+            }
+            opening.cancelAndJoin()
+        }
+    }
+
+    @Test
+    fun `a session whose scope is cancelled closes the vault, before or after the open`() = runTest {
+        val state = MutableStateFlow<UsbAccessoryState>(UsbAccessoryState.Connected("desktop"))
+        assertEndedDuringUnlock {
+            val scope = wipeScope()
+            UsbVaultLockWipe.serve(vault, scope) { serverIn(state) }
+            scope.cancel()
+        }
+
+        vault = newVault()
+        vault.unlock(PasswordVaultCredential.Passphrase(PASSPHRASE))
+        val ended = wipeScope().apply { cancel() }
+        UsbVaultLockWipe.serve(vault, ended) { serverIn(state) }
+        assertFalse(vault.isUnlocked())
+        assertVaultClosed()
     }
 
     @Test
@@ -171,6 +244,47 @@ class UsbVaultLockWipeTest {
         assertTrue(first != second)
     }
 
+    /** Runs [end] while an unlock with the right passphrase is under way: neither leaves the vault unlocked. */
+    private suspend fun assertEndedDuringUnlock(end: suspend () -> Unit) {
+        unlockedVault()
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        duringDerivation = {
+            entered.countDown()
+            release.await(WAIT_SECONDS, TimeUnit.SECONDS)
+        }
+        coroutineScope {
+            val unlock = async(Dispatchers.IO) {
+                runCatching { vault.unlock(PasswordVaultCredential.Passphrase(PASSPHRASE)) }
+            }
+            try {
+                assertTrue(withContext(Dispatchers.IO) { entered.await(WAIT_SECONDS, TimeUnit.SECONDS) })
+                end()
+                assertFalse("wiped without waiting for the unlock", vault.isUnlocked())
+            } finally {
+                release.countDown()
+            }
+            val refusal = unlock.await().exceptionOrNull()
+            assertTrue("refused with $refusal", refusal is PasswordStoreLockedException)
+        }
+        duringDerivation = {}
+        assertFalse(vault.isUnlocked())
+        assertTrue(LockWipeRegistry.registeredNames().isEmpty())
+        assertVaultClosed()
+    }
+
+    /** A closed vault takes no unlock, not even with the right passphrase. */
+    private suspend fun assertVaultClosed() {
+        val refusal = runCatching {
+            vault.unlock(PasswordVaultCredential.Passphrase(PASSPHRASE))
+        }.exceptionOrNull()
+        assertTrue("refused with $refusal", refusal is PasswordStoreLockedException)
+        assertFalse(vault.isUnlocked())
+    }
+
+    private fun serverIn(state: MutableStateFlow<UsbAccessoryState>): UsbAccessoryServer =
+        mockk { every { this@mockk.state } returns state }
+
     private suspend fun unlockedVault() {
         vault.enroll(PasswordVaultCredential.Passphrase(PASSPHRASE))
         assertTrue(vault.isUnlocked())
@@ -180,5 +294,6 @@ class UsbVaultLockWipeTest {
 
     private companion object {
         const val PASSPHRASE = "correct horse"
+        const val WAIT_SECONDS = 20L
     }
 }
