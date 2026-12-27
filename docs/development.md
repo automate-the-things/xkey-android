@@ -1,6 +1,6 @@
 # Development
 
-> **Status: REFERENCE** · Scope: building the app, the make targets, the test layers, the device suites and the output locations · Last verified: 2026-12-24
+> **Status: REFERENCE** · Scope: building the app, the make targets, the test layers, the device suites and the output locations · Last verified: 2026-12-27
 
 ## Building
 
@@ -73,10 +73,15 @@ CI (`.github/workflows/ci.yml`) has no device. It runs lint, the build and the
 unit tests with coverage in the devcontainer image and `make lint-gates`, and
 ends in the `CI Gate` job that branch protection requires. The unit suite runs
 again inside the hardened integration image on the full tier: the merge queue
-run, a push to main, a manual dispatch, and a pull request labelled `ci:full`.
-A pull request that changes only documentation runs neither the build nor the
-unit tests. A pull request that is a draft, conflicts with main or carries
-`needs-owner` is held and none of these jobs run. For a held pull request
+run, a push to main, a manual dispatch, and a pull request labelled `ci:full`
+that changes CI, the Docker images, the Gradle build, the Makefile or the tool
+pins. A job whose result is already proven is skipped: the merge queue run skips
+lint, build or unit tests that passed on a pull request run of the same tree,
+and a push to main runs no tests when the merge queue run of that commit passed.
+A pull request or a push to main that changes only documentation runs neither the
+build nor the unit tests. A pull request that is a draft, conflicts with main,
+has changes requested at its head commit or carries `needs-owner` is held and
+none of these jobs run. For a held pull request
 `CI Gate` fails, unless the repository requires the merge queue (`CI_MERGE_QUEUE`
 is `true`): then it passes, and does not run at all on a draft. The trivy scan
 runs from `scans.yml`. Run the instrumented and end-to-end suites yourself before
@@ -86,9 +91,11 @@ merging a change to the Keystore code, Room or the wire protocol.
 
 The instrumented suite installs and runs the app over adb only. It never
 wipes, flashes, unlocks, enrolls or otherwise modifies the device; flashing
-and enrollment tests need a dedicated device of their own. The only device
-changes are the runner's temporary settings changes, restored after the run
-(below).
+and enrollment tests need a dedicated device of their own. On a phone the only
+device changes are the runner's temporary settings changes, restored after the
+run (below), and, when the WebAuthn backend is running, xKey's registration as a
+credential provider, which stays. On an emulator with no screen lock, the app
+seal tests set a PIN and remove it afterwards.
 
 The instrumented suite runs under `XKeyTestRunner`
 (`app/src/androidTest/kotlin/com/automatethethings/xkey/XKeyTestRunner.kt`),
