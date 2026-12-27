@@ -1,7 +1,5 @@
 package com.automatethethings.xkey.policy
 
-import java.util.Base64
-
 /**
  * A signed policy file:
  *
@@ -65,24 +63,7 @@ class PolicyEnvelope(val payload: JsonObject, val alg: String, val kid: String, 
             if (kid.isNullOrEmpty()) throw PolicyFormatException("policy kid is not a non-empty string")
             val sigText = (top.members["sig"] as? JsonString)?.value
                 ?: throw PolicyFormatException("policy sig is not a string")
-            return PolicyEnvelope(payload, alg, kid, decodeBase64Url(sigText))
-        }
-
-        /**
-         * Decodes unpadded base64url and refuses any other spelling of the
-         * same bytes: padding, the standard alphabet, whitespace or non-zero
-         * spare bits in the last character.
-         */
-        private fun decodeBase64Url(text: String): ByteArray {
-            val decoded = try {
-                Base64.getUrlDecoder().decode(text)
-            } catch (e: IllegalArgumentException) {
-                throw PolicyFormatException("policy sig is not base64url", e)
-            }
-            if (decoded.isEmpty() || Base64.getUrlEncoder().withoutPadding().encodeToString(decoded) != text) {
-                throw PolicyFormatException("policy sig is not unpadded base64url")
-            }
-            return decoded
+            return PolicyEnvelope(payload, alg, kid, PolicyFile.decodeBase64Url(sigText))
         }
     }
 }
