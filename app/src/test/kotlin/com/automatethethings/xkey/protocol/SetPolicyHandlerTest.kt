@@ -11,6 +11,7 @@ import com.automatethethings.xkey.enterprise.EffectivePolicy
 import com.automatethethings.xkey.enterprise.EnterprisePolicyStore
 import com.automatethethings.xkey.enterprise.PolicyAuditSink
 import com.automatethethings.xkey.enterprise.PolicySourceKind
+import com.automatethethings.xkey.enterprise.PolicyTestSigner
 import com.automatethethings.xkey.enterprise.PolicyTestSigner.p256
 import com.automatethethings.xkey.enterprise.PolicyTestSigner.payload
 import com.automatethethings.xkey.enterprise.PolicyTestSigner.sign
@@ -209,6 +210,12 @@ class SetPolicyHandlerTest {
             assertEquals(reason.name, 5L, serialInForce())
             assertArrayEquals(reason.name, before, file.readBytes())
         }
+    }
+
+    @Test
+    fun `a pushed envelope is denied as BAD_FORMAT`() {
+        assertDenied(RefusalReason.BAD_FORMAT, send(params(PolicyTestSigner.envelope(payload(3), soKey))))
+        assertStoreUntouched()
     }
 
     @Test
