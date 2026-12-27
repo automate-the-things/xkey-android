@@ -56,6 +56,9 @@ class DesktopBackupDialogs(
     private val service: () -> XKeyGattService?
 ) {
 
+    // Shows how an operation ended: that waits behind its progress notice.
+    private val messages = HeldMessages()
+
     /** Offers create or restore, or explains that no desktop is connected. */
     fun show() {
         if (connectedService() == null) {
@@ -116,11 +119,11 @@ class DesktopBackupDialogs(
                 dialog.dismiss()
                 runWithNotice(R.string.desktop_backup_in_progress, secret, onRetry = null) { gatt ->
                     val result = gatt.createDesktopBackup(secret, include)
-                    Snackbar.make(
+                    messages.show(Snackbar.make(
                         root,
                         activity.getString(R.string.desktop_backup_complete, result.backupId, result.itemCount),
                         Snackbar.LENGTH_LONG
-                    ).show()
+                    ))
                 }
             }
         }
@@ -251,7 +254,7 @@ class DesktopBackupDialogs(
                 if (onRetry != null && DesktopBackupForm.canRetry(e)) {
                     failure.setAction(R.string.desktop_backup_retry) { onRetry() }
                 }
-                failure.show()
+                messages.show(failure)
             } finally {
                 secret.fill('\u0000')
                 notice.dismiss()
