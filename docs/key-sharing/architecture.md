@@ -1,6 +1,6 @@
 # Key sharing architecture
 
-> **Status: REFERENCE** · Scope: how a key's sharing policy is stored and enforced, and how the phone sends keys to a paired desktop · Last verified: 2026-12-24
+> **Status: REFERENCE** · Scope: how a key's sharing policy is stored and enforced, and how the phone sends keys to a paired desktop · Last verified: 2026-12-27
 
 Source paths on this page are relative to
 `app/src/main/kotlin/com/automatethethings/xkey/` unless they start with `app/`.
@@ -186,6 +186,7 @@ tests under `app/src/androidTest/kotlin/com/automatethethings/xkey/`.
 | `remote/ShareSessionChangesTest`, `remote/DesktopSectionRefreshTest` | The sheet's desktop section follows the session |
 | `settings/PairedDeviceGrantCleanupTest` | Removing a paired device removes its grants |
 | `ui/KeySharingPeersTest`, `ui/KeySharingBottomSheetDesktopSendTest`, `ui/KeySharingDesktopStatusTest` | The sheet's peer list, the send and its status lines |
+| `ui/KeySharingWriteFailureTest` | A policy or grant that cannot be stored is reported, and the sheet shows the stored state again |
 | `storage/dao/KeySharingPolicyDaoTest` (device) | The grant check in SQL |
 | `ui/KeySharingBottomSheetFlowTest`, `ui/KeySharingRevocationFlowTest` (device) | Changing the policy on the sheet, and dropping the grants with it |
 
