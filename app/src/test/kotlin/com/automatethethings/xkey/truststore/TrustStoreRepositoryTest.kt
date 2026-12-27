@@ -644,6 +644,21 @@ class TrustStoreRepositoryTest {
     }
 
     @Test
+    fun `importFromURL reports self-signed roots as rejected and duplicates as not`() = runTest {
+        repository.importCertificate(TestCertificates.der(TestCertificates.LEAF_A_PEM))
+        coEvery { caFetcher.fetchBundle(any()) } returns bundleOf(
+            TestCertificates.ROOT_CA_A_PEM,
+            TestCertificates.ROOT_CA_B_ANDROID_PEM
+        ) andThen bundleOf(TestCertificates.LEAF_A_PEM)
+
+        val roots = repository.importFromURL("https://ca.example.com")
+        val duplicate = repository.importFromURL("https://ca.example.com")
+
+        assertEquals(listOf(0, 2, 2), listOf(roots.imported, roots.skipped, roots.rejected))
+        assertEquals(listOf(0, 1, 0), listOf(duplicate.imported, duplicate.skipped, duplicate.rejected))
+    }
+
+    @Test
     fun `importFromURL skips certificates that are already present`() = runTest {
         coEvery { caFetcher.fetchBundle(any()) } returns bundleOf(TestCertificates.LEAF_A_PEM)
 

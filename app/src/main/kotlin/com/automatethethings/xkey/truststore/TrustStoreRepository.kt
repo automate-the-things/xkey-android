@@ -59,12 +59,15 @@ public sealed class VerificationResult {
 }
 
 /**
- * Result of importing certificates.
+ * Result of importing certificates. [skipped] counts every certificate left
+ * out without a storage failure; [rejected] says how many of those were
+ * refused as self-signed rather than already present.
  */
 public data class ImportResult(
     val imported: Int,
     val skipped: Int,
-    val errors: List<String>
+    val errors: List<String>,
+    val rejected: Int = 0
 )
 
 /**
@@ -128,12 +131,14 @@ public class TrustStoreRepository(
             val source = "url:${redactedUrl(url)}"
             var imported = 0
             var skipped = 0
+            var rejected = 0
             val errors = mutableListOf<String>()
 
             for (cert in bundle.certificates) {
                 if (isSelfSigned(cert)) {
                     errors.add("Skipped self-signed certificate: ${cert.subjectX500Principal}")
                     skipped++
+                    rejected++
                     continue
                 }
 
@@ -148,7 +153,7 @@ public class TrustStoreRepository(
                 }
             }
 
-            ImportResult(imported, skipped, errors)
+            ImportResult(imported, skipped, errors, rejected)
         }
 
     /**
