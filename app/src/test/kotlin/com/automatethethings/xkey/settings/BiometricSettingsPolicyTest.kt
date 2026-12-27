@@ -18,6 +18,7 @@ import android.app.Application
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import com.automatethethings.xkey.audit.AuditLogDao
@@ -303,19 +304,20 @@ class BiometricSettingsPolicyTest {
 
     @Test
     fun `under a cap a session lasts the shorter of its length and the cap`() = runBlocking {
-        policy.value = cap(Duration.ofHours(2))
         // Chosen length to the length in force; null is "until the desktop disconnects".
         val cases = listOf(null to 7200, 28_800 to 7200, 7200 to 7200, 3600 to 3600, 300 to 300)
         for ((chosen, inForce) in cases) {
+            policy.value = EffectivePolicy.None
             userChooses(session(chosen))
+            policy.value = cap(Duration.ofHours(2))
 
             assertEquals("chosen $chosen", session(inForce), repository.getSettings())
             assertEquals("chosen $chosen", inForce, repository.getSettings().effectiveSessionLengthSeconds)
             assertEquals("the stored choice is kept", chosen, storedInt("session_length_seconds"))
         }
 
-        userChooses(session(null))
         policy.value = EffectivePolicy.None
+        userChooses(session(null))
         assertNull(repository.getSettings().effectiveSessionLengthSeconds)
     }
 
@@ -533,5 +535,92 @@ class BiometricSettingsPolicyTest {
         repository.clearSettings()
         assertEquals(UserVerificationPolicy.REQUIRED, repository.getSettings().uvPolicy)
         assertTrue(inserted.none { it.operationType == AuditOperationType.POLICY_DENIED })
+    }
+
+    /** Every field differs from [session], so a stored one shows. */
+    private fun others(sessionLength: Int?) =
+        lenient.copy(strictUserVerification = false, sessionLengthSeconds = sessionLength)
+
+    @Test
+    fun `a bulk write with a session length over the cap changes no field`() {
+        userChooses(session(900))
+        policy.value = cap(Duration.ofHours(1))
+
+        for (refused in listOf(null, 3601, 28_800)) {
+            assertRefused("phone_auth_time_window_max", "sessionLengthSeconds") {
+                repository.updateSettings(others(refused))
+            }
+        }
+    }
+
+    @Test
+    fun `a bulk write with a session length up to the cap is stored`() = runBlocking {
+        userChooses(session(900))
+        policy.value = cap(Duration.ofHours(1))
+
+        repository.updateSettings(others(3600))
+
+        policy.value = EffectivePolicy.None
+        assertEquals(others(3600), repository.getSettings())
+    }
+
+    @Test
+    fun `a bulk write that keeps a session length over the cap is stored`() = runBlocking {
+        for (kept in listOf(null, 28_800)) {
+            for (inForce in listOf(cap(Duration.ofSeconds(90)), cap(Duration.ofHours(1)), EffectivePolicy.Unreadable)) {
+                policy.value = EffectivePolicy.None
+                userChooses(session(kept))
+                policy.value = inForce
+
+                repository.updateSettings(others(kept))
+
+                policy.value = EffectivePolicy.None
+                assertEquals("$kept", others(kept), repository.getSettings())
+                assertTrue(inserted.none { it.operationType == AuditOperationType.POLICY_DENIED })
+            }
+        }
+    }
+
+    @Test
+    fun `an unreadable policy refuses a bulk write with a longer session length`() = runBlocking {
+        userChooses(session(900))
+        policy.value = EffectivePolicy.Unreadable
+
+        for (refused in listOf(null, 901)) {
+            assertRefused("phone_auth_time_window_max", "sessionLengthSeconds") {
+                repository.updateSettings(others(refused))
+            }
+        }
+
+        repository.updateSettings(others(300))
+        policy.value = EffectivePolicy.None
+        assertEquals(others(300), repository.getSettings())
+    }
+
+    @Test
+    fun `an unreadable policy compares a session length with the one stored when it writes`() = runBlocking {
+        userChooses(session(3600))
+        policy.value = EffectivePolicy.Unreadable
+        // Another write stores a shorter length just before each edit starts.
+        val overtaken = object : DataStore<Preferences> {
+            override val data = dataStore.data
+
+            override suspend fun updateData(transform: suspend (Preferences) -> Preferences): Preferences {
+                dataStore.edit { it[intPreferencesKey("session_length_seconds")] = 300 }
+                return dataStore.updateData(transform)
+            }
+        }
+        val late = BiometricSettingsRepository(overtaken, policy)
+
+        try {
+            late.updateSessionLength(SessionLength.MINUTES_30)
+            fail("expected PolicyLockedException")
+        } catch (e: PolicyLockedException) {
+            assertEquals("phone_auth_time_window_max", e.policyField)
+        }
+
+        assertEquals(300, storedInt("session_length_seconds"))
+        assertEquals(1, inserted.size)
+        assertDenied(inserted[0], "sessionLengthSeconds", "phone_auth_time_window_max")
     }
 }

@@ -63,6 +63,8 @@ class SessionLengthSettingUiTest {
 
     @After
     fun tearDown() {
+        // A policy file that is gone while its key store record stays reads as unreadable.
+        FakeAndroidKeyStore.clear()
         removePolicy()
         store(BiometricSettingsData.DEFAULT)
         XKeyDatabase.closeAndClear()
