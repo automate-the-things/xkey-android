@@ -112,9 +112,9 @@ header = { "alg": "ES256", "kid": <SO key id>, "typ": "xkey-policy+jws" }
   the file; any other white space makes it no policy file.
 - **Name.** The media type is `application/xkey-policy+jws` and the file name
   ends in `.xkey-policy`.
-- The phone reads the file with `PolicyFile`, `PolicySignature`, `CanonicalJson`
+- The phone reads the file with `PolicyFile`, `PolicySignature`, `StrictJson`
   (a strict JSON reader) and `PolicyPayload` (`policy/`), and
-  `PolicyEnvelopeVerifier` (`enterprise/`) makes the checks in order.
+  `PolicyFileVerifier` (`enterprise/`) makes the checks in order.
 - The commands `xkey policy sign` and `xkey policy import` are desktop work.
 
 The phone reads no other format. A JSON object with the members `payload`,
@@ -407,7 +407,7 @@ procedure and the results table for U2 are in
 
 | Component | Role |
 |---|---|
-| `PolicyEnvelopeVerifier` | Checks the form, the trusted key, `alg`, `kid`, the ES256 signature over the bytes as delivered, the payload, the serial, `not_before` and `expires`, in this order |
+| `PolicyFileVerifier` | Checks the form, the trusted key, `alg`, `kid`, the ES256 signature over the bytes as delivered, the payload, the serial, `not_before` and `expires`, in this order |
 | `EnterprisePolicyStore` | Holds the pin, serial and applied policy under a Keystore key; exposes the effective policy as a flow (`None`, `Unreadable` or `Applied`) |
 | `PolicyIntake` | The one path from every carrier to the store; refuses what is not a policy file |
 | `ManagedConfigPolicySource`, `ManagedConfigWatcher` | The managed configuration carrier |
