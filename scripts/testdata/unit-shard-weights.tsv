@@ -284,7 +284,6 @@ com.automatethethings.xkey.piv.PivSlotEntityTest	0.026
 com.automatethethings.xkey.piv.PivSlotReplaceFailureTest	13.887
 com.automatethethings.xkey.piv.PivSlotTest	0.019
 com.automatethethings.xkey.policy.CanonicalJsonTest	0.089
-com.automatethethings.xkey.policy.PolicyEnvelopeTest	0.025
 com.automatethethings.xkey.policy.PolicyGoldenFixtureTest	0.015
 com.automatethethings.xkey.policy.PolicyPayloadTest	0.131
 com.automatethethings.xkey.policy.PolicySignatureTest	0.184

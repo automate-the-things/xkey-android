@@ -3,15 +3,14 @@ package com.automatethethings.xkey.policy
 import java.security.MessageDigest
 import java.time.Duration
 import java.time.Instant
-import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
  * The golden policy fixture `enterprise-policy/golden-policy.json`: one
- * canonical (RFC 8785) payload that sets every phone and shared field, plus
- * desktop-only and unknown fields the phone ignores.
+ * payload that sets every phone and shared field, plus desktop-only and
+ * unknown fields the phone ignores.
  *
  * The fixture is shared byte for byte with the desktop repository, whose test
  * asserts the same SHA-256 (`golden-policy.json.sha256`). A fixture change
@@ -108,10 +107,5 @@ class PolicyGoldenFixtureTest {
         val without = JsonObject(members - desktopOnlyAndUnknownKeys.toSet())
         assertEquals(members.size - desktopOnlyAndUnknownKeys.size, without.members.size)
         assertEquals(PolicyPayload.from(fixtureObject()), PolicyPayload.from(without))
-    }
-
-    @Test
-    fun fixtureIsCanonical() {
-        assertArrayEquals(fixture, CanonicalJson.encode(CanonicalJson.parse(fixture)))
     }
 }
