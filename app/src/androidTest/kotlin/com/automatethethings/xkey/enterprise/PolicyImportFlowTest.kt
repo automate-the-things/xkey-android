@@ -48,9 +48,9 @@ import org.junit.runner.RunWith
  * A user import never offers a key: with no key pinned it is refused. So the
  * test first pins a throwaway security officer key by applying a serial-1
  * policy straight to the store as managed configuration, then shares a
- * serial-2 envelope to [PolicyImportActivity], confirms it, and checks that
+ * serial-2 file to [PolicyImportActivity], confirms it, and checks that
  * Settings shows the organization and serial 2. Sharing the serial-1
- * envelope again is refused as a lower serial, and serial 2 stays in force.
+ * file again is refused as a lower serial, and serial 2 stays in force.
  *
  * The test touches only the app's own policy record and its Keystore keys,
  * which it deletes before and after.
