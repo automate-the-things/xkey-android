@@ -158,6 +158,44 @@ class ManagedConfigPolicySourceTest {
     }
 
     @Test
+    fun `an envelope in so_policy is refused once and not handed over again`() {
+        val envelope = String(PolicyTestSigner.envelope(payload(3), soKey), Charsets.UTF_8)
+
+        val result = sync(bundle(envelope, pin = pinHex, key = keyB64))
+
+        assertEquals(ApplyResult.Refused(RefusalReason.BAD_FORMAT), result)
+        assertNull("the same envelope again", sync(bundle(envelope, pin = pinHex, key = keyB64)))
+        assertEquals(0, store.calls.size)
+        assertEquals(
+            listOf(Triple(RefusalReason.BAD_FORMAT, PolicySourceKind.MANAGED_CONFIGURATION, null)),
+            audit.refusals,
+        )
+    }
+
+    @Test
+    fun `a signed file after it needs a serial above the stored one`() {
+        val clock = Clock.fixed(Instant.parse("2026-06-01T00:00:00Z"), ZoneOffset.UTC)
+        val realAudit = RecordingPolicyAudit()
+        val real = EnterprisePolicyStore(File(temp.newFolder("c"), EnterprisePolicyStore.FILE_NAME), clock, realAudit)
+        val applying = ManagedConfigPolicySource(PolicyIntake.of(real, realAudit), prefs)
+        fun deliver(bytes: ByteArray) = sync(bundle(String(bytes, Charsets.UTF_8), key = keyB64), applying)
+        fun serial() = (real.effectivePolicy.value as EffectivePolicy.Applied).policy.policySerial
+        val first = deliver(sign(payload(3), soKey))
+        assertTrue("applied: $first", first is ApplyResult.Applied)
+
+        assertEquals(
+            ApplyResult.Refused(RefusalReason.BAD_FORMAT),
+            deliver(PolicyTestSigner.envelope(payload(9), soKey)),
+        )
+        assertEquals("the refused envelope's serial does not count", 3L, serial())
+
+        assertEquals(ApplyResult.Refused(RefusalReason.LOW_SERIAL), deliver(sign(payload(3), soKey)))
+        val next = deliver(sign(payload(4), soKey))
+        assertTrue("applied: $next", next is ApplyResult.Applied)
+        assertEquals(4L, serial())
+    }
+
+    @Test
     fun `a removed so_policy delivers nothing and clears nothing`() {
         sync(bundle(policy))
         val handled = prefs.getString(ManagedConfigPolicySource.PREF_LAST_HANDLED, null)
