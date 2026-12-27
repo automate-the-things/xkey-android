@@ -219,3 +219,12 @@ in app-private storage (`noBackupFilesDir/media-signatures/<content hash>.json`)
 `readSignatureFromUri` hashes the content it is shown and looks the hash up
 there when the file carries no signature. Such a signature is verifiable on
 this device only; it does not travel with a shared copy of the file.
+
+## Notice about later versions
+
+A card (`FormatChangeNotice`) at the top of the photo viewer, the file
+operation screen and Settings says that a later version of the app does not
+check photos and `.xkeysig` files signed by this one, and to sign them again
+after the update. In the viewer it stays above the verification results and
+scrolls when little space is left. "Got it" on one screen dismisses it on all
+three. The notice reads and changes no signature.
