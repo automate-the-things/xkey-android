@@ -111,6 +111,18 @@ class PolicyVectorTest {
     }
 
     @Test
+    fun `every vector file has its listed hash and the list has the pinned hash`() {
+        assertHashes(VECTOR)
+        assertEquals(SUMS_SHA256, PolicyVectorWriter.sha256(File(VECTOR, PolicyVectorWriter.SUMS).readBytes()))
+    }
+
+    @Test
+    fun `the accepted file is applied`() = assertAccepted(VECTOR)
+
+    @Test
+    fun `each refused file gets its listed reason`() = assertRefusals(VECTOR)
+
+    @Test
     fun `a vector written with a fresh key gives the listed outcomes`() {
         val dir = temp.newFolder("vector")
         PolicyVectorWriter.write(dir)
@@ -139,6 +151,12 @@ class PolicyVectorTest {
 
     private companion object {
         const val OUTPUT_ENV = "XKEY_POLICY_VECTOR_DIR"
+
+        /** The committed vector, read from the module directory that unit tests run in. */
+        val VECTOR = File("src/test/resources/enterprise-policy/jws-vector")
+
+        /** The SHA-256 of the committed hash list; the desktop pins the same value. */
+        const val SUMS_SHA256 = "9494afeb0d453d504ddfb84de7ce733164b1160d1982250e0b1a42525aaa1059"
 
         val REFUSED = mapOf(
             "refused-header-changed.jws" to "BAD_SIGNATURE",
