@@ -105,8 +105,12 @@ object XmpMetadataHelper {
         return readPrivateSignature(contentResolver, uri)
     }
 
-    /** A signature [persistSignature] kept for the content at [uri], if any. */
-    private fun readPrivateSignature(contentResolver: ContentResolver, uri: Uri): ContentAuthenticityData? {
+    /**
+     * A signature [persistSignature] kept for the content at [uri], if any.
+     * [readSignatureFromUri] falls back to it, and the co-sign screen adds a
+     * co-signature to it when the photo itself has no signature data.
+     */
+    internal fun readPrivateSignature(contentResolver: ContentResolver, uri: Uri): ContentAuthenticityData? {
         val store = privateStore ?: return null
         if (store.isEmpty()) return null
         return try {
