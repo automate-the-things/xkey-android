@@ -299,6 +299,32 @@ RFC 8785 canonical JSON, which the signature does not need. Its SHA-256 is in
 same bytes and assert the same hash, so a fixture change lands in both
 repositories with the new hash.
 
+The signed form has a test vector of its own beside the fixture,
+`app/src/test/resources/enterprise-policy/jws-vector/`:
+
+- `accepted.jws`: the fixture's payload without `next_so_key_spki`, whose value
+  there is not a key, signed ES256. It is applied.
+- `refused-*.jws`: a changed header, a changed payload, another `typ`, another
+  `alg` and a fourth header parameter.
+- `refused-envelope.json`: the policy in a JSON envelope, which is not a policy
+  file.
+- `so-key.spki.hex` and `envelope-so-key.spki.hex`: the public keys, as the hex
+  of the SubjectPublicKeyInfo. The private keys were never written to a file.
+- `cases.json`: for each policy file its key, the time to verify at and the
+  outcome, `APPLIED` or the reason of the refusal.
+- `SHA256SUMS`: the SHA-256 of every other file.
+
+`PolicyVectorTest` hands each file to the intake and the store and expects the
+listed outcome. It also pins the SHA-256 of `SHA256SUMS`. The desktop's tests
+are to read a byte-for-byte copy and pin the same value, so both sides accept
+and refuse the same files; that is desktop work in the same go-xkey issue 40.
+
+`PolicyVectorWriter` writes the vector. `PolicyVectorTest` runs it into a
+temporary directory each time, and into the committed one only when
+`XKEY_POLICY_VECTOR_DIR` names it; the command is in the comment on that test.
+Each run makes new keys, so all the files and the pinned hash change together,
+in both repositories.
+
 ## Transport defaults
 
 ### TCP over adb: off by default on both sides
