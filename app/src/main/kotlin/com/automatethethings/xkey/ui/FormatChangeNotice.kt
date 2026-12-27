@@ -24,6 +24,7 @@ import android.view.ViewGroup
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.annotation.StringRes
+import androidx.core.content.edit
 import androidx.core.view.ViewCompat
 import com.automatethethings.xkey.R
 import com.google.android.material.button.MaterialButton
@@ -85,7 +86,7 @@ class FormatChangeNotice(
      */
     private fun dismiss(): Boolean {
         val written = preferences.edit().putBoolean(KEY_DISMISSED, true).commit()
-        if (!written) preferences.edit().remove(KEY_DISMISSED).apply()
+        if (!written) preferences.edit { remove(KEY_DISMISSED) }
         return written
     }
 
