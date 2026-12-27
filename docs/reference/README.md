@@ -31,7 +31,7 @@ publishers have withdrawn, superseded or updated.
 | Key Uri Format | Key Uri Format (`otpauth://`) | Not pinned in the code | Import and export of OATH accounts | `oath.OathRepository` |
 | RFC 3986 | Uniform Resource Identifier (URI): Generic Syntax | RFC 3986 | Percent-encoding in `otpauth://` URIs | `oath.OathRepository` (`otpauthUri`) |
 | RFC 4648 | The Base16, Base32, and Base64 Data Encodings | RFC 4648 | Base32 OATH secrets; the base64 security officer key | `crypto.Base32`, `oath.OathRepository`; platform `Base64`, called by `enterprise.SoKeyPin` |
-| ISO/IEC 18004 | QR Code bar code symbology specification | Not pinned in the code | Drawing and scanning QR codes | ZXing, called by `qr.QrCodeGenerator` and `qr.QrFrameDecoder` |
+| ISO/IEC 18004 | QR Code bar code symbology specification | Not pinned in the code | Drawing and scanning QR codes; reading a policy file from a structured-append set of at most 16 codes | ZXing, called by `qr.QrCodeGenerator` and `qr.QrFrameDecoder`; `qr.PolicyQrSet` joins the set |
 | SP 800-73 | Interfaces for Personal Identity Verification | SP 800-73-5 | PIV slots | `piv.PivSlot` |
 | SP 800-78 | Cryptographic Algorithms and Key Sizes for Personal Identity Verification | Not pinned in the code | PIV algorithm ids for RSA 2048, RSA 3072, P-256 and P-384 | `piv.PivAlgorithm` |
 | FIPS 204 | Module-Lattice-Based Digital Signature Standard | FIPS 204 | ML-DSA-44, ML-DSA-65 and ML-DSA-87 signing keys | `crypto.MlDsaParameterSet`; Bouncy Castle, called by `crypto.PqcSoftwareKeyStore`; Android Keystore for hardware keys |
