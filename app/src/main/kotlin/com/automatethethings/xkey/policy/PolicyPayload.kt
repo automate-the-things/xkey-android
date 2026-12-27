@@ -132,6 +132,8 @@ data class PhonePolicy(
     val phoneSealTimeout: SealTimeout? = null,
     val phoneLockOnScreenOff: Boolean? = null,
     val phoneAllowRequestsWhileLocked: Boolean? = null,
+    /** Unlike the other fields, one that is not set does not allow: only true does. */
+    val phoneAllowUnpromptedRead: Boolean? = null,
     /** Every `lock_*` key of the payload with its value; a key absent here is not set. */
     val locks: Map<String, Boolean> = emptyMap(),
 ) {
@@ -166,6 +168,7 @@ data class PhonePolicy(
             "phone_seal_timeout",
             "phone_lock_on_screen_off",
             "phone_allow_requests_while_locked",
+            "phone_allow_unprompted_read",
         )
 
         internal fun from(fields: PayloadFields): PhonePolicy {
@@ -208,6 +211,7 @@ data class PhonePolicy(
             phoneSealTimeout = sealTimeout(fields),
             phoneLockOnScreenOff = fields.boolean("phone_lock_on_screen_off"),
             phoneAllowRequestsWhileLocked = fields.boolean("phone_allow_requests_while_locked"),
+            phoneAllowUnpromptedRead = fields.boolean("phone_allow_unprompted_read"),
             locks = fields.locks(),
         )
 
