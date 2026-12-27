@@ -21,6 +21,7 @@
     <string name="policy_refused_bad_signature">the policy\'s signature is not valid.</string>
     <string name="policy_refused_wrong_key">the policy is not signed by this organization\'s key.</string>
     <string name="policy_refused_no_key">this phone has no organization key yet.</string>
+    <string name="policy_refused_wrong_org">the policy is for another organization than the one in force.</string>
     <string name="policy_refused_low_serial">the policy is not newer than the one in force.</string>
     <string name="policy_refused_not_yet_valid">the policy is not valid yet.</string>
     <string name="policy_refused_expired">the policy has expired.</string>
