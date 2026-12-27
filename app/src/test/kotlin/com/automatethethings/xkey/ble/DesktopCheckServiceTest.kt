@@ -28,7 +28,9 @@ import com.automatethethings.xkey.remote.BidirectionalMessageRouter
 import com.automatethethings.xkey.remote.ConnectedDesktop
 import com.automatethethings.xkey.remote.ScriptedMessageSender
 import com.automatethethings.xkey.remote.TEST_PEER_KEY_HEX
+import com.automatethethings.xkey.settings.CertificateAuthoritySource
 import com.automatethethings.xkey.settings.TrustedComputingSettingsData
+import com.automatethethings.xkey.settings.TrustedComputingSettingsRepository
 import com.automatethethings.xkey.tcp.TcpHsmServer
 import com.automatethethings.xkey.testing.ReleaseMocks
 import io.mockk.every
@@ -166,6 +168,29 @@ class DesktopCheckServiceTest {
         assertEquals(AttestationResult.NotVerified(R.string.desktop_check_not_enrolled), check())
         assertTrue(sender.sent.isEmpty())
         assertEquals(before, desktop.stored)
+    }
+
+    @Test
+    fun `a server that is configured is the authority also with trusted computing switched off`() = runBlocking {
+        desktop.enroll()
+        desktop.recordCheck()
+        val before = desktop.stored
+        val settings = TrustedComputingSettingsRepository(service)
+        val earlier = settings.getSettings()
+        settings.updateSettings(
+            earlier.copy(
+                enabled = false,
+                caSource = CertificateAuthoritySource.XKMS,
+                xkmsEndpoint = "https://xkms.example.com"
+            )
+        )
+        try {
+            assertEquals(AttestationResult.NotVerified(R.string.desktop_check_server_configured), check())
+            assertTrue(sender.sent.isEmpty())
+            assertEquals(before, desktop.stored)
+        } finally {
+            settings.updateSettings(earlier)
+        }
     }
 
     /** The same store behind the real request handler. */

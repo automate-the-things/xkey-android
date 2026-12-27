@@ -50,8 +50,9 @@ import java.security.cert.CertificateFactory
  *
  * @param pairedDevices opens the paired-device store
  * @param enrolledDevices opens the store of what each ceremony proved
- * @param serverConfigured whether a server is the certificate authority; the
- *   phone then does not check a desktop itself
+ * @param serverConfigured whether a server is the certificate authority, also
+ *   with trusted computing switched off; the phone then does not check a
+ *   desktop itself
  */
 class AttestationHelper internal constructor(
     private val pairedDevices: () -> PairedDeviceRepository,
@@ -61,7 +62,7 @@ class AttestationHelper internal constructor(
     constructor(context: Context) : this(
         pairedDevices = { PairedDeviceRepository(context) },
         enrolledDevices = { EnrolledDeviceRepository(context) },
-        serverConfigured = { TrustedComputingSettingsRepository(context).getSettings().useXkmsCA }
+        serverConfigured = { TrustedComputingSettingsRepository(context).getSettings().xkmsServerConfigured }
     )
 
     companion object {

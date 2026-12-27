@@ -15,20 +15,28 @@
 package com.automatethethings.xkey.protocol
 
 import android.app.Application
+import android.content.Context
+import androidx.test.core.app.ApplicationProvider
 import com.automatethethings.xkey.R
 import com.automatethethings.xkey.ble.BleClient
 import com.automatethethings.xkey.ble.EnrolledDesktop
 import com.automatethethings.xkey.ble.EnrolledDesktop.Companion.EARLIER_CHECK
 import com.automatethethings.xkey.ble.EnrollmentRequester
 import com.automatethethings.xkey.ca.EnrolledDeviceRepository
+import com.automatethethings.xkey.enterprise.enterprisePolicyFlow
+import com.automatethethings.xkey.enterprise.noEnterprisePolicy
 import com.automatethethings.xkey.protocol.AttestationHelper.AttestationResult
+import com.automatethethings.xkey.settings.CertificateAuthoritySource
 import com.automatethethings.xkey.settings.DeviceLookup
 import com.automatethethings.xkey.settings.InMemorySharedPreferences
 import com.automatethethings.xkey.settings.PairedDeviceRepository
+import com.automatethethings.xkey.settings.TrustedComputingSettingsRepository
 import com.automatethethings.xkey.testing.ReleaseMocks
+import com.automatethethings.xkey.ui.FakeAndroidKeyStore
 import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
+import io.mockk.mockkStatic
 import io.mockk.spyk
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.cancel
@@ -409,6 +417,44 @@ class AttestationHelperTest {
         useServer = true
 
         assertNotAsked("server configured", R.string.desktop_check_server_configured)
+    }
+
+    /** The stores and the settings are the ones the app opens. */
+    @Test
+    fun `a server is the certificate authority also with trusted computing switched off`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        FakeAndroidKeyStore.install()
+        mockkStatic("com.automatethethings.xkey.enterprise.EnterprisePolicyFlowKt")
+        every { enterprisePolicyFlow(any()) } returns noEnterprisePolicy()
+        val settings = TrustedComputingSettingsRepository(context)
+        val earlier = runBlocking { settings.getSettings() }
+        val desktop = EnrolledDesktop(
+            PEER,
+            paired = PairedDeviceRepository(context),
+            enrolled = EnrolledDeviceRepository(context)
+        )
+        try {
+            desktop.enroll()
+            desktop.recordCheck()
+            val before = desktop.stored
+            runBlocking {
+                settings.updateSettings(
+                    earlier.copy(
+                        enabled = false,
+                        caSource = CertificateAuthoritySource.XKMS,
+                        xkmsEndpoint = "https://xkms.example.com"
+                    )
+                )
+            }
+
+            assertEquals(notVerified(R.string.desktop_check_server_configured), check(AttestationHelper(context)))
+
+            assertEquals(0, asked.size)
+            assertEquals("the earlier check stays", before, desktop.stored)
+        } finally {
+            runBlocking { settings.updateSettings(earlier) }
+            FakeAndroidKeyStore.clear()
+        }
     }
 
     // -------------------------------------------------------------------------
