@@ -94,17 +94,19 @@ All paths are under `app/src/main/kotlin/com/automatethethings/xkey/credential/`
    when the caller gave no hash.
 5. It decides user verification before building authenticator data, because
    the UV bit is signed. Verification happens when the key is auth-bound, or
-   when the RP asks `required` or `preferred` and a strong biometric is
-   available. The `keys` row says whether the key is auth-bound; with no
-   readable row it is treated as not auth-bound.
+   when the RP asks `required` or `preferred` and a strong biometric or a
+   screen lock (PIN, pattern or password) is available. The `keys` row says
+   whether the key is auth-bound; with no readable row it is treated as not
+   auth-bound.
 6. A verified assertion runs in one turn of the prompt queue
    (`BiometricHelper.inOneTurn`), and the signature inside it runs through
    `KeyPolicyStore.withKeyUseInOneTurn`. A key that needs authentication for
-   every use is unlocked by its own signing prompt. For any other key,
-   including one with the 5-second window, the handler first shows an explicit
-   prompt (title "Sign In"), so UV=1 is never claimed for a silent signature.
-   That prompt accepts the device credential only when the key is auth-bound.
-   An unverified assertion uses `signWithoutBiometric`; if the key turns out
+   every use is unlocked by its own signing prompt. That prompt accepts the
+   screen lock only when no strong biometric is available and the key was made
+   to allow it. For any other key, including one with the 5-second window, the
+   handler first shows an explicit prompt (title "Sign In"), so UV=1 is never
+   claimed for a silent signature. The explicit prompt accepts the screen lock
+   when the key is auth-bound or no strong biometric is available. An unverified assertion uses `signWithoutBiometric`; if the key turns out
    to be auth-bound the assertion fails instead of signing. A key deleted in
    the meantime is a `NoCredentialsFoundException` on both paths.
 7. The counter comes from `PasskeySignCounter.next` inside the signing step.
