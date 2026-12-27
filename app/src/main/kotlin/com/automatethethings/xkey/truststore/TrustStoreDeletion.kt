@@ -67,7 +67,8 @@ internal suspend fun <T> recordCertificateDeletion(
     try {
         return delete {
             try {
-                withContext(NonCancellable) { rowsDeleted = deleteRow() }
+                // As a Result: an exception thrown out of withContext may arrive as a copy.
+                rowsDeleted = withContext(NonCancellable) { runCatching { deleteRow() } }.getOrThrow()
             } catch (e: Throwable) {
                 error = e
                 throw e

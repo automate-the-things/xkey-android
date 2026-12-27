@@ -24,6 +24,7 @@ import com.automatethethings.xkey.audit.AuditLogger
 import com.automatethethings.xkey.audit.AuditOperationType
 import com.automatethethings.xkey.ca.CertificateDao
 import com.automatethethings.xkey.ca.CertificateEntity
+import com.automatethethings.xkey.testing.ReleaseMocks
 import com.automatethethings.xkey.truststore.TestCertificates
 import com.automatethethings.xkey.truststore.TrustStoreRepository
 import io.mockk.coEvery
@@ -39,6 +40,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -47,6 +49,9 @@ import org.robolectric.android.controller.ActivityController
 /** The screens that delete a trusted certificate and then its record, when one of the two fails. */
 @RunWith(RobolectricTestRunner::class)
 class TrustCertificateWriteFailureTest : WriteFailureTestBase() {
+
+    @get:Rule
+    val releaseMocks = ReleaseMocks()
 
     /** Two certificates, each trusted and with a record; the serial number is the name. */
     private var pems = mapOf("a" to TestCertificates.LEAF_A_PEM, "b" to TestCertificates.LEAF_B_PEM)
@@ -284,7 +289,7 @@ class TrustCertificateWriteFailureTest : WriteFailureTestBase() {
     @Test
     fun `clearing writes one deletion for each row and none for a certificate without one`() {
         pems = pems + ("c" to TestCertificates.ROOT_CA_A_PEM)
-        runBlocking { trustStore.importCertificate(TestCertificates.der(pems.getValue("c"))) }
+        runBlocking { trustStore.importInternalCACertificate(TestCertificates.cert(pems.getValue("c")), "c") }
         val controller = openTrustStore()
         captureAuditLog()
 
