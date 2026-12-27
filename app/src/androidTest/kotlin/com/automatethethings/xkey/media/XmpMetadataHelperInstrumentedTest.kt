@@ -27,6 +27,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -353,15 +354,15 @@ class XmpMetadataHelperInstrumentedTest {
     }
 
     @Test
-    fun readSignatureFromUri_swallowsAnUnopenableUri() {
+    fun readSignatureFromUri_reportsAnUnopenableUri() {
         val missing = Uri.fromFile(File(context.cacheDir, "absent-${System.nanoTime()}.jpg"))
 
-        val read = XmpMetadataHelper.readSignatureFromUri(
-            context.contentResolver,
-            missing,
-            "image/jpeg"
-        )
-
-        assertNull(read)
+        assertThrows(java.io.FileNotFoundException::class.java) {
+            XmpMetadataHelper.readSignatureFromUri(
+                context.contentResolver,
+                missing,
+                "image/jpeg"
+            )
+        }
     }
 }
