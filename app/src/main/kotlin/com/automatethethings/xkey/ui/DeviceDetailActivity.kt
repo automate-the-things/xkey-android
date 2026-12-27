@@ -72,6 +72,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.text.DateFormat
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -1511,9 +1512,21 @@ class DeviceDetailActivity : AppCompatActivity() {
     }
 
     /**
-     * Requests device re-attestation using the appropriate method.
+     * Requests device re-attestation. What this phone's own records already
+     * refuse is shown at once: it needs no session, and no instructions for one.
      */
     private fun requestReattest() {
+        activityScope.launch {
+            val refusal = withContext(Dispatchers.IO) {
+                AttestationHelper(this@DeviceDetailActivity).refusalFor(publicKeyHex)
+            }
+            if (isFinishing || isDestroyed) return@launch
+            if (refusal != null) showDesktopCheckResult(refusal) else startReattest()
+        }
+    }
+
+    /** Asks the desktop over the session there is, or opens one. */
+    private fun startReattest() {
         val service = gattService
         val d = device ?: return
 

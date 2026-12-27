@@ -351,12 +351,23 @@ class AttestationHelperTest {
     // Nothing to check the desktop with
     // -------------------------------------------------------------------------
 
+    /** What the phone's own records say before a session is opened. */
+    private fun refusal(helper: AttestationHelper = helper()) = runBlocking { helper.refusalFor(PEER) }
+
+    @Test
+    fun `an enrolled desktop is not refused before a session`() {
+        desktop.enroll()
+
+        assertNull(refusal())
+    }
+
     /** The check is [reasonRes], the desktop is asked nothing, and an earlier check stays. */
     private fun assertNotAsked(what: String, reasonRes: Int) {
         desktop.recordCheck()
         val before = desktop.stored
 
         assertEquals(what, notVerified(reasonRes), check())
+        assertEquals("$what: known before a session", notVerified(reasonRes), refusal())
 
         assertEquals("$what: nothing is asked", 0, asked.size)
         assertEquals("$what: nothing stored changes", before, desktop.stored)
@@ -494,11 +505,9 @@ class AttestationHelperTest {
         )
 
         helpers.forEach { (what, helper) ->
-            assertEquals(
-                what,
-                AttestationResult.Failure("the store is damaged", R.string.desktop_check_store_failed),
-                check(helper)
-            )
+            val expected = AttestationResult.Failure("the store is damaged", R.string.desktop_check_store_failed)
+            assertEquals(what, expected, check(helper))
+            assertEquals("$what: known before a session", expected, refusal(helper))
         }
         assertEquals(0, asked.size)
     }

@@ -157,6 +157,20 @@ class AttestationHelper internal constructor(
     }
 
     /**
+     * Why this phone does not ask the desktop paired as [publicKeyHex], from
+     * its own records; null when it can ask. A screen looks here before it
+     * opens a session; [checkDesktop] looks again.
+     */
+    suspend fun refusalFor(publicKeyHex: String): AttestationResult? = try {
+        when (val basis = basisFor(publicKeyHex, pairedDevices(), enrolledDevices())) {
+            is Basis.None -> AttestationResult.NotVerified(basis.reasonRes)
+            is Basis.Enrolled -> null
+        }
+    } catch (e: Exception) {
+        storeFailure(e)
+    }
+
+    /**
      * The pairing number is read before the enrolled record, so a record that
      * names it was made in the pairing the result will be stored for.
      */
