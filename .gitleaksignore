@@ -9,3 +9,9 @@ ee83faa8175590e23d7e768b49078b6c36bd639e:app/src/test/kotlin/com/automatethethin
 app/src/test/resources/enterprise-policy/jws-vector/accepted-composite.jws:jwt:1
 app/src/test/resources/enterprise-policy/jws-vector/refused-composite-ecdsa-part.jws:jwt:1
 app/src/test/resources/enterprise-policy/jws-vector/refused-composite-ml-dsa-part.jws:jwt:1
+app/src/test/resources/enterprise-policy/jws-vector/accepted.jws:jwt:1
+app/src/test/resources/enterprise-policy/jws-vector/refused-alg.jws:jwt:1
+app/src/test/resources/enterprise-policy/jws-vector/refused-extra-header.jws:jwt:1
+app/src/test/resources/enterprise-policy/jws-vector/refused-header-changed.jws:jwt:1
+app/src/test/resources/enterprise-policy/jws-vector/refused-payload-changed.jws:jwt:1
+app/src/test/resources/enterprise-policy/jws-vector/refused-typ.jws:jwt:1
