@@ -4,14 +4,14 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
 import org.junit.Test
 
-class CanonicalJsonTest {
+class StrictJsonTest {
 
-    private fun parse(text: String): JsonValue = CanonicalJson.parse(text.toByteArray(Charsets.UTF_8))
+    private fun parse(text: String): JsonValue = StrictJson.parse(text.toByteArray(Charsets.UTF_8))
 
     private fun bytesOf(vararg values: Int): ByteArray = ByteArray(values.size) { values[it].toByte() }
 
     private fun assertRejected(bytes: ByteArray) {
-        assertThrows(PolicyFormatException::class.java) { CanonicalJson.parse(bytes) }
+        assertThrows(PolicyFormatException::class.java) { StrictJson.parse(bytes) }
     }
 
     private fun assertRejected(text: String) = assertRejected(text.toByteArray(Charsets.UTF_8))
@@ -236,7 +236,7 @@ class CanonicalJsonTest {
 
         val grinning = JsonString("\ud83d\ude00")
         assertEquals(grinning, parse("\"\\uD83D\\uDE00\""))
-        assertEquals(grinning, CanonicalJson.parse(bytesOf(quote, 0xF0, 0x9F, 0x98, 0x80, quote)))
+        assertEquals(grinning, StrictJson.parse(bytesOf(quote, 0xF0, 0x9F, 0x98, 0x80, quote)))
     }
 
     @Test
@@ -255,7 +255,7 @@ class CanonicalJsonTest {
         // The size is checked before decoding: invalid UTF-8 past the limit
         // is still reported as oversized input.
         val oversized = ByteArray(65537) { 0xFF.toByte() }
-        val error = assertThrows(PolicyFormatException::class.java) { CanonicalJson.parse(oversized) }
+        val error = assertThrows(PolicyFormatException::class.java) { StrictJson.parse(oversized) }
         assertEquals(true, error.message!!.contains("65536"))
     }
 

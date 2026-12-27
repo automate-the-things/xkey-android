@@ -62,7 +62,7 @@ class PolicyFile private constructor(
          * [PolicyFormatException] unless [bytes] are at most [MAX_BYTES] and,
          * after one optional LF or CR LF at the very end, are three segments
          * of unpadded base64url (see [decodeBase64Url]) whose first is strict
-         * JSON (see [CanonicalJson.parse]) holding an object with exactly the
+         * JSON (see [StrictJson.parse]) holding an object with exactly the
          * members `alg`, `kid` (a non-empty string) and `typ` ([TYP]).
          */
         fun read(bytes: ByteArray): PolicyFile {
@@ -76,7 +76,7 @@ class PolicyFile private constructor(
             if (segments.size != SEGMENTS) throw PolicyFormatException("policy file is not three segments")
             val (header, payload, signature) = segments.map(::decodeBase64Url)
 
-            val members = (CanonicalJson.parse(header) as? JsonObject)?.members
+            val members = (StrictJson.parse(header) as? JsonObject)?.members
                 ?: throw PolicyFormatException("policy file header is not a JSON object")
             if (members.keys != HEADER_MEMBERS) {
                 val missing = HEADER_MEMBERS - members.keys

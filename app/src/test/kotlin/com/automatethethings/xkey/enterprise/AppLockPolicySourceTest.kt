@@ -3,11 +3,11 @@ package com.automatethethings.xkey.enterprise
 import android.app.Application
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
-import com.automatethethings.xkey.policy.CanonicalJson
 import com.automatethethings.xkey.policy.JsonObject
 import com.automatethethings.xkey.policy.PhonePolicy
 import com.automatethethings.xkey.policy.PolicyPayload
 import com.automatethethings.xkey.policy.SealTimeout
+import com.automatethethings.xkey.policy.StrictJson
 import com.automatethethings.xkey.settings.AppLockPolicy
 import com.automatethethings.xkey.ui.FakeAndroidKeyStore
 import java.io.File
@@ -82,7 +82,7 @@ class AppLockPolicySourceTest {
     fun goldenFixtureGivesTheFourFields() {
         val bytes = javaClass.classLoader!!.getResourceAsStream("enterprise-policy/golden-policy.json")!!
             .use { it.readBytes() }
-        val payload = PolicyPayload.from(CanonicalJson.parse(bytes) as JsonObject)
+        val payload = PolicyPayload.from(StrictJson.parse(bytes) as JsonObject)
 
         assertEquals(
             AppLockPolicy(

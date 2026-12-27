@@ -3,11 +3,11 @@ package com.automatethethings.xkey.enterprise
 import android.content.Context
 import com.automatethethings.xkey.audit.AuditLogger
 import com.automatethethings.xkey.crypto.KeystoreAeadCipher
-import com.automatethethings.xkey.policy.CanonicalJson
 import com.automatethethings.xkey.policy.JsonObject
 import com.automatethethings.xkey.policy.PolicyFile
 import com.automatethethings.xkey.policy.PolicyFormatException
 import com.automatethethings.xkey.policy.PolicyPayload
+import com.automatethethings.xkey.policy.StrictJson
 import java.io.ByteArrayOutputStream
 import java.io.DataOutputStream
 import java.io.File
@@ -439,7 +439,7 @@ class EnterprisePolicyStore(
             val envelope = readBlock(buf, MAX_ENVELOPE_BYTES) ?: return null
             if (buf.hasRemaining() || serial <= 0) return null
             val policy = try {
-                PolicyPayload.from(CanonicalJson.parse(PolicyFile.read(envelope).payload) as? JsonObject ?: return null)
+                PolicyPayload.from(StrictJson.parse(PolicyFile.read(envelope).payload) as? JsonObject ?: return null)
             } catch (e: Exception) {
                 return null
             }
