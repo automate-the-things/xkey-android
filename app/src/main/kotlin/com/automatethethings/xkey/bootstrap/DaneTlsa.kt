@@ -563,8 +563,9 @@ object DaneVerifier {
     }
 
     /**
-     * RFC 6125-style hostname check against the certificate's dNSName SANs:
-     * case-insensitive exact match or a single left-most wildcard label.
+     * RFC 9525 hostname check against the certificate's dNSName SANs:
+     * case-insensitive exact match, or a wildcard that is the complete
+     * left-most label and stands for one label. The common name never counts.
      */
     internal fun matchesHostname(cert: X509Certificate, hostname: String): Boolean {
         val host = hostname.trimEnd('.').lowercase()

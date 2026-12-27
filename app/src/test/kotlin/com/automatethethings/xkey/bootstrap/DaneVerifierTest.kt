@@ -14,21 +14,34 @@
  */
 package com.automatethethings.xkey.bootstrap
 
+import org.bouncycastle.asn1.x500.X500Name
+import org.bouncycastle.asn1.x509.Extension
+import org.bouncycastle.asn1.x509.GeneralName
+import org.bouncycastle.asn1.x509.GeneralNames
+import org.bouncycastle.cert.jcajce.JcaX509CertificateConverter
+import org.bouncycastle.cert.jcajce.JcaX509v3CertificateBuilder
+import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.math.BigInteger
+import java.security.KeyPairGenerator
 import java.security.MessageDigest
 import java.security.cert.CertificateFactory
 import java.security.cert.X509Certificate
+import java.security.spec.ECGenParameterSpec
+import java.util.Date
 
 /**
  * Unit tests for [DaneVerifier] against a fixed self-signed certificate with
- * SANs `kms.example.com` and `*.wild.example.com`.
+ * SANs `kms.example.com` and `*.wild.example.com`, and against certificates
+ * made in the test for the names a check must refuse.
  */
 class DaneVerifierTest {
 
@@ -154,6 +167,54 @@ class DaneVerifierTest {
         assertTrue(DaneVerifier.matchesHostname(cert, "a.wild.example.com"))
         assertFalse("wildcard must not span labels", DaneVerifier.matchesHostname(cert, "a.b.wild.example.com"))
         assertFalse("wildcard must not match apex", DaneVerifier.matchesHostname(cert, "wild.example.com"))
+    }
+
+    /** A self-signed certificate with common name [commonName]; no subjectAltName when [dnsNames] is empty. */
+    private fun certificateFor(commonName: String, vararg dnsNames: String): X509Certificate {
+        val keyPair = KeyPairGenerator.getInstance("EC")
+            .apply { initialize(ECGenParameterSpec("secp256r1")) }
+            .generateKeyPair()
+        val name = X500Name("CN=$commonName")
+        val now = System.currentTimeMillis()
+        val builder = JcaX509v3CertificateBuilder(
+            name, BigInteger.ONE, Date(now - HOUR_MS), Date(now + HOUR_MS), name, keyPair.public
+        )
+        if (dnsNames.isNotEmpty()) {
+            val names = dnsNames.map { GeneralName(GeneralName.dNSName, it) }.toTypedArray()
+            builder.addExtension(Extension.subjectAlternativeName, false, GeneralNames(names))
+        }
+        val holder = builder.build(JcaContentSignerBuilder("SHA256withECDSA").build(keyPair.private))
+        return JcaX509CertificateConverter().getCertificate(holder)
+    }
+
+    @Test
+    fun hostnameIgnoresTheCommonNameWithoutSubjectAltName() {
+        val commonNameOnly = certificateFor("kms.example.com")
+        assertNull(commonNameOnly.subjectAlternativeNames)
+        assertFalse(DaneVerifier.matchesHostname(commonNameOnly, "kms.example.com"))
+    }
+
+    @Test
+    fun hostnameIgnoresTheCommonNameBesideAnotherSubjectAltName() {
+        val otherName = certificateFor("kms.example.com", "other.example.com")
+        assertTrue(DaneVerifier.matchesHostname(otherName, "other.example.com"))
+        assertFalse(DaneVerifier.matchesHostname(otherName, "kms.example.com"))
+    }
+
+    /** RFC 9525 section 6.3: a wildcard counts only as the complete left-most label. */
+    @Test
+    fun hostnameRefusesAWildcardThatIsNotTheCompleteLeftMostLabel() {
+        val cases = listOf(
+            "f*.example.com" to "foo.example.com",
+            "*oo.example.com" to "foo.example.com",
+            "a.*.example.com" to "a.b.example.com",
+        )
+        for ((pattern, host) in cases) {
+            val certificate = certificateFor("unrelated", pattern)
+            // The name reaches the check as written: it is refused, not lost in parsing.
+            assertEquals(listOf(pattern), certificate.subjectAlternativeNames.map { it[1] })
+            assertFalse("$pattern must not match $host", DaneVerifier.matchesHostname(certificate, host))
+        }
     }
 
     // --- DNS response parsing (no network I/O: messages are built in-memory) ---
@@ -398,6 +459,7 @@ private const val TYPE_CNAME = 5
 private const val CLASS_IN = 1
 private const val CLASS_CH = 3
 private const val FLAG_AD = 0x0020
+private const val HOUR_MS = 60L * 60 * 1000
 
 /** QR + RD + RA + AD, rcode NOERROR. */
 private const val FLAGS_OK = 0x8000 or 0x0100 or 0x0080 or FLAG_AD

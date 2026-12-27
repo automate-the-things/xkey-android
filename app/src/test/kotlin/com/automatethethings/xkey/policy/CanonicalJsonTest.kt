@@ -59,9 +59,26 @@ class CanonicalJsonTest {
 
     @Test
     fun encodesIntegersInPlainDecimal() {
-        assertEquals("[0,0,-1,1234567890,9223372036854775807,-9223372036854775808]",
-            canonical("[0, -0, -1, 1234567890, 9223372036854775807, -9223372036854775808]"))
+        assertEquals("[0,-1,1234567890,9223372036854775807,-9223372036854775808]",
+            canonical("[0, -1, 1234567890, 9223372036854775807, -9223372036854775808]"))
         assertEquals("[true,false,null,[],{}]", canonical(" [ true , false , null , [ ] , { } ] "))
+    }
+
+    /** RFC 8785 erratum 7920: `-0` is an error, not another spelling of `0`. */
+    @Test
+    fun rejectsNegativeZero() {
+        assertRejected("-0")
+        assertRejected(" -0 ")
+        assertRejected("[1,-0]")
+        assertRejected("[-0,1]")
+        assertRejected("""{"a":-0}""")
+        assertRejected("""{"a":{"b":[-0]}}""")
+        val error = assertThrows(PolicyFormatException::class.java) { parse("[1,-0]") }
+        assertEquals("negative zero at character 3", error.message)
+
+        assertEquals(JsonInteger(0), parse("0"))
+        assertEquals(JsonInteger(-1), parse("-1"))
+        assertEquals(JsonInteger(-10), parse("-10"))
     }
 
     @Test
