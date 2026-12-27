@@ -52,6 +52,13 @@ class QrScannerActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_qr_scanner)
+        findViewById<TextView>(R.id.textInstruction).setText(
+            when (payloadKind) {
+                QrPayloadKind.OTPAUTH -> R.string.oath_qr_instruction
+                QrPayloadKind.COSIGN -> R.string.cosign_qr_instruction
+                QrPayloadKind.POLICY -> R.string.policy_qr_instruction
+            }
+        )
 
         permissionRequestInFlight = savedInstanceState?.getBoolean(STATE_PERMISSION_REQUEST_IN_FLIGHT) ?: false
         val granted = ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) ==

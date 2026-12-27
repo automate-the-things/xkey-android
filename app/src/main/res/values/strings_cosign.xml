@@ -3,6 +3,8 @@
   Co-sign QR exchange strings (#218). Every new co-sign string goes here.
 -->
 <resources>
+    <!-- Scanner: what to point the camera at, for a request and for a response -->
+    <string name="cosign_qr_instruction">Point camera at co-sign QR code</string>
     <string name="cosign_qr_invalid">Not a co-sign QR code</string>
     <string name="qr_camera_denied">Camera access is needed to scan a QR code. Allow it in the app\'s settings.</string>
     <string name="cosign_scan_response">Scan the witness\'s response QR code</string>
