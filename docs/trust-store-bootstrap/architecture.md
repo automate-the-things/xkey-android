@@ -1,6 +1,6 @@
 # Trust store and bootstrap architecture
 
-> **Status: REFERENCE** · Scope: fetching, storing and using trusted CA certificates · Last verified: 2026-12-23
+> **Status: REFERENCE** · Scope: fetching, storing and using trusted CA certificates · Last verified: 2026-12-27
 > How xKey fetches CA certificates from a server, keeps them in its trust store, and checks device certificate chains against them.
 
 ## Summary
@@ -204,12 +204,15 @@ the phone and not by sync. The other refusals are in
 |------------|--------|
 | `BootstrapClientTest`, `BootstrapResultTest` (`app/src/test/.../bootstrap/`) | Method order, failures, bundle parsing and limits |
 | `BootstrapDaneFetchTest`, `BootstrapDaneTlsTest`, `DaneVerifierTest`, `DaneChainVerificationTest`, `DnsTlsaResolverTest` (`app/src/test/.../bootstrap/`) | DANE fetch, TLSA lookup, DANE-EE and DANE-TA checks |
+| `DnsRandomMessageTest` (`app/src/test/.../bootstrap/`) | Damaged and random DNS answers are parsed or refused |
+| `Tls13OnlyTest` (`app/src/test/.../bootstrap/`) | TLS 1.3 only in the HTTPS clients and the DNS-over-TLS resolver, and the failure messages |
 | `BootstrapNoiseTest`, `BootstrapNoiseTamperTest` (`app/src/test/.../bootstrap/`) | Noise_NK bootstrap against honest and tampering test responders |
 | `BootstrapSpkiTlsTest` (`app/src/test/.../bootstrap/`) | SPKI pinning over a real TLS handshake |
 | `BootstrapSettingsDataTest`, `BootstrapSettingsRepositoryJvmTest` (`app/src/test/.../settings/`) | Enabled methods, stored settings, URL derivation |
 | `CABundleFetcherTest` (`app/src/test/.../truststore/`) | `/acme/ca-bundle` fetch |
 | `TrustStoreRepositoryTest`, `TrustStorePersistenceTest` (`app/src/test/.../truststore/`) | Import, refusals, persistence, chain checks |
-| `TrustStoreDeletionTest` (`app/src/test/.../truststore/`), `TrustStoreScreenDeleteTest` (`app/src/test/.../ui/`) | Deletion, and a delete that fails |
+| `TrustStoreDeletionTest` (`app/src/test/.../truststore/`), `TrustStoreScreenDeleteTest`, `TrustCertificateWriteFailureTest` (`app/src/test/.../ui/`) | Deletion, a delete that fails, and a row that cannot be deleted |
+| `TrustStoreDetailSheetLayoutTest` (`app/src/test/.../ui/`) | The buttons of the certificate detail sheet stay reachable |
 | `IDevIDVerifierTest` (`app/src/test/.../truststore/`) | `IDevIDVerifier` results |
 | `GattServerEndorsementVerifierTest` (`app/src/test/.../ble/`) | TPM enrollment continues only on `Trusted` |
 | `SyncEngineTrustStoreTest`, `SyncedTrustAnchorTest` (`app/src/test/.../sync/`) | Certificate merge through the store; synced certificates never anchor |
