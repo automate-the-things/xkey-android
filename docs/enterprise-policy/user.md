@@ -75,8 +75,9 @@ The composite key is a SubjectPublicKeyInfo as in
 The app accepts such a file only when both parts of the signature verify.
 
 The signature of a composite file is about 4550 characters long in the file,
-against 86 for `ES256`. Such a file does not fit in one QR code: import it as a
-file, or deliver it another way.
+against 86 for `ES256`. Such a file does not fit in one QR code: show it as a set
+of codes ([By file or QR code](#by-file-or-qr-code)), import it as a file, or
+deliver it another way.
 
 ### Files in the older format
 
@@ -238,8 +239,31 @@ when that address has at most two dots before the ending's own. If the app is no
 offered, use "Import policy file".
 
 A QR code holds the text of the file. One code carries at most 2953 characters
-(version 40 at error correction level L). Deliver a longer file another way. A
-file signed with a composite key is always longer.
+(version 40 at error correction level L). A longer file, and a file signed with a
+composite key is always longer, can be split over a set of 2 to 16 codes with the
+structured append of the QR standard (ISO/IEC 18004).
+
+"Scan policy QR" reads the codes of a set in any order. The scanner shows how
+many it has read, for example "2 of 4 codes read"; a code read twice counts once.
+The import screen opens when all the codes are read, and not before. Leaving the
+scanner drops the codes read so far, and so does turning the phone while it
+scans: start again with any code of the set.
+
+| Message in the scanner | What to do |
+|---|---|
+| "This code belongs to another policy. The codes read so far are kept." | Go on with the codes of the first policy. To read the other policy, leave the scanner and open it again |
+| "The codes do not fit together. Read all of them again." | The set was dropped. Read every code again; if the message comes back, have the codes made again |
+| "This code is not part of an organization policy" | Read a code of the policy. If it is one, have the codes made again |
+| "Not an organization policy QR code" | The code, or the complete set, holds something other than a policy file |
+
+The denser a code is, the harder it is for a camera to read. The automated tests
+read drawn images; none of them shows that the camera of a phone reads a dense
+code from a screen or from paper. If a code is not read, show it larger, or split
+the file over more codes.
+
+16 codes hold about 47,000 characters. Deliver a longer file, or one whose codes
+the camera does not read, with "Import policy file", through managed
+configuration or from a paired desktop.
 
 This works only on a phone that already has an SO key. The first policy must
 come through managed configuration or from a paired desktop.

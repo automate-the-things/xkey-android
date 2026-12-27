@@ -113,7 +113,7 @@ header = { "alg": "ES256" or "ML-DSA-65-ES384", "kid": <SO key id>, "typ": "xkey
   For `ML-DSA-65-ES384` it is the 3309 bytes of the ML-DSA-65 signature, then
   the ECDSA signature in DER form, and it verifies only when both parts do. The
   segment is then about 4550 characters long, against 86 for `ES256`, so the
-  file does not fit in one QR code. The payload needs no canonical form: it may
+  file does not fit in one QR code and takes a set of them. The payload needs no canonical form: it may
   be laid out freely, and a changed layout is a changed file with another
   signature. A P-256 SO key may be held on a hardware security key, in a phone's
   StrongBox or on the key server.
@@ -221,13 +221,24 @@ A refusal has one reason (`RefusalReason`):
 | Route | Carrier | Notes |
 |---|---|---|
 | Managed configuration | `RestrictionsManager` string keys `so_policy`, optional `so_key_pin` (64 hex characters) and optional `so_key` (the SO key's SPKI DER in standard base64, at most 4096 bytes before the encoding), declared in `app/src/main/res/xml/app_restrictions.xml` | Read at start and on every change. The same values are handled once. After `NOT_YET_VALID`, `EXPIRED`, `STORE_UNREADABLE` or `STORE_WRITE_FAILED` they are not remembered, so the next read tries them again and audits another refusal if it fails. `so_key` is needed for the first import. Removing `so_policy` clears nothing. Needs an EMM whose device policy controller is the device or profile owner; the app enrols nothing itself. Absent on unmanaged phones |
-| User import | A file opened or shared to the app or chosen with "Import policy file" in Settings, or a QR code from "Scan policy QR". One code carries at most 2953 characters, so a file with a composite signature is imported as a file | Shows the organization, serial, signing key and class of the signature, and applies on confirmation. Brings no key, so it works on a phone that already has a pinned SO key and is refused `NO_KEY` on any other. Verifiable offline |
+| User import | A file opened or shared to the app or chosen with "Import policy file" in Settings, or QR codes from "Scan policy QR". One code carries at most 2953 characters; a longer file, as every file with a composite signature is, takes a structured-append set of at most 16 codes | Shows the organization, serial, signing key and class of the signature, and applies on confirmation. Brings no key, so it works on a phone that already has a pinned SO key and is refused `NO_KEY` on any other. Verifiable offline |
 | Desktop push | `local.setPolicy` over the paired Noise session | Convenient for desktop-led fleets; the desktop is not a trust root, it only forwards the signed file |
 
 All three hand the same bytes to one verifier (E3), and no route trims them. What
 is not a policy file by its form is refused `BAD_FORMAT` and audited once without
 a call of the store; the QR scanner does not accept it at all. A route that delivers an
 unsigned or wrongly signed policy changes nothing.
+
+A set of QR codes is the structured append of ISO/IEC 18004: each code carries its
+position, the count and the parity byte of the whole file. `qr.PolicyQrSet`
+collects the codes in any order for the policy scanner; the other scanners do not
+use it. A code of another count or parity is refused and the set stays. The parts
+are joined only when all are read, and the joined bytes are checked against the
+parity; a wrong one drops the set. Only then does the file go to the filter that
+also reads a single code, and on to the import screen. The parity byte finds a mix
+of codes, not an attack: the signature is checked on the joined file as on any
+other. The set lives in the memory of the scanner screen and is neither saved nor
+logged.
 
 `local.setPolicy` takes `envelope` (the file as a string) and an optional
 `soKeySpki` (the SO key's SPKI DER in standard base64), which counts only while
@@ -356,6 +367,11 @@ temporary directory each time, and into the committed one only when
 Each run makes new keys, so all the files and the pinned hash change together,
 in both repositories.
 
+`qr-set/`, beside `jws-vector/`, holds `accepted-composite.jws` as the images of
+four QR codes. `PolicyQrSetImageWriter` writes them, and `PolicyQrImportTest` runs
+it in the same way, with `XKEY_POLICY_QR_SET_DIR`. When the vector is written
+again, the images must be too: a test compares them with the file.
+
 ## Transport defaults
 
 ### TCP over adb: off by default on both sides
@@ -459,4 +475,7 @@ payload are in `policy/`.
 - The verifier's tests cover the order of the checks, a good signature, a wrong
   key, a changed payload, a lower serial, an expired policy, a key rotation and
   the refusal of the format before the JWS. `PolicyQrSizeTest` covers the largest
-  file one QR code carries.
+  file one QR code carries. `PolicyQrSetTest` covers the rules of a set of codes,
+  and `PolicyQrImportTest` takes a composite-signed file from the images of its
+  codes to the applied policy. No gate proves that a real camera reads a dense
+  code: these tests decode drawn frames.
