@@ -14,11 +14,13 @@ import java.util.Base64
 object PolicyVectorWriter {
     const val SO_KEY = "so-key.spki.hex"
     const val ENVELOPE_SO_KEY = "envelope-so-key.spki.hex"
+    const val COMPOSITE_SO_KEY = "composite-so-key.spki.hex"
     const val ACCEPTED = "accepted.jws"
+    const val ACCEPTED_COMPOSITE = "accepted-composite.jws"
     const val CASES = "cases.json"
     const val SUMS = "SHA256SUMS"
 
-    /** The outcome of the accepted file in [CASES]; any other outcome is a [RefusalReason]'s name. */
+    /** The outcome of an accepted file in [CASES]; any other outcome is a [RefusalReason]'s name. */
     const val APPLIED = "APPLIED"
 
     /** The time to verify at, inside the validity of the golden payload. */
@@ -30,8 +32,13 @@ object PolicyVectorWriter {
     fun write(dir: File) {
         val soKey = PolicyTestSigner.p256()
         val envelopeKey = PolicyTestSigner.p256()
-        val files = sortedMapOf(SO_KEY to publicHex(soKey), ENVELOPE_SO_KEY to publicHex(envelopeKey))
-        val cases = cases(soKey, envelopeKey)
+        val compositeKey = PolicyTestSigner.composite()
+        val files = sortedMapOf(
+            SO_KEY to publicHex(soKey),
+            ENVELOPE_SO_KEY to publicHex(envelopeKey),
+            COMPOSITE_SO_KEY to publicHex(compositeKey),
+        )
+        val cases = cases(soKey, envelopeKey) + compositeCases(compositeKey)
         cases.associateTo(files) { it.file to it.bytes }
         files[CASES] = casesJson(cases).toByteArray(Charsets.UTF_8)
         files[SUMS] = files.entries.joinToString("") { (name, bytes) -> "${sha256(bytes)}  $name\n" }
@@ -68,6 +75,31 @@ object PolicyVectorWriter {
                 RefusalReason.BAD_FORMAT,
                 PolicyTestSigner.envelope(payload, envelopeKey),
                 ENVELOPE_SO_KEY,
+            ),
+        )
+    }
+
+    /** The files under a composite key: one with both signature parts good and one with each part altered. */
+    private fun compositeCases(key: KeyPair): List<Case> {
+        val accepted = PolicyTestSigner.sign(goldenPayload(), key)
+        val signature = accepted.lastIndexOf('.'.code.toByte()) + 1
+        fun altered(change: (ByteArray) -> ByteArray): ByteArray {
+            val value = Base64.getUrlDecoder().decode(accepted.copyOfRange(signature, accepted.size))
+            return accepted.copyOf(signature) + ascii(PolicyTestSigner.b64(change(value)))
+        }
+        return listOf(
+            Case(ACCEPTED_COMPOSITE, COMPOSITE_SO_KEY, APPLIED, accepted),
+            refused(
+                "refused-composite-ecdsa-part.jws",
+                RefusalReason.BAD_SIGNATURE,
+                altered(PolicyTestSigner::alterEcdsaPart),
+                COMPOSITE_SO_KEY,
+            ),
+            refused(
+                "refused-composite-ml-dsa-part.jws",
+                RefusalReason.BAD_SIGNATURE,
+                altered(PolicyTestSigner::alterMlDsaPart),
+                COMPOSITE_SO_KEY,
             ),
         )
     }
