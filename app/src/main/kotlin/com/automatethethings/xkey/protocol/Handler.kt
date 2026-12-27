@@ -6472,9 +6472,9 @@ class RequestHandler private constructor(
         // An anonymous or unpaired session cannot ask the owner to vouch for anything.
         requirePairedPeer("Co-signing")
 
-        val contentHash = params.optString("hash", "")
-        val hashAlgorithm = params.optString("hashAlgorithm", "SHA-256")
-        val keyId = params.optString("keyId", "")
+        val contentHash = params.getStringOrNull("hash").orEmpty()
+        val hashAlgorithm = params.getStringOrNull("hashAlgorithm") ?: "SHA-256"
+        val keyId = params.getStringOrNull("keyId").orEmpty()
 
         if (contentHash.isEmpty()) {
             return Response.error(request.id, ErrorCodes.INVALID_PARAMS, "Missing content hash")
@@ -6687,8 +6687,8 @@ class RequestHandler private constructor(
         val params = request.params
             ?: return Response.error(request.id, ErrorCodes.INVALID_PARAMS, "Missing params")
 
-        val signature = params.optString("signature", "")
-        val keyFingerprint = params.optString("keyFingerprint", "")
+        val signature = params.getStringOrNull("signature").orEmpty()
+        val keyFingerprint = params.getStringOrNull("keyFingerprint").orEmpty()
 
         if (signature.isEmpty() || keyFingerprint.isEmpty()) {
             return Response.error(request.id, ErrorCodes.INVALID_PARAMS, "Missing signature or fingerprint")
