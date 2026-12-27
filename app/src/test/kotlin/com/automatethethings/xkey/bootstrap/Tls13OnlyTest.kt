@@ -15,6 +15,7 @@
 package com.automatethethings.xkey.bootstrap
 
 import android.util.Log
+import com.automatethethings.xkey.bootstrap.TlsPolicy.narrowedToTls13
 import com.automatethethings.xkey.settings.BootstrapMethod
 import com.automatethethings.xkey.settings.BootstrapSettingsData
 import com.automatethethings.xkey.testing.releaseMocks
@@ -37,6 +38,7 @@ import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -53,6 +55,7 @@ import java.security.MessageDigest
 import java.security.SecureRandom
 import java.security.cert.CertificateException
 import java.security.cert.X509Certificate
+import java.time.Duration
 import java.util.Date
 import java.util.concurrent.atomic.AtomicInteger
 import javax.net.ssl.HandshakeCompletedListener
@@ -483,6 +486,69 @@ class Tls13OnlyTest {
         val modern = serve(leaf, "TLSv1.3")
         assertEquals(200, get(client, modern.port))
         assertEquals(1, modern.handshakes)
+    }
+
+    /** [specs] on a client a caller could supply: loopback names, trusting [leaf]. */
+    private fun supplied(leaf: TestCertificate, vararg specs: ConnectionSpec): OkHttpClient =
+        loopback(OkHttpClient.Builder().connectionSpecs(specs.toList()).build(), leaf)
+
+    @Test(timeout = 30_000)
+    fun aSuppliedClientThatAllowsTls12IsNarrowedOnTheDirectPath() {
+        val leaf = leaf()
+        val http = supplied(leaf, ConnectionSpec.MODERN_TLS)
+
+        val old = serve(leaf, "TLSv1.2")
+        assertThrows(DirectException::class.java) {
+            runBlocking { directClient(old.port, http).fetchWithMethod(BootstrapMethod.DIRECT) }
+        }
+        assertEquals(0, old.handshakes)
+        assertEquals(emptyList<String>(), old.requests)
+
+        val modern = serve(leaf, "TLSv1.3")
+        val result = runBlocking { directClient(modern.port, http).fetchWithMethod(BootstrapMethod.DIRECT) }
+        assertEquals(2, result.certificateCount)
+    }
+
+    @Test(timeout = 30_000)
+    fun aSuppliedClientThatAllowsTls12IsNarrowedInTheCaBundleFetcher() {
+        val leaf = leaf()
+        val fetcher = CABundleFetcher(supplied(leaf, ConnectionSpec.MODERN_TLS))
+
+        val old = serve(leaf, "TLSv1.2")
+        assertThrows(CABundleFetchException::class.java) {
+            runBlocking { fetcher.fetchBundle("https://$host:${old.port}") }
+        }
+        assertEquals(0, old.handshakes)
+        assertEquals(emptyList<String>(), old.requests)
+
+        val modern = serve(leaf, "TLSv1.3")
+        val result = runBlocking { fetcher.fetchBundle("https://$host:${modern.port}") }
+        assertEquals(2, result.certificates.size)
+    }
+
+    @Test
+    fun narrowingReplacesTheTlsSpecsAndKeepsTheRestOfTheClient() {
+        fun narrowed(vararg specs: ConnectionSpec) =
+            OkHttpClient.Builder().connectionSpecs(specs.toList()).build().narrowedToTls13().connectionSpecs
+
+        val tls13 = TlsPolicy.TLS_1_3_ONLY
+        val cleartext = ConnectionSpec.CLEARTEXT
+        assertEquals(listOf(tls13), narrowed(ConnectionSpec.MODERN_TLS))
+        assertEquals(listOf(tls13), narrowed(ConnectionSpec.MODERN_TLS, ConnectionSpec.COMPATIBLE_TLS))
+        assertEquals(listOf(tls13, cleartext), narrowed(ConnectionSpec.MODERN_TLS, cleartext))
+        assertEquals(listOf(cleartext), narrowed(cleartext))
+
+        val leaf = leaf()
+        val base = supplied(leaf, ConnectionSpec.MODERN_TLS).newBuilder()
+            .addInterceptor { it.proceed(it.request()) }
+            .readTimeout(Duration.ofMillis(1_234))
+            .build()
+        val result = base.narrowedToTls13()
+        assertEquals(base.interceptors, result.interceptors)
+        assertEquals(1_234, result.readTimeoutMillis)
+        assertSame(base.x509TrustManager, result.x509TrustManager)
+        assertSame(base.sslSocketFactory, result.sslSocketFactory)
+        assertSame(base.dns, result.dns)
     }
 
     @Test(timeout = 30_000)

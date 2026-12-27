@@ -15,6 +15,7 @@
 package com.automatethethings.xkey.bootstrap
 
 import android.util.Log
+import com.automatethethings.xkey.bootstrap.TlsPolicy.narrowedToTls13
 import com.automatethethings.xkey.bootstrap.TlsPolicy.tls13Only
 import com.automatethethings.xkey.ble.X25519
 import com.automatethethings.xkey.settings.BootstrapMethod
@@ -74,12 +75,16 @@ import javax.net.ssl.X509TrustManager
  * ```
  *
  * @property settings The bootstrap configuration.
- * @property httpClient Optional custom OkHttpClient instance.
+ * @param httpClient Optional custom OkHttpClient instance. Its TLS connections are
+ *   restricted to TLS 1.3 ([TlsPolicy]); the rest of it is used as supplied.
  */
 class BootstrapClient(
     private val settings: BootstrapSettingsData,
-    private val httpClient: OkHttpClient = defaultHttpClient(settings.timeoutSeconds)
+    httpClient: OkHttpClient = defaultHttpClient(settings.timeoutSeconds)
 ) {
+    /** Narrowed here, so that no path can use the client as it was supplied. */
+    private val httpClient: OkHttpClient = httpClient.narrowedToTls13()
+
     companion object {
         private const val TAG = "BootstrapClient"
         private const val BOOTSTRAP_PATH = "/v1/ca/bootstrap"
