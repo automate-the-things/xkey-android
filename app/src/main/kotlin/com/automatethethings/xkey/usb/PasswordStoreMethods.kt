@@ -28,7 +28,11 @@ import com.automatethethings.xkey.password.PasswordVaultCredential
 import com.automatethethings.xkey.password.SessionPasswordVault
 import com.automatethethings.xkey.password.VaultCredentialInvalidException
 import com.automatethethings.xkey.password.VaultCredentialRejectedException
+import com.automatethethings.xkey.password.VaultFactorNotFoundException
+import com.automatethethings.xkey.password.VaultKeyExistsException
+import com.automatethethings.xkey.password.VaultLastFactorException
 import com.automatethethings.xkey.password.VaultNotInitializedException
+import com.automatethethings.xkey.password.VaultRecoveryFactorException
 import com.automatethethings.xkey.password.VaultUnlockLockedOutException
 import com.automatethethings.xkey.protocol.ErrorCodes
 import com.automatethethings.xkey.protocol.Request
@@ -42,6 +46,7 @@ import java.time.DateTimeException
 import java.time.Instant
 import java.time.OffsetDateTime
 import java.time.ZoneOffset
+import java.util.Base64
 import java.util.UUID
 import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.cancellation.CancellationException
@@ -52,9 +57,10 @@ import kotlin.coroutines.cancellation.CancellationException
  *
  * Passwords are encrypted at rest by [PasswordRepository] with a Keystore key;
  * a plaintext password is decrypted only for a `PasswordGet` response, and a
- * listing never decrypts. Once [vault] has an enrolled factor, every method
- * that touches an entry answers [ErrorCodes.PASSWORD_STORE_LOCKED] until
- * `PasswordStoreUnlock` succeeds.
+ * listing never decrypts. [vault] is that of the desktop
+ * [onPeerAuthenticated] names. Before that, and while the vault has an
+ * enrolled factor and `PasswordStoreUnlock` has not succeeded, every method
+ * that touches an entry answers [ErrorCodes.PASSWORD_STORE_LOCKED].
  *
  * Every entry belongs to the tenant `PasswordAdd` names in `tenant_id`, the
  * default tenant `""` when it names none. `PasswordGet`, `PasswordList`,
@@ -137,6 +143,9 @@ class PasswordStoreMethods(
      */
     override fun routingContext(): CoroutineContext = SessionPasswordVault(vault)
 
+    /** Makes [vault] the vault of the desktop that proved [peerStaticKey]. */
+    override fun onPeerAuthenticated(peerStaticKey: ByteArray) = vault.bind(peerStaticKey)
+
     override suspend fun handle(request: Request): Response {
         return try {
             val params = request.params ?: JSONObject()
@@ -166,7 +175,15 @@ class PasswordStoreMethods(
         } catch (e: EntryTooLargeException) {
             Response.error(request.id, ErrorCodes.INTERNAL_ERROR, e.message ?: "entry does not fit the frame")
         } catch (e: VaultCredentialInvalidException) {
-            Response.error(request.id, ErrorCodes.INVALID_PARAMS, e.message ?: "invalid credential")
+            Response.error(request.id, ErrorCodes.VAULT_INVALID_CREDENTIAL, e.message ?: "invalid credential")
+        } catch (e: VaultFactorNotFoundException) {
+            Response.error(request.id, ErrorCodes.VAULT_FACTOR_NOT_FOUND, e.message ?: "factor not found")
+        } catch (e: VaultLastFactorException) {
+            Response.error(request.id, ErrorCodes.VAULT_LAST_FACTOR, e.message ?: "last factor")
+        } catch (e: VaultRecoveryFactorException) {
+            Response.error(request.id, ErrorCodes.VAULT_RECOVERY_FACTOR, e.message ?: "recovery factor")
+        } catch (e: VaultKeyExistsException) {
+            Response.error(request.id, ErrorCodes.VAULT_KEY_EXISTS, e.message ?: "key exists")
         } catch (e: NotFoundException) {
             Response.error(request.id, ErrorCodes.KEY_NOT_FOUND, e.message ?: "not found")
         } catch (e: VaultNotInitializedException) {
@@ -305,8 +322,49 @@ class PasswordStoreMethods(
     // -------------------------------------------------------------------------
 
     private suspend fun unlock(params: JSONObject?): JSONObject {
-        vault.unlock(PasswordVaultCredential.fromJson(params, enrolling = false))
+        val credential = unlockCredential(params)
+        try {
+            vault.unlock(credential)
+        } finally {
+            credential.zero()
+        }
         return JSONObject()
+    }
+
+    /**
+     * The credential of an unlock body. A body that lacks a field, or has one
+     * of the wrong type, is malformed; one that is whole and names a factor or
+     * holds a secret no vault takes is an invalid credential.
+     */
+    private fun unlockCredential(params: JSONObject?): PasswordVaultCredential {
+        // Named to the vault, which refuses it as the recovery factor.
+        if (params?.opt("factor") == PasswordVaultCredential.FACTOR_RECOVERY) {
+            return PasswordVaultCredential.Key(PasswordVaultCredential.FACTOR_RECOVERY, keyFingerprint = null, secret = null)
+        }
+        return try {
+            PasswordVaultCredential.fromJson(params, enrolling = false)
+        } catch (e: VaultCredentialInvalidException) {
+            if (params != null && isWholeUnlockBody(params)) throw e
+            throw InvalidParamsException(e.message ?: "invalid credential")
+        }
+    }
+
+    /**
+     * Whether [params] has every field its factor's unlock body needs, each of
+     * its type, and an optional field either not at all or of its type too.
+     */
+    private fun isWholeUnlockBody(params: JSONObject): Boolean {
+        fun isText(name: String) = (params.opt(name) as? String).orEmpty().isNotEmpty()
+        fun isBase64(name: String) = (params.opt(name) as? String)
+            ?.let { runCatching { Base64.getDecoder().decode(it).fill(0) }.isSuccess } ?: false
+        fun isBytes(name: String) = isText(name) && isBase64(name)
+        return when (params.opt("factor")) {
+            PasswordVaultCredential.FACTOR_PASSPHRASE -> isText("passphrase")
+            PasswordVaultCredential.FACTOR_PASSKEY -> isBytes("credential_id") && isBytes("secret") &&
+                (params.isNull("prf_salt") || isBase64("prf_salt"))
+            in PasswordVaultCredential.KEY_FACTORS -> isText("key_fingerprint") && isBytes("secret")
+            else -> isText("factor")
+        }
     }
 
     private suspend fun lock(): JSONObject {
