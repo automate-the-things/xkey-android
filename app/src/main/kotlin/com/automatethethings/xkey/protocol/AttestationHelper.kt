@@ -102,8 +102,9 @@ class AttestationHelper internal constructor(
      * A desktop with no completed ceremony in its current pairing is asked
      * nothing; it is complete when both stores hold the certificate it issued.
      * A quote that verifies is recorded as the desktop's check; one that does
-     * not removes an earlier check. No answer, and an error answer, change
-     * nothing stored. Cancellation is passed on.
+     * not is recorded as a rejection, which replaces an earlier check. No
+     * answer, and an error answer, change nothing stored. Cancellation is
+     * passed on.
      */
     suspend fun checkDesktop(publicKeyHex: String, requester: EnrollmentRequester): AttestationResult {
         val paired: PairedDeviceRepository
@@ -142,7 +143,7 @@ class AttestationHelper internal constructor(
                 Log.w(TAG, "The desktop's quote is rejected: ${quote.detail}")
                 record(AttestationResult.NotVerified(R.string.desktop_check_quote_rejected, quote.detail)) {
                     enrolled.recordCheck(publicKeyHex, known.iak.raw, known.iakCertificate, known.pairing) {
-                        paired.clearDeviceAttestation(publicKeyHex, known.pairing)
+                        paired.clearDeviceAttestation(publicKeyHex, known.pairing, quote.detail)
                     }
                 }
             }

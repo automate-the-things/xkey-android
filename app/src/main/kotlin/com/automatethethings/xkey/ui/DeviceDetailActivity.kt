@@ -1304,8 +1304,11 @@ class DeviceDetailActivity : AppCompatActivity() {
                 DesktopTrustLabel.VERIFIED_BY_THIS_PHONE ->
                     getString(R.string.desktop_trust_verified_by_this_phone)
                 DesktopTrustLabel.CERTIFICATE_EXPIRED -> getString(R.string.desktop_trust_certificate_expired)
-                DesktopTrustLabel.NOT_VERIFIED ->
+                DesktopTrustLabel.NOT_VERIFIED -> if (d.hasRejectedCheck) {
+                    getString(R.string.desktop_check_quote_rejected, d.lastRejectedCheckReason.orEmpty())
+                } else {
                     d.idevidTrustLevel?.uppercase() ?: getString(R.string.device_na)
+                }
             }
             idevidFingerprintText.text = d.idevidCertificateDER?.let { computeFingerprint(it) }
                 ?: getString(R.string.device_na)

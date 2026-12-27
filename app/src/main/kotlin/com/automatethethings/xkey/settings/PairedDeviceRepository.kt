@@ -67,8 +67,14 @@ data class PairedDeviceData(
     val idevidVerifiedAt: Long? = null,              // When IDevID was verified
     val idevidTrustLevel: String? = null,            // "android-ca", "external-ca", "untrusted"
     val idevidSubjectDN: String? = null,             // Certificate subject DN
-    val idevidNotAfter: Long? = null                 // Certificate expiry timestamp
+    val idevidNotAfter: Long? = null,                // Certificate expiry timestamp
+    // The last check this phone rejected, until a later quote verifies
+    val lastRejectedCheckTime: Long? = null,
+    val lastRejectedCheckReason: String? = null
 ) {
+    /** Returns true if the desktop's last answered check did not verify. */
+    val hasRejectedCheck: Boolean get() = lastRejectedCheckTime != null
+
     /**
      * Returns true if this device has a verified IDevID certificate.
      */
@@ -115,6 +121,8 @@ data class PairedDeviceData(
             idevidTrustLevel?.let { put("idevidTrustLevel", it) }
             idevidSubjectDN?.let { put("idevidSubjectDN", it) }
             idevidNotAfter?.let { put("idevidNotAfter", it) }
+            lastRejectedCheckTime?.let { put("lastRejectedCheckTime", it) }
+            lastRejectedCheckReason?.let { put("lastRejectedCheckReason", it) }
         }
     }
 
@@ -154,6 +162,8 @@ data class PairedDeviceData(
         if (idevidTrustLevel != other.idevidTrustLevel) return false
         if (idevidSubjectDN != other.idevidSubjectDN) return false
         if (idevidNotAfter != other.idevidNotAfter) return false
+        if (lastRejectedCheckTime != other.lastRejectedCheckTime) return false
+        if (lastRejectedCheckReason != other.lastRejectedCheckReason) return false
 
         return true
     }
@@ -182,6 +192,8 @@ data class PairedDeviceData(
         result = 31 * result + (idevidTrustLevel?.hashCode() ?: 0)
         result = 31 * result + (idevidSubjectDN?.hashCode() ?: 0)
         result = 31 * result + (idevidNotAfter?.hashCode() ?: 0)
+        result = 31 * result + (lastRejectedCheckTime?.hashCode() ?: 0)
+        result = 31 * result + (lastRejectedCheckReason?.hashCode() ?: 0)
         return result
     }
 
@@ -190,12 +202,16 @@ data class PairedDeviceData(
          * The rule a stored check was recorded under. Version 1: the phone
          * itself verified something the desktop cannot make up. A record with
          * no version, or an older one, may hold what a desktop only said about
-         * itself, so [fromJson] drops its check.
+         * itself, so [fromJson] drops its check. A rejection stays: it never
+         * makes a desktop look better than it is.
          */
         const val CURRENT_ATTESTATION_VERSION = 1
 
         /** The version of a record that holds no check, or one from before checks had a version. */
         const val NO_ATTESTATION_VERSION = 0
+
+        /** The longest stored reason of a rejected check, in characters: it can hold text from the desktop. */
+        const val REJECTED_REASON_LIMIT = 200
 
         fun fromJson(obj: JSONObject): PairedDeviceData {
             // Parse IDevID certificate chain if present
@@ -240,7 +256,9 @@ data class PairedDeviceData(
                 idevidVerifiedAt = if (obj.has("idevidVerifiedAt")) obj.getLong("idevidVerifiedAt") else null,
                 idevidTrustLevel = obj.getStringOrNull("idevidTrustLevel"),
                 idevidSubjectDN = obj.getStringOrNull("idevidSubjectDN"),
-                idevidNotAfter = if (obj.has("idevidNotAfter")) obj.getLong("idevidNotAfter") else null
+                idevidNotAfter = if (obj.has("idevidNotAfter")) obj.getLong("idevidNotAfter") else null,
+                lastRejectedCheckTime = if (obj.has("lastRejectedCheckTime")) obj.getLong("lastRejectedCheckTime") else null,
+                lastRejectedCheckReason = obj.getStringOrNull("lastRejectedCheckReason")
             )
         }
     }
@@ -460,31 +478,42 @@ class PairedDeviceRepository internal constructor(private val prefs: SharedPrefe
     ): Boolean = updateInPairing(publicKeyHex, pairing, undoFailedWrite = true) { it.withVerifiedQuote(verifiedAt) }
 
     /**
-     * Removes the recorded check of a desktop whose quote did not verify, under
-     * the same guard as [updateDeviceAttestation]. Returns whether [pairing] is
-     * still the current one, so that the record now holds no check.
+     * Removes the recorded check of a desktop whose quote did not verify and
+     * records the rejection in its place: [rejectedAt], and [reason] up to
+     * [PairedDeviceData.REJECTED_REASON_LIMIT] characters. The guard is that of
+     * [updateDeviceAttestation]. Returns whether [pairing] is still the current
+     * one, so that the record now holds the rejection.
      *
      * @throws IOException if the write did not reach disk. The check does not
      *   come back in this process: it is known to be refuted.
      */
-    fun clearDeviceAttestation(publicKeyHex: String, pairing: Long): Boolean =
+    fun clearDeviceAttestation(
+        publicKeyHex: String,
+        pairing: Long,
+        reason: String,
+        rejectedAt: Long = System.currentTimeMillis()
+    ): Boolean =
         updateInPairing(publicKeyHex, pairing, undoFailedWrite = false) {
             it.copy(
                 lastAttestationTime = null,
                 bootHashHex = null,
                 bootStateVerified = false,
                 securityLevel = null,
-                attestationVersion = PairedDeviceData.NO_ATTESTATION_VERSION
+                attestationVersion = PairedDeviceData.NO_ATTESTATION_VERSION,
+                lastRejectedCheckTime = rejectedAt,
+                lastRejectedCheckReason = reason.take(PairedDeviceData.REJECTED_REASON_LIMIT)
             )
         }
 
-    /** The record with the check of a quote this phone verified at [at]. */
+    /** The record with the check of a quote this phone verified at [at], which ends an earlier rejection. */
     private fun PairedDeviceData.withVerifiedQuote(at: Long) = copy(
         lastAttestationTime = at,
         bootHashHex = null,
         bootStateVerified = false,
         securityLevel = SECURITY_LEVEL_TPM,
-        attestationVersion = PairedDeviceData.CURRENT_ATTESTATION_VERSION
+        attestationVersion = PairedDeviceData.CURRENT_ATTESTATION_VERSION,
+        lastRejectedCheckTime = null,
+        lastRejectedCheckReason = null
     )
 
     /**
@@ -543,8 +572,8 @@ class PairedDeviceRepository internal constructor(private val prefs: SharedPrefe
      * @param quoteVerifiedAt When this phone verified the TPM quote of the
      *   ceremony the certificate comes from. Set, it is recorded as the
      *   desktop's check, with no boot hash and no verified boot state: the
-     *   phone has nothing to compare the quoted PCR values with. Null leaves
-     *   the recorded check as it is.
+     *   phone has nothing to compare the quoted PCR values with. It ends an
+     *   earlier rejection. Null leaves the recorded check or rejection as it is.
      */
     fun updateDeviceIDevID(
         publicKeyHex: String,

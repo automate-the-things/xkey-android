@@ -263,12 +263,16 @@ class DesktopTrustScreensTest {
     private fun isOutcome(text: String) =
         text == notEnrolled || listOf(verifiedAt, rejected, failed).any { text.startsWith(it) }
 
-    /** The one outcome on the screen, which nothing beside it calls verified, successful or completed. */
+    /**
+     * The one outcome on the screen, which nothing beside it calls verified,
+     * successful or completed. The trust level row repeats a rejection.
+     */
     private fun outcomeWithoutSuccess(texts: List<String>): String {
-        val outcome = texts.single(::isOutcome)
+        val outcome = texts.filter(::isOutcome).distinct().single()
+        val notVerified = setOf(outcome, context.getString(R.string.device_idevid_not_verified))
         assertTrue(
             "nothing says verified, successful or completed; shown: $texts",
-            (texts - outcome - context.getString(R.string.device_idevid_not_verified))
+            texts.filterNot { it in notVerified }
                 .none { Regex("\\bverified|succe|completed", RegexOption.IGNORE_CASE).containsMatchIn(it) }
         )
         assertFalse("shown: $texts", outcome.startsWith(verifiedAt))
@@ -389,6 +393,31 @@ class DesktopTrustScreensTest {
         assertFalse("shown: $texts", context.getString(R.string.device_attest_status_current) in texts)
         assertNull(desktop.stored.lastAttestationTime)
         verify(exactly = 1) { anyConstructed<BleClient>().disconnect() }
+    }
+
+    /** The phone's own stores are all a new screen has, also after the app was closed. */
+    @Test
+    fun `a rejected check is still shown when the screens are opened again, until a check verifies`() {
+        val desktop = enrolledDesktop()
+        var from = EnrolledDesktop.otherTpm
+        openedSession { request -> jsonResult(desktop.quoteFor(request.getJSONObject("params"), from = from)) }
+        val outcome = outcomeWithoutSuccess(textsAfterReattest(service = null))
+        assertTrue(outcome, outcome.startsWith(rejected) && outcome.length > rejected.length)
+
+        onDetail { texts ->
+            assertEquals(outcome, outcomeWithoutSuccess(texts))
+            assertTrue("the badge; shown: $texts", context.getString(R.string.device_idevid_not_verified) in texts)
+            assertTrue("the certificate rows stay; shown: $texts", texts.any { it.startsWith("CN=") })
+        }
+        onList { list -> assertNotVerified(list) }
+
+        from = desktop.tpm
+        textsAfterReattest(service = null)
+
+        onDetail { texts ->
+            assertEquals("the badge and the trust level row; shown: $texts", 2, texts.count { it == verified })
+            assertTrue("shown: $texts", texts.none(::isOutcome))
+        }
     }
 
     @Test

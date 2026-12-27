@@ -120,6 +120,7 @@ class AttestationHelperTest {
         assertEquals("tpm", stored.securityLevel)
         assertFalse(stored.bootStateVerified)
         assertNull(stored.bootHashHex)
+        assertFalse(stored.hasRejectedCheck)
         assertNull("the paired record is the one that holds the check", desktop.record.lastVerifiedAt)
     }
 
@@ -150,6 +151,7 @@ class AttestationHelperTest {
             val (reason, answer) = case
             desktop.enroll()
             desktop.recordCheck()
+            val before = System.currentTimeMillis()
 
             val result = check { desktop.answer(it) }
 
@@ -159,8 +161,24 @@ class AttestationHelperTest {
             assertTrue("$what: ${result.detail}", result.detail!!.contains(reason))
             assertNull("$what leaves no check", desktop.stored.lastAttestationTime)
             assertNull(what, desktop.stored.securityLevel)
+            assertEquals("$what is stored as the reason", result.detail, desktop.stored.lastRejectedCheckReason)
+            val rejectedAt = requireNotNull(desktop.stored.lastRejectedCheckTime) { "$what: no time stored" }
+            assertTrue("$what: rejected at $rejectedAt", rejectedAt in before..System.currentTimeMillis())
             assertNull("$what does not count as a verification", desktop.record.lastVerifiedAt)
         }
+    }
+
+    @Test
+    fun `a check that verifies after a rejected one leaves no rejection`() {
+        desktop.enroll()
+        check { desktop.quoteFor(it, from = EnrolledDesktop.otherTpm) }
+        assertTrue(desktop.stored.hasRejectedCheck)
+
+        val at = (check() as AttestationResult.Verified).verifiedAt
+
+        assertFalse(desktop.stored.hasRejectedCheck)
+        assertNull(desktop.stored.lastRejectedCheckReason)
+        assertEquals(at, desktop.stored.lastAttestationTime)
     }
 
     @Test
@@ -504,7 +522,7 @@ class AttestationHelperTest {
         desktop.enroll()
         val paired = spyk(desktop.paired) {
             every { updateDeviceAttestation(any(), any(), any()) } throws IllegalStateException("disk full")
-            every { clearDeviceAttestation(any(), any()) } throws IllegalStateException("disk full")
+            every { clearDeviceAttestation(any(), any(), any(), any()) } throws IllegalStateException("disk full")
         }
 
         listOf(desktop.tpm, EnrolledDesktop.otherTpm).forEach { tpm ->
