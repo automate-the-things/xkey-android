@@ -430,7 +430,7 @@ class EnterprisePolicyStore(
             ByteBuffer.allocate(HEADER_BYTES).putLong(generation).putLong(serial).array()
 
         /** The largest pin (an SPKI DER) a record holds; [PolicyFile.MAX_BYTES] limits the policy file. */
-        private const val MAX_PIN_BYTES = 1024
+        private const val MAX_PIN_BYTES = SoKeyPin.MAX_KEY_BYTES
 
         /** Starts every record and is the AAD of its seal: format version 1. */
         private val MAGIC = "XEP1".toByteArray(Charsets.US_ASCII)
