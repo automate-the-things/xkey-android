@@ -372,7 +372,9 @@ class EnrolledDeviceRepository internal constructor(private val prefs: SharedPre
     }
 
     /**
-     * Get an enrolled device by its public key hex.
+     * Get an enrolled device by its public key hex. A store that cannot be
+     * read, or whose list does not decode, throws, so null always means "not
+     * enrolled".
      */
     fun getDeviceByPublicKey(publicKeyHex: String): EnrolledDevice? {
         return getAllDevices().find { sameKey(it.publicKeyHex, publicKeyHex) }
@@ -410,7 +412,7 @@ class EnrolledDeviceRepository internal constructor(private val prefs: SharedPre
         verifiedAt: Long?,
         record: () -> Boolean
     ): Boolean = synchronized(storeLock) {
-        val device = requireReadable(publicKeyHex)
+        val device = getDeviceByPublicKey(publicKeyHex)
         val unchanged = device != null &&
             device.enrolledInPairing == pairing &&
             device.iakPublicArea.contentEquals(iakPublicArea)
@@ -512,19 +514,15 @@ class EnrolledDeviceRepository internal constructor(private val prefs: SharedPre
 
     /**
      * Every refusal on record, newest attempt per device. A store that cannot
-     * be read throws: a write must never take it for an empty one and erase
-     * what it holds. A screen uses [readRefusals].
+     * be read, or whose list does not decode, throws: a write must never take
+     * it for an empty one and erase what it holds. A screen uses [readRefusals].
      */
     fun getAllRefusals(): List<EnrollmentRefusalRecord> {
         val jsonStr = prefs.getString(KEY_REFUSALS, null) ?: return emptyList()
-        return try {
-            val arr = JSONArray(jsonStr)
-            (0 until arr.length())
-                .mapNotNull { EnrollmentRefusalRecord.fromJson(arr.getJSONObject(it)) }
-                .lastPerKey { it.deviceId }
-        } catch (e: Exception) {
-            emptyList()
-        }
+        val arr = JSONArray(jsonStr)
+        return (0 until arr.length())
+            .mapNotNull { EnrollmentRefusalRecord.fromJson(arr.getJSONObject(it)) }
+            .lastPerKey { it.deviceId }
     }
 
     /** [getAllRefusals] for a screen: it never throws, and an unreadable store is not an empty one. */
@@ -535,30 +533,12 @@ class EnrolledDeviceRepository internal constructor(private val prefs: SharedPre
     }
 
     /**
-     * Get all enrolled devices. A store that cannot be read throws, as in
-     * [getAllRefusals].
+     * Get all enrolled devices. A store that cannot be read, or whose list
+     * does not decode, throws, as in [getAllRefusals].
      */
     fun getAllDevices(): List<EnrolledDevice> {
         val jsonStr = prefs.getString(KEY_DEVICES, null) ?: return emptyList()
-        return try {
-            parseDevices(jsonStr)
-        } catch (e: Exception) {
-            emptyList()
-        }
-    }
-
-    /**
-     * The enrolled device with [publicKeyHex], or null when none is enrolled.
-     * Unlike [getDeviceByPublicKey] it also throws when the stored list does
-     * not parse, so null always means "not enrolled".
-     */
-    internal fun requireReadable(publicKeyHex: String): EnrolledDevice? =
-        prefs.getString(KEY_DEVICES, null)
-            ?.let(::parseDevices)
-            ?.find { sameKey(it.publicKeyHex, publicKeyHex) }
-
-    private fun parseDevices(json: String): List<EnrolledDevice> {
-        val arr = JSONArray(json)
+        val arr = JSONArray(jsonStr)
         return (0 until arr.length())
             .map { EnrolledDevice.fromJson(arr.getJSONObject(it)) }
             .lastPerKey { it.deviceId }

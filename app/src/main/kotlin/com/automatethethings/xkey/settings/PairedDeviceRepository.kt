@@ -281,8 +281,9 @@ class PairedDeviceRepository internal constructor(private val prefs: SharedPrefe
     /**
      * The one read of a single device: [DeviceLookup.Paired],
      * [DeviceLookup.NotPaired], or [DeviceLookup.Unreadable] when the
-     * encrypted prefs cannot be read (the keystore is unavailable). A security
-     * decision treats Unreadable as a refusal, never as an absent record.
+     * encrypted prefs cannot be read (the keystore is unavailable) or the
+     * stored list does not decode. A security decision treats Unreadable as a
+     * refusal, never as an absent record.
      */
     fun lookupDevice(publicKeyHex: String): DeviceLookup {
         val devices = try {
@@ -380,23 +381,23 @@ class PairedDeviceRepository internal constructor(private val prefs: SharedPrefe
 
     /**
      * The stored devices for a read-modify-write. Unlike [getAllDevices], a
-     * store that cannot be read throws: an update must never take an
-     * unreadable store for an empty one and write that back over every
-     * pairing.
+     * store that cannot be read, or whose list does not decode, throws: an
+     * update must never take an unreadable store for an empty one and write
+     * that back over every pairing.
      */
     private fun storedDevices(): List<PairedDeviceData> = synchronized(storeLock) {
         val jsonStr = prefs.getString(KEY_DEVICES, null) ?: return@synchronized emptyList()
-        try {
-            val arr = JSONArray(jsonStr)
-            (0 until arr.length()).map { PairedDeviceData.fromJson(arr.getJSONObject(it)) }
-        } catch (e: Exception) {
-            emptyList()
-        }
+        val arr = JSONArray(jsonStr)
+        (0 until arr.length()).map { PairedDeviceData.fromJson(arr.getJSONObject(it)) }
     }
 
+    /**
+     * Forgets every desktop. It also resets a store whose device list does not
+     * decode; the pairing numbers then still name the desktops to revoke.
+     */
     fun clear() {
         val removed = synchronized(storeLock) {
-            val removed = storedDevices().map { it.publicKeyHex }
+            val removed = (getAllDevices().map { it.publicKeyHex } + readPairings().keys).distinct()
             prefs.edit()
                 .remove(KEY_DEVICES)
                 .remove(KEY_PAIRINGS)

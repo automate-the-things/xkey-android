@@ -168,7 +168,7 @@ class AttestationHelper internal constructor(
             ?: return Basis.None(R.string.desktop_check_not_paired)
         if (serverConfigured()) return Basis.None(R.string.desktop_check_server_configured)
 
-        val device = enrolled.requireReadable(publicKeyHex)
+        val device = enrolled.getDeviceByPublicKey(publicKeyHex)
             ?: return Basis.None(R.string.desktop_check_not_enrolled)
         val area = device.iakPublicArea ?: return Basis.None(R.string.desktop_check_no_public_area)
         if (device.enrolledInPairing != pairing) return Basis.None(R.string.desktop_check_not_enrolled)
