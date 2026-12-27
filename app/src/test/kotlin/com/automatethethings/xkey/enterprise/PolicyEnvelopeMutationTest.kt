@@ -52,6 +52,7 @@ class PolicyEnvelopeMutationTest {
         managedPin = null,
         offeredKey = null,
         storedSerial = null,
+        storedOrgId = null,
         now = now,
     )
 

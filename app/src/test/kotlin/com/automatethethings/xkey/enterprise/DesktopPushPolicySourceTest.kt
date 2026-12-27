@@ -120,7 +120,7 @@ class DesktopPushPolicySourceTest {
     fun refusesEachBadEnvelopeAndChangesNothing() {
         val file = newFile("p")
         val store = store(file)
-        val source = DesktopPushPolicySource(store)
+        val source = DesktopPushPolicySource(store, PolicyIntake.of(store, sink))
         assertTrue(source.push(sign(payload(5), soKey)) is PushResult.Applied)
         val before = file.readBytes()
         val effective = store.effectivePolicy.value
@@ -128,6 +128,7 @@ class DesktopPushPolicySourceTest {
         val cases = listOf(
             sign(payload(6), otherKey) to RefusalReason.WRONG_KEY,
             tampered(payload(7), payload(6), soKey) to RefusalReason.BAD_SIGNATURE,
+            sign(payload(6, orgId = "example.net"), soKey) to RefusalReason.WRONG_ORG,
             sign(payload(5), soKey) to RefusalReason.LOW_SERIAL,
             sign(payload(4), soKey) to RefusalReason.LOW_SERIAL,
             sign(payload(6, expires = "2026-05-01T00:00:00Z"), soKey) to RefusalReason.EXPIRED,
@@ -135,7 +136,9 @@ class DesktopPushPolicySourceTest {
             "{\"payload\":".toByteArray(Charsets.UTF_8) to RefusalReason.BAD_FORMAT,
         )
         for ((bytes, reason) in cases) {
+            sink.events.clear()
             assertEquals(reason.name, PushResult.Refused(reason), source.push(bytes))
+            assertEquals(listOf("refused reason=$reason source=DESKTOP_PUSH origin=$peer"), sink.events)
             assertEquals(reason.name, effective, store.effectivePolicy.value)
             assertArrayEquals(reason.name, before, file.readBytes())
         }
