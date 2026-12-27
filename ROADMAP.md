@@ -84,7 +84,10 @@ None.
 
 ## Later
 
+- **phone-format-algorithms** — Signatures on photos and files and the phone's certificates become composite, and files for a contact are sealed by HPKE in the hybrid form — [#758](../../issues/758) — blocked: waits for the composite certificates of go-xkms, [go-xkms issue 3946](https://github.com/automate-the-things/go-xkms/issues/3946)
 - **public-surface-stability** — Every public surface listed with its version and guarded — [#726](../../issues/726) — blocked: waits for go-xkey's row of the same name, [go-xkey issue 315](https://github.com/automate-the-things/go-xkey/issues/315)
+- **phone-vault-read** — A paired desktop reads one named entry of the phone's own vault: the phone asks each time, or not at all for an entry its user marked for that desktop — [#759](../../issues/759) — blocked: builds on password-vault-rpcs
+- **vault-factor-rule** — An organization can require that a vault on the phone opens only with a key used with its PIN — [#760](../../issues/760) — blocked: builds on password-vault-rpcs
 - **usb-live-run** — A live AOA run on a dedicated test phone — [#444](../../issues/444) — blocked: waits for the probe's USB mode, [go-xkey issue 122](https://github.com/automate-the-things/go-xkey/issues/122)
 - **oidc-phone-passkey** — Documentation for signing in at an identity provider with the phone's passkey — [#453](../../issues/453) — blocked: ships with oidc-phone-dpop-key
 - **oidc-phone-gated-refresh** — The desktop's refresh token wrapped to a phone key, and unwrapped after the user approves — [#454](../../issues/454) — blocked: optional, built only on demand

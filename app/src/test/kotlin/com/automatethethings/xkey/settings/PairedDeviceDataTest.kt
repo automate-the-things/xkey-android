@@ -75,6 +75,7 @@ class PairedDeviceDataTest {
         bootHashHex = "deadbeef",
         bootStateVerified = true,
         securityLevel = "strongbox",
+        attestationVersion = PairedDeviceData.CURRENT_ATTESTATION_VERSION,
         deviceFingerprint = "fp-sha256",
         requireAttestationForKeyUse = true,
         requireAttestationForKeyAttestation = false,
@@ -221,12 +222,22 @@ class PairedDeviceDataTest {
         assertTrue(restored.bootStateVerified)
     }
 
-    /** [full] with none of the four fields a check records. */
+    /** A writer that forgets the version loses its check instead of having it taken for a current one. */
+    @Test
+    fun `a record built without a version counts as unversioned`() {
+        val built = minimal().copy(lastAttestationTime = 1_700_000_100_000L, securityLevel = "tpm")
+
+        assertEquals(PairedDeviceData.NO_ATTESTATION_VERSION, built.attestationVersion)
+        assertEquals(minimal(), PairedDeviceData.fromJson(built.toJson()))
+    }
+
+    /** [full] with none of the fields a check records. */
     private fun withoutCheck() = full().copy(
         lastAttestationTime = null,
         bootHashHex = null,
         bootStateVerified = false,
-        securityLevel = null
+        securityLevel = null,
+        attestationVersion = PairedDeviceData.NO_ATTESTATION_VERSION
     )
 
     @Test
@@ -329,8 +340,8 @@ class PairedDeviceDataTest {
         assertNotEquals(base, base.copy(pairedAt = 1L))
         assertNotEquals(base, base.copy(bleAddress = "AA:BB"))
         assertNotEquals(base, base.copy(bootStateVerified = true))
-        assertNotEquals(base, base.copy(attestationVersion = 0))
-        assertNotEquals(base.hashCode(), base.copy(attestationVersion = 0).hashCode())
+        assertNotEquals(base, base.copy(attestationVersion = 1))
+        assertNotEquals(base.hashCode(), base.copy(attestationVersion = 1).hashCode())
         assertNotEquals(base, base.copy(connectionCount = 1L))
         assertNotEquals(base, base.copy(attestationGracePeriodMinutes = 6))
         assertNotEquals(base, base.copy(idevidSubjectDN = "CN=x"))

@@ -1,5 +1,5 @@
-# Release on push (#647): every push to main whose CI run ends green gets an
-# -alpha tag and a signed pre-release.
+# Release on push (#647): every push of code to main whose CI run ends green
+# gets an -alpha tag and a signed pre-release.
 #
 # Each run reconciles all of main; it does not tag only the commit whose CI
 # run started it. The job's concurrency group keeps one run going and one
@@ -26,6 +26,12 @@
 #      that has no v* tag yet, and dispatches release.yml on each new tag.
 #      With no v* tag on main yet, only the commit whose CI run started this
 #      run is tagged.
+#      A commit that changes documentation only (DOCS_ONLY_PATTERN of ci.yml)
+#      gets no tag: its CI run skips the build and the tests, so it proves
+#      nothing about the code below it. One exception: code that reached main in
+#      one push with later documentation commits has no CI run of its own. The
+#      first commit after it that has a push run is tagged, if that run is
+#      green.
 # A dispatch that fails leaves its tag awaiting publication and fails the run;
 # the next run dispatches it again (step 2) without moving the tag.
 #
@@ -295,6 +301,64 @@ jobs:
             ! git show-ref --verify --quiet "refs/tags/$tag"
           }
 
+          # CI skips the build and the tests of a push that changes
+          # documentation only, so such a run is green on failed code too.
+          DOCS_ONLY_PATTERN='(\.md$|^docs/)'   # as in ci.yml
+
+          # Is every file commit $1 changes documentation? No parent, an
+          # unreadable or an empty diff is no.
+          docs_only() {
+            local files rc=0
+            files=$(git diff --name-only --no-renames "$1^1" "$1" 2>/dev/null) || return 1
+            [[ -n "$files" ]] || return 1
+            grep -qvE "$DOCS_ONLY_PATTERN" <<< "$files" || rc=$?
+            [[ "$rc" == 1 ]]
+          }
+
+          # Does commit $1 have a CI push run on main, whatever its state? A
+          # failed query ends the script: it is never "no run".
+          declare -A has_run=()
+          has_push_run() {
+            local runs run_sha event branch
+            if [[ -n "${green[$1]:-}" ]]; then
+              return 0
+            fi
+            if [[ -z "${has_run[$1]:-}" ]]; then
+              if ! runs=$(gh api "$api/actions/workflows/ci.yml/runs?head_sha=$1&branch=main&event=push&per_page=100" \
+                --jq '.workflow_runs[] | "\(.head_sha) \(.event) \(.head_branch)"'); then
+                echo "Could not list the CI push runs of $1" >&2
+                exit 1
+              fi
+              has_run[$1]=no
+              while read -r run_sha event branch; do
+                if [[ "$run_sha" == "$1" && "$event" == push && "$branch" == main ]]; then
+                  has_run[$1]=yes
+                fi
+              done <<< "$runs"
+            fi
+            [[ "${has_run[$1]}" == yes ]]
+          }
+
+          # Did the run of documentation commit $1 test code that no earlier run
+          # covers? Walks back over documentation to the nearest commit that is
+          # code or has a tag. Yes only for code, when neither it nor any commit
+          # between has a push run: they all reached main in one push.
+          first_run_of_code() {
+            local sha=$1 between=()
+            while docs_only "$sha"; do
+              sha=$(git rev-parse --verify "$sha^1") || exit 1
+              if [[ -n "${tag_of[$sha]:-}" || -n "${green[$sha]:-}" ]]; then
+                return 1
+              fi
+              between+=("$sha")
+            done
+            for sha in "${between[@]}"; do
+              if has_push_run "$sha"; then
+                return 1
+              fi
+            done
+          }
+
           tagged=0 nearest="" passed_newest=""
           if [[ -z "$newest" ]]; then
             passed_newest=1
@@ -311,6 +375,10 @@ jobs:
               continue
             fi
             if [[ -z "${green[$sha]:-}" ]]; then
+              continue
+            fi
+            if docs_only "$sha" && ! first_run_of_code "$sha"; then
+              echo "Commit $sha changes documentation only; it gets no tag"
               continue
             fi
             if [[ -n "$passed_newest" ]]; then

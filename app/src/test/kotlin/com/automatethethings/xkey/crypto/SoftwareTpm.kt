@@ -127,6 +127,11 @@ class SoftwareTpm(
     )
     val iak: TpmPublicArea = TpmPublicArea.parse(iakPublicArea)
 
+    /** A certificate for the IAK, as a phone issues at the end of a ceremony. */
+    val iakCertificate: X509Certificate by lazy {
+        certificate("CN=Software Phone CA", "CN=Software TPM IAK", iakKeys.public, rootKeys.private)
+    }
+
     val idevidKeys: KeyPair = TpmTestStructures.generateRsaKeyPair()
     val idevidPublicArea: ByteArray = TpmTestStructures.rsaPublicArea(
         idevidKeys.public as RSAPublicKey, TpmTestStructures.IDEVID_ATTRIBUTES, scheme = TpmAlg.RSASSA

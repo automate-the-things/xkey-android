@@ -28,16 +28,18 @@ import androidx.test.core.app.ApplicationProvider
 import com.automatethethings.xkey.R
 import com.automatethethings.xkey.audit.AuditLogger
 import com.automatethethings.xkey.ble.BleClient
+import com.automatethethings.xkey.ble.EnrolledDesktop
 import com.automatethethings.xkey.ble.NoiseSession
 import com.automatethethings.xkey.ble.XKeyGattService
+import com.automatethethings.xkey.ca.EnrolledDeviceRepository
 import com.automatethethings.xkey.protocol.AttestationHelper
-import com.automatethethings.xkey.settings.PairedDeviceData
 import com.automatethethings.xkey.settings.PairedDeviceRepository
 import com.automatethethings.xkey.settings.TrustedComputingPolicy
 import com.automatethethings.xkey.storage.XKeyDatabase
 import com.automatethethings.xkey.testing.MainLooperWait
 import com.automatethethings.xkey.testing.ReleaseMocks
 import io.mockk.coEvery
+import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.just
 import io.mockk.mockk
@@ -51,6 +53,7 @@ import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Before
@@ -61,12 +64,14 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import java.text.DateFormat
+import java.util.Date
 
 /**
  * The detail screen and the paired list say "Verified by this phone" only for
  * a desktop whose enrollment ceremony this phone completed and whose
- * certificate is in date, and never say that a desktop is attested. An answer
- * to the re-attest button that only repeats the nonce is shown as not verified.
+ * certificate is in date, and never say that a desktop is attested. The
+ * re-attest button shows a check as verified only for a quote that verifies.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36], application = Application::class, qualifiers = "w411dp-h1600dp")
@@ -87,8 +92,10 @@ class DesktopTrustScreensTest {
     private lateinit var paired: PairedDeviceRepository
 
     private val verified = context.getString(R.string.desktop_trust_verified_by_this_phone)
-    private val notVerified = context.getString(R.string.desktop_trust_answered_not_verified)
-    private val failed = context.getString(R.string.device_reattest_failed)
+    private val verifiedAt = context.getString(R.string.desktop_check_verified, "")
+    private val rejected = context.getString(R.string.desktop_check_quote_rejected, "")
+    private val notEnrolled = context.getString(R.string.desktop_check_not_enrolled)
+    private val failed = context.getString(R.string.desktop_check_failed, "")
 
     @Before
     fun setUp() {
@@ -120,11 +127,8 @@ class DesktopTrustScreensTest {
         quoteVerifiedAt = quoteVerifiedAt
     )
 
-    private fun storeCheck() = paired.updateDeviceAttestation(
-        publicKeyHex = DEVICE_KEY,
-        bootHashHex = "00",
-        securityLevel = "tpm",
-        bootStateVerified = true
+    private fun storeCheck() = assertTrue(
+        paired.updateDeviceAttestation(DEVICE_KEY, pairing = paired.pairingGeneration(DEVICE_KEY)!!)
     )
 
     private fun views(root: View): Sequence<View> = sequence {
@@ -231,7 +235,7 @@ class DesktopTrustScreensTest {
         }
     }
 
-    // --- Re-attest: an answer that only repeats the nonce --------------------
+    // --- Re-attest: the three outcomes ---------------------------------------
 
     /** Presses the re-attest button and returns what the screen says then. */
     private fun textsAfterReattest(service: XKeyGattService?): List<String> {
@@ -248,7 +252,7 @@ class DesktopTrustScreensTest {
                 views(root).filterIsInstance<TextView>()
                     .single { it.text.toString() == context.getString(R.string.device_reattest_button) }
                     .performClick()
-                val told = MainLooperWait.holds { shownLabels(root).texts().any { it == notVerified || failed in it } }
+                val told = MainLooperWait.holds { shownLabels(root).texts().any(::isOutcome) }
                 texts = shownLabels(root).texts()
                 assertTrue("the outcome is shown; shown: $texts", told)
             }
@@ -256,43 +260,87 @@ class DesktopTrustScreensTest {
         return texts
     }
 
-    private fun assertOnlyAnswered(texts: List<String>, before: PairedDeviceData?) {
-        assertTrue("shown: $texts", notVerified in texts)
+    private fun isOutcome(text: String) =
+        text == notEnrolled || listOf(verifiedAt, rejected, failed).any { text.startsWith(it) }
+
+    /** The one outcome on the screen, which nothing beside it calls verified, successful or completed. */
+    private fun outcomeWithoutSuccess(texts: List<String>): String {
+        val outcome = texts.single(::isOutcome)
         assertTrue(
             "nothing says verified, successful or completed; shown: $texts",
-            (texts - notVerified - context.getString(R.string.device_idevid_not_verified))
+            (texts - outcome - context.getString(R.string.device_idevid_not_verified))
                 .none { Regex("\\bverified|succe|completed", RegexOption.IGNORE_CASE).containsMatchIn(it) }
         )
-        assertFalse("shown: $texts", context.getString(R.string.device_attest_status_current) in texts)
-        assertEquals("the paired desktop's record is as it was", before, paired.getDevice(DEVICE_KEY))
+        assertFalse("shown: $texts", outcome.startsWith(verifiedAt))
+        return outcome
+    }
+
+    private fun serviceAnswering(result: AttestationHelper.AttestationResult) = mockk<XKeyGattService>(relaxed = true) {
+        every { getConnectedDevicePublicKeyHex() } returns DEVICE_KEY
+        coEvery { requestDeviceAttestation(DEVICE_KEY) } returns result
     }
 
     @Test
-    fun `a connected desktop that only answered is shown as not verified`() {
-        val before = paired.getDevice(DEVICE_KEY)
-        val service = mockk<XKeyGattService>(relaxed = true) {
-            every { getConnectedDevicePublicKeyHex() } returns DEVICE_KEY
-            coEvery { requestDeviceAttestation(DEVICE_KEY) } returns
-                AttestationHelper.AttestationResult.NotVerified(R.string.desktop_trust_answered_not_verified)
-        }
+    fun `a connected desktop that was verified is shown with the time of the check`() {
+        val at = 1_700_000_000_000L
 
-        assertOnlyAnswered(textsAfterReattest(service), before)
+        val texts = textsAfterReattest(serviceAnswering(AttestationHelper.AttestationResult.Verified(at)))
+
+        val time = DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(at))
+        assertTrue("shown: $texts", "$verifiedAt$time" in texts)
     }
 
     @Test
-    fun `a connected desktop that failed to answer is shown with the reason`() {
-        val service = mockk<XKeyGattService>(relaxed = true) {
-            every { getConnectedDevicePublicKeyHex() } returns DEVICE_KEY
-            coEvery { requestDeviceAttestation(DEVICE_KEY) } returns
-                AttestationHelper.AttestationResult.Failure("method not supported")
-        }
+    fun `a connected desktop whose quote is rejected is shown as not verified with the reason`() {
+        val result = AttestationHelper.AttestationResult.NotVerified(
+            R.string.desktop_check_quote_rejected, "quote omits PCRs [4]"
+        )
 
-        val texts = textsAfterReattest(service)
-
-        assertTrue("shown: $texts", "$failed: method not supported" in texts)
+        assertEquals(
+            "${rejected}quote omits PCRs [4]", outcomeWithoutSuccess(textsAfterReattest(serviceAnswering(result)))
+        )
     }
 
-    /** The phone opens the session itself and the desktop repeats the nonce and praises itself. */
+    @Test
+    fun `a connected desktop that failed to answer is shown as a check that could not be made`() {
+        val result = AttestationHelper.AttestationResult.Failure("method not supported")
+
+        assertEquals(
+            "${failed}method not supported", outcomeWithoutSuccess(textsAfterReattest(serviceAnswering(result)))
+        )
+    }
+
+    /** A result that comes back while the screen is closing. */
+    @Test
+    fun `a screen that is closing or closed shows no outcome`() {
+        val intent = Intent(context, DeviceDetailActivity::class.java)
+            .putExtra(DeviceDetailActivity.EXTRA_PUBLIC_KEY_HEX, DEVICE_KEY)
+        val result = AttestationHelper.AttestationResult.Verified(1_700_000_000_000L)
+        lateinit var screen: DeviceDetailActivity
+        ActivityScenario.launch<DeviceDetailActivity>(intent).use { scenario ->
+            shadowOf(Looper.getMainLooper()).idle()
+            scenario.onActivity { activity ->
+                screen = activity
+                activity.finish()
+                activity.showDesktopCheckResult(result)
+                shadowOf(Looper.getMainLooper()).idle()
+                val texts = shownLabels(activity.window.decorView).texts()
+                assertTrue("shown: $texts", texts.none(::isOutcome))
+            }
+        }
+
+        assertTrue(screen.isDestroyed)
+        screen.showDesktopCheckResult(result)
+    }
+
+    /** The desktop as a ceremony with this phone left it, in the stores the screen reads. */
+    private fun enrolledDesktop() = EnrolledDesktop(
+        DEVICE_KEY, paired = paired, enrolled = EnrolledDeviceRepository(context)
+    ).apply { enroll() }
+
+    private fun jsonResult(result: JSONObject) = JSONObject().put("result", result).toString().toByteArray()
+
+    /** The phone opens the session itself and the desktop answers with [reply]. */
     private fun openedSession(reply: (JSONObject) -> ByteArray) {
         paired.updateDeviceBleAddress(DEVICE_KEY, "00:11:22:33:44:55")
         mockkObject(NoiseSession.Companion)
@@ -308,23 +356,55 @@ class DesktopTrustScreensTest {
     }
 
     @Test
-    fun `a desktop the phone dialled that only answered is shown as not verified`() {
+    fun `a desktop the phone dialled whose quote verifies is recorded and shown as verified`() {
+        val desktop = enrolledDesktop()
+        openedSession { request -> jsonResult(desktop.quoteFor(request.getJSONObject("params"))) }
+
+        val texts = textsAfterReattest(service = null)
+
+        val at = requireNotNull(desktop.stored.lastAttestationTime) { "nothing recorded; shown: $texts" }
+        val time = DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(at))
+        assertTrue("shown: $texts", "$verifiedAt$time" in texts)
+        assertTrue("the status follows; shown: $texts", context.getString(R.string.device_attest_status_current) in texts)
+        verify(exactly = 1) { anyConstructed<BleClient>().disconnect() }
+    }
+
+    /** The desktop repeats the nonce and praises itself. */
+    @Test
+    fun `a desktop the phone dialled that only answered is shown as not verified and loses its check`() {
+        val desktop = enrolledDesktop()
+        storeCheck()
         openedSession { request ->
             val nonce = request.getJSONObject("params").getString("nonce")
-            JSONObject().put(
-                "result",
+            jsonResult(
                 JSONObject().put("nonce", nonce).put("format", "tpm2").put("securityLevel", "tpm")
                     .put("bootStateVerified", true).put("bootHashHex", "deadbeef")
-            ).toString().toByteArray()
+            )
         }
-        val before = paired.getDevice(DEVICE_KEY)
 
-        assertOnlyAnswered(textsAfterReattest(service = null), before)
+        val texts = textsAfterReattest(service = null)
+
+        val outcome = outcomeWithoutSuccess(texts)
+        assertTrue("shown: $texts", outcome.startsWith(rejected))
+        assertFalse("shown: $texts", context.getString(R.string.device_attest_status_current) in texts)
+        assertNull(desktop.stored.lastAttestationTime)
         verify(exactly = 1) { anyConstructed<BleClient>().disconnect() }
     }
 
     @Test
+    fun `a desktop that never enrolled is told to enroll again and is asked nothing`() {
+        openedSession { error("not reached") }
+        val before = paired.getDevice(DEVICE_KEY)
+
+        assertEquals(notEnrolled, outcomeWithoutSuccess(textsAfterReattest(service = null)))
+
+        coVerify(exactly = 0) { anyConstructed<BleClient>().sendRequest(any()) }
+        assertEquals(before, paired.getDevice(DEVICE_KEY))
+    }
+
+    @Test
     fun `leaving the screen during a dialled check closes the session and stores nothing`() {
+        enrolledDesktop()
         openedSession { error("not reached") }
         val asked = CompletableDeferred<Unit>()
         coEvery { anyConstructed<BleClient>().sendRequest(any()) } coAnswers {

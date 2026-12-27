@@ -169,22 +169,17 @@ class PairedDeviceRepositoryTest {
     }
 
     @Test
-    fun updateDeviceAttestation_recordsTheBootStateAndStampsTheTime() {
+    fun updateDeviceAttestation_recordsAVerifiedQuoteAndStampsTheTime() {
         repository.addDevice(primaryKey, primaryName)
+        repository.updateDeviceFingerprint(primaryKey, "fingerprint-$suffix")
         val before = System.currentTimeMillis()
 
-        repository.updateDeviceAttestation(
-            publicKeyHex = primaryKey,
-            bootHashHex = "deadbeef",
-            securityLevel = "strongbox",
-            bootStateVerified = true,
-            deviceFingerprint = "fingerprint-$suffix"
-        )
+        assertTrue(repository.updateDeviceAttestation(primaryKey, repository.pairingGeneration(primaryKey)!!))
 
         val device = repository.getDevice(primaryKey)!!
-        assertEquals("deadbeef", device.bootHashHex)
-        assertEquals("strongbox", device.securityLevel)
-        assertTrue(device.bootStateVerified)
+        assertNull(device.bootHashHex)
+        assertEquals("tpm", device.securityLevel)
+        assertFalse(device.bootStateVerified)
         assertEquals("fingerprint-$suffix", device.deviceFingerprint)
         assertNotNull(device.lastAttestationTime)
         assertTrue(device.lastAttestationTime!! >= before)
@@ -192,7 +187,7 @@ class PairedDeviceRepositoryTest {
 
     @Test
     fun updateDeviceAttestation_ignoresAnUnknownKey() {
-        repository.updateDeviceAttestation(primaryKey, "deadbeef", "tee", true, "fp")
+        assertFalse(repository.updateDeviceAttestation(primaryKey, 0L))
 
         assertNull(repository.getDevice(primaryKey))
     }
@@ -269,7 +264,9 @@ class PairedDeviceRepositoryTest {
     fun everyFieldSurvivesTheEncryptedJsonRoundTrip() {
         repository.addDevice(primaryKey, primaryName, bleAddress = "AA:BB:CC:DD:EE:FF")
         repository.updateDeviceSettings(primaryKey, true, false, 15)
-        repository.updateDeviceAttestation(primaryKey, "cafebabe", "tee", true, "fp-$suffix")
+        val checkedAt = 1_700_000_100_000L
+        repository.updateDeviceAttestation(primaryKey, repository.pairingGeneration(primaryKey)!!, checkedAt)
+        repository.updateDeviceFingerprint(primaryKey, "fp-$suffix")
         repository.updateDeviceIDevID(
             publicKeyHex = primaryKey,
             certificateDER = byteArrayOf(0x30, 0x7F, -1),
@@ -287,7 +284,9 @@ class PairedDeviceRepositoryTest {
         assertEquals(repository.getDevice(primaryKey), reread)
         assertEquals("AA:BB:CC:DD:EE:FF", reread.bleAddress)
         assertEquals(15, reread.attestationGracePeriodMinutes)
-        assertEquals("cafebabe", reread.bootHashHex)
+        assertEquals(checkedAt, reread.lastAttestationTime)
+        assertEquals("tpm", reread.securityLevel)
+        assertEquals("fp-$suffix", reread.deviceFingerprint)
         assertEquals("external-ca", reread.idevidTrustLevel)
         assertEquals(1L, reread.connectionCount)
     }

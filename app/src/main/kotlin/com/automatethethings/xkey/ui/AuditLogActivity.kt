@@ -874,7 +874,14 @@ class AuditLogActivity : AppCompatActivity() {
             .setPositiveButton(getString(R.string.key_delete_confirm)) { _, _ ->
                 lifecycleScope.launch {
                     if (!authenticated(getString(R.string.audit_clear_all))) return@launch
-                    AuditLogger.clearAuditLog(auditLogDao)
+                    try {
+                        AuditLogger.clearAuditLog(auditLogDao)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        showNothingDeleted(e)
+                        return@launch
+                    }
                     Snackbar.make(rootLayout, getString(R.string.audit_logs_cleared), Snackbar.LENGTH_SHORT).show()
                 }
             }
@@ -892,6 +899,12 @@ class AuditLogActivity : AppCompatActivity() {
         return false
     }
 
+    /** Says that a delete failed; it is one transaction, so every entry is still there. */
+    private fun showNothingDeleted(e: Exception) {
+        android.util.Log.w("AuditLogActivity", "Audit log delete failed: ${e.javaClass.simpleName}")
+        Snackbar.make(rootLayout, R.string.audit_logs_not_deleted, Snackbar.LENGTH_LONG).show()
+    }
+
     private fun confirmDeleteOlderLogs() {
         MaterialAlertDialogBuilder(this)
             .setTitle(getString(R.string.audit_delete_older))
@@ -900,7 +913,14 @@ class AuditLogActivity : AppCompatActivity() {
                 lifecycleScope.launch {
                     if (!authenticated(getString(R.string.audit_delete_older))) return@launch
                     val cutoff = System.currentTimeMillis() - DELETE_OLDER_THAN_MS
-                    val deleted = AuditLogger.pruneAuditLog(auditLogDao, cutoff)
+                    val deleted = try {
+                        AuditLogger.pruneAuditLog(auditLogDao, cutoff)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        showNothingDeleted(e)
+                        return@launch
+                    }
                     Snackbar.make(rootLayout, getString(R.string.audit_old_logs_deleted, deleted), Snackbar.LENGTH_SHORT).show()
                 }
             }

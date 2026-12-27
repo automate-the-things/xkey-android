@@ -23,6 +23,7 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.os.IBinder
+import android.util.Log
 import android.view.Gravity
 import android.view.MenuItem
 import android.view.View
@@ -44,6 +45,7 @@ import com.automatethethings.xkey.ble.XKeyGattService
 import com.automatethethings.xkey.crypto.PqcBacking
 import com.automatethethings.xkey.crypto.PqcHardware
 import com.automatethethings.xkey.crypto.PqcSoftwareKeyStore
+import com.automatethethings.xkey.enterprise.PolicyLockedException
 import com.automatethethings.xkey.piv.PivAlgorithm
 import com.automatethethings.xkey.piv.PivKeyManager
 import com.automatethethings.xkey.piv.PivSlot
@@ -1068,12 +1070,17 @@ class PivActivity : AppCompatActivity() {
                     getString(R.string.piv_generate_success, slot.hexId),
                     Snackbar.LENGTH_SHORT
                 ).show()
-            } catch (e: Exception) {
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: PolicyLockedException) {
                 Snackbar.make(
                     rootLayout,
                     getString(R.string.piv_generate_error, e.message),
                     Snackbar.LENGTH_LONG
                 ).show()
+            } catch (e: Exception) {
+                Log.w("PivActivity", "Slot key not created: ${e.javaClass.simpleName}")
+                Snackbar.make(rootLayout, R.string.piv_generate_incomplete, Snackbar.LENGTH_LONG).show()
             }
         }
     }

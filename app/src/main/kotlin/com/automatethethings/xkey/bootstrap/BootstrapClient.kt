@@ -15,6 +15,7 @@
 package com.automatethethings.xkey.bootstrap
 
 import android.util.Log
+import com.automatethethings.xkey.bootstrap.TlsPolicy.tls13Only
 import com.automatethethings.xkey.ble.X25519
 import com.automatethethings.xkey.settings.BootstrapMethod
 import com.automatethethings.xkey.settings.BootstrapSettingsData
@@ -99,8 +100,10 @@ class BootstrapClient(
          */
         internal const val MAX_BUNDLE_CERTIFICATES = 64
 
-        private fun defaultHttpClient(timeoutSeconds: Int): OkHttpClient {
+        /** The client used when none is injected: TLS 1.3 only ([TlsPolicy]). */
+        internal fun defaultHttpClient(timeoutSeconds: Int): OkHttpClient {
             return OkHttpClient.Builder()
+                .tls13Only()
                 .connectTimeout(timeoutSeconds.toLong(), TimeUnit.SECONDS)
                 .readTimeout(timeoutSeconds.toLong(), TimeUnit.SECONDS)
                 .writeTimeout(timeoutSeconds.toLong(), TimeUnit.SECONDS)
@@ -251,7 +254,10 @@ class BootstrapClient(
                 requireDnssec = config.requireDnssec
             ).lookupTlsa(host, port)
         } catch (e: Exception) {
-            throw DANEException("TLSA lookup failed for $host:$port", e)
+            throw DANEException(
+                TlsPolicy.failureMessage("TLSA lookup failed for $host:$port", e, server = "the DNS server"),
+                e
+            )
         }
         Log.i(TAG, "DANE: resolved ${records.size} TLSA record(s) for _$port._tcp.$host")
 
@@ -265,7 +271,7 @@ class BootstrapClient(
         val response = try {
             daneClient.newCall(request).execute()
         } catch (e: Exception) {
-            throw DANEException("Network error fetching from $url", e)
+            throw DANEException(TlsPolicy.failureMessage("Network error fetching from $url", e), e)
         }
 
         response.use { resp ->
@@ -446,7 +452,7 @@ class BootstrapClient(
                 .filterIsInstance<SPKIException>()
                 .firstOrNull()
                 ?.let { throw it }
-            throw DirectException("SPKI fetch failed from $url", cause = e)
+            throw DirectException(TlsPolicy.failureMessage("SPKI fetch failed from $url", e), cause = e)
         }
 
         response.use { resp ->
@@ -490,7 +496,7 @@ class BootstrapClient(
         val response = try {
             httpClient.newCall(request).execute()
         } catch (e: Exception) {
-            throw DirectException("Network error fetching from $url", cause = e)
+            throw DirectException(TlsPolicy.failureMessage("Network error fetching from $url", e), cause = e)
         }
 
         response.use { resp ->
@@ -565,6 +571,7 @@ class BootstrapClient(
         val sslContext = SSLContext.getInstance("TLS")
         sslContext.init(null, arrayOf<TrustManager>(daneTrustManager), SecureRandom())
         return httpClient.newBuilder()
+            .tls13Only()
             .sslSocketFactory(sslContext.socketFactory, daneTrustManager)
             .hostnameVerifier { _, _ -> true }
             .build()
@@ -601,6 +608,7 @@ class BootstrapClient(
         sslContext.init(null, arrayOf<TrustManager>(spkiTrustManager), SecureRandom())
 
         return httpClient.newBuilder()
+            .tls13Only()
             .sslSocketFactory(sslContext.socketFactory, spkiTrustManager)
             .build()
     }

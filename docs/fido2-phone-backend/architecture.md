@@ -40,7 +40,7 @@ against a CTAP2 BLE client.
 | `SessionAuthManager` (`recordAuthentication`) | `app/src/main/kotlin/com/automatethethings/xkey/auth/SessionAuthManager.kt` | Records a passed prompt; a recorded approval never replaces the prompt of an assertion |
 | `BiometricActivityLauncher` (`requestAuthentication`, `requestAccountChoice`, `requestCryptoSignatureOnTurn`) | `app/src/main/kotlin/com/automatethethings/xkey/auth/BiometricActivityLauncher.kt` | Raises the prompt from the service |
 | `UserVerificationCompliance` (`enforce`, `flags`) | `app/src/main/kotlin/com/automatethethings/xkey/credential/UserVerificationCompliance.kt` | Refuses a required-UV ceremony that did not verify; computes the authenticator-data flags |
-| `KeystoreManager` (`isPerOperationKey`, `signApproved`, `signApprovedOnTurn`) | `app/src/main/kotlin/com/automatethethings/xkey/crypto/KeystoreManager.kt` | Signs with the credential key |
+| `KeystoreManager` (`isPerOperationKey`, `signApproved`, and the extension `signApprovedOnTurn`) | `app/src/main/kotlin/com/automatethethings/xkey/crypto/KeystoreManager.kt` | Signs with the credential key |
 | `AuditLogger` (`logFido2Authentication`) | `app/src/main/kotlin/com/automatethethings/xkey/audit/AuditLogger.kt` | Records `AuditOperationType.FIDO2_AUTHENTICATION` |
 
 ## Wire methods served

@@ -425,13 +425,8 @@ class GattServerSessionTest {
         repository.addDevice(publicKeyHex, "BleSessionTest ${publicKeyHex.take(8)}")
         pairedKeys += publicKeyHex
         if (fingerprintHex != null) {
-            repository.updateDeviceAttestation(
-                publicKeyHex = publicKeyHex,
-                bootHashHex = "00".repeat(32),
-                securityLevel = "tee",
-                bootStateVerified = true,
-                deviceFingerprint = fingerprintHex
-            )
+            repository.updateDeviceAttestation(publicKeyHex, repository.pairingGeneration(publicKeyHex)!!)
+            repository.updateDeviceFingerprint(publicKeyHex, fingerprintHex)
         }
     }
 

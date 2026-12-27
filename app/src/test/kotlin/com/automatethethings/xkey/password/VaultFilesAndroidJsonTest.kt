@@ -73,6 +73,16 @@ class VaultFilesAndroidJsonTest {
         )
         // The first object is the record, in both files.
         for (field in fields) refused("with $field", text.replaceFirst("{", "{$field,").toByteArray())
+        // Not JSON either, in the label and in an unknown field.
+        val forgiven = listOf("\\q", "\\'", "\\u12", "\\u12G4", "\\u+061", "\t", "\n")
+            .associateWith { text.replace("example label", "example label$it") } +
+            listOf("[1,,2]", "[1,]", "[,1]", "[,]", "[1,[2,]]", "{\"a\":1,}")
+                .associateWith { text.replaceFirst("{", "{\"extra\":$it,") }
+        val loaded = forgiven.filterValues { content ->
+            file.writeText(content)
+            runCatching { runBlocking { labels() } }.exceptionOrNull() !is PasswordVaultFactorsUnreadableException
+        }
+        assertEquals("read though not JSON", emptySet<String>(), loaded.keys)
         file.writeText(text.replaceFirst("{", "{\"extra\":[{\"a\":-1.5e3},{\"a\":[true,false,null,{}]}] ,"))
         assertEquals(listOf("example label"), runBlocking { labels() })
         for (tail in listOf("", "\n", " \t\r\n")) {
@@ -108,6 +118,29 @@ class VaultFilesAndroidJsonTest {
         store.add(factor("example label"))
 
         assertStrict(File(folder.root, "factors.json")) { store.list().map { it.label } }
+    }
+
+    /** [file] is as in [assertStrict]. */
+    private fun assertReadsAllOfJson(file: File, labels: suspend () -> List<String?>) {
+        val text = file.readText()
+        file.writeText(text.replace("example label", """\" \\ \/ \b \f \n \r \t é é"""))
+        assertEquals(listOf("\" \\ / \b \u000c \n \r \t é é"), runBlocking { labels() })
+        for (value in listOf("[]", "{}", "[ ]", "{ }", "[[],{}]", "[[1, [2 , {\"a\":[]}]],{\"b\":{\"c\":\"\"}}]")) {
+            file.writeText(text.replaceFirst("{", "{\"extra\" : $value , "))
+            assertEquals(value, listOf("example label"), runBlocking { labels() })
+        }
+    }
+
+    @Test
+    fun `every legal escape and empty and nested values are read`() = runBlocking {
+        val keyring = VaultKeyring(folder.root, "tenant-a", "ab".repeat(32))
+        val record = keyring.record("example label")
+        keyring.put(record)
+        assertReadsAllOfJson(File(folder.root, "${"ab".repeat(32)}/${record.id}.json")) { keyring.list().map { it.label } }
+
+        val store = FilePasswordVaultFactorStore(folder.root)
+        store.add(factor("example label"))
+        assertReadsAllOfJson(File(folder.root, "factors.json")) { store.list().map { it.label } }
     }
 
     @Test

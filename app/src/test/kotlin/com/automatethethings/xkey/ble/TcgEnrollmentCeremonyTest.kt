@@ -24,6 +24,7 @@ import com.automatethethings.xkey.ca.EnrolledDeviceRepository
 import com.automatethethings.xkey.ca.EnrollmentRefusal
 import com.automatethethings.xkey.ca.IssuedCertificate
 import com.automatethethings.xkey.crypto.SoftwareTpm
+import com.automatethethings.xkey.crypto.TpmPublicArea
 import com.automatethethings.xkey.crypto.TpmTestStructures
 import com.automatethethings.xkey.protocol.ErrorCodes
 import com.automatethethings.xkey.protocol.MethodNames
@@ -283,6 +284,25 @@ class TcgEnrollmentCeremonyTest {
         assertFalse("no boot state was verified", device.bootStateVerified)
         assertEquals("the reconnect fingerprint stays", FINGERPRINT, device.deviceFingerprint)
         assertArrayEquals("cert-2".toByteArray(), device.idevidCertificateDER)
+    }
+
+    @Test
+    fun `the enrolled record holds the attestation key's public area and the pairing the ceremony started in`() {
+        val tpm = SoftwareTpm()
+        val enrolled = slot<EnrolledDevice>()
+        every { enrolledRepo.enroll(capture(enrolled)) } just Runs
+        // The pairing changes once the desktop has been asked for something.
+        every { pairedRepo.pairingGeneration(DEVICE_KEY) } answers { if (methods.isEmpty()) 7L else 8L }
+
+        runBlocking { ceremony(tpm).run(DEVICE_KEY, DEVICE_NAME) }
+
+        assertArrayEquals(tpm.iakPublicArea, enrolled.captured.iakPublicArea)
+        assertEquals(7L, enrolled.captured.enrolledInPairing)
+        assertArrayEquals(
+            "the stored bytes are the certified key's",
+            tpm.iakKeys.public.encoded,
+            TpmPublicArea.parse(requireNotNull(enrolled.captured.iakPublicArea)).publicKey.encoded
+        )
     }
 
     @Test
