@@ -70,6 +70,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.security.cert.X509Certificate
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -751,25 +752,27 @@ class CertificateManagementActivity : AppCompatActivity() {
     }
 
     /**
-     * Shows the authority's class on the summary card, read again each time the
+     * Shows the root's class on the summary card, read again each time the
      * screen starts: the authority is created on another screen.
      */
     private fun observeAuthorityClass() {
         lifecycleScope.launch {
             lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-                showAuthorityClass(authorityClassText)
+                showAuthorityClass(authorityClassText) {
+                    if (androidCA.isRootCAGenerated()) androidCA.getRootCertificate() else null
+                }
             }
         }
     }
 
     /**
-     * Writes the class of the authority's root certificate into [view], and hides
-     * [view] when there is no authority or its certificate cannot be read.
+     * Writes the class of the authority's certificate that [read] returns into [view],
+     * and hides [view] when [read] returns none or fails. [read] runs off the main thread.
      */
-    private suspend fun showAuthorityClass(view: TextView) {
+    private suspend fun showAuthorityClass(view: TextView, read: () -> X509Certificate?) {
         val label = withContext(Dispatchers.IO) {
             try {
-                if (androidCA.isRootCAGenerated()) certificateClassLabel(androidCA.getRootCertificate()) else null
+                read()?.let { certificateClassLabel(it) }
             } catch (e: Exception) {
                 android.util.Log.w("CertManagement", "The authority's certificate cannot be read", e)
                 null
@@ -1061,13 +1064,17 @@ class CertificateManagementActivity : AppCompatActivity() {
             )
         }
 
-        // Class of the authority that signs the certificate
+        // Class of the intermediate, which signs the certificate
         val authorityClassLabel = TextView(this).apply {
             setTextAppearance(com.google.android.material.R.style.TextAppearance_Material3_LabelMedium)
             visibility = View.GONE
         }
         dialogLayout.addView(authorityClassLabel)
-        lifecycleScope.launch { showAuthorityClass(authorityClassLabel) }
+        lifecycleScope.launch {
+            showAuthorityClass(authorityClassLabel) {
+                if (androidCA.isIntermediateCAGenerated()) androidCA.getIntermediateCertificate() else null
+            }
+        }
 
         // Profile spinner
         val profileLabel = TextView(this).apply {

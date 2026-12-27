@@ -70,7 +70,7 @@ import kotlin.math.abs
  */
 @StringRes
 internal fun certificateClassLabel(certificate: X509Certificate): Int =
-    when (FormatAlgorithms.forCertificateOid(certificate.sigAlgOID)?.algorithmClass) {
+    when (FormatAlgorithms.certificateClass(certificate.sigAlgOID)) {
         AlgorithmClass.HYBRID -> R.string.algorithm_class_hybrid
         AlgorithmClass.CLASSICAL -> R.string.algorithm_class_classical
         null -> R.string.algorithm_class_unknown

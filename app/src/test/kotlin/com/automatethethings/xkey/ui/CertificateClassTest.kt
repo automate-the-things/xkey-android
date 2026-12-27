@@ -35,6 +35,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.android.controller.ActivityController
 import org.robolectric.shadows.ShadowDialog
+import org.robolectric.shadows.ShadowLog
 import java.math.BigInteger
 import java.security.KeyPair
 import java.security.KeyPairGenerator
@@ -67,14 +68,15 @@ class CertificateClassTest : LoadFailureTestBase() {
         return JcaX509CertificateConverter().getCertificate(holder)
     }
 
-    /** Stores an authority as [AndroidCA] does; one certificate serves as the root and the intermediate. */
-    private fun storeAuthority(keys: KeyPair = keys("EC", 256), signature: String = "SHA256withECDSA") {
-        val certificate = Base64.getEncoder().encodeToString(selfSigned(keys, signature).encoded)
+    /** Stores an authority as [AndroidCA] does; one key serves as the root's and the intermediate's. */
+    private fun storeAuthority(root: String = "SHA256withECDSA", intermediate: String = root) {
+        val keys = keys("EC", 256)
+        fun certificate(signature: String) = Base64.getEncoder().encodeToString(selfSigned(keys, signature).encoded)
         FakeAndroidKeyStore.keys[AndroidCA.ROOT_CA_ALIAS] = keys.private
         FakeAndroidKeyStore.keys[AndroidCA.INTERMEDIATE_CA_ALIAS] = keys.private
         prefs.edit()
-            .putString("root_ca_cert_der", certificate)
-            .putString("intermediate_ca_cert_der", certificate)
+            .putString("root_ca_cert_der", certificate(root))
+            .putString("intermediate_ca_cert_der", certificate(intermediate))
             .commit()
     }
 
@@ -134,17 +136,27 @@ class CertificateClassTest : LoadFailureTestBase() {
         }
 
         assertEquals(
-            listOf("Signature Algorithm", "SHA256withECDSA", "Class", "Classical"),
+            listOf("Signature Algorithm", "SHA256withECDSA", "Signature class", "Classical"),
             signatureLines(issued.serialNumber)
         )
     }
 
     @Test
     fun `a certificate signed with an algorithm the app does not know shows Unknown`() {
+        val certificate = selfSigned(keys("EC", 256), "SHA1withECDSA")
+
+        assertEquals(
+            listOf("Signature Algorithm", "SHA1withECDSA", "Signature class", "Unknown"),
+            signatureLines(storeCertificate(certificate))
+        )
+    }
+
+    @Test
+    fun `a certificate signed with RSA shows Classical`() {
         val certificate = selfSigned(keys("RSA", 2048), "SHA256withRSA")
 
         assertEquals(
-            listOf("Signature Algorithm", "SHA256withRSA", "Class", "Unknown"),
+            listOf("Signature Algorithm", "SHA256withRSA", "Signature class", "Classical"),
             signatureLines(storeCertificate(certificate))
         )
     }
@@ -161,8 +173,40 @@ class CertificateClassTest : LoadFailureTestBase() {
     }
 
     @Test
+    fun `the card shows the root's class and the issue dialog the class of the intermediate that signs`() {
+        storeAuthority(root = "SHA256withECDSA", intermediate = "SHA1withECDSA")
+        val controller = openCertificates()
+        awaitAuthorityLines(controller, "Authority class: Classical")
+
+        val dialogTexts = openIssueDialog(controller)
+
+        await("the dialog shows a class") { dialogTexts().any { authorityLine.matches(it) } }
+        assertEquals(listOf("Authority class: Unknown"), dialogTexts().filter { authorityLine.matches(it) })
+        assertEquals(listOf("Authority class: Classical"), authorityLines(controller))
+    }
+
+    @Test
+    fun `the issue dialog shows no class when the intermediate's certificate cannot be read`() {
+        storeAuthority()
+        prefs.edit().putString("intermediate_ca_cert_der", "AAAA").commit()
+        val controller = openCertificates()
+        awaitAuthorityLines(controller, "Authority class: Classical")
+
+        val dialogTexts = openIssueDialog(controller)
+
+        // The root's certificate is readable, so only the dialog's read can log this.
+        await("the dialog's read failed, or a class is shown") {
+            ShadowLog.getLogs().any { it.tag == "CertManagement" && "cannot be read" in it.msg.orEmpty() } ||
+                dialogTexts().any { authorityLine.matches(it) }
+        }
+        assertTrue("the dialog is open", text(R.string.cert_issue_profile) in dialogTexts())
+        assertEquals(emptyList<String>(), dialogTexts().filter { authorityLine.matches(it) })
+        assertEquals(listOf("Authority class: Classical"), authorityLines(controller))
+    }
+
+    @Test
     fun `an authority signed with an algorithm the app does not know shows Unknown`() {
-        storeAuthority(keys("RSA", 2048), "SHA256withRSA")
+        storeAuthority("SHA1withECDSA")
 
         awaitAuthorityLines(openCertificates(), "Authority class: Unknown")
     }
