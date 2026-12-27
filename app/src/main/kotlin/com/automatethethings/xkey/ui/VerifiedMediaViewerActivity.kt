@@ -30,6 +30,7 @@ import android.view.ViewGroup
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.annotation.StringRes
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
@@ -53,6 +54,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.FileNotFoundException
+import java.io.InputStream
 import java.security.KeyFactory
 import java.security.Signature
 import java.security.spec.X509EncodedKeySpec
@@ -267,26 +270,26 @@ class VerifiedMediaViewerActivity : AppCompatActivity() {
     private fun verifyMedia(uri: Uri, mimeType: String) {
         lifecycleScope.launch(Dispatchers.IO) {
             try {
-                // Attempt to read signature directly from stream first (JPEG EXIF)
-                var sigData = XmpMetadataHelper.readSignatureFromUri(contentResolver, uri, mimeType)
-                // Only the sidecar beside the real file counts as a sidecar; the
-                // temp-copy read below keeps the in-band (canonical-only) rule.
-                var source = MediaHasher.SignatureSource.IN_BAND
+                // The signature inside the media (JPEG EXIF) or in the private
+                // store, then a sidecar written beside the real file, then the
+                // in-band read via a temp copy. A place that cannot be read
+                // does not hide a signature in a later one. Only the sidecar
+                // beside the real file counts as a sidecar; the temp-copy read
+                // keeps the in-band (canonical-only) rule.
+                val found = XmpMetadataHelper.firstFound(
+                    {
+                        XmpMetadataHelper.readSignatureFromUri(contentResolver, uri, mimeType)
+                            ?.let { it to MediaHasher.SignatureSource.IN_BAND }
+                    },
+                    { readSidecarBesideMedia(uri)?.let { it to MediaHasher.SignatureSource.SIDECAR } },
+                    { readSignatureViaTempFile(uri, mimeType)?.let { it to MediaHasher.SignatureSource.IN_BAND } }
+                )
 
-                // A sidecar written beside the real file, then the in-band read
-                // via a temp copy for formats that carry the signature inside.
-                if (sigData == null) {
-                    sigData = readSidecarBesideMedia(uri)
-                    if (sigData != null) source = MediaHasher.SignatureSource.SIDECAR
-                }
-                if (sigData == null) {
-                    sigData = readSignatureViaTempFile(uri, mimeType)
-                }
-
-                if (sigData == null || sigData.signatures.isEmpty()) {
+                if (found == null || found.first.signatures.isEmpty()) {
                     withContext(Dispatchers.Main) { showNoSignatures() }
                     return@launch
                 }
+                val (sigData, source) = found
 
                 // The stored content hash must match the file before any
                 // signature over it is checked.
@@ -315,8 +318,8 @@ class VerifiedMediaViewerActivity : AppCompatActivity() {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.e(TAG, "Error verifying media", e)
-                withContext(Dispatchers.Main) { showNoSignatures() }
+                Log.e(TAG, "Error verifying media: ${e.javaClass.simpleName}")
+                withContext(Dispatchers.Main) { showCheckFailed() }
             }
         }
     }
@@ -329,21 +332,63 @@ class VerifiedMediaViewerActivity : AppCompatActivity() {
      * `cacheDir/verify_temp.<ext>` makes it look for
      * `verify_temp.<ext>.xkeysig` and never consult the real one. Sidecar-signed
      * media therefore always read as unsigned.
+     *
+     * Null means that there is no sidecar. One that is there but cannot be
+     * read or parsed throws, because its signatures were not checked.
      */
-    private fun readSidecarBesideMedia(uri: Uri): ContentAuthenticityData? = runCatching {
-        val sidecarUri = when {
+    private fun readSidecarBesideMedia(uri: Uri): ContentAuthenticityData? {
+        val stream = when {
             uri.scheme == ContentResolver.SCHEME_FILE ->
-                Uri.fromFile(File(uri.path + SIDECAR_SUFFIX))
-            DocumentsContract.isDocumentUri(this, uri) ->
-                DocumentsContract.buildDocumentUriUsingTree(
-                    uri, DocumentsContract.getDocumentId(uri) + SIDECAR_SUFFIX
-                )
-            else -> return@runCatching null
+                XmpMetadataHelper.openIfPresent(File(uri.path + SIDECAR_SUFFIX))
+            DocumentsContract.isDocumentUri(this, uri) -> openSidecarDocument(uri)
+            else -> null
         }
-        contentResolver.openInputStream(sidecarUri)?.use { input ->
+        return stream?.use { input ->
             ContentAuthenticityData.fromJsonString(input.readBytes().decodeToString())
         }
-    }.getOrNull()
+    }
+
+    /**
+     * Opens the sidecar beside the document [uri], or returns null when there
+     * is none. A document outside a tree has no address for it. A provider
+     * answers in the same way for a missing document and for one that does not
+     * open ([isRefusal]), so it is then asked once whether the document is
+     * there. A sidecar that is there and does not open throws, as does every
+     * unexpected answer.
+     */
+    private fun openSidecarDocument(uri: Uri): InputStream? {
+        val sidecar = try {
+            DocumentsContract.buildDocumentUriUsingTree(
+                uri, DocumentsContract.getDocumentId(uri) + SIDECAR_SUFFIX
+            )
+        } catch (e: IllegalArgumentException) {
+            Log.d(TAG, "No sidecar address: ${e.javaClass.simpleName}")
+            return null
+        }
+        val stream = try {
+            contentResolver.openInputStream(sidecar)
+        } catch (e: Exception) {
+            if (!isRefusal(e) || isListed(sidecar)) throw e
+            Log.d(TAG, "No sidecar document: ${e.javaClass.simpleName}")
+            return null
+        }
+        return stream ?: throw FileNotFoundException("The sidecar did not open")
+    }
+
+    /** Whether the provider of [document] has a row for it. */
+    private fun isListed(document: Uri): Boolean = try {
+        contentResolver.query(
+            document, arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID), null, null, null
+        )?.use { it.moveToFirst() } ?: false
+    } catch (e: Exception) {
+        if (!isRefusal(e)) throw e
+        false
+    }
+
+    /** Whether [e] is how a provider answers for a document that is missing or that it does not serve. */
+    private fun isRefusal(e: Exception): Boolean =
+        e is FileNotFoundException || e is SecurityException ||
+            e is IllegalArgumentException || e is UnsupportedOperationException
 
     /**
      * Copy the content URI to a temporary file so that sidecar-based
@@ -370,7 +415,7 @@ class VerifiedMediaViewerActivity : AppCompatActivity() {
                 tempFile.outputStream().use { output ->
                     input.copyTo(output)
                 }
-            } ?: return null
+            } ?: throw FileNotFoundException("The media did not open")
 
             return XmpMetadataHelper.readSignature(tempFile.absolutePath)
         } finally {
@@ -442,8 +487,14 @@ class VerifiedMediaViewerActivity : AppCompatActivity() {
     /**
      * Show the "no signatures" placeholder text and hide the signer list.
      */
-    private fun showNoSignatures() {
+    private fun showNoSignatures() = showInsteadOfSigners(R.string.verified_viewer_no_signatures)
+
+    /** Say that the signatures could not be checked: the file may be signed or not. */
+    private fun showCheckFailed() = showInsteadOfSigners(R.string.verified_viewer_check_failed)
+
+    private fun showInsteadOfSigners(@StringRes text: Int) {
         binding.signerListContainer.visibility = View.GONE
+        binding.textNoSignatures.setText(text)
         binding.textNoSignatures.visibility = View.VISIBLE
     }
 
