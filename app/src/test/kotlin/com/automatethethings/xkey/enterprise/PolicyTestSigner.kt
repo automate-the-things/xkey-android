@@ -39,11 +39,12 @@ object PolicyTestSigner {
         expires: String = EXPIRES,
         next: ByteArray? = null,
         extra: String = "",
+        orgId: String = "example.org",
     ): String {
         val members = mutableListOf(
             "\"policy_version\":1",
             "\"policy_serial\":$serial",
-            "\"org_id\":\"example.org\"",
+            "\"org_id\":\"$orgId\"",
             "\"not_before\":\"$notBefore\"",
             "\"expires\":\"$expires\"",
         )
