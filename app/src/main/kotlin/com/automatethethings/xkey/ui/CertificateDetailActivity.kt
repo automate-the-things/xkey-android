@@ -47,6 +47,7 @@ import com.automatethethings.xkey.R
 import com.automatethethings.xkey.audit.AuditLogger
 import com.automatethethings.xkey.ca.AndroidCA
 import com.automatethethings.xkey.ca.CertificateEntity
+import com.automatethethings.xkey.ca.commonNameOf
 import com.automatethethings.xkey.storage.XKeyDatabase
 import com.automatethethings.xkey.truststore.TrustStoreRepository
 import com.automatethethings.xkey.truststore.recordCertificateDeletion
@@ -75,8 +76,6 @@ class CertificateDetailActivity : AppCompatActivity() {
     companion object {
         private const val TAG = "CertificateDetail"
         const val EXTRA_SERIAL_NUMBER = "serial_number"
-
-        private val CN_REGEX = Regex("CN=([^,]+)")
 
 
         private val profileIcons = mapOf(
@@ -1053,7 +1052,7 @@ class CertificateDetailActivity : AppCompatActivity() {
     // -------------------------------------------------------------------------
 
     private fun extractCN(subjectDN: String): String {
-        return CN_REGEX.find(subjectDN)?.groupValues?.getOrNull(1) ?: subjectDN
+        return commonNameOf(subjectDN) ?: subjectDN
     }
 
     private fun formatFingerprint(fingerprint: String): String {
