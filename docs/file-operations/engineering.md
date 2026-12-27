@@ -64,7 +64,8 @@ A Decrypt key must be an EC key generated with `PURPOSE_AGREE_KEY` on
 Android 12 or later. Any other key in the list fails at the ECDH step.
 
 After a successful sign or decrypt the activity calls `keyDao.recordUsage`
-for the key.
+for the key. If the count cannot be stored, the activity logs a warning and
+the operation still succeeds.
 
 ## Sign
 
