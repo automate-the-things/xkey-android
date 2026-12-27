@@ -1,6 +1,6 @@
 # OIDC architecture
 
-> **Status: REFERENCE** · Scope: the phone's roles in the xkey desktop's OIDC logins · Last verified: 2026-12-24
+> **Status: REFERENCE** · Scope: the phone's roles in the xkey desktop's OIDC logins · Last verified: 2026-12-27
 
 ## Summary
 
@@ -112,11 +112,13 @@ What the phone does today:
 - `local.sign` takes `userVerificationRequired` (default true). When it is
   true, the phone's
   [user verification settings](../user-verification/architecture.md), with the
-  enterprise policy applied, decide whether to prompt. When it is false, only
-  a key that itself needs authentication prompts.
+  enterprise policy applied, decide whether to prompt. A key that needs
+  authentication for each use prompts whatever the request says.
 - `KeyTypes` has no DPoP key type. `local.generateKey` prefers StrongBox for an
-  ES256 key and falls back to the TEE, unless the enterprise policy's
-  `phone_require_strongbox` refuses a key outside StrongBox.
+  ES256 key by default (`preferStrongBox`) and falls back to the TEE, unless
+  the enterprise policy's `phone_require_strongbox` refuses a key outside
+  StrongBox. A request with `exportable` true makes a software key instead,
+  which can leave the phone.
 
 O3 fits flows that need a proof only at the token endpoint. The AWS Console
 login is one: its API calls use short-lived signed AWS credentials, so the
