@@ -82,7 +82,10 @@ class BootstrapClient(
     private val settings: BootstrapSettingsData,
     httpClient: OkHttpClient = defaultHttpClient(settings.timeoutSeconds)
 ) {
-    /** Narrowed here, so that no path can use the client as it was supplied. */
+    /**
+     * Narrowed here, so that no path can use the client as it was supplied. The
+     * DANE and SPKI clients are built from it and inherit its connection specs.
+     */
     private val httpClient: OkHttpClient = httpClient.narrowedToTls13()
 
     companion object {
@@ -576,7 +579,6 @@ class BootstrapClient(
         val sslContext = SSLContext.getInstance("TLS")
         sslContext.init(null, arrayOf<TrustManager>(daneTrustManager), SecureRandom())
         return httpClient.newBuilder()
-            .tls13Only()
             .sslSocketFactory(sslContext.socketFactory, daneTrustManager)
             .hostnameVerifier { _, _ -> true }
             .build()
@@ -613,7 +615,6 @@ class BootstrapClient(
         sslContext.init(null, arrayOf<TrustManager>(spkiTrustManager), SecureRandom())
 
         return httpClient.newBuilder()
-            .tls13Only()
             .sslSocketFactory(sslContext.socketFactory, spkiTrustManager)
             .build()
     }
