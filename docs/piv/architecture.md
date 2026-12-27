@@ -59,8 +59,15 @@ one `RequestHandler` built in `XKeyGattService` with
 (`GattServer`), TCP (`TcpHsmServer`) and USB (`UsbAccessoryServer`) servers.
 On the phone, `PivActivity` and `PivSlotDetailActivity` use their own
 `PivKeyManager`. The generate dialog offers the algorithms from
-`availableAlgorithms()` that the enterprise policy allows, then a storage
-choice for an ML-DSA key.
+`availableAlgorithms()` that the enterprise policy allows. An ML-DSA set the
+device makes in hardware gets a storage choice next; any other set is made in
+software without asking.
+
+`PivActivity` shows a notice when the `piv_slots` table could not be read, and
+`PivSlotDetailActivity` shows a message when the slot's row could not be read.
+A generation the policy refuses shows the reason. Any other failed generation
+says that the key was not created and the slot may now be empty, and a failed
+delete says that it did not finish and can be repeated.
 
 The PIV screens also show the paired desktop's slots while a desktop is
 connected. `PivActivity` lists them in a separate read-only section from
