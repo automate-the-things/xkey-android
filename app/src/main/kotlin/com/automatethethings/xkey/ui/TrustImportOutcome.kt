@@ -17,6 +17,7 @@ package com.automatethethings.xkey.ui
 import android.content.Context
 import com.automatethethings.xkey.R
 import com.automatethethings.xkey.truststore.ImportResult
+import com.automatethethings.xkey.truststore.MALFORMED_CERTIFICATE
 import com.automatethethings.xkey.truststore.TrustStoreRepository
 import kotlinx.coroutines.CancellationException
 
@@ -27,13 +28,15 @@ import kotlinx.coroutines.CancellationException
  * certificate was already trusted and there is nothing to do; a rejection
  * means the store refused it, and telling the user it was "already imported"
  * hides the one outcome they have to act on. [errors] names every certificate
- * that was not stored, the rejected ones included.
+ * that was not stored, the rejected ones included; [failures] only those that
+ * were not rejected: the storage failures, then the blocks that do not parse.
  */
 internal data class ImportOutcome(
     val imported: Int,
     val skipped: Int,
     val rejected: Int,
-    val errors: List<String>
+    val errors: List<String>,
+    val failures: List<String>
 )
 
 /**
@@ -41,16 +44,19 @@ internal data class ImportOutcome(
  *
  * The file picker and every bootstrap import store a bundle this way, so the
  * loop and its tally live here rather than being duplicated at each call site
- * and drifting apart.
+ * and drifting apart. [malformed] certificates of the bundle could not be
+ * read; each counts as a failure.
  */
 internal suspend fun TrustStoreRepository.importAll(
     certificates: List<ByteArray>,
-    label: String
+    label: String,
+    malformed: Int = 0
 ): ImportOutcome {
     var imported = 0
     var skipped = 0
     var rejected = 0
     val errors = mutableListOf<String>()
+    val failures = mutableListOf<String>()
 
     for (certDER in certificates) {
         try {
@@ -67,16 +73,17 @@ internal suspend fun TrustStoreRepository.importAll(
             rejected++
             errors.add(e.message ?: "Certificate rejected")
         } catch (e: Exception) {
-            errors.add(e.message ?: "Unknown error")
+            failures.add(e.message ?: "Unknown error")
         }
     }
+    repeat(malformed) { failures.add(MALFORMED_CERTIFICATE) }
 
-    return ImportOutcome(imported, skipped, rejected, errors)
+    return ImportOutcome(imported, skipped, rejected, errors + failures, failures)
 }
 
 /** The outcome of an import from a URL; its skipped count includes the rejected certificates, so take them out. */
 internal fun ImportResult.toOutcome(): ImportOutcome =
-    ImportOutcome(imported = imported, skipped = skipped - rejected, rejected = rejected, errors = errors)
+    ImportOutcome(imported, skipped = skipped - rejected, rejected, errors, failures)
 
 /**
  * Renders [outcome] as the message shown after an import.

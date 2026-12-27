@@ -63,13 +63,16 @@ public sealed class VerificationResult {
 /**
  * Result of importing certificates. [skipped] counts every certificate left
  * out without a storage failure; [rejected] says how many of those were
- * refused as self-signed rather than already present.
+ * refused as self-signed rather than already present. [errors] names every
+ * certificate that was not stored, [failures] only those that were not
+ * refused: the storage failures, then the blocks that do not parse.
  */
 public data class ImportResult(
     val imported: Int,
     val skipped: Int,
     val errors: List<String>,
-    val rejected: Int = 0
+    val rejected: Int,
+    val failures: List<String>
 )
 
 /**
@@ -135,6 +138,7 @@ public class TrustStoreRepository(
             var skipped = 0
             var rejected = 0
             val errors = mutableListOf<String>()
+            val failures = mutableListOf<String>()
 
             for (cert in bundle.certificates) {
                 if (isSelfSigned(cert)) {
@@ -151,11 +155,12 @@ public class TrustStoreRepository(
                         skipped++
                     }
                 } catch (e: Exception) {
-                    errors.add("Failed to store certificate: ${e.message}")
+                    failures.add("Failed to store certificate: ${e.message}")
                 }
             }
+            repeat(bundle.malformed) { failures.add(MALFORMED_CERTIFICATE) }
 
-            ImportResult(imported, skipped, errors, rejected)
+            ImportResult(imported, skipped, errors + failures, rejected, failures)
         }
 
     /**

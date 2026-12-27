@@ -19,14 +19,14 @@ import com.automatethethings.xkey.settings.BootstrapMethod
 import com.automatethethings.xkey.settings.BootstrapSettingsData
 import io.mockk.every
 import io.mockk.mockkStatic
-import com.automatethethings.xkey.testing.releaseMocks
+import com.automatethethings.xkey.testing.ReleaseMocks
 import kotlinx.coroutines.runBlocking
-import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
 import java.security.cert.CertificateFactory
 import java.security.cert.X509Certificate
@@ -45,6 +45,9 @@ import java.security.cert.X509Certificate
  */
 class BootstrapClientTest {
 
+    @get:Rule
+    val releaseMocks = ReleaseMocks()
+
     @Before
     fun setUp() {
         mockkStatic(Log::class)
@@ -52,11 +55,6 @@ class BootstrapClientTest {
         every { Log.d(any(), any()) } returns 0
         every { Log.w(any(), any<String>()) } returns 0
         every { Log.e(any(), any<String>()) } returns 0
-    }
-
-    @After
-    fun tearDown() {
-        releaseMocks()
     }
 
     private val serverUrl = "https://bootstrap.example.test:8443"
@@ -140,6 +138,7 @@ class BootstrapClientTest {
         val result = client.fetchWithMethod(BootstrapMethod.DIRECT)
 
         assertEquals(1, result.certificateCount)
+        assertEquals(1, result.malformed)
     }
 
     @Test

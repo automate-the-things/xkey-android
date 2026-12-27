@@ -65,9 +65,12 @@ import com.automatethethings.xkey.settings.BootstrapMethod
 import com.automatethethings.xkey.settings.BootstrapSettingsRepository
 import com.automatethethings.xkey.storage.XKeyDatabase
 import com.automatethethings.xkey.truststore.CABundleFetchException
+import com.automatethethings.xkey.truststore.PEM_CERT_BEGIN
+import com.automatethethings.xkey.truststore.PemCertificates
 import com.automatethethings.xkey.truststore.TrustStoreRepository
 import com.automatethethings.xkey.truststore.TrustedCA
 import com.automatethethings.xkey.truststore.clearTrustStore
+import com.automatethethings.xkey.truststore.parsePemCertificates
 import com.automatethethings.xkey.truststore.recordCertificateDeletion
 import com.automatethethings.xkey.truststore.removeTrustedCertificate
 import kotlinx.coroutines.CancellationException
@@ -174,10 +177,6 @@ class TrustStoreActivity : AppCompatActivity() {
 
         /** Milliseconds in one day. */
         private const val MILLIS_PER_DAY = 24L * 60L * 60L * 1000L
-
-        /** PEM certificate markers. */
-        private const val PEM_CERT_BEGIN = "-----BEGIN CERTIFICATE-----"
-        private const val PEM_CERT_END = "-----END CERTIFICATE-----"
     }
 
     // -------------------------------------------------------------------------
@@ -1108,7 +1107,8 @@ class TrustStoreActivity : AppCompatActivity() {
 
                         val outcome = trustStoreRepository.importAll(
                             result.certificates,
-                            "Bootstrap (${result.method.displayName})"
+                            "Bootstrap (${result.method.displayName})",
+                            result.malformed
                         )
 
                         bootstrapProgress.visibility = View.GONE
@@ -1249,9 +1249,9 @@ class TrustStoreActivity : AppCompatActivity() {
                     ?: throw IOException("Failed to read file")
 
                 val fileName = getFileName(uri)
-                val certificates = parseCertificatesFromBytes(bytes)
+                val parsed = parseCertificatesFromBytes(bytes)
 
-                if (certificates.isEmpty()) {
+                if (parsed.certificates.isEmpty()) {
                     progressIndicator.visibility = View.GONE
                     Snackbar.make(
                         rootLayout,
@@ -1262,8 +1262,9 @@ class TrustStoreActivity : AppCompatActivity() {
                 }
 
                 val outcome = trustStoreRepository.importAll(
-                    certificates.map { it.encoded },
-                    fileName ?: "File import"
+                    parsed.certificates.map { it.encoded },
+                    fileName ?: "File import",
+                    parsed.malformed
                 )
 
                 progressIndicator.visibility = View.GONE
@@ -1310,47 +1311,21 @@ class TrustStoreActivity : AppCompatActivity() {
     /**
      * Parses X509 certificates from raw bytes (PEM or DER format).
      */
-    private fun parseCertificatesFromBytes(bytes: ByteArray): List<X509Certificate> {
-        val certFactory = CertificateFactory.getInstance("X.509")
-        val certificates = mutableListOf<X509Certificate>()
-
+    private fun parseCertificatesFromBytes(bytes: ByteArray): PemCertificates {
         // Try PEM format first
         val pemString = String(bytes, Charsets.UTF_8)
         if (pemString.contains(PEM_CERT_BEGIN)) {
-            var startIndex = 0
-            while (true) {
-                val beginIndex = pemString.indexOf(PEM_CERT_BEGIN, startIndex)
-                if (beginIndex == -1) break
-
-                val endIndex = pemString.indexOf(PEM_CERT_END, beginIndex)
-                if (endIndex == -1) break
-
-                val certPem = pemString.substring(beginIndex, endIndex + PEM_CERT_END.length)
-                try {
-                    val cert = certFactory.generateCertificate(
-                        ByteArrayInputStream(certPem.toByteArray(Charsets.UTF_8))
-                    ) as X509Certificate
-                    certificates.add(cert)
-                } catch (e: Exception) {
-                    // Skip malformed certificate
-                }
-
-                startIndex = endIndex + PEM_CERT_END.length
-            }
-            return certificates
+            return parsePemCertificates(pemString)
         }
 
         // Try DER format
-        try {
-            val cert = certFactory.generateCertificate(
-                ByteArrayInputStream(bytes)
-            ) as X509Certificate
-            certificates.add(cert)
+        val certificate = try {
+            CertificateFactory.getInstance("X.509")
+                .generateCertificate(ByteArrayInputStream(bytes)) as X509Certificate
         } catch (e: Exception) {
-            // Not a valid certificate
+            null // Not a valid certificate
         }
-
-        return certificates
+        return PemCertificates(listOfNotNull(certificate), malformed = 0)
     }
 
     // -------------------------------------------------------------------------

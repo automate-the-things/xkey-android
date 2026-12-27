@@ -21,6 +21,7 @@ import com.automatethethings.xkey.R
 import com.automatethethings.xkey.testing.ReleaseMocks
 import com.automatethethings.xkey.truststore.CABundleFetcher
 import com.automatethethings.xkey.truststore.CABundleResult
+import com.automatethethings.xkey.truststore.MALFORMED_CERTIFICATE
 import com.automatethethings.xkey.truststore.TestCertificates
 import com.automatethethings.xkey.truststore.TrustStoreRepository
 import io.mockk.coEvery
@@ -56,16 +57,24 @@ class TrustImportOutcomeTest {
     private fun importMessage(
         vararg certificates: ByteArray,
         store: TrustStoreRepository = repository,
-        suffix: String = ""
+        suffix: String = "",
+        malformed: Int = 0
     ): String = runBlocking {
-        context.importOutcomeMessage(store.importAll(certificates.toList(), "bundle"), suffix)
+        context.importOutcomeMessage(store.importAll(certificates.toList(), "bundle", malformed), suffix)
     }
 
-    private fun urlMessage(vararg pems: String): String = runBlocking {
+    private fun urlMessage(
+        vararg pems: String,
+        store: TrustStoreRepository = repository,
+        malformed: Int = 0
+    ): String = runBlocking {
         coEvery { caFetcher.fetchBundle(any()) } returns
-            CABundleResult(ByteArray(0), pems.map { TestCertificates.cert(it) }, null)
-        context.importOutcomeMessage(repository.importFromURL("https://ca.example.com").toOutcome())
+            CABundleResult(ByteArray(0), pems.map { TestCertificates.cert(it) }, null, malformed)
+        context.importOutcomeMessage(store.importFromURL("https://ca.example.com").toOutcome())
     }
+
+    private fun fullDisk() =
+        TrustStoreRepository(context, caFetcher, fileWriter = { _, _ -> throw IOException("disk full") })
 
     @Test
     fun `a bundle of only self-signed roots says they were rejected`() {
@@ -114,11 +123,20 @@ class TrustImportOutcomeTest {
     @Test
     fun `one duplicate and one certificate that cannot be stored say why it failed`() {
         importMessage(good)
-        val failing = TrustStoreRepository(context, caFetcher, fileWriter = { _, _ -> throw IOException("disk full") })
 
         assertEquals(
             context.getString(R.string.trust_store_import_failed, "disk full"),
-            importMessage(good, other, store = failing)
+            importMessage(good, other, store = fullDisk())
+        )
+    }
+
+    @Test
+    fun `one duplicate and one malformed block do not say that all are imported already`() {
+        importMessage(good)
+
+        assertEquals(
+            context.getString(R.string.trust_store_import_failed, MALFORMED_CERTIFICATE),
+            importMessage(good, malformed = 1)
         )
     }
 
@@ -143,6 +161,16 @@ class TrustImportOutcomeTest {
         importMessage(good)
 
         assertEquals(context.getString(R.string.trust_store_import_all_exist), urlMessage(TestCertificates.LEAF_A_PEM))
+    }
+
+    @Test
+    fun `a URL bundle with a duplicate and a malformed block does not say that all are imported already`() {
+        importMessage(good)
+
+        assertEquals(
+            context.getString(R.string.trust_store_import_failed, MALFORMED_CERTIFICATE),
+            urlMessage(TestCertificates.LEAF_A_PEM, malformed = 1)
+        )
     }
 
     @Test
