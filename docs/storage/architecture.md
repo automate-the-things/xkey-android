@@ -1,6 +1,6 @@
 # Storage architecture
 
-> **Status: REFERENCE** · Scope: what the app stores and where: the Room schema and its migrations, the DataStore files, the encrypted preference files, the ordinary preference files and the app's own files · Last verified: 2026-12-24
+> **Status: REFERENCE** · Scope: what the app stores and where: the Room schema and its migrations, the DataStore files, the encrypted preference files, the ordinary preference files and the app's own files · Last verified: 2026-12-27
 
 The app keeps its data in a Room database, in Jetpack DataStore files for
 settings, in EncryptedSharedPreferences files, in ordinary
@@ -304,12 +304,17 @@ val contactDao = database.contactDao()
 val auditLogDao = database.auditLogDao()
 ```
 
-These services use the database, and every caller gets it from
-`XKeyDatabase.getInstance(context)`:
+These components use the database, and so do the screens. The database always
+comes from `XKeyDatabase.getInstance(context)`:
 
 | Component | DAOs used | Operations |
 |-----------|-----------|------------|
-| `XKeyGattService` | `KeyDao`, `CredentialMetadataDao`, `KeySharingPolicyDao`, `CertificateDao` | Passes them to `RequestHandler`, `SharePermission`, `PasskeySignCounter` and the CA |
+| `XKeyApplication` | `PasswordDao`, `OathCredentialDao`, `KeySharingPolicyDao` | Re-encrypt records for the app seal, and remove the grants of desktops no longer paired |
+| `XKeyGattService` | `KeyDao`, `CredentialMetadataDao`, `KeySharingPolicyDao`, `CertificateDao`, `PivSlotDao`, `PasswordDao` | Passes them to `AndroidFidoCredentialBackend`, `SharePermission`, `PasskeySignCounter`, `AndroidCA`, `PivKeyManager` and `PasswordRepository` |
+| `RequestHandler` | `KeyDao`, `CredentialMetadataDao`, `KeySharingPolicyDao`, `OathCredentialDao`, `ContactDao` | Serve the requests of a paired desktop |
+| `SyncEngine` | `OathCredentialDao`, `PasswordDao` | Merge the synced stores and compute their checksums |
+| `KeyPolicyStore` | `KeyPolicyDao` | Read and write each key's sharing policy state |
+| `AuditLogger` | `AuditLogDao` | Write the audit log |
 | `MediaSigningService` | `KeyDao` | Get signing key by ID |
 | `CreateCredentialHandler`, `GetCredentialHandler` | `CredentialMetadataDao`, `KeyDao` | Store and read passkeys |
 
@@ -325,14 +330,14 @@ Settings are kept in Jetpack DataStore:
 
 | Repository | File | Settings |
 |------------|------|--------------|
-| `BiometricSettingsRepository` | `biometric_settings` | Auth mode, UV policy, time window, attestation biometric policy, strict user verification |
-| `BootstrapSettingsRepository` | `bootstrap_settings` | Auto-bootstrap enable, bootstrap methods |
-| `TrustedComputingSettingsRepository` | `trusted_computing_settings` | IDevID verification, remote attestation |
-| `UsbHsmSettingsRepository` | `usb_hsm_settings` | Native USB enable, ADB TCP enable, port config |
-| `MediaSigningSettingsRepository` | `media_signing_settings` | Auto-sign enable, signing key ID, photo/video toggles |
+| `BiometricSettingsRepository` | `biometric_settings` | Auth mode, UV policy, time window, session length, attestation biometric policy, strict user verification |
+| `BootstrapSettingsRepository` | `bootstrap_settings` | Auto-bootstrap enable, method order, time limit per method, and each method's enable and server settings |
+| `TrustedComputingSettingsRepository` | `trusted_computing_settings` | Trusted computing enable, CA source and CA server, IDevID and full attestation requirements, trust new devices, import to the system store, CA subject fields |
+| `UsbHsmSettingsRepository` | `usb_hsm_settings` | Native USB enable, ADB TCP enable |
+| `MediaSigningSettingsRepository` | `media_signing_settings` | Auto-sign enable, signing key ID, photo/video toggles, and the times that mark how far signing got |
 | `CredentialProviderSettingsRepository` | `credential_provider_settings` | Passkey provider enable/disable |
-| `PinSettingsRepository` | `pin_settings` | Device PIN state |
-| `SyncStateRepository` | `sync_state` | Store sync state |
+| `PinSettingsRepository` | `pin_settings` | SO PIN and user PIN: hashes and salts, attempt limit, failed attempts and lockouts |
+| `SyncStateRepository` | `sync_state` | Time of the last sync |
 | `AppLockSettingsRepository` | `app_lock_settings` | Idle timeout, lock on screen-off, seal timeout, seal on reboot |
 
 ## EncryptedSharedPreferences files
@@ -341,8 +346,8 @@ Settings are kept in Jetpack DataStore:
 |------|-------|
 | `xkey_noise_keys` | Noise_XX static key pair (X25519) |
 | `xkey_ed25519_keys` | Legacy software Ed25519 private keys from earlier builds. Nothing writes new entries. The app lists them and can delete them. It reads an entry only to derive its public key, to check which key a row names, and to hash it, to notice that the entry changed. Such a key never signs |
-| `xkey_paired_devices` | Paired desktops: device name, public key, attestation state and trust level (`PairedDeviceRepository`) |
-| `xkey_enrolled_devices` | Enrolled devices |
+| `xkey_paired_devices` | Paired desktops: device name, public key, BLE address, connection statistics, attestation state and settings, IDevID certificate and trust level; also grant revocations still to finish (`PairedDeviceRepository`) |
+| `xkey_enrolled_devices` | Enrolled devices, and the last refusal recorded for a device (`EnrolledDeviceRepository`) |
 
 ## SharedPreferences files
 
