@@ -59,6 +59,7 @@ The sections below follow the status of each feature in [docs/SPEC.md](docs/SPEC
 - **usb-host-probe** — The `make` targets that set up the phone for the desktop probe's USB mode, whose side is [go-xkey issue 122](https://github.com/automate-the-things/go-xkey/issues/122) — [#443](../../issues/443) — done
 - **oidc-dpop-signer** — A test pins the phone's `local.sign` contract that a generic DPoP signer relies on; the desktop side is [go-xkey issue 124](https://github.com/automate-the-things/go-xkey/issues/124) — [#452](../../issues/452) — done
 - **user-verification** — Biometric authentication mode, user-verification policy and session duration — [#732](../../issues/732) — done
+- **tls13-only** — The app's own TLS clients speak TLS 1.3 only, with no fallback — [#663](../../issues/663) — done
 
 ## Now
 
