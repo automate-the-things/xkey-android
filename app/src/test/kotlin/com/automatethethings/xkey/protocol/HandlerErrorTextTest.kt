@@ -238,6 +238,37 @@ class HandlerErrorTextTest {
         assertCauseLogged()
     }
 
+    // --- Backup -------------------------------------------------------------
+
+    @Test
+    fun `a failed createBackup answers a fixed sentence`() = runTest {
+        mockkConstructor(BackupStore::class)
+        coEvery { anyConstructed<BackupStore>().store(any(), any()) } throws FAULT
+
+        val answer = call(MethodNames.LOCAL_CREATE_BACKUP, JSONObject().put("backup_data", "AQID"))
+
+        assertFixedAnswer(ErrorCodes.INTERNAL_ERROR, "createBackup failed", answer)
+        assertCauseLogged()
+    }
+
+    @Test
+    fun `createBackup still names a backup_data that is not base64`() = runTest {
+        val answer = call(MethodNames.LOCAL_CREATE_BACKUP, JSONObject().put("backup_data", "not base64 !!"))
+
+        assertFixedAnswer(ErrorCodes.INVALID_PARAMS, "Field 'backup_data' is not valid base64", answer)
+    }
+
+    @Test
+    fun `a failed restoreBackup answers a fixed sentence`() = runTest {
+        mockkConstructor(BackupStore::class)
+        coEvery { anyConstructed<BackupStore>().load(any()) } throws FAULT
+
+        val answer = call(MethodNames.LOCAL_RESTORE_BACKUP, JSONObject().put("backup_id", "x"))
+
+        assertFixedAnswer(ErrorCodes.INTERNAL_ERROR, "restoreBackup failed", answer)
+        assertCauseLogged()
+    }
+
     // --- Helpers ------------------------------------------------------------
 
     /** The handler's answer to [method], as one arriving on [PEER]'s served connection. */

@@ -5824,7 +5824,7 @@ class RequestHandler private constructor(
             Response.error(request.id, e.errorCode, e.message ?: "Invalid backup_data")
         } catch (e: Exception) {
             Log.e(TAG, "createBackup failed", e)
-            Response.error(request.id, ErrorCodes.INTERNAL_ERROR, "createBackup failed: ${e.message}")
+            Response.error(request.id, ErrorCodes.INTERNAL_ERROR, "createBackup failed")
         }
     }
 
@@ -5883,7 +5883,7 @@ class RequestHandler private constructor(
             })
         } catch (e: Exception) {
             Log.e(TAG, "restoreBackup failed", e)
-            Response.error(request.id, ErrorCodes.INTERNAL_ERROR, "restoreBackup failed: ${e.message}")
+            Response.error(request.id, ErrorCodes.INTERNAL_ERROR, "restoreBackup failed")
         }
     }
 
