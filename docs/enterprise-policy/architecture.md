@@ -134,6 +134,14 @@ every route, and nothing converts it.
   already in force arrives again by managed configuration or desktop push, with
   or without its line break, it is reported as unchanged and is not stored
   again; a user import of it is refused `LOW_SERIAL`.
+- **Organization.** The `org_id` of the stored policy is bound together with the
+  pin. Every later policy must carry the same `org_id`, compared as exact
+  characters, or it is refused `WRONG_ORG`; so a policy the same SO key signed
+  for another organization does not apply. A policy that rotates the key must
+  carry it too. Two cases are not checked: the first import, and a managed
+  configuration that replaces the pinned key. The `org_id` of that policy is then
+  the one checked. It is read from the stored policy; the record has no field of
+  its own for it.
 - **Validity.** A policy is refused before `not_before` and from `expires` on.
   A policy already applied stays in force after it expires.
 - **Key rotation.** A policy signed by the current SO key may name the next
@@ -170,7 +178,8 @@ The verifier makes its checks in this order and stops at the first that fails:
 4. `kid`: `WRONG_KEY`.
 5. The signature: `BAD_SIGNATURE`.
 6. The payload, which is read as JSON only now: `BAD_FORMAT`.
-7. The serial, then the two times: `LOW_SERIAL`, `NOT_YET_VALID`, `EXPIRED`.
+7. `org_id` against the stored policy's: `WRONG_ORG`.
+8. The serial, then the two times: `LOW_SERIAL`, `NOT_YET_VALID`, `EXPIRED`.
 
 A payload with the member `policy_signature_class` is refused `BAD_FORMAT`: the
 phone cannot enforce it yet and does not drop it silently.
@@ -184,6 +193,7 @@ A refusal has one reason (`RefusalReason`):
 | `BAD_SIGNATURE` | The signature does not verify |
 | `WRONG_KEY` | `kid` does not name the trusted key |
 | `NO_KEY` | No key is pinned and none was brought |
+| `WRONG_ORG` | `org_id` is not the stored policy's, and no managed configuration replaced the key |
 | `LOW_SERIAL` | The serial is not above the stored one |
 | `NOT_YET_VALID`, `EXPIRED` | Outside `not_before` to `expires` |
 | `PIN_MISMATCH` | The key does not match `so_key_pin`, or `so_key_pin` is malformed |
