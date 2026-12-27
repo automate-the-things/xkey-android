@@ -1,0 +1,310 @@
+/*
+ * Copyright (c) 2026 Jeremy Hahn
+ * Copyright (c) 2026 Automate The Things, LLC
+ *
+ * This file is part of xkey-android.
+ *
+ * xkey-android is dual-licensed:
+ *
+ * 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+ *    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+ *
+ * 2. Commercial License
+ *    Contact licensing@automatethethings.com for commercial licensing options.
+ */
+
+package com.automatethethings.xkey.ui
+
+import android.app.Activity
+import android.content.Intent
+import android.graphics.Bitmap
+import android.net.Uri
+import androidx.room.withTransaction
+import com.automatethethings.xkey.R
+import com.automatethethings.xkey.audit.AuditLogger
+import com.automatethethings.xkey.crypto.FileEncryptor
+import com.automatethethings.xkey.crypto.KeystoreManager
+import com.automatethethings.xkey.crypto.PqcBacking
+import com.automatethethings.xkey.enterprise.EffectivePolicy
+import com.automatethethings.xkey.enterprise.EnterprisePolicyGate
+import com.automatethethings.xkey.piv.PivAlgorithm
+import com.automatethethings.xkey.piv.PivKeyManager
+import com.automatethethings.xkey.piv.PivSlot
+import com.automatethethings.xkey.piv.PivSlotDao
+import com.automatethethings.xkey.piv.PivSlotEntity
+import com.automatethethings.xkey.piv.testPivKeyManager
+import com.automatethethings.xkey.storage.KeyPolicyStore
+import com.automatethethings.xkey.storage.dao.ContactDao
+import com.automatethethings.xkey.storage.dao.KeyDao
+import com.automatethethings.xkey.storage.entity.KeyEntity
+import com.automatethethings.xkey.testing.ReleaseMocks
+import io.mockk.coEvery
+import io.mockk.every
+import io.mockk.mockkConstructor
+import io.mockk.mockkObject
+import io.mockk.verify
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.android.controller.ActivityController
+import org.robolectric.annotation.GraphicsMode
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.OutputStream
+import java.security.KeyPairGenerator
+
+/** The PIV, contact and file screens when the database write of an action fails. */
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+class PivContactFileWriteFailureTest : WriteFailureTestBase() {
+
+    @get:Rule
+    val releaseMocks = ReleaseMocks()
+
+    private val slot = PivSlot.entries.single { it.hexId == "9A" }
+    private val emptySlot = PivSlot.entries.single { it.hexId == "9C" }
+
+    @Before
+    fun setUpWrites() {
+        val slots = database.pivSlotDao()
+        every { database.pivSlotDao() } returns object : PivSlotDao by slots {
+            override suspend fun deleteBySlotId(slotId: String) = write("deleteSlot") { slots.deleteBySlotId(slotId) }
+
+            override suspend fun upsert(entity: PivSlotEntity) = write("upsertSlot") { slots.upsert(entity) }
+        }
+        val contacts = database.contactDao()
+        every { database.contactDao() } returns object : ContactDao by contacts {
+            override suspend fun deleteByFingerprint(fingerprint: String) =
+                write("deleteContact") { contacts.deleteByFingerprint(fingerprint) }
+        }
+        val keys = database.keyDao()
+        every { database.keyDao() } returns object : KeyDao by keys {
+            override suspend fun recordUsage(keyId: String, timestamp: Long) =
+                write("recordUsage") { keys.recordUsage(keyId, timestamp) }
+        }
+    }
+
+    // --- PIV ---
+
+    private fun row(slot: PivSlot) = runBlocking { real.pivSlotDao().getBySlotId(slot.hexId) }
+
+    private fun manager(): PivKeyManager = testPivKeyManager(
+        database.pivSlotDao(),
+        generateKeyPair = { _, _ -> KeyPairGenerator.getInstance("EC").apply { initialize(256) }.generateKeyPair() }
+    )
+
+    private fun setField(screen: Activity, name: String, value: Any) {
+        screen.javaClass.getDeclaredField(name).apply { isAccessible = true }.set(screen, value)
+    }
+
+    @Test
+    fun `a slot delete that did not finish says so and a second delete removes the row`() {
+        store()
+        val intent = Intent(context, PivSlotDetailActivity::class.java)
+            .putExtra(PivSlotDetailActivity.EXTRA_SLOT_ID, slot.hexId)
+        val controller = open(PivSlotDetailActivity::class.java, intent)
+        setField(controller.get(), "pivKeyManager", manager())
+        failingWrites = setOf("deleteSlot#1")
+
+        call(controller.get(), "deleteKey", slot)
+        awaitText(controller, text(R.string.piv_delete_incomplete))
+
+        assertNotNull("the slot is still listed", row(slot))
+        assertFalse("the screen stays open", controller.get().isFinishing)
+        assertNotShown(controller, context.getString(R.string.piv_deleted, slot.hexId), "Error: ")
+        assertLoggedByClassName(controller)
+
+        call(controller.get(), "deleteKey", slot)
+        await("the screen closes") { controller.get().isFinishing }
+        assertNull("the row is gone", row(slot))
+    }
+
+    private fun openPiv(policy: EffectivePolicy): ActivityController<PivActivity> {
+        val controller = open(PivActivity::class.java)
+        setField(controller.get(), "pivKeyManager", manager())
+        setField(controller.get(), "policyGate\$delegate", lazyOf(EnterprisePolicyGate(flowOf(policy))))
+        return controller
+    }
+
+    private fun generate(controller: ActivityController<PivActivity>) {
+        call(controller.get(), "generateKey", emptySlot, PivAlgorithm.ES256, PqcBacking.SOFTWARE)
+        await("the generation ends") { controller.get().generateJob!!.isCompleted }
+    }
+
+    @Test
+    fun `a slot key that is not stored says that none was created`() {
+        val controller = openPiv(EffectivePolicy.None)
+        failingWrites = setOf("upsertSlot")
+
+        generate(controller)
+        awaitText(controller, text(R.string.piv_generate_incomplete))
+
+        assertEquals("the write was tried", 1, callsOf("upsertSlot"))
+        assertNull("no key is listed", row(emptySlot))
+        assertNotShown(
+            controller, context.getString(R.string.piv_generate_success, emptySlot.hexId),
+            context.getString(R.string.piv_generate_error, "")
+        )
+        assertLoggedByClassName(controller)
+    }
+
+    @Test
+    fun `a slot key the policy refuses keeps the refusal's text`() {
+        val controller = openPiv(EffectivePolicy.Unreadable)
+
+        generate(controller)
+        awaitText(controller, context.getString(R.string.piv_generate_error, ""))
+
+        assertEquals("nothing is written", 0, callsOf("upsertSlot"))
+        assertNotShown(controller, text(R.string.piv_generate_incomplete))
+    }
+
+    // --- Contacts ---
+
+    private fun openAndDeleteContact(): ActivityController<*> {
+        store()
+        val contact = runBlocking { real.contactDao().getByFingerprint("ab")!! }
+        val controller = open(ContactManagementActivity::class.java)
+        awaitText(controller, ROW)
+        call(controller.get(), "deleteContact", contact)
+        return controller
+    }
+
+    @Test
+    fun `a contact that is not deleted is still in the list and the screen says so`() {
+        failingWrites = setOf("deleteContact")
+
+        val controller = openAndDeleteContact()
+        awaitText(controller, text(R.string.contact_delete_failed))
+
+        assertNotNull("the contact is stored", runBlocking { real.contactDao().getByFingerprint("ab") })
+        assertTrue("the contact is listed", ROW in shownTexts(controller))
+        assertNotShown(
+            controller, text(R.string.contact_deleted), context.getString(R.string.contact_import_error, "")
+        )
+        assertLoggedByClassName(controller)
+    }
+
+    // --- Files ---
+
+    private val file = Uri.parse("content://com.example.files/file")
+    private val written = ByteArrayOutputStream()
+
+    /** Opens the file screen on [content], with a key whose signature and decryption always work. */
+    private fun openFile(content: ByteArray): ActivityController<*> {
+        runBlocking {
+            real.keyDao().insert(
+                KeyEntity(
+                    keyId = "key-1", keyType = "signing", algorithm = "ES256", label = ROW, keySizeBits = 256,
+                    source = "local", publicKeyDer = byteArrayOf(1)
+                )
+            )
+        }
+        mockkObject(KeyPolicyStore.Companion)
+        every { KeyPolicyStore.of(any(), any(), any()) } returns KeyPolicyStore(
+            real.keyPolicyDao(),
+            object : KeyPolicyStore.Transactor {
+                override suspend fun <T> run(block: suspend () -> T): T = real.withTransaction { block() }
+            }
+        )
+        mockkConstructor(KeystoreManager::class)
+        coEvery {
+            anyConstructed<KeystoreManager>()
+                .signApprovedWithPrompt(any(), any(), any(), any(), any(), any(), any(), any())
+        } returns byteArrayOf(1, 2, 3)
+        mockkConstructor(FileEncryptor::class)
+        coEvery { anyConstructed<FileEncryptor>().decryptWithKey(any(), any(), any(), any()) } answers {
+            thirdArg<OutputStream>().write(content)
+        }
+        mockkObject(AuditLogger)
+        val intent = Intent(context, FileOperationActivity::class.java).setAction(Intent.ACTION_SEND)
+            .putExtra(Intent.EXTRA_STREAM, file)
+        val controller = open(FileOperationActivity::class.java, intent)
+        shadowOf(controller.get().contentResolver).apply {
+            registerInputStreamSupplier(file) { ByteArrayInputStream(content) }
+            registerOutputStreamSupplier(file) { written }
+        }
+        await("the keys are read") {
+            FileOperationActivity::class.java.getDeclaredField("signingKeys").apply { isAccessible = true }
+                .get(controller.get()).let { it as List<*> }.isNotEmpty()
+        }
+        failingWrites = setOf("recordUsage")
+        return controller
+    }
+
+    private fun picker(controller: ActivityController<*>) =
+        shadowOf(controller.get()).peekNextStartedActivityForResult()?.intent?.action
+
+    private fun assertOnlyTheCountFailed(controller: ActivityController<*>) {
+        assertEquals("the count was tried", 1, callsOf("recordUsage"))
+        assertNotShown(controller, context.getString(R.string.file_operation_error, ""))
+        assertLoggedByClassName(controller)
+    }
+
+    private fun operationResult(controller: ActivityController<*>, done: () -> Boolean) {
+        val failed = context.getString(R.string.file_operation_error, "")
+        await("the operation ends") { done() || shownTexts(controller).any { failed in it } }
+    }
+
+    @Test
+    fun `a signed image is reported signed although its use is not counted`() {
+        val jpeg = ByteArrayOutputStream().also {
+            Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888).compress(Bitmap.CompressFormat.JPEG, 90, it)
+        }.toByteArray()
+        val controller = openFile(jpeg)
+
+        call(controller.get(), "performSign")
+        operationResult(controller) { text(R.string.file_operation_sign_success) in shownTexts(controller) }
+
+        assertOnlyTheCountFailed(controller)
+        assertTrue("the image is written back signed", written.size() > jpeg.size)
+        verify(exactly = 1) { AuditLogger.logFileSigned("key-1", any(), any()) }
+    }
+
+    @Test
+    fun `a signature file is offered although its use is not counted`() {
+        val controller = openFile("text".toByteArray())
+
+        call(controller.get(), "performSign")
+        operationResult(controller) { picker(controller) == Intent.ACTION_CREATE_DOCUMENT }
+
+        assertOnlyTheCountFailed(controller)
+        verify(exactly = 1) { AuditLogger.logFileSigned("key-1", any(), any()) }
+    }
+
+    @Test
+    fun `a decrypted file is offered although its use is not counted`() {
+        val controller = openFile("text".toByteArray())
+
+        call(controller.get(), "performDecrypt")
+        operationResult(controller) { picker(controller) == Intent.ACTION_CREATE_DOCUMENT }
+
+        assertOnlyTheCountFailed(controller)
+        verify(exactly = 1) { AuditLogger.logFileDecrypted("key-1", any()) }
+    }
+
+    @Test
+    fun `a file that cannot be signed is still reported`() {
+        val controller = openFile("text".toByteArray())
+        coEvery {
+            anyConstructed<KeystoreManager>()
+                .signApprovedWithPrompt(any(), any(), any(), any(), any(), any(), any(), any())
+        } throws IllegalStateException("no key")
+
+        call(controller.get(), "performSign")
+        awaitText(controller, context.getString(R.string.file_operation_error, "no key"))
+
+        assertEquals("no use is counted", 0, callsOf("recordUsage"))
+        assertNull("nothing is offered", picker(controller))
+    }
+}

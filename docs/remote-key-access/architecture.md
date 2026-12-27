@@ -21,14 +21,15 @@ over BLE only. Each row draws request ids from its own range. The
 
 | Client | Id range from | Methods |
 |--------|---------------|---------|
-| `RemoteKeyClient` | 1,000,000 | `remote.listBackends`, `remote.listKeys`, `remote.getPublicKey`, `remote.getKeyInfo`, `remote.generateKey`, `remote.deleteKey`, `remote.sign`, `remote.verify`, `remote.encrypt`, `remote.decrypt`, `remote.deriveKey`, `remote.attestKey`, `remote.attestDevice`, `remote.pivListSlots`, `remote.pivGetCert`, `remote.pivSign` |
+| `RemoteKeyClient` | 1,000,000 | `remote.listBackends`, `remote.listKeys`, `remote.getPublicKey`, `remote.getKeyInfo`, `remote.generateKey`, `remote.deleteKey`, `remote.sign`, `remote.verify`, `remote.encrypt`, `remote.decrypt`, `remote.deriveKey`, `remote.attestKey`, `remote.pivListSlots`, `remote.pivGetCert`, `remote.pivSign`; and `remote.getAttestationQuote` for the later check of a connected desktop (see [trusted-computing-enrollment](../trusted-computing-enrollment/architecture.md#the-later-check)) |
 | `RemoteSyncClient` | 2,000,000 | `remote.syncTrustStore`, `remote.syncOATH`, `remote.syncPasswords`, `remote.syncStatus` (see [store-sync](../store-sync/architecture.md)) |
 | `GattServer` enrollment | 3,000,000 | `remote.getTCGCSRIDevID`, `remote.activateCredential`, `remote.getAttestationQuote`, `remote.storeEnrollmentCerts` |
 | `RemoteBackupClient` | 4,000,000 | `remote.createBackup`, `remote.restoreBackup`, `remote.listBackups` (see [desktop-backup-store](../desktop-backup-store/architecture.md)) |
 | `RemoteOathClient` | 5,000,000 | `remote.oathAdd`, `remote.oathGenerate` |
 | `RemoteShareClient` | 6,000,000 | `remote.sharePublicKey`, `remote.shareSymmetric`, `remote.importSharedKey` (see [key sharing](../key-sharing/architecture.md#sending-keys-to-the-paired-desktop)) |
 
-`MethodNames` also defines `remote.syncAll`; no client sends it. The clients
+`MethodNames` also defines `remote.syncAll` and `remote.attestDevice`; no
+client sends them. The clients
 implement `remote.generateKey`, `remote.deleteKey`, `remote.encrypt`,
 `remote.decrypt`, `remote.deriveKey`, `remote.shareSymmetric` and
 `remote.importSharedKey`, but no screen or service calls them.

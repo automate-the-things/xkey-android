@@ -72,6 +72,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
+import java.text.DateFormat
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -1608,7 +1609,8 @@ class DeviceDetailActivity : AppCompatActivity() {
                         Snackbar.LENGTH_SHORT
                     ).show()
 
-                    AttestationHelper(this@DeviceDetailActivity).requestLaptopAttestation(client)
+                    AttestationHelper(this@DeviceDetailActivity)
+                        .checkDesktop(publicKeyHex, AttestationHelper.requesterFor(client))
                 } finally {
                     client.disconnect()
                 }
@@ -1618,15 +1620,24 @@ class DeviceDetailActivity : AppCompatActivity() {
     }
 
     /**
-     * Shows what came of asking the desktop about itself, whichever side opened
-     * the session. Nothing is stored for either outcome.
+     * Shows what came of checking the desktop, whichever side opened the
+     * session, and reloads the recorded check. A screen that is closing shows
+     * nothing.
      */
-    private fun showDesktopCheckResult(result: AttestationHelper.AttestationResult) {
+    @VisibleForTesting
+    internal fun showDesktopCheckResult(result: AttestationHelper.AttestationResult) {
+        if (isFinishing || isDestroyed) return
         val text = when (result) {
-            is AttestationHelper.AttestationResult.NotVerified -> getString(result.reasonRes)
-            is AttestationHelper.AttestationResult.Failure ->
-                getString(R.string.device_reattest_failed) + ": ${result.reason}"
+            is AttestationHelper.AttestationResult.Verified ->
+                getString(
+                    R.string.desktop_check_verified,
+                    DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(result.verifiedAt))
+                )
+            is AttestationHelper.AttestationResult.NotVerified ->
+                result.detail?.let { getString(result.reasonRes, it) } ?: getString(result.reasonRes)
+            is AttestationHelper.AttestationResult.Failure -> getString(result.messageRes, result.reason)
         }
+        loadDevice()
         Snackbar.make(rootLayout, text, Snackbar.LENGTH_LONG).show()
     }
 
@@ -1688,7 +1699,7 @@ class DeviceDetailActivity : AppCompatActivity() {
     }
 
     /**
-     * Asks a desktop that is already connected about itself.
+     * Checks a desktop that is already connected.
      */
     private fun performAttestation(service: XKeyGattService) {
         val snackbar = Snackbar.make(

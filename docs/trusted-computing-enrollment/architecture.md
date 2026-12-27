@@ -1,6 +1,6 @@
 # Trusted computing enrollment architecture
 
-> **Status: REFERENCE** · Scope: TCG enrollment with the phone as CA · Last verified: 2026-12-24
+> **Status: REFERENCE** · Scope: TCG enrollment with the phone as CA · Last verified: 2026-12-26
 > How the phone, acting as the certificate authority of a freshly paired desktop, runs TCG IAK and IDevID enrollment against the desktop's TPM, how it refuses, and why the phone's own `local.*` TCG methods answer `NOT_APPLICABLE`.
 
 ## Summary
@@ -30,6 +30,9 @@ All paths are under `app/src/main/kotlin/com/automatethethings/xkey/`.
   deviceName)` holds the seven steps. It talks to the desktop only through
   `EnrollmentRequester` (`suspend fun request(method, params): JSONObject`),
   and every request goes through one private function, `ask`.
+- `ble/DesktopQuoteCheck.kt`: the request for a quote and the checks of the
+  answer, used by the ceremony and by the later check.
+- `protocol/AttestationHelper.kt`: `checkDesktop`, the later check.
 - `ble/GattServer.kt`: `performPostPairingEnrollment` holds the settings gate
   and is the only production caller. It builds the ceremony with
   `sendRequestAndWaitForResponse(session, …)` as the requester and
@@ -109,7 +112,7 @@ names the enrollee, so the requests are `remote.*`: the desktop is enrolled.
 | 4 | Quote: a fresh 32-byte random nonce, PCRs 0 to 7, in the PCR bank of the IAK's name algorithm. The quote must echo the nonce, carry every requested PCR and verify under the IAK (`TpmQuoteVerifier`). | `remote.getAttestationQuote` |
 | 5 | The IDevID must be certified by the IAK: the certify structure in the CSR is checked with `TpmCertifyVerifier`. | none |
 | 6 | If the desktop is still paired on its session, issue the IAK certificate and the IDevID certificate with the IDevID profile. | none |
-| 7 | Hand both certificates and the CA bundle back. Then, if the desktop is still paired, record it with `enroll` (EK fingerprint and certificate, both issued certificates, the quote, its signature and PCR values) and update the paired device with `updateDeviceIDevID`: its IDevID certificate and, in the same write, the check of the quote (see [The recorded check](#the-recorded-check)). | `remote.storeEnrollmentCerts` |
+| 7 | Hand both certificates and the CA bundle back. Then, if the desktop is still paired, record it with `enroll` (EK fingerprint and certificate, both issued certificates, the IAK's public area, the number of the pairing the ceremony ran in, the quote, its signature and PCR values) and update the paired device with `updateDeviceIDevID`: its IDevID certificate and, in the same write, the check of the quote (see [The recorded check](#the-recorded-check)). | `remote.storeEnrollmentCerts` |
 
 Activation (step 3) is what gives the EK certificate meaning: everything else
 in the package is public. The quote (step 4) shows the IAK signs this TPM's
@@ -126,10 +129,8 @@ leaves `bootStateVerified` false: the quote shows the TPM's PCR values, and this
 phone has nothing to compare them with. A ceremony that fails at any step, also
 after the quote, records no check and leaves an earlier one as it was.
 
-Nothing else records a check. An answer to `remote.attestDevice` repeats the
-phone's nonce and says what the desktop reports about itself; this phone can
-verify none of it, so it stores nothing, and the screen says that the desktop
-answered but could not be verified.
+A later check that verifies records the same (see
+[The later check](#the-later-check)). Nothing else records a check.
 
 Each stored check carries the version of the rule it was recorded under
 (`attestationVersion`). When a record with no version or an older one is loaded,
@@ -142,8 +143,46 @@ on its detail screen, as is the number of minutes a check stays recent
 (`attestationGracePeriodMinutes`, 5 by default). With a setting on, a request it covers from a
 desktop with no recent check is refused with `DEVICE_ATTESTATION_REQUIRED`. The
 ceremony runs once, right after a pairing over BLE. So a desktop with no
-completed ceremony cannot meet a setting that requires a recent check, and one
-with a completed ceremony meets it until its minutes have run out.
+completed ceremony cannot meet a setting that requires a recent check. One with
+a completed ceremony meets it until its minutes have run out, and again after
+each later check that verifies.
+
+## The later check
+
+"Re-attest Now" on a desktop's detail screen checks an enrolled desktop again.
+`AttestationHelper.checkDesktop` (`protocol/AttestationHelper.kt`) is the one
+entry point, for a desktop that is connected and for a session the phone opens
+(see [phone-initiated-pairing](../phone-initiated-pairing/architecture.md)).
+
+It sends the desktop one request, `remote.getAttestationQuote`, and only when all
+of these hold:
+
+- the desktop is paired, and no server is configured as the certificate
+  authority;
+- the desktop completed a ceremony in its current pairing, and the IAK's public
+  area is stored with it;
+- that public area parses, and its key is the one in the stored IAK certificate.
+
+Otherwise the desktop is asked nothing, the recorded check stays as it is and
+the screen shows which of them does not hold. A desktop enrolled without a
+stored public area has to enroll again: unpair it, then pair it again over
+Bluetooth.
+
+The request and the checks of the answer are those of step 4 of the ceremony,
+with a new nonce each time; both use `ble/DesktopQuoteCheck.kt`. There are three
+outcomes:
+
+| Outcome | When | What is stored |
+|---------|------|----------------|
+| `Verified` | The quote passes every check of step 4 under the enrolled IAK. | The time and `tpm`, as after a ceremony, and `lastVerifiedAt` in the enrolled record. |
+| `NotVerified` | The answer does not parse, echoes another nonce, omits a requested PCR or fails verification; or nothing was asked, for one of the reasons above. | An answer that was received and rejected removes the recorded check, so a request that needs a recent check is refused at once. With nothing asked, nothing changes. |
+| `Failure` | The desktop answers an error or does not answer, the connection is lost, or a store of this phone cannot be read or written. | Nothing changes. |
+
+A result is stored only for the enrollment it was made under. While the check is
+written, the stored public area and the pairing number are compared with those
+the desktop was asked under. If the desktop was unpaired, paired again or
+enrolled again in the meantime, nothing is stored and the outcome is
+`NotVerified`.
 
 ## The desktop counterpart and interoperability
 
@@ -221,9 +260,10 @@ place when it does not apply.
 
 This is separate from how recent the recorded check is, which the screens show
 as never, expired or current, with the time as "Last Checked" on the detail
-screen. Neither screen shows a boot state. When the desktop answers "Re-attest
-Now", the detail screen says that this phone could not verify the answer, and
-the recorded check stays as it was.
+screen. Neither screen shows a boot state. After "Re-attest Now" the detail
+screen shows the outcome of [the later check](#the-later-check): verified by this
+phone, with the time; not verified, with the reason; or that the check could not
+be made, with the reason.
 
 The word "attested" is kept for a desktop that an xkms server has judged. The
 phone does not show such a result yet, so neither screen calls a desktop

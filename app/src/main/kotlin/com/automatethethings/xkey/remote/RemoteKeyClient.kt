@@ -20,8 +20,6 @@ import com.automatethethings.xkey.protocol.MethodNames
 import com.automatethethings.xkey.protocol.ProtocolException
 import com.automatethethings.xkey.protocol.Request
 import com.automatethethings.xkey.protocol.Response
-import com.automatethethings.xkey.protocol.RemoteAttestDeviceParams
-import com.automatethethings.xkey.protocol.RemoteAttestDeviceResult
 import com.automatethethings.xkey.protocol.RemoteAttestKeyParams
 import com.automatethethings.xkey.protocol.RemoteAttestKeyResult
 import com.automatethethings.xkey.protocol.RemoteBackendInfo
@@ -383,23 +381,14 @@ class RemoteKeyClient(
     }
 
     /**
-     * Requests device-level attestation from the connected laptop/desktop.
+     * Sends [method] and returns the result object as the desktop sent it, for
+     * a caller that parses and verifies it itself. An answer with no result is
+     * an empty object.
      *
-     * The result is what the laptop reports about itself. A returned result is
-     * well formed and answers this request; nothing in it is verified.
-     *
-     * @param nonce Base64-encoded 32-byte challenge nonce.
-     * @return The device attestation result.
+     * @throws ProtocolException on a desktop error or a timeout.
      */
-    suspend fun attestDevice(nonce: String): RemoteAttestDeviceResult {
-        val params = RemoteAttestDeviceParams(nonce = nonce)
-        val response = sendRequest(MethodNames.REMOTE_ATTEST_DEVICE, params.toJson())
-        val result = RemoteAttestDeviceResult.fromJson(response.result!!)
-
-        requireDeviceAnswerTo(nonce, result)
-
-        return result
-    }
+    internal suspend fun requestResult(method: String, params: JSONObject): JSONObject =
+        sendRequest(method, params).result ?: JSONObject()
 
     // ================================================================
     // PIV (go-xkms pkg/pairingproto/protocol_piv.go, RemotePIV*)
@@ -620,44 +609,6 @@ class RemoteKeyClient(
                 )
             }
         }
-    }
-
-    /**
-     * Requires a device attestation reply to be well formed and to answer the
-     * request that carried [expectedNonce]. The laptop writes every field
-     * itself, so passing says nothing about its state. The certificate chain
-     * is optional for software-only laptops.
-     *
-     * @throws ProtocolException if the reply is malformed or answers another request.
-     */
-    private fun requireDeviceAnswerTo(expectedNonce: String, result: RemoteAttestDeviceResult) {
-        // 1. The reply answers this request: the echoed nonce must match what we sent
-        if (result.nonce != expectedNonce) {
-            throw ProtocolException(
-                "Device attestation nonce mismatch: expected echoed nonce does not match request",
-                errorCode = ErrorCodes.ATTESTATION_FAILED
-            )
-        }
-
-        // 2. Format validation
-        val format = result.format
-        if (format.isEmpty()) {
-            throw ProtocolException(
-                "Device attestation format is empty",
-                errorCode = ErrorCodes.ATTESTATION_FAILED
-            )
-        }
-
-        // 3. Security level must be present
-        val securityLevel = result.securityLevel
-        if (securityLevel.isEmpty()) {
-            throw ProtocolException(
-                "Device attestation security level is empty",
-                errorCode = ErrorCodes.ATTESTATION_FAILED
-            )
-        }
-
-        Log.d(TAG, "Device attestation reply is well formed: it reports format=$format, securityLevel=$securityLevel")
     }
 }
 

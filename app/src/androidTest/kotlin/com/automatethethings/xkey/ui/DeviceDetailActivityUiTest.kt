@@ -81,13 +81,8 @@ class DeviceDetailActivityUiTest {
         repository.addDevice(publicKeyHex = PLAIN_KEY_HEX, deviceName = PLAIN_NAME)
         repository.addDevice(publicKeyHex = VERIFIED_KEY_HEX, deviceName = VERIFIED_NAME)
 
-        repository.updateDeviceAttestation(
-            publicKeyHex = VERIFIED_KEY_HEX,
-            bootHashHex = "00".repeat(32),
-            securityLevel = "strongbox",
-            bootStateVerified = true,
-            deviceFingerprint = "44".repeat(32)
-        )
+        repository.updateDeviceAttestation(VERIFIED_KEY_HEX, repository.pairingGeneration(VERIFIED_KEY_HEX)!!)
+        repository.updateDeviceFingerprint(VERIFIED_KEY_HEX, "44".repeat(32))
         val notAfter = System.currentTimeMillis() + 365L * TestCertificates.ONE_DAY_MS
         repository.updateDeviceIDevID(
             publicKeyHex = VERIFIED_KEY_HEX,

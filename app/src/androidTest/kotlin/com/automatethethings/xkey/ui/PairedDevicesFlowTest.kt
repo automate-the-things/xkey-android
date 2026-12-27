@@ -67,13 +67,8 @@ class PairedDevicesFlowTest {
         // Attested, but with a zero-minute grace period, so the attestation is
         // stale the instant it is recorded.
         repository.addDevice(publicKeyHex = STALE_KEY_HEX, deviceName = STALE_NAME)
-        repository.updateDeviceAttestation(
-            publicKeyHex = STALE_KEY_HEX,
-            bootHashHex = "11".repeat(32),
-            securityLevel = "tee",
-            bootStateVerified = true,
-            deviceFingerprint = STALE_FINGERPRINT
-        )
+        repository.updateDeviceAttestation(STALE_KEY_HEX, repository.pairingGeneration(STALE_KEY_HEX)!!)
+        repository.updateDeviceFingerprint(STALE_KEY_HEX, STALE_FINGERPRINT)
         repository.updateDeviceSettings(
             publicKeyHex = STALE_KEY_HEX,
             requireAttestationForKeyUse = false,

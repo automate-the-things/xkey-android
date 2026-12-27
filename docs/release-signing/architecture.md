@@ -149,18 +149,28 @@ signed.
    gets every file of the new build, is checked again and is then published.
 
 `release-on-push.yml` starts when a CI run on `main` completes. It does its work
-only when a push started that run and the run succeeded, so a release run
-follows every green push to `main`. Each run reconciles all of `main`:
+only when a push started that run and the run succeeded. A green push of code to
+`main` gets a release; a push that changes documentation only gets none. Each
+run reconciles all of `main`:
 
 1. It dispatches `release.yml` again for an alpha tag when no published release
    holds the APK, `SHA256SUMS` and `signer-cert-sha256.txt` fully uploaded, and
    also `xkey-android-<tag>.aab` and `xkey-android-<tag>.cdx.json`, each when the
    `release.yml` of that tag publishes one, the tagged commit is at most 14 days old and has a successful CI run on `main`,
    no release run for the tag is queued or running, and the tag has had fewer
-   than 3 release runs.
+   than 3 release runs. The documentation rule of step 2 does not apply to a tag
+   that exists.
 2. It tags, oldest first, every commit after the oldest `v*` tag that has a
    successful CI push run and no tag, and dispatches `release.yml` for each new
-   tag. It looks for CI runs of the last 14 days at most.
+   tag. It looks for CI runs of the last 14 days at most. A commit that changes
+   documentation only (`DOCS_ONLY_PATTERN`, the same as in `ci.yml`) gets no
+   tag, because its CI run skips the build and the tests and is green on failed
+   code too. There is one exception. Code that reached `main` in one push with
+   later documentation commits has no CI push run of its own; the first later
+   commit that has one is tagged when that run is green. When that run failed or
+   has not ended, no later documentation commit is tagged for that code. A
+   commit whose diff is empty or cannot be read counts as code. When GitHub does
+   not answer whether a commit has a CI push run, the release run fails.
 
 The next version is the highest `v*` tag with PATCH+1 and `-alpha`; the first is
 `v0.1.0-alpha`. After PATCH 999 comes the next MINOR, and after MINOR 99 the

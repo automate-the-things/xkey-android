@@ -1,0 +1,152 @@
+/*
+ * Copyright (c) 2026 Jeremy Hahn
+ * Copyright (c) 2026 Automate The Things, LLC
+ *
+ * This file is part of xKey.
+ *
+ * xKey is dual-licensed:
+ *
+ * 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+ *    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+ *
+ * 2. Commercial License
+ *    Contact licensing@automatethethings.com for commercial licensing options.
+ */
+
+package com.automatethethings.xkey.ble
+
+import com.automatethethings.xkey.crypto.TpmAlg
+import com.automatethethings.xkey.crypto.TpmPublicArea
+import com.automatethethings.xkey.crypto.TpmQuoteException
+import com.automatethethings.xkey.crypto.TpmQuoteVerifier
+import com.automatethethings.xkey.protocol.MethodNames
+import com.automatethethings.xkey.protocol.ProtocolException
+import com.automatethethings.xkey.protocol.RemoteGetAttestationQuoteParams
+import com.automatethethings.xkey.protocol.RemoteGetAttestationQuoteResult
+import kotlinx.coroutines.CancellationException
+import org.json.JSONException
+import org.json.JSONObject
+import java.security.MessageDigest
+import java.security.SecureRandom
+
+/** What came of asking a desktop for a quote. Each detail names what went wrong. */
+internal sealed interface QuoteCheck {
+    /** The quote answers this request's nonce and verified under the key at [verifiedAt]. */
+    class Verified(val quote: RemoteGetAttestationQuoteResult, val verifiedAt: Long) : QuoteCheck
+
+    /** The key names itself with a hash that has no PCR bank, so nothing was asked. */
+    class NoPcrBank(val detail: String) : QuoteCheck
+
+    /** The desktop answered with an error, or did not answer. */
+    class NoAnswer(val detail: String) : QuoteCheck
+
+    /** The desktop answered, and its answer is not a valid quote for this request. */
+    class Invalid(val detail: String) : QuoteCheck
+}
+
+/**
+ * Asks the desktop behind [requester] for a TPM quote over a fresh nonce and
+ * checks the answer. The enrollment ceremony and every later check of the
+ * desktop use this one check.
+ */
+internal class DesktopQuoteCheck(private val requester: EnrollmentRequester) {
+
+    companion object {
+        // A quote nonce has to be unguessable, not merely unique; 32 bytes
+        // matches the digest size the desktop's attestation key works in.
+        const val NONCE_SIZE = 32
+
+        // PCRs 0-7 are the SRTM measurements: firmware, option ROMs, boot
+        // configuration and the boot manager. They are what a baseline is for.
+        val PCR_INDICES = listOf(0, 1, 2, 3, 4, 5, 6, 7)
+
+        private val secureRandom = SecureRandom()
+    }
+
+    /**
+     * Asks for a quote made with the attestation key [iak]. Whatever the
+     * requester throws besides a [ProtocolException] is passed on.
+     */
+    suspend fun run(iak: TpmPublicArea): QuoteCheck {
+        val nonce = ByteArray(NONCE_SIZE).also { secureRandom.nextBytes(it) }
+        // A nameAlg with no PCR bank is a property of the key, not of a quote:
+        // none can be asked for, because there is no bank to ask about.
+        val pcrBank = TpmAlg.bankName(iak.nameAlg)
+            ?: return QuoteCheck.NoPcrBank(
+                "IAK names itself with hash 0x%04x, which has no PCR bank".format(iak.nameAlg)
+            )
+        val quote = requester.ask(
+            MethodNames.REMOTE_GET_ATTESTATION_QUOTE,
+            RemoteGetAttestationQuoteParams(
+                nonce = nonce,
+                pcrIndices = PCR_INDICES,
+                // The desktop quotes in the attestation key's own bank and
+                // rejects any other, because PCR values from a different
+                // bank cannot hash to the digest inside the signed quote.
+                pcrBank = pcrBank
+            ).toJson(),
+            parse = RemoteGetAttestationQuoteResult::fromJson,
+            onError = { return QuoteCheck.NoAnswer(it) },
+            onUnparseable = { return QuoteCheck.Invalid(it) }
+        )
+
+        if (!MessageDigest.isEqual(quote.nonce, nonce)) {
+            return QuoteCheck.Invalid("quote echoed a nonce this CA did not send")
+        }
+        if (quote.pcrValues.isEmpty()) {
+            return QuoteCheck.Invalid("quote carries no PCR values")
+        }
+        val missingPcrs = PCR_INDICES.filterNot { quote.pcrValues.containsKey(it) }
+        if (missingPcrs.isNotEmpty()) {
+            return QuoteCheck.Invalid("quote omits PCRs $missingPcrs")
+        }
+        try {
+            TpmQuoteVerifier.verify(iak, quote.quoted, quote.signature, nonce, pcrBank, quote.pcrValues)
+        } catch (e: TpmQuoteException) {
+            return QuoteCheck.Invalid("attestation quote failed verification: ${e.message}")
+        }
+        return QuoteCheck.Verified(quote, verifiedAt = System.currentTimeMillis())
+    }
+}
+
+/**
+ * Sends [method] with [params] and parses the reply with [parse].
+ *
+ * A desktop error answer or a missing reply ([ProtocolException]) goes to
+ * [onError], and a reply [parse] cannot read goes to [onUnparseable]; each
+ * gets a detail naming the method and what went wrong, never the reply's
+ * bytes. Anything else the requester throws (an unpaired peer, a closed
+ * transport, cancellation) escapes.
+ */
+internal suspend inline fun <T> EnrollmentRequester.ask(
+    method: String,
+    params: JSONObject,
+    parse: (JSONObject) -> T,
+    onError: (detail: String) -> T,
+    onUnparseable: (detail: String) -> T
+): T {
+    val reply = try {
+        request(method, params)
+    } catch (e: ProtocolException) {
+        return onError(TcgEnrollmentCeremony.describeFailedRequest(method, e))
+    }
+    return try {
+        parse(reply)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: ProtocolException) {
+        // The phone's own parsers name the missing field; that text is
+        // theirs, not the desktop's.
+        onUnparseable("$method: the desktop's reply does not parse: ${e.message}")
+    } catch (e: JSONException) {
+        // On Android org.json's exception is checked, not a RuntimeException.
+        onUnparseable(unparseableReply(method, e))
+    } catch (e: RuntimeException) {
+        // IllegalArgumentException (base64), IllegalStateException and the like.
+        onUnparseable(unparseableReply(method, e))
+    }
+}
+
+// The exception's message can quote the reply, so only its type is kept.
+internal fun unparseableReply(method: String, e: Exception): String =
+    "$method: the desktop's reply does not parse (${e.javaClass.simpleName})"

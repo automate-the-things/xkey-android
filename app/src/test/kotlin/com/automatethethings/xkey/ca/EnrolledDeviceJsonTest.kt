@@ -69,6 +69,7 @@ class EnrolledDeviceJsonTest {
 
     private val ekCert = byteArrayOf(0x30, 0x01, 0x02, 0x7F, -128)
     private val iakCert = byteArrayOf(0x30, 0x11, 0x12)
+    private val iakArea = byteArrayOf(0, 1, 0, 11, -1)
     private val idevidCert = byteArrayOf(0x30, 0x21, 0x22)
     private val tlsServerCert = byteArrayOf(0x30, 0x31)
     private val tlsClientCert = byteArrayOf(0x30, 0x41)
@@ -229,6 +230,31 @@ class EnrolledDeviceJsonTest {
 
         assertFalse(restored.hasFullAttestation())
         assertFalse(restored.hasIDevIDCertificate())
+    }
+
+    @Test
+    fun `the attestation key's public area and the pairing survive the JSON round trip`() {
+        // Pairing 0 is a real pairing, not an absent one.
+        for (pairing in listOf(0L, 7L)) {
+            val restored = roundTrip(full().copy(iakPublicArea = iakArea, enrolledInPairing = pairing))
+
+            assertArrayEquals(iakArea, restored.iakPublicArea)
+            assertEquals(pairing, restored.enrolledInPairing)
+        }
+    }
+
+    @Test
+    fun `a record written before they were stored has neither a public area nor a pairing`() {
+        val json = full().copy(iakPublicArea = iakArea, enrolledInPairing = 7L).toJson().apply {
+            assertNotNull(remove("iakPublicArea"))
+            assertNotNull(remove("enrolledInPairing"))
+        }
+
+        val restored = EnrolledDevice.fromJson(JSONObject(json.toString()))
+
+        assertNull(restored.iakPublicArea)
+        assertNull(restored.enrolledInPairing)
+        assertArrayEquals("the rest of the record loads", iakCert, restored.iakCertificateDER)
     }
 
     @Test

@@ -250,7 +250,6 @@ code there. The share and OATH clients refuse invalid input with
 | `remote.getKeyInfo` | out | `backend`, `keyId` | `keyId`, `backend`, `algorithm`, `keySizeBits`, `label`, `createdAt`, `hardwareBacked`, `exportable` | the desktop's | [remote-key-access](../remote-key-access/architecture.md) |
 | `remote.deleteKey` | out | `backend`, `keyId` | `deleted` | the desktop's | [remote-key-access](../remote-key-access/architecture.md) |
 | `remote.attestKey` | out | `backend`, `keyId`, `nonce` | `format`, `certificateChain`, `attestationData?`, `nonce` | `ATTESTATION_FAILED` | [remote-key-access](../remote-key-access/architecture.md) |
-| `remote.attestDevice` | out | `nonce` | `format`, `certificateChain`, `securityLevel`, `nonce`, `bootHashHex?`, `bootStateVerified`, `firmwareVersion?` | `ATTESTATION_FAILED` | [device-attestation](../device-attestation/architecture.md) |
 | `remote.sharePublicKey` | out | `key_id`, `public_key_pem`, `algorithm`, `certificate_pem?`, `label?`, `backend?` | `accepted`, `import_id`, `backend` | `INTERNAL_ERROR` | [key-sharing](../key-sharing/architecture.md) |
 | `remote.shareSymmetric` | out | `key_id`, `wrapped_key`, `algorithm`, `key_size`, `label?`, `backend?` | `accepted`, `import_id`, `backend` | `INTERNAL_ERROR` | [key-sharing](../key-sharing/architecture.md) |
 | `remote.importSharedKey` | out | `backend`, `key_id`, `format?` | `algorithm`, `key_type`, `exportable`, `key_size?`, `public_key_pem?`, `certificate_pem?`, `wrapped_key?` | `INTERNAL_ERROR` | [key-sharing](../key-sharing/architecture.md) |
@@ -332,8 +331,8 @@ These have no prefix and are answered only over
 
 ## Names without a method
 
-`MethodNames` also declares `remote.syncAll`, `local.getCABundle`,
-`local.getIDevIDCertificate`, `local.requestIDevIDIssuance`,
+`MethodNames` also declares `remote.attestDevice`, `remote.syncAll`,
+`local.getCABundle`, `local.getIDevIDCertificate`, `local.requestIDevIDIssuance`,
 `local.generateIDevIDCSR` and `local.storeIDevIDCertificate`. The phone never
 sends them and answers them with `METHOD_NOT_FOUND`.
 

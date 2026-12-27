@@ -1520,9 +1520,9 @@ class RequestHandlerErrorPathTest {
     }
 
     /**
-     * Re-creates the paired peer so it carries no attestation timestamp. The
-     * repository has no API to clear one, and a test that asserts the
-     * "never attested" branch must not depend on which tests ran before it.
+     * Re-creates the paired peer so it carries no attestation timestamp: a
+     * test that asserts the "never attested" branch must not depend on which
+     * tests ran before it.
      */
     private fun resetPeerToNeverAttested() {
         pairedDevices.removeDevice(peerKeyHex)
@@ -1530,13 +1530,8 @@ class RequestHandlerErrorPathTest {
     }
 
     private fun recordAttestationNow() {
-        pairedDevices.updateDeviceAttestation(
-            publicKeyHex = peerKeyHex,
-            bootHashHex = "00".repeat(32),
-            securityLevel = "tee",
-            bootStateVerified = true,
-            deviceFingerprint = "test-fingerprint"
-        )
+        pairedDevices.updateDeviceAttestation(peerKeyHex, pairedDevices.pairingGeneration(peerKeyHex)!!)
+        pairedDevices.updateDeviceFingerprint(peerKeyHex, "test-fingerprint")
     }
 
     private fun ephemeralPublicKeyDer(): ByteArray {

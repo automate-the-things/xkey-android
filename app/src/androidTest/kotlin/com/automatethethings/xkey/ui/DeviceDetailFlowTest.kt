@@ -357,13 +357,8 @@ class DeviceDetailFlowTest {
     }
 
     private fun storeAttestation() {
-        repository.updateDeviceAttestation(
-            publicKeyHex = DEVICE_KEY_HEX,
-            bootHashHex = "00".repeat(32),
-            securityLevel = "tee",
-            bootStateVerified = true,
-            deviceFingerprint = "11".repeat(32)
-        )
+        repository.updateDeviceAttestation(DEVICE_KEY_HEX, repository.pairingGeneration(DEVICE_KEY_HEX)!!)
+        repository.updateDeviceFingerprint(DEVICE_KEY_HEX, "11".repeat(32))
     }
 
     /**
