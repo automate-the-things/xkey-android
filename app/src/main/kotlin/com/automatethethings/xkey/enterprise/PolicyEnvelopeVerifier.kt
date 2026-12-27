@@ -45,6 +45,9 @@ enum class RefusalReason {
     /** A first import with no key offered by the carrier. */
     NO_KEY,
 
+    /** The policy's `org_id` is not the one of the policy in force. */
+    WRONG_ORG,
+
     /** The serial is not above the applied policy's serial. */
     LOW_SERIAL,
 
@@ -72,7 +75,7 @@ enum class RefusalReason {
     val mayPassLater: Boolean
         get() = when (this) {
             NOT_YET_VALID, EXPIRED, STORE_UNREADABLE, STORE_WRITE_FAILED -> true
-            BAD_FORMAT, BAD_ALG, BAD_SIGNATURE, WRONG_KEY, NO_KEY, LOW_SERIAL, PIN_MISMATCH -> false
+            BAD_FORMAT, BAD_ALG, BAD_SIGNATURE, WRONG_KEY, NO_KEY, WRONG_ORG, LOW_SERIAL, PIN_MISMATCH -> false
         }
 }
 
@@ -98,8 +101,8 @@ sealed interface VerifyResult {
 
 /**
  * Decides whether a signed policy file may be applied: the signing key, the
- * anti-rollback serial and the validity window, on top of the format checks
- * of [PolicyFile], [PolicySignature] and [PolicyPayload].
+ * organization, the anti-rollback serial and the validity window, on top of
+ * the format checks of [PolicyFile], [PolicySignature] and [PolicyPayload].
  */
 object PolicyEnvelopeVerifier {
     private const val PIN_BYTES = 32
@@ -126,8 +129,14 @@ object PolicyEnvelopeVerifier {
      * Only after the signature verifies is the payload read as JSON, so an
      * unsigned file never reaches the JSON reader with its payload. A payload
      * whose app lock fields [AppLockPolicy.from] refuses is refused as a
-     * whole. Then the serial must be above [storedSerial], and [now] within
-     * `not_before` and `expires`.
+     * whole. Then `org_id` must be [storedOrgId], the serial above
+     * [storedSerial], and [now] within `not_before` and `expires`.
+     *
+     * [storedOrgId], the `org_id` of the policy in force or null when none is
+     * stored, is pinned together with the key. The two are compared as exact
+     * characters. A policy that names a next key must carry it too. Only a
+     * [managedPin] that replaces the stored [pin] with another key lifts the
+     * check: the id of the policy that comes with that key is the next one.
      */
     fun verify(
         bytes: ByteArray,
@@ -135,6 +144,7 @@ object PolicyEnvelopeVerifier {
         managedPin: ByteArray?,
         offeredKey: ByteArray?,
         storedSerial: Long?,
+        storedOrgId: String?,
         now: Instant,
     ): VerifyResult {
         val file = try {
@@ -178,6 +188,10 @@ object PolicyEnvelopeVerifier {
         if (next != null && !PolicySignature.isP256Spki(next)) {
             return VerifyResult.Refused(RefusalReason.BAD_FORMAT, policy.policySerial)
         }
+        val replacedPin = pin?.takeIf { managedPin != null && it.keyId != key.keyId }
+        if (storedOrgId != null && replacedPin == null && policy.orgId != storedOrgId) {
+            return VerifyResult.Refused(RefusalReason.WRONG_ORG, policy.policySerial)
+        }
         if (storedSerial != null && policy.policySerial <= storedSerial) {
             return VerifyResult.Refused(RefusalReason.LOW_SERIAL, policy.policySerial)
         }
@@ -185,7 +199,6 @@ object PolicyEnvelopeVerifier {
         if (!now.isBefore(policy.expires)) return VerifyResult.Refused(RefusalReason.EXPIRED, policy.policySerial)
 
         val rotatedTo = next?.let(::PinnedKey)?.takeIf { it.keyId != key.keyId }
-        val replacedPin = pin?.takeIf { managedPin != null && it.keyId != key.keyId }
         return VerifyResult.Accepted(policy, key, rotatedTo, replacedPin)
     }
 
