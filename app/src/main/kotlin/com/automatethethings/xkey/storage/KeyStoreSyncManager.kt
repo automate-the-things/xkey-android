@@ -19,13 +19,16 @@ import androidx.annotation.VisibleForTesting
 import com.automatethethings.xkey.crypto.FileEncryptor
 import com.automatethethings.xkey.crypto.KeystoreAeadCipher
 import com.automatethethings.xkey.crypto.KeystoreManager
+import com.automatethethings.xkey.crypto.MlDsaParameterSet
 import com.automatethethings.xkey.piv.PIV_KEYSTORE_ALIAS_PREFIX
 import com.automatethethings.xkey.remote.SharePermissionLedger
 import com.automatethethings.xkey.storage.dao.CredentialMetadataDao
 import com.automatethethings.xkey.storage.dao.KeyDao
 import com.automatethethings.xkey.storage.entity.CredentialMetadataEntity
 import com.automatethethings.xkey.storage.entity.KeyEntity
+import org.bouncycastle.asn1.x509.SubjectPublicKeyInfo
 import java.security.KeyStore
+import java.security.PublicKey
 import java.security.interfaces.ECPublicKey
 import java.security.interfaces.RSAPublicKey
 import javax.crypto.SecretKey
@@ -67,6 +70,9 @@ class KeyStoreSyncManager(
         private const val ROOT_CA_ALIAS = "xkey_root_ca"
         private const val INTERMEDIATE_CA_ALIAS = "xkey_intermediate_ca"
         private val CA_ALIASES = setOf(ROOT_CA_ALIAS, INTERMEDIATE_CA_ALIAS)
+
+        /** The algorithm OID of an Ed25519 public key's encoding (RFC 8410). */
+        private const val ED25519_OID = "1.3.101.112"
 
         /**
          * FileEncryptor's per-operation agreement keys. They live for one
@@ -313,6 +319,19 @@ class KeyStoreSyncManager(
     }
 
     /**
+     * The algorithm name and size in bits of an Ed25519 or ML-DSA
+     * [publicKey], or null for any other key. The algorithm OID of its
+     * encoding (SPKI) decides: the Keystore does not give these keys one
+     * class or one algorithm name on every API level.
+     */
+    private fun factsOfEncoding(publicKey: PublicKey): Pair<String, Int>? {
+        val spki = runCatching { publicKey.encoded }.getOrNull() ?: return null
+        MlDsaParameterSet.fromSpki(spki)?.let { return it.wireName to it.publicKeyBytes * 8 }
+        val oid = runCatching { SubjectPublicKeyInfo.getInstance(spki).algorithm.algorithm.id }.getOrNull()
+        return if (oid == ED25519_OID) "EdDSA" to 256 else null
+    }
+
+    /**
      * Builds a KeyEntity from a Keystore entry by inspecting the key's
      * certificate and properties.
      */
@@ -327,7 +346,8 @@ class KeyStoreSyncManager(
             val cert = keyStore.getCertificate(alias)
             val publicKey = cert?.publicKey
 
-            val (algorithm, keySizeBits) = when (publicKey) {
+            val encodedFacts = publicKey?.let(::factsOfEncoding)
+            val (algorithm, keySizeBits) = encodedFacts ?: when (publicKey) {
                 is ECPublicKey -> {
                     val bitLength = publicKey.params.order.bitLength()
                     val algo = when {

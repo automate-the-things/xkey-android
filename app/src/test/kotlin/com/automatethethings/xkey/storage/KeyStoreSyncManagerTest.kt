@@ -16,6 +16,7 @@ package com.automatethethings.xkey.storage
 
 import android.util.Log
 import com.automatethethings.xkey.crypto.KeystoreManager
+import com.automatethethings.xkey.crypto.MlDsaParameterSet
 import com.automatethethings.xkey.piv.PivSlot
 import com.automatethethings.xkey.piv.PivTestCertificates
 import com.automatethethings.xkey.storage.dao.CredentialMetadataDao
@@ -31,14 +32,24 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
+import org.bouncycastle.asn1.ASN1ObjectIdentifier
+import org.bouncycastle.asn1.x509.AlgorithmIdentifier
+import org.bouncycastle.asn1.x509.SubjectPublicKeyInfo
 import org.junit.After
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assert.assertEquals
 import org.junit.Before
 import org.junit.Test
+import java.security.Key
+import java.security.KeyPairGenerator
 import java.security.KeyStore
+import java.security.PrivateKey
+import java.security.PublicKey
+import java.security.UnrecoverableKeyException
 import java.security.cert.CertificateFactory
+import java.security.cert.X509Certificate
 import java.util.Collections
 
 /**
@@ -244,6 +255,89 @@ class KeyStoreSyncManagerTest {
         ).first { it.isFile }.readText()
         assertEquals(1, Regex("""keyDao\.(insert|insertAll|upsert)\(""").findAll(source).count())
         assertTrue("keyPolicyStore.insertDiscovered(entity.keyId) { keyDao.insert(entity) }" in source)
+    }
+
+    /**
+     * The rows the sync inserts for the one entry [generalAlias], whose
+     * certificate holds [publicKey] (null: it has no certificate) and whose
+     * `getKey` runs [getKey].
+     */
+    private suspend fun discoveredRows(publicKey: PublicKey?, getKey: () -> Key?): List<KeyEntity> {
+        val certificate = publicKey?.let { held -> mockk<X509Certificate> { every { this@mockk.publicKey } returns held } }
+        every { keyStore.aliases() } answers { Collections.enumeration(listOf(generalAlias)) }
+        every { keyStore.getCertificate(generalAlias) } returns certificate
+        every { keyStore.getKey(generalAlias, null) } answers { getKey() }
+        val rows = mutableListOf<KeyEntity>()
+        coEvery { keyDao.insert(capture(rows)) } returns 1L
+        KeyStoreSyncManager(keystoreManager, credentialDao, keyDao, tables.store()).discoverKeystoreEntries()
+        return rows
+    }
+
+    /** A Keystore public key that says nothing of its kind by class or name, only by its encoding [spki]. */
+    private fun publicKeyEncoded(spki: ByteArray): PublicKey = mockk {
+        every { encoded } returns spki
+        every { algorithm } returns "unnamed"
+    }
+
+    /** Each public key only its encoding names: its SPKI, and the algorithm and size its row must have. */
+    private fun encodedKeys(): List<Triple<ByteArray, String, Int>> =
+        MlDsaParameterSet.entries.map { set ->
+            val spki = SubjectPublicKeyInfo(
+                AlgorithmIdentifier(ASN1ObjectIdentifier(set.oid)), ByteArray(set.publicKeyBytes) { it.toByte() }
+            ).encoded
+            Triple(spki, set.wireName, set.publicKeyBytes * 8)
+        } + Triple(KeyPairGenerator.getInstance("Ed25519").generateKeyPair().public.encoded, "EdDSA", 256)
+
+    private suspend fun assertEncodedKeysAreListed(getKey: () -> Key?) {
+        for ((spki, algorithm, bits) in encodedKeys()) {
+            val rows = discoveredRows(publicKeyEncoded(spki), getKey)
+            assertEquals(listOf(algorithm to bits), rows.map { it.algorithm to it.keySizeBits })
+            assertEquals("signing", rows.single().keyType)
+            assertArrayEquals(spki, rows.single().publicKeyDer)
+        }
+    }
+
+    @Test
+    fun `an Ed25519 or ML-DSA key is listed as what its public key says`() = runTest {
+        val privateKey = mockk<PrivateKey>()
+        assertEncodedKeysAreListed { privateKey }
+    }
+
+    @Test
+    fun `an Ed25519 or ML-DSA key the Keystore gives no private key of is listed as what it is`() = runTest {
+        assertEncodedKeysAreListed { null }
+    }
+
+    @Test
+    fun `an Ed25519 or ML-DSA key the Keystore fails to read is listed as what it is`() = runTest {
+        assertEncodedKeysAreListed { throw UnrecoverableKeyException("not readable") }
+    }
+
+    @Test
+    fun `a private key with a public key of no known kind gets no row`() = runTest {
+        val unknown = SubjectPublicKeyInfo(AlgorithmIdentifier(ASN1ObjectIdentifier("1.3.101.110")), ByteArray(32)).encoded
+        val privateKey = mockk<PrivateKey>()
+        for (encoding in listOf(unknown, byteArrayOf(1, 2, 3))) {
+            assertEquals(emptyList<KeyEntity>(), discoveredRows(publicKeyEncoded(encoding)) { privateKey })
+        }
+    }
+
+    @Test
+    fun `EC and RSA keys keep their algorithm and size`() = runTest {
+        val privateKey = mockk<PrivateKey>()
+        val ec = PivTestCertificates.ecKeyPair().public
+        val rsa = KeyPairGenerator.getInstance("RSA").apply { initialize(2048) }.generateKeyPair().public
+        for ((publicKey, facts) in listOf(ec to ("ES256" to 256), rsa to ("RS256" to 2048))) {
+            assertEquals(listOf(facts), discoveredRows(publicKey) { privateKey }.map { it.algorithm to it.keySizeBits })
+        }
+    }
+
+    @Test
+    fun `an entry nothing can be read of is listed as unknown`() = runTest {
+        val failing = { throw UnrecoverableKeyException("not readable") }
+        for (getKey in listOf<() -> Key?>({ null }, failing)) {
+            assertEquals(listOf("Unknown" to 0), discoveredRows(null, getKey).map { it.algorithm to it.keySizeBits })
+        }
     }
 
     /**
