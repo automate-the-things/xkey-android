@@ -528,6 +528,24 @@ class RequestNullFieldsAndroidJsonTest {
     }
 
     // -----------------------------------------------------------------
+    // The one way to read a text field
+    // -----------------------------------------------------------------
+
+    @Test
+    fun `Handler reads no text field with optString`() {
+        val rel = "src/main/kotlin/com/automatethethings/xkey/protocol/Handler.kt"
+        val source = listOf(File(rel), File("app/$rel")).firstOrNull { it.isFile }
+            ?: error("$rel not found from ${File(".").absolutePath}")
+        val found = source.readLines().withIndex()
+            .filter { "optString(" in it.value }
+            .map { "${it.index + 1}: ${it.value.trim()}" }
+        assertTrue(
+            "optString reads a JSON null as the text \"null\"; use getStringOrNull and a default:\n" + found.joinToString("\n"),
+            found.isEmpty()
+        )
+    }
+
+    // -----------------------------------------------------------------
 
     private fun assertRefused(
         what: String,
