@@ -1,6 +1,5 @@
 package com.automatethethings.xkey.enterprise
 
-import com.automatethethings.xkey.policy.CanonicalJson
 import com.automatethethings.xkey.policy.PolicySignature
 import java.security.KeyPair
 import java.security.KeyPairGenerator
@@ -13,8 +12,8 @@ import org.bouncycastle.asn1.ASN1Sequence
 import org.bouncycastle.util.BigIntegers
 
 /**
- * Builds signed policy files for the tests, the way the policy signer does:
- * ES256 over the canonical payload, written as the 64-byte r||s, with `kid`
+ * Builds signed policy files for the tests, the way the policy signer does: a
+ * compact JWS with an ES256 signature, written as the 64-byte r||s, and `kid`
  * the hex SHA-256 of the signer's SPKI. Every key is a throwaway.
  */
 object PolicyTestSigner {
@@ -53,21 +52,47 @@ object PolicyTestSigner {
         return members.joinToString(",", "{", "}")
     }
 
-    /** A policy file holding [payload], signed by [signer], with `kid` naming [kidKey]. */
-    fun sign(payload: String, signer: KeyPair, kidKey: KeyPair = signer, alg: String = "ES256"): ByteArray {
-        val canonical = CanonicalJson.encode(CanonicalJson.parse(payload.toByteArray(Charsets.UTF_8)))
-        val kid = PolicySignature.keyId(spki(kidKey))
-        val text = """{"payload":$payload,"alg":"$alg","kid":"$kid","sig":"${b64(signRaw(signer, canonical))}"}"""
-        return text.toByteArray(Charsets.UTF_8)
+    /**
+     * A policy file holding [payload], signed by [signer], with `kid` naming
+     * [kidKey]. The header's other values can be set as well: [kid] and [typ]
+     * as strings, [algJson] as the JSON value of `alg`, so that it can be a
+     * number, and [extraHeader] is spliced in as further members.
+     */
+    fun sign(
+        payload: String,
+        signer: KeyPair,
+        kidKey: KeyPair = signer,
+        alg: String = "ES256",
+        typ: String = "xkey-policy+jws",
+        extraHeader: String = "",
+        kid: String = PolicySignature.keyId(spki(kidKey)),
+        algJson: String = "\"$alg\"",
+    ): ByteArray {
+        val more = if (extraHeader.isEmpty()) "" else ",$extraHeader"
+        val signingInput = b64("""{"alg":$algJson,"kid":"$kid","typ":"$typ"$more}""") + "." + b64(payload)
+        return withSignature(signingInput, signRaw(signer, signingInput.toByteArray(Charsets.US_ASCII)))
     }
 
     /** A policy file holding [payload] with the signature of [signedPayload]: a tampered file. */
     fun tampered(payload: String, signedPayload: String, signer: KeyPair): ByteArray {
-        val canonical = CanonicalJson.encode(CanonicalJson.parse(signedPayload.toByteArray(Charsets.UTF_8)))
-        val kid = PolicySignature.keyId(spki(signer))
-        val text = """{"payload":$payload,"alg":"ES256","kid":"$kid","sig":"${b64(signRaw(signer, canonical))}"}"""
-        return text.toByteArray(Charsets.UTF_8)
+        val (header, _, signature) = String(sign(signedPayload, signer), Charsets.US_ASCII).split('.')
+        return "$header.${b64(payload)}.$signature".toByteArray(Charsets.US_ASCII)
     }
+
+    /**
+     * [payload] in the four-member JSON envelope, a form the app does not
+     * read: for the tests that show it is refused.
+     */
+    fun envelope(payload: String, signer: KeyPair): ByteArray {
+        val kid = PolicySignature.keyId(spki(signer))
+        val signature = b64(signRaw(signer, payload.toByteArray(Charsets.UTF_8)))
+        return """{"payload":$payload,"alg":"ES256","kid":"$kid","sig":"$signature"}""".toByteArray(Charsets.UTF_8)
+    }
+
+    private fun b64(text: String): String = b64(text.toByteArray(Charsets.UTF_8))
+
+    private fun withSignature(signingInput: String, signature: ByteArray): ByteArray =
+        "$signingInput.${b64(signature)}".toByteArray(Charsets.US_ASCII)
 
     private fun signRaw(key: KeyPair, message: ByteArray): ByteArray {
         val der = Signature.getInstance("SHA256withECDSA").run {
