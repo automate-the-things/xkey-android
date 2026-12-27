@@ -929,7 +929,7 @@ class DeviceDetailActivity : AppCompatActivity() {
             )
         })
 
-        gracePeriodSpinner = Spinner(this).apply {
+        gracePeriodSpinner = CountedSpinner(this).apply {
             adapter = ArrayAdapter(
                 this@DeviceDetailActivity,
                 android.R.layout.simple_spinner_dropdown_item,
