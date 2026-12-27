@@ -81,6 +81,22 @@ object PolicySignature {
     internal fun isP256Spki(spkiDer: ByteArray): Boolean = p256PublicKey(spkiDer) != null
 
     /**
+     * The class of the signatures the key [spkiDer], a SubjectPublicKeyInfo
+     * DER, makes: classical for a P-256 key, null for any other key or bytes,
+     * which sign no accepted policy.
+     */
+    fun classOfKey(spkiDer: ByteArray): PolicySignatureClass? =
+        if (isP256Spki(spkiDer)) PolicySignatureClass.CLASSICAL else null
+
+    /**
+     * The class [alg], the header value of a [PolicyFile], stands for, or null
+     * when it names no accepted algorithm. It describes a file whose signature
+     * was checked before; it never decides how a signature is checked.
+     */
+    fun classOfAlg(alg: String?): PolicySignatureClass? =
+        if (alg == PolicyFile.ALG_ES256) PolicySignatureClass.CLASSICAL else null
+
+    /**
      * Decodes [spkiDer] as an EC public key on P-256, or null for anything
      * else: other curve parameters, or a point that is not on the curve.
      */
