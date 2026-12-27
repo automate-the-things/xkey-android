@@ -764,10 +764,11 @@ class RequestHandler private constructor(
     }
 
     /**
-     * Creates an error response as JSON bytes.
+     * Creates an error response as JSON bytes, with the request's
+     * [generation] when it carried one that could be read.
      */
-    fun createErrorResponse(id: RpcId, code: Int, message: String): ByteArray {
-        return Response.error(id, code, message).toJson()
+    fun createErrorResponse(id: RpcId, code: Int, message: String, generation: ULong? = null): ByteArray {
+        return Response.error(id, code, message, generation = generation).toJson()
     }
 
     suspend fun handleRequest(request: Request): Response {
