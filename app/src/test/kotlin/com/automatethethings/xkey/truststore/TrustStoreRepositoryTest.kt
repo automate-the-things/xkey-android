@@ -24,7 +24,10 @@ import io.mockk.every
 import io.mockk.mockk
 import com.automatethethings.xkey.testing.releaseMocks
 import java.io.File
+import java.io.IOException
 import java.math.BigInteger
+import java.nio.file.Files
+import java.nio.file.Paths
 import java.security.KeyPair
 import java.security.KeyPairGenerator
 import java.security.SecureRandom
@@ -675,6 +678,36 @@ class TrustStoreRepositoryTest {
             assertValid(verifyLeafUnder(issued(ANCHOR_NAME, anchorKeys)))
             assertEquals(2, repository.getAllCertificates().size)
         }
+
+    @Test
+    fun `a successful check leaves no file of the store open`() = runTest {
+        assertValid(verifyLeafUnder(issued(ANCHOR_NAME, anchorKeys)))
+
+        assertEquals(emptyList<String>(), openStoreFiles())
+    }
+
+    @Test
+    fun `a check that meets a stored file that does not parse leaves no file of the store open`() = runTest {
+        repository.importInternalCACertificate(issued(ANCHOR_NAME, anchorKeys), "issuer")
+        val certFile = checkNotNull(storeDir.listFiles()).single { it.name != "metadata.json" }
+        certFile.writeText("not a certificate")
+
+        val result = repository.verifyIDevIDChain(listOf(leafUnder(ANCHOR_NAME, anchorKeys).encoded))
+
+        assertEquals(VerificationResult.NoTrustAnchors, result)
+        assertEquals(emptyList<String>(), openStoreFiles())
+    }
+
+    /** The files of the store this process holds open; an entry that closes meanwhile is skipped. */
+    private fun openStoreFiles(): List<String> = checkNotNull(File("/proc/self/fd").list())
+        .mapNotNull { fd ->
+            try {
+                Files.readSymbolicLink(Paths.get("/proc/self/fd", fd)).toString()
+            } catch (e: IOException) {
+                null
+            }
+        }
+        .filter { it.startsWith(storeDir.canonicalPath + File.separator) }
 
     private val anchorKeys: KeyPair by lazy { newKeys() }
 
