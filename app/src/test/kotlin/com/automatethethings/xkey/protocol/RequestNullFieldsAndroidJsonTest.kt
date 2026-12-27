@@ -298,6 +298,87 @@ class RequestNullFieldsAndroidJsonTest {
     }
 
     // -----------------------------------------------------------------
+    // Key sharing
+    // -----------------------------------------------------------------
+
+    @Test
+    fun `sharePublicKey with a null public_key_pem is refused`() = runTest {
+        val response = call(MethodNames.LOCAL_SHARE_PUBLIC_KEY, """{"public_key_pem":null}""")
+
+        assertRefused("public_key_pem", "Missing public_key_pem", response)
+        coVerify(exactly = 0) { contactDao.insert(any()) }
+    }
+
+    @Test
+    fun `sharePublicKey with null names stores what leaving them out stores`() = runTest {
+        val stored = mutableListOf<ContactEntity>()
+        coEvery { contactDao.insert(any()) } answers { stored += firstArg<ContactEntity>(); 1L }
+        val der = KeyPairGenerator.getInstance("EC").apply { initialize(256) }.generateKeyPair().public.encoded
+        val base64 = Base64.getMimeEncoder(64, "\n".toByteArray()).encodeToString(der)
+        val params = JSONObject().put("public_key_pem", "-----BEGIN PUBLIC KEY-----\n$base64\n-----END PUBLIC KEY-----\n")
+        for (field in listOf("key_id", "label", "algorithm", "backend")) params.put(field, JSONObject.NULL)
+
+        val response = call(MethodNames.LOCAL_SHARE_PUBLIC_KEY, params.toString())
+
+        assertTrue(response.toString(), response.has("result"))
+        assertEquals(SyncCodec.sha256Hex(der), response.getJSONObject("result").getString("import_id"))
+        val contact = stored.single()
+        assertEquals("shared-key", contact.name)
+        assertEquals("unknown", contact.algorithm)
+        assertNull(contact.notes)
+    }
+
+    @Test
+    fun `shareSymmetric with a null wrapped_key is refused and stores nothing`() = runTest {
+        noSoftwareKeys()
+
+        val response = call(MethodNames.LOCAL_SHARE_SYMMETRIC, """{"wrapped_key":null,"key_id":"k1"}""")
+
+        assertRefused("wrapped_key", "Missing wrapped_key", response)
+        verify(exactly = 0) { anyConstructed<SoftwareKeyStore>().put(any()) }
+    }
+
+    @Test
+    fun `shareSymmetric with null names stores what leaving them out stores`() = runTest {
+        noSoftwareKeys()
+        val stored = mutableListOf<SoftwareKey>()
+        every { anyConstructed<SoftwareKeyStore>().put(any()) } answers { stored += firstArg<SoftwareKey>() }
+        val wrapped = Base64.getEncoder().encodeToString(ByteArray(32) { 7 })
+
+        val named = call(
+            MethodNames.LOCAL_SHARE_SYMMETRIC,
+            """{"wrapped_key":"$wrapped","label":null,"key_id":"k1","algorithm":null}"""
+        )
+        val unnamed = call(
+            MethodNames.LOCAL_SHARE_SYMMETRIC,
+            """{"wrapped_key":"$wrapped","label":null,"key_id":null}"""
+        )
+
+        assertEquals(named.toString(), "k1", named.getJSONObject("result").getString("import_id"))
+        val generated = unnamed.getJSONObject("result").getString("import_id")
+        assertTrue(generated, generated.startsWith("shared-sym-"))
+        assertEquals(listOf("k1", generated), stored.map { it.keyId })
+        assertEquals(listOf("AES", "AES"), stored.map { it.algorithm })
+    }
+
+    @Test
+    fun `importSharedKey with a null key_id is refused`() = runTest {
+        val response = call(MethodNames.LOCAL_IMPORT_SHARED_KEY, """{"key_id":null}""")
+
+        assertRefused("key_id", "Missing key_id", response)
+    }
+
+    /** A software key store that holds nothing; building one opens the AndroidKeyStore. */
+    private fun noSoftwareKeys() {
+        mockkStatic(KeyStore::class)
+        every { KeyStore.getInstance("AndroidKeyStore") } returns mockk(relaxed = true)
+        mockkConstructor(SoftwareKeyStore::class)
+        every { anyConstructed<SoftwareKeyStore>().get(any()) } returns null
+        every { anyConstructed<SoftwareKeyStore>().contains(any()) } returns false
+        every { anyConstructed<SoftwareKeyStore>().put(any()) } just runs
+    }
+
+    // -----------------------------------------------------------------
 
     private fun assertRefused(
         what: String,
