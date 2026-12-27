@@ -104,9 +104,10 @@ symmetric keys, and post-quantum (ML-DSA) keys that are not made in Keystore.
 
 **Biometrics.** Requests from the desktop and the keys bound to them accept
 Class 3 (`BIOMETRIC_STRONG`) biometrics only. Class 2 face unlock does not
-qualify. The app unlock prompt, the Audit Log and the passkey screens also accept
-the device PIN, pattern or password (`DEVICE_CREDENTIAL`), and unsealing the app
-accepts only that. On Android 9 and 10 a prompt that accepts the screen lock also
+qualify. The app unlock prompt, the Audit Log and the prompt that creates a passkey
+also accept the device PIN, pattern or password (`DEVICE_CREDENTIAL`), and unsealing
+the app accepts only that. Signing in with a passkey accepts it when the phone has no
+Class 3 biometric enrolled, or when the passkey's key has a time window. On Android 9 and 10 a prompt that accepts the screen lock also
 accepts a Class 2 biometric. A phone with no strong biometric enrolled can still run the
 app with user verification turned off, but it cannot create keys that need a
 Class 3 biometric.
