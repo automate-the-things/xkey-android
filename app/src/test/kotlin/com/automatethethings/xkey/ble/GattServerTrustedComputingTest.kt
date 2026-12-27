@@ -54,6 +54,7 @@ import io.mockk.runs
 import io.mockk.verify
 import java.lang.reflect.InvocationTargetException
 import java.security.SecureRandom
+import java.security.Security
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicReference
@@ -65,6 +66,7 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import org.bouncycastle.jce.provider.BouncyCastleProvider
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -118,9 +120,11 @@ class GattServerTrustedComputingTest {
     private lateinit var gatt: BluetoothGattServer
     private lateinit var device: BluetoothDevice
     private lateinit var server: GattServer
+    private var addedProvider = false
 
     @Before
     fun setUp() {
+        addedProvider = Security.addProvider(BouncyCastleProvider()) != -1
         NoiseTestKeyStore.install()
         mockkStatic(Log::class)
         every { Log.v(any(), any<String>()) } returns 0
@@ -167,6 +171,7 @@ class GattServerTrustedComputingTest {
         server.destroy()
         awaitScopeFinished(server)
         releaseMocks()
+        if (addedProvider) Security.removeProvider(BouncyCastleProvider.PROVIDER_NAME)
     }
 
     // handlePairingConfirmIfNeeded
