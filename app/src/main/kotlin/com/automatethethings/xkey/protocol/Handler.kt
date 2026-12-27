@@ -117,6 +117,9 @@ import com.automatethethings.xkey.settings.PinSettingsRepository
 import com.automatethethings.xkey.ui.KeySharingPeers
 import com.automatethethings.xkey.ui.SharingPolicyType as SheetPolicy
 
+/** The whole message a peer gets for an unexpected exception; the exception itself goes to the log only. */
+internal const val INTERNAL_ERROR_TEXT = "Internal error"
+
 /**
  * Interface for sending messages to the connected laptop.
  */
