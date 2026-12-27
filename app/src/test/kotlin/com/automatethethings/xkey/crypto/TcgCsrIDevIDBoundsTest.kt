@@ -127,7 +127,7 @@ class TcgCsrIDevIDBoundsTest {
         val attester = TpmPublicArea.parse(publicArea(attesterKeys, TpmTestStructures.IDEVID_ATTRIBUTES))
         assertFalse(attester.isRestricted)
         val subject = TpmPublicArea.parse(publicArea(idevidKeys, TpmTestStructures.IDEVID_ATTRIBUTES))
-        val certifyInfo = TpmTestStructures.certifyAttest(attester.name(), subject.name())
+        val certifyInfo = TpmTestStructures.certifyAttest(TpmTestStructures.qualifiedName(attester), subject.name())
 
         val attest = TpmCertifyVerifier.verify(attester, subject, certifyInfo, ecdsa(attesterKeys, certifyInfo))
         assertArrayEquals(subject.name(), attest.certifiedName)

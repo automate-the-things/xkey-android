@@ -27,6 +27,12 @@ class InMemorySharedPreferences : SharedPreferences {
 
     private val values = ConcurrentHashMap<String, Any>()
 
+    /**
+     * When false, a [SharedPreferences.Editor.commit] reports a failed write.
+     * It still changes what is held in memory, as Android's does.
+     */
+    var commitsReachDisk = true
+
     override fun getAll(): Map<String, *> = HashMap(values)
 
     override fun getString(key: String, defValue: String?): String? = values[key] as String? ?: defValue
@@ -85,7 +91,7 @@ class InMemorySharedPreferences : SharedPreferences {
                     if (value == null) values.remove(key) else values[key] = value
                 }
             }
-            return true
+            return commitsReachDisk
         }
 
         override fun apply() {

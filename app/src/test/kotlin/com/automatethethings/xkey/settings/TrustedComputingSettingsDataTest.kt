@@ -101,6 +101,25 @@ class TrustedComputingSettingsDataTest {
     }
 
     @Test
+    fun `the xkms server counts as configured also with the feature disabled`() {
+        val server = TrustedComputingSettingsData(
+            caSource = CertificateAuthoritySource.XKMS,
+            xkmsEndpoint = "https://xkms.example.com"
+        )
+
+        for (enabled in listOf(true, false)) {
+            val settings = server.copy(enabled = enabled)
+            assertTrue("enabled = $enabled", settings.xkmsServerConfigured)
+            for (address in listOf(null, "", "  ")) {
+                assertFalse("address '$address'", settings.copy(xkmsEndpoint = address).xkmsServerConfigured)
+            }
+            for (source in CertificateAuthoritySource.entries - CertificateAuthoritySource.XKMS) {
+                assertFalse("$source", settings.copy(caSource = source).xkmsServerConfigured)
+            }
+        }
+    }
+
+    @Test
     fun `useXkmsCA is false when this device is the selected authority`() {
         val settings = TrustedComputingSettingsData(
             enabled = true,

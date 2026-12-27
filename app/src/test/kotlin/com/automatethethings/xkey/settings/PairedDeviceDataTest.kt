@@ -87,7 +87,9 @@ class PairedDeviceDataTest {
         idevidVerifiedAt = 1_700_000_300_000L,
         idevidTrustLevel = "android-ca",
         idevidSubjectDN = "CN=workstation,O=ATT",
-        idevidNotAfter = 4_000_000_000_000L
+        idevidNotAfter = 4_000_000_000_000L,
+        lastRejectedCheckTime = 1_700_000_400_000L,
+        lastRejectedCheckReason = "quote omits PCRs [4]"
     )
 
     // -------------------------------------------------------------------------
@@ -174,6 +176,8 @@ class PairedDeviceDataTest {
         assertFalse(json.has("idevidCertificateDER"))
         assertFalse(json.has("idevidCertificateChain"))
         assertFalse(json.has("idevidNotAfter"))
+        assertFalse(json.has("lastRejectedCheckTime"))
+        assertFalse(json.has("lastRejectedCheckReason"))
         assertEquals(minimal(), PairedDeviceData.fromJson(json))
     }
 
@@ -185,6 +189,8 @@ class PairedDeviceDataTest {
 
         assertEquals(original, restored)
         assertTrue(original.idevidCertificateDER!!.contentEquals(restored.idevidCertificateDER!!))
+        assertEquals(1_700_000_400_000L, restored.lastRejectedCheckTime)
+        assertEquals("quote omits PCRs [4]", restored.lastRejectedCheckReason)
         assertEquals(2, restored.idevidCertificateChain!!.size)
         assertTrue(byteArrayOf(4, 5).contentEquals(restored.idevidCertificateChain!![1]))
     }
@@ -231,7 +237,7 @@ class PairedDeviceDataTest {
         assertEquals(minimal(), PairedDeviceData.fromJson(built.toJson()))
     }
 
-    /** [full] with none of the fields a check records. */
+    /** [full] with none of the fields a check records. A rejection is no check: no version drops it. */
     private fun withoutCheck() = full().copy(
         lastAttestationTime = null,
         bootHashHex = null,
@@ -274,6 +280,9 @@ class PairedDeviceDataTest {
         assertNull(device.idevidCertificateDER)
         assertNull(device.idevidCertificateChain)
         assertNull(device.lastConnectedAt)
+        assertNull(device.lastRejectedCheckTime)
+        assertNull(device.lastRejectedCheckReason)
+        assertFalse(device.hasRejectedCheck)
     }
 
     @Test
@@ -346,6 +355,10 @@ class PairedDeviceDataTest {
         assertNotEquals(base, base.copy(attestationGracePeriodMinutes = 6))
         assertNotEquals(base, base.copy(idevidSubjectDN = "CN=x"))
         assertNotEquals(base, base.copy(idevidNotAfter = 1L))
+        for (rejected in listOf(base.copy(lastRejectedCheckTime = 1L), base.copy(lastRejectedCheckReason = "x"))) {
+            assertNotEquals(base, rejected)
+            assertNotEquals(base.hashCode(), rejected.hashCode())
+        }
     }
 
     @Test
