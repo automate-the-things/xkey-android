@@ -157,7 +157,7 @@ class EnterprisePolicyStore(
     /**
      * Verifies [bytes] against the stored pin, the serial and the organization
      * of the stored policy at the clock's now
-     * ([PolicyEnvelopeVerifier.verify]) and, when accepted, stores the new pin
+     * ([PolicyFileVerifier.verify]) and, when accepted, stores the new pin
      * (the policy's next key if it names one, else its signing key), its
      * serial and the file, without the line break at its end, in one atomic
      * write.
@@ -193,7 +193,7 @@ class EnterprisePolicyStore(
         val stored = storedForm(bytes)
         if (current != null && current.envelope.contentEquals(stored)) return ApplyResult.Unchanged
 
-        val verified = PolicyEnvelopeVerifier.verify(
+        val verified = PolicyFileVerifier.verify(
             bytes, current?.pin, managedPin, offeredKey, current?.serial, current?.policy?.orgId, clock.instant()
         )
         val accepted = when (verified) {
@@ -235,7 +235,7 @@ class EnterprisePolicyStore(
         if (current != null && current.envelope.contentEquals(storedForm(bytes))) {
             return PolicyPreview.Refused(RefusalReason.LOW_SERIAL, current.serial)
         }
-        val verified = PolicyEnvelopeVerifier.verify(
+        val verified = PolicyFileVerifier.verify(
             bytes, current?.pin, null, offeredKey, current?.serial, current?.policy?.orgId, clock.instant()
         )
         when (verified) {
