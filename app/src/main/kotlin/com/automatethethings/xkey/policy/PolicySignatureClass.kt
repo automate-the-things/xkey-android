@@ -5,6 +5,6 @@ enum class PolicySignatureClass {
     /** One classical algorithm: ES256. */
     CLASSICAL,
 
-    /** One composite signature of a classical algorithm and ML-DSA, valid only when both parts verify. */
+    /** One composite signature of ECDSA and ML-DSA, valid only when both parts verify: ML-DSA-65-ES384. */
     HYBRID,
 }
