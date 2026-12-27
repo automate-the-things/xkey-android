@@ -406,6 +406,71 @@ class HandlerErrorTextTest {
         source = "local"
     )
 
+    // --- PIN ----------------------------------------------------------------
+
+    @Test
+    fun `a failed pinVerify answers a fixed sentence`() = runTest {
+        val pins = mockk<PinManager>()
+        coEvery { pins.verifyUserPIN(any()) } throws FAULT
+        handler = handler(pinManager = pins)
+
+        val answer = call(MethodNames.LOCAL_PIN_VERIFY, JSONObject().put("pin", PIN))
+
+        assertFixedAnswer(ErrorCodes.INTERNAL_ERROR, "PIN verification error", answer)
+        assertOnlyClassLogged()
+    }
+
+    @Test
+    fun `a failed pinSet answers a fixed sentence`() = runTest {
+        val pins = mockk<PinManager>()
+        coEvery { pins.setUserPIN(any(), any()) } throws FAULT
+        handler = handler(pinManager = pins)
+
+        val answer = call(
+            MethodNames.LOCAL_PIN_SET,
+            JSONObject().put("pinType", "USER_PIN").put("soPin", OTHER_PIN).put("newPin", PIN)
+        )
+
+        assertFixedAnswer(ErrorCodes.INTERNAL_ERROR, "PIN set error", answer)
+        assertOnlyClassLogged()
+    }
+
+    @Test
+    fun `a failed pinChange answers a fixed sentence`() = runTest {
+        val pins = mockk<PinManager>()
+        coEvery { pins.changeUserPIN(any(), any()) } throws FAULT
+        handler = handler(pinManager = pins)
+
+        val answer = call(
+            MethodNames.LOCAL_PIN_CHANGE,
+            JSONObject().put("pinType", "USER_PIN").put("currentPin", OTHER_PIN).put("newPin", PIN)
+        )
+
+        assertFixedAnswer(ErrorCodes.INTERNAL_ERROR, "PIN change error", answer)
+        assertOnlyClassLogged()
+    }
+
+    @Test
+    fun `a failed pinResetLockout answers a fixed sentence`() = runTest {
+        val pins = mockk<PinManager>()
+        coEvery { pins.resetLockout(any()) } throws FAULT
+        handler = handler(pinManager = pins)
+
+        val answer = call(MethodNames.LOCAL_PIN_RESET_LOCKOUT, JSONObject().put("soPin", OTHER_PIN))
+
+        assertFixedAnswer(ErrorCodes.INTERNAL_ERROR, "Reset error", answer)
+        assertOnlyClassLogged()
+    }
+
+    /** The log of a PIN request names the exception's class, and neither its text nor a PIN. */
+    private fun assertOnlyClassLogged() {
+        assertTrue("the exception was not logged: $loggedTexts", loggedTexts.any { "IllegalStateException" in it })
+        assertTrue("an exception was passed to the log", loggedCauses.isEmpty())
+        listOf(MARKER, PIN, OTHER_PIN).forEach { text ->
+            assertFalse("the log holds $text", loggedTexts.any { text in it })
+        }
+    }
+
     // --- Helpers ------------------------------------------------------------
 
     /** The handler's answer to [method], as one arriving on [PEER]'s served connection. */
@@ -438,5 +503,7 @@ class HandlerErrorTextTest {
         const val MARKER = "marker-7f3a in table x"
         val FAULT = IllegalStateException(MARKER)
         const val KEY_ID = "key-1"
+        const val PIN = "482915"
+        const val OTHER_PIN = "73920164"
     }
 }

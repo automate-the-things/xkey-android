@@ -6754,7 +6754,8 @@ class RequestHandler private constructor(
             // rather than by returning false.
             pinError(request, e, "PIN verification failed")
         } catch (e: Exception) {
-            Response.error(request.id, ErrorCodes.INTERNAL_ERROR, e.message ?: "PIN verification error")
+            Log.e(TAG, "pinVerify failed: ${e.javaClass.simpleName}")
+            Response.error(request.id, ErrorCodes.INTERNAL_ERROR, "PIN verification error")
         }
     }
 
@@ -6782,7 +6783,8 @@ class RequestHandler private constructor(
         } catch (e: PinException) {
             pinError(request, e, "PIN set failed")
         } catch (e: Exception) {
-            Response.error(request.id, ErrorCodes.INTERNAL_ERROR, e.message ?: "PIN set error")
+            Log.e(TAG, "pinSet failed: ${e.javaClass.simpleName}")
+            Response.error(request.id, ErrorCodes.INTERNAL_ERROR, "PIN set error")
         }
     }
 
@@ -6807,7 +6809,8 @@ class RequestHandler private constructor(
         } catch (e: PinException) {
             pinError(request, e, "PIN change failed")
         } catch (e: Exception) {
-            Response.error(request.id, ErrorCodes.INTERNAL_ERROR, e.message ?: "PIN change error")
+            Log.e(TAG, "pinChange failed: ${e.javaClass.simpleName}")
+            Response.error(request.id, ErrorCodes.INTERNAL_ERROR, "PIN change error")
         }
     }
 
@@ -6824,7 +6827,8 @@ class RequestHandler private constructor(
         } catch (e: PinException) {
             pinError(request, e, "Reset failed")
         } catch (e: Exception) {
-            Response.error(request.id, ErrorCodes.INTERNAL_ERROR, e.message ?: "Reset error")
+            Log.e(TAG, "pinResetLockout failed: ${e.javaClass.simpleName}")
+            Response.error(request.id, ErrorCodes.INTERNAL_ERROR, "Reset error")
         }
     }
 
