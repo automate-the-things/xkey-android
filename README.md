@@ -1,6 +1,6 @@
 # xKey Android
 
-> **Status: REFERENCE** · Scope: what the app does, and how to install, build and test it · Last verified: 2026-12-24
+> **Status: REFERENCE** · Scope: what the app does, and how to install, build and test it · Last verified: 2026-12-27
 
 xKey turns an Android phone into a hardware security module for a desktop. The
 keys live in Android Keystore on the phone, in its StrongBox or TEE. The desktop

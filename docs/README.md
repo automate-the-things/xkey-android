@@ -1,6 +1,6 @@
 # xKey documentation
 
-> **Status: REFERENCE** · Scope: index of the folders in `docs/` · Last verified: 2026-12-24
+> **Status: REFERENCE** · Scope: index of the folders in `docs/` · Last verified: 2026-12-27
 
 To install, build or pair the app, start with the [project README](../README.md).
 
