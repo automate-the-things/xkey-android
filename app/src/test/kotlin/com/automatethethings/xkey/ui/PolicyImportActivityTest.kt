@@ -191,6 +191,20 @@ class PolicyImportActivityTest {
     }
 
     @Test
+    fun `a policy of another organization says so and shows no dialog`() {
+        pinSerial3()
+        val activity = launch(sharedText(sign(payload(4, orgId = "example.net"), soKey)))
+        activity.awaitStatus()
+        assertEquals(
+            "Policy not imported: the policy is for another organization than the one in force.",
+            activity.statusView.text.toString(),
+        )
+        assertNull(activity.confirmDialog)
+        assertEquals(3L, appliedSerial())
+        assertEquals(listOf(RefusalReason.WRONG_ORG to PolicySourceKind.USER_IMPORT), sink.refused)
+    }
+
+    @Test
     fun `an envelope file shows the not-a-policy refusal`() {
         pinSerial3()
         val activity = launch(sharedText(PolicyTestSigner.envelope(payload(4), soKey)))

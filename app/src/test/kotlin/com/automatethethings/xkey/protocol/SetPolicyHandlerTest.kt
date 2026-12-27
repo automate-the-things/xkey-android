@@ -202,11 +202,14 @@ class SetPolicyHandlerTest {
 
         val cases = listOf(
             sign(payload(6), otherKey) to RefusalReason.WRONG_KEY,
+            sign(payload(6, orgId = "example.net"), soKey) to RefusalReason.WRONG_ORG,
             sign(payload(4), soKey) to RefusalReason.LOW_SERIAL,
             sign(payload(6, expires = "2026-05-01T00:00:00Z"), soKey) to RefusalReason.EXPIRED,
         )
         for ((envelope, reason) in cases) {
+            audited.clear()
             assertDenied(reason, send(params(envelope)))
+            assertEquals(listOf("refused $reason DESKTOP_PUSH $peer"), audited)
             assertEquals(reason.name, 5L, serialInForce())
             assertArrayEquals(reason.name, before, file.readBytes())
         }
