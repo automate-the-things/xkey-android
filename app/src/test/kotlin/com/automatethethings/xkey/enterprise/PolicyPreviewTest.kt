@@ -130,6 +130,27 @@ class PolicyPreviewTest {
     }
 
     @Test
+    fun `a policy of another organization previews WRONG_ORG as the import answers`() {
+        applyFirst()
+        val sealed = file.readBytes()
+        for (serial in listOf(2L, 4L)) {
+            val other = sign(payload(serial, orgId = "example.net"), soKey)
+
+            assertEquals(
+                PolicyPreview.Refused(RefusalReason.WRONG_ORG, serial),
+                runBlocking { store.previewPolicy(other, spki(soKey)) },
+            )
+            assertEquals(emptyList<String>(), storeAudit.events)
+
+            val applied = runBlocking { store.applyPolicy(other, PolicySourceKind.USER_IMPORT, null, spki(soKey)) }
+            assertEquals(ApplyResult.Refused(RefusalReason.WRONG_ORG), applied)
+            storeAudit.events.clear()
+        }
+        assertEquals(3L, appliedSerial())
+        assertArrayEquals(sealed, file.readBytes())
+    }
+
+    @Test
     fun `the intake audits a refused preview once with its kind`() {
         val audit = RecordingPolicyAudit()
         val preview = runBlocking { PolicyIntake.of(store, audit).previewPolicy(PolicySourceKind.USER_IMPORT, serial3) }
