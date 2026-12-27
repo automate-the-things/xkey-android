@@ -325,7 +325,8 @@ class EnrolledDeviceRepositoryRefusalTest {
 
     /** Runs [body] for each form of damage of the list under [key]. */
     private fun forEachDamage(key: String, whole: JSONObject, body: (what: String) -> Unit) {
-        listOf("not json", JSONArray(listOf(whole, JSONObject().put("deviceName", "desk"))).toString()).forEach {
+        val withoutId = JSONObject(whole.toString()).apply { remove("deviceId") }
+        listOf("not json", JSONArray(listOf(whole, withoutId)).toString()).forEach {
             prefs.edit().putString(key, it).apply()
             hooked.writes = 0
             body("$key: $it")
