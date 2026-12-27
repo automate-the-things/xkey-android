@@ -989,6 +989,7 @@ class PasswordStoreMethodsTest {
     @Test
     fun `PasswordStoreUnlock with a missing or mistyped field is invalid params`() = runTest {
         enrollLocked()
+        val secret = Base64.getEncoder().encodeToString(ByteArray(32))
 
         for (body in listOf(
             null,
@@ -998,7 +999,10 @@ class PasswordStoreMethodsTest {
             """{"factor":"passphrase","passphrase":7}""",
             """{"factor":"tpm","key_fingerprint":"ab"}""",
             """{"factor":"tpm","key_fingerprint":"ab","secret":"not base64"}""",
-            """{"factor":"passkey","secret":"AAAA"}"""
+            """{"factor":"passkey","secret":"AAAA"}""",
+            """{"factor":"passkey","credential_id":"AAAA","secret":"$secret","prf_salt":7}""",
+            """{"factor":"passkey","credential_id":"AAAA","secret":"$secret","prf_salt":{}}""",
+            """{"factor":"passkey","credential_id":"AAAA","secret":"$secret","prf_salt":"not base64"}"""
         )) {
             assertEquals("$body", ErrorCodes.INVALID_PARAMS, call("PasswordStoreUnlock", body).code())
         }

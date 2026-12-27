@@ -349,14 +349,19 @@ class PasswordStoreMethods(
         }
     }
 
-    /** Whether [params] has every field its factor's unlock body needs, each of its type. */
+    /**
+     * Whether [params] has every field its factor's unlock body needs, each of
+     * its type, and an optional field either not at all or of its type too.
+     */
     private fun isWholeUnlockBody(params: JSONObject): Boolean {
         fun isText(name: String) = (params.opt(name) as? String).orEmpty().isNotEmpty()
-        fun isBytes(name: String) = isText(name) &&
-            runCatching { Base64.getDecoder().decode(params.getString(name)).fill(0) }.isSuccess
+        fun isBase64(name: String) = (params.opt(name) as? String)
+            ?.let { runCatching { Base64.getDecoder().decode(it).fill(0) }.isSuccess } ?: false
+        fun isBytes(name: String) = isText(name) && isBase64(name)
         return when (params.opt("factor")) {
             PasswordVaultCredential.FACTOR_PASSPHRASE -> isText("passphrase")
-            PasswordVaultCredential.FACTOR_PASSKEY -> isBytes("credential_id") && isBytes("secret")
+            PasswordVaultCredential.FACTOR_PASSKEY -> isBytes("credential_id") && isBytes("secret") &&
+                (params.isNull("prf_salt") || isBase64("prf_salt"))
             in PasswordVaultCredential.KEY_FACTORS -> isText("key_fingerprint") && isBytes("secret")
             else -> isText("factor")
         }

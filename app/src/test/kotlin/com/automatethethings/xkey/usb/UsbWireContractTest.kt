@@ -1061,6 +1061,37 @@ class UsbWireContractTest {
     }
 
     @Test
+    fun `PasswordStoreUnlock with a passkey's prf_salt that is no base64 string answers INVALID_PARAMS and counts nothing`() = runTest {
+        enrollLocked()
+        val secret = Base64.getEncoder().encodeToString(ByteArray(32))
+        fun passkey(prfSalt: String) =
+            """{"factor":"passkey","credential_id":"AAAA","secret":"$secret"$prfSalt}"""
+
+        repeat(PinSettingsData().maxPinAttempts + 1) {
+            assertErrorCode(
+                call("PasswordStoreUnlock", passkey(""","prf_salt":7""")),
+                WIRE_INVALID_PARAMS,
+                "prf_salt must be a string"
+            )
+            assertErrorCode(
+                call("PasswordStoreUnlock", passkey(""","prf_salt":"not base64"""")),
+                WIRE_INVALID_PARAMS,
+                "prf_salt must be base64"
+            )
+        }
+        // The salt is optional: absent, null and well-formed are the same to the vault, which has no such passkey.
+        for (whole in listOf("", ""","prf_salt":null""", ""","prf_salt":"$secret"""")) {
+            assertEquals(
+                "prf_salt '$whole'",
+                ErrorCodes.VAULT_INVALID_CREDENTIAL,
+                call("PasswordStoreUnlock", passkey(whole)).errorCode()
+            )
+        }
+
+        call("PasswordStoreUnlock", UNLOCK).assertIgnoredResult("PasswordStoreUnlock")
+    }
+
+    @Test
     fun `PasswordStoreStatus failing in storage answers a fixed message that echoes no cause`() = runTest {
         dao.failing = true
 
