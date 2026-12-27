@@ -91,7 +91,6 @@ class GattServerDesktopCheckTest {
     private companion object {
         const val ADDRESS = "AA:BB:CC:DD:EE:FF"
         const val KEY = "hw-ec"
-        const val MINUTE = 60_000L
         const val ACCEPTED_MINUTES = 5
 
         /** The operation the tests ask for; the key use requirement covers it. */
@@ -190,7 +189,7 @@ class GattServerDesktopCheckTest {
     @Test
     fun `a check within the accepted age serves the operation and sends nothing`() {
         desktop.enroll()
-        desktop.recordCheck(minutesAgo(ACCEPTED_MINUTES - 1))
+        desktop.recordCheck(recordedCheckDate(ACCEPTED_MINUTES - 1))
 
         assertServed(operation())
 
@@ -205,8 +204,8 @@ class GattServerDesktopCheckTest {
     @Test
     fun `an operation with an older check waits for one new check on its own session and is served`() {
         desktop.enroll()
-        desktop.recordCheck(minutesAgo(ACCEPTED_MINUTES + 1))
-        val before = System.currentTimeMillis()
+        desktop.recordCheck(recordedCheckDate(ACCEPTED_MINUTES + 1))
+        val before = recordedCheckDate(minutes = 0)
 
         assertServed(operation())
 
@@ -222,7 +221,7 @@ class GattServerDesktopCheckTest {
     @Test
     fun `an operation with no check recorded in this pairing is served on a new one`() {
         desktop.enroll()
-        desktop.recordCheck(minutesAgo(1))
+        desktop.recordCheck(recordedCheckDate(1))
         desktop.pairAgain()
         setRequirements(forKeyUse = true)
         desktop.enroll()
@@ -240,7 +239,7 @@ class GattServerDesktopCheckTest {
             "a result that is not an object" to { _ -> JSONObject().put("result", "tpm") }
         ).forEach { (what, answer) ->
             desktop.enroll()
-            desktop.recordCheck(minutesAgo(ACCEPTED_MINUTES + 1))
+            desktop.recordCheck(recordedCheckDate(ACCEPTED_MINUTES + 1))
             asked.clear()
 
             assertRefused(what, operation(answer = answer))
@@ -254,7 +253,7 @@ class GattServerDesktopCheckTest {
     @Test
     fun `an operation whose new check fails is refused and the earlier check stays`() {
         desktop.enroll()
-        val earlier = minutesAgo(ACCEPTED_MINUTES + 1)
+        val earlier = recordedCheckDate(ACCEPTED_MINUTES + 1)
         desktop.recordCheck(earlier)
 
         val answer = operation { JSONObject().put("error", JSONObject().put("code", -32010).put("message", "no TPM")) }
@@ -287,7 +286,7 @@ class GattServerDesktopCheckTest {
     @Test
     fun `with a fresh check at every operation each one sends its own request with its own nonce`() {
         desktop.enroll()
-        desktop.recordCheck(System.currentTimeMillis())
+        desktop.recordCheck(recordedCheckDate(minutes = 0))
         setRequirements(forKeyUse = true, freshCheck = true)
 
         assertServed(operation())
@@ -324,7 +323,7 @@ class GattServerDesktopCheckTest {
         )
 
         assertRefused("no recent check", operation())
-        desktop.recordCheck(minutesAgo(1))
+        desktop.recordCheck(recordedCheckDate(1))
         setRequirements(forKeyUse = true, freshCheck = true)
         assertRefused("a fresh check at every operation", operation())
 
@@ -400,8 +399,6 @@ class GattServerDesktopCheckTest {
     // ---------------------------------------------------------------------
     // Helpers
     // ---------------------------------------------------------------------
-
-    private fun minutesAgo(minutes: Int): Long = System.currentTimeMillis() - minutes * MINUTE
 
     /** Stores the desktop's settings: whether key use needs a check, and which. */
     private fun setRequirements(forKeyUse: Boolean, freshCheck: Boolean = false) {
