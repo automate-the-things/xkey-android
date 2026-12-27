@@ -12,6 +12,7 @@ import org.bouncycastle.asn1.ASN1Sequence
 import org.bouncycastle.util.BigIntegers
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -146,6 +147,30 @@ class PolicySignatureTest {
         )
         for ((name, key) in keys) {
             assertFalse(name, PolicySignature.verify(signingInput, signature, key))
+        }
+    }
+
+    @Test
+    fun `a P-256 key signs classical and any other key has no class`() {
+        assertEquals(PolicySignatureClass.CLASSICAL, PolicySignature.classOfKey(soKey.public.encoded))
+
+        val w = (soKey.public as ECPublicKey).w
+        val others = mapOf(
+            "P-384" to ecKeyPair("secp384r1").public.encoded,
+            "point off the curve" to p256Spki(w.affineX, w.affineY.xor(BigInteger.ONE)),
+            "no bytes" to ByteArray(0),
+            "garbage" to ByteArray(91) { 0x30 },
+        )
+        for ((name, key) in others) {
+            assertNull(name, PolicySignature.classOfKey(key))
+        }
+    }
+
+    @Test
+    fun `only ES256 names a class`() {
+        assertEquals(PolicySignatureClass.CLASSICAL, PolicySignature.classOfAlg("ES256"))
+        for (alg in listOf(null, "", "es256", "ES384", "ML-DSA-65-ES384", "none")) {
+            assertNull("alg $alg", PolicySignature.classOfAlg(alg))
         }
     }
 
