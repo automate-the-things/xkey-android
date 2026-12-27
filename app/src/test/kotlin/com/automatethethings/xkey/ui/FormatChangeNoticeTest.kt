@@ -21,7 +21,9 @@ import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
 import android.graphics.Bitmap
+import android.graphics.Rect
 import android.net.Uri
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
@@ -180,7 +182,112 @@ class FormatChangeNoticeTest {
             area.height > 0 && area.bottom <= overlay.top
         }
         assertTrue("the notice scrolls to its button", area.canScrollVertically(1))
+        assertEquals("the panel is at the bottom", viewer.layoutRoot().height, overlay.bottom)
+        assertFalse("the panel is as high as its content", overlay.scrolls())
     }
+
+    @Test
+    @Config(qualifiers = "w320dp-h240dp-land")
+    fun aLongSignerListLeavesTheNoticeAUsableHeight() {
+        val viewer = openViewer()
+        awaitNotice(viewer)
+        val area = viewer.get().findViewById<ViewGroup>(R.id.formatChangeNoticeArea)
+        val overlay = viewer.get().findViewById<View>(R.id.verificationOverlay)
+        val rows = listManySigners(viewer)
+
+        awaitHalfForTheNotice(viewer)
+        val button = dismissButton(area)!!
+        area.scrollTo(0, area.getChildAt(0).height)
+        assertTrue("the whole button is in view", button.isWhollyVisible())
+        assertEveryRowIsReached(overlay, rows)
+
+        // A resized window: the notice's part follows the height.
+        val root = viewer.layoutRoot()
+        root.layoutParams = root.layoutParams.apply { height = root.height * 3 / 4 }
+        awaitHalfForTheNotice(viewer)
+        root.layoutParams = root.layoutParams.apply { height = ViewGroup.LayoutParams.MATCH_PARENT }
+        awaitHalfForTheNotice(viewer)
+
+        button.performClick()
+
+        MainLooperWait.until("the panel has the whole height") { overlay.height == root.height }
+        assertEveryRowIsReached(overlay, rows)
+    }
+
+    @Test
+    @Config(qualifiers = "w320dp-h240dp-land")
+    fun aLongSignerListHasTheWholeHeightWhenTheNoticeWasDismissedBefore() {
+        app.getSharedPreferences(FormatChangeNotice.PREFS_NAME, Context.MODE_PRIVATE)
+            .edit().putBoolean(FormatChangeNotice.KEY_DISMISSED, true).commit()
+        val viewer = openViewer()
+        val rows = listManySigners(viewer)
+        val overlay = viewer.get().findViewById<View>(R.id.verificationOverlay)
+
+        MainLooperWait.until("the panel has the whole height") { overlay.height == viewer.layoutRoot().height }
+
+        assertEveryRowIsReached(overlay, rows)
+    }
+
+    @Test
+    fun aTouchOnAShortResultReachesThePlayerBelow() {
+        val viewer = openViewer()
+        awaitNotice(viewer)
+        val overlay = viewer.get().findViewById<View>(R.id.verificationOverlay)
+        val touches = mutableListOf<Pair<Int, Float>>()
+        viewer.get().findViewById<View>(R.id.playerView).apply {
+            visibility = View.VISIBLE
+            setOnTouchListener { _, event -> touches.add(event.action to event.y) }
+        }
+        MainLooperWait.until("the result is laid out") { overlay.height > 0 && !overlay.isLayoutRequested }
+        val y = overlay.top + 1f
+
+        for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
+            val event = MotionEvent.obtain(0, 0, action, 1f, y, 0)
+            viewer.layoutRoot().dispatchTouchEvent(event)
+            event.recycle()
+        }
+
+        assertEquals(listOf(MotionEvent.ACTION_DOWN to y, MotionEvent.ACTION_UP to y), touches)
+    }
+
+    private fun ActivityController<out Activity>.layoutRoot(): View =
+        get().findViewById<ViewGroup>(android.R.id.content).getChildAt(0)
+
+    /** Waits for the result of the unsigned photo, then puts more plain rows in the signer list than fit. */
+    private fun listManySigners(viewer: ActivityController<out Activity>): List<View> {
+        val none = viewer.get().findViewById<View>(R.id.textNoSignatures)
+        val list = viewer.get().findViewById<ViewGroup>(R.id.signerListContainer)
+        MainLooperWait.until("the result is shown") { none.isShown }
+        none.visibility = View.GONE
+        list.visibility = View.VISIBLE
+        return (1..40).map { number ->
+            TextView(viewer.get()).apply { text = "Signer $number" }.also { list.addView(it) }
+        }
+    }
+
+    private fun awaitHalfForTheNotice(viewer: ActivityController<out Activity>) {
+        val root = viewer.layoutRoot()
+        val area = root.findViewById<View>(R.id.formatChangeNoticeArea)
+        val overlay = root.findViewById<View>(R.id.verificationOverlay)
+        MainLooperWait.until("the notice has the upper half, the results the lower one") {
+            !root.isLayoutRequested && area.height == root.height / 2 &&
+                area.bottom <= overlay.top && overlay.bottom == root.height
+        }
+    }
+
+    private fun assertEveryRowIsReached(panel: View, rows: List<View>) = rows.forEach { row ->
+        val place = Rect(0, 0, row.width, row.height)
+        (panel as ViewGroup).offsetDescendantRectToMyCoords(row, place)
+        panel.scrollTo(0, place.top)
+        assertTrue("${(row as TextView).text} is in view", row.isWhollyVisible())
+    }
+
+    private fun View.isWhollyVisible(): Boolean {
+        val visible = Rect()
+        return height > 0 && getGlobalVisibleRect(visible) && visible.height() == height
+    }
+
+    private fun View.scrolls(): Boolean = canScrollVertically(1) || canScrollVertically(-1)
 
     /** Shown at the top of the screen; dismissed there, it is gone from all three, also when opened anew. */
     private fun shownUntilDismissed(open: () -> ActivityController<out Activity>) {
