@@ -1102,7 +1102,10 @@ class RequestHandler private constructor(
     private fun credentialExists() =
         ProtocolException("Credential already exists", errorCode = ErrorCodes.INVALID_PARAMS)
 
-    /** Asks the owner to approve a `generateKey` registration when verification applies. */
+    /**
+     * Asks the owner to approve a `generateKey` registration when verification
+     * applies. In the mode PER_SESSION the approval counts for the connection.
+     */
     private suspend fun approveRegistration(generateParams: GenerateKeyParams) {
         // If user verification required (not DISABLED), prompt for biometric BEFORE generating the key
         // This ensures user explicitly approves credential creation
@@ -1134,6 +1137,11 @@ class RequestHandler private constructor(
                     title = "xKey Registration",
                     subtitle = "Verify your identity to create a new passkey"
                 )
+            }
+            // The prompt returned, so the user was verified on this connection.
+            // It approves the session only: it does not open the time window.
+            if (currentSettings.authMode == BiometricAuthMode.PER_SESSION) {
+                sessionAuthManager?.approveSession(requestSessionId())
             }
         }
     }
