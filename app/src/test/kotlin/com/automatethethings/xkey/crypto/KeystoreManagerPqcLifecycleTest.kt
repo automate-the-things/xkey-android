@@ -380,7 +380,8 @@ class KeystoreManagerPqcLifecycleTest {
     private companion object {
         val INTERNAL_ALIASES = listOf(
             "xkey_pqc_wrap", "xkey_software_key_store", "xkey_password_encryption_key",
-            "xkey_seal_store_key", "xkey_oath_secret_encryption_key", "xkey_pqc_probe_ml_dsa_44"
+            "xkey_seal_store_key", "xkey_oath_secret_encryption_key", "xkey_pqc_probe_ml_dsa_44",
+            "password_vault_phone"
         )
         val SET = MlDsaParameterSet.ML_DSA_44
         val DATA = "message".toByteArray()
