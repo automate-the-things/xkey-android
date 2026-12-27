@@ -53,9 +53,11 @@ import java.util.concurrent.atomic.AtomicReference
 import javax.crypto.Cipher
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
+import kotlin.coroutines.ContinuationInterceptor
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
@@ -233,7 +235,11 @@ class KeyUseHandlerTest {
             DeviceLookup.Paired(device("Desktop A", requireAttestation = false, lastAttested = null))
         // Requires attestation for key use; last attested an hour ago, 5 minutes of grace.
         every { pairedDevices.lookupDevice(PEER_STALE) } returns DeviceLookup.Paired(
-            device("Desktop S", requireAttestation = true, lastAttested = System.currentTimeMillis() - 3_600_000L)
+            PairedDeviceData(
+                publicKeyHex = PEER_STALE, deviceName = "Desktop S", pairedAt = 0L,
+                lastAttestationTime = System.currentTimeMillis() - 3_600_000L,
+                requireAttestationForKeyUse = true, attestationGracePeriodMinutes = 5
+            )
         )
         every { pairedDevices.lookupDevice(PEER_UNREADABLE) } returns
             DeviceLookup.Unreadable(IllegalStateException("store locked"))
@@ -665,6 +671,113 @@ class KeyUseHandlerTest {
         assertCleanError("minutes run out", ErrorCodes.DEVICE_ATTESTATION_REQUIRED, ask())
     }
 
+    @Test
+    fun `on a connection that can make no check a recent one is served and a fresh one is refused`() = runTest {
+        val store = storedDesktop(checkedMinutesAgo = 1)
+        result(servedBy(PEER_STORED) { call(MethodNames.LOCAL_GET_PUBLIC_KEY, GET_PUBLIC_KEY_PARAMS) })
+        inserted.clear()
+
+        store.setRequirements(freshCheck = true)
+        allRequests().forEach { (method, params) ->
+            val response = servedBy(PEER_STORED) { call(method, params) }
+            assertCleanError(method, ErrorCodes.DEVICE_ATTESTATION_REQUIRED, response)
+        }
+        assertTrue("no key-use entry: $inserted", inserted.none { it.success && it.keyId != null })
+    }
+
+    @Test
+    fun `a covered operation makes one check on its connection and is served only when it verifies`() = runTest {
+        val outcomes = listOf(
+            AttestationHelper.AttestationResult.Verified(1L) to true,
+            AttestationHelper.AttestationResult.NotVerified(1) to false,
+            AttestationHelper.AttestationResult.Failure("no answer") to false
+        )
+        storedDesktop(checkedMinutesAgo = 6)
+        outcomes.forEach { (outcome, served) ->
+            allRequests().forEach { (method, params) ->
+                var checks = 0
+                val response = servedBy(PEER_STORED, { checks++; outcome }) { call(method, params) }
+                assertEquals("$method, $outcome: one check", 1, checks)
+                if (served) result(response)
+                else assertCleanError("$method, $outcome", ErrorCodes.DEVICE_ATTESTATION_REQUIRED, response)
+            }
+        }
+    }
+
+    @Test
+    fun `no check is made within the accepted age unless each operation needs its own`() = runTest {
+        val store = storedDesktop(checkedMinutesAgo = 1)
+        var checks = 0
+        suspend fun ask() = servedBy(PEER_STORED, { checks++; AttestationHelper.AttestationResult.Verified(1L) }) {
+            result(call(MethodNames.LOCAL_GET_PUBLIC_KEY, GET_PUBLIC_KEY_PARAMS))
+        }
+
+        ask()
+        assertEquals("within the accepted age", 0, checks)
+
+        store.setRequirements(freshCheck = true)
+        ask()
+        ask()
+        assertEquals("one for each operation", 2, checks)
+    }
+
+    @Test
+    fun `an operation the requirements do not cover makes no check`() = runTest {
+        val store = storedDesktop(checkedMinutesAgo = 6)
+        var checks = 0
+        val check: suspend () -> AttestationHelper.AttestationResult = {
+            checks++
+            AttestationHelper.AttestationResult.Failure("no answer")
+        }
+
+        store.setRequirements(forKeyUse = false, forKeyAttestation = true, freshCheck = true)
+        allRequests().forEach { (method, params) -> result(servedBy(PEER_STORED, check) { call(method, params) }) }
+
+        store.setRequirements(forKeyUse = true, forKeyAttestation = false, freshCheck = true)
+        val attested = servedBy(PEER_STORED, check) { call(MethodNames.LOCAL_ATTEST_KEY, "{}") }
+
+        assertNotEquals(ErrorCodes.DEVICE_ATTESTATION_REQUIRED, errorCode(attested))
+        assertEquals(0, checks)
+    }
+
+    @Test
+    fun `sign and attestKey make their check off the main thread and are refused when it fails`() = runTest {
+        storedDesktop(checkedMinutesAgo = 6)
+        listOf(MethodNames.LOCAL_SIGN, MethodNames.LOCAL_ATTEST_KEY).forEach { method ->
+            val dispatchers = mutableListOf<Any?>()
+            val response = servedBy(PEER_STORED, {
+                dispatchers += currentCoroutineContext()[ContinuationInterceptor]
+                AttestationHelper.AttestationResult.Failure("no answer")
+            }) { call(method, "{}") }
+
+            assertCleanError(method, ErrorCodes.DEVICE_ATTESTATION_REQUIRED, response)
+            assertEquals("$method: one check", listOf<Any?>(Dispatchers.IO), dispatchers)
+        }
+    }
+
+    /** Pairs [PEER_STORED] in a real store, checked so long ago, with both requirements on and 5 minutes accepted. */
+    private fun storedDesktop(checkedMinutesAgo: Int): PairedDeviceRepository {
+        mockkStatic(android.util.Base64::class)
+        every { android.util.Base64.encodeToString(any(), any()) } answers { b64(firstArg()) }
+        every { android.util.Base64.decode(any<String>(), any()) } answers { unb64(firstArg()) }
+        val store = PairedDeviceRepository(InMemorySharedPreferences())
+        store.addDevice(publicKeyHex = PEER_STORED, deviceName = "Desktop C")
+        store.setRequirements()
+        val checkedAt = System.currentTimeMillis() - checkedMinutesAgo * 60_000L
+        assertTrue(store.updateDeviceAttestation(PEER_STORED, store.pairingGeneration(PEER_STORED)!!, checkedAt))
+        every { pairedDevices.lookupDevice(PEER_STORED) } answers { store.lookupDevice(PEER_STORED) }
+        return store
+    }
+
+    private fun PairedDeviceRepository.setRequirements(
+        forKeyUse: Boolean = true,
+        forKeyAttestation: Boolean = true,
+        freshCheck: Boolean = false
+    ) = updateDeviceSettings(
+        PEER_STORED, requireAttestationForKeyUse = forKeyUse, requireAttestationForKeyAttestation = forKeyAttestation,
+        attestationGracePeriodMinutes = 5, freshCheckForEveryOperation = freshCheck
+    )
+
     // Trusted computing policy: requireTrustedIDevID and requireFullAttestation
 
     @Test
@@ -1088,8 +1201,13 @@ class KeyUseHandlerTest {
     /** Whether a [servedBy] block is running, so [call] keeps its peer. */
     private var served = false
 
-    private suspend fun <T> servedBy(peer: String, block: suspend () -> T): T =
-        withContext(RequestHandler.servedConnection(binding, peer, "test:connection")) {
+    /** Runs [block] on a connection of [peer]; [check] is the check it can make there, if it can make one. */
+    private suspend fun <T> servedBy(
+        peer: String,
+        check: (suspend () -> AttestationHelper.AttestationResult)? = null,
+        block: suspend () -> T
+    ): T =
+        withContext(RequestHandler.servedConnection(binding, peer, "test:connection", check)) {
             val outer = served
             served = true
             try {

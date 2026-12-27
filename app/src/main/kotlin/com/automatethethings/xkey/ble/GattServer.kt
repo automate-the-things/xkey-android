@@ -50,7 +50,9 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
+import com.automatethethings.xkey.protocol.AttestationHelper
 import com.automatethethings.xkey.protocol.ErrorCodes
+import com.automatethethings.xkey.protocol.MalformedResultException
 import com.automatethethings.xkey.protocol.MethodNames
 import com.automatethethings.xkey.protocol.ProtocolException
 import com.automatethethings.xkey.protocol.PairingConfirmParams
@@ -1700,12 +1702,44 @@ class GattServer(
             binding?.initiatorStaticPublicKey?.toHexString(),
             // A session with no id shares no approval with anything.
             session?.let { connectionIds[it] } ?: "ble:${UUID.randomUUID()}",
+            desktopCheck(session, binding?.initiatorStaticPublicKey?.toHexString()),
         )
         val router = messageRouter
         return withContext(caller) {
             if (router != null) router.processMessage(plaintext)
             else requestHandler.handleRawRequest(plaintext)
         }
+    }
+
+    /**
+     * Makes the later check of the desktop [peerKeyHex] on [session], the one
+     * its request arrived on, for an operation that needs a new check. The
+     * answer arrives on the same session while that request waits: requests
+     * are queued, and an answer is handled as it is read. Null when there is
+     * no session or peer, or this server was given no store to check with.
+     */
+    private fun desktopCheck(
+        session: NoiseSession?,
+        peerKeyHex: String?
+    ): (suspend () -> AttestationHelper.AttestationResult)? {
+        if (session == null || peerKeyHex == null) return null
+        val paired = pairedDeviceRepository ?: return null
+        val enrolled = enrolledDeviceRepository ?: return null
+        val settings = trustedComputingSettingsRepository ?: return null
+        val helper = AttestationHelper(
+            pairedDevices = { paired },
+            enrolledDevices = { enrolled },
+            serverConfigured = { settings.getSettings().xkmsServerConfigured }
+        )
+        val requester = EnrollmentRequester { method, params ->
+            try {
+                sendRequestAndWaitForResponse(session, method, params)
+            } catch (_: MalformedResultException) {
+                // An answer with nothing in it: the check says what is missing.
+                JSONObject()
+            }
+        }
+        return { helper.checkDesktop(peerKeyHex, requester) }
     }
 
     /**
