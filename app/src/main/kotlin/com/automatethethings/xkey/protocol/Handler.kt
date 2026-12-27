@@ -1139,8 +1139,6 @@ class RequestHandler private constructor(
         try {
             settleOwedDeletion(generateParams.credentialId)
             if (keystoreManager.userKeyIdInUse(generateParams.credentialId)) throw credentialExists()
-            // Determine authentication duration based on settings
-            val authDurationSeconds = calculateAuthDuration(currentSettings)
             approveRegistration(generateParams)
             keyIds.withKeyLock(reservation) {
                 // In the store's serialisation of the id's material, as
@@ -1152,7 +1150,9 @@ class RequestHandler private constructor(
                     if (keystoreManager.userKeyIdInUse(generateParams.credentialId)) {
                         throw credentialExists()
                     }
-                    createCredential(request, generateParams, authDurationSeconds, held)
+                    withKeyWindow { authDurationSeconds ->
+                        createCredential(request, generateParams, authDurationSeconds, held)
+                    }
                 }
             }
         } finally {
@@ -2036,8 +2036,8 @@ class RequestHandler private constructor(
             if (keystoreManager.userKeyIdInUse(keyId)) {
                 throw ProtocolException("Key already exists: $keyId", errorCode = ErrorCodes.KEY_EXISTS)
             }
-            val authDurationSeconds = calculateAuthDuration(currentSettings)
-            refusePerOperationCipherKey(genParams, algorithmName, authDurationSeconds)
+            // Refused here before the prompt, and again once it is answered.
+            refusePerOperationCipherKey(genParams, algorithmName, calculateAuthDuration(currentSettings))
             approveLocalKeyGeneration(genParams)
             // The approval waited: recheck under the id's lock, since every
             // generator replaces an existing alias, destroying that key.
@@ -2059,7 +2059,10 @@ class RequestHandler private constructor(
                             )
                         }
                         refuseExistingKey(keyId)
-                        createLocalKey(request, genParams, algorithmName, authDurationSeconds, held)
+                        withKeyWindow { authDurationSeconds ->
+                            refusePerOperationCipherKey(genParams, algorithmName, authDurationSeconds)
+                            createLocalKey(request, genParams, algorithmName, authDurationSeconds, held)
+                        }
                     }
                 }
             }
@@ -2067,6 +2070,15 @@ class RequestHandler private constructor(
             keyIds.release(reservation)
         }
     }
+
+    /**
+     * Runs [create] with the authentication window of the settings in force
+     * now, for both generators: called inside the key's lock, just before the
+     * key is made. The approval waited for the owner, and settings or a limit
+     * that arrived in that time count for the key and its row.
+     */
+    private suspend fun <T> withKeyWindow(create: suspend (authDurationSeconds: Int) -> T): T =
+        create(calculateAuthDuration(currentSettings))
 
     /**
      * Refuses, before any prompt, key or row, a Keystore key bound to each
