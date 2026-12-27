@@ -329,6 +329,83 @@ class HandlerErrorTextTest {
         every { anyConstructed<SoftwareKeyStore>().get(any()) } returns null
     }
 
+    // --- Co-sign ------------------------------------------------------------
+
+    @Test
+    fun `a co-sign prompt that fails answers a fixed sentence`() = runTest {
+        signingKeyExists()
+        coEvery { launcher.requestAuthentication(any(), any(), any(), any(), any()) } throws FAULT
+
+        val answer = cosign()
+
+        assertFixedAnswer(ErrorCodes.BIOMETRIC_FAILED, "Co-sign not approved: not approved", answer)
+        assertCauseLogged()
+    }
+
+    @Test
+    fun `a co-sign that fails around its prompt answers a fixed sentence`() = runTest {
+        signingKeyExists()
+        every { keyguard.isKeyguardLocked } throws FAULT
+
+        val answer = cosign()
+
+        assertFixedAnswer(ErrorCodes.BIOMETRIC_FAILED, "Co-sign not approved", answer)
+        assertCauseLogged()
+    }
+
+    @Test
+    fun `a co-sign nobody answers still says so`() = runTest {
+        signingKeyExists()
+        coEvery { launcher.requestAuthentication(any(), any(), any(), any(), any()) } coAnswers {
+            arg<(String, Intent) -> Unit>(4)("approval-1", mockk(relaxed = true))
+            awaitCancellation()
+        }
+
+        val answer = cosign()
+
+        assertFixedAnswer(
+            ErrorCodes.BIOMETRIC_FAILED,
+            "Co-sign not approved: no answer within 60 s",
+            answer
+        )
+    }
+
+    @Test
+    fun `a co-signature that fails answers a fixed sentence`() = runTest {
+        signingKeyExists()
+        coEvery { keystoreManager.signApproved(any(), any(), any(), any()) } throws FAULT
+
+        val answer = cosign()
+
+        assertFixedAnswer(ErrorCodes.SIGNING_FAILED, "Co-sign failed", answer)
+        assertCauseLogged()
+    }
+
+    private suspend fun cosign(): Response = call(
+        MethodNames.COSIGN_REQUEST,
+        JSONObject()
+            .put("hash", "0123456789abcdef".repeat(4))
+            .put("keyId", KEY_ID)
+            .put("hashAlgorithm", "SHA-256")
+            .put("from", "initiator")
+    )
+
+    private fun signingKeyExists() {
+        mockkObject(BiometricNotificationHelper.Companion)
+        every { BiometricNotificationHelper.intentData(any()) } returns mockk(relaxed = true)
+        coEvery { keyDao.getByKeyId(KEY_ID) } returns storedKey("signing", "ES256")
+        every { keystoreManager.publicKeyDERAt(any(), any()) } returns ByteArray(91) { 3 }
+    }
+
+    private fun storedKey(keyType: String, algorithm: String) = KeyEntity(
+        keyId = KEY_ID,
+        keyType = keyType,
+        algorithm = algorithm,
+        label = "",
+        keySizeBits = 256,
+        source = "local"
+    )
+
     // --- Helpers ------------------------------------------------------------
 
     /** The handler's answer to [method], as one arriving on [PEER]'s served connection. */

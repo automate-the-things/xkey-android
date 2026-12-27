@@ -6606,13 +6606,16 @@ class RequestHandler private constructor(
             throw e
         } catch (e: com.automatethethings.xkey.storage.KeyPolicyStore.KeyDeletedException) {
             throw e
-        } catch (e: Exception) {
-            Log.w(TAG, "Co-sign not approved: ${e.message}")
+        } catch (e: CosignNotApprovedException) {
+            Log.w(TAG, "Co-sign not approved", e)
             return Response.error(
                 request.id,
                 ErrorCodes.BIOMETRIC_FAILED,
                 "Co-sign not approved: ${e.message}"
             )
+        } catch (e: Exception) {
+            Log.w(TAG, "Co-sign not approved", e)
+            return Response.error(request.id, ErrorCodes.BIOMETRIC_FAILED, "Co-sign not approved")
         } finally {
             notice.close()
         }
@@ -6647,7 +6650,7 @@ class RequestHandler private constructor(
                     return@useApprovedKey Response.error(
                         request.id,
                         ErrorCodes.SIGNING_FAILED,
-                        "Co-sign failed: ${e.message}"
+                        "Co-sign failed"
                     )
                 }
             } }) {
