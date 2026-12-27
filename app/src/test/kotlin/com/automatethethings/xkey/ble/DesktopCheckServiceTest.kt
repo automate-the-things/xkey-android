@@ -129,6 +129,36 @@ class DesktopCheckServiceTest {
         }
     }
 
+    @Test(timeout = 20_000)
+    fun `a result that is not an object is not verified and removes the earlier check`() = runBlocking {
+        desktop.enroll()
+        for (result in listOf("\"text\"", "[1]")) {
+            desktop.recordCheck()
+            sender.succeedWith(result)
+
+            val outcome = check()
+
+            assertEquals(
+                "$result: $outcome",
+                R.string.desktop_check_quote_rejected,
+                (outcome as? AttestationResult.NotVerified)?.reasonRes
+            )
+            assertNull(result, desktop.stored.lastAttestationTime)
+        }
+    }
+
+    /** The error is an answer about the request, whatever its form, and not a quote. */
+    @Test(timeout = 20_000)
+    fun `a malformed error is a failure and leaves an earlier check as it was`() = runBlocking {
+        desktop.enroll()
+        desktop.recordCheck()
+        val before = desktop.stored
+        sender.replyWith { request -> """{"id":${request.id},"error":"broken"}""" }
+
+        assertTrue(check() is AttestationResult.Failure)
+        assertEquals(before, desktop.stored)
+    }
+
     @Test
     fun `a desktop that never enrolled is not verified and is asked nothing`() = runBlocking {
         val before = desktop.stored
