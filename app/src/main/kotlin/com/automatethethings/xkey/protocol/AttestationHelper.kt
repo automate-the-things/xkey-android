@@ -27,7 +27,9 @@ import com.automatethethings.xkey.ca.EnrolledDeviceRepository
 import com.automatethethings.xkey.crypto.TpmPublicArea
 import com.automatethethings.xkey.crypto.TpmStructureException
 import com.automatethethings.xkey.settings.DeviceLookup
+import com.automatethethings.xkey.settings.PairedDeviceData
 import com.automatethethings.xkey.settings.PairedDeviceRepository
+import com.automatethethings.xkey.settings.TrustedComputingPolicy
 import com.automatethethings.xkey.settings.TrustedComputingSettingsRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
@@ -42,13 +44,15 @@ import java.security.cert.CertificateFactory
  * The later check of an enrolled desktop: the desktop quotes its TPM over a
  * fresh nonce, and the quote must verify under the attestation key this phone
  * proved in the desktop's enrollment ceremony. It is the ceremony's own check
- * ([DesktopQuoteCheck]), and its result is recorded only while the desktop is
- * still enrolled with that key in the pairing it was asked in.
+ * ([DesktopQuoteCheck]), and its result is recorded only while the desktop's
+ * enrollment is still the one it was asked for: the same key, the same
+ * certificate for it, and the same pairing.
  *
  * @param pairedDevices opens the paired-device store
  * @param enrolledDevices opens the store of what each ceremony proved
- * @param serverConfigured whether a server is the certificate authority; the
- *   phone then does not check a desktop itself
+ * @param serverConfigured whether a server is the certificate authority, also
+ *   with trusted computing switched off; the phone then does not check a
+ *   desktop itself
  */
 class AttestationHelper internal constructor(
     private val pairedDevices: () -> PairedDeviceRepository,
@@ -58,7 +62,7 @@ class AttestationHelper internal constructor(
     constructor(context: Context) : this(
         pairedDevices = { PairedDeviceRepository(context) },
         enrolledDevices = { EnrolledDeviceRepository(context) },
-        serverConfigured = { TrustedComputingSettingsRepository(context).getSettings().useXkmsCA }
+        serverConfigured = { TrustedComputingSettingsRepository(context).getSettings().xkmsServerConfigured }
     )
 
     companion object {
@@ -88,7 +92,7 @@ class AttestationHelper internal constructor(
 
     /** What the stores hold for a desktop: a key to check it under, or why there is none. */
     private sealed interface Basis {
-        class Enrolled(val pairing: Long, val iak: TpmPublicArea) : Basis
+        class Enrolled(val pairing: Long, val iak: TpmPublicArea, val iakCertificate: ByteArray) : Basis
         class None(@StringRes val reasonRes: Int) : Basis
     }
 
@@ -96,9 +100,11 @@ class AttestationHelper internal constructor(
      * Checks the desktop paired as [publicKeyHex], which [requester] reaches.
      *
      * A desktop with no completed ceremony in its current pairing is asked
-     * nothing. A quote that verifies is recorded as the desktop's check; one
-     * that does not removes an earlier check. No answer, and an error answer,
-     * change nothing stored. Cancellation is passed on.
+     * nothing; it is complete when both stores hold the certificate it issued.
+     * A quote that verifies is recorded as the desktop's check; one that does
+     * not is recorded as a rejection, which replaces an earlier check. No
+     * answer, and an error answer, change nothing stored. Cancellation is
+     * passed on.
      */
     suspend fun checkDesktop(publicKeyHex: String, requester: EnrollmentRequester): AttestationResult {
         val paired: PairedDeviceRepository
@@ -136,18 +142,32 @@ class AttestationHelper internal constructor(
             is QuoteCheck.Invalid -> {
                 Log.w(TAG, "The desktop's quote is rejected: ${quote.detail}")
                 record(AttestationResult.NotVerified(R.string.desktop_check_quote_rejected, quote.detail)) {
-                    enrolled.recordCheck(publicKeyHex, known.iak.raw, known.pairing, verifiedAt = null) {
-                        paired.clearDeviceAttestation(publicKeyHex, known.pairing)
+                    enrolled.recordCheck(publicKeyHex, known.iak.raw, known.iakCertificate, known.pairing) {
+                        paired.clearDeviceAttestation(publicKeyHex, known.pairing, quote.detail)
                     }
                 }
             }
 
             is QuoteCheck.Verified -> record(AttestationResult.Verified(quote.verifiedAt)) {
-                enrolled.recordCheck(publicKeyHex, known.iak.raw, known.pairing, quote.verifiedAt) {
+                enrolled.recordCheck(publicKeyHex, known.iak.raw, known.iakCertificate, known.pairing) {
                     paired.updateDeviceAttestation(publicKeyHex, known.pairing, quote.verifiedAt)
                 }
             }
         }
+    }
+
+    /**
+     * Why this phone does not ask the desktop paired as [publicKeyHex], from
+     * its own records; null when it can ask. A screen looks here before it
+     * opens a session; [checkDesktop] looks again.
+     */
+    suspend fun refusalFor(publicKeyHex: String): AttestationResult? = try {
+        when (val basis = basisFor(publicKeyHex, pairedDevices(), enrolledDevices())) {
+            is Basis.None -> AttestationResult.NotVerified(basis.reasonRes)
+            is Basis.Enrolled -> null
+        }
+    } catch (e: Exception) {
+        storeFailure(e)
     }
 
     /**
@@ -159,8 +179,8 @@ class AttestationHelper internal constructor(
         paired: PairedDeviceRepository,
         enrolled: EnrolledDeviceRepository
     ): Basis {
-        when (val found = paired.lookupDevice(publicKeyHex)) {
-            is DeviceLookup.Paired -> Unit
+        val record = when (val found = paired.lookupDevice(publicKeyHex)) {
+            is DeviceLookup.Paired -> found.device
             DeviceLookup.NotPaired -> return Basis.None(R.string.desktop_check_not_paired)
             is DeviceLookup.Unreadable -> throw found.cause
         }
@@ -168,22 +188,35 @@ class AttestationHelper internal constructor(
             ?: return Basis.None(R.string.desktop_check_not_paired)
         if (serverConfigured()) return Basis.None(R.string.desktop_check_server_configured)
 
-        val device = enrolled.requireReadable(publicKeyHex)
+        val device = enrolled.getDeviceByPublicKey(publicKeyHex)
             ?: return Basis.None(R.string.desktop_check_not_enrolled)
         val area = device.iakPublicArea ?: return Basis.None(R.string.desktop_check_no_public_area)
-        if (device.enrolledInPairing != pairing) return Basis.None(R.string.desktop_check_not_enrolled)
+        if (device.enrolledInPairing != pairing || !isCompleted(record, device)) {
+            return Basis.None(R.string.desktop_check_not_enrolled)
+        }
         val iak = try {
             TpmPublicArea.parse(area)
         } catch (_: TpmStructureException) {
             null
         }
-        if (iak == null || !isCertified(iak, device)) return Basis.None(R.string.desktop_check_key_mismatch)
-        return Basis.Enrolled(pairing, iak)
+        val certificate = device.iakCertificateDER
+        if (iak == null || certificate == null || !isCertified(iak, certificate)) {
+            return Basis.None(R.string.desktop_check_key_mismatch)
+        }
+        return Basis.Enrolled(pairing, iak, certificate)
     }
 
-    /** Whether [iak] is the key in the attestation key certificate the ceremony issued to [device]. */
-    private fun isCertified(iak: TpmPublicArea, device: EnrolledDevice): Boolean {
-        val certificate = device.iakCertificateDER ?: return false
+    /**
+     * Whether the ceremony that made [device] ran to its end. The certificate
+     * reaches the paired record last, so one that is missing there, or another
+     * one, is a ceremony that stopped on the way.
+     */
+    private fun isCompleted(record: PairedDeviceData, device: EnrolledDevice): Boolean =
+        TrustedComputingPolicy.isOnboarded(record) &&
+            record.idevidCertificateDER.contentEquals(device.idevidCertificateDER)
+
+    /** Whether [iak] is the key in [certificate], the attestation key certificate the ceremony issued. */
+    private fun isCertified(iak: TpmPublicArea, certificate: ByteArray): Boolean {
         val certified = try {
             CertificateFactory.getInstance("X.509").generateCertificate(ByteArrayInputStream(certificate))
         } catch (_: CertificateException) {

@@ -58,7 +58,7 @@ class TpmCertifyVerifierTest {
         subjectKeys: KeyPair = TpmTestStructures.generateEcKeyPair(),
         signWith: KeyPair = attesterKeys,
         certifiedName: ByteArray? = null,
-        signerName: ByteArray? = null,
+        signerName: (TpmPublicArea) -> ByteArray = { TpmTestStructures.qualifiedName(it) },
         extraData: ByteArray = ByteArray(0),
         magic: Int = TpmAttest.TPM_GENERATED,
         type: Int = TpmAttest.ST_ATTEST_CERTIFY
@@ -75,7 +75,7 @@ class TpmCertifyVerifierTest {
         )
 
         val certifyInfo = TpmTestStructures.certifyAttest(
-            qualifiedSigner = signerName ?: attester.name(),
+            qualifiedSigner = signerName(attester),
             certifiedName = certifiedName ?: subject.name(),
             extraData = extraData,
             magic = magic,
@@ -96,7 +96,45 @@ class TpmCertifyVerifierTest {
         val attest = TpmCertifyVerifier.verify(c.attester, c.subject, c.certifyInfo, c.signature)
 
         assertArrayEquals(c.subject.name(), attest.certifiedName)
-        assertArrayEquals(c.attester.name(), attest.qualifiedSigner)
+        assertArrayEquals(TpmTestStructures.qualifiedName(c.attester), attest.qualifiedSigner)
+    }
+
+    @Test
+    fun `accepts a certification whose signer is the IAK's qualified name under the endorsement hierarchy`() {
+        val c = buildCertification(
+            signerName = { TpmTestStructures.qualifiedName(it, TpmTestStructures.RH_ENDORSEMENT) }
+        )
+        TpmCertifyVerifier.verify(c.attester, c.subject, c.certifyInfo, c.signature)
+    }
+
+    @Test
+    fun `refuses a certification that carries the IAK's plain name`() {
+        assertSignerRefused(buildCertification(signerName = { it.name() }))
+    }
+
+    @Test
+    fun `refuses a certification whose IAK is under the owner or the null hierarchy`() {
+        for (hierarchy in listOf(TpmTestStructures.RH_OWNER, TpmTestStructures.RH_NULL)) {
+            assertSignerRefused(
+                buildCertification(signerName = { TpmTestStructures.qualifiedName(it, hierarchy) })
+            )
+        }
+    }
+
+    @Test
+    fun `refuses a certification that carries another key's qualified name`() {
+        val other = buildCertification().attester
+        assertSignerRefused(buildCertification(signerName = { TpmTestStructures.qualifiedName(other) }))
+    }
+
+    private fun assertSignerRefused(c: Certification) {
+        val error = assertThrows(TpmQuoteException::class.java) {
+            TpmCertifyVerifier.verify(c.attester, c.subject, c.certifyInfo, c.signature)
+        }
+        assertTrue(
+            "should name the signer: ${error.message}",
+            error.message!!.contains("signer that is not the attestation key")
+        )
     }
 
     @Test
@@ -140,7 +178,7 @@ class TpmCertifyVerifierTest {
         // Signed correctly by the IAK, but claiming a different signer inside
         // the signed body. A verifier that only checked the signature would
         // accept a structure that describes a key it never examined.
-        val c = buildCertification(signerName = ByteArray(34) { 0x5A })
+        val c = buildCertification(signerName = { ByteArray(34) { 0x5A } })
 
         val error = assertThrows(TpmQuoteException::class.java) {
             TpmCertifyVerifier.verify(c.attester, c.subject, c.certifyInfo, c.signature)
