@@ -26,8 +26,8 @@ internal class QrCameraFrame(
     private val callbackExecutor: Executor
 ) : QrCodeScannerHelper.Frame {
 
-    override fun decode(onBarcodes: (List<String?>) -> Unit, onFailure: () -> Unit) {
-        val values = try {
+    override fun decode(onBarcodes: (List<DecodedQrCode>) -> Unit, onFailure: () -> Unit) {
+        val codes = try {
             read()
         } catch (_: RuntimeException) {
             // A malformed code or frame must not end the app.
@@ -35,17 +35,17 @@ internal class QrCameraFrame(
         } finally {
             imageProxy.close()
         }
-        callbackExecutor.execute { if (values != null) onBarcodes(values) else onFailure() }
+        callbackExecutor.execute { if (codes != null) onBarcodes(codes) else onFailure() }
     }
 
-    private fun read(): List<String> {
+    private fun read(): List<DecodedQrCode> {
         val plane = imageProxy.planes[0]
         val luma = ByteArray(plane.rowStride * imageProxy.height)
         // The last row may end with the image, without the padding of the other rows.
         val buffer = plane.buffer
         buffer.get(luma, 0, minOf(buffer.remaining(), luma.size))
         val result = QrFrameDecoder.decode(luma, plane.rowStride, imageProxy.width, imageProxy.height)
-        return listOfNotNull(result?.text)
+        return listOfNotNull(result?.let(DecodedQrCode::of))
     }
 
     override fun close() {
