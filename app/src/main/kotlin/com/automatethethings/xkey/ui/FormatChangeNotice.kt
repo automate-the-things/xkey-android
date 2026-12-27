@@ -116,7 +116,7 @@ class FormatChangeNotice(
     }
 
     private fun createDismissButton(onClick: () -> Unit): MaterialButton =
-        MaterialButton(context, null, com.google.android.material.R.attr.borderlessButtonStyle)
+        MaterialButton(context, null, androidx.appcompat.R.attr.borderlessButtonStyle)
             .apply {
                 setText(R.string.format_change_notice_dismiss)
                 layoutParams = LinearLayout.LayoutParams(
