@@ -20,17 +20,24 @@ import java.util.Base64
  *   That is no error of form: whoever checks the signature refuses it as an
  *   algorithm that is not accepted, like any other wrong value.
  * @property kid the header's `kid`, never empty.
- * @property signature the decoded third segment.
- * @property payload the decoded second segment, not read as JSON: it means
- *   nothing before the signature is checked.
  */
 class PolicyFile private constructor(
     val text: String,
     val alg: String?,
     val kid: String,
-    val signature: ByteArray,
-    val payload: ByteArray,
+    private val decodedSignature: ByteArray,
+    private val decodedPayload: ByteArray,
 ) {
+
+    /** The decoded third segment. Each read returns a copy, so no caller can change this file. */
+    val signature: ByteArray get() = decodedSignature.copyOf()
+
+    /**
+     * The decoded second segment, not read as JSON: it means nothing before
+     * the signature is checked. Each read returns a copy, so the bytes stay
+     * the ones [signedBytes] covers.
+     */
+    val payload: ByteArray get() = decodedPayload.copyOf()
 
     /** The bytes the signature covers: the first segment, the dot and the second, exactly as delivered. */
     fun signedBytes(): ByteArray = text.substring(0, text.lastIndexOf('.')).toByteArray(Charsets.US_ASCII)
