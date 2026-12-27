@@ -31,6 +31,9 @@ object VaultRecoveryCode {
     /** Random bytes in a code: 160 bits. */
     const val CODE_BYTES = 20
 
+    /** Base32 digits in a code, five bits each: the length of its normal form. */
+    const val CODE_DIGITS = CODE_BYTES * 8 / 5
+
     private const val GROUP_SIZE = 4
     private const val SEPARATOR = '-'
 
@@ -70,4 +73,14 @@ object VaultRecoveryCode {
             encoded.array().fill(0)
         }
     }
+
+    /**
+     * Whether [secret], what [normalize] returned, can be a code at all:
+     * [CODE_DIGITS] digits of the base32 alphabet, A to Z and 2 to 7.
+     */
+    fun isWellFormed(secret: ByteArray): Boolean =
+        secret.size == CODE_DIGITS && secret.all { it in LETTERS || it in NUMERALS }
+
+    private val LETTERS = 'A'.code.toByte()..'Z'.code.toByte()
+    private val NUMERALS = '2'.code.toByte()..'7'.code.toByte()
 }

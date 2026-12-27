@@ -206,6 +206,15 @@ sequenceDiagram
 The suggested output name is the input name with `.xkeyenc` removed, or
 `decrypted_<name>` when the input does not end in `.xkeyenc`.
 
+## Notice about later versions
+
+A card at the top of the screen (`FormatChangeNotice`) says that a later
+version of the app does not open `.xkeyenc` files made by this one, and to
+decrypt them before the update. It also says that photos and `.xkeysig` files
+signed by this version are to be signed again after the update. The photo
+viewer and Settings show the same card. "Got it" on any of the three dismisses
+it on all of them; the flag is in the preferences file `format_change_notice`.
+
 ## Staging files
 
 Sign (JPEG in place), encrypt and decrypt write their output to a staging

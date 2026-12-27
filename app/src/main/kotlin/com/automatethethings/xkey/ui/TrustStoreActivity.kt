@@ -913,91 +913,6 @@ class TrustStoreActivity : AppCompatActivity() {
     // -------------------------------------------------------------------------
 
     /**
-     * Tally of what one import attempt did with a bundle of certificates.
-     *
-     * [rejected] is deliberately not folded into [skipped]. A skip means the
-     * certificate was already trusted and there is nothing to do; a rejection
-     * means the store refused it, and telling the user it was "already imported"
-     * hides the one outcome they have to act on.
-     */
-    private data class ImportOutcome(
-        val imported: Int,
-        val skipped: Int,
-        val rejected: Int,
-        val errors: List<String>
-    )
-
-    /**
-     * Imports each DER-encoded certificate in [certificates] under [label].
-     *
-     * Both the file picker and the bootstrap dialog import a bundle this way, so
-     * the loop and its tally live here rather than being duplicated at each call
-     * site and drifting apart.
-     */
-    private suspend fun importAll(
-        certificates: List<ByteArray>,
-        label: String
-    ): ImportOutcome {
-        var imported = 0
-        var skipped = 0
-        var rejected = 0
-        val errors = mutableListOf<String>()
-
-        for (certDER in certificates) {
-            try {
-                if (trustStoreRepository.importCertificate(certDER, label) != null) {
-                    imported++
-                } else {
-                    skipped++
-                }
-            } catch (e: IllegalArgumentException) {
-                // The store only throws this for a certificate it refuses to
-                // trust, which is a failure and not a duplicate.
-                rejected++
-                errors.add(e.message ?: "Certificate rejected")
-            } catch (e: Exception) {
-                errors.add(e.message ?: "Unknown error")
-            }
-        }
-
-        return ImportOutcome(imported, skipped, rejected, errors)
-    }
-
-    /**
-     * Renders [outcome] as the message shown after an import.
-     *
-     * Rejections come first: they are the only outcome that needs the user to do
-     * something, and reporting them after the "already imported" arm is what let
-     * a refused certificate masquerade as a duplicate. [successSuffix] is
-     * appended to the plain-success message only, for callers that want to name
-     * the transport they used.
-     */
-    private fun importOutcomeMessage(
-        outcome: ImportOutcome,
-        successSuffix: String = ""
-    ): String = when {
-        outcome.rejected > 0 && outcome.imported == 0 ->
-            getString(R.string.trust_store_import_rejected, outcome.rejected)
-        outcome.rejected > 0 ->
-            getString(
-                R.string.trust_store_import_partial_rejected,
-                outcome.imported,
-                outcome.rejected
-            )
-        outcome.imported > 0 && outcome.errors.isEmpty() ->
-            getString(R.string.trust_store_import_success, outcome.imported) + successSuffix
-        outcome.imported > 0 ->
-            getString(R.string.trust_store_import_partial, outcome.imported, outcome.errors.size)
-        outcome.skipped > 0 ->
-            getString(R.string.trust_store_import_all_exist)
-        else ->
-            getString(
-                R.string.trust_store_import_failed,
-                outcome.errors.firstOrNull() ?: "Unknown"
-            )
-    }
-
-    /**
      * Shows a dialog to configure and initiate bootstrap from a server.
      *
      * The dialog collects a server URL and bootstrap method selection,
@@ -1197,7 +1112,7 @@ class TrustStoreActivity : AppCompatActivity() {
                         val client = BootstrapClient(settings)
                         val result = client.fetchWithMethod(selectedMethod)
 
-                        val outcome = importAll(
+                        val outcome = trustStoreRepository.importAll(
                             result.certificates,
                             "Bootstrap (${result.method.displayName})"
                         )
@@ -1212,6 +1127,8 @@ class TrustStoreActivity : AppCompatActivity() {
                         Snackbar.make(rootLayout, message, Snackbar.LENGTH_LONG).show()
                         loadCertificates()
 
+                    } catch (e: CancellationException) {
+                        throw e
                     } catch (e: Exception) {
                         bootstrapProgress.visibility = View.GONE
                         Snackbar.make(
@@ -1291,16 +1208,7 @@ class TrustStoreActivity : AppCompatActivity() {
 
                 progressIndicator.visibility = View.GONE
 
-                // The repository reports its own rejections as plain errors, so
-                // there is no separate rejected count to carry here.
-                val message = importOutcomeMessage(
-                    ImportOutcome(
-                        imported = result.imported,
-                        skipped = result.skipped,
-                        rejected = 0,
-                        errors = result.errors
-                    )
-                )
+                val message = importOutcomeMessage(result.toOutcome())
 
                 Snackbar.make(rootLayout, message, Snackbar.LENGTH_LONG).show()
                 loadCertificates()
@@ -1359,7 +1267,7 @@ class TrustStoreActivity : AppCompatActivity() {
                     return@launch
                 }
 
-                val outcome = importAll(
+                val outcome = trustStoreRepository.importAll(
                     certificates.map { it.encoded },
                     fileName ?: "File import"
                 )
@@ -1371,6 +1279,8 @@ class TrustStoreActivity : AppCompatActivity() {
                 Snackbar.make(rootLayout, message, Snackbar.LENGTH_LONG).show()
                 loadCertificates()
 
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 progressIndicator.visibility = View.GONE
                 Snackbar.make(

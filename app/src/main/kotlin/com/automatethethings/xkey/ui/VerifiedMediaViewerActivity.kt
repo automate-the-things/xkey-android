@@ -104,6 +104,7 @@ class VerifiedMediaViewerActivity : AppCompatActivity() {
         binding.verificationOverlay.setBackgroundColor(
             UIHelpers.applyAlpha(ContextCompat.getColor(this, R.color.primary), 0.8f)
         )
+        showFormatChangeNotice()
 
         val db = XKeyDatabase.getInstance(this)
         keyDao = db.keyDao()
@@ -128,6 +129,23 @@ class VerifiedMediaViewerActivity : AppCompatActivity() {
         }
 
         verifyMedia(mediaUri, mimeType)
+    }
+
+    /**
+     * Shows the file format notice at the top. Its area ends where the verification results
+     * begin, however many signers they list, so the notice never covers a result.
+     */
+    private fun showFormatChangeNotice() {
+        val area = binding.formatChangeNoticeArea
+        FormatChangeNotice(this).showIn(area)
+        binding.verificationOverlay.addOnLayoutChangeListener { overlay, _, _, _, _, _, _, _, _ ->
+            val params = area.layoutParams as ViewGroup.MarginLayoutParams
+            if (params.bottomMargin != overlay.height) {
+                params.bottomMargin = overlay.height
+                // A layout pass is running; ask for the next one after it.
+                area.post { area.layoutParams = params }
+            }
+        }
     }
 
     override fun onDestroy() {

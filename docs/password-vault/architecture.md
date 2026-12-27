@@ -118,8 +118,17 @@ still opens, and the exception carries both failures.
 Wrong credentials and wrong recovery codes count together, per vault, under the
 PIN's `maxPinAttempts`, `lockoutDurationSeconds` and backoff on the same
 monotonic clock ([PIN lockout](../pin/architecture.md#lockout)), without the
-permanent block. A malformed credential, a store that cannot be read and a
-cancelled call do not count. While locked out, no key is derived.
+permanent block. A malformed credential or recovery code, a store that cannot be
+read and a cancelled call do not count. While locked out, no key is derived.
+
+A malformed credential or code is refused with
+`VaultCredentialInvalidException` before the counter is read and before a key is
+derived, also during a lockout:
+
+- a recovery code that, upper-cased and without spaces and dashes, is not 32
+  base32 digits (`A` to `Z`, `2` to `7`);
+- a key credential whose secret is not 32 bytes long, or whose fingerprint is
+  not 64 lower-case hex digits, the form the record holds.
 
 An attempt is written as a failed one before its credential is checked. A
 counter that cannot be written therefore refuses the attempt, right or wrong,
@@ -137,6 +146,11 @@ dies during the check costs one attempt.
   as any desktop's vault has a factor, because no credential can have unlocked
   it, and also when any desktop's vault cannot be read.
 - With no factor enrolled in any vault, the store is open.
+
+A closed vault is locked, with or without a factor, also when it closes while
+the check waits for the records. A vault that is unlocked stays open until it is
+locked or closed: its records are not read for the check, so it stays open also
+when they become unreadable in between.
 
 No key is derived for the check.
 
@@ -201,11 +215,11 @@ not per entry: see [store-sync](../store-sync/architecture.md).
 | Exception | Meaning |
 |-----------|---------|
 | `PasswordStoreLockedException` | The store is locked, its vault is not bound to a desktop yet, or its session has ended. `local.syncPasswords` answers `ErrorCodes.PASSWORD_STORE_LOCKED` (-32054); `RemoteSyncClient.syncAll()` skips the password leg |
-| `PasswordVaultFactorsUnreadableException` | A vault's record or counter exists but cannot be read, is empty or is malformed; never taken as "no factor" or as a count of zero, so every gate stays shut |
+| `PasswordVaultFactorsUnreadableException` | A vault's record or counter exists but cannot be read, is empty or is malformed; never taken as "no factor" or as a count of zero, so every gate of a vault that is not unlocked stays shut |
 | `VaultNotInitializedException` | A call that needs a factor, on a vault with none |
 | `VaultCredentialRejectedException` | No enrolled factor, or no recovery code, matched; the failure is counted. Carries no detail |
 | `VaultUnlockLockedOutException` | Too many failures against this vault; refused without checking the credential until the vault's own lockout ends |
-| `VaultCredentialInvalidException` | A malformed credential, a passkey, another factor type at `rotate`, or a passphrase under 8 UTF-8 bytes at enrollment; unlocking has no minimum |
+| `VaultCredentialInvalidException` | A malformed credential or recovery code, a passkey, another factor type at `rotate`, or a passphrase under 8 UTF-8 bytes at enrollment; unlocking has no minimum |
 | `VaultFactorNotFoundException` | `rotate` or `removeFactor` with an id the vault does not hold |
 | `VaultLastFactorException` | `removeFactor` of the last factor besides recovery |
 | `VaultRecoveryFactorException` | The recovery factor given to `enroll`, `rotate`, `removeFactor` or `unlock` |
