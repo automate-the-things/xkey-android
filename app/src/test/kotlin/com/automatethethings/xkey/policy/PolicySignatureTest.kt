@@ -201,6 +201,74 @@ class PolicySignatureTest {
         assertFalse(PolicySignature.isP256Spki(p256Spki(w.affineX.add(BigInteger.ONE).mod(p256P), w.affineY)))
     }
 
+    /** Bytes to sign that are no JSON: the check takes them as they are. */
+    private val signingInput = "eyJhIjoxfQ.eyJiIjoyfQ".toByteArray(Charsets.US_ASCII)
+
+    @Test
+    fun `a signature over the signed bytes verifies`() {
+        val signature = signRaw(soKey, signingInput)
+
+        assertTrue(PolicySignature.verify(signingInput, signature, soKey.public.encoded))
+        assertFalse(PolicySignature.verify(signingInput, signature, otherKey.public.encoded))
+        // Low-S is not required: n - s is the same signature and verifies too.
+        val r = BigInteger(1, signature.copyOfRange(0, 32))
+        val s = BigInteger(1, signature.copyOfRange(32, 64))
+        assertTrue(PolicySignature.verify(signingInput, rawOf(r, p256Order.subtract(s)), soKey.public.encoded))
+    }
+
+    @Test
+    fun `a changed byte of the signed bytes does not verify`() {
+        val signature = signRaw(soKey, signingInput)
+
+        for (i in signingInput.indices) {
+            val changed = signingInput.copyOf().also { it[i] = (it[i].toInt() xor 1).toByte() }
+            assertFalse("byte $i", PolicySignature.verify(changed, signature, soKey.public.encoded))
+        }
+        assertFalse(PolicySignature.verify(signingInput.copyOf(signingInput.size - 1), signature, soKey.public.encoded))
+        assertFalse(PolicySignature.verify(signingInput + 0, signature, soKey.public.encoded))
+        assertFalse(PolicySignature.verify(ByteArray(0), signature, soKey.public.encoded))
+    }
+
+    @Test
+    fun `a signature of another length or with r or s out of range does not verify`() {
+        val good = signRaw(soKey, signingInput)
+        val der = Signature.getInstance("SHA256withECDSA").run {
+            initSign(soKey.private)
+            update(signingInput)
+            sign()
+        }
+        for (bad in listOf(ByteArray(0), good.copyOf(63), good + 0, der)) {
+            assertFalse("${bad.size} bytes", PolicySignature.verify(signingInput, bad, soKey.public.encoded))
+        }
+
+        val r = BigInteger(1, good.copyOfRange(0, 32))
+        val s = BigInteger(1, good.copyOfRange(32, 64))
+        val max = BigInteger.ONE.shiftLeft(256).subtract(BigInteger.ONE)
+        for (outOfRange in listOf(BigInteger.ZERO, p256Order, max)) {
+            assertFalse("r=$outOfRange",
+                PolicySignature.verify(signingInput, rawOf(outOfRange, s), soKey.public.encoded))
+            assertFalse("s=$outOfRange",
+                PolicySignature.verify(signingInput, rawOf(r, outOfRange), soKey.public.encoded))
+        }
+    }
+
+    @Test
+    fun `a key that is not P-256 does not verify`() {
+        val signature = signRaw(soKey, signingInput)
+        val rsa = KeyPairGenerator.getInstance("RSA").apply { initialize(2048) }.generateKeyPair()
+        val w = (soKey.public as ECPublicKey).w
+        val keys = mapOf(
+            "P-384" to ecKeyPair("secp384r1").public.encoded,
+            "RSA" to rsa.public.encoded,
+            "point off the curve" to p256Spki(w.affineX, w.affineY.xor(BigInteger.ONE)),
+            "no bytes" to ByteArray(0),
+            "cut" to soKey.public.encoded.copyOf(40),
+        )
+        for ((name, key) in keys) {
+            assertFalse(name, PolicySignature.verify(signingInput, signature, key))
+        }
+    }
+
     @Test
     fun keyIdIsSha256OfSpki() {
         val spki = soKey.public.encoded
