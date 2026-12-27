@@ -20,6 +20,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.util.Log
 import android.view.MenuItem
 import android.text.SpannableStringBuilder
 import android.text.Spanned
@@ -57,6 +58,7 @@ import com.automatethethings.xkey.bootstrap.BootstrapClient
 import com.automatethethings.xkey.bootstrap.BootstrapFailedException
 import com.automatethethings.xkey.bootstrap.NoMethodsConfiguredException
 import com.automatethethings.xkey.credential.CredentialProviderSettingsRepository
+import com.automatethethings.xkey.crypto.KeystoreManager
 import com.automatethethings.xkey.databinding.ActivitySettingsBinding
 import com.automatethethings.xkey.enterprise.EffectivePolicy
 import com.automatethethings.xkey.enterprise.PolicyLockedException
@@ -93,9 +95,11 @@ import java.security.cert.X509Certificate
 import java.text.DateFormat
 import java.util.Date
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /** What the line under the Auto-Sign Media switch tells the user. */
 internal sealed interface MediaSigningStatus {
@@ -1616,12 +1620,20 @@ class SettingsActivity : AppCompatActivity() {
             populateUi { showMediaSigningSwitches() }
             val settings = mediaSigningRepo.getSettings()
 
-            // Populate key spinner with signing-type keys
-            val keys = readStoredData("SettingsActivity", { keyDao.getAll() }) {
+            // Populate key spinner with signing-type keys. The alias lookup
+            // asks the Keystore, so it runs off the main thread.
+            val signingKeys = readStoredData("SettingsActivity", {
+                val keys = mediaSigningKeys(keyDao.getAll())
+                withContext(Dispatchers.IO) {
+                    val keystoreManager = KeystoreManager(applicationContext)
+                    keysUnderGeneralAlias(keys) {
+                        keystoreManager.keyRowAlias(it.keyId, it.keyType, it.publicKeyDer)
+                    }
+                }
+            }) {
                 mediaSigningViews?.showKeysUnread()
                 return@launch
             }
-            val signingKeys = mediaSigningKeys(keys)
             val keyNames = signingKeys.map { "${it.label.ifEmpty { it.keyId }} (${it.algorithm})" }
             val keyIds = signingKeys.map { it.keyId }
 
@@ -3199,6 +3211,23 @@ class SettingsActivity : AppCompatActivity() {
 /** The keys the media-signing picker offers: signing and FIDO2 keys MediaSigningService signs with and SignatureVerifier verifies. */
 internal fun mediaSigningKeys(keys: List<KeyEntity>): List<KeyEntity> = keys.filter {
     (it.keyType == "signing" || it.keyType == "fido2") && com.automatethethings.xkey.media.SignatureVerifier.offersSigning(it.algorithm)
+}
+
+/**
+ * The [keys] stored under the general alias, the only one MediaSigningService
+ * signs with: a passkey registered on the phone lies under the credential
+ * alias, a FIDO2 key a desktop created does not. [aliasOf] looks a key's alias
+ * up; a key whose lookup fails stays in the list.
+ */
+internal fun keysUnderGeneralAlias(keys: List<KeyEntity>, aliasOf: (KeyEntity) -> String): List<KeyEntity> = keys.filter {
+    try {
+        aliasOf(it) == KeystoreManager.generalKeyAlias(it.keyId)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Log.w("SettingsActivity", "The alias of a key could not be looked up: ${e.javaClass.simpleName}")
+        true
+    }
 }
 
 /** The line under a setting the enterprise policy decides. */
