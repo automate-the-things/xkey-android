@@ -62,10 +62,12 @@ data class AppLockSettingsData(
 
     /**
      * The settings in force under [policy]; with no policy, these settings.
-     * The policy only tightens: the idle timeout is the shorter of the user's
+     * The policy tightens these: the idle timeout is the shorter of the user's
      * and the cap (floored to whole minutes, at least 1), a forced screen-off
      * lock wins over the user's off, the seal timeout is the shorter of the
-     * user's and the policy's, and any policy seal also seals at boot.
+     * user's and the policy's, and any policy seal also starts the app sealed
+     * at every process start. Requests while locked are allowed only when the
+     * policy allows them.
      */
     fun effective(policy: AppLockPolicy?): EffectiveAppLockSettings {
         val userSealMs = sealTimeoutHours?.let { TimeUnit.HOURS.toMillis(it.toLong()) }
