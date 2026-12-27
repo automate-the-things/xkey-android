@@ -4,6 +4,7 @@ import com.automatethethings.xkey.policy.CanonicalJson
 import com.automatethethings.xkey.policy.JsonObject
 import com.automatethethings.xkey.policy.JsonString
 import com.automatethethings.xkey.policy.PolicyEnvelope
+import com.automatethethings.xkey.policy.PolicyFile
 import com.automatethethings.xkey.policy.PolicyPayload
 import com.automatethethings.xkey.policy.PolicySignature
 import com.automatethethings.xkey.settings.AppLockPolicy
@@ -187,7 +188,7 @@ object PolicyEnvelopeVerifier {
             return Parsed.Failed(RefusalReason.BAD_FORMAT)
         }
         val alg = (top as? JsonObject)?.members?.get("alg")
-        if (alg != null && (alg as? JsonString)?.value != PolicyEnvelope.ALG_ES256) {
+        if (alg != null && (alg as? JsonString)?.value != PolicyFile.ALG_ES256) {
             return Parsed.Failed(RefusalReason.BAD_ALG)
         }
         return try {
