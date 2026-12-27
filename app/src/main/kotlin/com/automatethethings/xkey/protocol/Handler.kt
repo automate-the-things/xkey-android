@@ -4067,8 +4067,10 @@ class RequestHandler private constructor(
                     } catch (e: kotlinx.coroutines.CancellationException) {
                         throw e
                     } catch (e: Exception) {
+                        Log.w(TAG, "setKeyPolicy was not approved", e)
                         throw ProtocolException(
-                            "Owner did not approve sharing the key with all peers: ${e.message}",
+                            "Owner did not approve sharing the key with all peers",
+                            cause = e,
                             errorCode = ErrorCodes.BIOMETRIC_FAILED
                         )
                     } finally {
@@ -4394,8 +4396,10 @@ class RequestHandler private constructor(
                 factory.generateCertificate(storeParams.getCertificateBytes().inputStream())
                     as java.security.cert.X509Certificate
             } catch (e: Exception) {
+                Log.w(TAG, "storeDeviceCredential could not read the issued certificate", e)
                 throw ProtocolException(
-                    "The issued credential is not a valid X.509 certificate: ${e.message}",
+                    "The issued credential is not a valid X.509 certificate",
+                    cause = e,
                     errorCode = ErrorCodes.INVALID_PARAMS
                 )
             }
@@ -4406,8 +4410,10 @@ class RequestHandler private constructor(
                         java.util.Base64.getDecoder().decode(encoded).inputStream()
                     ) as java.security.cert.X509Certificate
                 } catch (e: Exception) {
+                    Log.w(TAG, "storeDeviceCredential could not read the issuer chain", e)
                     throw ProtocolException(
-                        "The issuer chain contains an invalid certificate: ${e.message}",
+                        "The issuer chain contains an invalid certificate",
+                        cause = e,
                         errorCode = ErrorCodes.INVALID_PARAMS
                     )
                 }

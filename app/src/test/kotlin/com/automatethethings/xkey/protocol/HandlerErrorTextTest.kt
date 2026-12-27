@@ -580,6 +580,59 @@ class HandlerErrorTextTest {
         }
     }
 
+    // --- Sharing policy and device credential -------------------------------
+
+    @Test
+    fun `a failed prompt to share a key with all peers answers a fixed sentence`() = runTest {
+        coEvery { keyDao.getByKeyId(KEY_ID) } returns storedKey("aes", "AES-256-GCM")
+        coEvery { launcher.requestAuthentication(any(), any(), any(), any(), any()) } throws FAULT
+
+        val answer = call(
+            MethodNames.LOCAL_SET_KEY_POLICY,
+            JSONObject().put("keyId", KEY_ID).put("shareable", true)
+        )
+
+        assertFixedAnswer(
+            ErrorCodes.BIOMETRIC_FAILED,
+            "Owner did not approve sharing the key with all peers",
+            answer
+        )
+        assertCauseLogged()
+    }
+
+    @Test
+    fun `storeDeviceCredential of bytes that are no certificate leaves out the parser's text`() = runTest {
+        val answer = call(
+            MethodNames.LOCAL_STORE_DEVICE_CREDENTIAL,
+            JSONObject().put("certificate", NO_CERTIFICATE)
+        )
+
+        assertFixedAnswer(
+            ErrorCodes.INVALID_PARAMS,
+            "The issued credential is not a valid X.509 certificate",
+            answer
+        )
+        assertTrue("the exception was not logged: $loggedTexts", loggedCauses.any { it is CertificateException })
+    }
+
+    @Test
+    fun `storeDeviceCredential with a chain that is no certificate leaves out the parser's text`() = runTest {
+        val issued = Base64.getEncoder()
+            .encodeToString(PivTestCertificates.selfSigned(PivTestCertificates.ecKeyPair()))
+
+        val answer = call(
+            MethodNames.LOCAL_STORE_DEVICE_CREDENTIAL,
+            JSONObject().put("certificate", issued).put("chain", JSONArray().put(NO_CERTIFICATE))
+        )
+
+        assertFixedAnswer(
+            ErrorCodes.INVALID_PARAMS,
+            "The issuer chain contains an invalid certificate",
+            answer
+        )
+        assertTrue("the exception was not logged: $loggedTexts", loggedCauses.any { it is CertificateException })
+    }
+
     // --- Helpers ------------------------------------------------------------
 
     /** The handler's answer to [method], as one arriving on [PEER]'s served connection. */
