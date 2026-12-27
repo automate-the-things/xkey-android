@@ -2,6 +2,7 @@ package com.automatethethings.xkey.ui
 
 import android.app.Application
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Looper
 import android.widget.TextView
@@ -15,6 +16,7 @@ import com.automatethethings.xkey.enterprise.EnterprisePolicyStore
 import com.automatethethings.xkey.enterprise.PolicyAuditSink
 import com.automatethethings.xkey.enterprise.PolicyIntake
 import com.automatethethings.xkey.enterprise.PolicySourceKind
+import com.automatethethings.xkey.enterprise.PolicyTestSigner
 import com.automatethethings.xkey.enterprise.PolicyTestSigner.p256
 import com.automatethethings.xkey.enterprise.PolicyTestSigner.payload
 import com.automatethethings.xkey.enterprise.PolicyTestSigner.sign
@@ -29,6 +31,7 @@ import java.time.ZoneOffset
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -188,6 +191,21 @@ class PolicyImportActivityTest {
     }
 
     @Test
+    fun `an envelope file shows the not-a-policy refusal`() {
+        pinSerial3()
+        val activity = launch(sharedText(PolicyTestSigner.envelope(payload(4), soKey)))
+        activity.awaitStatus()
+        val expected = activity.getString(
+            R.string.policy_import_refused,
+            activity.getString(PolicyImportActivity.refusalText(RefusalReason.BAD_FORMAT)),
+        )
+        assertEquals(expected, activity.statusView.text.toString())
+        assertNull(activity.confirmDialog)
+        assertEquals(3L, appliedSerial())
+        assertEquals(listOf(RefusalReason.BAD_FORMAT to PolicySourceKind.USER_IMPORT), sink.refused)
+    }
+
+    @Test
     fun `with no organization key the screen says the policy must arrive another way`() {
         val activity = launch(sharedText(sign(payload(3), soKey)))
         activity.awaitStatus()
@@ -202,6 +220,35 @@ class PolicyImportActivityTest {
         activity.awaitStatus()
         assertEquals(activity.getString(R.string.policy_import_unreadable), activity.statusView.text.toString())
         assertNull(activity.confirmDialog)
+    }
+
+    /** Whether the package manager offers this screen for [intent], as a chooser would ask it. */
+    private fun isOffered(intent: Intent): Boolean {
+        val context = ApplicationProvider.getApplicationContext<Application>()
+        intent.setPackage(context.packageName)
+        return context.packageManager.queryIntentActivities(intent, PackageManager.MATCH_DEFAULT_ONLY)
+            .any { it.activityInfo.name == PolicyImportActivity::class.java.name }
+    }
+
+    private fun opened(path: String, type: String) =
+        Intent(Intent.ACTION_VIEW).setDataAndType(Uri.parse("content://org.example.files$path"), type)
+
+    @Test
+    fun `a file of the policy media type can be shared and opened`() {
+        val type = "application/xkey-policy+jws"
+        assertTrue(isOffered(Intent(Intent.ACTION_SEND).setType(type)))
+        assertTrue(isOffered(opened("/document/17", type)))
+    }
+
+    @Test
+    fun `a file of unknown type is opened by its name ending and no other file of that type is`() {
+        val unknown = "application/octet-stream"
+        for (name in listOf("org.xkey-policy", "org.v2.xkey-policy", "example.org.v2.xkey-policy")) {
+            assertTrue(name, isOffered(opened("/files/$name", unknown)))
+        }
+        for (name in listOf("17", "org.bin", "org.xkey-policy.bin", "xkey-policy", "org.json")) {
+            assertFalse(name, isOffered(opened("/files/$name", unknown)))
+        }
     }
 
     @Test
