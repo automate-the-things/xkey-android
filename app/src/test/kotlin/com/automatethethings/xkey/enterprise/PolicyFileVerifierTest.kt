@@ -12,7 +12,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-class PolicyEnvelopeVerifierTest {
+class PolicyFileVerifierTest {
 
     private val now = Instant.parse("2026-06-01T00:00:00Z")
     private val soKey = p256()
@@ -28,7 +28,7 @@ class PolicyEnvelopeVerifierTest {
         storedSerial: Long? = null,
         storedOrgId: String? = null,
         at: Instant = now,
-    ): VerifyResult = PolicyEnvelopeVerifier.verify(bytes, pin, managedPin, offeredKey, storedSerial, storedOrgId, at)
+    ): VerifyResult = PolicyFileVerifier.verify(bytes, pin, managedPin, offeredKey, storedSerial, storedOrgId, at)
 
     private fun refusal(result: VerifyResult): RefusalReason? = (result as? VerifyResult.Refused)?.reason
 
