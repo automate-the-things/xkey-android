@@ -239,10 +239,8 @@ class DeviceDetailActivity : AppCompatActivity() {
     // Set once the refusal of a device no longer paired is on screen.
     private var refusalDialogShown = false
 
-    // The outcome of the last check until it is dismissed. The SnackbarManager
-    // holds a Snackbar that waits behind another only weakly: without this one
-    // a garbage collection drops the outcome before the user sees it.
-    private var checkOutcome: Snackbar? = null
+    // Shows what comes of a check: it can wait behind the message before it.
+    private val messages = HeldMessages()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -1563,11 +1561,11 @@ class DeviceDetailActivity : AppCompatActivity() {
                 }
                 if (keyPair == null) {
                     snackbar.dismiss()
-                    Snackbar.make(
+                    messages.show(Snackbar.make(
                         rootLayout,
                         getString(R.string.device_reattest_no_keys),
                         Snackbar.LENGTH_LONG
-                    ).show()
+                    ))
                     return@step
                 }
 
@@ -1608,11 +1606,11 @@ class DeviceDetailActivity : AppCompatActivity() {
                     }
 
                     snackbar.dismiss()
-                    Snackbar.make(
+                    messages.show(Snackbar.make(
                         rootLayout,
                         getString(R.string.device_reattest_in_progress),
                         Snackbar.LENGTH_SHORT
-                    ).show()
+                    ))
 
                     AttestationHelper(this@DeviceDetailActivity)
                         .checkDesktop(publicKeyHex, AttestationHelper.requesterFor(client))
@@ -1643,14 +1641,7 @@ class DeviceDetailActivity : AppCompatActivity() {
             is AttestationHelper.AttestationResult.Failure -> getString(result.messageRes, result.reason)
         }
         loadDevice()
-        val outcome = Snackbar.make(rootLayout, text, Snackbar.LENGTH_LONG)
-        outcome.addCallback(object : Snackbar.Callback() {
-            override fun onDismissed(dismissed: Snackbar?, event: Int) {
-                if (checkOutcome === dismissed) checkOutcome = null
-            }
-        })
-        checkOutcome = outcome
-        outcome.show()
+        messages.show(Snackbar.make(rootLayout, text, Snackbar.LENGTH_LONG))
     }
 
     /**
@@ -1668,11 +1659,11 @@ class DeviceDetailActivity : AppCompatActivity() {
             activityGone = { isFinishing || isDestroyed },
             onFailure = {
                 snackbar?.dismiss()
-                Snackbar.make(
+                messages.show(Snackbar.make(
                     rootLayout,
                     getString(R.string.device_reattest_connection_failed),
                     Snackbar.LENGTH_LONG
-                ).show()
+                ))
                 gattService?.let { ensureAdvertisingAndShowInstructions(it) }
                     ?: showReattestInstructions()
             },
@@ -1785,11 +1776,11 @@ class DeviceDetailActivity : AppCompatActivity() {
             }
 
             snackbar.dismiss()
-            Snackbar.make(
+            messages.show(Snackbar.make(
                 rootLayout,
                 getString(R.string.device_reattest_timeout),
                 Snackbar.LENGTH_LONG
-            ).show()
+            ))
         }
     }
 
