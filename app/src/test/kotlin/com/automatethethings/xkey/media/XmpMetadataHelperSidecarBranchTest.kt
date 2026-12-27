@@ -14,6 +14,7 @@
  */
 package com.automatethethings.xkey.media
 
+import org.json.JSONException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -23,6 +24,8 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
+import java.io.IOException
+import java.util.concurrent.CancellationException
 
 /**
  * Unit tests for the file-type routing and the failure branches of
@@ -37,9 +40,9 @@ import java.io.File
  *    must still get a sidecar rather than being silently dropped;
  *  - extension matching being case-insensitive, so a `.MOV` from a camera app
  *    is routed the same way as a `.mov`;
- *  - the reader's swallow-and-return-null branches: a truncated, corrupt, empty
- *    or unreadable sidecar has to read back as "unsigned", never as a partly
- *    populated manifest that a verifier might treat as authentic.
+ *  - the reader's failure branches: null means only that there is no sidecar.
+ *    A corrupt or unreadable one throws, so no caller can report a signature
+ *    it could not read as "unsigned".
  *
  * Everything is written under a [TemporaryFolder], so no state outlives a test.
  */
@@ -120,21 +123,56 @@ class XmpMetadataHelperSidecarBranchTest {
     // -------------------------------------------------------------------------
 
     @Test
-    fun `a sidecar holding malformed JSON reads back as unsigned`() {
+    fun `a sidecar holding malformed JSON is a read error`() {
         val path = mediaFile("corrupt.mp4")
-        sidecarOf(path).writeText("{ this is not json")
+        for (damaged in listOf("{ this is not json", "", "{}")) {
+            sidecarOf(path).writeText(damaged)
 
-        assertNull(XmpMetadataHelper.readSignature(path))
+            assertThrows(damaged, JSONException::class.java) { XmpMetadataHelper.readSignature(path) }
+        }
     }
 
     @Test
-    fun `a sidecar that cannot be read reads back as unsigned`() {
-        // A directory occupying the sidecar path: it exists, so the reader gets
-        // past the existence check and has to survive the I/O failure.
-        val path = File(tempFolder.root, "blocked.mp4").absolutePath
+    fun `a sidecar that cannot be read is a read error`() {
+        // A directory occupying the sidecar path: it is there, but no file.
+        val path = mediaFile("blocked.mp4")
         tempFolder.newFolder("blocked.mp4.xkeysig")
 
-        assertNull(XmpMetadataHelper.readSignature(path))
+        assertThrows(IOException::class.java) { XmpMetadataHelper.readSignature(path) }
+    }
+
+    @Test
+    fun `a sidecar name too long for the file system is no signature`() {
+        // The media's name has 254 bytes, its sidecar's would have 262.
+        assertNull(XmpMetadataHelper.readSignature(mediaFile("a".repeat(250) + ".mp4")))
+        // 132 characters but 256 bytes.
+        assertNull(XmpMetadataHelper.openIfPresent(File(tempFolder.root, "é".repeat(124) + ".xkeysig")))
+    }
+
+    // -------------------------------------------------------------------------
+    // The order of places
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun `a value in a later place wins over an earlier error`() {
+        assertEquals("b", XmpMetadataHelper.firstFound({ throw IOException("first") }, { null }, { "b" }, { "c" }))
+    }
+
+    @Test
+    fun `the first error comes out when no place has a value`() {
+        val thrown = assertThrows(IOException::class.java) {
+            XmpMetadataHelper.firstFound<String>({ null }, { throw IOException("first") }, { error("second") })
+        }
+
+        assertEquals("first", thrown.message)
+        assertNull(XmpMetadataHelper.firstFound<String>({ null }, { null }))
+    }
+
+    @Test
+    fun `a cancellation stops the search at once`() {
+        assertThrows(CancellationException::class.java) {
+            XmpMetadataHelper.firstFound({ throw CancellationException("stopped") }, { "b" })
+        }
     }
 
     @Test
@@ -155,7 +193,7 @@ class XmpMetadataHelperSidecarBranchTest {
         val path = mediaFile("corrupt-append.mp4")
         sidecarOf(path).writeText("not a manifest")
 
-        assertThrows(IllegalStateException::class.java) {
+        assertThrows(JSONException::class.java) {
             XmpMetadataHelper.appendSignature(
                 path,
                 SignatureEntry(
@@ -167,6 +205,19 @@ class XmpMetadataHelperSidecarBranchTest {
                 )
             )
         }
+
+        assertEquals("nothing is written", "not a manifest", sidecarOf(path).readText())
+    }
+
+    @Test
+    fun `appendSignature refuses media without a signature`() {
+        val path = mediaFile("unsigned-append.mp4")
+
+        assertThrows(IllegalStateException::class.java) {
+            XmpMetadataHelper.appendSignature(path, sampleData().signatures.single())
+        }
+
+        assertFalse(sidecarOf(path).exists())
     }
 
     @Test
