@@ -97,6 +97,41 @@ covered "exception for the whole expression" '[{"expression": "(GPL-3.0-only OR 
 list 'build-only | com.example:lib | Example Licence 1.0 | unit tests | approved 2026-01-31'
 refused "build-only, but shipped" "${OTHER}" "Example Licence 1.0 (build-only, but it ships)"
 
+# named who licence: an SBOM of the dependency group:name 1.0 under a licence
+# that has a name and no SPDX id.
+named() {
+	jq -n --arg who "$1" --arg licence "$2" '($who | split(":")) as [$group, $name] | {bomFormat: "CycloneDX",
+		components: [{$group, $name, version: "1.0", licenses: [{license: {name: $licence}}]}]}' > "${SBOM}"
+}
+
+# Bouncy Castle's own name for the MIT licence, for its three libraries only.
+BC='Bouncy Castle Licence'
+for library in bcprov-jdk18on bcpkix-jdk18on bcutil-jdk18on; do
+	list
+	named "org.bouncycastle:${library}" "${BC}"
+	expect "${library}" 0 "every dependency's licence is covered"
+	printf '%s\n' Apache-2.0 > "${LIST}"
+	expect "${library}, MIT not listed" 1 "org.bouncycastle:${library} 1.0: ${BC} (not on the list)"
+done
+list
+named com.example:bcprov-jdk18on "${BC}"
+expect "Bouncy Castle licence, other group" 1 "com.example:bcprov-jdk18on 1.0: ${BC} (not on the list)"
+named org.bouncycastle:bcmail-jdk18on "${BC}"
+expect "Bouncy Castle licence, other library" 1 "org.bouncycastle:bcmail-jdk18on 1.0: ${BC} (not on the list)"
+named org.bouncycastle:bcprov-jdk18on "${BC} 2"
+expect "Bouncy Castle library, other licence" 1 "org.bouncycastle:bcprov-jdk18on 1.0: ${BC} 2 (not on the list)"
+
+# The project's own list: it covers the three, and an SBOM fails with the name of
+# the one library it does not cover.
+cp "${SCRIPT_DIR}/../docs/licence-allowlist" "${LIST}"
+jq -n --arg licence "${BC}" '{bomFormat: "CycloneDX", components: [("bcprov", "bcpkix", "bcutil")
+	| {group: "org.bouncycastle", name: "\(.)-jdk18on", version: "1.0", licenses: [{license: {name: $licence}}]}]}' > "${SBOM}"
+expect "project list, Bouncy Castle" 0 "every dependency's licence is covered"
+jq '.components += [{group: "com.google.mlkit", name: "barcode-scanning", version: "17.3.0",
+	licenses: [{license: {name: "ML Kit Terms of Service"}}]}]' "${SBOM}" > "${TMP}/added.json" && mv "${TMP}/added.json" "${SBOM}"
+expect "project list, a library it does not cover" 1 \
+	"licence-check: ${SBOM}: com.google.mlkit:barcode-scanning 17.3.0: ML Kit Terms of Service (not on the list)"
+
 # Every uncovered dependency is named, a nested one too.
 list
 sbom '[{"license": {"id": "GPL-3.0-only"}}]'
