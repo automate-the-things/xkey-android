@@ -78,6 +78,22 @@ data class PairedDeviceData(
     val hasRejectedCheck: Boolean get() = lastRejectedCheckTime != null
 
     /**
+     * The milliseconds the recorded check stays within the accepted age after
+     * [now]: 0 at the limit, negative past it, null with no recorded check.
+     */
+    fun acceptedAgeLeftMillis(now: Long = System.currentTimeMillis()): Long? =
+        lastAttestationTime?.let { attestationGracePeriodMinutes * MILLIS_PER_MINUTE - (now - it) }
+
+    /**
+     * Returns true if a check is recorded and is at [now] no older than the
+     * accepted age. This is the one place that compares the two.
+     * [freshCheckForEveryOperation] is not looked at: it says when a check
+     * within the accepted age is not enough.
+     */
+    fun hasCheckWithinAcceptedAge(now: Long = System.currentTimeMillis()): Boolean =
+        acceptedAgeLeftMillis(now).let { it != null && it >= 0 }
+
+    /**
      * Returns true if this device has a verified IDevID certificate.
      */
     fun hasVerifiedIDevID(): Boolean = idevidCertificateDER != null && idevidTrustLevel != null
@@ -217,6 +233,8 @@ data class PairedDeviceData(
 
         /** The longest stored reason of a rejected check, in characters: it can hold text from the desktop. */
         const val REJECTED_REASON_LIMIT = 200
+
+        private const val MILLIS_PER_MINUTE = 60_000L
 
         fun fromJson(obj: JSONObject): PairedDeviceData {
             // Parse IDevID certificate chain if present
@@ -493,7 +511,9 @@ class PairedDeviceRepository internal constructor(private val prefs: SharedPrefe
      * one, so that the record now holds the rejection.
      *
      * @throws IOException if the write did not reach disk. The check does not
-     *   come back in this process: it is known to be refuted.
+     *   come back in this process: it is known to be refuted. The rejection
+     *   is kept over a restart of the app only once its write has reached
+     *   the disk.
      */
     fun clearDeviceAttestation(
         publicKeyHex: String,
@@ -531,7 +551,9 @@ class PairedDeviceRepository internal constructor(private val prefs: SharedPrefe
      *
      * It writes with commit(), so a true result is on disk. A failed commit
      * still changes what this process reads: [undoFailedWrite] says whether
-     * the old list is put back.
+     * the old list is put back. A change that is not put back holds until the
+     * process ends, and over a restart only once a write of the list has
+     * reached the disk.
      */
     private fun updateInPairing(
         publicKeyHex: String,

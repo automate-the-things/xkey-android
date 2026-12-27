@@ -21,6 +21,7 @@ import android.graphics.Rect
 import android.os.Looper
 import android.view.View
 import android.view.ViewGroup
+import android.widget.Spinner
 import android.widget.TextView
 import androidx.recyclerview.widget.RecyclerView
 import androidx.test.core.app.ActivityScenario
@@ -36,6 +37,7 @@ import com.automatethethings.xkey.enterprise.enterprisePolicyFlow
 import com.automatethethings.xkey.enterprise.noEnterprisePolicy
 import com.automatethethings.xkey.protocol.AttestationHelper
 import com.automatethethings.xkey.settings.CertificateAuthoritySource
+import com.automatethethings.xkey.settings.DeviceLookup
 import com.automatethethings.xkey.settings.PairedDeviceRepository
 import com.automatethethings.xkey.settings.TrustedComputingPolicy
 import com.automatethethings.xkey.settings.TrustedComputingSettingsRepository
@@ -105,6 +107,7 @@ class DesktopTrustScreensTest {
     private val noPublicArea = context.getString(R.string.desktop_check_no_public_area)
     private val serverConfigured = context.getString(R.string.desktop_check_server_configured)
     private val failed = context.getString(R.string.desktop_check_failed, "")
+    private val freshCheck = context.getString(R.string.device_fresh_check_every_operation)
 
     @Before
     fun setUp() {
@@ -182,6 +185,71 @@ class DesktopTrustScreensTest {
                 block(list)
             }
         }
+    }
+
+    private fun storedDevice() = (paired.lookupDevice(DEVICE_KEY) as DeviceLookup.Paired).device
+
+    private fun Spinner.entries(): List<String> = (0 until adapter.count).map { adapter.getItem(it).toString() }
+
+    /** Opens the detail screen and hands [block] its accepted-age control. */
+    private fun onAcceptedAge(block: (Spinner) -> Unit) {
+        val intent = Intent(context, DeviceDetailActivity::class.java)
+            .putExtra(DeviceDetailActivity.EXTRA_PUBLIC_KEY_HEX, DEVICE_KEY)
+        ActivityScenario.launch<DeviceDetailActivity>(intent).use { scenario ->
+            shadowOf(Looper.getMainLooper()).idle()
+            scenario.onActivity { activity ->
+                block(views(activity.window.decorView).filterIsInstance<Spinner>().single())
+            }
+        }
+    }
+
+    private fun Spinner.choose(entry: String) {
+        setSelection(entries().indexOf(entry).also { assertTrue("$entry is offered", it >= 0) })
+        shadowOf(Looper.getMainLooper()).idle()
+    }
+
+    @Test
+    fun `the accepted age offers a fresh check at every operation as its last entry`() = onAcceptedAge { control ->
+        assertEquals(freshCheck, control.entries().last())
+        assertEquals(1, control.entries().count { it == freshCheck })
+        assertEquals("the stored five minutes are selected", 0, control.selectedItemPosition)
+    }
+
+    @Test
+    fun `choosing the fresh check stores it and leaves the other settings`() {
+        paired.updateDeviceSettings(DEVICE_KEY, true, false, 30)
+        val before = storedDevice()
+
+        onAcceptedAge { it.choose(freshCheck) }
+
+        assertEquals(before.copy(freshCheckForEveryOperation = true), storedDevice())
+    }
+
+    @Test
+    fun `choosing the fresh check keeps minutes that are no preset`() {
+        paired.updateDeviceSettings(DEVICE_KEY, true, true, 45)
+
+        onAcceptedAge { it.choose(freshCheck) }
+
+        assertEquals(45, storedDevice().attestationGracePeriodMinutes)
+        assertTrue(storedDevice().freshCheckForEveryOperation)
+        onAcceptedAge { control ->
+            assertEquals(freshCheck, control.selectedItem)
+            assertTrue(context.getString(R.string.device_grace_period_other, 45) in control.entries())
+        }
+    }
+
+    @Test
+    fun `choosing minutes ends the fresh check`() {
+        paired.updateDeviceSettings(DEVICE_KEY, true, true, 30, freshCheckForEveryOperation = true)
+
+        onAcceptedAge { control ->
+            assertEquals("the stored choice is shown", freshCheck, control.selectedItem)
+            control.choose("30 minutes")
+        }
+
+        assertFalse(storedDevice().freshCheckForEveryOperation)
+        assertEquals(30, storedDevice().attestationGracePeriodMinutes)
     }
 
     @Test

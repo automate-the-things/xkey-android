@@ -165,6 +165,40 @@ class PairedDeviceDataTest {
     }
 
     // -------------------------------------------------------------------------
+    // The accepted age of a recorded check
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun `a check is within the accepted age up to the limit itself`() {
+        val checkedAt = 1_700_000_000_000L
+        val limit = checkedAt + 5 * 60_000L
+        val device = minimal().copy(lastAttestationTime = checkedAt)
+
+        assertTrue(device.hasCheckWithinAcceptedAge(checkedAt))
+        assertTrue(device.hasCheckWithinAcceptedAge(limit))
+        assertFalse(device.hasCheckWithinAcceptedAge(limit + 1))
+        assertEquals(0L, device.acceptedAgeLeftMillis(limit))
+        assertEquals(-1L, device.acceptedAgeLeftMillis(limit + 1))
+    }
+
+    @Test
+    fun `the accepted age is the stored number of minutes, also with the fresh choice`() {
+        val checkedAt = 1_700_000_000_000L
+        val device = minimal().copy(lastAttestationTime = checkedAt, attestationGracePeriodMinutes = 60)
+
+        for (it in listOf(device, device.copy(freshCheckForEveryOperation = true))) {
+            assertTrue(it.hasCheckWithinAcceptedAge(checkedAt + 60 * 60_000L))
+            assertFalse(it.hasCheckWithinAcceptedAge(checkedAt + 60 * 60_000L + 1))
+        }
+    }
+
+    @Test
+    fun `a record with no check has none within the accepted age`() {
+        assertFalse(minimal().hasCheckWithinAcceptedAge(0L))
+        assertNull(minimal().acceptedAgeLeftMillis(0L))
+    }
+
+    // -------------------------------------------------------------------------
     // JSON round trip
     // -------------------------------------------------------------------------
 
