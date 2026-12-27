@@ -37,7 +37,6 @@ import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
-import android.widget.Spinner
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
@@ -1024,7 +1023,7 @@ class CertificateManagementActivity : AppCompatActivity() {
         }
         dialogLayout.addView(profileLabel)
 
-        val profileSpinner = Spinner(this)
+        val profileSpinner = CountedSpinner(this)
         val profileAdapter = ArrayAdapter(
             this,
             android.R.layout.simple_spinner_item,

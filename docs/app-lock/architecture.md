@@ -51,7 +51,8 @@ Work items, each a shipped [SPEC.md](../SPEC.md) row:
   `CryptoSigningActivity` and `CredentialSelectorActivity`.
 - **Idle timeout:** default 5 minutes, range 1 to 60 minutes, set by the user
   in Settings. The enterprise policy can cap it (L4). A touch or a key press in
-  the app starts it again; a paired-desktop request does not.
+  the app, its dialogs and its drop-down lists starts it again, and so does
+  closing a popup menu; a paired-desktop request does not.
 - **Screen-off:** the app locks when the screen turns off (on by default; the
   user may turn it off unless the policy forces it on).
 - **On demand:** a Lock action in the main screen's app bar and a
