@@ -14,6 +14,7 @@
  */
 package com.automatethethings.xkey.storage
 
+import android.security.keystore.KeyInfo
 import android.util.Log
 import com.automatethethings.xkey.crypto.KeystoreManager
 import com.automatethethings.xkey.crypto.MlDsaParameterSet
@@ -50,7 +51,9 @@ import java.security.PublicKey
 import java.security.UnrecoverableKeyException
 import java.security.cert.CertificateFactory
 import java.security.cert.X509Certificate
+import java.security.spec.InvalidKeySpecException
 import java.util.Collections
+import javax.crypto.SecretKey
 
 /**
  * A PIV slot key (`xkey_piv_*`) belongs to [com.automatethethings.xkey.piv.PivKeyManager]
@@ -329,6 +332,51 @@ class KeyStoreSyncManagerTest {
         val rsa = KeyPairGenerator.getInstance("RSA").apply { initialize(2048) }.generateKeyPair().public
         for ((publicKey, facts) in listOf(ec to ("ES256" to 256), rsa to ("RS256" to 2048))) {
             assertEquals(listOf(facts), discoveredRows(publicKey) { privateKey }.map { it.algorithm to it.keySizeBits })
+        }
+    }
+
+    /** The one row of a secret key named [algorithm], whose KeyInfo gives [bits] (null: it cannot be read). */
+    private suspend fun secretKeyRow(algorithm: String, bits: Int?): KeyEntity {
+        val key = mockk<SecretKey> { every { this@mockk.algorithm } returns algorithm }
+        every { keystoreManager.keyInfoReader } returns { alias, read ->
+            assertEquals(generalAlias, alias)
+            assertEquals(key, read)
+            if (bits == null) throw InvalidKeySpecException("not readable")
+            mockk<KeyInfo> { every { keySize } returns bits }
+        }
+        return discoveredRows(null) { key }.single()
+    }
+
+    private fun factsOf(row: KeyEntity) = Triple(row.keyType, row.algorithm, row.keySizeBits)
+
+    @Test
+    fun `an HMAC key is listed with its digest and its real size`() = runTest {
+        for (digest in listOf(256, 384, 512)) {
+            assertEquals(Triple("hmac", "HMAC-SHA$digest", 200), factsOf(secretKeyRow("HmacSHA$digest", 200)))
+        }
+    }
+
+    @Test
+    fun `an HMAC key whose size cannot be read is listed with its digest length`() = runTest {
+        for (digest in listOf(256, 384, 512)) {
+            for (unreadable in listOf(null, 0, -1)) {
+                val row = secretKeyRow("HmacSHA$digest", unreadable)
+                assertEquals(Triple("hmac", "HMAC-SHA$digest", digest), factsOf(row))
+            }
+        }
+    }
+
+    @Test
+    fun `an AES key is listed with its real size`() = runTest {
+        for (bits in listOf(128, 192, 256)) {
+            assertEquals(Triple("secret", "AES$bits", bits), factsOf(secretKeyRow("AES", bits)))
+        }
+    }
+
+    @Test
+    fun `an AES key whose size cannot be read is still listed`() = runTest {
+        for (unreadable in listOf(null, 0, -1)) {
+            assertEquals(Triple("secret", "AES256", 256), factsOf(secretKeyRow("AES", unreadable)))
         }
     }
 

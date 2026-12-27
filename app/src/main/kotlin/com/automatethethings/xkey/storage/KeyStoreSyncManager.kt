@@ -74,6 +74,12 @@ class KeyStoreSyncManager(
         /** The algorithm OID of an Ed25519 public key's encoding (RFC 8410). */
         private const val ED25519_OID = "1.3.101.112"
 
+        /** The sizes an AES key can have, in bits. */
+        private val AES_KEY_BITS = setOf(128, 192, 256)
+
+        /** The digest lengths, in bits, that name an HMAC key's algorithm. */
+        private val HMAC_DIGEST_BITS = listOf(256, 384, 512)
+
         /**
          * FileEncryptor's per-operation agreement keys. They live for one
          * encryption and are deleted after it, so they never get a key row.
@@ -332,6 +338,35 @@ class KeyStoreSyncManager(
     }
 
     /**
+     * The algorithm name and size in bits of the secret [key] at [alias].
+     * The size is its KeyInfo's; when that cannot be read, an AES key is
+     * listed as AES256 and an HMAC key with its digest length.
+     */
+    private fun factsOfSecretKey(alias: String, key: SecretKey): Pair<String, Int> {
+        val algo = key.algorithm
+        return when {
+            algo.contains("AES", ignoreCase = true) -> {
+                val bits = secretKeyBits(alias, key)?.takeIf { it in AES_KEY_BITS } ?: 256
+                "AES$bits" to bits
+            }
+            algo.contains("HMAC", ignoreCase = true) -> {
+                val digestBits = HMAC_DIGEST_BITS.firstOrNull { algo.endsWith("SHA$it", ignoreCase = true) } ?: 256
+                "HMAC-SHA$digestBits" to (secretKeyBits(alias, key) ?: digestBits)
+            }
+            else -> "Unknown" to 0
+        }
+    }
+
+    /** The size in bits the KeyInfo of [key] at [alias] gives, or null when it gives none. */
+    private fun secretKeyBits(alias: String, key: SecretKey): Int? =
+        try {
+            keystoreManager.keyInfoReader(alias, key).keySize.takeIf { it > 0 }
+        } catch (e: Exception) {
+            Log.w(TAG, "The size of the key at $alias could not be read", e)
+            null
+        }
+
+    /**
      * Builds a KeyEntity from a Keystore entry by inspecting the key's
      * certificate and properties.
      */
@@ -370,14 +405,7 @@ class KeyStoreSyncManager(
                         null
                     }
                     when (key) {
-                        is SecretKey -> {
-                            val algo = key.algorithm
-                            when {
-                                algo.contains("AES", ignoreCase = true) -> "AES256" to 256
-                                algo.contains("HMAC", ignoreCase = true) -> "HMAC-SHA256" to 256
-                                else -> "Unknown" to 0
-                            }
-                        }
+                        is SecretKey -> factsOfSecretKey(alias, key)
                         null -> {
                             // Key exists but we can't read it (auth required, etc.)
                             // Still create an entry with minimal info
