@@ -74,6 +74,8 @@ object VaultKeySeal {
     private const val HMAC_SHA256 = "HmacSHA256"
     private const val RSA_TRANSFORMATION = "RSA/ECB/OAEPWithSHA-256AndMGF1Padding"
 
+    private val FINGERPRINT = Regex("[0-9a-f]{64}")
+
     // Explicit: the transformation's name alone means MGF1 over SHA-1.
     private val OAEP =
         OAEPParameterSpec("SHA-256", "MGF1", MGF1ParameterSpec.SHA256, PSource.PSpecified.DEFAULT)
@@ -150,6 +152,9 @@ object VaultKeySeal {
     /** The key's fingerprint: the hex SHA-256 of its SubjectPublicKeyInfo. */
     fun fingerprint(publicKey: FactorKey): String =
         Hex.toHexString(MessageDigest.getInstance("SHA-256").digest(publicKey.encoded))
+
+    /** Whether [text] has the form [fingerprint] returns: 64 lower-case hex digits. */
+    internal fun isFingerprint(text: String): Boolean = FINGERPRINT.matches(text)
 
     /**
      * Makes a new secret and its challenge for [publicKey]. [ephemeral], an EC
