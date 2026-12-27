@@ -379,6 +379,46 @@ class RequestNullFieldsAndroidJsonTest {
     }
 
     // -----------------------------------------------------------------
+    // Co-signing
+    // -----------------------------------------------------------------
+
+    @Test
+    fun `cosignRequest with a null hash is refused`() = runTest {
+        val response = call(MethodNames.COSIGN_REQUEST, """{"hash":null}""")
+
+        assertRefused("hash", "Missing content hash", response)
+    }
+
+    /** The request passes every check up to the owner's prompt, which this handler has none of. */
+    @Test
+    fun `cosignRequest with a null hashAlgorithm and keyId takes SHA-256 and the phone's own choice of key`() = runTest {
+        coEvery { keyDao.getAll() } returns
+            listOf(KeyEntity(keyId = "sign-1", keyType = KeyTypes.SIGNING, algorithm = "ES256", label = "", keySizeBits = 256, source = "local"))
+        val hash = "ab".repeat(32)
+
+        for (nulls in listOf(""""hashAlgorithm":null""", """"keyId":null""")) {
+            val response = call(MethodNames.COSIGN_REQUEST, """{"hash":"$hash",$nulls}""")
+            assertRefused(
+                nulls,
+                "Co-signing needs the owner's approval and no prompt is available",
+                response,
+                ErrorCodes.BIOMETRIC_FAILED
+            )
+        }
+        coVerify(exactly = 0) { keyDao.getByKeyId(any()) }
+    }
+
+    @Test
+    fun `cosignResponse with a null signature or keyFingerprint is refused`() = runTest {
+        for (params in listOf(
+            """{"signature":null,"keyFingerprint":"ab"}""",
+            """{"signature":"ab","keyFingerprint":null}"""
+        )) {
+            assertRefused(params, "Missing signature or fingerprint", call(MethodNames.COSIGN_RESPONSE, params))
+        }
+    }
+
+    // -----------------------------------------------------------------
 
     private fun assertRefused(
         what: String,
