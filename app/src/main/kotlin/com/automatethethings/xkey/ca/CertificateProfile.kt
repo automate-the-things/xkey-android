@@ -33,6 +33,9 @@ sealed class CertificateProfile {
     abstract val validityDays: Int
     abstract val keyUsageBits: Int
     abstract val extendedKeyUsageOIDs: List<String>?
+
+    /** Whether a verifier must understand the extended key usage to accept the certificate. */
+    open val extendedKeyUsageCritical: Boolean = false
     abstract val san: SubjectAlternativeNames?
     abstract val profileName: String
 
@@ -165,7 +168,8 @@ sealed class CertificateProfile {
      * Timestamping certificate profile.
      *
      * Key Usage: digitalSignature | nonRepudiation
-     * Extended Key Usage: id-kp-timeStamping (1.3.6.1.5.5.7.3.8)
+     * Extended Key Usage: id-kp-timeStamping (1.3.6.1.5.5.7.3.8), critical as
+     * RFC 3161 section 2.3 requires
      * SAN: none
      */
     data class Timestamping(
@@ -176,6 +180,7 @@ sealed class CertificateProfile {
             org.bouncycastle.asn1.x509.KeyUsage.digitalSignature or
                 org.bouncycastle.asn1.x509.KeyUsage.nonRepudiation
         override val extendedKeyUsageOIDs: List<String> = listOf("1.3.6.1.5.5.7.3.8")
+        override val extendedKeyUsageCritical: Boolean = true
         override val san: SubjectAlternativeNames? = null
     }
 

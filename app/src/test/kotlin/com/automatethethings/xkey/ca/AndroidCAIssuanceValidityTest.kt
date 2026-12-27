@@ -248,6 +248,48 @@ class AndroidCAIssuanceValidityTest {
     }
 
     // -------------------------------------------------------------------------
+    // Extended key usage of the issued certificate
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun `only the timestamping profile issues a critical extended key usage`() {
+        caWithIntermediate(daysFromNow(-10), daysFromNow(1000))
+        val names = listOf(
+            "idevid", "tls-server", "tls-client", "code-signing", "email",
+            "ocsp-responder", "timestamping", "subordinate-ca"
+        )
+        // A profile added later belongs in the list.
+        assertEquals(
+            CertificateProfile::class.java.declaredClasses.count {
+                CertificateProfile::class.java.isAssignableFrom(it)
+            },
+            names.size
+        )
+
+        for (name in names) {
+            val profile = CertificateProfile.fromName(name)
+            val leaf = parse(issue(profile).certificate)
+
+            assertEquals(name, profile.extendedKeyUsageOIDs, leaf.extendedKeyUsage)
+            assertEquals(
+                "$name: critical extended key usage",
+                name == "timestamping",
+                Extension.extendedKeyUsage.id in leaf.criticalExtensionOIDs
+            )
+        }
+    }
+
+    @Test
+    fun `a timestamping certificate names time stamping as its only purpose`() {
+        caWithIntermediate(daysFromNow(-10), daysFromNow(1000))
+
+        val leaf = parse(issue(CertificateProfile.Timestamping()).certificate)
+
+        assertEquals(listOf("1.3.6.1.5.5.7.3.8"), leaf.extendedKeyUsage)
+        assertTrue(Extension.extendedKeyUsage.id in leaf.criticalExtensionOIDs)
+    }
+
+    // -------------------------------------------------------------------------
     // Intermediate issuance (generateIntermediateCertificate)
     // -------------------------------------------------------------------------
 

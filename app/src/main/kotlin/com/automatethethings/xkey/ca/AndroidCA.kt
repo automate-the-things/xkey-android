@@ -821,7 +821,7 @@ class AndroidCA internal constructor(
         profile.extendedKeyUsageOIDs?.let { oids ->
             val purposes = oids.map { KeyPurposeId.getInstance(ASN1ObjectIdentifier(it)) }
             certBuilder.addExtension(
-                Extension.extendedKeyUsage, false,
+                Extension.extendedKeyUsage, profile.extendedKeyUsageCritical,
                 ExtendedKeyUsage(purposes.toTypedArray())
             )
         }
