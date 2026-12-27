@@ -28,6 +28,7 @@ import com.automatethethings.xkey.ble.fido.FidoGattServer
 import com.automatethethings.xkey.ble.fido.FilePendingKeyDeletions
 import com.automatethethings.xkey.credential.PasskeySignCounter
 import com.automatethethings.xkey.protocol.AttestationHelper
+import com.automatethethings.xkey.protocol.MalformedResultException
 import com.automatethethings.xkey.protocol.RequestHandler
 import com.automatethethings.xkey.protocol.SharePermission
 import com.automatethethings.xkey.protocol.SessionBindingProvider
@@ -98,6 +99,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import org.json.JSONObject
 import java.util.concurrent.atomic.AtomicLong
 
 /**
@@ -208,7 +210,7 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
     private val desktopCheck = AttestationHelper(
         pairedDevices = { pairedDeviceRepository ?: PairedDeviceRepository(this) },
         enrolledDevices = { enrolledDeviceRepository ?: EnrolledDeviceRepository(this) },
-        serverConfigured = { trustedComputingSettingsRepository.getSettings().useXkmsCA }
+        serverConfigured = { trustedComputingSettingsRepository.getSettings().xkmsServerConfigured }
     )
 
     // WakeLock for keeping BLE radio active during background operation
@@ -1367,7 +1369,15 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
                 Log.e(TAG, "No single confirmed session with $publicKeyHex for device attestation")
                 return AttestationHelper.AttestationResult.Failure("No confirmed session with the desktop")
             }
-            desktopCheck.checkDesktop(publicKeyHex, EnrollmentRequester(session.client::requestResult))
+            val requester = EnrollmentRequester { method, params ->
+                try {
+                    session.client.requestResult(method, params)
+                } catch (_: MalformedResultException) {
+                    // An answer with nothing in it: the check says what is missing.
+                    JSONObject()
+                }
+            }
+            desktopCheck.checkDesktop(publicKeyHex, requester)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
