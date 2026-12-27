@@ -50,6 +50,7 @@ import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkObject
 import io.mockk.mockkStatic
+import io.mockk.spyk
 import com.automatethethings.xkey.testing.releaseMocks
 import java.security.KeyStore
 import java.util.Base64
@@ -89,6 +90,8 @@ class PerOperationKeyGenerationTest {
     private lateinit var keystore: KeystoreManager
     private lateinit var policies: KeyPolicyDao
     private lateinit var launcher: BiometricActivityLauncher
+    private lateinit var keyDao: KeyDao
+    private lateinit var sessions: SessionAuthManager
     private var now = 1_000L
 
     @Before
@@ -105,7 +108,7 @@ class PerOperationKeyGenerationTest {
         every { Looper.getMainLooper() } returns mockk(relaxed = true)
         Dispatchers.setMain(UnconfinedTestDispatcher())
 
-        val keyDao = mockk<KeyDao>(relaxed = true)
+        keyDao = mockk(relaxed = true)
         coEvery { keyDao.getByKeyId(any()) } returns null
         policies = mockk(relaxed = true)
         coEvery { policies.deletion(any()) } returns null
@@ -134,6 +137,8 @@ class PerOperationKeyGenerationTest {
         every { keystore.rowKeyKind(any(), any(), any(), any()) } returns UserKeyKind.GENERAL
         every { keystore.userKeyIdInUse(any()) } returns false
         coEvery { keystore.generateKeyForAlgorithm(any(), any(), any(), any(), any()) } returns ByteArray(91) { 1 }
+        coEvery { keystore.generateKeyWithAuthDuration(any(), any(), any()) } returns ByteArray(77) { 2 }
+        every { keystore.getAttestationChain(any(), any()) } returns null
         // The passkey that sign() uses; the Keystore's own window is open.
         every { keystore.soleKind("credential-1") } returns UserKeyKind.CREDENTIAL
         every { keystore.resolveKeystoreAlias(any(), any()) } answers { "xkey_credential_${firstArg<String>()}" }
@@ -153,11 +158,12 @@ class PerOperationKeyGenerationTest {
         val pairedDevices = mockk<PairedDeviceRepository>()
         every { pairedDevices.lookupDevice(any()) } returns DeviceLookup.Paired(device())
 
+        sessions = spyk(SessionAuthManager(clock = { now }))
         handler = RequestHandler(
             context = context,
             keystoreManager = keystore,
             biometricLauncher = launcher,
-            sessionAuthManager = SessionAuthManager(clock = { now }),
+            sessionAuthManager = sessions,
             pairedDeviceRepository = pairedDevices,
             pinManager = mockk(relaxed = true)
         )
@@ -285,6 +291,18 @@ class PerOperationKeyGenerationTest {
     }
 
     @Test
+    fun `a session approved by a generation opens no time window for another connection`() = runTest {
+        handler.updateSettings(perSession(HOUR_S))
+        assertFalse(generateEc().has("error"))
+        assertPrompts(1)
+
+        handler.updateSettings(BiometricSettingsData(authMode = BiometricAuthMode.TIME_WINDOW))
+
+        sign("test:other")
+        assertPrompts(2)
+    }
+
+    @Test
     fun `an approval that ran out before the length was changed asks again`() = runTest {
         for ((changes, later) in listOf(8 * HOUR_S, null).withIndex()) {
             handler.updateSettings(perSession(HOUR_S))
@@ -359,6 +377,7 @@ class PerOperationKeyGenerationTest {
         ).also { assertFalse(it.toString(), it.has("error")) }
     }
 
+    /** Counts the prompts that carry no signature. */
     private fun assertPrompts(count: Int) =
         coVerify(exactly = count) { launcher.requestAuthentication(any(), any(), any(), any(), any()) }
 

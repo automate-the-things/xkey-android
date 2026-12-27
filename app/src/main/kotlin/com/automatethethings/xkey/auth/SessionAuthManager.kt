@@ -185,11 +185,27 @@ class SessionAuthManager(
     fun recordAuthentication(sessionId: String?) {
         val now = clock()
         lastAuthTime.set(now)
+        approve(sessionId, now)
+    }
+
+    /**
+     * Approves [sessionId] for PER_SESSION mode and nothing else.
+     *
+     * For a verification that counts for its connection only, as the one of a
+     * key generation does: [lastAuthTime] stays as it is, so no other
+     * connection gains a TIME_WINDOW grace period from it.
+     *
+     * @param sessionId The id of the connection the user approved, or null.
+     */
+    fun approveSession(sessionId: String?) = approve(sessionId, clock())
+
+    /** Holds [sessionId] as approved at the [clock] reading [at], in the newest place. */
+    private fun approve(sessionId: String?, at: Long) {
         synchronized(authenticatedSessions) {
             val id = key(sessionId)
             // Removed first, so that the connection moves to the newest place.
             authenticatedSessions.remove(id)
-            authenticatedSessions[id] = now
+            authenticatedSessions[id] = at
             if (authenticatedSessions.size > MAX_SESSIONS) {
                 authenticatedSessions.remove(authenticatedSessions.keys.first())
             }
