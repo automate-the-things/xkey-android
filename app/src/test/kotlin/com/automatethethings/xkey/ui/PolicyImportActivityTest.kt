@@ -143,6 +143,20 @@ class PolicyImportActivityTest {
     }
 
     @Test
+    fun `a composite file shows a hybrid signature before anything is applied`() {
+        val composite = PolicyTestSigner.composite()
+        runBlocking {
+            val first = sign(payload(3), composite)
+            store.applyPolicy(first, PolicySourceKind.MANAGED_CONFIGURATION, null, spki(composite))
+        }
+        val activity = launch(sharedText(sign(payload(4), composite)))
+        activity.awaitUntil { it.confirmDialog != null }
+        val message = activity.confirmDialog!!.message()
+        assertTrue(message, message.lines().contains("Signature: hybrid"))
+        assertEquals(3L, appliedSerial())
+    }
+
+    @Test
     fun `cancelling the dialog imports nothing`() {
         pinSerial3()
         val activity = launch(sharedText(sign(payload(4), soKey)))

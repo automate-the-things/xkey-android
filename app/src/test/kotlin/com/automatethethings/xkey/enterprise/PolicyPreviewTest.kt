@@ -110,6 +110,22 @@ class PolicyPreviewTest {
     }
 
     @Test
+    fun `the preview and the applied policy of a composite file are hybrid`() {
+        val composite = PolicyTestSigner.composite()
+        val envelope = sign(payload(3), composite)
+
+        val preview = runBlocking { store.previewPolicy(envelope, spki(composite)) }
+        assertTrue("accepted: $preview", preview is PolicyPreview.Accepted)
+        preview as PolicyPreview.Accepted
+        assertEquals(PolicySignatureClass.HYBRID, preview.signatureClass)
+        assertEquals(PolicySignature.keyId(spki(composite)), preview.keyId)
+
+        val applied = runBlocking { store.applyPolicy(envelope, PolicySourceKind.USER_IMPORT, null, spki(composite)) }
+        assertTrue("applied: $applied", applied is ApplyResult.Applied)
+        assertEquals(PolicySignatureClass.HYBRID, (store.effectivePolicy.value as EffectivePolicy.Applied).signatureClass)
+    }
+
+    @Test
     fun `after an apply a higher serial previews without a first pin and ignores an offered key`() {
         applyFirst()
         val preview = runBlocking { store.previewPolicy(serial4, spki(otherKey)) }

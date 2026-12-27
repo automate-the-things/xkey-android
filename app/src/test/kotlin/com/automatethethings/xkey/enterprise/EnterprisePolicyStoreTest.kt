@@ -802,6 +802,44 @@ class EnterprisePolicyStoreTest {
     }
 
     @Test
+    fun `a rotation from a P-256 key to a composite key is applied and survives a restart`() {
+        val composite = PolicyTestSigner.composite()
+        val store = store()
+        store.applyNow(sign(payload(1), soKey))
+
+        val rotation = store.applyNow(sign(payload(2, next = spki(composite)), soKey))
+        assertTrue("$rotation", (rotation as ApplyResult.Applied).rotated)
+        // The P-256 key signed the policy in force; the pin is the composite key.
+        assertEquals(PolicySignatureClass.CLASSICAL, store.classInForce())
+
+        val reopened = store()
+        assertEquals(2L, reopened.serialInForce())
+        assertEquals(PolicySignatureClass.CLASSICAL, reopened.classInForce())
+        assertEquals(ApplyResult.Refused(RefusalReason.BAD_ALG), reopened.applyNow(sign(payload(3), soKey)))
+        val next = reopened.applyNow(sign(payload(3), composite))
+        assertTrue("$next", next is ApplyResult.Applied)
+        assertEquals(PolicySignatureClass.HYBRID, reopened.classInForce())
+
+        val last = store()
+        assertEquals(3L, last.serialInForce())
+        assertEquals(PolicySignatureClass.HYBRID, last.classInForce())
+    }
+
+    @Test
+    fun `a record holds a pin of up to 4096 bytes`() {
+        val signed = sign(payload(3), soKey)
+        store().applyNow(signed)
+        val key = FakeAndroidKeyStore.keys.getValue(alias(1)) as SecretKey
+
+        for (size in listOf(1024, 1025, 4096)) {
+            file.writeBytes(sealed(key, 1, 3, record(3, ByteArray(size) { 1 }, signed)))
+            assertEquals("$size bytes", 3L, store().serialInForce())
+        }
+        file.writeBytes(sealed(key, 1, 3, record(3, ByteArray(4097) { 1 }, signed)))
+        assertEquals(EffectivePolicy.Unreadable, store().effectivePolicy.value)
+    }
+
+    @Test
     fun `an apply writes the record in the same form, with no class in it`() {
         val signed = sign(payload(3), soKey)
         store().applyNow(signed)
