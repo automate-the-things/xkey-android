@@ -361,6 +361,18 @@ class AttestationHelperTest {
         assertNull(refusal())
     }
 
+    @Test
+    fun `a cancelled look before a session is passed on, not reported as a refusal`() {
+        desktop.enroll()
+        val cancelled = AttestationHelper(
+            { desktop.paired }, { desktop.enrolled }, { throw CancellationException("the screen was left") }
+        )
+
+        val thrown = runCatching { refusal(cancelled) }.exceptionOrNull()
+
+        assertTrue("thrown: $thrown", thrown is CancellationException)
+    }
+
     /** The check is [reasonRes], the desktop is asked nothing, and an earlier check stays. */
     private fun assertNotAsked(what: String, reasonRes: Int) {
         desktop.recordCheck()
