@@ -209,8 +209,8 @@ class KeySharingWriteFailureTest : WriteFailureTestBase() {
     private class LateAnswer {
         val mayArrive = CompletableDeferred<Unit>()
 
-        @Volatile
-        var arrived = false
+        /** How many answers have reached the sheet, the late one included. */
+        val arrived = AtomicInteger()
     }
 
     /** Makes the answer to the next policy choice late; every later one arrives as it is given. */
@@ -221,11 +221,8 @@ class KeySharingWriteFailureTest : WriteFailureTestBase() {
         coEvery { SharePermissionLedger.revoking<Boolean>("key-1", any()) } coAnswers {
             val first = choices.incrementAndGet() == 1
             val stored = secondArg<suspend () -> Boolean>().invoke()
-            if (first) {
-                late.mayArrive.await()
-                late.arrived = true
-            }
-            stored
+            if (first) late.mayArrive.await()
+            stored.also { late.arrived.incrementAndGet() }
         }
         return late
     }
@@ -256,9 +253,10 @@ class KeySharingWriteFailureTest : WriteFailureTestBase() {
         await("the failure is shown") { toast() == notSaved }
 
         choose(SharingPolicyType.PRIVATE)
-        await("the newer policy is stored") { storedPolicy() == SharingPolicyType.PRIVATE }
+        await("the sheet has the answers to both newer choices") { late.arrived.get() == 2 }
+        assertEquals("the newer policy is stored", SharingPolicyType.PRIVATE, storedPolicy())
         late.mayArrive.complete(Unit)
-        await("the late answer arrives") { late.arrived }
+        await("the late answer arrives") { late.arrived.get() == 3 }
         assertEquals("the newer choice stays", listOf(SharingPolicyType.PRIVATE), chosen())
 
         ShadowToast.reset()
