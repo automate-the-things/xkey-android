@@ -79,7 +79,7 @@ format any more:
 |---|---|---|---|
 | `policy_version` | positive integer | yes | Format version of the policy |
 | `policy_serial` | positive integer | yes | Must be higher than the serial in force |
-| `org_id` | non-blank string | yes | Identifier of the organization |
+| `org_id` | non-blank string | yes | Identifier of the organization. Must be the same as in the policy in force, see [Change the organization ID](#change-the-organization-id) |
 | `not_before` | time | yes | The policy is refused before this time |
 | `expires` | time, after `not_before` | yes | The policy is refused from this time on |
 | `organization_name` | string | no | Name shown to the user |
@@ -172,6 +172,28 @@ After a policy with `next_so_key_spki` applies, set `so_key_pin` and `so_key` to
 the new key together with the next policy. Until then the pin names the old key,
 and managed configuration cannot deliver a policy signed with the new key.
 
+### Change the organization ID
+
+The first policy binds the phone to its `org_id`. A later policy with another
+`org_id` is refused with `WRONG_ORG`, on every way of delivery. The app compares
+the ID letter by letter: `Example-Org` is not `example-org`, and a space more is
+another ID. So choose the ID once and copy it into every policy.
+
+A policy that names the next key in `next_so_key_spki` must carry the same
+`org_id` too. A change of the key in that way does not allow another ID.
+
+To change the ID, use a new key and the managed configuration:
+
+1. Create a new SO key.
+2. Sign a policy with it that has the new `org_id` and a `policy_serial` higher
+   than the one in force.
+3. Set `so_key_pin`, `so_key` and `so_policy` to the new key and this policy
+   together.
+
+From then on the app accepts only the new ID. On a phone without managed
+configuration, only clearing the app's storage or uninstalling the app ends the
+binding. Both also delete everything else the app stores on the phone.
+
 ### By file or QR code
 
 The user can import a policy file in Settings under "Organization policy" with
@@ -212,6 +234,7 @@ A refused policy changes nothing: the policy in force stays.
 | `WRONG_KEY` | The policy is signed with another key than the accepted one |
 | `NO_KEY` | The phone has no SO key and none was delivered |
 | `PIN_MISMATCH` | No available key matches `so_key_pin`, or the pin is malformed |
+| `WRONG_ORG` | `org_id` is not the same, letter by letter, as in the policy in force |
 | `LOW_SERIAL` | `policy_serial` is not higher than the one in force |
 | `NOT_YET_VALID` | `not_before` is in the future |
 | `EXPIRED` | `expires` has passed |
