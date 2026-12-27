@@ -1412,4 +1412,10 @@
     <string name="password_delete_title">Delete password?</string>
     <string name="password_delete_message">Delete \"%1$s\"? This cannot be undone.</string>
     <string name="password_copied">Password copied</string>
+
+    <!-- Notice: the file formats that a later version stops reading -->
+    <string name="format_change_notice_title">File formats change in a later version</string>
+    <string name="format_change_notice_encrypted">Encrypted files: a later version of the app will not open .xkeyenc files made by this version. Decrypt them before you update.</string>
+    <string name="format_change_notice_signed">Signed photos and files: a later version of the app will not check photos and .xkeysig files signed by this version. Sign them again after the update.</string>
+    <string name="format_change_notice_dismiss">Got it</string>
 </resources>
