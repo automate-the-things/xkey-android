@@ -141,6 +141,32 @@ class FormatChangeNoticeTest {
     }
 
     @Test
+    fun aCardThatLeftItsWindowNoLongerListensToIt() {
+        val preferences = CountingPreferences(
+            app.getSharedPreferences(FormatChangeNotice.PREFS_NAME, Context.MODE_PRIVATE)
+        )
+        val content = FrameLayout(themed())
+        val window = Robolectric.buildActivity(Activity::class.java).also { controllers += it }.setup()
+        window.get().setContentView(content)
+        FormatChangeNotice(themed(), preferences).showIn(content)
+        MainLooperWait.until("the card is attached") { content.getChildAt(0)?.isAttachedToWindow == true }
+        val card = content.getChildAt(0)
+        fun readsOnFocus(): Int {
+            val before = preferences.reads
+            window.windowFocusChanged(false)
+            window.windowFocusChanged(true)
+            return preferences.reads - before
+        }
+        assertEquals("reads while the card is shown", 1, readsOnFocus())
+
+        content.removeView(card)
+        assertEquals("reads after the card left", 0, readsOnFocus())
+
+        content.addView(card)
+        assertEquals("reads after the card came back", 1, readsOnFocus())
+    }
+
+    @Test
     @Config(qualifiers = "w320dp-h240dp-land")
     fun thePhotoViewerKeepsItsResultFreeOnASmallScreen() {
         val viewer = openViewer()
@@ -223,6 +249,17 @@ class FormatChangeNoticeTest {
         is TextView -> listOf(view)
         is ViewGroup -> (0 until view.childCount).flatMap { textViews(view.getChildAt(it)) }
         else -> emptyList()
+    }
+
+    /** Preferences that count how often the notice reads its flag. */
+    private class CountingPreferences(private val real: SharedPreferences) : SharedPreferences by real {
+        var reads = 0
+            private set
+
+        override fun getBoolean(key: String?, defValue: Boolean): Boolean {
+            reads++
+            return real.getBoolean(key, defValue)
+        }
     }
 
     /** Preferences whose write to disk fails after the value reached the memory, as Android's does. */
