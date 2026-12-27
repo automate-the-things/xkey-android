@@ -175,7 +175,7 @@ class CoSignPrivateStoreTest {
         val activity = showingRequest()
 
         answer(activity, hash)
-        MainLooperWait.until("the answer was never added: ${shown()}") { shownSignatures(activity)?.size == 2 }
+        awaitAdded(activity)
 
         assertCoSigned(checkNotNull(store.get(hash)))
         assertEquals("the screen shows what is stored", store.get(hash), get(activity, "currentSignatureData"))
@@ -189,7 +189,7 @@ class CoSignPrivateStoreTest {
         store.put(signed(hash))
         val activity = showingRequest()
         answer(activity, hash)
-        MainLooperWait.until("the first answer was never added: ${shown()}") { shownSignatures(activity)?.size == 2 }
+        awaitAdded(activity)
         val stored = entryFile(hash).readBytes()
         assertTrue("could not age the stored entry", entryFile(hash).setLastModified(AGED))
 
@@ -245,7 +245,7 @@ class CoSignPrivateStoreTest {
         val activity = showingRequest()
 
         answer(activity, hash)
-        MainLooperWait.until("the answer was never added: ${shown()}") { shownSignatures(activity)?.size == 2 }
+        awaitAdded(activity)
 
         assertCoSigned(checkNotNull(XmpMetadataHelper.readSignature(photo.path)))
         assertEquals("the photo is opened for writing once", 1, writes.get())
@@ -292,6 +292,11 @@ class CoSignPrivateStoreTest {
     }
 
     private fun shown(): List<String> = synchronized(messages) { messages.toList() }
+
+    private fun awaitAdded(activity: CoSignActivity) {
+        val added = MainLooperWait.holds { shownSignatures(activity)?.size == 2 }
+        assertTrue("the answer was never added; shown: ${shown()}", added)
+    }
 
     private fun awaitMessage(text: String) =
         MainLooperWait.until("\"$text\" was never shown") { text in shown() }
