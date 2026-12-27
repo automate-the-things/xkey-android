@@ -387,7 +387,8 @@ internal suspend fun replayOwedKeyDeletionsAtStartup(
  * its failed-unlock counter among the PIN [settings]. The PIN's own settings
  * and the desktops' vaults, which are directories beside that file, stay. A
  * failure is logged, never thrown, and the removal is tried again at the next
- * start.
+ * start. No caller ever enrolled a factor into the retired file, so its removal
+ * ungates no entry.
  *
  * @return Whether nothing is left.
  */

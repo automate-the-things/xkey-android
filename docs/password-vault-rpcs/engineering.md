@@ -54,9 +54,9 @@ answers every password-store and seal-store method with `OPERATION_DENIED`
 each is audited. A sealed app refuses every password-store and seal-store method
 with `OPERATION_DENIED` "App is sealed", whatever the policy says.
 
-Locking the app also locks the USB session's `PasswordVault`
-(`UsbVaultLockWipe`), so an enrolled vault needs `PasswordStoreUnlock` again
-after the app is unlocked.
+Locking or sealing the app also locks the USB session's `PasswordVault`
+(`UsbVaultLockWipe`), a seal also when the app is locked already. An enrolled
+vault then needs `PasswordStoreUnlock` again after the app is unlocked.
 
 ### Lock and unlock
 
@@ -66,7 +66,8 @@ enrollment the store is open. A factor in another desktop's vault changes
 nothing here. Until the vault is bound to a desktop it is locked, and unlock and
 lock answer `PASSWORD_STORE_LOCKED` too.
 Each USB attach starts with a new `PasswordVault`, so a new connection starts
-locked. `routingContext()` adds the session's vault to every request on that
+locked. When the connection ends its vault is closed for good, and an unlock
+still under way fails with `PASSWORD_STORE_LOCKED`. `routingContext()` adds the session's vault to every request on that
 link, so `local.syncPasswords` on the same link uses the same lock. See
 [password-vault](../password-vault/architecture.md) for the lock check.
 
@@ -75,7 +76,8 @@ The `PasswordStoreUnlock` body is one factor's credential
 
 - `{"factor":"passphrase","passphrase":"..."}`
 - `{"factor":"passkey","credential_id":"<b64>","secret":"<b64>"}`, where
-  `secret` is the 32-byte hmac-secret output; `prf_salt` is optional
+  `secret` is the 32-byte hmac-secret output; `prf_salt` is optional, and when
+  it is present and not null it must be a base64 string
 - `{"factor":"piv"|"certificate"|"tpm","key_fingerprint":"...","secret":"<b64>"}`
 
 A `{"user_pin":...}` body is refused with `INVALID_PARAMS`: the device PIN does
@@ -91,8 +93,11 @@ are counted per desktop, in `filesDir/password_vault_attempts/<subject>.json`
 (`VaultAttempts`), so one desktop cannot lock out another. The lockout is the
 same `PinLockout` rule as the PINs', with the PIN's `maxPinAttempts`,
 `lockoutDurationSeconds` and `backoffEnabled`, but never the permanent block.
-See [PIN lockout](../pin/architecture.md#lockout). A successful unlock clears
-the count.
+See [PIN lockout](../pin/architecture.md#lockout). An attempt is written as a
+failed one before its credential is checked, and a successful unlock clears the
+count. An attempt that does not count gets the earlier count written back. When
+the counter cannot be written, the unlock answers `INTERNAL_ERROR` and the
+credential is not checked.
 
 ### Generate
 
@@ -183,11 +188,11 @@ too large is left out, and `total` does not count it.
 
 | Condition | Error code |
 |---|---|
-| Missing or mistyped field, bad scope, bad expiry, bad page, missing or mistyped credential field, `user_pin` body | `INVALID_PARAMS` |
+| Missing or mistyped field, bad scope, bad expiry, bad page, missing or mistyped credential field, a `prf_salt` that is not a base64 string, `user_pin` body | `INVALID_PARAMS` |
 | A password entry that would not fit a `PasswordGet` frame (`PasswordEntryTooLargeException`), or a sealed secret that would not fit `SealStoreGet` | `INVALID_PARAMS` (nothing written) |
 | Unknown id or name, or an entry in another tenant | `KEY_NOT_FOUND` |
 | Method refused by the [app lock](#app-lock) | `OPERATION_DENIED` (-32011) |
-| Entry method while the store is locked, or any use of the vault before the desktop is confirmed | `PASSWORD_STORE_LOCKED` (-32054) |
+| Entry method while the store is locked, or any use of the vault before the desktop is confirmed or after its session ended | `PASSWORD_STORE_LOCKED` (-32054) |
 | Unlock or lock with no factor enrolled | `VAULT_NOT_INITIALIZED` (-32044) |
 | No enrolled factor matched | `VAULT_CREDENTIAL_REJECTED` (-32045), with no detail; the failure is counted for this desktop |
 | Unlock with an unknown factor type, a secret of the wrong size or a passkey | `VAULT_INVALID_CREDENTIAL` (-32046); not counted |
