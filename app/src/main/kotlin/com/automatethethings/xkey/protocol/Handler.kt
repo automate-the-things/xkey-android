@@ -761,7 +761,7 @@ class RequestHandler private constructor(
         } catch (e: Exception) {
             Log.e(TAG, "Unexpected error", e)
             Response.error(
-                RpcId.read(json) ?: RpcId.NULL, ErrorCodes.INTERNAL_ERROR, "Internal error: ${e.message}", generation = readGeneration(json)
+                RpcId.read(json) ?: RpcId.NULL, ErrorCodes.INTERNAL_ERROR, INTERNAL_ERROR_TEXT, generation = readGeneration(json)
             ).toJson()
         }
     }
@@ -986,7 +986,7 @@ class RequestHandler private constructor(
             Response.error(request.id, ErrorCodes.OPERATION_DENIED, "Key store unavailable: cannot read whether the key exists")
         } catch (e: Exception) {
             Log.e(TAG, "Unexpected handler error", e)
-            Response.error(request.id, ErrorCodes.INTERNAL_ERROR, "Internal error: ${e.message}")
+            Response.error(request.id, ErrorCodes.INTERNAL_ERROR, INTERNAL_ERROR_TEXT)
         }
 
         // A refusal is audited from the response, so one a handler returns
