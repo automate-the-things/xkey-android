@@ -9,6 +9,7 @@ import com.automatethethings.xkey.enterprise.PolicyTestSigner.pinOf
 import com.automatethethings.xkey.enterprise.PolicyTestSigner.sign
 import com.automatethethings.xkey.enterprise.PolicyTestSigner.spki
 import com.automatethethings.xkey.policy.PolicySignature
+import com.automatethethings.xkey.policy.PolicySignatureClass
 import com.automatethethings.xkey.ui.FakeAndroidKeyStore
 import java.io.ByteArrayOutputStream
 import java.io.DataOutputStream
@@ -27,6 +28,7 @@ import java.util.Date
 import java.util.Enumeration
 import javax.crypto.Cipher
 import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
 import java.time.Clock
 import java.time.Instant
 import java.time.ZoneOffset
@@ -119,6 +121,9 @@ class EnterprisePolicyStoreTest {
 
     private fun EnterprisePolicyStore.serialInForce(): Long? =
         (effectivePolicy.value as? EffectivePolicy.Applied)?.policy?.policySerial
+
+    private fun EnterprisePolicyStore.classInForce(): PolicySignatureClass? =
+        (effectivePolicy.value as? EffectivePolicy.Applied)?.signatureClass
 
     private fun keyId(key: java.security.KeyPair) = PolicySignature.keyId(spki(key))
 
@@ -752,6 +757,8 @@ class EnterprisePolicyStoreTest {
             "empty pin" to record(3, ByteArray(0), envelope),
             "pin past the end" to record(3, pin, envelope).also { ByteBuffer.wrap(it).putInt(12, 1 shl 20) },
             "not an envelope" to record(3, pin, "{}".toByteArray()),
+            "alg of no known class" to record(3, pin, sign(payload(3), soKey, alg = "ES384")),
+            "alg not a string" to record(3, pin, sign(payload(3), soKey, algJson = "7")),
             "serial not the policy's" to record(4, pin, envelope),
             "no magic" to record(3, pin, envelope).also { it[0] = 'Y'.code.toByte() },
         )
@@ -766,6 +773,41 @@ class EnterprisePolicyStoreTest {
                 broken.applyNow(sign(payload(5), soKey))
             )
         }
+    }
+
+    @Test
+    fun `the class of the stored file's signature is kept through a rotation and a restart`() {
+        val store = store()
+        assertTrue(store.applyNow(sign(payload(1), soKey)) is ApplyResult.Applied)
+        assertEquals(PolicySignatureClass.CLASSICAL, store.classInForce())
+        assertEquals(PolicySignatureClass.CLASSICAL, store().classInForce())
+
+        val rotation = store.applyNow(sign(payload(2, next = spki(nextKey)), soKey))
+        assertTrue((rotation as ApplyResult.Applied).rotated)
+        assertEquals(PolicySignatureClass.CLASSICAL, store.classInForce())
+        assertEquals(PolicySignatureClass.CLASSICAL, store().classInForce())
+    }
+
+    @Test
+    fun `the class of the stored signature comes from the file and not from the pin`() {
+        val signed = sign(payload(3), soKey)
+        store().applyNow(signed)
+        val key = FakeAndroidKeyStore.keys.getValue(alias(1)) as SecretKey
+        // The pin is the next key after a rotation. A P-384 key has no class,
+        // so a class read from the pin would not be classical here.
+        val pin = spki(PolicyTestSigner.keyPair("secp384r1"))
+        file.writeBytes(sealed(key, 1, 3, record(3, pin, signed)))
+
+        assertEquals(PolicySignatureClass.CLASSICAL, store().classInForce())
+    }
+
+    @Test
+    fun `an apply writes the record in the same form, with no class in it`() {
+        val signed = sign(payload(3), soKey)
+        store().applyNow(signed)
+        val key = FakeAndroidKeyStore.keys.getValue(alias(1)) as SecretKey
+
+        assertArrayEquals(record(3, spki(soKey), signed), opened(key, file.readBytes()))
     }
 
     @Test
@@ -814,6 +856,15 @@ class EnterprisePolicyStoreTest {
             data.write(tail)
         }
         return out.toByteArray()
+    }
+
+    /** The plaintext record in [sealed], a file the store wrote under [key]. */
+    private fun opened(key: SecretKey, sealed: ByteArray): ByteArray {
+        val headerBytes = 2 * Long.SIZE_BYTES
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, sealed, headerBytes, 12))
+        cipher.updateAAD(MAGIC + sealed.copyOf(headerBytes))
+        return cipher.doFinal(sealed, headerBytes + 12, sealed.size - headerBytes - 12)
     }
 
     /** [plain] sealed under [key] as the store seals a record of [generation] and [serial]. */
