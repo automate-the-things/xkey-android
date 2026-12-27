@@ -5,9 +5,9 @@ import com.automatethethings.xkey.enterprise.PolicyTestSigner.payload
 import com.automatethethings.xkey.enterprise.PolicyTestSigner.pinOf
 import com.automatethethings.xkey.enterprise.PolicyTestSigner.sign
 import com.automatethethings.xkey.enterprise.PolicyTestSigner.spki
-import com.automatethethings.xkey.policy.CanonicalJson
 import com.automatethethings.xkey.policy.JsonObject
 import com.automatethethings.xkey.policy.PolicyPayload
+import com.automatethethings.xkey.policy.StrictJson
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -174,7 +174,7 @@ class PolicyIntakeTest {
 
     @Test
     fun `the store's results come back unchanged`() {
-        val policy = PolicyPayload.from(CanonicalJson.parse(payload(3).toByteArray(Charsets.UTF_8)) as JsonObject)
+        val policy = PolicyPayload.from(StrictJson.parse(payload(3).toByteArray(Charsets.UTF_8)) as JsonObject)
         val results = listOf(
             ApplyResult.Refused(RefusalReason.LOW_SERIAL),
             ApplyResult.Applied(policy, rotated = false),
