@@ -39,6 +39,9 @@ The shapes match `pkg/pairingproto/protocol_backup.go` in go-xkms
 `[]byte`, so it travels as standard, padded base64 both ways; the phone decodes
 and encodes it with `java.util.Base64`.
 
+The phone reads the request fields only from JSON strings. A `label` of another
+type counts as not given, and a `backup_id` that is null counts as blank.
+
 `handleCreateBackup` always calls `BackupStore.store("", bytes)`, so the phone
 generates the id; the `label` is only echoed in the message.
 
@@ -187,9 +190,10 @@ sequenceDiagram
 | `local.createBackup` when the policy forbids desktop backups | `ErrorCodes.OPERATION_DENIED`, "enterprise policy does not allow desktop backup" |
 | `local.createBackup` when the policy cannot be read | `ErrorCodes.OPERATION_DENIED`, "enterprise policy unreadable: desktop backup refused" |
 | `local.createBackup` with no params | `ErrorCodes.INVALID_PARAMS`, "Missing params" |
-| `backup_data` missing or empty | `ErrorCodes.INVALID_PARAMS`, "Missing backup_data" |
+| `backup_data` missing, empty or not a JSON string | `ErrorCodes.INVALID_PARAMS`, "Missing backup_data" |
 | `backup_data` not valid base64 | `ErrorCodes.INVALID_PARAMS`, "Field 'backup_data' is not valid base64" |
 | The write fails, or an existing record cannot be read | `ErrorCodes.INTERNAL_ERROR`, "createBackup failed: ..." |
+| `backup_id` present but neither a JSON string nor null | `ErrorCodes.INVALID_PARAMS`, "backup_id must be a string" |
 | `local.restoreBackup` with no id and no stored backup | `ErrorCodes.INVALID_PARAMS`, "No backup available" |
 | No backup under the id | `ErrorCodes.INVALID_PARAMS`, "Backup not found: <id>" |
 | A read failure, or the record to restore is cut short | `ErrorCodes.INTERNAL_ERROR`, "restoreBackup failed: ..." |
@@ -200,6 +204,7 @@ sequenceDiagram
 |------------|--------|
 | `BackupStoreIdTest` (`app/src/test/.../backup/`) | Unique generated ids (same millisecond, two instances), latest order with equal or reversed mtimes, creation time, `XKB1` and legacy records, cut-short and unreadable records, a write that fails partway, stray temp files, a policy refusal |
 | `BackupHandlerWireTest` (`app/src/test/.../protocol/`) | `local.*` backup params and results against the go-xkms structs: padded base64, `success`/`backup_id`, RFC 3339 `created_at`, latest when no id, INVALID_PARAMS cases, INTERNAL_ERROR on a cut-short newest record |
+| `BackupHandlerAndroidJsonTest` (`app/src/test/.../protocol/`) | `backup_data`, `label` and `backup_id` given as null or as a type other than a string |
 | `BackupHandlerAuditTest` (`app/src/test/.../protocol/`) | One `BACKUP_CREATED`/`BACKUP_RESTORED` entry per success, none per failure, no backup bytes in the log; the entry names the request's own peer when another desktop connected last |
 | `SyncBackupPolicyTest` (`app/src/test/.../protocol/`) | A forbidden or unreadable policy refuses `local.createBackup` and stores nothing; the store refuses on its own |
 | `AppLockedRequestTest`, `AppLockPolicyRequestTest` (`app/src/test/.../protocol/`) | `local.createBackup` is refused while the app is locked, also when the policy allows requests while locked |
