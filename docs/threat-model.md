@@ -1,5 +1,7 @@
 # xkey-android threat model
 
+> **Status: REFERENCE** · Scope: the assets, actors, entry points and threats of the phone app · Last verified: 2026-12-27
+
 xkey-android is a phone authenticator and companion for go-xkey. It:
 
 - serves keystore operations from the phone to a paired desktop (`local.*`);
@@ -43,10 +45,11 @@ This threat model describes the product design. The release notes for your versi
 | The DAK | The phone's identity. |
 | Keystore and StrongBox keys | They are non-exportable. |
 | Exportable symmetric keys | They are software-backed. |
+| Software ML-DSA keys | They are non-exportable. The app signs with them in software and stores them sealed under Keystore keys. |
 | The pairing record | The fingerprint, held on both sides. |
-| Reach into go-xkms through `remote.*` | List keys, sign, decrypt, derive, generate, delete, attest. |
+| Reach into go-xkms through `remote.*` | List keys, sign, verify, encrypt, decrypt, derive, generate, delete, attest, share keys, and list and sign with PIV slots. |
 | Synced data | TOTP seeds, certificates, passwords, backups. |
-| The pinned security officer (SO) key | It decides which enterprise policy the phone accepts. |
+| The pinned security officer (SO) key | It decides which enterprise policy the phone accepts. A policy signed by the pinned key can name the next one (`next_so_key_spki`). |
 | The stored enterprise policy | The policy in force and its serial, sealed under a Keystore key. |
 
 ### Actors
