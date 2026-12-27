@@ -41,7 +41,8 @@ import java.util.concurrent.TimeUnit
  * @property lockOnScreenOff Whether the screen turning off locks the app.
  * @property sealTimeoutHours Hours without use before the app seals, 1 to 24, or
  *   null (the default) to never seal on idle.
- * @property sealOnReboot Whether the app starts sealed after a reboot; off by default.
+ * @property sealOnReboot Whether the app starts sealed at every process start,
+ *   after a reboot or not; off by default.
  */
 data class AppLockSettingsData(
     val idleTimeoutMinutes: Int = AppLockMachine.DEFAULT_IDLE_TIMEOUT_MINUTES,
@@ -104,7 +105,8 @@ data class AppLockSettingsData(
  * @property idleTimeoutMinutes Minutes without a touch before the app locks.
  * @property lockOnScreenOff Whether the screen turning off locks the app.
  * @property sealTimeoutMs Milliseconds without use before the app seals, or null for never.
- * @property sealOnReboot Whether the app starts sealed after a reboot.
+ * @property sealOnReboot Whether the app starts sealed at every process start,
+ *   after a reboot or not.
  * @property requestsAllowedWhileLocked Whether a paired desktop's stored-secret
  *   reads go through while the app is locked.
  * @property idleTimeoutCapMinutes The policy's idle cap in minutes, or null for none.
@@ -216,7 +218,8 @@ class AppSealStartupSettings(private val prefs: SharedPreferences) {
  * The seal values start-up reads from [AppSealStartupSettings].
  *
  * @property sealTimeoutMs Milliseconds without use before the app seals, or null for never.
- * @property sealOnReboot Whether the app starts sealed after a reboot.
+ * @property sealOnReboot Whether the app starts sealed at every process start,
+ *   after a reboot or not.
  */
 data class AppSealStartupValues(
     val sealTimeoutMs: Long?,
@@ -327,9 +330,10 @@ class AppLockSettingsRepository internal constructor(
     }
 
     /**
-     * Stores whether the app starts sealed after a reboot.
+     * Stores whether the app starts sealed at every process start, after a
+     * reboot or not.
      *
-     * @param enabled True to seal on reboot.
+     * @param enabled True to start sealed.
      */
     suspend fun updateSealOnReboot(enabled: Boolean) {
         setAudited(SETTING_SEAL_ON_REBOOT, { it.sealOnReboot.toString() }, enabled.toString()) {
