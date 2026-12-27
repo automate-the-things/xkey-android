@@ -33,7 +33,9 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -191,6 +193,9 @@ class PasswordVaultTest {
     private fun unblockCounterWrites() {
         assertTrue(counterTmp.deleteRecursively())
     }
+
+    private val counterFile: File
+        get() = File(filesDir, "password_vault_attempts/${sha256Hex(DESKTOP)}.json")
 
     private val counterTmp: File
         get() = File(filesDir, "password_vault_attempts/${sha256Hex(DESKTOP)}.json.tmp")
@@ -745,17 +750,55 @@ class PasswordVaultTest {
     }
 
     @Test
-    fun `a wrong or malformed code is rejected, counted, and changes nothing`() = runBlocking {
+    fun `a wrong code is rejected, counted, and changes nothing`() = runBlocking {
         enrolled()
         val vault = vault()
 
-        for ((failures, code) in listOf(WRONG_CODE, "", "example").withIndex()) {
+        for ((failures, code) in listOf(WRONG_CODE, "7".repeat(32), "bbbb-".repeat(8)).withIndex()) {
             refused<VaultCredentialRejectedException>(code) { vault.recover(code.toCharArray(), passphrase(2)) }
             assertEquals(failures + 1, counter().failedAttempts)
         }
 
         assertTrue(vault.isLocked())
         assertEquals(2, records().size)
+    }
+
+    @Test
+    fun `a malformed code is refused, not counted, and changes nothing`() = runBlocking {
+        enrolled()
+        val vault = vault()
+        failTimes(vault, 2)
+        val counted = counter()
+        val digits = "A".repeat(31)
+        val malformed = listOf("", "example", digits, digits + "AA") + listOf("0", "1", "8", "=", "_", "\n", "é").map { digits + it }
+
+        for (code in malformed) {
+            val error = refused<VaultCredentialInvalidException>(code) { vault.recover(code.toCharArray(), passphrase(2)) }
+            assertEquals("the recovery code is not 32 base32 digits", error.message)
+            assertEquals(code, counted, counter())
+        }
+
+        assertTrue(vault.isLocked())
+        assertEquals(2, records().size)
+        // The counter is not even read.
+        counterFile.writeText("{}")
+        for (code in malformed) {
+            refused<VaultCredentialInvalidException>(code) { vault.recover(code.toCharArray(), passphrase(2)) }
+        }
+    }
+
+    @Test
+    fun `a code typed in lower case, with spaces or dashes, recovers`() = runBlocking {
+        var code = String(enrolled().second)
+        val forms = listOf<(String) -> String>(
+            { it.lowercase() },
+            { it.replace("-", "") },
+            { it.replace('-', ' ') },
+            { " " + it.lowercase().replace("-", " - ") + " " }
+        )
+        for ((i, form) in forms.withIndex()) {
+            code = String(checkNotNull(vault().recover(form(code).toCharArray(), passphrase(i + 2)).recoveryCode))
+        }
     }
 
     @Test
@@ -879,6 +922,36 @@ class PasswordVaultTest {
     }
 
     @Test
+    fun `a key credential with a malformed secret or fingerprint is refused and not counted`() = runBlocking {
+        val (enrolled, _) = enrolled()
+        val pair = ecKey()
+        enrolled.enroll(keyEnrollment(pair))
+        val good = keyUnlock(pair)
+        val fingerprint = checkNotNull(good.keyFingerprint)
+        val secret = checkNotNull(good.secret)
+        val vault = vault()
+        failTimes(vault, 2)
+        val counted = counter()
+        val malformed = listOf(0, 31, 33).map { PasswordVaultCredential.Key("piv", fingerprint, secret.copyOf(it)) } +
+            listOf("", "ab", fingerprint.dropLast(1), fingerprint + "a", fingerprint.uppercase(), "SHA256:$fingerprint", "g".repeat(64))
+                .map { PasswordVaultCredential.Key("piv", it, secret) }
+
+        for (credential in malformed) {
+            val what = "${credential.keyFingerprint} ${credential.secret?.size}"
+            refused<VaultCredentialInvalidException>(what) { vault.unlock(credential) }
+            assertEquals(what, counted, counter())
+        }
+
+        // The counter is not even read.
+        val stored = counterFile.readText()
+        counterFile.writeText("{}")
+        for (credential in malformed) refused<VaultCredentialInvalidException> { vault.unlock(credential) }
+        counterFile.writeText(stored)
+        assertTrue(vault.isLocked())
+        vault.unlock(good)
+    }
+
+    @Test
     fun `unlock and lock before any enrollment are not initialized, and the store stays open`() = runBlocking {
         val vault = vault()
 
@@ -983,6 +1056,26 @@ class PasswordVaultTest {
         assertFalse(vault.isUnlocked())
         assertNull(dekOf(vault))
         assertEquals("the credential was right", VaultUnlockAttempts(), counter())
+    }
+
+    @Test
+    fun `a vault without a factor that closes while its gate waits answers locked`() = runBlocking {
+        val vault = vault()
+        val other = vault()
+        assertFalse(vault.isLocked())
+        lateinit var gate: Deferred<Boolean>
+        // The other session holds the lock of the records, and enrolls nothing.
+        duringDerivation = {
+            gate = CoroutineScope(Dispatchers.IO).async(start = CoroutineStart.UNDISPATCHED) { vault.isLocked() }
+            assertFalse("the gate waits", gate.isCompleted)
+            vault.close()
+            throw Crash()
+        }
+
+        refused<Crash> { other.enroll(passphrase(1)) }
+
+        assertTrue(gate.await())
+        assertEquals("no factor", 0, records().size)
     }
 
     @Test

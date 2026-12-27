@@ -106,7 +106,6 @@ class VaultFactorRecord internal constructor(
         private val ARGON_COSTS = mapOf("argon_time" to 3, "argon_memory_kib" to 65536, "argon_threads" to 4)
 
         private val FACTOR_ID = Regex("[0-9a-f]{16}")
-        private val FINGERPRINT = Regex("[0-9a-f]{64}")
 
         fun isFactorId(id: String): Boolean = FACTOR_ID.matches(id)
 
@@ -151,7 +150,7 @@ class VaultFactorRecord internal constructor(
             }
             return VaultFactorKey(
                 fingerprint = json.requiredText("key_fingerprint")
-                    .also { if (!FINGERPRINT.matches(it)) throw malformedField("key_fingerprint") },
+                    .also { if (!VaultKeySeal.isFingerprint(it)) throw malformedField("key_fingerprint") },
                 algorithm = algorithm,
                 challenge = challenge,
                 check = json.requiredBytes("key_check", KEY_CHECK_SIZE),
@@ -325,7 +324,7 @@ class VaultKeyring internal constructor(
      * [VaultRecoveryCode.normalize] returns, and stays the caller's to zero.
      */
     suspend fun wrapRecovery(dek: ByteArray, secret: ByteArray): VaultFactorRecord {
-        require(secret.size == RECOVERY_SECRET_SIZE) { "not a normalized recovery code" }
+        require(secret.size == VaultRecoveryCode.CODE_DIGITS) { "not a normalized recovery code" }
         return withContext(derivation) {
             newRecord(dek, PasswordVaultCredential.FACTOR_RECOVERY, label = null) { salt -> recoveryKek(secret, salt) }
         }
@@ -502,9 +501,6 @@ class VaultKeyring internal constructor(
         private const val NONCE_SIZE = 12
         private const val TAG_BITS = 128
         private const val FACTOR_ID_BYTES = 8
-
-        /** A normalized recovery code: base32 digits of five bits each. */
-        private const val RECOVERY_SECRET_SIZE = VaultRecoveryCode.CODE_BYTES * 8 / 5
 
         private const val AAD_PREFIX = "xkms/staticpw/vault/v1|"
         private const val KEY_INFO_PREFIX = "xkms/staticpw/vault/v1/key|"

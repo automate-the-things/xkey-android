@@ -19,6 +19,16 @@
         android:visibility="gone" />
 
     <!--
+      The file format notice, until the user dismisses it. It scrolls when the
+      space above the verification overlay is too small for it.
+    -->
+    <androidx.core.widget.NestedScrollView
+        android:id="@+id/formatChangeNoticeArea"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top" />
+
+    <!--
       Verification overlay at bottom.
       The translucent navy background is applied in VerifiedMediaViewerActivity via
       UIHelpers.applyAlpha(@color/primary, 0.8f); it cannot be expressed here without

@@ -17,6 +17,7 @@ package com.automatethethings.xkey.password
 import java.security.SecureRandom
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -88,6 +89,20 @@ class VaultRecoveryCodeTest {
         assertEquals("MZXW\t6YTB\n", normalized("mzxw\t6ytb\n"))
         assertEquals("MZXW_6YTB=", normalized("mzxw_6ytb="))
         assertEquals("01–é".uppercase(), normalized("01–é"))
+    }
+
+    @Test
+    fun `only 32 digits of the base32 alphabet are well formed`() {
+        fun wellFormed(secret: String) = VaultRecoveryCode.isWellFormed(secret.toByteArray())
+
+        assertEquals(32, VaultRecoveryCode.CODE_DIGITS)
+        assertTrue(VaultRecoveryCode.isWellFormed(VaultRecoveryCode.normalize(VaultRecoveryCode.generate())))
+        assertTrue(wellFormed("ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"))
+        val digits = "A".repeat(31)
+        for (bad in listOf("", digits, digits + "AA")) assertFalse(bad, wellFormed(bad))
+        // The neighbours of both ranges, lower case, and bytes outside ASCII.
+        for (c in "1890@[az=-") assertFalse("$c", wellFormed(digits + c))
+        assertFalse(wellFormed("A".repeat(30) + "é"))
     }
 
     @Test

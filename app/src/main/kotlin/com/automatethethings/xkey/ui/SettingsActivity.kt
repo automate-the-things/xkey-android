@@ -92,6 +92,7 @@ import com.google.android.material.snackbar.Snackbar
 import java.security.cert.X509Certificate
 import java.text.DateFormat
 import java.util.Date
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
@@ -360,6 +361,8 @@ class SettingsActivity : AppCompatActivity() {
         detachFromParent(binding.cardTimeWindow)
         detachFromParent(binding.cardSecurityInfo)
         detachFromParent(binding.cardCredentialProvider)
+
+        FormatChangeNotice(this).showIn(rootLinearLayout)
 
         // Build all section cards
         buildAuthPasskeysSection(rootLinearLayout)
@@ -1202,24 +1205,22 @@ class SettingsActivity : AppCompatActivity() {
                         val client = BootstrapClient(settings)
                         val result = client.fetchCABundle()
 
-                        var imported = 0
-                        for (certDER in result.certificates) {
-                            try {
-                                val trustedCA = trustStoreRepository.importCertificate(
-                                    certDER,
-                                    "Bootstrap (${result.method.displayName})"
-                                )
-                                if (trustedCA != null) imported++
-                            } catch (_: Exception) {
-                                // Skip failed individual cert imports
-                            }
-                        }
+                        val outcome = trustStoreRepository.importAll(
+                            result.certificates,
+                            "Bootstrap (${result.method.displayName})"
+                        )
+                        val message = importOutcomeMessage(
+                            outcome,
+                            successSuffix = " via ${result.method.displayName}"
+                        )
 
                         Snackbar.make(
                             card,
-                            "Imported $imported certificate(s) via ${result.method.displayName}",
+                            message,
                             Snackbar.LENGTH_LONG
                         ).show()
+                    } catch (e: CancellationException) {
+                        throw e
                     } catch (e: NoMethodsConfiguredException) {
                         Snackbar.make(
                             card,
@@ -1429,25 +1430,23 @@ class SettingsActivity : AppCompatActivity() {
                     val client = BootstrapClient(settings)
                     val result = client.fetchCABundle()
 
-                    var imported = 0
-                    for (certDER in result.certificates) {
-                        try {
-                            val trustedCA = trustStoreRepository.importCertificate(
-                                certDER,
-                                "Bootstrap (${result.method.displayName})"
-                            )
-                            if (trustedCA != null) imported++
-                        } catch (e: Exception) {
-                            // Skip failed imports
-                        }
-                    }
+                    val outcome = trustStoreRepository.importAll(
+                        result.certificates,
+                        "Bootstrap (${result.method.displayName})"
+                    )
+                    val message = importOutcomeMessage(
+                        outcome,
+                        successSuffix = " via ${result.method.displayName}"
+                    )
 
                     Snackbar.make(
                         card,
-                        "Imported $imported certificate(s) via ${result.method.displayName}",
+                        message,
                         Snackbar.LENGTH_LONG
                     ).show()
 
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: BootstrapFailedException) {
                     val details = StringBuilder("All bootstrap methods failed:\n\n")
                     for (attempt in e.attempts) {

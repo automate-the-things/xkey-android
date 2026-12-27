@@ -19,6 +19,7 @@ import android.content.Context
 import android.graphics.Rect
 import android.os.Looper
 import android.view.View
+import android.view.ViewParent
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.view.children
@@ -32,12 +33,14 @@ import com.automatethethings.xkey.audit.AuditLogEntity
 import com.automatethethings.xkey.audit.AuditOperationType
 import com.automatethethings.xkey.storage.XKeyDatabase
 import com.automatethethings.xkey.storage.entity.KeyEntity
+import com.automatethethings.xkey.testing.MainLooperWait
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -112,17 +115,15 @@ class MainActivityRecentActivityTest {
             activity.findViewById<BottomNavigationView>(R.id.bottomNavigation).selectedItemId = tab
             alter(activity)
         }
-        idleMainLooper()
-        scenario.onActivity { activity ->
+        onceRowsAreLaidOut(scenario) { activity ->
             val scroll = activity.findViewById<NestedScrollView>(R.id.nestedScrollView)
             val card = activity.findViewById<View>(R.id.cardAuditLog)
             val offset = Rect()
             scroll.offsetDescendantRectToMyCoords(card, offset)
             scroll.scrollTo(0, offset.top)
         }
-        idleMainLooper()
         var texts = emptyList<String>()
-        scenario.onActivity { activity ->
+        onceRowsAreLaidOut(scenario) { activity ->
             listOf(R.id.containerManagement, R.id.cardAuditLog, R.id.layoutRecentActivity).forEach { id ->
                 assertShown(activity.resources.getResourceEntryName(id), activity.findViewById(id))
             }
@@ -136,6 +137,30 @@ class MainActivityRecentActivityTest {
             }.toList()
         }
         return texts
+    }
+
+    /**
+     * Runs [action] on the activity once the rows container has rows and no
+     * layout is pending. The rows come from a database read on another thread,
+     * so an idle main looper alone does not mean that they are there. If they
+     * never are, this fails with the state it found. A container that is not
+     * shown never gets a layout, so [action] runs at once and its own checks
+     * decide. [action] follows the wait in the same main thread turn, so no
+     * new rows come in between.
+     */
+    private fun onceRowsAreLaidOut(scenario: ActivityScenario<MainActivity>, action: (MainActivity) -> Unit) {
+        scenario.onActivity { activity ->
+            val rows = activity.findViewById<LinearLayout>(R.id.layoutRecentActivityRows)
+            fun layoutPending() = rows.isLayoutRequested ||
+                generateSequence<ViewParent>(rows.parent) { it.parent }.any { it.isLayoutRequested }
+            if (!MainLooperWait.holds { !rows.isShown || (rows.childCount > 0 && !layoutPending()) }) {
+                fail(
+                    "Recent Activity is not laid out: ${rows.childCount} rows, " +
+                        "container ${rows.width}x${rows.height}, layout pending: ${layoutPending()}"
+                )
+            }
+            action(activity)
+        }
     }
 
     private fun assertShown(name: String, view: View) {
