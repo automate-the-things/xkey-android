@@ -32,7 +32,7 @@ C4Context
     Rel(user, xkey, "Manages keys, signs/encrypts files, views verified media")
     Rel(xkey, desktop, "BLE GATT / USB AOA / TCP with Noise_XX encryption")
     Rel(camera, mediastore, "Writes new photos/videos")
-    Rel(xkey, mediastore, "Observes new media, embeds signatures in EXIF/XMP")
+    Rel(xkey, mediastore, "Observes new media, writes signatures to EXIF, a sidecar file or private storage")
     Rel(apps, xkey, "Shares files via ACTION_SEND intent")
     Rel(xkey, keystore, "All private key operations (sign, ECDH, encrypt)")
 ```
@@ -96,15 +96,19 @@ graph TB
     Service --> Protocol
     Service --> Crypto
     Service --> Storage
+    Protocol --> Storage
     Protocol --> Crypto
     Crypto --> Storage
 ```
 
 ## Screens
 
-The screens build their Material 3 views in code, mostly through
-`PremiumCardFactory`, rather than from XML layouts. Every activity below is in
-`ui/` unless a package is given, and is declared in
+Most screens build their Material 3 views in code, many of them through
+`PremiumCardFactory`. `MainActivity`, `SettingsActivity`, `DesktopKeysActivity`,
+`QrScannerActivity`, `VerifiedMediaViewerActivity`,
+`CredentialSelectorActivity`, `TransparentBiometricActivity` and
+`CryptoSigningActivity` start from an XML layout in `app/src/main/res/layout/`.
+Every activity below is in `ui/` unless a package is given, and is declared in
 `app/src/main/AndroidManifest.xml`.
 
 | Activity | Purpose |
@@ -116,9 +120,9 @@ The screens build their Material 3 views in code, mostly through
 | `PasskeysActivity`, `PasskeyDetailActivity` | Passkeys and their details |
 | `OathActivity`, `OathCredentialDetailActivity` | TOTP and HOTP codes, and one credential's details |
 | `PasswordManagementActivity` | Password vault |
-| `PinManagementActivity` | Device PIN |
+| `PinManagementActivity` | xKey's own SO PIN and User PIN |
 | `PivActivity`, `PivSlotDetailActivity` | PIV slots |
-| `ContactManagementActivity` | Import, export and manage recipient public keys |
+| `ContactManagementActivity` | Import and manage recipient public keys, show your own public key as a QR code |
 | `FileOperationActivity` | Sign, verify, encrypt and decrypt files received from the share sheet |
 | `CoSignActivity` | Multi-party co-signing by QR or BLE |
 | `VerifiedMediaViewerActivity` | Media with signature verification badges |
@@ -140,10 +144,10 @@ The screens build their Material 3 views in code, mostly through
 
 | Component | Responsibility |
 |-----------|---------------|
-| `KeystoreManager` | All Android Keystore operations: key generation, signing, ECDH, AES-GCM, HMAC |
+| `KeystoreManager` | Android Keystore operations on the user's keys: key generation, signing, ECDH, AES-GCM, HMAC. PIV slots, the local CA, the device identity, `DeviceAttestationKey`, `UserVerificationKey` and the app data keys open Android Keystore themselves |
 | `FileEncryptor` | Hardware-backed ECIES encryption/decryption for `.xkeyenc` files |
-| `MediaHasher` | Streaming SHA-256 hash computation via `DigestInputStream` |
-| `XmpMetadataHelper` | Read/write `ContentAuthenticityData` in EXIF, XMP, or sidecar files |
+| `MediaHasher` | SHA-256 content hashes: a JPEG without its `APPn` and `COM` segments, other content whole, streamed via `DigestInputStream` or in memory |
+| `XmpMetadataHelper` | Reads and writes `ContentAuthenticityData` in the EXIF user comment of a JPEG, a `.xkeysig` sidecar file for other files, or app-private storage when the media cannot be written |
 | `SignatureFormat` | `ContentAuthenticityData` and `SignatureEntry` data model with JSON serialization |
 | `QrCodeGenerator` | QR code bitmap generation via ZXing |
 | `QrCodeScannerHelper` | QR scanning via ML Kit + CameraX |
@@ -167,7 +171,7 @@ com.automatethethings.xkey
   /media          MediaSigningService, MediaHasher, XmpMetadataHelper, SignatureFormat
   /oath           OATH credentials and codes
   /password       Password vault
-  /pin            Device PIN
+  /pin            SO PIN and User PIN
   /piv            PIV slots
   /policy         PolicyEnvelope, PolicyPayload, PolicySignature, CanonicalJson
   /protocol       RequestHandler (Handler.kt), Messages, AttestationHelper
@@ -238,6 +242,7 @@ graph TB
     subgraph Storage["Storage"]
         DB[(XKeyDatabase)]
         DS[DataStore]
+        ESP[EncryptedSharedPreferences]
         AL[AuditLogger]
     end
 
@@ -259,6 +264,8 @@ graph TB
     FOA --> XMP
     CSA --> KM
     CSA --> MH
+    CSA --> XMP
+    CMA --> KM
     VMA --> MH
     VMA --> XMP
     KMA --> KM
@@ -270,12 +277,16 @@ graph TB
     KMA --> DB
     CMA --> DB
     ALA --> DB
-    PDA --> DS
+    PDA --> ESP
 
     %% Activity -> AuditLogger
+    MA --> AL
+    KMA --> AL
     FOA --> AL
     CSA --> AL
     CMA --> AL
+    VMA --> AL
+    ALA --> AL
 
     %% Service -> Protocol
     GATT --> RH
@@ -291,13 +302,16 @@ graph TB
     CRED --> KM
 
     %% Service -> Storage
+    GATT --> DB
     GATT --> DS
+    GATT --> ESP
     MSS --> DB
     MSS --> DS
     CRED --> DB
 
-    %% Protocol -> Crypto
+    %% Protocol -> Crypto and Storage
     RH --> KM
+    RH --> DB
 
     %% Crypto -> External
     KM --> KS
@@ -310,6 +324,7 @@ graph TB
     %% Service -> AuditLogger
     GATT --> AL
     MSS --> AL
+    CRED --> AL
     RH --> AL
 ```
 
