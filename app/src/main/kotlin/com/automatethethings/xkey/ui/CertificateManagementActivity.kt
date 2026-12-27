@@ -899,7 +899,7 @@ class CertificateManagementActivity : AppCompatActivity() {
                 revokeCertificate(cert)
             }
             .setNegativeButton(getString(R.string.button_cancel), null)
-            .show()
+            .showCounted()
     }
 
     /**
@@ -947,7 +947,7 @@ class CertificateManagementActivity : AppCompatActivity() {
                 deleteCertificate(cert)
             }
             .setNegativeButton(getString(R.string.button_cancel), null)
-            .show()
+            .showCounted()
     }
 
     /**
@@ -1158,7 +1158,7 @@ class CertificateManagementActivity : AppCompatActivity() {
                 issueCertificate(profile, cn, org, validityDays, sansText)
             }
             .setNegativeButton(getString(R.string.button_cancel), null)
-            .show()
+            .showCounted()
     }
 
     private fun issueCertificate(
@@ -1175,7 +1175,7 @@ class CertificateManagementActivity : AppCompatActivity() {
                         .setTitle(getString(R.string.cert_ca_not_initialized_title))
                         .setMessage(getString(R.string.cert_ca_not_initialized_message))
                         .setPositiveButton(android.R.string.ok, null)
-                        .show()
+                        .showCounted()
                     return@launch
                 }
 

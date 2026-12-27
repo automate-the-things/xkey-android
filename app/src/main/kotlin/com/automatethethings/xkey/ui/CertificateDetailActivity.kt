@@ -911,7 +911,7 @@ class CertificateDetailActivity : AppCompatActivity() {
                 revokeCertificate(cert)
             }
             .setNegativeButton(getString(R.string.button_cancel), null)
-            .show()
+            .showCounted()
     }
 
     private fun revokeCertificate(cert: CertificateEntity) {
@@ -958,7 +958,7 @@ class CertificateDetailActivity : AppCompatActivity() {
                 deleteCertificate(cert)
             }
             .setNegativeButton(getString(R.string.button_cancel), null)
-            .show()
+            .showCounted()
     }
 
     private fun deleteCertificate(cert: CertificateEntity) {
