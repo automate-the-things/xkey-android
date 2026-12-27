@@ -399,6 +399,49 @@ class SessionAuthManagerTest {
     }
 
     @Test
+    fun `an approval that ran out stays run out under a longer length or none`() {
+        for (later in listOf(SessionLength.HOURS_8.seconds, null)) {
+            setUp()
+            manager.recordAuthentication("device-a")
+            now += HOUR_S * 1000L
+            assertTrue(manager.isBiometricRequired(session(HOUR_S), "device-a"))
+
+            assertTrue("$later", manager.isBiometricRequired(session(later), "device-a"))
+
+            manager.recordAuthentication("device-a")
+            assertFalse("a new approval counts", manager.isBiometricRequired(session(later), "device-a"))
+        }
+    }
+
+    @Test
+    fun `a change of the length drops the approvals that ran out with no request in between`() {
+        for (later in listOf(SessionLength.HOURS_8.seconds, null)) {
+            setUp()
+            manager.recordAuthentication("device-a")
+            now += HOUR_S * 1000L / 2
+            manager.recordAuthentication("device-b")
+            now += HOUR_S * 1000L / 2
+
+            manager.dropEndedSessions(session(HOUR_S))
+
+            assertTrue("device-a's hour is over: $later", manager.isBiometricRequired(session(later), "device-a"))
+            assertFalse("device-b's is not: $later", manager.isBiometricRequired(session(later), "device-b"))
+        }
+    }
+
+    @Test
+    fun `the length counts for a change of the settings in every mode, and none drops nothing`() {
+        manager.recordAuthentication("device-a")
+        now += HOUR_S * 1000L
+
+        manager.dropEndedSessions(session(null))
+        assertFalse(manager.isBiometricRequired(session(null), "device-a"))
+
+        manager.dropEndedSessions(session(HOUR_S).copy(authMode = BiometricAuthMode.PER_OPERATION))
+        assertTrue(manager.isBiometricRequired(session(null), "device-a"))
+    }
+
+    @Test
     fun `a length under the shortest offered one is the shortest, never no length`() {
         for (seconds in listOf(Int.MIN_VALUE, -1, 0, 299)) {
             setUp()

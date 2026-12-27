@@ -595,11 +595,13 @@ class RequestHandler private constructor(
      *
      * This should be called whenever the user changes their biometric preferences
      * in the settings UI. The new settings take effect immediately for subsequent
-     * operations.
+     * operations. A PER_SESSION approval that has run out under the settings
+     * so far stays run out under the new ones.
      *
      * @param settings The new biometric settings to apply.
      */
     fun updateSettings(settings: BiometricSettingsData) {
+        sessionAuthManager?.dropEndedSessions(currentSettings)
         currentSettings = settings
         Log.d(TAG, "Settings updated: uvPolicy=${settings.uvPolicy}, authMode=${settings.authMode}")
     }
