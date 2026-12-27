@@ -27,6 +27,7 @@ import java.nio.file.NoSuchFileException
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.time.Instant
+import java.util.Base64
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.coroutines.AbstractCoroutineContextElement
 import kotlin.coroutines.CoroutineContext
@@ -92,8 +93,14 @@ class VaultUnlockLimits(
 )
 
 /**
- * What may be told about an enrolled factor. The salt, the wrap and the key
- * challenge of its [VaultFactorRecord] are not among it.
+ * What may be told about an enrolled factor. The salt, the wrap and the nonce
+ * of its [VaultFactorRecord] are not among it.
+ *
+ * @property keyAlgorithm How a key factor's secret was sealed to its key, see [VaultKeySeal].
+ * @property keyChallenge What the holder of the private key derives the unlock
+ *   secret from, in base64; null for a factor without a key. Not a secret.
+ * @property keyCheck What that secret is compared with before it is sent, in
+ *   base64; null for a factor without a key. Not a secret.
  */
 data class VaultFactorInfo(
     val id: String,
@@ -102,6 +109,8 @@ data class VaultFactorInfo(
     val createdAt: Instant,
     val keyFingerprint: String?,
     val keyAlgorithm: String?,
+    val keyChallenge: String?,
+    val keyCheck: String?,
     val keyRef: VaultKeyRef?,
     val certificateSubject: String?
 ) {
@@ -112,6 +121,8 @@ data class VaultFactorInfo(
         createdAt = record.createdAt,
         keyFingerprint = record.key?.fingerprint,
         keyAlgorithm = record.key?.algorithm,
+        keyChallenge = record.key?.challenge?.let(Base64.getEncoder()::encodeToString),
+        keyCheck = record.key?.check?.let(Base64.getEncoder()::encodeToString),
         keyRef = record.key?.ref,
         certificateSubject = record.key?.certificateSubject
     )

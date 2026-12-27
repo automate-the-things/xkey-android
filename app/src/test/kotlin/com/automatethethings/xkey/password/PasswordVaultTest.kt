@@ -28,6 +28,7 @@ import java.time.Clock
 import java.time.Instant
 import java.time.ZoneId
 import java.time.ZoneOffset
+import java.util.Base64
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
@@ -147,20 +148,23 @@ class PasswordVaultTest {
     private fun keyEnrollment(pair: KeyPair, factor: String = "piv") =
         PasswordVaultCredential.Key(factor, null, null, pair.public.encoded, null, KEY_REF, "example key")
 
-    /** The desktop's side of a key factor: [pair] opens the challenge of the stored record that names it. */
-    private fun keyUnlock(pair: KeyPair): PasswordVaultCredential.Key {
-        val key = checkNotNull(records().mapNotNull { it.key }.single { it.fingerprint == fingerprintOf(pair) })
+    /** The desktop's side of a key factor: [pair] opens the challenge of [key], which is all it is told. */
+    private fun keyUnlock(pair: KeyPair, key: VaultFactorInfo = infoOf(pair)): PasswordVaultCredential.Key {
+        val challenge = Base64.getDecoder().decode(checkNotNull(key.keyChallenge))
         val z = ECDHBasicAgreement().run {
             init(PrivateKeyFactory.createKey(pair.private.encoded) as ECPrivateKeyParameters)
-            BigIntegers.asUnsignedByteArray(fieldSize, calculateAgreement(PublicKeyFactory.createKey(key.challenge)))
+            BigIntegers.asUnsignedByteArray(fieldSize, calculateAgreement(PublicKeyFactory.createKey(challenge)))
         }
-        val info = "xkms/staticpw/vault/v1/key-secret|ECDH-ES+HKDF-SHA256|${key.fingerprint}"
+        val info = "xkms/staticpw/vault/v1/key-secret|${key.keyAlgorithm}|${key.keyFingerprint}"
         val secret = HKDFBytesGenerator(SHA256Digest()).run {
             init(HKDFParameters(z, null, info.toByteArray()))
             ByteArray(32).also { generateBytes(it, 0, it.size) }
         }
-        return PasswordVaultCredential.Key("piv", key.fingerprint, secret)
+        return PasswordVaultCredential.Key(key.type, key.keyFingerprint, secret)
     }
+
+    private fun infoOf(pair: KeyPair) =
+        VaultFactorInfo(records().single { it.key?.fingerprint == fingerprintOf(pair) })
 
     private fun fingerprintOf(pair: KeyPair) = sha256Hex(pair.public.encoded)
 
@@ -327,6 +331,31 @@ class PasswordVaultTest {
     }
 
     @Test
+    fun `what a key factor's enrollment and the status tell is enough to unlock with it`() = runBlocking {
+        val (vault, _) = enrolled()
+        val pair = ecKey()
+
+        val enrolled = vault.enroll(keyEnrollment(pair)).factor
+
+        val stored = checkNotNull(records().last().key)
+        assertArrayEquals(stored.challenge, Base64.getDecoder().decode(enrolled.keyChallenge))
+        assertArrayEquals(stored.check, Base64.getDecoder().decode(enrolled.keyCheck))
+        for (told in listOf(enrolled, vault().status().factors.last())) {
+            assertEquals(enrolled, told)
+            val credential = keyUnlock(pair, told)
+            // How the desktop knows its secret is the right one before it sends it.
+            assertEquals(told.keyCheck, Base64.getEncoder().encodeToString(VaultKeySeal.check(checkNotNull(credential.secret))))
+            val session = vault()
+            session.unlock(credential)
+            assertArrayEquals(dekOf(vault), dekOf(session))
+        }
+        for (other in vault.status().factors.dropLast(1)) {
+            assertNull(other.type, other.keyChallenge)
+            assertNull(other.type, other.keyCheck)
+        }
+    }
+
+    @Test
     fun `a key is enrolled once`() = runBlocking {
         val (vault, _) = enrolled()
         val pair = ecKey()
@@ -435,7 +464,7 @@ class PasswordVaultTest {
     // --- Status ---
 
     @Test
-    fun `the status names the factors and shows no salt, wrap or challenge`() = runBlocking {
+    fun `the status names the factors and shows no salt, wrap or nonce`() = runBlocking {
         val (vault, _) = enrolled()
         val pair = ecKey()
         vault.enroll(keyEnrollment(pair))
@@ -449,6 +478,12 @@ class PasswordVaultTest {
         assertEquals(listOf(null, null, fingerprintOf(pair)), status.factors.map { it.keyFingerprint })
         val shown = VaultFactorInfo::class.java.declaredFields.map { it.type }
         assertFalse("raw bytes in $shown", ByteArray::class.java in shown)
+        for (record in records()) {
+            // The wrap starts with its nonce.
+            for (withheld in listOf(record.salt, record.wrappedDek, record.wrappedDek.copyOf(12))) {
+                assertFalse(record.type, Base64.getEncoder().encodeToString(withheld) in status.toString())
+            }
+        }
         assertTrue(vault.status().unlocked)
     }
 
