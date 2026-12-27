@@ -5,3 +5,7 @@
 # VaultKeyringTest, derived from the fixed inputs in the same file. The
 # literal was rewritten in a later commit.
 ee83faa8175590e23d7e768b49078b6c36bd639e:app/src/test/kotlin/com/automatethethings/xkey/password/VaultKeyringTest.kt:generic-api-key:459
+# Public test vectors, signed with test keys; they hold no secret.
+app/src/test/resources/enterprise-policy/jws-vector/accepted-composite.jws:jwt:1
+app/src/test/resources/enterprise-policy/jws-vector/refused-composite-ecdsa-part.jws:jwt:1
+app/src/test/resources/enterprise-policy/jws-vector/refused-composite-ml-dsa-part.jws:jwt:1
