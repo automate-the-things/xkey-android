@@ -1,6 +1,6 @@
 # Audit log architecture
 
-> **Status: REFERENCE** · Scope: how the `audit_logs` table is written, kept and shown · Last verified: 2026-12-23
+> **Status: REFERENCE** · Scope: how the `audit_logs` table is written, kept and shown · Last verified: 2026-12-27
 
 The `audit_logs` table is in the xKey Room database
 (`storage/XKeyDatabase.kt`, schema version 16). `MIGRATION_4_5` creates the
@@ -114,10 +114,14 @@ so a new type needs no migration.
 | `PASSWORD_SYNC_PERFORMED` | `AuditLogger.logPasswordSyncPerformed` | each `local.syncPasswords` (`RequestHandler.handleSyncPasswords`) and `remote.syncPasswords` (`RemoteSyncClient.syncPasswords`) | `direction`, `passwordCount` (sent to the peer), `added`, `updated`, `skipped`; never a password, site or user name |
 | `TRUST_STORE_SYNC_PERFORMED` | `AuditLogger.logTrustStoreSyncPerformed` | each `local.syncTrustStore` (`RequestHandler.handleSyncTrustStore`) and `remote.syncTrustStore` (`RemoteSyncClient.syncTrustStore`) | `direction`, `certificateCount` (sent to the peer), `added`, `skipped` |
 
+The count of an inbound sync is the number of items returned to the desktop.
+The count of an outbound sync is the number the desktop added or updated, not
+the number offered.
+
 A failed sync, a locked password vault included, records one entry with
 `success = false` and `error_message` set, and zero merge counts. Its count is
-0 when nothing reached the peer; an outbound sync whose local merge fails after
-the desktop answered keeps the count the desktop acknowledged. A sync the
+0, except that an outbound sync whose local merge fails after the desktop
+answered keeps the count the desktop acknowledged. A sync the
 enterprise policy forbids records one `POLICY_DENIED` entry and no sync entry.
 An OATH credential whose merge conflicts records its own failed
 `OATH_SYNC_PERFORMED` entry (`AuditLogger.logOathSyncConflict`) with the
@@ -264,8 +268,8 @@ details hold the number deleted (`deleted`) and, for Delete older, the cutoff
 (`olderThan`). The screen shows the number deleted after Delete older only.
 When the transaction fails, the screen says that nothing was deleted.
 The prompt step (`AuditLogActivity.deleteConfirmation`) is swappable so
-instrumented tests (`AuditLogMenuTest`, `AuditLogFlowTest`) can confirm or
-refuse it.
+tests (`AuditLogMenuTest`, instrumented, and `PasswordAuditWriteFailureTest`,
+JVM) can replace it.
 
 ### Tests
 
