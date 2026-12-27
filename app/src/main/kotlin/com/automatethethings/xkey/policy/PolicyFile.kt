@@ -39,6 +39,9 @@ class PolicyFile private constructor(
         /** The one `typ` of a policy file, compared as exact characters. */
         const val TYP = "xkey-policy+jws"
 
+        /** The only accepted signature algorithm: ECDSA on P-256 with SHA-256. */
+        const val ALG_ES256 = "ES256"
+
         /** The largest accepted file in bytes, a line break at its end included. */
         const val MAX_BYTES = 65536
 
