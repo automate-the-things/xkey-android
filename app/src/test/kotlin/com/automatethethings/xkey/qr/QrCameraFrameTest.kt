@@ -16,6 +16,7 @@ package com.automatethethings.xkey.qr
 
 import androidx.camera.core.ImageProxy
 import com.automatethethings.xkey.testing.ReleaseMocks
+import com.google.zxing.qrcode.encoder.StructuredAppendWriter
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.verify
@@ -86,7 +87,22 @@ class QrCameraFrameTest {
     fun `a found code is delivered on the executor and the frame closed`() {
         val text = "https://example.com/camera"
 
-        assertDelivers("codes [$text]", proxyOf(DrawnQrFrame.of(DrawnQrFrame.modulesOf(text))))
+        assertDelivers("codes ${listOf(DecodedQrCode(text))}", proxyOf(DrawnQrFrame.of(DrawnQrFrame.modulesOf(text))))
+    }
+
+    @Test
+    fun `a code of a set is delivered with its position count and parity`() {
+        val places = listOf(
+            DecodedQrCode.PlaceInSet(position = 0, count = 2, parity = 0),
+            DecodedQrCode.PlaceInSet(position = 2, count = 5, parity = 0x5A),
+            DecodedQrCode.PlaceInSet(position = 15, count = 16, parity = 0xFF)
+        )
+        places.forEach { place ->
+            val modules = StructuredAppendWriter.modulesOf("a part", place.position, place.count, place.parity)
+
+            assertDelivers("codes ${listOf(DecodedQrCode("a part", place))}", proxyOf(DrawnQrFrame.of(modules)))
+            delivered.clear()
+        }
     }
 
     @Test
