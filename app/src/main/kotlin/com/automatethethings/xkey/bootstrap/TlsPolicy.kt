@@ -37,7 +37,9 @@ import javax.net.ssl.SSLPeerUnverifiedException
  *
  * Plain `http://` URLs are unchanged by this policy: [CONNECTION_SPECS] keeps
  * [ConnectionSpec.CLEARTEXT], OkHttp's default, so whether cleartext is allowed
- * is still decided by the platform's network security policy.
+ * is still decided by the platform's network security policy. A client a caller
+ * supplies is held to TLS 1.3 as well ([narrowedToTls13]), and keeps its own
+ * choice about cleartext.
  */
 internal object TlsPolicy {
 
@@ -63,11 +65,24 @@ internal object TlsPolicy {
         .tlsVersions(TlsVersion.TLS_1_3)
         .build()
 
-    /** The connection specs every OkHttp client sets: TLS 1.3 only, plus cleartext. */
+    /** The connection specs every default OkHttp client sets: TLS 1.3 only, plus cleartext. */
     val CONNECTION_SPECS: List<ConnectionSpec> = listOf(TLS_1_3_ONLY, ConnectionSpec.CLEARTEXT)
 
     /** Restricts this builder's TLS connections to TLS 1.3. */
     fun OkHttpClient.Builder.tls13Only(): OkHttpClient.Builder = connectionSpecs(CONNECTION_SPECS)
+
+    /**
+     * This client, which a caller supplied, with its TLS connections restricted
+     * to TLS 1.3. [TLS_1_3_ONLY] takes the place of its TLS specs, and cleartext
+     * stays allowed only if the client allowed it: an HTTPS-only client remains
+     * HTTPS-only, a cleartext-only one opens no TLS connection. Everything else
+     * (trust manager, timeouts, interceptors) is kept.
+     */
+    fun OkHttpClient.narrowedToTls13(): OkHttpClient {
+        val (tls, cleartext) = connectionSpecs.partition { it.isTls }
+        val narrowed = if (tls.isEmpty()) cleartext else listOf(TLS_1_3_ONLY) + cleartext
+        return newBuilder().connectionSpecs(narrowed).build()
+    }
 
     /**
      * [message], with the reason added when [failure] or one of its causes is a
