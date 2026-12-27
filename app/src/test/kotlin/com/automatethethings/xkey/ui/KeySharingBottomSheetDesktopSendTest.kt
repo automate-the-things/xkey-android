@@ -27,6 +27,9 @@ import androidx.fragment.app.FragmentActivity
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 import com.automatethethings.xkey.R
+import com.automatethethings.xkey.audit.AuditLogEntity
+import com.automatethethings.xkey.audit.AuditLogger
+import com.automatethethings.xkey.audit.AuditOperationType
 import com.automatethethings.xkey.ble.XKeyGattService
 import com.automatethethings.xkey.crypto.KeystoreManager
 import com.automatethethings.xkey.crypto.SoftwareKey
@@ -263,6 +266,27 @@ class KeySharingBottomSheetDesktopSendTest {
         button(sheet).performClick()
         waitForStatus(sheet, app.getString(R.string.sharing_desktop_declined))
         assertTrue(button(sheet).isEnabled)
+    }
+
+    @Test
+    fun `a key sent from the sheet writes one export entry for the desktop`() {
+        val logged = mutableListOf<AuditLogEntity>()
+        mockkObject(AuditLogger)
+        every { AuditLogger.isInitialized() } returns true
+        every { AuditLogger["log"](any<AuditLogEntity>()) } answers {
+            logged += firstArg<AuditLogEntity>()
+            Unit
+        }
+        sender.succeedWith("""{"accepted":true,"import_id":"shared-k","backend":"software"}""")
+        val sheet = openReady()
+        assertTrue("nothing is exported before the send", logged.isEmpty())
+        button(sheet).performClick()
+        waitForStatus(sheet, app.getString(R.string.sharing_desktop_sent, "shared-k"))
+
+        assertEquals(listOf(AuditOperationType.KEY_EXPORTED), logged.map { it.operationType })
+        assertEquals(KEY_ID, logged.single().keyId)
+        assertEquals(PEER, logged.single().deviceId)
+        assertTrue(logged.single().success)
     }
 
     @Test
