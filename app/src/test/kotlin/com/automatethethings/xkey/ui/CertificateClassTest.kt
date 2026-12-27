@@ -113,8 +113,9 @@ class CertificateClassTest : LoadFailureTestBase() {
         return open(CertificateManagementActivity::class.java).also { awaitText(it, ROW) }
     }
 
+    /** Leaves the screen and comes back; `restart()` also starts it, and `start()` alone would make the next stop a no-op. */
     private fun startAgain(controller: ActivityController<*>) {
-        controller.pause().stop().start().resume()
+        controller.pause().stop().restart().resume()
     }
 
     /** Opens the issue dialog by its button and returns a reader of its texts. */
