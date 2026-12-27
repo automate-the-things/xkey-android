@@ -602,15 +602,7 @@ class BiometricSettingsPolicyTest {
         userChooses(session(3600))
         policy.value = EffectivePolicy.Unreadable
         // Another write stores a shorter length just before each edit starts.
-        val overtaken = object : DataStore<Preferences> {
-            override val data = dataStore.data
-
-            override suspend fun updateData(transform: suspend (Preferences) -> Preferences): Preferences {
-                dataStore.edit { it[intPreferencesKey("session_length_seconds")] = 300 }
-                return dataStore.updateData(transform)
-            }
-        }
-        val late = BiometricSettingsRepository(overtaken, policy)
+        val late = overtakenBy { dataStore.edit { it[intPreferencesKey("session_length_seconds")] = 300 } }
 
         try {
             late.updateSessionLength(SessionLength.MINUTES_30)
@@ -623,4 +615,102 @@ class BiometricSettingsPolicyTest {
         assertEquals(1, inserted.size)
         assertDenied(inserted[0], "sessionLengthSeconds", "phone_auth_time_window_max")
     }
+
+    // --- A policy that arrives while a write is queued ----------------------------
+
+    /** A repository on the same store whose every write waits until [event] has happened. */
+    private fun overtakenBy(event: suspend () -> Unit) = BiometricSettingsRepository(
+        object : DataStore<Preferences> {
+            override val data = dataStore.data
+
+            override suspend fun updateData(transform: suspend (Preferences) -> Preferences): Preferences {
+                event()
+                return dataStore.updateData(transform)
+            }
+        },
+        policy
+    )
+
+    /**
+     * [write] was asked for with no policy in force, and [arriving] took
+     * effect before its edit ran: it is refused as one asked for later is.
+     */
+    private fun assertRefusedWhenQueued(
+        arriving: EffectivePolicy,
+        field: String,
+        operation: String,
+        write: suspend (BiometricSettingsRepository) -> Unit
+    ) {
+        policy.value = EffectivePolicy.None
+        userChooses(session(900))
+        val queued = overtakenBy { policy.value = arriving }
+        assertRefused(field, operation) { write(queued) }
+    }
+
+    @Test
+    fun `a limit that arrives while a bulk write is queued refuses it`() {
+        for (arriving in listOf(cap(Duration.ofHours(1)), EffectivePolicy.Unreadable)) {
+            assertRefusedWhenQueued(arriving, "phone_auth_time_window_max", "sessionLengthSeconds") {
+                it.updateSettings(others(28_800))
+            }
+        }
+    }
+
+    @Test
+    fun `a limit that arrives while a session length is queued refuses it`() {
+        for (arriving in listOf(cap(Duration.ofHours(1)), EffectivePolicy.Unreadable)) {
+            assertRefusedWhenQueued(arriving, "phone_auth_time_window_max", "sessionLengthSeconds") {
+                it.updateSessionLength(null)
+            }
+        }
+    }
+
+    @Test
+    fun `a limit that arrives while a time window is queued refuses it`() {
+        for (arriving in listOf(cap(Duration.ofMinutes(2)), EffectivePolicy.Unreadable)) {
+            assertRefusedWhenQueued(arriving, "phone_auth_time_window_max", "timeWindowSeconds") {
+                it.updateTimeWindow(AuthTimeWindow.MINUTES_10)
+            }
+        }
+    }
+
+    @Test
+    fun `a policy that arrives while turning verification off is queued refuses it`() {
+        for (arriving in listOf(applied(PhonePolicy(fido2AlwaysUv = true)), EffectivePolicy.Unreadable)) {
+            assertRefusedWhenQueued(arriving, "fido2_always_uv", "userVerificationPolicy") {
+                it.updateUserVerificationPolicy(UserVerificationPolicy.DISABLED)
+            }
+        }
+    }
+
+    @Test
+    fun `a policy that arrives while an attestation policy is queued refuses it`() {
+        val always = applied(PhonePolicy(phoneAttestationBiometricPolicy = "always"))
+        for (arriving in listOf(always, EffectivePolicy.Unreadable)) {
+            assertRefusedWhenQueued(arriving, "phone_attestation_biometric_policy", "attestationBiometricPolicy") {
+                it.updateAttestationBiometricPolicy(AttestationBiometricPolicy.NEVER)
+            }
+        }
+    }
+
+    @Test
+    fun `an unreadable policy compares a time window with the one stored when it writes`() {
+        userChooses(window(BiometricAuthMode.TIME_WINDOW, 600))
+        policy.value = EffectivePolicy.Unreadable
+        val late = overtakenBy { dataStore.edit { it[intPreferencesKey("time_window_seconds")] = 60 } }
+
+        try {
+            runBlocking { late.updateTimeWindow(AuthTimeWindow.MINUTES_5) }
+            fail("expected PolicyLockedException")
+        } catch (e: PolicyLockedException) {
+            assertEquals("phone_auth_time_window_max", e.policyField)
+        }
+
+        assertEquals(60, storedInt("time_window_seconds"))
+        assertEquals(1, inserted.size)
+        assertDenied(inserted[0], "timeWindowSeconds", "phone_auth_time_window_max")
+    }
+
+    // --- Clearing -------------------------------------------------------------------
+
 }
