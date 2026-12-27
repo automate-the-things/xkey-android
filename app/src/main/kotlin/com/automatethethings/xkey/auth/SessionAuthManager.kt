@@ -138,18 +138,24 @@ class SessionAuthManager(
     }
 
     /**
-     * Drops every PER_SESSION approval whose length under [settings] is over.
+     * Drops every PER_SESSION approval that is not valid under [settings].
      *
      * Called with the settings in force until now, just before others replace
      * them. The rule: a length set later counts for the approvals that are
      * still valid at the change, measured from the same verification, and
      * never for one that has run out, whether or not a request asked in
-     * between. The length counts in every mode, so a mode chosen for a while
-     * does not bring an approval back either.
+     * between. While another mode is in force, or verification is off, no
+     * session approval is valid, so none lasts through such a time.
      *
      * @param settings The settings in force until now.
      */
     fun dropEndedSessions(settings: BiometricSettingsData) {
+        val inSession = settings.uvPolicy == UserVerificationPolicy.REQUIRED &&
+            settings.authMode == BiometricAuthMode.PER_SESSION
+        if (!inSession) {
+            synchronized(authenticatedSessions) { authenticatedSessions.clear() }
+            return
+        }
         val length = settings.effectiveSessionLengthSeconds ?: return
         synchronized(authenticatedSessions) {
             authenticatedSessions.values.removeAll { approvedAt -> hasExpired(approvedAt, length) }

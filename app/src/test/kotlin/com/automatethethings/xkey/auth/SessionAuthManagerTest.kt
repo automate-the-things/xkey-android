@@ -430,15 +430,29 @@ class SessionAuthManagerTest {
     }
 
     @Test
-    fun `the length counts for a change of the settings in every mode, and none drops nothing`() {
+    fun `a change from no length keeps an approval`() {
         manager.recordAuthentication("device-a")
         now += HOUR_S * 1000L
 
         manager.dropEndedSessions(session(null))
-        assertFalse(manager.isBiometricRequired(session(null), "device-a"))
 
-        manager.dropEndedSessions(session(HOUR_S).copy(authMode = BiometricAuthMode.PER_OPERATION))
-        assertTrue(manager.isBiometricRequired(session(null), "device-a"))
+        assertFalse(manager.isBiometricRequired(session(null), "device-a"))
+    }
+
+    @Test
+    fun `an approval does not come back after a time without session approvals`() {
+        for (between in listOf(
+            session(null).copy(authMode = BiometricAuthMode.PER_OPERATION),
+            session(null).copy(authMode = BiometricAuthMode.TIME_WINDOW),
+            session(null).copy(uvPolicy = UserVerificationPolicy.DISABLED),
+        )) {
+            setUp()
+            manager.recordAuthentication("device-a")
+
+            manager.dropEndedSessions(between)
+
+            assertTrue("$between", manager.isBiometricRequired(session(null), "device-a"))
+        }
     }
 
     @Test

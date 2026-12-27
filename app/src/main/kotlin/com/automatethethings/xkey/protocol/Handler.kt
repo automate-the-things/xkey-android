@@ -333,7 +333,7 @@ class RequestHandler private constructor(
         private const val METHOD_PING = "ping"
         private const val METHOD_LIST_KEYS = "listKeys"
 
-        // Default session duration for PER_SESSION mode (5 minutes)
+        // Longest use window of a key made in PER_SESSION mode (5 minutes)
         private const val DEFAULT_SESSION_DURATION_SECONDS = 300
 
         /** Android Key Attestation extension OID. */
@@ -1044,7 +1044,7 @@ class RequestHandler private constructor(
      * - UV DISABLED: Key does not require authentication (authDurationSeconds = -1)
      * - PER_OPERATION: Require authentication for every use (authDurationSeconds = 0)
      * - TIME_WINDOW: Use configured time window duration
-     * - PER_SESSION: Use default session duration (5 minutes)
+     * - PER_SESSION: Use 5 minutes, or the session length when that is shorter
      */
     private suspend fun handleGenerateKey(request: Request): Response = withContext(Dispatchers.Main) {
         val params = request.params
@@ -1676,7 +1676,10 @@ class RequestHandler private constructor(
                 when (settings.authMode) {
                     BiometricAuthMode.PER_OPERATION -> 0
                     BiometricAuthMode.TIME_WINDOW -> settings.effectiveTimeWindowSeconds
-                    BiometricAuthMode.PER_SESSION -> DEFAULT_SESSION_DURATION_SECONDS
+                    BiometricAuthMode.PER_SESSION -> minOf(
+                        DEFAULT_SESSION_DURATION_SECONDS,
+                        settings.effectiveSessionLengthSeconds ?: DEFAULT_SESSION_DURATION_SECONDS
+                    )
                 }
             }
         }

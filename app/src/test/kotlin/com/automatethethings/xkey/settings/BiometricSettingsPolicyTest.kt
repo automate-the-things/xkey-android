@@ -278,12 +278,19 @@ class BiometricSettingsPolicyTest {
     }
 
     @Test
-    fun `a cap under the session length turns a session into a capped window`() = runBlocking {
-        userChooses(window(BiometricAuthMode.PER_SESSION, 600))
-        policy.value = cap(Duration.ofSeconds(90))
+    fun `a cap under five minutes is the length of a session`() = runBlocking {
+        for ((seconds, chosen) in listOf(90 to null, 90 to 300, 30 to 3600, 299 to 28_800)) {
+            policy.value = EffectivePolicy.None
+            userChooses(session(chosen))
+            policy.value = cap(Duration.ofSeconds(seconds.toLong()))
 
-        assertEquals(window(BiometricAuthMode.TIME_WINDOW, 90), repository.getSettings())
-        assertEquals("PER_SESSION", storedString("auth_mode"))
+            val inForce = repository.getSettings()
+            assertEquals("$seconds s", BiometricAuthMode.PER_SESSION, inForce.authMode)
+            assertEquals("$seconds s", seconds, inForce.effectiveSessionLengthSeconds)
+            assertEquals("the window is not touched", 120, inForce.timeWindowSeconds)
+            assertEquals("PER_SESSION", storedString("auth_mode"))
+            assertEquals("the stored choice is kept", chosen, storedInt("session_length_seconds"))
+        }
     }
 
     @Test

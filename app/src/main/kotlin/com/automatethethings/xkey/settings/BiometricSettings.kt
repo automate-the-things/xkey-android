@@ -219,9 +219,8 @@ public enum class AuthTimeWindow(public val seconds: Int) {
  * The lengths offered for one [BiometricAuthMode.PER_SESSION] approval.
  *
  * No length at all, null in [BiometricSettingsData.sessionLengthSeconds],
- * means the approval ends only when the desktop disconnects. The shortest
- * length is the window a key made in this mode gets, so a session is never
- * shorter than its keys' window.
+ * means the approval ends only when the desktop disconnects. An enterprise
+ * limit can make a session shorter than any of these.
  *
  * @property seconds The length in seconds.
  */
@@ -309,7 +308,14 @@ public data class BiometricSettingsData(
      * from the user verification, or null for "until the desktop
      * disconnects". The disconnect ends the approval in either case.
      */
-    val sessionLengthSeconds: Int? = null
+    val sessionLengthSeconds: Int? = null,
+    /**
+     * The enterprise limit on a session in seconds, set when it is shorter
+     * than [SessionLength.MINUTES_5], else null. Only the policy sets it, on
+     * the settings [BiometricSettingsRepository.settingsFlow] reports; it is
+     * never stored.
+     */
+    val sessionLimitSeconds: Int? = null
 ) {
     /**
      * Indicates whether biometric authentication is enabled.
@@ -327,14 +333,19 @@ public data class BiometricSettingsData(
         get() = AuthTimeWindow.clampSeconds(timeWindowSeconds)
 
     /**
-     * The session length in seconds, at least [SessionLength.MINUTES_5], or
-     * null for "until the desktop disconnects"; read this, never
-     * [sessionLengthSeconds]. It has no upper bound of its own: a stored
-     * length is clamped to [SessionLength.HOURS_8] when it is read, and an
-     * enterprise limit past that is a session's length when the user chose none.
+     * The session length in seconds, or null for "until the desktop
+     * disconnects"; read this, never [sessionLengthSeconds]. A chosen length
+     * counts as at least [SessionLength.MINUTES_5]; only [sessionLimitSeconds]
+     * makes it shorter. It has no upper bound of its own: a stored length is
+     * clamped to [SessionLength.HOURS_8] when it is read, and an enterprise
+     * limit past that is a session's length when the user chose none.
      */
     val effectiveSessionLengthSeconds: Int?
-        get() = sessionLengthSeconds?.coerceAtLeast(SessionLength.MINUTES_5.seconds)
+        get() {
+            val chosen = sessionLengthSeconds?.coerceAtLeast(SessionLength.MINUTES_5.seconds)
+            val limit = sessionLimitSeconds ?: return chosen
+            return minOf(chosen ?: limit, limit)
+        }
 
     /**
      * Get the [AuthTimeWindow] enum value matching [timeWindowSeconds].
@@ -757,13 +768,6 @@ public class BiometricSettingsRepository internal constructor(
         const val FIELD_ATTESTATION_BIOMETRIC = "phone_attestation_biometric_policy"
 
         /**
-         * Handler's auth duration for [BiometricAuthMode.PER_SESSION]
-         * (`Handler.DEFAULT_SESSION_DURATION_SECONDS`): a time-window cap
-         * below it turns a session into a capped time window.
-         */
-        const val SESSION_DURATION_SECONDS = 300
-
-        /**
          * [settings] as the enterprise [policy] lets the phone use them.
          *
          * - `fido2_always_uv = true` forces [UserVerificationPolicy.REQUIRED].
@@ -771,9 +775,8 @@ public class BiometricSettingsRepository internal constructor(
          *   when verification is required: a [BiometricAuthMode.TIME_WINDOW]
          *   window is cut to the cap; a [BiometricAuthMode.PER_SESSION] approval
          *   lasts no longer than the cap, which is its length when the user
-         *   chose none, and under a cap below [SESSION_DURATION_SECONDS] it
-         *   becomes a time window of the cap; a cap under the shortest window
-         *   ([AuthTimeWindow.SECONDS_30]) makes it
+         *   chose none; a cap under the shortest window
+         *   ([AuthTimeWindow.SECONDS_30]) makes either mode
          *   [BiometricAuthMode.PER_OPERATION].
          * - `phone_attestation_biometric_policy` sets the attestation policy
          *   (see [attestationBiometricPolicyOf]).
@@ -814,8 +817,7 @@ public class BiometricSettingsRepository internal constructor(
                         settings.copy(authMode = BiometricAuthMode.PER_OPERATION)
                     settings.authMode == BiometricAuthMode.TIME_WINDOW ->
                         settings.copy(timeWindowSeconds = minOf(settings.timeWindowSeconds, cap))
-                    cap < SESSION_DURATION_SECONDS ->
-                        settings.copy(authMode = BiometricAuthMode.TIME_WINDOW, timeWindowSeconds = cap)
+                    cap < SessionLength.MINUTES_5.seconds -> settings.copy(sessionLimitSeconds = cap)
                     else -> settings.copy(sessionLengthSeconds = minOf(settings.sessionLengthSeconds ?: cap, cap))
                 }
             }

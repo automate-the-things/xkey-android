@@ -20,6 +20,14 @@ import android.content.Context
 import android.os.Looper
 import android.util.Log
 import androidx.biometric.BiometricManager
+import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.stringPreferencesKey
+import com.automatethethings.xkey.enterprise.EffectivePolicy
+import com.automatethethings.xkey.policy.PhonePolicy
+import com.automatethethings.xkey.settings.BiometricSettingsRepository
+import java.time.Duration
+import kotlinx.coroutines.flow.flowOf
 import com.automatethethings.xkey.auth.BiometricActivityLauncher
 import com.automatethethings.xkey.auth.SessionAuthManager
 import com.automatethethings.xkey.crypto.KeystoreManager
@@ -288,6 +296,50 @@ class PerOperationKeyGenerationTest {
             sign("test:$later")
             assertPrompts(2 * (changes + 1))
         }
+    }
+
+    @Test
+    fun `under a limit below five minutes a reconnect asks again and the limit ends the session`() = runTest {
+        handler.updateSettings(limited(90))
+        sign("test:first")
+        assertPrompts(1)
+
+        now += 1_000
+        sign("test:reconnected")
+        assertPrompts(2)
+
+        now += 89_999
+        sign("test:reconnected")
+        assertPrompts(2)
+        now += 1
+        sign("test:reconnected")
+        assertPrompts(3)
+    }
+
+    @Test
+    fun `a key made in a session gets a use window within the limit`() = runTest {
+        for ((settings, window) in listOf(
+            limited(90) to 90,
+            limited(299) to 299,
+            perSession(null) to 300,
+            perSession(HOUR_S) to 300,
+        )) {
+            handler.updateSettings(settings)
+            val id = "ec-$window-${settings.sessionLengthSeconds}"
+            val made = generate("""{"keyId":"$id","algorithm":${CoseAlgorithms.ES256},"keyType":"signing"}""")
+
+            assertFalse(made.toString(), made.has("error"))
+            coVerify(exactly = 1) { keystore.generateKeyForAlgorithm(id, any(), window, any(), any()) }
+        }
+    }
+
+    /** The settings that a stored "Per session" gives under a limit of [seconds]. */
+    private suspend fun limited(seconds: Long): BiometricSettingsData {
+        val policy = mockk<EffectivePolicy.Applied>(relaxed = true)
+        every { policy.policy.phone } returns PhonePolicy(phoneAuthTimeWindowMax = Duration.ofSeconds(seconds))
+        val store = PreferenceDataStoreFactory.create { tmp.root.resolve("limit-$seconds.preferences_pb") }
+        store.edit { it[stringPreferencesKey("auth_mode")] = BiometricAuthMode.PER_SESSION.name }
+        return BiometricSettingsRepository(store, flowOf(policy)).getSettings()
     }
 
     private fun perSession(seconds: Int?) =

@@ -216,6 +216,24 @@ class SessionLengthSettingUiTest {
     }
 
     @Test
+    fun aLimitOfSecondsIsShownAsTheLength() = assertLimitIsTheLength("90s", "90 seconds")
+
+    @Test
+    fun aLimitOfTwoMinutesIsShownAsTheLength() = assertLimitIsTheLength("2m", "2 minutes")
+
+    private fun assertLimitIsTheLength(limit: String, entry: String) {
+        storeSession(3600)
+        storeLimit(limit)
+        onSettings { activity ->
+            assertTrue("the list is shown", isShown(activity))
+            assertEquals(listOf(entry) + offered, entries(list(activity)))
+            assertEquals(entry, list(activity).selectedItem)
+        }
+        removePolicy()
+        assertEquals("the user's own choice is not rewritten", 3600, storedLength())
+    }
+
+    @Test
     fun aChoiceIsStored() {
         storeSession(null)
         onSettings { activity ->
