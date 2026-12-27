@@ -60,7 +60,7 @@ failure is logged and the image area stays empty.
 | `verificationOverlay` | Panel at the bottom, background `primary` at 80% alpha, set in code |
 | `textVerificationTitle` | "Verified Media", then "Signers (N)" once signatures are found. When a signer could not be checked and none failed: "The signatures could not be checked because the stored contacts or keys could not be read." |
 | `signerListContainer` | One row per signer, built in code |
-| `textNoSignatures` | "No signatures found in this file" |
+| `textNoSignatures` | "No signatures found in this file", or "The signatures of this file could not be checked" when a read failed |
 
 ## Signer rows
 
