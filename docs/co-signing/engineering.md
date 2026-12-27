@@ -117,6 +117,10 @@ in [file operations](../file-operations/architecture.md):
 3. With a public key, the signature is checked: verified or failed. With
    none, the signer is unknown.
 
+Both screens read the contacts and local keys before they call `verify`. When
+that read fails and the content hash matches, the entry is shown as "Could not
+be checked", not as failed or unknown.
+
 ## Audit events
 
 | Call | When |

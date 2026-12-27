@@ -77,8 +77,9 @@ Things that follow from the code:
 - The witness signs the hash from the QR. It does not see the photo, so it
   vouches for whatever hash the owner shows.
 - The witness approves in a confirmation dialog. A key that needs user
-  authentication then also shows an authentication prompt; for any other key
-  the dialog is the only approval.
+  authentication for every use then also shows an authentication prompt, and
+  so does a key with an authentication time window that has run out. For any
+  other key, or inside an open window, the dialog is the only approval.
 - Both sections offer non-system keys of type `signing`, `fido2`, `tls` or
   `ssh` whose algorithm `SignatureVerifier` can check: ES256, ES384, ES512,
   RS256, RS384 and RS512. EdDSA and ML-DSA keys are not offered.
