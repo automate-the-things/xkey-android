@@ -6859,7 +6859,7 @@ class RequestHandler private constructor(
      * (`protocol_piv.go`); older Android callers send `slotId`.
      */
     private fun JSONObject.pivSlotId(): String =
-        optString("slot").ifEmpty { optString("slotId") }
+        getStringOrNull("slot").orEmpty().ifEmpty { getStringOrNull("slotId").orEmpty() }
 
     /**
      * Reads a PIV algorithm, accepting go-xkms spellings ("ECDSA-P256",
@@ -6925,7 +6925,7 @@ class RequestHandler private constructor(
         val pkm = pivKeyManager ?: return Response.error(request.id, ErrorCodes.FEATURE_UNAVAILABLE, "PIV support is not available on this transport")
         val params = request.params ?: return Response.error(request.id, ErrorCodes.INVALID_PARAMS, "Missing params")
         val slotId = params.pivSlotId()
-        val algorithmName = params.optString("algorithm", "ES256")
+        val algorithmName = params.getStringOrNull("algorithm") ?: "ES256"
         val slot = PivSlot.fromHexId(slotId) ?: return Response.error(request.id, ErrorCodes.PIV_INVALID_SLOT, "Invalid slot: $slotId")
         val algorithm = pivAlgorithmOf(algorithmName)
             ?: return Response.error(request.id, ErrorCodes.INVALID_ALGORITHM, "Invalid algorithm: $algorithmName")
@@ -6992,7 +6992,7 @@ class RequestHandler private constructor(
         val pkm = pivKeyManager ?: return Response.error(request.id, ErrorCodes.FEATURE_UNAVAILABLE, "PIV support is not available on this transport")
         val params = request.params ?: return Response.error(request.id, ErrorCodes.INVALID_PARAMS, "Missing params")
         val slotId = params.pivSlotId()
-        val certBase64 = params.optString("certificate_der").ifEmpty { params.optString("certificate") }
+        val certBase64 = params.getStringOrNull("certificate_der").orEmpty().ifEmpty { params.getStringOrNull("certificate").orEmpty() }
         val slot = PivSlot.fromHexId(slotId) ?: return Response.error(request.id, ErrorCodes.PIV_INVALID_SLOT, "Invalid slot: $slotId")
         if (certBase64.isEmpty()) return Response.error(request.id, ErrorCodes.INVALID_PARAMS, "Certificate is required")
         val certDer = try {
@@ -7016,10 +7016,10 @@ class RequestHandler private constructor(
         val pkm = pivKeyManager ?: return Response.error(request.id, ErrorCodes.FEATURE_UNAVAILABLE, "PIV support is not available on this transport")
         val params = request.params ?: return Response.error(request.id, ErrorCodes.INVALID_PARAMS, "Missing params")
         val slotId = params.pivSlotId()
-        val dataBase64 = params.optString("data", "")
+        val dataBase64 = params.getStringOrNull("data").orEmpty()
         // No algorithm means the slot's own; the manager falls back to ES256
         // only for a slot whose row records none.
-        val algorithmName = params.optString("algorithm", "")
+        val algorithmName = params.getStringOrNull("algorithm").orEmpty()
         val slot = PivSlot.fromHexId(slotId) ?: return Response.error(request.id, ErrorCodes.PIV_INVALID_SLOT, "Invalid slot: $slotId")
         if (dataBase64.isEmpty()) return Response.error(request.id, ErrorCodes.INVALID_PARAMS, "Data is required")
         val algorithm = if (algorithmName.isBlank()) {
