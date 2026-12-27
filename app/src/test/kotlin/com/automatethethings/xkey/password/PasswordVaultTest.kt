@@ -177,6 +177,8 @@ class PasswordVaultTest {
     private fun records(desktop: ByteArray = DESKTOP): List<VaultFactorRecord> =
         runBlocking { VaultKeyring(root, PasswordVault.TENANT, sha256Hex(desktop)).list() }
 
+    private fun isStored(id: String) = File(directoryOf(), "$id.json").exists()
+
     private fun types() = records().map { it.type }
 
     private suspend fun counter(desktop: ByteArray = DESKTOP) = attempts.read(sha256Hex(desktop))
@@ -587,7 +589,7 @@ class PasswordVaultTest {
     }
 
     @Test
-    fun `a rotation whose removal only could not be synced stands`() = runBlocking {
+    fun `a rotation whose removal is synced at the second try stands`() = runBlocking {
         val (vault, _) = enrolled()
         val old = vault.status().factors.last()
         var syncs = 0
@@ -598,6 +600,78 @@ class PasswordVaultTest {
 
         assertEquals(listOf("recovery", "passphrase"), types())
         assertEquals(new.id, records().last().id)
+        assertEquals("the removal is synced again", 2, syncs)
+        vault().unlock(passphrase(2))
+    }
+
+    @Test
+    fun `a recovery whose removal is synced at the third try stands`() = runBlocking {
+        val (_, code) = enrolled()
+        val used = records().first()
+        var failures = 0
+        onSync = { if (!isStored(used.id) && failures < 2) throw IOException("no sync ${++failures}") }
+
+        assertNotNull(vault().recover(code, passphrase(2)).recoveryCode)
+
+        assertEquals(2, failures)
+        assertFalse(isStored(used.id))
+        refused<VaultCredentialRejectedException> { vault().recover(code, passphrase(3)) }
+        Unit
+    }
+
+    @Test
+    fun `a removal that cannot be synced fails the call, and the old credential stays the only one`() = runBlocking {
+        val (vault, code) = enrolled()
+        val (recovery, factor) = records().map { it.id }
+        val session = vault()
+        val calls = mapOf<String, suspend () -> Unit>(
+            factor to { vault.rotate(factor, passphrase(2)) },
+            recovery to { session.recover(code, passphrase(2)) }
+        )
+
+        for ((old, call) in calls) {
+            onSync = { if (!isStored(old)) throw IOException("no sync") }
+            refused<IOException> { call() }
+            onSync = {}
+
+            assertEquals(listOf(recovery, factor), records().map { it.id })
+            refused<VaultCredentialRejectedException> { vault().unlock(passphrase(2)) }
+            vault().unlock(passphrase(1))
+        }
+        assertTrue(session.isLocked())
+        assertNotNull(vault().recover(code, passphrase(3)).recoveryCode)
+    }
+
+    @Test
+    fun `a factor whose removal cannot be synced is not removed`() = runBlocking {
+        val (vault, _) = enrolled()
+        val second = vault.enroll(passphrase(2)).factor.id
+        onSync = { if (!isStored(second)) throw IOException("no sync") }
+
+        refused<IOException> { vault.removeFactor(second) }
+
+        vault().unlock(passphrase(2))
+        onSync = {}
+        vault.removeFactor(second)
+        refused<VaultCredentialRejectedException> { vault().unlock(passphrase(2)) }
+        Unit
+    }
+
+    @Test
+    fun `an old factor that cannot be put back leaves the new one, and both failures are told`() = runBlocking {
+        val (vault, _) = enrolled()
+        val old = records().last().id
+        var broken = false
+        onSync = {
+            broken = broken || !isStored(old)
+            if (broken) throw IOException("no sync")
+        }
+
+        val error = refused<IOException> { vault.rotate(old, passphrase(2)) }
+
+        val told = generateSequence<Throwable>(error) { it.cause }.first { it.suppressed.isNotEmpty() }
+        assertEquals("no sync", told.cause?.message)
+        assertEquals("no sync", told.suppressed.single().message)
         vault().unlock(passphrase(2))
     }
 

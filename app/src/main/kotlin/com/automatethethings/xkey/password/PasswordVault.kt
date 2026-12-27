@@ -251,8 +251,10 @@ class PasswordVaults internal constructor(
  * enrollment leaves: it counts as not initialized, and the next first
  * enrollment removes them once its own records are written.
  *
- * New records are written before an old one is removed. If a write fails, the
- * new ones are taken back, so that the same call can be made again. If the
+ * New records are written before an old one is removed, and a call succeeds
+ * only when the removal is durable, so that no restart brings the old
+ * credential back. If a write or the removal fails, the old record is put back
+ * and the new ones are taken back, so that the same call can be made again. If the
  * process dies between two writes, a factor too many is left, never one too
  * few; a key left enrolled that way is refused by the same call with
  * [VaultKeyExistsException], and unlocks the vault.
@@ -404,7 +406,9 @@ class PasswordVault internal constructor(
      * @throws VaultCredentialInvalidException if the credential cannot be enrolled or is of another type.
      * @throws VaultKeyExistsException if its key is enrolled as another factor.
      * @throws PasswordVaultFactorsUnreadableException if the factors cannot be read; nothing changes.
-     * @throws IOException if the new factor could not be stored or the old one not removed; the old one stays.
+     * @throws IOException if the new factor could not be stored, or the removal
+     *   of the old one not be made durable; the old one stays. If it cannot be
+     *   put back, the new one stays.
      */
     suspend fun rotate(id: String, credential: PasswordVaultCredential): VaultFactorInfo = serialised { owner ->
         val fingerprint = requireEnrollable(credential)
@@ -430,7 +434,8 @@ class PasswordVault internal constructor(
      * @throws VaultRecoveryFactorException if [id] is the recovery factor.
      * @throws VaultLastFactorException if no other factor would unlock the vault.
      * @throws PasswordVaultFactorsUnreadableException if the factors cannot be read; nothing changes.
-     * @throws IOException if the removal may not be durable; the factor can be gone already.
+     * @throws IOException if the removal could not be made durable; the factor
+     *   stays, unless it cannot be put back either.
      */
     suspend fun removeFactor(id: String) {
         serialised { owner ->
@@ -438,7 +443,7 @@ class PasswordVault internal constructor(
             withOpenDek(records) {
                 val factor = unlockFactor(id, records)
                 if (records.count { it.unlocks } == 1) throw VaultLastFactorException()
-                owner.keyring.remove(factor.id)
+                exchange(owner.keyring, added = emptyList(), replaced = factor)
             }
         }
     }
@@ -459,8 +464,9 @@ class PasswordVault internal constructor(
      * @throws VaultKeyExistsException if the credential's key is enrolled.
      * @throws PasswordVaultFactorsUnreadableException if the factors or the
      *   counter cannot be read; nothing changes.
-     * @throws IOException if the new records could not be stored or the used
-     *   one not removed; [code] stays valid.
+     * @throws IOException if the new records could not be stored, or the removal
+     *   of the used one not be made durable; [code] stays valid. If its record
+     *   cannot be put back, the new factor stays.
      */
     suspend fun recover(code: CharArray, credential: PasswordVaultCredential): VaultEnrollment = serialised { owner ->
         val fingerprint = requireEnrollable(credential)
@@ -605,10 +611,10 @@ class PasswordVault internal constructor(
     }
 
     /**
-     * Stores [added] in their order, then removes [replaced]. Runs to its end
-     * once begun. A failure takes back what was added, last first, so that the
-     * vault is as before. If [replaced] is gone and only its removal could not
-     * be synced, the exchange has happened and stands.
+     * Stores [added] in their order, then removes [replaced] durably. Runs to
+     * its end once begun. A failure puts [replaced] back and takes back what
+     * was added, last first, so that the vault is as before. If [replaced]
+     * cannot be put back, what was added stays, so that the vault still opens.
      */
     private suspend fun exchange(
         keyring: VaultKeyring,
@@ -621,29 +627,49 @@ class PasswordVault internal constructor(
                 begun.addFirst(record)
                 keyring.put(record)
             }
-            if (replaced != null) keyring.remove(replaced.id)
         } catch (e: IOException) {
-            val undoable = try {
-                replaced == null || keyring.list().any { it.id == replaced.id }
-            } catch (unreadable: PasswordVaultFactorsUnreadableException) {
-                // Whether the old factor is still there is unknown: the new one has to stay.
-                e.addSuppressed(unreadable)
-                throw e
+            takeBack(keyring, begun, e)
+            throw e
+        }
+        if (replaced == null) return@withContext
+        try {
+            removeDurably(keyring, replaced.id)
+        } catch (e: IOException) {
+            try {
+                keyring.put(replaced)
+            } catch (restoring: IOException) {
+                throw IOException("the replaced factor could be neither removed durably nor put back", e)
+                    .apply { addSuppressed(restoring) }
             }
-            if (undoable) {
-                takeBack(keyring, begun, e)
-                throw e
-            }
+            takeBack(keyring, begun, e)
+            throw e
         }
     }
 
     /** Removes [records] until one cannot be removed: a factor that stays keeps the recovery record stored before it. */
     private suspend fun takeBack(keyring: VaultKeyring, records: Iterable<VaultFactorRecord>, cause: IOException) {
         try {
-            for (record in records) keyring.remove(record.id)
+            for (record in records) removeDurably(keyring, record.id)
         } catch (e: IOException) {
             cause.addSuppressed(e)
         }
+    }
+
+    /**
+     * Removes the record [id], and returns only when the removal is synced: one
+     * that is not could be undone by a restart, and the credential would open
+     * the vault again. A failure is tried again, [REMOVAL_TRIES] times in all.
+     */
+    private suspend fun removeDurably(keyring: VaultKeyring, id: String) {
+        for (failed in 1 until REMOVAL_TRIES) {
+            try {
+                keyring.remove(id)
+                return
+            } catch (e: IOException) {
+                continue
+            }
+        }
+        keyring.remove(id)
     }
 
     /**
@@ -817,6 +843,9 @@ class PasswordVault internal constructor(
         const val TENANT = "xkey"
 
         private const val STATIC_KEY_SIZE = 32
+
+        /** How often the removal of a record is tried before the call fails. */
+        private const val REMOVAL_TRIES = 3
 
         /** The subject of the desktop with the Noise static key [peerStaticKey]: the key's SHA-256, in lower-case hex. */
         internal fun subjectOf(peerStaticKey: ByteArray): String {
