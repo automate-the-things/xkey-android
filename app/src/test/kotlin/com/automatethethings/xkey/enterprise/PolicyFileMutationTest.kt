@@ -53,6 +53,7 @@ class PolicyFileMutationTest {
         offeredKey = null,
         storedSerial = null,
         storedOrgId = null,
+        requiredClass = null,
         now = now,
     )
 
