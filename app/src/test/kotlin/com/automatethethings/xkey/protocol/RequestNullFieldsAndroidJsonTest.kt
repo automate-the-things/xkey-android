@@ -475,6 +475,59 @@ class RequestNullFieldsAndroidJsonTest {
     }
 
     // -----------------------------------------------------------------
+    // PIV
+    // -----------------------------------------------------------------
+
+    @Test
+    fun `pivSign with null data is refused and signs nothing`() = runTest {
+        val response = call(MethodNames.LOCAL_PIV_SIGN, """{"slot":"9A","data":null}""")
+
+        assertRefused("data", "Data is required", response)
+        coVerify(exactly = 0) { pivKeyManager.sign(any(), any(), any()) }
+    }
+
+    @Test
+    fun `pivSign with a null algorithm signs with the slot's own`() = runTest {
+        coEvery { pivKeyManager.sign(any(), any(), any()) } returns ByteArray(64)
+
+        val response = call(MethodNames.LOCAL_PIV_SIGN, """{"slot":"9A","data":"AAEC","algorithm":null}""")
+
+        assertTrue(response.toString(), response.has("result"))
+        coVerify(exactly = 1) { pivKeyManager.sign(PivSlot.AUTHENTICATION, any(), isNull()) }
+    }
+
+    @Test
+    fun `pivGenerateKey with a null algorithm makes an ES256 key`() = runTest {
+        coEvery { pivKeyManager.generateKey(any(), any()) } returns
+            PivSlotInfo(PivSlot.AUTHENTICATION, PivAlgorithm.ES256, true, false, null, null, null, 0)
+
+        val response = call(MethodNames.LOCAL_PIV_GENERATE_KEY, """{"slot":"9A","algorithm":null}""")
+
+        assertTrue(response.toString(), response.has("result"))
+        coVerify(exactly = 1) { pivKeyManager.generateKey(PivSlot.AUTHENTICATION, PivAlgorithm.ES256) }
+    }
+
+    @Test
+    fun `pivImportCert reads slotId and certificate past a null slot and certificate_der`() = runTest {
+        val imported = mutableListOf<ByteArray>()
+        coEvery { pivKeyManager.importCertificate(PivSlot.AUTHENTICATION, any()) } answers { imported += secondArg<ByteArray>() }
+
+        for (params in listOf(
+            """{"slot":null,"slotId":"9A","certificate":"AAEC"}""",
+            """{"slot":"9A","certificate_der":null,"certificate":"AAEC"}"""
+        )) {
+            val response = call(MethodNames.LOCAL_PIV_IMPORT_CERT, params)
+            assertTrue("$params: $response", response.has("result"))
+        }
+        assertEquals(listOf(listOf<Byte>(0, 1, 2), listOf<Byte>(0, 1, 2)), imported.map { it.toList() })
+
+        assertRefused(
+            "certificate", "Certificate is required",
+            call(MethodNames.LOCAL_PIV_IMPORT_CERT, """{"slot":"9A","certificate_der":null,"certificate":null}""")
+        )
+    }
+
+    // -----------------------------------------------------------------
 
     private fun assertRefused(
         what: String,
