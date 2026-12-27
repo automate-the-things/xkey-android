@@ -60,7 +60,6 @@ import com.automatethethings.xkey.credential.CredentialProviderSettingsRepositor
 import com.automatethethings.xkey.databinding.ActivitySettingsBinding
 import com.automatethethings.xkey.enterprise.EffectivePolicy
 import com.automatethethings.xkey.enterprise.PolicyLockedException
-import com.automatethethings.xkey.policy.PhonePolicy
 import com.automatethethings.xkey.lock.AppLockMachine
 import com.automatethethings.xkey.settings.AppLockSettingsData
 import com.automatethethings.xkey.settings.AppLockSettingsRepository
@@ -1728,8 +1727,11 @@ class SettingsActivity : AppCompatActivity() {
     }
 
     /** Sets the switches from the store; call it inside [populateUi], so their listeners do not fire. */
-    private suspend fun showMediaSigningSwitches() {
-        val settings = mediaSigningSettingsRepository.getSettings()
+    private suspend fun showMediaSigningSwitches() =
+        showMediaSigningSwitches(mediaSigningSettingsRepository.getSettings())
+
+    /** Sets the switches to [settings] without suspending; call it inside [populateUi] as well. */
+    private fun showMediaSigningSwitches(settings: MediaSigningSettingsData) {
         mediaSigningViews?.apply {
             autoSign.isChecked = settings.autoSignEnabled
             signPhotos.isChecked = settings.signPhotos
@@ -1780,7 +1782,9 @@ class SettingsActivity : AppCompatActivity() {
             if (CaptureType.VIDEO in refused) repository.setSignVideos(false)
             MediaSigningService.start(this)
         }
-        populateUi { showMediaSigningSwitches() }
+        // Read before the pass: the controls take input while this waits.
+        val stored = repository.getSettings()
+        populateUi { showMediaSigningSwitches(stored) }
         // The access may be all that changed, and no flow reports that.
         showMediaSigningStatus()
         if (refused.isNotEmpty()) explainRefusedAccess(refused, autoSignOff = refused.size == enabled.size)
