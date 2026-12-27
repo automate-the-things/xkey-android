@@ -19,6 +19,7 @@ import android.app.Activity
 import android.app.Application
 import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
 import android.content.IntentFilter
 import android.os.Bundle
@@ -31,6 +32,10 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.Window
 import androidx.core.content.ContextCompat
+import androidx.fragment.app.DialogFragment
+import androidx.fragment.app.Fragment
+import androidx.fragment.app.FragmentActivity
+import androidx.fragment.app.FragmentManager
 import com.automatethethings.xkey.credential.ui.CredentialSelectorActivity
 import com.automatethethings.xkey.media.MediaSigningService
 import com.automatethethings.xkey.ui.AppLockActivity
@@ -63,8 +68,13 @@ import kotlin.reflect.KClass
  *   every dialog a secret screen opens goes through
  *   [com.automatethethings.xkey.ui.SecureScreens.show], which dismisses it on
  *   the lock ([com.automatethethings.xkey.applock.LockWipeRegistry]).
- * - A touch or key on a gated activity's window counts as user activity
- *   ([AppLockMachine.touch]).
+ * - A touch or key counts as user activity ([AppLockMachine.touch],
+ *   [AppSeal.touch]) on a gated activity's window and on the window of every
+ *   dialog and bottom sheet over it ([countUserActivity]). The gate wraps the
+ *   activity's window when it is created and a DialogFragment's when it
+ *   starts; [com.automatethethings.xkey.ui.SecureScreens.show] and
+ *   [com.automatethethings.xkey.ui.CountedDialogs.show] wrap the dialogs they
+ *   show.
  * - Every activity start runs [AppLockMachine.checkIdle], so a timeout that
  *   passed in the background locks on return; while a gated activity is in
  *   front, a main-looper timer checks again at the idle deadline, and a lock
@@ -176,11 +186,40 @@ object AppLockGate : Application.ActivityLifecycleCallbacks {
 
     override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {
         if (!isGated(activity)) return
-        val window = activity.window ?: return
-        val callback = window.callback ?: return
-        if (callback !is TouchForwardingCallback) {
-            window.callback = TouchForwardingCallback(callback)
+        countUserActivity(activity.window)
+        (activity as? FragmentActivity)?.supportFragmentManager
+            ?.registerFragmentLifecycleCallbacks(dialogFragments, true)
+    }
+
+    /** Counts the dialog of every DialogFragment, which is shown by its start. */
+    private val dialogFragments = object : FragmentManager.FragmentLifecycleCallbacks() {
+        override fun onFragmentStarted(fm: FragmentManager, f: Fragment) {
+            countUserActivity((f as? DialogFragment)?.dialog?.window)
         }
+    }
+
+    /**
+     * Counts every touch and key on [window], an activity's or a dialog's, as
+     * user activity from now on. A window is wrapped once, however often this
+     * is called. Does nothing for a window over no activity or over an
+     * [EXEMPT] one. Call it for a dialog once it is shown: AppCompat sets a
+     * callback of its own before that.
+     */
+    fun countUserActivity(window: Window?) {
+        val callback = window?.callback ?: return
+        if (callback is TouchForwardingCallback) return
+        val activity = activityUnder(window.context) ?: return
+        if (isGated(activity)) window.callback = TouchForwardingCallback(callback)
+    }
+
+    /** The activity under [context]'s wrappers. */
+    private fun activityUnder(context: Context): Activity? {
+        var at: Context? = context
+        while (at != null) {
+            if (at is Activity) return at
+            at = (at as? ContextWrapper)?.baseContext
+        }
+        return null
     }
 
     override fun onActivityStarted(activity: Activity) {
@@ -286,8 +325,8 @@ object AppLockGate : Application.ActivityLifecycleCallbacks {
     }
 
     /**
-     * Forwards every window event to the activity's own callback, after
-     * counting a touch or key as user activity.
+     * Forwards every window event to the activity's or dialog's own callback,
+     * after counting a touch or key as user activity.
      */
     private class TouchForwardingCallback(
         private val delegate: Window.Callback

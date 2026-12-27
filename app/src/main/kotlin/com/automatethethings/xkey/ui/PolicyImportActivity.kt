@@ -116,7 +116,7 @@ class PolicyImportActivity : AppCompatActivity() {
             .setPositiveButton(R.string.policy_import_apply) { _, _ -> applyConfirmed(intake, bytes) }
             .setNegativeButton(android.R.string.cancel) { _, _ -> finish() }
             .setOnCancelListener { finish() }
-            .show()
+            .showCounted()
     }
 
     private fun applyConfirmed(intake: PolicyIntake, bytes: ByteArray) {
