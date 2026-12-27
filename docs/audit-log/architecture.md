@@ -164,6 +164,10 @@ JSON or CSV, and deletion. The operation filter, the key-type filter and the
 date range limit the list and both exports. The search matches the key label
 or the device name and limits the list only.
 
+When the log cannot be read, the screen says so (`StoredListNotice`) and keeps
+the entries it already shows. If no read has succeeded, it hides the count card
+and does not show the empty-log text.
+
 #### Export
 
 The JSON export escapes every value through `JSONObject`. The CSV export
@@ -209,7 +213,10 @@ maps the entries to rows, newest first, at most the limit:
 - how long ago, against an injected `java.time.Clock`: just now, minutes,
   hours or days.
 
-No entries give a single "No recent activity" row.
+No entries give a single "No recent activity" row. When the entries or the
+stored key labels cannot be read, `observe` gives the single row "Not
+available" (`RecentActivityRow.Unavailable`). `MainActivity` shows it only when
+no earlier read succeeded; otherwise the rows already shown stay.
 
 ## Retention
 
@@ -252,6 +259,7 @@ The delete and its entry are one database transaction: both commit or neither
 does, so a cleared log always holds the record of its clearing. The entry's
 details hold the number deleted (`deleted`) and, for Delete older, the cutoff
 (`olderThan`). The screen shows the number deleted after Delete older only.
+When the transaction fails, the screen says that nothing was deleted.
 The prompt step (`AuditLogActivity.deleteConfirmation`) is swappable so
 instrumented tests (`AuditLogMenuTest`, `AuditLogFlowTest`) can confirm or
 refuse it.
