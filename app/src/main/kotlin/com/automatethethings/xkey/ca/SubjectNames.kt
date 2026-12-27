@@ -14,6 +14,8 @@
  */
 package com.automatethethings.xkey.ca
 
+import javax.security.auth.x500.X500Principal
+import org.bouncycastle.asn1.ASN1String
 import org.bouncycastle.asn1.x500.X500Name
 import org.bouncycastle.asn1.x500.X500NameBuilder
 import org.bouncycastle.asn1.x500.style.BCStyle
@@ -30,6 +32,24 @@ fun subjectName(commonName: String, organisation: String = ""): X500Name {
     val name = X500NameBuilder(BCStyle.INSTANCE).addRDN(BCStyle.CN, literal(commonName))
     if (organisation.isNotBlank()) name.addRDN(BCStyle.O, literal(organisation))
     return name.build()
+}
+
+/**
+ * The common name in [name], a distinguished name string as
+ * `X500Principal.name` writes it, or null when the string is no such name,
+ * has no common name or a blank one. The name is parsed, never searched: a
+ * comma or a quote in the common name is part of it. Of several common names
+ * this is the first in the string, the last in the encoding.
+ */
+fun commonNameOf(name: String): String? {
+    val encoded = try {
+        X500Principal(name).encoded
+    } catch (_: IllegalArgumentException) {
+        return null
+    }
+    val commonName = X500Name.getInstance(encoded).getRDNs(BCStyle.CN).lastOrNull()
+        ?.typesAndValues?.first { it.type == BCStyle.CN }?.value
+    return (commonName as? ASN1String)?.string?.takeIf { it.isNotBlank() }
 }
 
 /**

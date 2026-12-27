@@ -24,6 +24,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
 import com.automatethethings.xkey.applock.LockWipeRegistry
+import com.automatethethings.xkey.lock.AppLockGate
 import java.lang.ref.WeakReference
 import java.util.concurrent.atomic.AtomicLong
 
@@ -62,12 +63,14 @@ internal object SecureScreens {
      * clear what the dialog shows; the caller's dismiss listener then runs as
      * on any dismiss. The lock's dismiss is dropped once the dialog's window
      * goes away or its activity is destroyed, or, for a dialog closed before
-     * its window was first attached, at the next [show]. Call on the main
-     * thread.
+     * its window was first attached, at the next [show]. A touch or key in the
+     * dialog counts as user activity ([AppLockGate.countUserActivity]). Call
+     * on the main thread.
      */
     fun <D : Dialog> show(dialog: D, onLock: (D) -> Unit = {}): D {
         protect(dialog.window)
         dialog.show()
+        AppLockGate.countUserActivity(dialog.window)
         closeOnLock(dialog, onLock)
         return dialog
     }
