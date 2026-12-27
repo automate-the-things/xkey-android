@@ -30,6 +30,7 @@ import com.automatethethings.xkey.remote.BidirectionalMessageRouter
 import com.automatethethings.xkey.remote.RemoteBackupClient
 import com.automatethethings.xkey.remote.RemoteBackupException
 import com.automatethethings.xkey.remote.ScriptedMessageSender
+import com.automatethethings.xkey.remote.TEST_PEER_KEY_HEX
 import com.automatethethings.xkey.remote.desktopOf
 import com.automatethethings.xkey.tcp.TcpHsmServer
 import io.mockk.coEvery
@@ -394,14 +395,13 @@ class DesktopBackupServiceTest {
 
     @Test
     fun `a backup writes one entry with the desktop it came from`() = runBlocking {
-        sender.confirmedPeer = "ab".repeat(32)
         connectDesktop()
         sender.succeedWith(createReply())
 
         service.createDesktopBackup(password(), all)
 
         assertOneEntry(AuditOperationType.BACKUP_CREATED, "desk-1", envelope.size, null)
-        assertEquals("ab".repeat(32), logged.single().deviceId)
+        assertEquals(TEST_PEER_KEY_HEX, logged.single().deviceId)
     }
 
     @Test
