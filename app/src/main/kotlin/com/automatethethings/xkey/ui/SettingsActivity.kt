@@ -155,10 +155,11 @@ class SettingsActivity : AppCompatActivity() {
      * Every listener on this screen returns early while this is true, because
      * populating a control programmatically fires its listener and would write
      * back the value that was just read. The flag therefore has to cover the
-     * *whole* of a population pass, and two independent passes populate this
-     * screen: the one-shot repositories read in [loadOneShotSettings], and every
-     * emission of [BiometricSettingsRepository.settingsFlow]. They overlap, so
-     * the flag is driven by [populateUi] rather than assigned at either site.
+     * *whole* of a population pass, and three independent passes populate this
+     * screen: the one-shot repositories read in [loadOneShotSettings], every
+     * emission of [BiometricSettingsRepository.settingsFlow], and every value
+     * [followPolicySwitches] shows. They overlap, so the flag is driven by
+     * [populateUi] rather than assigned at any of these sites.
      *
      * A dropped input must not look accepted, so the [guardedControls] are
      * disabled until the initial load ends.
