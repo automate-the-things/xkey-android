@@ -54,6 +54,7 @@ import com.automatethethings.xkey.audit.AuditLogger
 import com.automatethethings.xkey.ca.AndroidCA
 import com.automatethethings.xkey.ca.CertificateEntity
 import com.automatethethings.xkey.ca.CertificateProfile
+import com.automatethethings.xkey.ca.commonNameOf
 import com.automatethethings.xkey.ca.subjectName
 import com.automatethethings.xkey.crypto.KeystoreManager
 import com.automatethethings.xkey.storage.KeyPolicyStore
@@ -112,9 +113,6 @@ class CertificateManagementActivity : AppCompatActivity() {
 
         /** Threshold for "expiring soon" in milliseconds (30 days). */
         private const val EXPIRING_SOON_THRESHOLD_MS = 30L * 24 * 60 * 60 * 1000
-
-        /** Regex for extracting CN from a distinguished name. */
-        private val CN_REGEX = Regex("CN=([^,]+)")
     }
 
     // -------------------------------------------------------------------------
@@ -1327,7 +1325,7 @@ class CertificateManagementActivity : AppCompatActivity() {
      * Extracts the Common Name (CN) from a distinguished name string.
      */
     private fun extractCN(subjectDN: String): String {
-        return CN_REGEX.find(subjectDN)?.groupValues?.getOrNull(1) ?: subjectDN
+        return commonNameOf(subjectDN) ?: subjectDN
     }
 
     /**

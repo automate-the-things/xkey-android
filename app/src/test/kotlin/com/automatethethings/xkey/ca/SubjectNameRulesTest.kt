@@ -14,6 +14,7 @@
  */
 package com.automatethethings.xkey.ca
 
+import javax.security.auth.x500.X500Principal
 import org.bouncycastle.asn1.ASN1String
 import org.bouncycastle.asn1.DERUTF8String
 import org.bouncycastle.asn1.x500.X500Name
@@ -67,18 +68,40 @@ class SubjectNameRulesTest {
         X500Name.getInstance(name.encoded).rdNs.flatMap { it.typesAndValues.toList() }
             .map { it.type.id to (it.value as ASN1String).string }
 
+    private val typedValues = listOf(
+        "Acme, Inc.", "a, O=Other", "a+b", "a+OU=Other", "say \"hi\"", "\"quoted\"",
+        "back\\slash", "\\leading", "\\\\two", "\\,", "trailing\\", "a;b", "a=b", "=",
+        "#leading", "#0c0141", "\\#both", "mid#dle", "<a>", " padded ", "Zoë", "CN=x"
+    )
+
     @Test
     fun `a subject says exactly what was typed`() {
-        val values = listOf(
-            "Acme, Inc.", "a, O=Other", "a+b", "a+OU=Other", "say \"hi\"", "\"quoted\"",
-            "back\\slash", "\\leading", "\\\\two", "\\,", "trailing\\", "a;b", "a=b", "=",
-            "#leading", "#0c0141", "\\#both", "mid#dle", "<a>", " padded ", "Zoë", "CN=x"
-        )
-        val wrong = values.filter { value ->
+        val wrong = typedValues.filter { value ->
             val expected = listOf(BCStyle.CN.id to value, BCStyle.O.id to value)
             runCatching { attributes(subjectName(value, value)) }.getOrNull() != expected
         }
         assertEquals(emptyList<String>(), wrong)
+    }
+
+    /** [name] as a certificate row stores it. */
+    private fun stored(name: X500Name): String = X500Principal(name.encoded).name
+
+    @Test
+    fun `the common name read from a stored name is the one typed`() {
+        val wrong = typedValues.filter { commonNameOf(stored(subjectName(it, "x, CN=y"))) != it }
+        assertEquals(emptyList<String>(), wrong)
+    }
+
+    @Test
+    fun `a name without a common name and text that is no name have none`() {
+        val none = listOf("O=Acme,C=US", "O=CN\\=x", "", "CN=", "Acme, Inc.", "CN=a,b").filter { commonNameOf(it) != null }
+        assertEquals(emptyList<String>(), none)
+    }
+
+    @Test
+    fun `of several common names the first in the string is read`() {
+        assertEquals("one", commonNameOf("CN=one,O=Acme,CN=two"))
+        assertEquals("one", commonNameOf("O=Acme+cn=one,CN=two"))
     }
 
     @Test
