@@ -15,6 +15,7 @@ import androidx.lifecycle.repeatOnLifecycle
 import com.automatethethings.xkey.R
 import com.automatethethings.xkey.enterprise.EffectivePolicy
 import com.automatethethings.xkey.enterprise.EnterprisePolicyStoreHolder
+import com.automatethethings.xkey.policy.PolicySignatureClass
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.snackbar.Snackbar
 import kotlinx.coroutines.Dispatchers
@@ -32,8 +33,17 @@ internal fun enterprisePolicyStatus(policy: EffectivePolicy, res: Resources): St
         policy.policy.organizationName ?: policy.policy.orgId,
         policy.policy.orgId,
         policy.policy.policySerial,
+        policySignatureText(policy.signatureClass, res),
     )
 }
+
+/** The line that names [signatureClass], in the import dialog and on the Settings card. */
+internal fun policySignatureText(signatureClass: PolicySignatureClass, res: Resources): String = res.getString(
+    when (signatureClass) {
+        PolicySignatureClass.CLASSICAL -> R.string.policy_signature_classical
+        PolicySignatureClass.HYBRID -> R.string.policy_signature_hybrid
+    }
+)
 
 /** Starts [QrScannerActivity] for a signed policy file. */
 internal fun policyScanIntent(context: Context): Intent = Intent(context, QrScannerActivity::class.java)
