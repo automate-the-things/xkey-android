@@ -30,7 +30,7 @@ data object JsonNull : JsonValue
  * duplicate member names, lone surrogates, trailing data, nesting deeper than
  * [MAX_DEPTH] and input over [MAX_INPUT_BYTES].
  */
-object CanonicalJson {
+object StrictJson {
     /** The largest accepted input, in bytes. */
     const val MAX_INPUT_BYTES = 65536
 

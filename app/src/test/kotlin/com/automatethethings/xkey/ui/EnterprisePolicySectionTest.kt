@@ -5,9 +5,9 @@ import android.content.res.Resources
 import androidx.test.core.app.ApplicationProvider
 import com.automatethethings.xkey.enterprise.EffectivePolicy
 import com.automatethethings.xkey.enterprise.PolicyTestSigner.payload
-import com.automatethethings.xkey.policy.CanonicalJson
 import com.automatethethings.xkey.policy.JsonObject
 import com.automatethethings.xkey.policy.PolicyPayload
+import com.automatethethings.xkey.policy.StrictJson
 import org.junit.Assert.assertEquals
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -21,7 +21,7 @@ class EnterprisePolicySectionTest {
     private val res: Resources = ApplicationProvider.getApplicationContext<Application>().resources
 
     private fun applied(json: String) =
-        EffectivePolicy.Applied(PolicyPayload.from(CanonicalJson.parse(json.toByteArray(Charsets.UTF_8)) as JsonObject))
+        EffectivePolicy.Applied(PolicyPayload.from(StrictJson.parse(json.toByteArray(Charsets.UTF_8)) as JsonObject))
 
     @Test
     fun `no policy says so`() {
