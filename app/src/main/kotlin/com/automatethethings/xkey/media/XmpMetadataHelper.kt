@@ -21,10 +21,16 @@ import androidx.exifinterface.media.ExifInterface
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
+import java.nio.file.Files
+import java.nio.file.NoSuchFileException
+import java.util.concurrent.CancellationException
 
 object XmpMetadataHelper {
 
     private const val XKEY_SIGNATURE_PREFIX = "XKEY_SIG:"
+
+    /** The longest file name, in UTF-8 bytes, on the file systems Android uses. */
+    private const val MAX_FILE_NAME_BYTES = 255
 
     fun writeSignature(filePath: String, data: ContentAuthenticityData) {
         if (MediaHasher.isJpegFile(filePath)) {
@@ -34,11 +40,48 @@ object XmpMetadataHelper {
         }
     }
 
-    fun readSignature(filePath: String): ContentAuthenticityData? {
-        return if (MediaHasher.isJpegFile(filePath)) {
-            readExifSignature(filePath) ?: readSidecarSignature(filePath)
-        } else {
-            readSidecarSignature(filePath)
+    /**
+     * The signature of the file at [filePath], embedded or in its sidecar.
+     * Null means only that it has none: signature data that is there but
+     * cannot be read or parsed throws.
+     */
+    fun readSignature(filePath: String): ContentAuthenticityData? = firstFound(
+        { if (MediaHasher.isJpegFile(filePath)) readExifSignature(filePath) else null },
+        { readSidecarSignature(filePath) }
+    )
+
+    /**
+     * The first value one of [places] has, asked in order. A place that
+     * throws does not stop the search; its error comes out only when no
+     * place has a value, and then the first one does. A cancellation comes
+     * out at once.
+     */
+    internal fun <T : Any> firstFound(vararg places: () -> T?): T? {
+        var firstError: Exception? = null
+        for (place in places) {
+            try {
+                place()?.let { return it }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (firstError == null) firstError = e
+            }
+        }
+        firstError?.let { throw it }
+        return null
+    }
+
+    /**
+     * Opens [file], or returns null when there is no such file. Any other
+     * failure throws: [File.exists] would report a refused access as a
+     * missing file. A name longer than a file system allows cannot exist.
+     */
+    internal fun openIfPresent(file: File): InputStream? {
+        if (file.name.toByteArray().size > MAX_FILE_NAME_BYTES) return null
+        return try {
+            Files.newInputStream(file.toPath())
+        } catch (_: NoSuchFileException) {
+            null
         }
     }
 
@@ -160,15 +203,10 @@ object XmpMetadataHelper {
         File(getSidecarPath(filePath)).writeText(data.toJsonString())
     }
 
-    private fun readSidecarSignature(filePath: String): ContentAuthenticityData? {
-        return try {
-            val sidecarFile = File(getSidecarPath(filePath))
-            if (!sidecarFile.exists()) return null
-            ContentAuthenticityData.fromJsonString(sidecarFile.readText())
-        } catch (_: Exception) {
-            null
+    private fun readSidecarSignature(filePath: String): ContentAuthenticityData? =
+        openIfPresent(File(getSidecarPath(filePath)))?.use {
+            ContentAuthenticityData.fromJsonString(it.reader().readText())
         }
-    }
 }
 
 /**
