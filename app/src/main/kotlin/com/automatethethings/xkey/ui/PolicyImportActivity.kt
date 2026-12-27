@@ -35,8 +35,8 @@ import kotlinx.coroutines.withContext
 /**
  * Imports a signed organization policy the user shares or opens: reads the
  * file, previews it against the stored pin and serial, and applies it only
- * after the user confirms a dialog naming the organization, serial and
- * signing key. A refused file shows the reason and no dialog.
+ * after the user confirms a dialog naming the organization, serial, signing
+ * key and class of the signature. A refused file shows the reason and no dialog.
  *
  * The SO key comes only from the intake's trust anchor, never from the user;
  * with no stored pin the import is refused and the screen says the policy
@@ -112,6 +112,7 @@ class PolicyImportActivity : AppCompatActivity() {
                     policy.orgId,
                     policy.policySerial,
                     preview.keyId,
+                    policySignatureText(preview.signatureClass, resources),
                 )
             )
             .setPositiveButton(R.string.policy_import_apply) { _, _ -> applyConfirmed(intake, bytes) }
