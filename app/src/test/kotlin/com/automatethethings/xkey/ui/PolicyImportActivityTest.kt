@@ -129,7 +129,7 @@ class PolicyImportActivityTest {
     private fun AlertDialog.message(): String = findViewById<TextView>(android.R.id.message)!!.text.toString()
 
     @Test
-    fun `a valid file shows the organization, serial and signing key before anything is applied`() {
+    fun `a valid file shows the organization, serial, signing key and signature class before anything is applied`() {
         pinSerial3()
         val activity = launch(sharedText(sign(payload(4), soKey)))
         activity.awaitUntil { it.confirmDialog != null }
@@ -137,6 +137,7 @@ class PolicyImportActivityTest {
         assertTrue(message, message.contains("example.org"))
         assertTrue(message, message.contains("Serial: 4"))
         assertTrue(message, message.contains(PolicySignature.keyId(spki(soKey))))
+        assertTrue(message, message.lines().contains("Signature: classical"))
         assertEquals(3L, appliedSerial())
         assertEquals(emptyList<Pair<Long, PolicySourceKind>>(), sink.applied)
     }
