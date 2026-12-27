@@ -1,6 +1,6 @@
 # User verification architecture
 
-> **Status: REFERENCE** · Scope: when and how the app asks for a biometric · Last verified: 2026-12-24
+> **Status: REFERENCE** · Scope: when and how the app asks for a biometric · Last verified: 2026-12-27
 >
 > This page describes when xKey asks for a biometric, how it raises the prompt
 > from a background service, how prompts share the one screen, and how the
@@ -39,9 +39,22 @@ prompt:
   connection, or when the desktop disconnects, whichever is first. With no
   length stored it ends at the disconnect. It lasts with the app in the
   background or closed. A disconnect clears the approvals. At most 64
-  connections stay approved; past that the oldest approval is dropped. A
-  `local.generateKey` that prompted the user approves its connection like any
-  other prompt; one that did not prompt approves nothing.
+  connections stay approved; past that the oldest approval is dropped.
+
+A `generateKey` or `local.generateKey` that prompted the user approves its
+connection in `PER_SESSION`, and nothing else: it opens no time window. One that
+did not prompt approves nothing.
+
+A prompt approves the connection only when `PER_SESSION` was in force before the
+prompt was shown and neither the mode nor `uv_policy` has changed by the time the
+answer is recorded. Otherwise the request itself goes on, and the next one that
+needs the session prompts.
+
+The Keystore keeps one authentication window for the whole phone, so a check made
+for one connection also opens a key's own window for another. Decrypting,
+encrypting, HMAC and ECDH with such a key therefore ask the session first: in
+`PER_SESSION`, the first use on a connection without an approval prompts even
+while the Keystore would allow it.
 
 A `sign` request still prompts when no prompt was required but the Keystore
 refuses to sign without one. `local.sign` does not: it answers
@@ -63,7 +76,8 @@ The settings apply in this order:
    settings do not.
 
 A key created over the paired session takes its authentication window from the
-settings in force at that moment (`calculateAuthDuration`):
+settings in force when the key is made, which is after the prompt was answered
+(`calculateAuthDuration`):
 
 | Settings | Window given to the key |
 |---|---|
@@ -148,10 +162,13 @@ When the limit cuts the session length to one that is not offered, the list
 shows that length as an entry of its own. Choosing a time window or a session
 length longer than the limit is refused, and so is "until the desktop
 disconnects". While the policy cannot be read, any choice longer than the stored
-one is refused. The session length is compared inside the edit that writes it,
-and `updateSettings`, which writes all the values at once, applies the same rule
-when its session length differs from the stored one. A refusal stores nothing,
-leaves an audit entry, and the list goes back to the value in force.
+one is refused. A write is compared with the policy inside its edit, so a policy
+that arrives while the write waits applies to it.
+`updateSettings`, which writes all the values at once, applies the same rule
+when its session length differs from the stored one. `clearSettings` is refused
+when it would remove a stored session length and the limit does not allow "until
+the desktop disconnects". A refusal stores nothing, leaves an audit entry, and
+the list goes back to the value in force.
 
 ## Inter-process communication
 
@@ -218,7 +235,8 @@ keeps the stored value between 30 and 600 seconds. It measures the window on
 `SystemClock.elapsedRealtime()`: milliseconds since boot, monotonic, and not
 moved when the user or the network sets the wall clock. The window is
 half-open: the prompt returns once exactly that many seconds have passed.
-Before the first authentication, and after `invalidateAuth`, there is no
+A key generation's prompt does not count as an authentication here. Before the
+first authentication, and after `invalidateAuth`, there is no
 recorded reading and the prompt is owed, even just after boot. A reading below
 the recorded one counts as expired.
 
@@ -252,12 +270,14 @@ tests under `app/src/androidTest/kotlin/com/automatethethings/xkey/`.
 | `auth/BiometricNotificationPrivacyTest` | The lock-screen notification names no relying party |
 | `settings/BiometricSettingsDataTest` | Defaults, the values of the modes, windows and session lengths, and that the stored session length is read in one place |
 | `settings/BiometricSettingsRepositoryJvmTest` | Storing and reading each setting, unknown stored values, audit entries |
-| `settings/BiometricSettingsPolicyTest` | The enterprise policy over the settings, a limit as the length of a session, and refused changes, one value or all at once |
+| `settings/BiometricSettingsPolicyTest` | The enterprise policy over the settings, a limit as the length of a session, and refused changes: one value, all at once, clearing, and a write that waited while the policy arrived |
 | `settings/TimeWindowChokePointTest` | The stored window is read in one place, which limits it |
 | `settings/PerSessionDescriptionTest` | The "Per session" text says what the code does |
 | `ui/SessionLengthSettingUiTest` | The session length list: when it is shown, the stored value, a choice, a refused choice, a length cut by the policy |
 | `credential/UserVerificationComplianceTest` | Strict verification and the UV flag |
-| `protocol/PerOperationKeyGenerationTest` | When `local.generateKey` prompts and what it approves; a session and its keys under a policy limit |
+| `protocol/PerOperationKeyGenerationTest` | When `generateKey` and `local.generateKey` prompt and what they approve; a mode that changes under a prompt; a session and its keys under a policy limit |
+| `protocol/SessionConnectionKeyUseTest` | A key with a window prompts once on each connection while the Keystore allows the use |
+| `protocol/UserVerifiedEvidenceChokePointTest` | A prompt is recorded in one place, and `userVerified` comes from one check |
 | `protocol/LegacySignUserVerificationTest` | A signature reports verification only when there was a check |
 | `protocol/SoftwareKeyUserCheckTest`, `protocol/SoftwareKeyCheckPerKeyTest` | The user check of a software key, kept per key |
 | `protocol/HmacKeyAuthPolicyTest` | A hardware HMAC key takes the settings policy |
