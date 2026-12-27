@@ -44,8 +44,8 @@ class QrFrameDecoderTest {
     @Test
     fun `reads the longest text the app can write`() {
         // Version 40 at level L holds 2953 bytes; the note that the text is UTF-8 takes
-        // two of them.
-        assertReadsAtMost(2951) { "aZ9/+=-_"[it % 8] }
+        // the place of one.
+        assertReadsAtMost(2952) { "aZ9/+=-_"[it % 8] }
     }
 
     @Test
