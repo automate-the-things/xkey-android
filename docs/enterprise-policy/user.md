@@ -10,7 +10,7 @@ the design behind it.
 
 ## Managed configuration keys
 
-The app declares three keys in `app/src/main/res/xml/app_restrictions.xml`. All
+The app declares four keys in `app/src/main/res/xml/app_restrictions.xml`. All
 are strings and none has a default.
 
 | Key | Value | Effect |
@@ -18,15 +18,18 @@ are strings and none has a default.
 | `so_policy` | The text of the signed policy file | The policy to apply. Blank or absent delivers nothing and removes nothing |
 | `so_key_pin` | SHA-256 of the SO public key (SubjectPublicKeyInfo, DER), 64 hex digits | The only SO key the app accepts from managed configuration |
 | `so_key` | The SO public key (SubjectPublicKeyInfo, DER) in standard padded base64, at most 4096 bytes before the encoding | The key itself. The first policy needs it |
+| `so_signature_class` | `hybrid` | The app refuses every policy signed with a classical key, however it is delivered. See [Require a composite key](#require-a-composite-key) |
 
 There is no managed configuration key for a single app setting. Settings are
 controlled only through the fields of the signed policy.
 
 A pin that is not 64 hex digits is refused with `PIN_MISMATCH`. A key that is
 not valid base64, or is longer than 4096 bytes, is refused with `BAD_FORMAT`.
+While `so_signature_class` has any value other than `hybrid`, every policy is
+refused with `BAD_FORMAT`. A blank value counts as absent.
 
 The app reads the managed configuration when its process starts and when Android
-reports a change while the process runs. It handles the same three values only
+reports a change while the process runs. It handles the same values only
 once, except after `NOT_YET_VALID`, `EXPIRED`, `STORE_UNREADABLE` or
 `STORE_WRITE_FAILED`. After one of these it tries the same values again the next
 time it reads the configuration. Each refused try adds an entry to the audit
@@ -78,6 +81,28 @@ The signature of a composite file is about 4550 characters long in the file,
 against 86 for `ES256`. Such a file does not fit in one QR code: import it as a
 file, or deliver it another way.
 
+### Require a composite key
+
+An organization that has moved to a composite key can make the phone refuse
+every policy signed with a P-256 key. Either of these requires it:
+
+- the field `policy_signature_class` with the value `hybrid` in the policy in
+  force. It counts for the policies after that one, not for the policy that
+  carries it. Repeat the field in every later policy: one without it ends the
+  requirement.
+- the managed configuration key `so_signature_class` with the value `hybrid`.
+  It also counts for the first policy, and for a file, a QR code and a paired
+  desktop as well as for the managed configuration.
+
+A policy signed with a P-256 key is then refused with `BAD_ALG`. A policy
+already in force stays in force, whichever key signed it.
+
+**Warning:** move to the composite key before you require it, or in the same
+policy with `next_so_key_spki`. If a policy in force requires `hybrid` while the
+phone still accepts only a P-256 key, the phone refuses every later policy until
+the managed configuration brings a composite key in `so_key_pin` and `so_key`,
+with a policy signed by it.
+
 ### Files in the older format
 
 Earlier versions of the app read a policy file that was one JSON object with the
@@ -102,6 +127,7 @@ format any more:
 | `expires` | time, after `not_before` | yes | The policy is refused from this time on |
 | `organization_name` | string | no | Name shown to the user |
 | `next_so_key_spki` | unpadded base64url | no | Next SO key, of either [type](#key-types). Once this policy applies, the app accepts only that key |
+| `policy_signature_class` | `hybrid` | no | Later policies must be signed with a composite key, see [Require a composite key](#require-a-composite-key) |
 
 Times are RFC 3339 in UTC, for example `2030-01-01T00:00:00Z`. The validity
 dates are checked when a policy is applied. A policy already in force stays in
@@ -143,7 +169,7 @@ with `lock_` (boolean).
 
 A known field with the wrong type, or a `phone_` field the app does not know,
 makes the app refuse the whole policy. So does the field
-`policy_signature_class`, whatever its value: the app cannot enforce it yet.
+`policy_signature_class` with any value other than `hybrid`, `null` included.
 Other unknown fields are ignored. A number
 that is not a 64-bit integer, or a member name used twice in one object, makes
 the app refuse the file wherever it stands.
@@ -258,8 +284,8 @@ A refused policy changes nothing: the policy in force stays.
 
 | Reason | Cause |
 |---|---|
-| `BAD_FORMAT` | The file, a field or the key is malformed, the file is in the older format, or the policy has the field `policy_signature_class` |
-| `BAD_ALG` | `alg` is not the algorithm of the SO key, see [Key types](#key-types) |
+| `BAD_FORMAT` | The file, a field or the key is malformed, the file is in the older format, or `policy_signature_class` or `so_signature_class` has a value other than `hybrid` |
+| `BAD_ALG` | `alg` is not the algorithm of the SO key, see [Key types](#key-types), or the SO key is a P-256 key and a [composite key is required](#require-a-composite-key) |
 | `BAD_SIGNATURE` | The signature does not verify. For a composite key, at least one of its two parts does not |
 | `WRONG_KEY` | The policy is signed with another key than the accepted one |
 | `NO_KEY` | The phone has no SO key and none was delivered |
@@ -268,7 +294,7 @@ A refused policy changes nothing: the policy in force stays.
 | `LOW_SERIAL` | `policy_serial` is not higher than the one in force |
 | `NOT_YET_VALID` | `not_before` is in the future |
 | `EXPIRED` | `expires` has passed |
-| `STORE_UNREADABLE` | The stored policy cannot be read |
+| `STORE_UNREADABLE` | The stored policy or the managed configuration cannot be read |
 | `STORE_WRITE_FAILED` | The policy could not be stored |
 
 Applied and refused policies are recorded in the

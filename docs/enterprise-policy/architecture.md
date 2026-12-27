@@ -107,7 +107,8 @@ header = { "alg": "ES256" or "ML-DSA-65-ES384", "kid": <SO key id>, "typ": "xkey
   `not_before`, `expires` and the `phone_*` fields below. The phone requires
   `policy_version`, `policy_serial`, `org_id`, `not_before` and `expires`; the
   two times are RFC 3339 UTC, and `expires` is after `not_before`.
-  `organization_name` and `next_so_key_spki` are optional.
+  `organization_name`, `next_so_key_spki` and `policy_signature_class` are
+  optional.
 - **Signature.** Over the ASCII bytes of the first two segments with the dot
   between them, exactly as delivered. For `ES256` it is the 64-byte `r || s`.
   For `ML-DSA-65-ES384` it is the 3309 bytes of the ML-DSA-65 signature, then
@@ -175,6 +176,14 @@ every route, and nothing converts it.
   from the `alg` of the stored file, which the import checked against that key,
   because the pin may be the next key; the record has no field of its own for
   it. A stored file whose `alg` names no known class counts as unreadable.
+- **Required class.** The policy in force can require the hybrid class with
+  `policy_signature_class`, and the managed configuration with
+  `so_signature_class`. `hybrid` is the one value of each. A P-256 key is then
+  refused `BAD_ALG`, whatever its file says. The requirement never comes from
+  the file being checked, so on a first import only the managed configuration
+  can require the class. `EnterprisePolicyStore` reads the managed value itself
+  for every file, so it holds on every route and in the preview. The policy
+  already in force is not checked again.
 - **Unreadable store.** A stored policy that cannot be read counts as in force
   with the strictest values, not as absent. New policies are refused
   `STORE_UNREADABLE`. This includes a record that holds a file in the format
@@ -186,27 +195,32 @@ every route, and nothing converts it.
 - **Audit.** Every apply, key rotation, pin replacement and refused policy is
   an [audit-log](../audit-log/architecture.md) event.
 
+Before the verifier runs, the store reads `so_signature_class`. A value other
+than `hybrid` refuses the file `BAD_FORMAT`; a blank one counts as absent. If
+the managed configuration cannot be read, the file is refused
+`STORE_UNREADABLE`.
+
 The verifier makes its checks in this order and stops at the first that fails:
 
 1. The form of the file, the header and `typ`: `BAD_FORMAT`.
 2. The key to check with, from `so_key_pin`, the stored pin and the key the
    carrier brings, never from the file: `NO_KEY` or `PIN_MISMATCH`.
-3. `alg`: `BAD_ALG`.
+3. The class of that key, when one is required, then `alg`: `BAD_ALG`.
 4. `kid`: `WRONG_KEY`.
 5. The signature: `BAD_SIGNATURE`.
 6. The payload, which is read as JSON only now: `BAD_FORMAT`.
 7. `org_id` against the stored policy's: `WRONG_ORG`.
 8. The serial, then the two times: `LOW_SERIAL`, `NOT_YET_VALID`, `EXPIRED`.
 
-A payload with the member `policy_signature_class` is refused `BAD_FORMAT`: the
-phone cannot enforce it yet and does not drop it silently.
+A payload whose `policy_signature_class` is anything but `hybrid`, `null`
+included, is refused `BAD_FORMAT`.
 
 A refusal has one reason (`RefusalReason`):
 
 | Reason | Meaning |
 |---|---|
-| `BAD_FORMAT` | Not a policy file, or a payload the phone cannot read or enforce |
-| `BAD_ALG` | `alg` is not the algorithm of the key to check with |
+| `BAD_FORMAT` | Not a policy file, a payload the phone cannot read or enforce, or an unknown value of `so_signature_class` |
+| `BAD_ALG` | `alg` is not the algorithm of the key to check with, or that key is not of the required class |
 | `BAD_SIGNATURE` | The signature, or one part of a composite signature, does not verify |
 | `WRONG_KEY` | `kid` does not name the trusted key |
 | `NO_KEY` | No key is pinned and none was brought |
@@ -214,13 +228,13 @@ A refusal has one reason (`RefusalReason`):
 | `LOW_SERIAL` | The serial is not above the stored one |
 | `NOT_YET_VALID`, `EXPIRED` | Outside `not_before` to `expires` |
 | `PIN_MISMATCH` | The key does not match `so_key_pin`, or `so_key_pin` is malformed |
-| `STORE_UNREADABLE`, `STORE_WRITE_FAILED` | The stored policy cannot be read, or the new one cannot be saved |
+| `STORE_UNREADABLE`, `STORE_WRITE_FAILED` | The stored policy or the managed configuration cannot be read, or the new policy cannot be saved |
 
 ## Delivery routes (E4, E5)
 
 | Route | Carrier | Notes |
 |---|---|---|
-| Managed configuration | `RestrictionsManager` string keys `so_policy`, optional `so_key_pin` (64 hex characters) and optional `so_key` (the SO key's SPKI DER in standard base64, at most 4096 bytes before the encoding), declared in `app/src/main/res/xml/app_restrictions.xml` | Read at start and on every change. The same values are handled once. After `NOT_YET_VALID`, `EXPIRED`, `STORE_UNREADABLE` or `STORE_WRITE_FAILED` they are not remembered, so the next read tries them again and audits another refusal if it fails. `so_key` is needed for the first import. Removing `so_policy` clears nothing. Needs an EMM whose device policy controller is the device or profile owner; the app enrols nothing itself. Absent on unmanaged phones |
+| Managed configuration | `RestrictionsManager` string keys `so_policy`, optional `so_key_pin` (64 hex characters), optional `so_key` (the SO key's SPKI DER in standard base64, at most 4096 bytes before the encoding) and optional `so_signature_class` (`hybrid`), declared in `app/src/main/res/xml/app_restrictions.xml` | Read at start and on every change. The same values are handled once. After `NOT_YET_VALID`, `EXPIRED`, `STORE_UNREADABLE` or `STORE_WRITE_FAILED` they are not remembered, so the next read tries them again and audits another refusal if it fails. `so_key` is needed for the first import. Removing `so_policy` clears nothing. Needs an EMM whose device policy controller is the device or profile owner; the app enrols nothing itself. Absent on unmanaged phones |
 | User import | A file opened or shared to the app or chosen with "Import policy file" in Settings, or a QR code from "Scan policy QR". One code carries at most 2953 characters, so a file with a composite signature is imported as a file | Shows the organization, serial, signing key and class of the signature, and applies on confirmation. Brings no key, so it works on a phone that already has a pinned SO key and is refused `NO_KEY` on any other. Verifiable offline |
 | Desktop push | `local.setPolicy` over the paired Noise session | Convenient for desktop-led fleets; the desktop is not a trust root, it only forwards the signed file |
 
