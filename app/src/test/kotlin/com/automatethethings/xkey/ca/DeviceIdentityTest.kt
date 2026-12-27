@@ -253,6 +253,51 @@ class DeviceIdentityTest {
         assertFalse(identity.isEnrolled())
     }
 
+    @Test
+    fun `a renewal also deletes an older key an earlier renewal could not delete`() {
+        enrol()
+        val second = certificateFor(pendingKey(1), "CN=Second CA")
+        deletionFailure = KeyStoreException("busy")
+        identity.storeCredential(second)
+        deletionFailure = null
+        val third = certificateFor(pendingKey(2), "CN=Third CA")
+
+        identity.storeCredential(third)
+
+        assertEquals(
+            listOf(FIRST_ALIAS to 2, SECOND_ALIAS to 2),
+            deletions.sortedBy { it.first }
+        )
+        assertEquals(setOf(THIRD_ALIAS), keys.keys)
+        assertInForce(identity, THIRD_ALIAS, third)
+    }
+
+    @Test
+    fun `a renewal keeps a newer key and every alias that is not a generation`() {
+        enrol()
+        val renewed = certificateFor(pendingKey(1), "CN=Second CA")
+        val others = setOf(THIRD_ALIAS, "${DeviceIdentity.ALIAS_PREFIX}backup", "another_key_0")
+        for (alias in others) keys[alias] = keys.getValue(FIRST_ALIAS)
+
+        identity.storeCredential(renewed)
+
+        assertEquals(listOf(FIRST_ALIAS to 1), deletions)
+        assertEquals(others + SECOND_ALIAS, keys.keys)
+    }
+
+    @Test
+    fun `a renewal stands when the keys cannot be listed`() {
+        enrol()
+        val renewed = certificateFor(pendingKey(1), "CN=Second CA")
+        val keyStore = KeyStore.getInstance("AndroidKeyStore")
+        every { keyStore.aliases() } throws KeyStoreException("busy")
+
+        identity.storeCredential(renewed)
+
+        assertEquals("The replaced key is known", listOf(FIRST_ALIAS to 1), deletions)
+        assertInForce(identity, SECOND_ALIAS, renewed)
+    }
+
     private fun assertNothingLeft() {
         assertTrue(keys.isEmpty())
         assertTrue(prefs.file.isEmpty())
@@ -384,5 +429,6 @@ class DeviceIdentityTest {
         const val PENDING = "pending_alias"
         const val FIRST_ALIAS = "${DeviceIdentity.ALIAS_PREFIX}0"
         const val SECOND_ALIAS = "${DeviceIdentity.ALIAS_PREFIX}1"
+        const val THIRD_ALIAS = "${DeviceIdentity.ALIAS_PREFIX}2"
     }
 }

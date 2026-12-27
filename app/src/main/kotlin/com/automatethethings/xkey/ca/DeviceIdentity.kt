@@ -222,9 +222,8 @@ class DeviceIdentity(private val context: Context) {
             throw DeviceIdentityException("The issued certificate could not be saved on this device")
         }
 
-        if (previous != null && previous != pendingAlias) {
-            retireKey(previous)
-        }
+        val replaced = setOfNotNull(previous) + keysOlderThan(generationOf(pendingAlias))
+        (replaced - pendingAlias).forEach { retireKey(it) }
 
         Log.i(TAG, "Device credential stored: issuer=${certificate.issuerX500Principal}")
         return StoredCredential(fingerprint, certificate.notAfter.time)
@@ -251,6 +250,27 @@ class DeviceIdentity(private val context: Context) {
         }
         editor.commit()
     }
+
+    /**
+     * The identity keys with a lower number than [generation], the one just
+     * stored.
+     *
+     * Each belongs to a replaced credential or to a request that a later one
+     * replaced, so nothing uses it any more. A higher number is a request made
+     * since, and an alias without a number is not a generation; neither is
+     * listed. When the keys cannot be listed the answer is empty: the stored
+     * credential stands and the next one, or [reset], tries again.
+     */
+    private fun keysOlderThan(generation: Int): List<String> =
+        try {
+            keyStore.aliases().toList().filter { alias ->
+                val number = numberOf(alias)
+                number != null && number < generation
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Older device identity keys were not listed: ${e.javaClass.simpleName}")
+            emptyList()
+        }
 
     /**
      * Deletes an identity key that the stored state no longer names.
@@ -298,17 +318,21 @@ class DeviceIdentity(private val context: Context) {
     private fun generationOf(alias: String): Int =
         alias.removePrefix(ALIAS_PREFIX).toInt()
 
+    /** The generation number of [alias], or null when it is not an identity key's. */
+    private fun numberOf(alias: String): Int? =
+        if (alias.startsWith(ALIAS_PREFIX)) alias.removePrefix(ALIAS_PREFIX).toIntOrNull() else null
+
     /**
      * The generation a new enrollment takes.
      *
      * One past the highest alias present, not one past the active generation:
-     * an abandoned pending key keeps its number until [reset], so a retry never
-     * lands on an alias that already exists.
+     * an abandoned pending key keeps its number until the next stored
+     * credential or [reset], so a retry never lands on an alias that already
+     * exists.
      */
     private fun nextGeneration(): Int {
         val highest = keyStore.aliases().toList()
-            .filter { it.startsWith(ALIAS_PREFIX) }
-            .mapNotNull { it.removePrefix(ALIAS_PREFIX).toIntOrNull() }
+            .mapNotNull { numberOf(it) }
             .maxOrNull() ?: NO_GENERATION
         return highest + 1
     }
