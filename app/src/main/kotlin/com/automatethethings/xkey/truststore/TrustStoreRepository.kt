@@ -22,6 +22,7 @@ import org.json.JSONObject
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.IOException
+import java.security.GeneralSecurityException
 import java.security.KeyStore
 import java.security.MessageDigest
 import java.security.cert.CertPathValidator
@@ -254,7 +255,8 @@ public class TrustStoreRepository(
                     isRevocationEnabled = false
                 }
 
-                val certPath = certFactory.generateCertPath(certs)
+                val anchorCerts = trustAnchors.map { it.trustedCert }
+                val certPath = certFactory.generateCertPath(pathBelowAnchor(certs, anchorCerts))
                 CertPathValidator.getInstance("PKIX").validate(certPath, pkixParams)
 
                 VerificationResult.Valid(determineTrustLevel(certs))
@@ -280,6 +282,33 @@ public class TrustStoreRepository(
             false
         }
     }
+
+    /**
+     * The part of the sent chain [certs] the PKIX validator checks. It looks
+     * for the anchor that issued the last certificate of a path, so a last
+     * certificate that is itself one of [anchors] is left out. One that an
+     * anchor issued, such as a root that issued itself, stays, so that its
+     * path length and extensions are checked. The path is never empty.
+     */
+    private fun pathBelowAnchor(
+        certs: List<X509Certificate>,
+        anchors: List<X509Certificate>
+    ): List<X509Certificate> {
+        val last = certs.last()
+        val endsAtAnchor = certs.size > 1 &&
+            anchors.any { it.encoded.contentEquals(last.encoded) } &&
+            anchors.none { isIssuedBy(last, it) }
+        return if (endsAtAnchor) certs.dropLast(1) else certs
+    }
+
+    /** Whether [cert] names [issuer] as its issuer and carries its signature. */
+    private fun isIssuedBy(cert: X509Certificate, issuer: X509Certificate): Boolean =
+        cert.issuerX500Principal == issuer.subjectX500Principal && try {
+            cert.verify(issuer.publicKey)
+            true
+        } catch (e: GeneralSecurityException) {
+            false
+        }
 
     /**
      * Get all stored trusted CA certificates.

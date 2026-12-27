@@ -68,6 +68,8 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 
 private const val ANCHOR_NAME = "CN=Anchor under test"
+private const val ROOT_NAME = "CN=StrongBox Test Root"
+private const val INTERMEDIATE_NAME = "CN=Intermediate under test"
 
 /**
  * Unit tests for [TrustStoreRepository].
@@ -709,7 +711,76 @@ class TrustStoreRepositoryTest {
         }
         .filter { it.startsWith(storeDir.canonicalPath + File.separator) }
 
+    @Test
+    fun `a chain below a trusted intermediate is accepted with the intermediate sent last or not sent`() = runTest {
+        repository.importInternalCACertificate(intermediate, "intermediate")
+        val leaf = leafUnder(INTERMEDIATE_NAME, intermediateKeys)
+
+        assertEquals(VerificationResult.Valid("external-ca"), verify(leaf))
+        // The trust level comes from the whole sent chain, which names the root here.
+        assertEquals(VerificationResult.Valid("hardware-backed"), verify(leaf, intermediate))
+    }
+
+    @Test
+    fun `another certificate with the name of the trusted intermediate sent last is refused`() = runTest {
+        repository.importInternalCACertificate(intermediate, "intermediate")
+        val otherKeys = newKeys()
+        val other = issued(INTERMEDIATE_NAME, otherKeys, ROOT_NAME, rootKeys)
+
+        assertInvalid(verify(leafUnder(INTERMEDIATE_NAME, otherKeys), other))
+    }
+
+    @Test
+    fun `a leaf another key signed is refused with the trusted intermediate sent last`() = runTest {
+        repository.importInternalCACertificate(intermediate, "intermediate")
+
+        assertInvalid(verify(leafUnder(INTERMEDIATE_NAME, newKeys()), intermediate))
+    }
+
+    @Test
+    fun `a chain longer than the path length of the trusted root sent last is refused`() = runTest {
+        val root = issued(ROOT_NAME, rootKeys, pathLength = 0)
+        repository.importInternalCACertificate(root, "root")
+
+        assertInvalid(verify(leafUnder(INTERMEDIATE_NAME, intermediateKeys), intermediate, root))
+    }
+
+    @Test
+    fun `a chain that is only the trusted intermediate is refused`() = runTest {
+        repository.importInternalCACertificate(intermediate, "intermediate")
+
+        assertInvalid(verify(intermediate))
+    }
+
+    @Test
+    fun `a whole chain under its trusted root is accepted with and without the intermediate in the store`() =
+        runTest {
+            val root = issued(ROOT_NAME, rootKeys, pathLength = 1)
+            val leaf = leafUnder(INTERMEDIATE_NAME, intermediateKeys)
+            repository.importInternalCACertificate(root, "root")
+
+            assertValid(verify(leaf, intermediate, root))
+            assertValid(verify(leaf, intermediate))
+
+            repository.importInternalCACertificate(intermediate, "intermediate")
+
+            assertValid(verify(leaf, intermediate, root))
+            assertValid(verify(leaf, intermediate))
+        }
+
     private val anchorKeys: KeyPair by lazy { newKeys() }
+    private val rootKeys: KeyPair by lazy { newKeys() }
+    private val intermediateKeys: KeyPair by lazy { newKeys() }
+    private val intermediate: X509Certificate by lazy {
+        issued(INTERMEDIATE_NAME, intermediateKeys, ROOT_NAME, rootKeys)
+    }
+
+    private suspend fun verify(vararg chain: X509Certificate): VerificationResult =
+        repository.verifyIDevIDChain(chain.map { it.encoded })
+
+    private fun assertInvalid(result: VerificationResult) {
+        assertTrue("expected Invalid but was $result", result is VerificationResult.Invalid)
+    }
 
     /**
      * Stores [issuer] and verifies a valid leaf signed with [anchorKeys], sent
