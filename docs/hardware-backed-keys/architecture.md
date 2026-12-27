@@ -20,7 +20,7 @@ symmetric keys (see `docs/exportable-symmetric-keys/`), software ML-DSA keys,
 each sealed under its own Keystore key (see `docs/pqc-keys/`), and the Noise
 static key. Software Ed25519 keys that earlier builds kept in app storage are legacy
 entries, not an exception: they are listed and can be deleted, but they cannot
-sign, and their private keys are never read or migrated. Symmetric keys derived from an ECDH agreement, such as
+sign, and their private keys are never migrated. Symmetric keys derived from an ECDH agreement, such as
 the file encryption key, are used in software after the agreement runs in
 Keystore.
 
@@ -60,7 +60,7 @@ graph TB
 | RS384 | RSA 3072 by default | SHA384withRSA | `PURPOSE_SIGN \| PURPOSE_DECRYPT` |
 | RS512 | RSA 4096 by default | SHA512withRSA | `PURPOSE_SIGN \| PURPOSE_DECRYPT` |
 | EdDSA (UI name Ed25519) | Ed25519, COSE -8, API 33+ | Ed25519 | `PURPOSE_SIGN` (Keystore, TEE) |
-| Legacy software Ed25519 | Ed25519, earlier builds only | none | Cannot sign; listed and deletable, never read or migrated |
+| Legacy software Ed25519 | Ed25519, earlier builds only | none | Cannot sign; listed and deletable, never migrated |
 | ML-DSA-44 | FIPS 204, COSE -48 | Pure ML-DSA (Bouncy Castle, or the Keystore backend) | Software (Keystore-wrapped) or hardware where reported |
 | ML-DSA-65 | FIPS 204, COSE -49 | Pure ML-DSA (Bouncy Castle, or the Keystore backend) | Software (Keystore-wrapped) or hardware where reported |
 | ML-DSA-87 | FIPS 204, COSE -50 | Pure ML-DSA (Bouncy Castle, or the Keystore backend) | Software (Keystore-wrapped) or hardware where reported |
@@ -309,10 +309,13 @@ names `EdDSA` only from API 33.
 key holds the same id; that key has to be deleted first.
 
 Earlier builds made software Ed25519 keys and kept the private key in the
-`xkey_ed25519_keys` `EncryptedSharedPreferences` file. Nothing writes that
-file now. Its aliases are still listed as software keys and can be deleted,
-but they cannot sign: `local.sign` refuses one with `INVALID_ALGORITHM`, and
-its private key is never read or migrated to a Keystore key.
+`xkey_ed25519_keys` `EncryptedSharedPreferences` file. No key is added to that
+file now; only a deletion changes it. Its aliases are still listed as software
+keys and can be deleted, but they cannot sign: `local.sign` refuses one with
+`INVALID_ALGORITHM`, and its private key is never migrated to a Keystore key.
+xKey reads the stored entry only to tell which key it is: it derives the public
+key to match the entry to its database row, and a digest to notice that the
+entry was replaced.
 
 ## HKDF key derivation
 
