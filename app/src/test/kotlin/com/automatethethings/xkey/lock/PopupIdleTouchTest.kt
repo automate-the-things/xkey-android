@@ -130,6 +130,24 @@ class PopupIdleTouchTest {
         }
     }
 
+    /** A list that refreshes under an open menu may take the anchor's row away. */
+    @Test
+    fun aMenuOutlivesItsAnchorAndStillCounts() {
+        val host = host()
+        val anchor = anchor(host)
+        val chosen = mutableListOf<Int>()
+        val popup = open(menu(host, anchor) { chosen += it })
+
+        assertNotCounted {
+            (anchor.parent as ViewGroup).removeView(anchor)
+            idle()
+        }
+        assertTrue(popup.isShowing)
+
+        assertCounted { tapRow(popup, 1) }
+        assertEquals(listOf(1), chosen)
+    }
+
     // -----------------------------------------------------------------
     // Drop-down list of a Spinner
     // -----------------------------------------------------------------
@@ -373,8 +391,8 @@ class PopupIdleTouchTest {
 
     // -----------------------------------------------------------------
 
-    private fun menu(host: Activity, chosen: (Int) -> Unit): PopupMenu =
-        CountedPopups.menu(host, anchor(host), Gravity.END).apply {
+    private fun menu(host: Activity, anchor: View = anchor(host), chosen: (Int) -> Unit): PopupMenu =
+        CountedPopups.menu(host, anchor, Gravity.END).apply {
             repeat(3) { menu.add(Menu.NONE, it, it, "Item $it") }
             setOnMenuItemClickListener { item ->
                 chosen(item.itemId)

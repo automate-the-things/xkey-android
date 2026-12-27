@@ -43,14 +43,15 @@ internal object CountedPopups {
 
     /**
      * A popup menu that counts when it closes. Only the person closes one, by
-     * choosing an item, touching outside or going back. The platform gives no
-     * way to see a touch that leaves the menu open.
+     * choosing an item, touching outside or going back: it stays open when its
+     * anchor goes. The platform gives no way to see a touch that leaves the
+     * menu open.
      *
      * This uses the menu's one dismiss listener: do not set another.
      */
     fun menu(context: Context, anchor: View, gravity: Int): PopupMenu =
         PopupMenu(context, anchor, gravity).apply {
-            setOnDismissListener { if (anchor.isAttachedToWindow) AppLockGate.countPopupUse(context) }
+            setOnDismissListener { AppLockGate.countPopupUse(context) }
         }
 }
 
