@@ -139,6 +139,7 @@ class DeviceDetailRefusalAfterUnpairUiTest {
             pairedRepo = paired,
             idevidVerifier = mockk(),
             isCurrent = { true },
+            xkmsServerConfigured = { false },
             onboardingRequired = true
         )
         try {
