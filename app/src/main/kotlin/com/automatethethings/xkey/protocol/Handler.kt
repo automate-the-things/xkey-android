@@ -6170,7 +6170,7 @@ class RequestHandler private constructor(
     private suspend fun handleSharePublicKey(request: Request): Response {
         val params = request.params
             ?: return Response.error(request.id, ErrorCodes.INVALID_PARAMS, "Missing params")
-        val pem = params.optString("public_key_pem", "")
+        val pem = params.getStringOrNull("public_key_pem").orEmpty()
         if (pem.isEmpty()) {
             return Response.error(request.id, ErrorCodes.INVALID_PARAMS, "Missing public_key_pem")
         }
@@ -6182,8 +6182,8 @@ class RequestHandler private constructor(
                 return Response.error(request.id, ErrorCodes.INVALID_PARAMS, "Invalid public_key_pem")
             }
             val fingerprint = com.automatethethings.xkey.crypto.SyncCodec.sha256Hex(der)
-            val keyId = params.optString("key_id", "")
-            val label = params.optString("label", "").ifBlank { keyId.ifBlank { "shared-key" } }
+            val keyId = params.getStringOrNull("key_id").orEmpty()
+            val label = params.getStringOrNull("label").orEmpty().ifBlank { keyId.ifBlank { "shared-key" } }
             val dao = XKeyDatabase.getInstance(context).contactDao()
             if (dao.getByFingerprint(fingerprint) == null) {
                 persistAudited(
@@ -6193,9 +6193,9 @@ class RequestHandler private constructor(
                                 name = label,
                                 publicKeyDer = der,
                                 publicKeyFingerprint = fingerprint,
-                                algorithm = params.optString("algorithm", "").ifBlank { "unknown" },
+                                algorithm = params.getStringOrNull("algorithm").orEmpty().ifBlank { "unknown" },
                                 source = "shared",
-                                notes = params.optString("backend", "").ifBlank { null }
+                                notes = params.getStringOrNull("backend").orEmpty().ifBlank { null }
                             )
                         )
                     },
@@ -6238,18 +6238,18 @@ class RequestHandler private constructor(
     private suspend fun handleShareSymmetric(request: Request): Response {
         val params = request.params
             ?: return Response.error(request.id, ErrorCodes.INVALID_PARAMS, "Missing params")
-        val wrappedB64 = params.optString("wrapped_key", "")
+        val wrappedB64 = params.getStringOrNull("wrapped_key").orEmpty()
         if (wrappedB64.isEmpty()) {
             return Response.error(request.id, ErrorCodes.INVALID_PARAMS, "Missing wrapped_key")
         }
         val peerPublicKeyHex = requireConfirmedPeer("shareSymmetric")
         return try {
             val material = decodeBase64Strict("wrapped_key", wrappedB64)
-            val keyId = params.optString("label", "").ifBlank {
-                params.optString("key_id", "").ifBlank { "shared-sym-${System.currentTimeMillis()}" }
+            val keyId = params.getStringOrNull("label").orEmpty().ifBlank {
+                params.getStringOrNull("key_id").orEmpty().ifBlank { "shared-sym-${System.currentTimeMillis()}" }
             }
             val store = com.automatethethings.xkey.crypto.SoftwareKeyStore(context)
-            val algorithm = params.optString("algorithm", "").ifBlank { "AES" }
+            val algorithm = params.getStringOrNull("algorithm").orEmpty().ifBlank { "AES" }
             // The check and the write in the store's one serialisation of
             // this id's key material (#193 r8); the write and its audit are
             // one step (#234).
@@ -6303,7 +6303,7 @@ class RequestHandler private constructor(
     private suspend fun handleImportSharedKey(request: Request): Response {
         val params = request.params
             ?: return Response.error(request.id, ErrorCodes.INVALID_PARAMS, "Missing params")
-        val keyId = params.optString("key_id", "")
+        val keyId = params.getStringOrNull("key_id").orEmpty()
         if (keyId.isEmpty()) {
             return Response.error(request.id, ErrorCodes.INVALID_PARAMS, "Missing key_id")
         }
