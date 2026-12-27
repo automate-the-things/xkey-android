@@ -43,9 +43,6 @@ class TrustCertificateWriteFailureTest : WriteFailureTestBase() {
 
     @Before
     fun setUpCertificates() {
-        // The SnackbarManager outlives each test: forget a Snackbar an earlier
-        // one left behind, or this test's messages would queue behind it.
-        DesktopKeysTestService.resetSnackbars()
         val certificates = database.certificateDao()
         every { database.certificateDao() } returns object : CertificateDao by certificates {
             override suspend fun deleteBySerial(serialNumber: String) =
