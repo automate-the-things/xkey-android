@@ -6,6 +6,7 @@ import androidx.test.core.app.ApplicationProvider
 import com.automatethethings.xkey.enterprise.EffectivePolicy
 import com.automatethethings.xkey.enterprise.EnterprisePolicyStore
 import com.automatethethings.xkey.enterprise.PolicySourceKind
+import com.automatethethings.xkey.enterprise.PolicyTestSigner.composite
 import com.automatethethings.xkey.enterprise.PolicyTestSigner.p256
 import com.automatethethings.xkey.enterprise.PolicyTestSigner.payload
 import com.automatethethings.xkey.enterprise.PolicyTestSigner.sign
@@ -16,6 +17,7 @@ import com.automatethethings.xkey.policy.PolicyPayload
 import com.automatethethings.xkey.policy.PolicySignatureClass
 import com.automatethethings.xkey.policy.StrictJson
 import java.io.File
+import java.security.KeyPair
 import java.time.Clock
 import java.time.Instant
 import java.time.ZoneOffset
@@ -69,26 +71,29 @@ class EnterprisePolicySectionTest {
         )
     }
 
-    /** The card's text for an ES256 policy the store applied, as Settings collects it. */
-    @Test
-    fun `an applied ES256 file is shown as classical`() {
+    /** The card's text for a policy signed by [key] that the store applied, as Settings collects it. */
+    private fun cardOfApplied(key: KeyPair): String {
         FakeAndroidKeyStore.install()
         FakeAndroidKeyStore.clear()
         try {
             val clock = Clock.fixed(Instant.parse("2026-06-01T00:00:00Z"), ZoneOffset.UTC)
             val store = EnterprisePolicyStore(File(temp.root, EnterprisePolicyStore.FILE_NAME), clock, RecordingPolicyAudit())
-            val key = p256()
             runBlocking {
                 store.applyPolicy(sign(payload(3), key), PolicySourceKind.MANAGED_CONFIGURATION, null, spki(key))
             }
-            assertEquals(
-                "example.org (example.org)\nSerial 3\nSignature: classical",
-                enterprisePolicyStatus(store.effectivePolicy.value, res),
-            )
+            return enterprisePolicyStatus(store.effectivePolicy.value, res)
         } finally {
             FakeAndroidKeyStore.clear()
         }
     }
+
+    @Test
+    fun `an applied ES256 file is shown as classical`() =
+        assertEquals("example.org (example.org)\nSerial 3\nSignature: classical", cardOfApplied(p256()))
+
+    @Test
+    fun `an applied composite file is shown as hybrid`() =
+        assertEquals("example.org (example.org)\nSerial 3\nSignature: hybrid", cardOfApplied(composite()))
 
     @Test
     fun `an unreadable store is shown as in force, not absent`() {
