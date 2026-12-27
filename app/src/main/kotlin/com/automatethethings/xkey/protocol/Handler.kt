@@ -13,6 +13,7 @@ import com.automatethethings.xkey.R
 import com.automatethethings.xkey.audit.AuditLogger
 import com.automatethethings.xkey.ca.DeviceIdentity
 import com.automatethethings.xkey.ca.DeviceIdentityException
+import com.automatethethings.xkey.ca.DeviceIdentitySaveException
 import com.automatethethings.xkey.ca.subjectName
 import org.bouncycastle.asn1.x500.X500Name
 import com.automatethethings.xkey.auth.BiometricNotificationHelper
@@ -4414,6 +4415,11 @@ class RequestHandler private constructor(
 
             val stored = try {
                 deviceIdentity.storeCredential(certificate, chain)
+            } catch (e: DeviceIdentitySaveException) {
+                throw ProtocolException(
+                    e.message ?: "The credential could not be saved",
+                    errorCode = ErrorCodes.INTERNAL_ERROR
+                )
             } catch (e: DeviceIdentityException) {
                 throw ProtocolException(
                     e.message ?: "The credential was refused",

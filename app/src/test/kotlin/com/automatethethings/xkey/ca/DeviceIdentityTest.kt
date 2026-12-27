@@ -125,7 +125,7 @@ class DeviceIdentityTest {
         val before = prefs.all
         prefs.failCommits = true
 
-        assertThrows(DeviceIdentityException::class.java) { identity.storeCredential(renewed) }
+        assertThrows(DeviceIdentitySaveException::class.java) { identity.storeCredential(renewed) }
 
         assertTrue(deletions.isEmpty())
         assertEquals(setOf(FIRST_ALIAS, SECOND_ALIAS), keys.keys)
