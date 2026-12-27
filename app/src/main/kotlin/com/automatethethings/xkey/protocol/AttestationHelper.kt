@@ -27,7 +27,9 @@ import com.automatethethings.xkey.ca.EnrolledDeviceRepository
 import com.automatethethings.xkey.crypto.TpmPublicArea
 import com.automatethethings.xkey.crypto.TpmStructureException
 import com.automatethethings.xkey.settings.DeviceLookup
+import com.automatethethings.xkey.settings.PairedDeviceData
 import com.automatethethings.xkey.settings.PairedDeviceRepository
+import com.automatethethings.xkey.settings.TrustedComputingPolicy
 import com.automatethethings.xkey.settings.TrustedComputingSettingsRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
@@ -97,9 +99,10 @@ class AttestationHelper internal constructor(
      * Checks the desktop paired as [publicKeyHex], which [requester] reaches.
      *
      * A desktop with no completed ceremony in its current pairing is asked
-     * nothing. A quote that verifies is recorded as the desktop's check; one
-     * that does not removes an earlier check. No answer, and an error answer,
-     * change nothing stored. Cancellation is passed on.
+     * nothing; it is complete when both stores hold the certificate it issued.
+     * A quote that verifies is recorded as the desktop's check; one that does
+     * not removes an earlier check. No answer, and an error answer, change
+     * nothing stored. Cancellation is passed on.
      */
     suspend fun checkDesktop(publicKeyHex: String, requester: EnrollmentRequester): AttestationResult {
         val paired: PairedDeviceRepository
@@ -160,8 +163,8 @@ class AttestationHelper internal constructor(
         paired: PairedDeviceRepository,
         enrolled: EnrolledDeviceRepository
     ): Basis {
-        when (val found = paired.lookupDevice(publicKeyHex)) {
-            is DeviceLookup.Paired -> Unit
+        val record = when (val found = paired.lookupDevice(publicKeyHex)) {
+            is DeviceLookup.Paired -> found.device
             DeviceLookup.NotPaired -> return Basis.None(R.string.desktop_check_not_paired)
             is DeviceLookup.Unreadable -> throw found.cause
         }
@@ -172,7 +175,9 @@ class AttestationHelper internal constructor(
         val device = enrolled.getDeviceByPublicKey(publicKeyHex)
             ?: return Basis.None(R.string.desktop_check_not_enrolled)
         val area = device.iakPublicArea ?: return Basis.None(R.string.desktop_check_no_public_area)
-        if (device.enrolledInPairing != pairing) return Basis.None(R.string.desktop_check_not_enrolled)
+        if (device.enrolledInPairing != pairing || !isCompleted(record, device)) {
+            return Basis.None(R.string.desktop_check_not_enrolled)
+        }
         val iak = try {
             TpmPublicArea.parse(area)
         } catch (_: TpmStructureException) {
@@ -184,6 +189,15 @@ class AttestationHelper internal constructor(
         }
         return Basis.Enrolled(pairing, iak, certificate)
     }
+
+    /**
+     * Whether the ceremony that made [device] ran to its end. The certificate
+     * reaches the paired record last, so one that is missing there, or another
+     * one, is a ceremony that stopped on the way.
+     */
+    private fun isCompleted(record: PairedDeviceData, device: EnrolledDevice): Boolean =
+        TrustedComputingPolicy.isOnboarded(record) &&
+            record.idevidCertificateDER.contentEquals(device.idevidCertificateDER)
 
     /** Whether [iak] is the key in [certificate], the attestation key certificate the ceremony issued. */
     private fun isCertified(iak: TpmPublicArea, certificate: ByteArray): Boolean {
