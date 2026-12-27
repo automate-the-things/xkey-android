@@ -1,0 +1,387 @@
+/*
+ * Copyright (c) 2026 Jeremy Hahn
+ * Copyright (c) 2026 Automate The Things, LLC
+ *
+ * This file is part of xkey-android.
+ *
+ * xkey-android is dual-licensed:
+ *
+ * 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+ *    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+ *
+ * 2. Commercial License
+ *    Contact licensing@automatethethings.com for commercial licensing options.
+ */
+
+package com.automatethethings.xkey.ui
+
+import android.app.Application
+import android.view.View
+import android.view.ViewGroup
+import android.widget.CompoundButton
+import android.widget.EditText
+import android.widget.Spinner
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.emptyPreferences
+import androidx.lifecycle.Lifecycle
+import androidx.room.Room
+import com.automatethethings.xkey.audit.AuditLogDao
+import com.automatethethings.xkey.audit.AuditLogEntity
+import com.automatethethings.xkey.audit.AuditLogger
+import com.automatethethings.xkey.audit.AuditOperationType
+import com.automatethethings.xkey.enterprise.ApplyResult
+import com.automatethethings.xkey.enterprise.EnterprisePolicyStore
+import com.automatethethings.xkey.enterprise.EnterprisePolicyStoreHolder
+import com.automatethethings.xkey.enterprise.PolicySourceKind
+import com.automatethethings.xkey.enterprise.PolicyTestSigner
+import com.automatethethings.xkey.settings.TrustedComputingSettingsRepository
+import com.automatethethings.xkey.storage.XKeyDatabase
+import com.automatethethings.xkey.testing.MainLooperWait
+import com.automatethethings.xkey.testing.ReleaseMocks
+import com.automatethethings.xkey.usb.UsbHsmSettingsRepository
+import com.google.android.material.materialswitch.MaterialSwitch
+import io.mockk.coEvery
+import io.mockk.mockk
+import java.io.IOException
+import java.util.Collections
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.android.controller.ActivityController
+import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowLog
+
+/**
+ * The switches the enterprise policy decides show the value in force when the
+ * policy changes while the settings screen is open, and showing it changes
+ * nothing else: not what is stored, not another control, not the initial load.
+ *
+ * The policy comes from the app's own policy store, which the screen and its
+ * repositories read. A store never gives a policy up, so a policy "goes away"
+ * here the way it does for a user: a newer one no longer sets the fields. The
+ * user's stored values are the opposite of what [DECIDING] enforces.
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36], application = Application::class)
+class SettingsPolicyValuesTest {
+
+    @get:Rule
+    val releaseMocks = ReleaseMocks()
+
+    private val app: Application = RuntimeEnvironment.getApplication()
+    private val key = PolicyTestSigner.p256()
+    private var serial = 0L
+    private val audited: MutableList<AuditLogEntity> = Collections.synchronizedList(mutableListOf())
+
+    private lateinit var controller: ActivityController<SettingsActivity>
+    private val activity get() = controller.get()
+
+    @Before
+    fun setUp() {
+        FakeAndroidKeyStore.install()
+        FakeAndroidKeyStore.clear()
+        EnterprisePolicyStoreHolder.resetForTest()
+        XKeyDatabase.installForTest(
+            Room.inMemoryDatabaseBuilder(app, XKeyDatabase::class.java)
+                .allowMainThreadQueries()
+                .build()
+        )
+        storeUserValues(attestation = false, others = true)
+
+        val dao = mockk<AuditLogDao>(relaxed = true)
+        coEvery { dao.insert(any()) } answers {
+            audited += firstArg<AuditLogEntity>()
+            audited.size.toLong()
+        }
+        auditHolder<AuditLogDao>("daoRef").set(dao)
+        auditHolder<CoroutineScope>("scopeRef").set(CoroutineScope(Dispatchers.Unconfined))
+
+        controller = Robolectric.buildActivity(SettingsActivity::class.java).create()
+    }
+
+    @After
+    fun tearDown() {
+        try {
+            // The settings stores outlive a test: a read cut off here never
+            // ends, and the next screen would wait for it.
+            if (!activity.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) controller.start()
+            awaitLoad()
+        } finally {
+            runCatching { controller.pause().stop().destroy() }
+            auditHolder<AuditLogDao>("daoRef").set(null)
+            auditHolder<CoroutineScope>("scopeRef").set(null)
+            EnterprisePolicyStoreHolder.resetForTest()
+            FakeAndroidKeyStore.clear()
+            app.filesDir.resolve(EnterprisePolicyStore.FILE_NAME).delete()
+            storeUserValues(attestation = false, others = false)
+            EnterprisePolicyStoreHolder.resetForTest()
+            XKeyDatabase.closeAndClear()
+            FakeAndroidKeyStore.clear()
+        }
+    }
+
+    @Test
+    fun everySwitchFollowsAnArrivingPolicy() {
+        open()
+        assertEquals(STORED, shown())
+
+        applyPolicy(DECIDING)
+
+        awaitShown(ENFORCED)
+        for (name in ENFORCED.keys) assertFalse("$name is not locked", switch(name).isEnabled)
+    }
+
+    @Test
+    fun theStoredValuesComeBackWhenThePolicyGoes() {
+        applyPolicy(DECIDING)
+        open()
+        assertEquals(ENFORCED, shown())
+
+        applyPolicy("")
+
+        awaitShown(STORED)
+        for (name in STORED.keys) assertTrue("$name is still locked", switch(name).isEnabled)
+    }
+
+    @Test
+    fun aPolicyMovesOnlyTheSwitchesItSets() {
+        open()
+
+        applyPolicy("\"phone_allow_native_usb\":false")
+
+        awaitShown(STORED + ("switchUsbNative" to false))
+    }
+
+    @Test
+    fun showingAValueStoresAuditsAndStartsNothing() {
+        open()
+        audited.clear()
+
+        applyPolicy(DECIDING)
+        awaitShown(ENFORCED)
+        applyPolicy("")
+        awaitShown(STORED)
+
+        assertStoredValuesUnchanged()
+        assertEquals(
+            "audit entries besides the two policies",
+            emptyList<AuditOperationType>(),
+            audited.map { it.operationType }.filter { it != AuditOperationType.POLICY_APPLIED }
+        )
+        assertNull("a service was started", shadowOf(app).nextStartedService)
+        assertNull("a service was stopped", shadowOf(app).nextStoppedService)
+    }
+
+    @Test
+    fun everyOtherControlKeepsWhatTheUserEntered() {
+        open()
+        (field("editTextCAOrg") as EditText).setText("Typed Org")
+        (field("editTextCAUrl") as EditText).setText("https://typed.example")
+        (field("editTextDaneServerUrl") as EditText).setText("typed.example")
+        val before = otherControls()
+        assertTrue("the typed text is not in the snapshot", before.any { "Typed Org" in it })
+
+        applyPolicy(DECIDING)
+        awaitShown(ENFORCED)
+        assertEquals(before, otherControls())
+
+        applyPolicy("")
+        awaitShown(STORED)
+        assertEquals(before, otherControls())
+    }
+
+    @Test
+    fun aPolicyBeforeTheLoadEndsNeitherEndsItNorEnablesAControl() {
+        controller.start()
+        applyPolicy(DECIDING)
+        applyPolicy("\"phone_allow_tcp_transport\":false")
+        assertTrue("the load has already ended", loading())
+        for (name in STORED.keys) assertFalse("$name is enabled before the load ends", switch(name).isEnabled)
+
+        awaitLoad()
+        awaitShown(STORED + ("switchTcpHsm" to false))
+        assertTrue(switch("switchUsbNative").isEnabled)
+        assertFalse(switch("switchTcpHsm").isEnabled)
+    }
+
+    @Test
+    fun theInitialLoadDoesNotPutAnOlderValueBack() {
+        // The load reads the USB settings first, then waits here.
+        val reads = AtomicInteger()
+        val firstRead = CompletableDeferred<Unit>()
+        useTrustedComputingStore(flow {
+            if (reads.incrementAndGet() == 1) firstRead.await()
+            emit(emptyPreferences())
+            awaitCancellation()
+        })
+        MainLooperWait.until("the load never read the store") { reads.get() == 1 }
+
+        applyPolicy("\"phone_allow_native_usb\":false,\"phone_allow_tcp_transport\":false")
+        controller.start()
+        MainLooperWait.until("the policy's values were never shown") { field("policySwitchesFollowed") as Boolean }
+        assertTrue("showing the policy's values ended the load", loading())
+        assertFalse("a control is enabled before the load ends", (field("editTextCAOrg") as View).isEnabled)
+
+        firstRead.complete(Unit)
+        awaitLoad()
+        assertFalse("the load put an older value back", switch("switchUsbNative").isChecked)
+        assertFalse("the load put an older value back", switch("switchTcpHsm").isChecked)
+    }
+
+    @Test
+    fun aFailedReadLeavesTheSwitchesAndTheNextPolicyIsShown() {
+        open()
+        val working = field("trustedComputingSettingsRepository")
+        useTrustedComputingStore(flow { throw IOException("unreadable") })
+
+        applyPolicy(DECIDING)
+        MainLooperWait.until("the failed read was not logged") {
+            ShadowLog.getLogsForTag("SettingsActivity").any { it.throwable is IOException }
+        }
+        assertEquals(STORED, shown())
+        assertFalse("the lock is missing", switch("switchUsbNative").isEnabled)
+
+        setField("trustedComputingSettingsRepository", working)
+        applyPolicy("\"phone_allow_native_usb\":false")
+        awaitShown(STORED + ("switchUsbNative" to false))
+    }
+
+    // --- helpers ---------------------------------------------------------
+
+    private fun open() {
+        controller.start().resume().visible()
+        awaitLoad()
+    }
+
+    /** Applies a signed policy with [fields] to the store the app reads, as an import does. */
+    private fun applyPolicy(fields: String) {
+        val payload = PolicyTestSigner.payload(serial = ++serial, expires = "2099-01-01T00:00:00Z", extra = fields)
+        val result = runBlocking {
+            EnterprisePolicyStoreHolder.get(app).applyPolicy(
+                PolicyTestSigner.sign(payload, key),
+                PolicySourceKind.USER_IMPORT,
+                managedPin = null,
+                offeredKey = PolicyTestSigner.spki(key)
+            )
+        }
+        assertTrue("policy applied: $result", result is ApplyResult.Applied)
+    }
+
+    private fun storeUserValues(attestation: Boolean, others: Boolean) = runBlocking {
+        TrustedComputingSettingsRepository(app).apply {
+            updateRequireTrustedIDevID(attestation)
+            updateRequireFullAttestation(attestation)
+            updateTrustNewDevices(others)
+        }
+        UsbHsmSettingsRepository(app).apply {
+            setNativeUsbEnabled(others)
+            setTcpHsmEnabled(others)
+        }
+    }
+
+    /** What the repositories report once the policy sets nothing: the user's stored values. */
+    private fun assertStoredValuesUnchanged() = runBlocking {
+        val tc = TrustedComputingSettingsRepository(app).getSettings()
+        val usb = UsbHsmSettingsRepository(app).getSettings()
+        assertEquals(
+            STORED,
+            mapOf(
+                "switchRequireIDevID" to tc.requireTrustedIDevID,
+                "switchFullAttestation" to tc.requireFullAttestation,
+                "switchTrustNewDevices" to tc.trustNewDevices,
+                "switchUsbNative" to usb.nativeUsbEnabled,
+                "switchTcpHsm" to usb.tcpHsmEnabled
+            )
+        )
+    }
+
+    /** Gives the screen a trusted computing repository that reads [stored]. */
+    private fun useTrustedComputingStore(stored: Flow<Preferences>) = setField(
+        "trustedComputingSettingsRepository",
+        TrustedComputingSettingsRepository(object : DataStore<Preferences> {
+            override val data = stored
+            override suspend fun updateData(transform: suspend (t: Preferences) -> Preferences): Preferences =
+                error("nothing may be written")
+        })
+    )
+
+    private fun shown(): Map<String, Boolean> = STORED.keys.associateWith { switch(it).isChecked }
+
+    private fun awaitShown(expected: Map<String, Boolean>) {
+        MainLooperWait.holds { shown() == expected }
+        assertEquals(expected, shown())
+    }
+
+    /** The state of every input on the screen except the switches the policy decides. */
+    private fun otherControls(): List<String> {
+        val decided = STORED.keys.map { switch(it) }
+        return views(activity.window.decorView).filter { it !in decided }.mapNotNull { view ->
+            when (view) {
+                is EditText -> "text ${view.text}"
+                is CompoundButton -> "${view.text} checked=${view.isChecked}"
+                is Spinner -> "selected ${view.selectedItemPosition}"
+                else -> null
+            }
+        }.toList()
+    }
+
+    private fun views(root: View): Sequence<View> = sequence {
+        yield(root)
+        if (root is ViewGroup) for (i in 0 until root.childCount) yieldAll(views(root.getChildAt(i)))
+    }
+
+    private fun declared(name: String) =
+        SettingsActivity::class.java.getDeclaredField(name).apply { isAccessible = true }
+
+    private fun field(name: String): Any? = declared(name).get(activity)
+
+    private fun setField(name: String, value: Any?) = declared(name).set(activity, value)
+
+    private fun switch(name: String) = field(name) as MaterialSwitch
+
+    private fun loading() = field("isInitializing") as Boolean
+
+    private fun awaitLoad() = MainLooperWait.until("the settings never loaded") { !loading() }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun <T> auditHolder(name: String): AtomicReference<T?> =
+        AuditLogger::class.java.getDeclaredField(name)
+            .apply { isAccessible = true }
+            .get(AuditLogger) as AtomicReference<T?>
+
+    private companion object {
+        /** A policy that decides all five switches. */
+        const val DECIDING = "\"attestation_mode\":\"strict\",\"pairing_allow_unattestable_devices\":false," +
+            "\"phone_allow_native_usb\":false,\"phone_allow_tcp_transport\":false"
+
+        val STORED = mapOf(
+            "switchRequireIDevID" to false,
+            "switchFullAttestation" to false,
+            "switchTrustNewDevices" to true,
+            "switchUsbNative" to true,
+            "switchTcpHsm" to true
+        )
+
+        val ENFORCED = STORED.mapValues { !it.value }
+    }
+}
