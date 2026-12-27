@@ -303,6 +303,55 @@ class PerOperationKeyGenerationTest {
     }
 
     @Test
+    fun `a passkey registration the user verified approves its connection only`() = runTest {
+        handler.updateSettings(perSession(HOUR_S))
+        assertFalse(register().has("error"))
+        assertPrompts(1)
+
+        sign()
+        assertPrompts(1)
+        sign("test:other")
+        assertPrompts(2)
+
+        now += HOUR_S * 1000L
+        sign()
+        assertPrompts(3)
+    }
+
+    @Test
+    fun `a passkey registration the user did not verify approves nothing`() = runTest {
+        handler.updateSettings(perSession(HOUR_S))
+        assertFalse(register(verify = false).has("error"))
+        assertPrompts(0)
+        sign()
+        assertPrompts(1)
+
+        coEvery { launcher.requestAuthentication(any(), any(), any(), any(), any()) } throws UserCancelledException()
+        assertTrue(register(connection = "test:other").has("error"))
+        assertPrompts(2)
+        coEvery { launcher.requestAuthentication(any(), any(), any(), any(), any()) } returns Unit
+        sign("test:other")
+        assertPrompts(3)
+    }
+
+    @Test
+    fun `a passkey registration opens no time window`() = runTest {
+        handler.updateSettings(BiometricSettingsData(authMode = BiometricAuthMode.TIME_WINDOW))
+        assertFalse(register().has("error"))
+        assertPrompts(1)
+        sign()
+        assertPrompts(2)
+
+        now += HOUR_S * 1000L
+        handler.updateSettings(perSession(HOUR_S))
+        assertFalse(register(connection = "test:registering").has("error"))
+        assertPrompts(3)
+        handler.updateSettings(BiometricSettingsData(authMode = BiometricAuthMode.TIME_WINDOW))
+        sign()
+        assertPrompts(4)
+    }
+
+    @Test
     fun `an approval that ran out before the length was changed asks again`() = runTest {
         for ((changes, later) in listOf(8 * HOUR_S, null).withIndex()) {
             handler.updateSettings(perSession(HOUR_S))
@@ -365,6 +414,13 @@ class PerOperationKeyGenerationTest {
 
     private suspend fun generateEc(verify: Boolean = true): JSONObject = generate(
         """{"keyId":"ec","algorithm":${CoseAlgorithms.ES256},"keyType":"signing","requireUserVerification":$verify}"""
+    )
+
+    /** Registers a passkey with the base `generateKey`. */
+    private suspend fun register(verify: Boolean = true, connection: String = CONNECTION): JSONObject = serve(
+        MethodNames.GENERATE_KEY,
+        """{"credentialId":"made","algorithm":${CoseAlgorithms.ES256},"requireUserVerification":$verify}""",
+        connection
     )
 
     /** Signs with a passkey on [connection], asking for verification. */
