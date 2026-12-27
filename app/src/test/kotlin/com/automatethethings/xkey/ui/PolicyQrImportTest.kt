@@ -169,6 +169,24 @@ class PolicyQrImportTest {
     }
 
     @Test
+    fun `a scanned policy file of another organization is refused on the import screen`() {
+        val policyFile = String(sign(payload(4, orgId = "example.net"), soKey), Charsets.UTF_8)
+        val started = handOver(host(), scanned(policyFile))!!
+        val controller = Robolectric.buildActivity(PolicyImportActivity::class.java, started).setup()
+        controllers += controller
+        val activity = controller.get()
+        activity.awaitUntil { it.statusView.text.toString() != it.getString(R.string.policy_import_checking) }
+        val expected = activity.getString(
+            R.string.policy_import_refused,
+            activity.getString(R.string.policy_refused_wrong_org),
+        )
+        assertEquals(expected, activity.statusView.text.toString())
+        assertNull(activity.confirmDialog)
+        assertEquals(3L, appliedSerial())
+        assertEquals(listOf(RefusalReason.WRONG_ORG to PolicySourceKind.USER_IMPORT), sink.refused)
+    }
+
+    @Test
     fun `a camera refusal says so and starts nothing`() {
         val host = host()
         val messages = mutableListOf<String>()
