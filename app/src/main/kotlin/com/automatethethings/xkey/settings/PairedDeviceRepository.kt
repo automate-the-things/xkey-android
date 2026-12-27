@@ -449,20 +449,26 @@ class PairedDeviceRepository internal constructor(private val prefs: SharedPrefe
      * no longer the current one: a result never reaches a later pairing of the
      * same key. The phone's own reconnect fingerprint
      * ([updateDeviceFingerprint]) is not touched.
+     *
+     * @throws IOException if the write did not reach disk; the record then
+     *   holds what it held before.
      */
     fun updateDeviceAttestation(
         publicKeyHex: String,
         pairing: Long,
         verifiedAt: Long = System.currentTimeMillis()
-    ): Boolean = updateInPairing(publicKeyHex, pairing) { it.withVerifiedQuote(verifiedAt) }
+    ): Boolean = updateInPairing(publicKeyHex, pairing, undoFailedWrite = true) { it.withVerifiedQuote(verifiedAt) }
 
     /**
      * Removes the recorded check of a desktop whose quote did not verify, under
      * the same guard as [updateDeviceAttestation]. Returns whether [pairing] is
      * still the current one, so that the record now holds no check.
+     *
+     * @throws IOException if the write did not reach disk. The check does not
+     *   come back in this process: it is known to be refuted.
      */
     fun clearDeviceAttestation(publicKeyHex: String, pairing: Long): Boolean =
-        updateInPairing(publicKeyHex, pairing) {
+        updateInPairing(publicKeyHex, pairing, undoFailedWrite = false) {
             it.copy(
                 lastAttestationTime = null,
                 bootHashHex = null,
@@ -485,17 +491,26 @@ class PairedDeviceRepository internal constructor(private val prefs: SharedPrefe
      * Rewrites the record of [publicKeyHex] as [change] returns it while
      * [pairing] is its current pairing; otherwise returns false and writes
      * nothing. A store that cannot be read throws.
+     *
+     * It writes with commit(), so a true result is on disk. A failed commit
+     * still changes what this process reads: [undoFailedWrite] says whether
+     * the old list is put back.
      */
     private fun updateInPairing(
         publicKeyHex: String,
         pairing: Long,
+        undoFailedWrite: Boolean,
         change: (PairedDeviceData) -> PairedDeviceData
     ): Boolean = synchronized(storeLock) {
+        val before = prefs.getString(KEY_DEVICES, null)
         val devices = storedDevices().toMutableList()
         val idx = devices.indexOfFirst { it.publicKeyHex == publicKeyHex }
         if (idx < 0 || currentPairing(publicKeyHex) != pairing) return@synchronized false
         devices[idx] = change(devices[idx])
-        saveDevices(devices)
+        val written = prefs.edit().putString(KEY_DEVICES, encodeDevices(devices)).commit()
+        if (!written && undoFailedWrite) prefs.edit().putString(KEY_DEVICES, before).apply()
+        storeChangeCount.value++
+        if (!written) throw IOException("The result of a desktop check did not reach disk")
         true
     }
 
@@ -795,10 +810,6 @@ class PairedDeviceRepository internal constructor(private val prefs: SharedPrefe
      * key that stays paired keeps its own, a key that left loses it.
      */
     private fun saveDevices(devices: List<PairedDeviceData>, revoke: Collection<String> = emptyList()) {
-        val arr = JSONArray()
-        for (device in devices) {
-            arr.put(device.toJson())
-        }
         val wasPaired = storedDevices().map { it.publicKeyHex }.toSet()
         val before = readPairings()
         var counter = prefs.getLong(KEY_PAIRING_GENERATION, 0L)
@@ -809,13 +820,16 @@ class PairedDeviceRepository internal constructor(private val prefs: SharedPrefe
             }
         }
         prefs.edit()
-            .putString(KEY_DEVICES, arr.toString())
+            .putString(KEY_DEVICES, encodeDevices(devices))
             .putStringSet(KEY_PAIRINGS, encodeGenerations(pairings.toList().toSet()))
             .putLong(KEY_PAIRING_GENERATION, counter)
             .recordRevocations(revoke)
             .apply()
         storeChangeCount.value++
     }
+
+    private fun encodeDevices(devices: List<PairedDeviceData>): String =
+        JSONArray().apply { devices.forEach { put(it.toJson()) } }.toString()
 
     private fun notifyRevocationPending(publicKeyHex: String) {
         for (listener in removalListeners) {

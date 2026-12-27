@@ -394,31 +394,32 @@ class EnrolledDeviceRepository internal constructor(private val prefs: SharedPre
         updateDevice(deviceId) { it.copy(lastVerifiedAt = at) }
 
     /**
-     * Stores the result of a check that verified a quote under [iakPublicArea],
-     * the key the desktop [publicKeyHex] enrolled with in [pairing].
+     * Stores the result of a check under [iakPublicArea], the key the desktop
+     * [publicKeyHex] enrolled with in [pairing], certified by [iakCertificate].
      *
-     * [record] writes the result to the paired-device store. It runs only while
-     * the stored enrollment still has that key and that pairing, and under the
-     * store lock, so no other enrollment lands between the comparison and the
-     * write. With [verifiedAt] set, a stored result also becomes the desktop's
-     * last verification here.
+     * [record] writes the result to the paired-device store. The paired record
+     * is the one authority for a check: nothing about it is written here, so
+     * the two stores cannot disagree. [record] runs only while the stored
+     * enrollment still has that key, that certificate and that pairing, and
+     * under the store lock, so no other enrollment lands between the
+     * comparison and the write. A ceremony that enrolls the same key again
+     * issues a new certificate, and a result from before it is not stored.
      *
      * @return whether [record] ran and stored the result
      */
     internal fun recordCheck(
         publicKeyHex: String,
         iakPublicArea: ByteArray,
+        iakCertificate: ByteArray,
         pairing: Long,
-        verifiedAt: Long?,
         record: () -> Boolean
     ): Boolean = synchronized(storeLock) {
         val device = getDeviceByPublicKey(publicKeyHex)
         val unchanged = device != null &&
             device.enrolledInPairing == pairing &&
-            device.iakPublicArea.contentEquals(iakPublicArea)
-        if (!unchanged || !record()) return@synchronized false
-        verifiedAt?.let { updateLastVerified(device.deviceId, it) }
-        true
+            device.iakPublicArea.contentEquals(iakPublicArea) &&
+            device.iakCertificateDER.contentEquals(iakCertificate)
+        unchanged && record()
     }
 
     /**

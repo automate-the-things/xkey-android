@@ -42,8 +42,9 @@ import java.security.cert.CertificateFactory
  * The later check of an enrolled desktop: the desktop quotes its TPM over a
  * fresh nonce, and the quote must verify under the attestation key this phone
  * proved in the desktop's enrollment ceremony. It is the ceremony's own check
- * ([DesktopQuoteCheck]), and its result is recorded only while the desktop is
- * still enrolled with that key in the pairing it was asked in.
+ * ([DesktopQuoteCheck]), and its result is recorded only while the desktop's
+ * enrollment is still the one it was asked for: the same key, the same
+ * certificate for it, and the same pairing.
  *
  * @param pairedDevices opens the paired-device store
  * @param enrolledDevices opens the store of what each ceremony proved
@@ -88,7 +89,7 @@ class AttestationHelper internal constructor(
 
     /** What the stores hold for a desktop: a key to check it under, or why there is none. */
     private sealed interface Basis {
-        class Enrolled(val pairing: Long, val iak: TpmPublicArea) : Basis
+        class Enrolled(val pairing: Long, val iak: TpmPublicArea, val iakCertificate: ByteArray) : Basis
         class None(@StringRes val reasonRes: Int) : Basis
     }
 
@@ -136,14 +137,14 @@ class AttestationHelper internal constructor(
             is QuoteCheck.Invalid -> {
                 Log.w(TAG, "The desktop's quote is rejected: ${quote.detail}")
                 record(AttestationResult.NotVerified(R.string.desktop_check_quote_rejected, quote.detail)) {
-                    enrolled.recordCheck(publicKeyHex, known.iak.raw, known.pairing, verifiedAt = null) {
+                    enrolled.recordCheck(publicKeyHex, known.iak.raw, known.iakCertificate, known.pairing) {
                         paired.clearDeviceAttestation(publicKeyHex, known.pairing)
                     }
                 }
             }
 
             is QuoteCheck.Verified -> record(AttestationResult.Verified(quote.verifiedAt)) {
-                enrolled.recordCheck(publicKeyHex, known.iak.raw, known.pairing, quote.verifiedAt) {
+                enrolled.recordCheck(publicKeyHex, known.iak.raw, known.iakCertificate, known.pairing) {
                     paired.updateDeviceAttestation(publicKeyHex, known.pairing, quote.verifiedAt)
                 }
             }
@@ -177,13 +178,15 @@ class AttestationHelper internal constructor(
         } catch (_: TpmStructureException) {
             null
         }
-        if (iak == null || !isCertified(iak, device)) return Basis.None(R.string.desktop_check_key_mismatch)
-        return Basis.Enrolled(pairing, iak)
+        val certificate = device.iakCertificateDER
+        if (iak == null || certificate == null || !isCertified(iak, certificate)) {
+            return Basis.None(R.string.desktop_check_key_mismatch)
+        }
+        return Basis.Enrolled(pairing, iak, certificate)
     }
 
-    /** Whether [iak] is the key in the attestation key certificate the ceremony issued to [device]. */
-    private fun isCertified(iak: TpmPublicArea, device: EnrolledDevice): Boolean {
-        val certificate = device.iakCertificateDER ?: return false
+    /** Whether [iak] is the key in [certificate], the attestation key certificate the ceremony issued. */
+    private fun isCertified(iak: TpmPublicArea, certificate: ByteArray): Boolean {
         val certified = try {
             CertificateFactory.getInstance("X.509").generateCertificate(ByteArrayInputStream(certificate))
         } catch (_: CertificateException) {
