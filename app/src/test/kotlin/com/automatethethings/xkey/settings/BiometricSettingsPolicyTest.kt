@@ -713,4 +713,47 @@ class BiometricSettingsPolicyTest {
 
     // --- Clearing -------------------------------------------------------------------
 
+    @Test
+    fun `clearing keeps every field when a limit refuses losing the session length`() {
+        for (inForce in listOf(cap(Duration.ofHours(1)), EffectivePolicy.Unreadable)) {
+            policy.value = EffectivePolicy.None
+            userChooses(others(300))
+            policy.value = inForce
+
+            assertRefused("phone_auth_time_window_max", "sessionLengthSeconds") { repository.clearSettings() }
+        }
+    }
+
+    @Test
+    fun `a limit that arrives while clearing is queued refuses it`() {
+        assertRefusedWhenQueued(cap(Duration.ofHours(1)), "phone_auth_time_window_max", "sessionLengthSeconds") {
+            it.clearSettings()
+        }
+    }
+
+    @Test
+    fun `clearing without a limit removes every field and audits what changed`() = runBlocking {
+        val changed = listOf(
+            "userVerificationPolicy", "authMode", "timeWindowSeconds",
+            "attestationBiometricPolicy", "strictUserVerification", "sessionLengthSeconds"
+        )
+        userChooses(others(300))
+
+        repository.clearSettings()
+
+        assertTrue(dataStore.data.first().asMap().isEmpty())
+        assertTrue(inserted.all { it.operationType == AuditOperationType.SETTINGS_CHANGED })
+        assertEquals(changed, inserted.map { JSONObject(it.details!!).getString("setting") })
+    }
+
+    @Test
+    fun `clearing without a stored session length is allowed under a limit`() = runBlocking {
+        userChooses(others(null))
+        policy.value = cap(Duration.ofHours(1))
+
+        repository.clearSettings()
+
+        assertTrue(dataStore.data.first().asMap().isEmpty())
+        assertTrue(inserted.none { it.operationType == AuditOperationType.POLICY_DENIED })
+    }
 }

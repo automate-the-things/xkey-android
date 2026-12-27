@@ -18,7 +18,6 @@ import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.Preferences
-import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
@@ -504,30 +503,7 @@ public class BiometricSettingsRepository internal constructor(
             preferences[KEY_ATTESTATION_BIOMETRIC_POLICY] = settings.attestationBiometricPolicy.name
             preferences[KEY_STRICT_USER_VERIFICATION] = settings.strictUserVerification
             storeSessionLength(preferences, settings.sessionLengthSeconds)
-            listOfNotNull(
-                AuditLogger.changeOf("userVerificationPolicy", old.uvPolicy.name, settings.uvPolicy.name),
-                AuditLogger.changeOf("authMode", old.authMode.name, settings.authMode.name),
-                AuditLogger.changeOf(
-                    "timeWindowSeconds",
-                    old.timeWindowSeconds.toString(),
-                    settings.timeWindowSeconds.toString()
-                ),
-                AuditLogger.changeOf(
-                    "attestationBiometricPolicy",
-                    old.attestationBiometricPolicy.name,
-                    settings.attestationBiometricPolicy.name
-                ),
-                AuditLogger.changeOf(
-                    "strictUserVerification",
-                    old.strictUserVerification.toString(),
-                    settings.strictUserVerification.toString()
-                ),
-                AuditLogger.changeOf(
-                    AUDIT_SESSION_LENGTH,
-                    sessionLengthText(old.sessionLengthSeconds),
-                    sessionLengthText(settings.sessionLengthSeconds)
-                )
-            )
+            changesBetween(old, settings)
         }
     }
 
@@ -700,12 +676,50 @@ public class BiometricSettingsRepository internal constructor(
      *
      * After calling this method, [settingsFlow] will emit default values
      * until new settings are saved.
+     *
+     * @throws PolicyLockedException as [resetToDefaults] does: the enterprise
+     *   policy refuses to lose a stored session length; no field is removed.
      */
     public suspend fun clearSettings() {
-        dataStore.edit { preferences ->
+        editUnderPolicy { preferences, current ->
+            val old = mapPreferencesToSettings(preferences)
+            if (old.sessionLengthSeconds != null) {
+                refuseLongerSession(current, old.sessionLengthSeconds, null)
+            }
             preferences.clear()
+            changesBetween(old, mapPreferencesToSettings(preferences))
         }
     }
+
+    /** The named changes to audit when a write replaces [old] with [new] as a whole. */
+    private fun changesBetween(
+        old: BiometricSettingsData,
+        new: BiometricSettingsData
+    ): List<Pair<String, AuditLogger.SettingChange>> =
+        listOfNotNull(
+            AuditLogger.changeOf("userVerificationPolicy", old.uvPolicy.name, new.uvPolicy.name),
+            AuditLogger.changeOf("authMode", old.authMode.name, new.authMode.name),
+            AuditLogger.changeOf(
+                "timeWindowSeconds",
+                old.timeWindowSeconds.toString(),
+                new.timeWindowSeconds.toString()
+            ),
+            AuditLogger.changeOf(
+                "attestationBiometricPolicy",
+                old.attestationBiometricPolicy.name,
+                new.attestationBiometricPolicy.name
+            ),
+            AuditLogger.changeOf(
+                "strictUserVerification",
+                old.strictUserVerification.toString(),
+                new.strictUserVerification.toString()
+            ),
+            AuditLogger.changeOf(
+                AUDIT_SESSION_LENGTH,
+                sessionLengthText(old.sessionLengthSeconds),
+                sessionLengthText(new.sessionLengthSeconds)
+            )
+        )
 
     /**
      * The one path of a write the enterprise policy can refuse: runs the
