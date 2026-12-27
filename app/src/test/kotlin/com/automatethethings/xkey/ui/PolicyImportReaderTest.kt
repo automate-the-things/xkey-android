@@ -3,7 +3,7 @@ package com.automatethethings.xkey.ui
 import android.app.Application
 import android.net.Uri
 import androidx.test.core.app.ApplicationProvider
-import com.automatethethings.xkey.enterprise.PolicyIntake
+import com.automatethethings.xkey.policy.PolicyFile
 import java.io.ByteArrayInputStream
 import java.io.IOException
 import java.io.InputStream
@@ -20,7 +20,7 @@ import org.robolectric.annotation.Config
 @Config(sdk = [36], application = Application::class)
 class PolicyImportReaderTest {
 
-    private val limit = PolicyIntake.MAX_ENVELOPE_BYTES
+    private val limit = PolicyFile.MAX_BYTES
 
     /** An endless stream that counts the bytes it hands out. */
     private class CountingStream : InputStream() {

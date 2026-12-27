@@ -1932,7 +1932,7 @@ data class LocalSetPolicyParams(
     override fun hashCode(): Int = 31 * envelope.hashCode() + (soKeySpki?.contentHashCode() ?: 0)
 
     companion object {
-        /** The largest envelope accepted, in UTF-8 bytes. */
+        /** The largest policy file accepted in [envelope], in UTF-8 bytes. */
         const val MAX_ENVELOPE_BYTES = 64 * 1024
 
         fun fromJson(params: JSONObject): LocalSetPolicyParams {
