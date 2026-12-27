@@ -815,7 +815,7 @@ class RequestHandler private constructor(
         if (request.method in KEY_WRITING_METHODS) return
         val params = request.params ?: return
         val named = KEY_ID_PARAMS.mapNotNull { name ->
-            params.optString(name, "").takeIf { it.isNotEmpty() }?.let { keyId -> keyId to namedKind(name) }
+            params.getStringOrNull(name).orEmpty().takeIf { it.isNotEmpty() }?.let { keyId -> keyId to namedKind(name) }
         }.distinct()
         for ((keyId, kind) in named) {
             if (!keyPolicyStore.isDeletionPending(keyId)) continue
@@ -3879,7 +3879,7 @@ class RequestHandler private constructor(
 
         // go-xkms LocalDeleteKeyParams sends `keyId`; the legacy base
         // `deleteKey` shape used `credentialId`. Accept both.
-        val keyId = params.optString("keyId").ifEmpty { params.optString("credentialId") }
+        val keyId = params.getStringOrNull("keyId").orEmpty().ifEmpty { params.getStringOrNull("credentialId").orEmpty() }
             .ifEmpty { throw ProtocolException("Missing 'keyId' parameter", errorCode = ErrorCodes.INVALID_PARAMS) }
         return deleteUserKey(request, keyId)
     }
