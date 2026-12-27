@@ -160,8 +160,10 @@ unmarked, its old records still read, and the next run tries it again.
 
 These are fields of the signed policy
 ([enterprise-policy](../enterprise-policy/architecture.md)). `PhonePolicy`
-(`policy/PolicyPayload.kt`) parses them and `settings/AppLockPolicy.kt` applies
-them.
+(`policy/PolicyPayload.kt`) parses them, `AppLockPolicy`
+(`settings/AppLockPolicy.kt`) checks their ranges, and
+`AppLockSettingsData.effective` (`settings/AppLockSettings.kt`) applies them to
+the user's settings.
 
 | Field | Effect |
 |---|---|
