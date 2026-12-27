@@ -114,7 +114,7 @@ abstract class LoadFailureTestBase {
         // The SnackbarManager outlives each test: a message left up by an earlier one would hold back this one's.
         DesktopKeysTestService.resetSnackbars()
         FakeAndroidKeyStore.install()
-        real =Room.inMemoryDatabaseBuilder(context, XKeyDatabase::class.java).allowMainThreadQueries().build()
+        real = Room.inMemoryDatabaseBuilder(context, XKeyDatabase::class.java).allowMainThreadQueries().build()
         val database = mockk<XKeyDatabase>(relaxed = true)
         val keys = keyDao(real.keyDao())
         val contacts = contactDao(real.contactDao())
