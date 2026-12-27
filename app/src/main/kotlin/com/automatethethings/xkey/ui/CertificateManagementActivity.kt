@@ -168,6 +168,7 @@ class CertificateManagementActivity : AppCompatActivity() {
     // Summary card views
     private lateinit var totalCountText: TextView
     private lateinit var totalLabelText: TextView
+    private lateinit var authorityClassText: TextView
     private lateinit var badgeContainer: LinearLayout
 
     // Filter chip tracking
@@ -191,6 +192,7 @@ class CertificateManagementActivity : AppCompatActivity() {
         setContentView(rootLayout)
         androidCA.certificateDao = certificateDao
         observeCertificates()
+        observeAuthorityClass()
     }
 
     override fun onOptionsItemSelected(item: MenuItem): Boolean {
@@ -342,6 +344,16 @@ class CertificateManagementActivity : AppCompatActivity() {
 
         textSection.addView(totalCountText)
         textSection.addView(totalLabelText)
+
+        authorityClassText = TextView(this).apply {
+            textSize = 12f
+            setTextColor(ContextCompat.getColor(
+                this@CertificateManagementActivity,
+                R.color.on_primary
+            ).let { UIHelpers.applyAlpha(it, 0.9f) })
+            visibility = View.GONE
+        }
+        textSection.addView(authorityClassText)
         countSection.addView(certIcon)
         countSection.addView(textSection)
 
@@ -738,6 +750,35 @@ class CertificateManagementActivity : AppCompatActivity() {
     }
 
     /**
+     * Shows the authority's class on the summary card, read again each time the
+     * screen starts: the authority is created on another screen.
+     */
+    private fun observeAuthorityClass() {
+        lifecycleScope.launch {
+            lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                showAuthorityClass(authorityClassText)
+            }
+        }
+    }
+
+    /**
+     * Writes the class of the authority's root certificate into [view], and hides
+     * [view] when there is no authority or its certificate cannot be read.
+     */
+    private suspend fun showAuthorityClass(view: TextView) {
+        val label = withContext(Dispatchers.IO) {
+            try {
+                if (androidCA.isRootCAGenerated()) certificateClassLabel(androidCA.getRootCertificate()) else null
+            } catch (e: Exception) {
+                android.util.Log.w("CertManagement", "The authority's certificate cannot be read", e)
+                null
+            }
+        }
+        view.visibility = if (label == null) View.GONE else View.VISIBLE
+        view.text = label?.let { getString(R.string.cert_ca_class, getString(it)) }
+    }
+
+    /**
      * Applies the current filter and updates the adapter.
      */
     private fun applyFilter() {
@@ -1011,6 +1052,14 @@ class CertificateManagementActivity : AppCompatActivity() {
                 UIHelpers.dpToPxInt(this@CertificateManagementActivity, 8)
             )
         }
+
+        // Class of the authority that signs the certificate
+        val authorityClassLabel = TextView(this).apply {
+            setTextAppearance(com.google.android.material.R.style.TextAppearance_Material3_LabelMedium)
+            visibility = View.GONE
+        }
+        dialogLayout.addView(authorityClassLabel)
+        lifecycleScope.launch { showAuthorityClass(authorityClassLabel) }
 
         // Profile spinner
         val profileLabel = TextView(this).apply {

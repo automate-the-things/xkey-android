@@ -847,6 +847,11 @@
     <string name="cert_detail_validity">Validity</string>
     <string name="cert_detail_security">Security</string>
     <string name="cert_detail_signature_algorithm">Signature Algorithm</string>
+    <string name="cert_detail_class">Class</string>
+    <string name="cert_ca_class">Authority class: %1$s</string>
+    <string name="algorithm_class_hybrid">Hybrid</string>
+    <string name="algorithm_class_classical">Classical</string>
+    <string name="algorithm_class_unknown">Unknown</string>
     <string name="cert_detail_basic_constraints">Basic Constraints</string>
     <string name="cert_detail_is_ca">Certificate Authority</string>
     <string name="cert_detail_path_length">Path Length Constraint</string>
