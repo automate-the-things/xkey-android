@@ -1059,6 +1059,26 @@ class PasswordVaultTest {
     }
 
     @Test
+    fun `a vault without a factor that closes while its gate waits answers locked`() = runBlocking {
+        val vault = vault()
+        val other = vault()
+        assertFalse(vault.isLocked())
+        lateinit var gate: Deferred<Boolean>
+        // The other session holds the lock of the records, and enrolls nothing.
+        duringDerivation = {
+            gate = CoroutineScope(Dispatchers.IO).async(start = CoroutineStart.UNDISPATCHED) { vault.isLocked() }
+            assertFalse("the gate waits", gate.isCompleted)
+            vault.close()
+            throw Crash()
+        }
+
+        refused<Crash> { other.enroll(passphrase(1)) }
+
+        assertTrue(gate.await())
+        assertEquals("no factor", 0, records().size)
+    }
+
+    @Test
     fun `a recovery that is stored when the vault closes stands and opens nothing`() = runBlocking {
         val (_, code) = enrolled()
         val vault = vault()
@@ -1129,26 +1149,6 @@ class PasswordVaultTest {
     }
 
     @Test
-    @Test
-    fun `a vault without a factor that closes while its gate waits answers locked`() = runBlocking {
-        val vault = vault()
-        val other = vault()
-        assertFalse(vault.isLocked())
-        lateinit var gate: Deferred<Boolean>
-        // The other session holds the lock of the records, and enrolls nothing.
-        duringDerivation = {
-            gate = CoroutineScope(Dispatchers.IO).async(start = CoroutineStart.UNDISPATCHED) { vault.isLocked() }
-            assertFalse("the gate waits", gate.isCompleted)
-            vault.close()
-            throw Crash()
-        }
-
-        refused<Crash> { other.enroll(passphrase(1)) }
-
-        assertTrue(gate.await())
-        assertEquals("no factor", 0, records().size)
-    }
-
     fun `a locked-out call derives nothing, counts nothing and tells nothing`() = runBlocking {
         val (_, code) = enrolled()
         // A new session: a USB reconnect does not lift it.
