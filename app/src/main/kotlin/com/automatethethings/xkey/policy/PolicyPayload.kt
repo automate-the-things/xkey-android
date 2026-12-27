@@ -28,6 +28,12 @@ data class PolicyPayload(
     /** The SPKI DER of the next signing key (`next_so_key_spki`), read only. */
     val nextSoKeySpki: ByteArray?,
     val phone: PhonePolicy,
+    /**
+     * The class every later policy file must be signed in while this policy is
+     * in force (`policy_signature_class`), or null when it requires none. It
+     * says nothing about the signature of its own file.
+     */
+    val requiredSignatureClass: PolicySignatureClass? = null,
 ) {
     /** True when [notBefore] <= [now] < [expires]. */
     fun isWithin(now: Instant): Boolean = !now.isBefore(notBefore) && now.isBefore(expires)
@@ -41,7 +47,8 @@ data class PolicyPayload(
             expires == other.expires &&
             organizationName == other.organizationName &&
             nextSoKeySpki.contentEquals(other.nextSoKeySpki) &&
-            phone == other.phone
+            phone == other.phone &&
+            requiredSignatureClass == other.requiredSignatureClass
 
     override fun hashCode(): Int {
         var result = policyVersion
@@ -52,22 +59,44 @@ data class PolicyPayload(
         result = 31 * result + (organizationName?.hashCode() ?: 0)
         result = 31 * result + (nextSoKeySpki?.contentHashCode() ?: 0)
         result = 31 * result + phone.hashCode()
+        result = 31 * result + (requiredSignatureClass?.hashCode() ?: 0)
         return result
     }
 
     override fun toString(): String =
         "PolicyPayload(policyVersion=$policyVersion, policySerial=$policySerial, orgId=$orgId, " +
             "notBefore=$notBefore, expires=$expires, organizationName=$organizationName, " +
-            "nextSoKeySpki=${nextSoKeySpki?.let { "${it.size} bytes" }}, phone=$phone)"
+            "nextSoKeySpki=${nextSoKeySpki?.let { "${it.size} bytes" }}, phone=$phone, " +
+            "requiredSignatureClass=$requiredSignatureClass)"
 
     companion object {
+        private const val SIGNATURE_CLASS = "policy_signature_class"
+        private const val HYBRID = "hybrid"
+
+        /**
+         * The class [text] requires: the one value is `hybrid`, exactly so
+         * written. Anything else throws [PolicyFormatException] and never
+         * reads as "not required". [name] is the setting that holds [text].
+         */
+        fun requiredClassOf(text: String, name: String = SIGNATURE_CLASS): PolicySignatureClass {
+            if (text != HYBRID) throw PolicyFormatException("$name is not $HYBRID")
+            return PolicySignatureClass.HYBRID
+        }
+
+        /** The class `policy_signature_class` requires, or null when the member is absent. */
+        private fun requiredClass(fields: PayloadFields): PolicySignatureClass? {
+            if (SIGNATURE_CLASS !in fields.keys()) return null
+            return requiredClassOf(fields.requiredString(SIGNATURE_CLASS))
+        }
+
         /**
          * Reads a payload. Throws [PolicyFormatException] when `policy_version`
          * (a positive int), `policy_serial` (a positive integer), `org_id` (a
          * non-blank string), `not_before` or `expires` (RFC 3339 UTC, `expires`
          * after `not_before`) is missing or wrong, or when any other known key
          * has the wrong type or value. A JSON null for an optional key means
-         * the policy does not set it.
+         * the policy does not set it, except for `policy_signature_class`: it is
+         * `hybrid` or absent, and a null is refused like any other value.
          */
         fun from(payload: JsonObject): PolicyPayload {
             val fields = PayloadFields(payload.members)
@@ -87,6 +116,7 @@ data class PolicyPayload(
                 organizationName = fields.string("organization_name"),
                 nextSoKeySpki = fields.base64Url("next_so_key_spki"),
                 phone = PhonePolicy.from(fields),
+                requiredSignatureClass = requiredClass(fields),
             )
         }
     }
