@@ -269,6 +269,66 @@ class HandlerErrorTextTest {
         assertCauseLogged()
     }
 
+    // --- Key sharing --------------------------------------------------------
+
+    @Test
+    fun `a failed sharePublicKey answers a fixed sentence`() = runTest {
+        coEvery { contactDao.getByFingerprint(any()) } throws FAULT
+
+        val answer = call(
+            MethodNames.LOCAL_SHARE_PUBLIC_KEY,
+            JSONObject().put("public_key_pem", SyncCodec.derToPem(byteArrayOf(0x30, 0x03, 0x01, 0x02, 0x03)))
+        )
+
+        assertFixedAnswer(ErrorCodes.INTERNAL_ERROR, "sharePublicKey failed", answer)
+        assertCauseLogged()
+    }
+
+    @Test
+    fun `a failed shareSymmetric answers a fixed sentence`() = runTest {
+        emptySoftwareStore()
+        every { anyConstructed<SoftwareKeyStore>().put(any()) } throws FAULT
+
+        val answer = shareSymmetric(wrappedKey = "AAECAwQFBgcICQoLDA0ODw==")
+
+        assertFixedAnswer(ErrorCodes.INTERNAL_ERROR, "shareSymmetric failed", answer)
+        assertCauseLogged()
+    }
+
+    @Test
+    fun `shareSymmetric names a wrapped_key that is not base64 and stores nothing`() = runTest {
+        emptySoftwareStore()
+
+        val answer = shareSymmetric(wrappedKey = "not base64 !!")
+
+        assertFixedAnswer(ErrorCodes.INVALID_PARAMS, "Field 'wrapped_key' is not valid base64", answer)
+        verify(exactly = 0) { anyConstructed<SoftwareKeyStore>().put(any()) }
+    }
+
+    @Test
+    fun `a failed importSharedKey answers a fixed sentence`() = runTest {
+        emptySoftwareStore()
+        coEvery { keyDao.getByKeyId(any()) } throws FAULT
+
+        val answer = call(MethodNames.LOCAL_IMPORT_SHARED_KEY, JSONObject().put("key_id", KEY_ID))
+
+        assertFixedAnswer(ErrorCodes.INTERNAL_ERROR, "importSharedKey failed", answer)
+        assertCauseLogged()
+    }
+
+    private suspend fun shareSymmetric(wrappedKey: String): Response = call(
+        MethodNames.LOCAL_SHARE_SYMMETRIC,
+        JSONObject().put("key_id", KEY_ID).put("algorithm", "AES").put("wrapped_key", wrappedKey)
+    )
+
+    private fun emptySoftwareStore() {
+        mockkStatic(KeyStore::class)
+        every { KeyStore.getInstance("AndroidKeyStore") } returns mockk(relaxed = true)
+        mockkConstructor(SoftwareKeyStore::class)
+        every { anyConstructed<SoftwareKeyStore>().contains(any()) } returns false
+        every { anyConstructed<SoftwareKeyStore>().get(any()) } returns null
+    }
+
     // --- Helpers ------------------------------------------------------------
 
     /** The handler's answer to [method], as one arriving on [PEER]'s served connection. */

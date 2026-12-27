@@ -6227,7 +6227,7 @@ class RequestHandler private constructor(
             throw e
         } catch (e: Exception) {
             Log.e(TAG, "sharePublicKey failed", e)
-            Response.error(request.id, ErrorCodes.INTERNAL_ERROR, "sharePublicKey failed: ${e.message}")
+            Response.error(request.id, ErrorCodes.INTERNAL_ERROR, "sharePublicKey failed")
         }
     }
 
@@ -6300,9 +6300,11 @@ class RequestHandler private constructor(
         } catch (e: com.automatethethings.xkey.crypto.KeyPresenceUnreadableException) {
             // The dispatcher's one mapping: a refusal, never an internal error (#255 verify r2y).
             throw e
+        } catch (e: ProtocolException) {
+            Response.error(request.id, e.errorCode, e.message ?: "Invalid wrapped_key")
         } catch (e: Exception) {
             Log.e(TAG, "shareSymmetric failed", e)
-            Response.error(request.id, ErrorCodes.INTERNAL_ERROR, "shareSymmetric failed: ${e.message}")
+            Response.error(request.id, ErrorCodes.INTERNAL_ERROR, "shareSymmetric failed")
         }
     }
 
@@ -6445,7 +6447,7 @@ class RequestHandler private constructor(
             throw e
         } catch (e: Exception) {
             Log.e(TAG, "importSharedKey failed", e)
-            Response.error(request.id, ErrorCodes.INTERNAL_ERROR, "importSharedKey failed: ${e.message}")
+            Response.error(request.id, ErrorCodes.INTERNAL_ERROR, "importSharedKey failed")
         }
     }
 
