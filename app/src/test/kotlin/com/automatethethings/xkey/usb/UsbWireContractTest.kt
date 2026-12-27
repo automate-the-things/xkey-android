@@ -16,24 +16,22 @@ package com.automatethethings.xkey.usb
 
 import android.util.Log
 import com.automatethethings.xkey.crypto.KeystoreAeadCipher
-import com.automatethethings.xkey.password.PassphraseHasher
 import com.automatethethings.xkey.password.InMemoryPasswordDeletions
 import com.automatethethings.xkey.password.PasswordDao
 import com.automatethethings.xkey.password.PasswordDeletionQueries
 import com.automatethethings.xkey.password.PasswordEntity
 import com.automatethethings.xkey.password.PasswordRepository
 import com.automatethethings.xkey.password.PasswordVault
+import com.automatethethings.xkey.password.PasswordVaultCredential
+import com.automatethethings.xkey.password.VaultAttempts
 import com.automatethethings.xkey.pin.FakeLockoutClock
-import com.automatethethings.xkey.password.PasswordVaultFactorRecord
-import com.automatethethings.xkey.password.PasswordVaultFactorStore
-import com.automatethethings.xkey.password.VaultUnlockAttemptStore
 import com.automatethethings.xkey.password.VaultUnlockLimits
+import com.automatethethings.xkey.pin.PinHasher
 import com.automatethethings.xkey.protocol.ErrorCodes
 import com.automatethethings.xkey.protocol.Request
 import com.automatethethings.xkey.protocol.RequestHandler
 import com.automatethethings.xkey.protocol.TransportMethods
 import com.automatethethings.xkey.settings.PinSettingsData
-import com.automatethethings.xkey.settings.VaultUnlockAttempts
 import com.automatethethings.xkey.storage.SealStore
 import com.automatethethings.xkey.transport.StreamMessageFraming
 import io.mockk.coEvery
@@ -43,6 +41,7 @@ import io.mockk.mockk
 import io.mockk.mockkStatic
 import com.automatethethings.xkey.testing.releaseMocks
 import com.automatethethings.xkey.testing.unlockAppLockForTest
+import java.io.File
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.runTest
@@ -59,7 +58,6 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.IOException
-import java.security.MessageDigest
 import java.util.Base64
 
 /**
@@ -85,6 +83,7 @@ class UsbWireContractTest {
     @get:Rule
     val tmp = TemporaryFolder()
 
+    private val argon2id = PinHasher.generator
     private val marker: Byte = 0x7f
     private val createdAt = 1_700_000_000_000L
     private val createdAtIso = "2023-11-14T22:13:20Z"
@@ -180,22 +179,10 @@ class UsbWireContractTest {
         override fun observeCount(): Flow<Int> = flowOf(rows.size)
     }
 
-    private class InMemoryFactorStore : PasswordVaultFactorStore {
-        val records = mutableListOf<PasswordVaultFactorRecord>()
-        override suspend fun list(): List<PasswordVaultFactorRecord> = records.toList()
-        override suspend fun add(record: PasswordVaultFactorRecord) {
-            records += record
-        }
-    }
-
-    private class InMemoryAttemptStore : VaultUnlockAttemptStore {
-        var counter = VaultUnlockAttempts()
-        override suspend fun limits(): VaultUnlockLimits =
-            PinSettingsData().let { VaultUnlockLimits(it.maxPinAttempts, it.lockoutDurationSeconds) }
-        override suspend fun read(): VaultUnlockAttempts = counter
-        override suspend fun write(attempts: VaultUnlockAttempts) {
-            counter = attempts
-        }
+    /** Enrolls the first factor, the passphrase, and locks the vault. */
+    private suspend fun enrollLocked() {
+        vault.enroll(PasswordVaultCredential.Passphrase("correct horse"))
+        vault.lock()
     }
 
     @Before
@@ -215,12 +202,14 @@ class UsbWireContractTest {
             firstArg<ByteArray>().copyOfRange(1, firstArg<ByteArray>().size)
         }
         dao = InMemoryPasswordDao()
-        vault = PasswordVault(InMemoryFactorStore(), InMemoryAttemptStore(), PassphraseHasher { passphrase, salt ->
-            MessageDigest.getInstance("SHA-256").run {
-                update(salt)
-                digest(passphrase.toByteArray(Charsets.UTF_8))
-            }
-        }, clock = FakeLockoutClock())
+        // The answers are under test, not the derivation: the passphrase itself is the key.
+        PinHasher.generator = { _, input, out -> input.copyInto(out) }
+        vault = PasswordVault(
+            VaultAttempts(File(tmp.root, PasswordVault.ATTEMPTS_DIR)),
+            { PinSettingsData().let { VaultUnlockLimits(it.maxPinAttempts, it.lockoutDurationSeconds) } },
+            FakeLockoutClock()
+        ) { PasswordVault.keyringOf(tmp.root, it) }
+        vault.bind(ByteArray(32) { 7 })
         handler = mockk(relaxed = true)
         // As XKeyGattService wires USB: the password store, then the seal store.
         server = usbServer(
@@ -233,6 +222,7 @@ class UsbWireContractTest {
 
     @After
     fun tearDown() {
+        PinHasher.generator = argon2id
         releaseMocks()
     }
 
@@ -497,7 +487,7 @@ class UsbWireContractTest {
 
     @Test
     fun `PasswordList on a locked store answers an RPC error`() = runTest {
-        vault.enrollPassphrase("correct horse")
+        enrollLocked()
 
         assertEquals(ErrorCodes.PASSWORD_STORE_LOCKED, call("PasswordList", "{}").errorCode())
     }
@@ -800,7 +790,7 @@ class UsbWireContractTest {
 
     @Test
     fun `PasswordStoreUnlock with a passphrase credential answers a valid response`() = runTest {
-        vault.enrollPassphrase("correct horse")
+        enrollLocked()
 
         // PasswordVaultCredential's other fields are omitempty and dropped.
         call("PasswordStoreUnlock", UNLOCK).assertIgnoredResult("PasswordStoreUnlock")
@@ -810,7 +800,7 @@ class UsbWireContractTest {
 
     @Test
     fun `PasswordStoreUnlock with a wrong passphrase answers an RPC error`() = runTest {
-        vault.enrollPassphrase("correct horse")
+        enrollLocked()
 
         val code = call("PasswordStoreUnlock", """{"factor":"passphrase","passphrase":"wrong"}""").errorCode()
 
@@ -819,7 +809,7 @@ class UsbWireContractTest {
 
     @Test
     fun `PasswordStoreLock accepts absent, null and empty params`() = runTest {
-        vault.enrollPassphrase("correct horse")
+        enrollLocked()
 
         for (params in NIL_PARAMS) {
             call("PasswordStoreUnlock", UNLOCK).assertIgnoredResult("PasswordStoreUnlock")
@@ -1046,7 +1036,7 @@ class UsbWireContractTest {
 
     @Test
     fun `PasswordStoreUnlock past the attempt limit answers PIN_LOCKED even for the right passphrase`() = runTest {
-        vault.enrollPassphrase("correct horse")
+        enrollLocked()
         repeat(PinSettingsData().maxPinAttempts) {
             call("PasswordStoreUnlock", """{"factor":"passphrase","passphrase":"wrong"}""")
         }
@@ -1057,7 +1047,7 @@ class UsbWireContractTest {
 
     @Test
     fun `PasswordStoreUnlock with a malformed credential answers INVALID_PARAMS, not a rejection`() = runTest {
-        vault.enrollPassphrase("correct horse")
+        enrollLocked()
 
         assertErrorCode(call("PasswordStoreUnlock"), WIRE_INVALID_PARAMS, "missing credential")
         assertErrorCode(call("PasswordStoreUnlock", "{}"), WIRE_INVALID_PARAMS, "factor is required")
@@ -1067,6 +1057,37 @@ class UsbWireContractTest {
             "passphrase is required"
         )
         // None of them was a wrong passphrase, so the right one still unlocks.
+        call("PasswordStoreUnlock", UNLOCK).assertIgnoredResult("PasswordStoreUnlock")
+    }
+
+    @Test
+    fun `PasswordStoreUnlock with a passkey's prf_salt that is no base64 string answers INVALID_PARAMS and counts nothing`() = runTest {
+        enrollLocked()
+        val secret = Base64.getEncoder().encodeToString(ByteArray(32))
+        fun passkey(prfSalt: String) =
+            """{"factor":"passkey","credential_id":"AAAA","secret":"$secret"$prfSalt}"""
+
+        repeat(PinSettingsData().maxPinAttempts + 1) {
+            assertErrorCode(
+                call("PasswordStoreUnlock", passkey(""","prf_salt":7""")),
+                WIRE_INVALID_PARAMS,
+                "prf_salt must be a string"
+            )
+            assertErrorCode(
+                call("PasswordStoreUnlock", passkey(""","prf_salt":"not base64"""")),
+                WIRE_INVALID_PARAMS,
+                "prf_salt must be base64"
+            )
+        }
+        // The salt is optional: absent, null and well-formed are the same to the vault, which has no such passkey.
+        for (whole in listOf("", ""","prf_salt":null""", ""","prf_salt":"$secret"""")) {
+            assertEquals(
+                "prf_salt '$whole'",
+                ErrorCodes.VAULT_INVALID_CREDENTIAL,
+                call("PasswordStoreUnlock", passkey(whole)).errorCode()
+            )
+        }
+
         call("PasswordStoreUnlock", UNLOCK).assertIgnoredResult("PasswordStoreUnlock")
     }
 
@@ -1097,7 +1118,7 @@ class UsbWireContractTest {
 
     @Test
     fun `every entry method on a locked store answers PASSWORD_STORE_LOCKED and changes nothing`() = runTest {
-        vault.enrollPassphrase("correct horse")
+        enrollLocked()
         call("PasswordStoreUnlock", UNLOCK).assertIgnoredResult("PasswordStoreUnlock")
         val id = add(FULL_ADD)
         call("PasswordStoreLock").assertIgnoredResult("PasswordStoreLock")

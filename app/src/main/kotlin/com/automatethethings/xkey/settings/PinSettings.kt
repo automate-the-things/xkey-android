@@ -88,26 +88,6 @@ public data class PinSettingsData(
 )
 
 /**
- * The password vault's failed-unlock counter, persisted beside the PIN
- * counters and held to the same lockout rule
- * ([com.automatethethings.xkey.pin.PinLockout]).
- *
- * @property failedAttempts Number of consecutive failed vault unlocks.
- * @property lockedUntil Informational epoch-ms deadline (0 = not locked); only
- *   read to migrate state written before the monotonic fields.
- * @property remainingMs Lockout time left as of the anchor.
- * @property anchorElapsedMs `elapsedRealtime` of the anchor, or -1 when unanchored.
- * @property anchorBootId Boot identifier of the anchor.
- */
-public data class VaultUnlockAttempts(
-    val failedAttempts: Int = 0,
-    val lockedUntil: Long = 0,
-    val remainingMs: Long = 0,
-    val anchorElapsedMs: Long = -1,
-    val anchorBootId: String? = null
-)
-
-/**
  * Extension property to create a DataStore instance for PIN settings.
  */
 private val Context.pinSettingsDataStore: DataStore<Preferences> by preferencesDataStore(
@@ -354,36 +334,13 @@ public class PinSettingsRepository internal constructor(
     }
 
     /**
-     * Get the password vault's failed-unlock counter.
-     *
-     * Kept on keys of its own, outside [PinSettingsData], so the blind
-     * overwrite in [updateSettings] can never roll it back.
-     *
-     * @return The current [VaultUnlockAttempts].
+     * Removes the failed-unlock counter an earlier release kept here for its
+     * one password vault. Every other setting stays, and nothing is written
+     * if there is none.
      */
-    public suspend fun getVaultUnlockAttempts(): VaultUnlockAttempts {
-        val preferences = dataStore.data.first()
-        return VaultUnlockAttempts(
-            failedAttempts = preferences[KEY_FAILED_VAULT_UNLOCK_ATTEMPTS] ?: 0,
-            lockedUntil = preferences[KEY_VAULT_UNLOCK_LOCKED_UNTIL] ?: 0,
-            remainingMs = preferences[KEY_VAULT_UNLOCK_REMAINING_MS] ?: 0,
-            anchorElapsedMs = preferences[KEY_VAULT_UNLOCK_ANCHOR_ELAPSED_MS] ?: -1,
-            anchorBootId = preferences[KEY_VAULT_UNLOCK_BOOT_ID]?.ifEmpty { null }
-        )
-    }
-
-    /**
-     * Update the password vault's failed-unlock counter.
-     *
-     * @param attempts The counter to persist.
-     */
-    public suspend fun updateVaultUnlockAttempts(attempts: VaultUnlockAttempts) {
+    public suspend fun removeVaultUnlockCounter() {
         dataStore.edit { preferences ->
-            preferences[KEY_FAILED_VAULT_UNLOCK_ATTEMPTS] = attempts.failedAttempts
-            preferences[KEY_VAULT_UNLOCK_LOCKED_UNTIL] = attempts.lockedUntil
-            preferences[KEY_VAULT_UNLOCK_REMAINING_MS] = attempts.remainingMs
-            preferences[KEY_VAULT_UNLOCK_ANCHOR_ELAPSED_MS] = attempts.anchorElapsedMs
-            preferences[KEY_VAULT_UNLOCK_BOOT_ID] = attempts.anchorBootId ?: ""
+            VAULT_UNLOCK_COUNTER_KEYS.forEach { preferences.remove(it) }
         }
     }
 
@@ -447,16 +404,20 @@ public class PinSettingsRepository internal constructor(
         val KEY_BACKOFF_ENABLED = booleanPreferencesKey("backoff_enabled")
         val KEY_SO_PIN_LOCKED_UNTIL = longPreferencesKey("so_pin_locked_until")
         val KEY_USER_PIN_LOCKED_UNTIL = longPreferencesKey("user_pin_locked_until")
-        val KEY_FAILED_VAULT_UNLOCK_ATTEMPTS = intPreferencesKey("failed_vault_unlock_attempts")
-        val KEY_VAULT_UNLOCK_LOCKED_UNTIL = longPreferencesKey("vault_unlock_locked_until")
         val KEY_SO_PIN_LOCKOUT_REMAINING_MS = longPreferencesKey("so_pin_lockout_remaining_ms")
         val KEY_SO_PIN_LOCKOUT_ANCHOR_ELAPSED_MS = longPreferencesKey("so_pin_lockout_anchor_elapsed_ms")
         val KEY_SO_PIN_LOCKOUT_BOOT_ID = stringPreferencesKey("so_pin_lockout_boot_id")
         val KEY_USER_PIN_LOCKOUT_REMAINING_MS = longPreferencesKey("user_pin_lockout_remaining_ms")
         val KEY_USER_PIN_LOCKOUT_ANCHOR_ELAPSED_MS = longPreferencesKey("user_pin_lockout_anchor_elapsed_ms")
         val KEY_USER_PIN_LOCKOUT_BOOT_ID = stringPreferencesKey("user_pin_lockout_boot_id")
-        val KEY_VAULT_UNLOCK_REMAINING_MS = longPreferencesKey("vault_unlock_remaining_ms")
-        val KEY_VAULT_UNLOCK_ANCHOR_ELAPSED_MS = longPreferencesKey("vault_unlock_anchor_elapsed_ms")
-        val KEY_VAULT_UNLOCK_BOOT_ID = stringPreferencesKey("vault_unlock_boot_id")
+
+        /** What an earlier release counted its password vault's failed unlocks under. */
+        val VAULT_UNLOCK_COUNTER_KEYS = listOf(
+            intPreferencesKey("failed_vault_unlock_attempts"),
+            longPreferencesKey("vault_unlock_locked_until"),
+            longPreferencesKey("vault_unlock_remaining_ms"),
+            longPreferencesKey("vault_unlock_anchor_elapsed_ms"),
+            stringPreferencesKey("vault_unlock_boot_id")
+        )
     }
 }

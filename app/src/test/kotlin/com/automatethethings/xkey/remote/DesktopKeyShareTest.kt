@@ -18,7 +18,10 @@ import com.automatethethings.xkey.ca.DeviceIdentity
 import com.automatethethings.xkey.crypto.KeystoreUserVerificationKey
 import com.automatethethings.xkey.crypto.SoftwareKey
 import com.automatethethings.xkey.protocol.MethodNames
+import com.automatethethings.xkey.audit.AuditLogDao
+import com.automatethethings.xkey.audit.AuditLogEntity
 import com.automatethethings.xkey.audit.AuditLogger
+import com.automatethethings.xkey.audit.AuditOperationType
 import com.automatethethings.xkey.protocol.RequestHandler
 import com.automatethethings.xkey.protocol.SharePermission
 import com.automatethethings.xkey.settings.InMemorySharedPreferences
@@ -33,7 +36,17 @@ import io.mockk.mockk
 import io.mockk.mockkObject
 import io.mockk.runs
 import com.automatethethings.xkey.testing.releaseMocks
+import java.io.IOException
+import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.yield
+import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -86,8 +99,24 @@ class DesktopKeyShareTest {
     private val current: suspend (String) -> KeyEntity? = { stored[it] }
     private val accepted = """{"accepted":true,"import_id":"shared-k","backend":"software"}"""
 
+    /** Every audit entry written, in order. */
+    private val logged = mutableListOf<AuditLogEntity>()
+    private val auditDao = mockk<AuditLogDao>(relaxed = true) {
+        coEvery { insert(any()) } answers {
+            logged += firstArg<AuditLogEntity>()
+            logged.size.toLong()
+        }
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun <T> auditHolder(name: String): AtomicReference<T?> =
+        AuditLogger::class.java.getDeclaredField(name).apply { isAccessible = true }
+            .get(AuditLogger) as AtomicReference<T?>
+
     @Before
     fun setUp() {
+        auditHolder<AuditLogDao>("daoRef").set(auditDao)
+        auditHolder<CoroutineScope>("scopeRef").set(CoroutineScope(Dispatchers.Unconfined))
         stubAndroidLog()
         router = BidirectionalMessageRouter(mockk<RequestHandler>())
         sender = ScriptedMessageSender(router)
@@ -97,6 +126,8 @@ class DesktopKeyShareTest {
 
     @After
     fun tearDown() {
+        auditHolder<AuditLogDao>("daoRef").set(null)
+        auditHolder<CoroutineScope>("scopeRef").set(null)
         releaseMocks()
     }
 
@@ -529,5 +560,112 @@ class DesktopKeyShareTest {
     fun `a reply with accepted true is sent`() = runTest {
         val out = share.send(entity(SharingPolicyType.ALL_PEERS), null, pem, null, permission, current)
         assertEquals(DesktopKeyShare.Outcome.Sent(RemoteShareClient.ShareResult(true, "shared-k", "software")), out)
+    }
+
+    // --- Audit log: one entry for every key that left the phone ---
+
+    /** The single audit entry, the export of key `k` to [peer], failed with [error] unless null. */
+    private fun assertOneExport(error: String?) {
+        assertEquals(listOf(AuditOperationType.KEY_EXPORTED), logged.map { it.operationType })
+        val entry = logged.single()
+        assertEquals("k", entry.keyId)
+        assertEquals("label", entry.keyLabel)
+        assertEquals("signing", entry.keyType)
+        assertEquals(peer, entry.deviceId)
+        assertEquals("pem", JSONObject(entry.details!!).getString("format"))
+        assertEquals(error == null, entry.success)
+        assertEquals(error, entry.errorMessage)
+        assertFalse("the desktop's text is not logged", PEER_TEXT in entry.toString())
+    }
+
+    private suspend fun sendKey(share: DesktopKeyShare = this.share) =
+        share.send(entity(SharingPolicyType.ALL_PEERS), null, pem, null, permission, current)
+
+    @Test
+    fun `a sent key writes one export entry`() = runTest {
+        assertTrue(sendKey() is DesktopKeyShare.Outcome.Sent)
+        assertOneExport(null)
+    }
+
+    @Test
+    fun `a declined key writes one failed export entry`() = runTest {
+        sender.succeedWith("""{"accepted":false,"import_id":"$PEER_TEXT","backend":"software"}""")
+        assertTrue(sendKey() is DesktopKeyShare.Outcome.Declined)
+        assertOneExport("the desktop declined the key")
+    }
+
+    @Test
+    fun `an error after the key was sent writes one failed export entry and is passed on`() = runTest {
+        val scripts = listOf<() -> Unit>(
+            { sender.failWith(-32603, PEER_TEXT) },
+            { sender.neverReply() },
+            { sender.replyWith { throw IOException(PEER_TEXT) } }
+        )
+        for (script in scripts) {
+            logged.clear()
+            script()
+            val e = runCatching { sendKey() }.exceptionOrNull()!!
+            assertOneExport(e.javaClass.simpleName)
+        }
+    }
+
+    @Test
+    fun `a session lost after the key was sent writes one failed export entry`() = runTest {
+        sender.replyWith { throw ConnectionChangedException() }
+        assertEquals(DesktopKeyShare.Outcome.SessionChanged, sendKey())
+        assertOneExport("ConnectionChangedException")
+    }
+
+    @Test
+    fun `a share cancelled after the key was sent writes one failed export entry`() = runTest {
+        sender.neverReply()
+        val job = launch { sendKey() }
+        while (sender.sent.isEmpty()) yield()
+        job.cancelAndJoin()
+        assertTrue(job.isCancelled)
+        assertOneExport("cancelled")
+    }
+
+    @Test
+    fun `nothing is logged when nothing left the phone`() = runTest {
+        // Refused by the policy, then a session already replaced.
+        share.send(entity(SharingPolicyType.PRIVATE), null, pem, null, permission, current)
+        sendKey(DesktopKeyShare(session(sender, router, peer) { false }, 200))
+        // Revoked while the share waits at the transport's admission.
+        val e = entity(SharingPolicyType.ALL_PEERS)
+        val revoked = share.send(e, null, pem, null, permission) { id ->
+            SharePermissionLedger.revoking(id) { }
+            stored[id]
+        }
+        assertEquals(DesktopKeyShare.Outcome.Refused(DesktopShareDecision.POLICY_DENIED), revoked)
+        // Cancelled while the permission is read again.
+        val reading = CompletableDeferred<Unit>()
+        val job = launch {
+            share.send(e, null, pem, null, permission) {
+                reading.complete(Unit)
+                awaitCancellation()
+            }
+        }
+        reading.await()
+        job.cancelAndJoin()
+
+        assertTrue(sender.sent.isEmpty())
+        assertEquals(emptyList<AuditLogEntity>(), logged)
+    }
+
+    @Test
+    fun `a key is sent when its audit entry cannot be written`() = runTest {
+        var attempts = 0
+        coEvery { auditDao.insert(any()) } answers {
+            attempts++
+            throw IllegalStateException("audit log unavailable")
+        }
+        assertTrue(sendKey() is DesktopKeyShare.Outcome.Sent)
+        assertEquals(1, attempts)
+    }
+
+    private companion object {
+        /** Text only the desktop sends. */
+        const val PEER_TEXT = "text from the desktop"
     }
 }

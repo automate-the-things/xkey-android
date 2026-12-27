@@ -26,8 +26,8 @@ data object JsonNull : JsonValue
  * The JSON form of a signed policy.
  *
  * [parse] is a strict reader: it accepts only well-formed UTF-8 JSON whose
- * numbers are integers in the signed 64-bit range, and refuses duplicate
- * member names, lone surrogates, trailing data, nesting deeper than
+ * numbers are integers in the signed 64-bit range, and refuses `-0`,
+ * duplicate member names, lone surrogates, trailing data, nesting deeper than
  * [MAX_DEPTH] and input over [MAX_INPUT_BYTES].
  *
  * [encode] writes the canonical form of RFC 8785 (JSON Canonicalization
@@ -45,11 +45,21 @@ object CanonicalJson {
     private val HEX = "0123456789abcdef".toCharArray()
 
     /** Reads [bytes] as one JSON value, or throws [PolicyFormatException]. */
-    fun parse(bytes: ByteArray): JsonValue {
+    fun parse(bytes: ByteArray): JsonValue = read(bytes, negativeZeroIsZero = false)
+
+    /**
+     * Reads [bytes] as [parse] does, except that `-0` is 0. It is only for the
+     * policy store's own sealed record: the app has accepted policies with
+     * `-0` and stored their bytes as they came, and such a record must stay
+     * readable. It is no way in for a delivered file, which [parse] reads.
+     */
+    internal fun parseStoredRecord(bytes: ByteArray): JsonValue = read(bytes, negativeZeroIsZero = true)
+
+    private fun read(bytes: ByteArray, negativeZeroIsZero: Boolean): JsonValue {
         if (bytes.size > MAX_INPUT_BYTES) {
             throw PolicyFormatException("JSON input is ${bytes.size} bytes, over the limit of $MAX_INPUT_BYTES")
         }
-        return Reader(decodeUtf8(bytes)).readDocument()
+        return Reader(decodeUtf8(bytes), negativeZeroIsZero).readDocument()
     }
 
     /**
@@ -139,7 +149,7 @@ object CanonicalJson {
     }
 
     /** A recursive-descent reader over decoded text. Recursion is bounded by [MAX_DEPTH]. */
-    private class Reader(private val text: String) {
+    private class Reader(private val text: String, private val negativeZeroIsZero: Boolean) {
         private var pos = 0
 
         fun readDocument(): JsonValue {
@@ -308,6 +318,8 @@ object CanonicalJson {
             }
             val value = text.substring(start, pos).toLongOrNull()
                 ?: fail("integer outside the signed 64-bit range", start)
+            // RFC 8785 erratum 7920: "-0" is an error, not another spelling of 0.
+            if (value == 0L && text[start] == '-' && !negativeZeroIsZero) fail("negative zero", start)
             return JsonInteger(value)
         }
 

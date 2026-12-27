@@ -76,6 +76,9 @@ class AndroidCARevocationTest {
         const val DAY = 24L * 60 * 60 * 1000
         const val ROOT_NAME = "CN=Test Root"
         const val INTERMEDIATE_NAME = "CN=Test Intermediate"
+
+        /** The index of cRLSign in [X509Certificate.getKeyUsage]. */
+        const val CRL_SIGN_BIT = 6
     }
 
     private val stored = mutableMapOf<String, String>()
@@ -236,6 +239,35 @@ class AndroidCARevocationTest {
         coEvery { dao.getRevoked() } returns listOf(broken, revokedRow(issued))
 
         assertEquals(setOf(issued.serialNumber), crlSerials())
+    }
+
+    // -------------------------------------------------------------------------
+    // CRL issuer
+    // -------------------------------------------------------------------------
+
+    /**
+     * RFC 10007: whoever checks a CRL refuses it unless the issuer's key usage
+     * has cRLSign. The fixture's intermediate carries no key usage, so this
+     * test stores the one [AndroidCA] itself builds.
+     */
+    @Test
+    fun `CRL verifies under an intermediate whose key usage has cRLSign`() {
+        val rootCert = keys.engineGetCertificate(AndroidCA.ROOT_CA_ALIAS) as X509Certificate
+        val built = ca.generateIntermediateCertificate(
+            rootCert, rootKeys.private, X500Name(INTERMEDIATE_NAME)
+        )
+        stored[PREF_INTERMEDIATE_CERT_DER] = java.util.Base64.getEncoder().encodeToString(built.encoded)
+        keys.put(AndroidCA.INTERMEDIATE_CA_ALIAS, intermediateKeys.private, built)
+        coEvery { dao.getRevoked() } returns emptyList()
+
+        val crl = CertificateFactory.getInstance("X.509")
+            .generateCRL(ByteArrayInputStream(runBlocking { ca.generateCRL() })) as X509CRL
+        val issuer = ca.getIntermediateCertificate()
+
+        assertEquals(built, issuer)
+        crl.verify(issuer.publicKey)
+        assertEquals(issuer.subjectX500Principal, crl.issuerX500Principal)
+        assertEquals("cRLSign", true, issuer.keyUsage?.get(CRL_SIGN_BIT))
     }
 
     // -------------------------------------------------------------------------
