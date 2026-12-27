@@ -7,6 +7,7 @@ import com.automatethethings.xkey.enterprise.PolicyTestSigner.payload
 import com.automatethethings.xkey.enterprise.PolicyTestSigner.sign
 import com.automatethethings.xkey.enterprise.PolicyTestSigner.spki
 import com.automatethethings.xkey.policy.PolicySignature
+import com.automatethethings.xkey.policy.PolicySignatureClass
 import com.automatethethings.xkey.ui.FakeAndroidKeyStore
 import java.io.File
 import java.time.Clock
@@ -101,6 +102,7 @@ class PolicyPreviewTest {
         preview as PolicyPreview.Accepted
         assertTrue(preview.firstPin)
         assertEquals(PolicySignature.keyId(spki(soKey)), preview.keyId)
+        assertEquals(PolicySignatureClass.CLASSICAL, preview.signatureClass)
         assertEquals(3L, preview.policy.policySerial)
         assertEquals(EffectivePolicy.None, store.effectivePolicy.value)
         assertFalse(file.exists())
