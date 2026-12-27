@@ -111,7 +111,9 @@ Requests from a paired desktop still arrive while the app is locked:
 "Served" means that the app lock lets the request through. The password vault
 has a lock of its own (`password/PasswordVault.kt`), which can still refuse
 password reads and `local.syncPasswords` with `PASSWORD_STORE_LOCKED`. A
-desktop connected over USB opens its vault with `PasswordStoreUnlock`.
+desktop connected over USB opens its vault with `PasswordStoreUnlock`. On the
+other transports no vault can be opened, so `local.syncPasswords` is refused
+once any desktop's vault has a factor that unlocks it.
 
 Each request the policy lets through is audited as
 `APP_LOCKED_REQUEST_ALLOWED`. `RequestHandler` (`protocol/Handler.kt`) holds

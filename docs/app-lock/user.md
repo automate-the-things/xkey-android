@@ -98,9 +98,9 @@ your organization does not require a seal.
 
 Your organization's policy can allow a paired computer to read and sync one-time
 codes and passwords, and to read seal store entries, while xKey is locked. It
-cannot allow a backup or a change to the password store or the seal store. If the
-password store has a lock of its own, the computer must also unlock that before
-it can read or sync passwords.
+cannot allow a backup or a change to the password store or the seal store. If a
+paired computer has set a lock on its password store, passwords can be read or
+synced only over USB, and a computer with such a lock must unlock its store first.
 
 While xKey is locked but not sealed, a paired computer can ask over USB whether
 the password store and the seal store are open, and can lock the password store.
