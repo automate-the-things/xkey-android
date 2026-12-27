@@ -1,6 +1,6 @@
 # OATH architecture
 
-> **Status: REFERENCE** · Scope: TOTP and HOTP credentials: wire methods, code engine and storage · Last verified: 2026-12-23
+> **Status: REFERENCE** · Scope: TOTP and HOTP credentials: wire methods, code engine and storage · Last verified: 2026-12-27
 > As-built description of the phone's OATH (TOTP/HOTP) credentials: the `local.oath*` and `remote.oath*` wire methods, the code engine and how secrets are stored.
 
 ## Summary
@@ -149,9 +149,10 @@ tried at most 8 times (`MAX_COUNTER_ATTEMPTS`). A counter at `HOTP_COUNTER_MAX`
 ## Phone screens
 
 **List row.** `OathRowLayout` gives every row the same stacked shape at any
-width and font scale. The top line is a small title: the issuer initial circle,
-then the issuer and the account in small text, one line each, ellipsized at the
-end when too long. The code has its own line below the title, in large
+width and font scale. The top line is a small title: a circle with the initial
+of the issuer (of the account when there is no issuer), then the issuer and the
+account in small text, one line each, ellipsized at the end when too long.
+Without an issuer only the account is shown. The code has its own line below the title, in large
 monospace text on one line and never ellipsized, with the countdown at the end
 of the same line (under the code only if both do not fit side by side); the
 period progress bar runs across the bottom. Only if the code alone is wider
@@ -201,7 +202,9 @@ period (TOTP) or counter (HOTP), created, last used, use count, source, the
 remote device id when set, how the secret is stored, the current code and, for
 TOTP, the seconds left. The view model decrypts the secret only to compute
 the code and zeroes it afterwards; its state carries no secret. The screen
-closes if the credential is deleted while it is open.
+closes if the credential is deleted while it is open. When the database cannot
+be read, the screen says so and keeps the last credential it read; it then shows
+a TOTP code but no HOTP code.
 
 **A stored secret is never shown.** No screen has a field or button that reveals
 the stored secret, raw or Base32. The manual entry dialog shows the secret while
@@ -209,8 +212,8 @@ it is being entered.
 
 **Lock and screenshots.** The list, the details screen and their dialogs are
 protected by `SecureScreens`, which keeps them out of screenshots. When the app
-locks, the list is emptied and computes no codes until the app is unlocked, and
-the details screen closes. See [app lock](../app-lock/architecture.md).
+locks, the list is emptied and computes no codes until the app is unlocked, the
+open dialogs close, and the details screen closes. See [app lock](../app-lock/architecture.md).
 
 ## Errors and refusals
 
@@ -225,7 +228,7 @@ the details screen closes. See [app lock](../app-lock/architecture.md).
 | The app is sealed | `OPERATION_DENIED` ("App is sealed") |
 | `local.oathList` or `local.oathGenerate` while the app is locked, unless the policy allows requests while locked | `OPERATION_DENIED` ("phone app is locked") |
 | The desktop is not paired, the paired-device store cannot be read, or the phone's settings for that desktop require a current attestation for key use (`requireAttestationForKeyUse`) and it has none | `DEVICE_ATTESTATION_REQUIRED` |
-| Trusted computing requires onboarding and the desktop has not completed it | `DEVICE_ATTESTATION_REQUIRED` |
+| Trusted computing requires onboarding and the desktop has not completed it, or the trusted computing settings cannot be read | `DEVICE_ATTESTATION_REQUIRED` |
 
 The lock does not refuse `local.oathAdd` or `local.oathRemove`. The
 `local.oath*` handlers do not check a PIN or prompt the user. Secrets are
