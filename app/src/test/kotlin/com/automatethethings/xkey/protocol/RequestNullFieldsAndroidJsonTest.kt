@@ -38,6 +38,7 @@ import com.automatethethings.xkey.piv.PivSlot
 import com.automatethethings.xkey.piv.PivSlotInfo
 import com.automatethethings.xkey.settings.DeviceLookup
 import com.automatethethings.xkey.settings.PairedDeviceRepository
+import com.automatethethings.xkey.storage.KeyPolicyStore
 import com.automatethethings.xkey.storage.XKeyDatabase
 import com.automatethethings.xkey.storage.dao.ContactDao
 import com.automatethethings.xkey.storage.dao.KeyDao
@@ -61,6 +62,7 @@ import java.io.File
 import java.security.KeyPairGenerator
 import java.security.KeyStore
 import java.util.Base64
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -246,6 +248,53 @@ class RequestNullFieldsAndroidJsonTest {
         val credential = JSONObject(mapOf("name" to "chosen", "account_name" to "alice", "secret" to "JBSWY3DPEHPK3PXP"))
         for ((name, value) in fields) credential.put(name, value ?: JSONObject.NULL)
         return call(MethodNames.LOCAL_OATH_ADD, JSONObject().put("credential", credential).toString())
+    }
+
+    // -----------------------------------------------------------------
+    // Key ids: the deleted-key gate and local.deleteKey
+    // -----------------------------------------------------------------
+
+    @Test
+    fun `a null key id beside a named one is no key id for the deleted-key gate`() = runTest {
+        noSoftwareKeys()
+        call(MethodNames.LOCAL_IMPORT_SHARED_KEY, """{"keyId":null,"credentialId":null,"key_id":"k2"}""")
+
+        coVerify { keyPolicyDao.deletion("k2") }
+        coVerify(exactly = 0) { keyPolicyDao.deletion("null") }
+    }
+
+    @Test
+    fun `deleteKey with a null keyId deletes the key that credentialId names`() = runTest {
+        // A key of the KMS daemon is a reference: its delete reads no local key store.
+        coEvery { keyDao.getByKeyId("cred-1") } returns
+            KeyEntity(keyId = "cred-1", keyType = KeyTypes.SIGNING, algorithm = "ES256", label = "", keySizeBits = 256, source = "xkmsd")
+
+        // The store's transaction runs inline: a mock database has no
+        // transaction executor, so withTransaction would never return.
+        mockkObject(KeyPolicyStore.Companion)
+        every { KeyPolicyStore.of(any(), any(), any()) } returns KeyPolicyStore(
+            keyPolicyDao,
+            object : KeyPolicyStore.Transactor {
+                override suspend fun <T> run(block: suspend () -> T): T = block()
+            },
+            ConcurrentHashMap()
+        )
+        coEvery { keyPolicyDao.keyInstance("cred-1") } returns 0L
+        coEvery { keyPolicyDao.deleteKey("cred-1") } returns 1
+
+        val response = call(MethodNames.LOCAL_DELETE_KEY, """{"keyId":null,"credentialId":"cred-1"}""")
+
+        assertTrue("$response", response.getJSONObject("result").getBoolean("deleted"))
+        coVerify(exactly = 1) { keyPolicyDao.deleteKey("cred-1") }
+        coVerify(exactly = 0) { keyDao.getByKeyId("null") }
+    }
+
+    @Test
+    fun `deleteKey with a null keyId and credentialId is refused`() = runTest {
+        val response = call(MethodNames.LOCAL_DELETE_KEY, """{"keyId":null,"credentialId":null}""")
+
+        assertRefused("keyId", "Missing 'keyId' parameter", response)
+        coVerify(exactly = 0) { keyDao.getByKeyId(any()) }
     }
 
     // -----------------------------------------------------------------
