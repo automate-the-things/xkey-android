@@ -2971,7 +2971,8 @@ class RequestHandler private constructor(
      * operation ([com.automatethethings.xkey.crypto.useWithAuthentication]):
      * a time-window key whose window expired gets one prompt
      * ([authenticateKeyUse]) and runs once more; a key bound to each use is
-     * refused with no prompt.
+     * refused with no prompt. A time-window key on a connection with no
+     * session approval gets that prompt too ([needsSessionApproval]).
      *
      * Each run takes the use gate on its own, and the prompt waits between
      * them holding nothing of the key, as a prompt that waits for its queue
@@ -3031,6 +3032,7 @@ class RequestHandler private constructor(
                         }
                     } else {
                         val made = try {
+                            if (needsSessionApproval(keyId)) throw BiometricRequiredException()
                             use(permit)
                         } catch (e: BiometricRequiredException) {
                             selectedRow = keyDao.getByKeyId(keyId)
@@ -3044,6 +3046,22 @@ class RequestHandler private constructor(
                 }
             }
         )
+    }
+
+    /**
+     * Whether the use of the general key [keyId] waits for this connection's
+     * approval: in the mode PER_SESSION, for a key with an authentication
+     * window, while the connection has none. The Keystore cannot tell: its
+     * window is open for the whole phone after a prompt on any connection.
+     */
+    private suspend fun needsSessionApproval(keyId: String): Boolean {
+        val sessions = sessionAuthManager ?: return false
+        if ((keyDao.getByKeyId(keyId)?.authDurationSeconds ?: return false) <= 0) return false
+        val connection = requestSessionId()
+        val settings = currentSettings
+        return settings.uvPolicy == UserVerificationPolicy.REQUIRED &&
+            settings.authMode == BiometricAuthMode.PER_SESSION &&
+            sessions.isBiometricRequired(settings, connection)
     }
 
     /**
