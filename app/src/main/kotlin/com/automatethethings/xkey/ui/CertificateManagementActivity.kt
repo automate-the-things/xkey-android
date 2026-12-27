@@ -1150,8 +1150,9 @@ class CertificateManagementActivity : AppCompatActivity() {
             .setView(scrollView)
             .setPositiveButton(getString(R.string.cert_issue_title)) { _, _ ->
                 val profile = profiles[profileSpinner.selectedItemPosition]
-                val cn = cnInput.text.toString().trim()
-                val org = orgInput.text.toString().trim()
+                // Names go into the subject as typed; only spaces count as an empty field.
+                val cn = cnInput.text.toString().ifBlank { "" }
+                val org = orgInput.text.toString().ifBlank { "" }
                 val validityDays = validityInput.text.toString().toIntOrNull() ?: profile.defaultValidityDays
                 val sansText = sansInput.text.toString().trim()
                 issueCertificate(profile, cn, org, validityDays, sansText)
