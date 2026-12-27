@@ -1,6 +1,6 @@
 # Store sync architecture
 
-> **Status: REFERENCE** · Scope: trust store, OATH and password sync with a paired desktop · Last verified: 2026-12-23
+> **Status: REFERENCE** · Scope: trust store, OATH and password sync with a paired desktop · Last verified: 2026-12-27
 > How xKey synchronizes its trust store, OATH credentials and passwords with a paired desktop.
 
 ## Summary
@@ -191,8 +191,9 @@ policy, calls the store's merge on a `SyncEngine`, then its gather, then
   `remote.syncStatus` are not gated. See
   [enterprise-policy](../enterprise-policy/architecture.md).
 - **Trusted computing:** when onboarding is required and the desktop has not
-  completed it, every `local.sync*` method answers
-  `DEVICE_ATTESTATION_REQUIRED`.
+  completed it, or the trusted computing settings cannot be read, every
+  `local.sync*` method answers `ErrorCodes.DEVICE_ATTESTATION_REQUIRED`
+  (-32062).
 - **App lock:** while the app is locked, `local.syncOATH` and
   `local.syncPasswords` answer `ErrorCodes.OPERATION_DENIED`, unless policy
   allows requests while locked. `local.syncTrustStore` and `local.syncStatus`
