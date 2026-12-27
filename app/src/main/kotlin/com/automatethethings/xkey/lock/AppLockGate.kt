@@ -74,7 +74,8 @@ import kotlin.reflect.KClass
  *   activity's window when it is created and a DialogFragment's when it
  *   starts; [com.automatethethings.xkey.ui.SecureScreens.show] and
  *   [com.automatethethings.xkey.ui.CountedDialogs.show] wrap the dialogs they
- *   show.
+ *   show. Popup menus and drop-down lists, which have no such window, report
+ *   their use ([countPopupUse], [com.automatethethings.xkey.ui.CountedPopups]).
  * - Every activity start runs [AppLockMachine.checkIdle], so a timeout that
  *   passed in the background locks on return; while a gated activity is in
  *   front, a main-looper timer checks again at the idle deadline, and a lock
@@ -210,6 +211,19 @@ object AppLockGate : Application.ActivityLifecycleCallbacks {
         if (callback is TouchForwardingCallback) return
         val activity = activityUnder(window.context) ?: return
         if (isGated(activity)) window.callback = TouchForwardingCallback(callback)
+    }
+
+    /**
+     * Counts one use of a popup menu or drop-down list shown from [context] as
+     * user activity. Such a popup has no [Window] for [countUserActivity].
+     * Does nothing over no activity or an [EXEMPT] one, nor while the app is
+     * locked or sealed: a lock closes an open list, which is not a use of it.
+     */
+    fun countPopupUse(context: Context) {
+        val activity = activityUnder(context) ?: return
+        if (!isGated(activity) || AppLock.machine.isLocked || AppSeal.isSealed) return
+        AppLock.machine.touch()
+        AppSeal.touch()
     }
 
     /** The activity under [context]'s wrappers. */

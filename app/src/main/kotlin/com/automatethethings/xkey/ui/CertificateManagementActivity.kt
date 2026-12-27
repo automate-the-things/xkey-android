@@ -36,7 +36,6 @@ import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
-import android.widget.PopupMenu
 import android.widget.ScrollView
 import android.widget.Spinner
 import android.widget.TextView
@@ -825,7 +824,7 @@ class CertificateManagementActivity : AppCompatActivity() {
      * Shows the context menu for a certificate.
      */
     private fun showCertificateContextMenu(cert: CertificateEntity, anchorView: View) {
-        PopupMenu(this, anchorView, Gravity.END).apply {
+        CountedPopups.menu(this, anchorView, Gravity.END).apply {
             menu.add(Menu.NONE, MENU_VIEW_DETAILS, 0, R.string.cert_detail_title)
             menu.add(Menu.NONE, MENU_EXPORT_PEM, 1, R.string.cert_export_action)
             if (!cert.revoked) {
