@@ -2,8 +2,6 @@ package com.automatethethings.xkey.enterprise
 
 import com.automatethethings.xkey.policy.CanonicalJson
 import com.automatethethings.xkey.policy.JsonObject
-import com.automatethethings.xkey.policy.JsonString
-import com.automatethethings.xkey.policy.PolicyEnvelope
 import com.automatethethings.xkey.policy.PolicyFile
 import com.automatethethings.xkey.policy.PolicyPayload
 import com.automatethethings.xkey.policy.PolicySignature
@@ -20,7 +18,7 @@ class PinnedKey(spkiDer: ByteArray) {
     /** The SubjectPublicKeyInfo DER of the key. */
     val spkiDer: ByteArray = spkiDer.copyOf()
 
-    /** The lowercase hex SHA-256 of [spkiDer], the value of an envelope's `kid`. */
+    /** The lowercase hex SHA-256 of [spkiDer], the value of a policy file's `kid`. */
     val keyId: String = PolicySignature.keyId(this.spkiDer)
 
     override fun equals(other: Any?): Boolean = other is PinnedKey && spkiDer.contentEquals(other.spkiDer)
@@ -32,7 +30,7 @@ class PinnedKey(spkiDer: ByteArray) {
 
 /** Why a policy was not applied. */
 enum class RefusalReason {
-    /** Not a policy file, a payload the phone cannot read, or a bad `next_so_key_spki`. */
+    /** Not a policy file, a payload the phone cannot read or enforce, or a bad `next_so_key_spki`. */
     BAD_FORMAT,
 
     /** The file's `alg` is not ES256. */
@@ -101,10 +99,11 @@ sealed interface VerifyResult {
 /**
  * Decides whether a signed policy file may be applied: the signing key, the
  * anti-rollback serial and the validity window, on top of the format checks
- * of [PolicyEnvelope], [PolicySignature] and [PolicyPayload].
+ * of [PolicyFile], [PolicySignature] and [PolicyPayload].
  */
 object PolicyEnvelopeVerifier {
     private const val PIN_BYTES = 32
+    private const val SIGNATURE_CLASS = "policy_signature_class"
 
     /**
      * Verifies [bytes], a policy file, and never throws.
@@ -120,10 +119,15 @@ object PolicyEnvelopeVerifier {
      * (its `next_so_key_spki`). With neither (first import), the key is
      * [offeredKey].
      *
-     * Only after the signature verifies is the payload read, so an unsigned
-     * file never reaches the payload parser. A payload whose app lock fields
-     * [AppLockPolicy.from] refuses is refused as a whole. Then the serial must
-     * be above [storedSerial], and [now] within `not_before` and `expires`.
+     * The chosen key decides the algorithm. The file's `alg` must agree with
+     * it, but never chooses a check. Then `kid` must name that key and the
+     * signature must verify over the file's bytes as delivered.
+     *
+     * Only after the signature verifies is the payload read as JSON, so an
+     * unsigned file never reaches the JSON reader with its payload. A payload
+     * whose app lock fields [AppLockPolicy.from] refuses is refused as a
+     * whole. Then the serial must be above [storedSerial], and [now] within
+     * `not_before` and `expires`.
      */
     fun verify(
         bytes: ByteArray,
@@ -133,9 +137,10 @@ object PolicyEnvelopeVerifier {
         storedSerial: Long?,
         now: Instant,
     ): VerifyResult {
-        val envelope = when (val parsed = parseEnvelope(bytes)) {
-            is Parsed.Ok -> parsed.envelope
-            is Parsed.Failed -> return VerifyResult.Refused(parsed.reason)
+        val file = try {
+            PolicyFile.read(bytes)
+        } catch (e: Exception) {
+            return VerifyResult.Refused(RefusalReason.BAD_FORMAT)
         }
 
         val key = when {
@@ -149,11 +154,23 @@ object PolicyEnvelopeVerifier {
             offeredKey == null -> return VerifyResult.Refused(RefusalReason.NO_KEY)
             else -> PinnedKey(offeredKey)
         }
-        if (envelope.kid != key.keyId) return VerifyResult.Refused(RefusalReason.WRONG_KEY)
-        if (!PolicySignature.verify(envelope, key.spkiDer)) return VerifyResult.Refused(RefusalReason.BAD_SIGNATURE)
+        // Every accepted key is P-256, which signs ES256 only. A key of any
+        // other type fails the signature check below.
+        if (file.alg != PolicyFile.ALG_ES256) return VerifyResult.Refused(RefusalReason.BAD_ALG)
+        if (file.kid != key.keyId) return VerifyResult.Refused(RefusalReason.WRONG_KEY)
+        if (!PolicySignature.verify(file.signedBytes(), file.signature, key.spkiDer)) {
+            return VerifyResult.Refused(RefusalReason.BAD_SIGNATURE)
+        }
 
         val policy = try {
-            PolicyPayload.from(envelope.payload).also { AppLockPolicy.from(it.phone) }
+            val payload = CanonicalJson.parse(file.payload) as? JsonObject
+                ?: return VerifyResult.Refused(RefusalReason.BAD_FORMAT)
+            // The app cannot enforce a required signature class yet. PolicyPayload
+            // ignores an unknown member without the `phone_` prefix, so the member
+            // is refused here, whatever its value: the administrator must not
+            // believe that a rule applies which the app dropped.
+            if (SIGNATURE_CLASS in payload.members) return VerifyResult.Refused(RefusalReason.BAD_FORMAT)
+            PolicyPayload.from(payload).also { AppLockPolicy.from(it.phone) }
         } catch (e: Exception) {
             return VerifyResult.Refused(RefusalReason.BAD_FORMAT)
         }
@@ -170,32 +187,6 @@ object PolicyEnvelopeVerifier {
         val rotatedTo = next?.let(::PinnedKey)?.takeIf { it.keyId != key.keyId }
         val replacedPin = pin?.takeIf { managedPin != null && it.keyId != key.keyId }
         return VerifyResult.Accepted(policy, key, rotatedTo, replacedPin)
-    }
-
-    private sealed interface Parsed {
-        class Ok(val envelope: PolicyEnvelope) : Parsed
-        class Failed(val reason: RefusalReason) : Parsed
-    }
-
-    /**
-     * The envelope of [bytes]. A top-level `alg` other than ES256 is
-     * [RefusalReason.BAD_ALG], told apart from any other form error.
-     */
-    private fun parseEnvelope(bytes: ByteArray): Parsed {
-        val top = try {
-            CanonicalJson.parse(bytes)
-        } catch (e: Exception) {
-            return Parsed.Failed(RefusalReason.BAD_FORMAT)
-        }
-        val alg = (top as? JsonObject)?.members?.get("alg")
-        if (alg != null && (alg as? JsonString)?.value != PolicyFile.ALG_ES256) {
-            return Parsed.Failed(RefusalReason.BAD_ALG)
-        }
-        return try {
-            Parsed.Ok(PolicyEnvelope.parse(bytes))
-        } catch (e: Exception) {
-            Parsed.Failed(RefusalReason.BAD_FORMAT)
-        }
     }
 
     private fun matchesPin(managedPin: ByteArray, spkiDer: ByteArray): Boolean {

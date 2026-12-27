@@ -1,6 +1,6 @@
 package com.automatethethings.xkey.enterprise
 
-import com.automatethethings.xkey.policy.CanonicalJson
+import com.automatethethings.xkey.policy.PolicyFile
 import com.automatethethings.xkey.policy.PolicySignature
 import java.math.BigInteger
 import java.security.KeyPair
@@ -13,9 +13,9 @@ import java.util.Base64
 
 /**
  * Builds signed policy files on the device, the way the policy signer does:
- * ES256 over the canonical payload, written as the 64-byte r||s, with `kid`
- * the hex SHA-256 of the signer's SPKI. Every key is a throwaway made for the
- * test run.
+ * a compact JWS with an ES256 signature, written as the 64-byte r||s, and
+ * `kid` the hex SHA-256 of the signer's SPKI. Every key is a throwaway made
+ * for the test run.
  */
 object AndroidTestPolicySigner {
 
@@ -43,10 +43,10 @@ object AndroidTestPolicySigner {
 
     /** A policy file holding [payload], signed by [signer]. */
     fun sign(payload: String, signer: KeyPair): ByteArray {
-        val canonical = CanonicalJson.encode(CanonicalJson.parse(payload.toByteArray(Charsets.UTF_8)))
-        val kid = PolicySignature.keyId(spki(signer))
-        val sig = b64url(signRaw(signer, canonical))
-        return """{"payload":$payload,"alg":"ES256","kid":"$kid","sig":"$sig"}""".toByteArray(Charsets.UTF_8)
+        val header = """{"alg":"ES256","kid":"${PolicySignature.keyId(spki(signer))}","typ":"${PolicyFile.TYP}"}"""
+        val signingInput = "${b64url(header.toByteArray(Charsets.UTF_8))}.${b64url(payload.toByteArray(Charsets.UTF_8))}"
+        val signature = b64url(signRaw(signer, signingInput.toByteArray(Charsets.US_ASCII)))
+        return "$signingInput.$signature".toByteArray(Charsets.US_ASCII)
     }
 
     /** Signs [message] with ES256 and rewrites the DER signature as r||s. */
