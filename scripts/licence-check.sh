@@ -71,6 +71,10 @@ if ! uncovered=$(jq -r --argjson list "${list}" '
 			| split(" ") | map({AND: "&", OR: "|"}[.] // .) | join("") | ungrouped
 			| if test("\\A[tf]([&|][tf])*\\z") then value == "t" else null end
 		end;
+	# Bouncy Castle publishes the text of the MIT licence under a name of its own.
+	# The three libraries are named, so no other dependency passes under that name.
+	def is_mit($who): . == "Bouncy Castle Licence" and ($who | IN("org.bouncycastle:bcprov-jdk18on",
+		"org.bouncycastle:bcpkix-jdk18on", "org.bouncycastle:bcutil-jdk18on"));
 	# One entry of .licenses: {name, why}, why empty when the list covers it.
 	def judge($who):
 		if (.expression | text) and .license != null then {name: "unreadable licence", why: "both a licence and an expression"}
@@ -79,7 +83,8 @@ if ! uncovered=$(jq -r --argjson list "${list}" '
 			| {name: ., why: (if listed($who; "exception") then ""
 				else covered($who) | if . == null then "unknown expression" elif . then "" else "not on the list" end end)}
 		elif .license.id | text then .license.id | {name: ., why: (if id_ok($who) then "" else "not on the list" end)}
-		else .license.name | {name: ., why: (if listed($who; "exception") then "" else "not on the list" end)} end
+		else .license.name | {name: ., why: (if listed($who; "exception") or (is_mit($who) and ("MIT" | id_ok($who))) then ""
+			else "not on the list" end)} end
 		| if .why != "" and (.name | listed($who; "build-only")) then .why = "build-only, but it ships" else . end;
 	.components | recurse(.[].components | arrays) | .[]
 	| "\(.group // ""):\(.name // "")" as $who
