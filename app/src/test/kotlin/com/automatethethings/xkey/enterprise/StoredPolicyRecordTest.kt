@@ -8,6 +8,7 @@ import com.automatethethings.xkey.enterprise.PolicyTestSigner.payload
 import com.automatethethings.xkey.enterprise.PolicyTestSigner.pinOf
 import com.automatethethings.xkey.enterprise.PolicyTestSigner.sign
 import com.automatethethings.xkey.enterprise.PolicyTestSigner.spki
+import com.automatethethings.xkey.enterprise.PolicyTestSigner.tampered
 import com.automatethethings.xkey.policy.PhonePolicy
 import com.automatethethings.xkey.policy.PolicyPayload
 import com.automatethethings.xkey.policy.PolicySignature
@@ -17,6 +18,7 @@ import java.io.ByteArrayOutputStream
 import java.io.DataOutputStream
 import java.io.File
 import java.nio.ByteBuffer
+import java.security.KeyPair
 import java.time.Clock
 import java.time.Duration
 import java.time.Instant
@@ -162,6 +164,55 @@ class StoredPolicyRecordTest {
         assertEquals(8L, store().serialInForce())
     }
 
+    /**
+     * An earlier version read `-0` as 0, so it accepted such a file and stored
+     * its bytes as they came. The member is one the phone does not know: it is
+     * allowed in a policy, and no field the phone reads accepts 0.
+     */
+    @Test
+    fun `a record whose envelope holds a negative zero loads and a higher serial replaces it`() {
+        val soKey = p256()
+        placeRecord(serial = 7, plain = record(7, spki(soKey), withNegativeZero(7, soKey)))
+        val onDisk = file.readBytes()
+
+        val store = store()
+
+        assertEquals(7L, store.serialInForce())
+        assertArrayEquals("loading a record writes nothing", onDisk, file.readBytes())
+
+        val higher = store.applyNow(sign(payload(8), soKey))
+        assertTrue("$higher", higher is ApplyResult.Applied)
+        assertEquals(8L, store.serialInForce())
+        assertEquals(8L, store().serialInForce())
+    }
+
+    @Test
+    fun `a delivered policy with a negative zero is refused, also over a record that holds one`() {
+        val soKey = p256()
+        val first = store()
+        assertEquals(
+            ApplyResult.Refused(RefusalReason.BAD_FORMAT),
+            first.applyNow(withNegativeZero(7, soKey), offeredKey = spki(soKey))
+        )
+        assertEquals(EffectivePolicy.None, first.effectivePolicy.value)
+
+        placeRecord(serial = 7, plain = record(7, spki(soKey), withNegativeZero(7, soKey)))
+        val store = store()
+        assertEquals(ApplyResult.Refused(RefusalReason.BAD_FORMAT), store.applyNow(withNegativeZero(8, soKey)))
+        assertEquals(7L, store.serialInForce())
+
+        // The same policy with the zero written as 0 is accepted: only its spelling was refused.
+        val plainZero = store.applyNow(sign(payload(8, extra = "\"$UNKNOWN_MEMBER\":0"), soKey))
+        assertTrue("$plainZero", plainZero is ApplyResult.Applied)
+    }
+
+    /** A policy file with a `-0`, signed over the canonical form, in which it is 0. */
+    private fun withNegativeZero(serial: Long, soKey: KeyPair): ByteArray = tampered(
+        payload = payload(serial, extra = "\"$UNKNOWN_MEMBER\":-0"),
+        signedPayload = payload(serial, extra = "\"$UNKNOWN_MEMBER\":0"),
+        signer = soKey,
+    )
+
     private fun store() = EnterprisePolicyStore(file, clock, sink)
 
     private fun EnterprisePolicyStore.applyNow(
@@ -221,5 +272,8 @@ class StoredPolicyRecordTest {
         val MAGIC = "XEP1".toByteArray(Charsets.US_ASCII)
         const val HEADER_BYTES = 16
         const val IV_BYTES = 12
+
+        /** A payload member the phone does not read. */
+        const val UNKNOWN_MEMBER = "desktop_example_limit"
     }
 }
