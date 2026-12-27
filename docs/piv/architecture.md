@@ -5,10 +5,11 @@
 
 ## Summary
 
-The phone emulates PIV smart-card slots. Each slot (`PivSlot`: the primary
-slots 9A, 9C, 9D, 9E, F9 and the retired slots 82 to 95) can hold one key pair
-under the alias `xkey_piv_<hexId>`, plus an optional imported X.509
-certificate. Metadata (algorithm, public key DER, certificate, created /
+The phone emulates PIV smart-card slots (`PivSlot`): the NIST SP 800-73-5
+slots 9A, 9C, 9D and 9E, the retired slots 82 to 95, and F9, the YubiKey's own
+attestation slot, which is not a NIST slot. `isPrimarySlot` counts F9 with the
+primary slots. Each slot can hold one key pair under the alias
+`xkey_piv_<hexId>`, plus an optional imported X.509 certificate. Metadata (algorithm, public key DER, certificate, created /
 last-used time, use count) lives in the Room table `piv_slots`
 (`PivSlotEntity`, `PivSlotDao`). Keys are ECDSA P-256, ECDSA P-384, RSA 2048,
 RSA 3072, RSA 4096, Ed25519, X25519, ML-DSA-44, ML-DSA-65 or ML-DSA-87
