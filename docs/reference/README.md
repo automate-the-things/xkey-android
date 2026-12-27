@@ -32,7 +32,7 @@ publishers have withdrawn, superseded or updated.
 | RFC 3986 | Uniform Resource Identifier (URI): Generic Syntax | RFC 3986 | Percent-encoding in `otpauth://` URIs | `oath.OathRepository` (`otpauthUri`) |
 | RFC 4648 | The Base16, Base32, and Base64 Data Encodings | RFC 4648 | Base32 OATH secrets; the base64 security officer key | `crypto.Base32`, `oath.OathRepository`; platform `Base64`, called by `enterprise.SoKeyPin` |
 | ISO/IEC 18004 | QR Code bar code symbology specification | Not pinned in the code | Drawing and scanning QR codes | ZXing, called by `qr.QrCodeGenerator`; ML Kit, called by `qr.QrCodeScannerHelper` |
-| SP 800-73 | Interfaces for Personal Identity Verification | SP 800-73-4 | PIV slots | `piv.PivSlot` |
+| SP 800-73 | Interfaces for Personal Identity Verification | SP 800-73-5 | PIV slots | `piv.PivSlot` |
 | SP 800-78 | Cryptographic Algorithms and Key Sizes for Personal Identity Verification | Not pinned in the code | PIV algorithm ids for RSA 2048, RSA 3072, P-256 and P-384 | `piv.PivAlgorithm` |
 | FIPS 204 | Module-Lattice-Based Digital Signature Standard | FIPS 204 | ML-DSA-44, ML-DSA-65 and ML-DSA-87 signing keys | `crypto.MlDsaParameterSet`; Bouncy Castle, called by `crypto.PqcSoftwareKeyStore`; Android Keystore for hardware keys |
 | FIPS 186 | Digital Signature Standard (DSS) | Not pinned in the code | ECDSA signatures | Android Keystore, called by `crypto.KeystoreManager`; platform `Signature`, called by `policy.PolicySignature` |
@@ -63,7 +63,7 @@ publishers have withdrawn, superseded or updated.
 | PROTOCOL.certkeys | OpenSSH certificate format (`PROTOCOL.certkeys`) | Not pinned in the code | SSH user and host certificates | `crypto.SSHCertificateEncoder`, `ca.SSHCertificateAuthority` |
 | RFC 6698 | The DNS-Based Authentication of Named Entities (DANE) Transport Layer Security (TLS) Protocol: TLSA | RFC 6698 | TLSA records and matching a server certificate to them | `bootstrap.TlsaRecord`, `bootstrap.DnsTlsaResolver`, `bootstrap.DaneVerifier` |
 | RFC 7671 | The DNS-Based Authentication of Named Entities (DANE) Protocol: Updates and Operational Guidance | RFC 7671 | Name checks for each certificate usage | `bootstrap.DaneVerifier` |
-| RFC 6125 | Representation and Verification of Domain-Based Application Service Identity within Internet Public Key Infrastructure Using X.509 (PKIX) Certificates in the Context of Transport Layer Security (TLS) | RFC 6125 | Host name check against a certificate's DNS names | `bootstrap.DaneVerifier` |
+| RFC 9525 | Service Identity in TLS | RFC 9525 | Host name check against a certificate's DNS names | `bootstrap.DaneVerifier` |
 | RFC 1034 | Domain names - concepts and facilities | RFC 1034 | Following CNAME chains | `bootstrap.DnsTlsaResolver` |
 | RFC 1035 | Domain names - implementation and specification | RFC 1035 | DNS messages, name compression and TCP framing | `bootstrap.DnsTlsaResolver` |
 | RFC 6891 | Extension Mechanisms for DNS (EDNS(0)) | RFC 6891 | The OPT record in TLSA queries | `bootstrap.DnsTlsaResolver` |
@@ -96,7 +96,6 @@ the Revision column until a change says otherwise.
 | RFC 4226 | updated | RFC 4226; 2 technical errata | EID 4994, 5130: text and sample-code corrections, no algorithm change |
 | RFC 6238 | updated | RFC 6238; 2 technical errata | EID 2866: the SHA-256 and SHA-512 test secrets are 32 and 64 bytes, not the 20-byte one |
 | RFC 3986 | updated | RFC 3986 + RFC 7320, 8820; 1 technical errata | RFC 8820 (URI ownership practice); EID 2525 is a reference fix |
-| SP 800-73 | withdrawn | SP 800-73-5 parts 1 to 3, July 2024 | SP 800-73-4 was withdrawn on 15 July 2024 and superseded by the three parts of SP 800-73-5 |
 | RFC 8439 | updated | RFC 8439; 4 technical errata | EID 5689, 7880: loop bounds in the pseudocode |
 | RFC 7748 | updated | RFC 7748; 2 technical errata | EID 4730: curve448 base point V; EID 7625: notation |
 | RFC 8032 | updated | RFC 8032; 4 technical errata | EID 5968: S range includes 0; others are notation and sample code |
@@ -109,7 +108,6 @@ the Revision column until a change says otherwise.
 | RFC 4253 | updated | RFC 4253 + RFC 6668, 8268, 8308, 8332, 8709, 8758, 9142; 1 technical errata | RFC 8332: RSA with SHA-256/512 signatures; RFC 9142: key-exchange status; RFC 8758: RC4 deprecated; EID 4533: reserved field handling |
 | RFC 5656 | updated | RFC 5656; 1 technical errata | EID 1960: method name text |
 | RFC 6698 | updated | RFC 6698 + RFC 7218, 7671, 8749; 0 technical errata | RFC 7671 (names, usage and digest rules), RFC 7218 (acronyms), RFC 8749 (DLV historic) |
-| RFC 6125 | superseded | RFC 9525, November 2023 | Only subjectAltName counts, never the common name; a wildcard must be the complete left-most label |
 | RFC 1034 | updated | RFC 1034 + RFC 1101, 1183, 1348, 1876, 1982, 2065, 2181, 2308, 2535, 4033, 4034, 4035, 4343, 4592, 5936, 8020, 8482, 8767, 9471; 2 technical errata | EID 4740: the additional section belongs to the response; updates clarify NXDOMAIN (RFC 8020) and glue (RFC 9471) |
 | RFC 1035 | updated | RFC 1035 + RFC 1101, 1183, 1348, 1876, 1982, 1995, 1996, 2065, 2136, 2137, 2181, 2308, 2535, 2673, 2845, 3425, 3658, 4033, 4034, 4035, 4343, 5936, 5966, 6604, 7766, 8482, 8490, 8767, 9619; 3 technical errata | EID 2130: TTL is an unsigned 32-bit value; RFC 9619: QDCOUNT is at most 1 for a query; RFC 7766: TCP is required |
 | RFC 4035 | updated | RFC 4035 + RFC 4470, 6014, 6840, 8198, 9077, 9520, 9824; 2 technical errata | EID 5226: DS query handling across zone cuts; RFC 9824, 9520, 9077, 8198, 6840, 6014, 4470 update it |
