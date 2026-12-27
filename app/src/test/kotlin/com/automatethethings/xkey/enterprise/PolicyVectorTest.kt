@@ -2,6 +2,7 @@ package com.automatethethings.xkey.enterprise
 
 import android.app.Application
 import com.automatethethings.xkey.crypto.AppSealKeyring
+import com.automatethethings.xkey.policy.PolicySignatureClass
 import com.automatethethings.xkey.ui.FakeAndroidKeyStore
 import java.io.File
 import java.time.Clock
@@ -76,9 +77,10 @@ class PolicyVectorTest {
 
         if (case.outcome == PolicyVectorWriter.APPLIED) {
             assertTrue("${case.file}: $result", result is ApplyResult.Applied)
-            val policy = (store.effectivePolicy.value as EffectivePolicy.Applied).policy
-            assertEquals(17L, policy.policySerial)
-            assertEquals("example-org", policy.orgId)
+            val applied = store.effectivePolicy.value as EffectivePolicy.Applied
+            assertEquals(17L, applied.policy.policySerial)
+            assertEquals("example-org", applied.policy.orgId)
+            assertEquals(case.file, ACCEPTED[case.file], applied.signatureClass)
             assertEquals(emptyList<Any>(), audit.refusals)
         } else {
             val reason = RefusalReason.valueOf(case.outcome)
@@ -95,9 +97,9 @@ class PolicyVectorTest {
     }
 
     private fun assertAccepted(dir: File) {
-        val accepted = cases(dir).single { it.outcome == PolicyVectorWriter.APPLIED }
-        assertEquals(PolicyVectorWriter.ACCEPTED, accepted.file)
-        assertOutcome(dir, accepted)
+        val accepted = cases(dir).filter { it.outcome == PolicyVectorWriter.APPLIED }
+        assertEquals(ACCEPTED.keys.toList(), accepted.map { it.file })
+        accepted.forEach { assertOutcome(dir, it) }
     }
 
     private fun assertHashes(dir: File) {
@@ -117,7 +119,7 @@ class PolicyVectorTest {
     }
 
     @Test
-    fun `the accepted file is applied`() = assertAccepted(VECTOR)
+    fun `each accepted file is applied with the class of its signature`() = assertAccepted(VECTOR)
 
     @Test
     fun `each refused file gets its listed reason`() = assertRefusals(VECTOR)
@@ -156,7 +158,12 @@ class PolicyVectorTest {
         val VECTOR = File("src/test/resources/enterprise-policy/jws-vector")
 
         /** The SHA-256 of the committed hash list; the desktop pins the same value. */
-        const val SUMS_SHA256 = "9494afeb0d453d504ddfb84de7ce733164b1160d1982250e0b1a42525aaa1059"
+        const val SUMS_SHA256 = "2cc1aca779ebd2c4502a82305794cffef6c21599d86f7551ac5a7fa3c7a35577"
+
+        val ACCEPTED = mapOf(
+            PolicyVectorWriter.ACCEPTED to PolicySignatureClass.CLASSICAL,
+            PolicyVectorWriter.ACCEPTED_COMPOSITE to PolicySignatureClass.HYBRID,
+        )
 
         val REFUSED = mapOf(
             "refused-header-changed.jws" to "BAD_SIGNATURE",
@@ -165,6 +172,8 @@ class PolicyVectorTest {
             "refused-alg.jws" to "BAD_ALG",
             "refused-extra-header.jws" to "BAD_FORMAT",
             "refused-envelope.json" to "BAD_FORMAT",
+            "refused-composite-ecdsa-part.jws" to "BAD_SIGNATURE",
+            "refused-composite-ml-dsa-part.jws" to "BAD_SIGNATURE",
         )
     }
 }
