@@ -141,6 +141,20 @@ class TrustImportOutcomeTest {
     }
 
     @Test
+    fun `a self-signed root and a certificate that cannot be stored are both named`() {
+        val both = context.getString(R.string.trust_store_import_rejected_and_failed, 1, 1, "disk full")
+
+        assertEquals(both, importMessage(root, other, store = fullDisk()))
+        assertEquals(both, importMessage(other, root, store = fullDisk()))
+    }
+
+    @Test
+    fun `an import with a rejection and failures names every number and the first failure`() = assertEquals(
+        context.getString(R.string.trust_store_import_partial_rejected_and_failed, 1, 1, 2, MALFORMED_CERTIFICATE),
+        importMessage(good, root, malformed = 2)
+    )
+
+    @Test
     fun `a URL bundle of only self-signed roots says they were rejected`() {
         assertEquals(
             context.getString(R.string.trust_store_import_rejected, 2),
@@ -172,6 +186,23 @@ class TrustImportOutcomeTest {
             urlMessage(TestCertificates.LEAF_A_PEM, malformed = 1)
         )
     }
+
+    @Test
+    fun `a URL bundle with a self-signed root and a storage error names both`() = assertEquals(
+        context.getString(
+            R.string.trust_store_import_rejected_and_failed,
+            1,
+            1,
+            "Failed to store certificate: disk full"
+        ),
+        urlMessage(TestCertificates.ROOT_CA_A_PEM, TestCertificates.LEAF_B_PEM, store = fullDisk())
+    )
+
+    @Test
+    fun `a URL bundle with an import, a rejection and a malformed block names all three`() = assertEquals(
+        context.getString(R.string.trust_store_import_partial_rejected_and_failed, 1, 1, 1, MALFORMED_CERTIFICATE),
+        urlMessage(TestCertificates.LEAF_A_PEM, TestCertificates.ROOT_CA_A_PEM, malformed = 1)
+    )
 
     @Test
     fun `a cancelled import is not counted as a failed certificate`() {

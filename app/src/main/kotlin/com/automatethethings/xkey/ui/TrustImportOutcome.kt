@@ -88,9 +88,9 @@ internal fun ImportResult.toOutcome(): ImportOutcome =
 /**
  * Renders [outcome] as the message shown after an import.
  *
- * Rejections come first: they are the only outcome that needs the user to do
- * something, and reporting them after the "already imported" arm is what let
- * a refused certificate masquerade as a duplicate. [successSuffix] is
+ * Rejections come first: reporting them after the "already imported" arm is
+ * what let a refused certificate masquerade as a duplicate. An import that also
+ * failed for other certificates names both. [successSuffix] is
  * appended to the plain-success message only, for callers that want to name
  * the transport they used.
  */
@@ -98,6 +98,21 @@ internal fun Context.importOutcomeMessage(
     outcome: ImportOutcome,
     successSuffix: String = ""
 ): String = when {
+    outcome.rejected > 0 && outcome.failures.isNotEmpty() && outcome.imported == 0 ->
+        getString(
+            R.string.trust_store_import_rejected_and_failed,
+            outcome.rejected,
+            outcome.failures.size,
+            outcome.failures.first()
+        )
+    outcome.rejected > 0 && outcome.failures.isNotEmpty() ->
+        getString(
+            R.string.trust_store_import_partial_rejected_and_failed,
+            outcome.imported,
+            outcome.rejected,
+            outcome.failures.size,
+            outcome.failures.first()
+        )
     outcome.rejected > 0 && outcome.imported == 0 ->
         getString(R.string.trust_store_import_rejected, outcome.rejected)
     outcome.rejected > 0 ->
