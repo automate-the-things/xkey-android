@@ -155,7 +155,8 @@ class EnterprisePolicyStore(
     val effectivePolicy: StateFlow<EffectivePolicy> = state.asStateFlow()
 
     /**
-     * Verifies [bytes] against the stored pin and serial at the clock's now
+     * Verifies [bytes] against the stored pin, the serial and the organization
+     * of the stored policy at the clock's now
      * ([PolicyEnvelopeVerifier.verify]) and, when accepted, stores the new pin
      * (the policy's next key if it names one, else its signing key), its
      * serial and the file, without the line break at its end, in one atomic
@@ -193,7 +194,7 @@ class EnterprisePolicyStore(
         if (current != null && current.envelope.contentEquals(stored)) return ApplyResult.Unchanged
 
         val verified = PolicyEnvelopeVerifier.verify(
-            bytes, current?.pin, managedPin, offeredKey, current?.serial, clock.instant()
+            bytes, current?.pin, managedPin, offeredKey, current?.serial, current?.policy?.orgId, clock.instant()
         )
         val accepted = when (verified) {
             is VerifyResult.Refused -> return refuse(verified.reason, source, verified.serial, origin)
@@ -219,8 +220,8 @@ class EnterprisePolicyStore(
 
     /**
      * What [applyPolicy] would do with [bytes] now, from any carrier with no
-     * managed pin: the same verification against the stored pin and serial at
-     * the clock's now, under the same lock. It writes nothing, changes no
+     * managed pin: the same verification against the stored pin, serial and
+     * organization at the clock's now, under the same lock. It writes nothing, changes no
      * state and audits nothing. [offeredKey] counts only when no pin is
      * stored. The file already in force, with or without its line break, is
      * refused [RefusalReason.LOW_SERIAL], since its serial is not above its own.
@@ -234,7 +235,10 @@ class EnterprisePolicyStore(
         if (current != null && current.envelope.contentEquals(storedForm(bytes))) {
             return PolicyPreview.Refused(RefusalReason.LOW_SERIAL, current.serial)
         }
-        when (val verified = PolicyEnvelopeVerifier.verify(bytes, current?.pin, null, offeredKey, current?.serial, clock.instant())) {
+        val verified = PolicyEnvelopeVerifier.verify(
+            bytes, current?.pin, null, offeredKey, current?.serial, current?.policy?.orgId, clock.instant()
+        )
+        when (verified) {
             is VerifyResult.Refused -> PolicyPreview.Refused(verified.reason, verified.serial)
             is VerifyResult.Accepted -> PolicyPreview.Accepted(verified.policy, verified.key.keyId, firstPin = current == null)
         }
