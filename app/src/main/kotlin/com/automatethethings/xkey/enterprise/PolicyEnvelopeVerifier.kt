@@ -1,10 +1,10 @@
 package com.automatethethings.xkey.enterprise
 
-import com.automatethethings.xkey.policy.CanonicalJson
 import com.automatethethings.xkey.policy.JsonObject
 import com.automatethethings.xkey.policy.PolicyFile
 import com.automatethethings.xkey.policy.PolicyPayload
 import com.automatethethings.xkey.policy.PolicySignature
+import com.automatethethings.xkey.policy.StrictJson
 import com.automatethethings.xkey.settings.AppLockPolicy
 import java.security.MessageDigest
 import java.time.Instant
@@ -173,7 +173,7 @@ object PolicyEnvelopeVerifier {
         }
 
         val policy = try {
-            val payload = CanonicalJson.parse(file.payload) as? JsonObject
+            val payload = StrictJson.parse(file.payload) as? JsonObject
                 ?: return VerifyResult.Refused(RefusalReason.BAD_FORMAT)
             // The app cannot enforce a required signature class yet. PolicyPayload
             // ignores an unknown member without the `phone_` prefix, so the member
