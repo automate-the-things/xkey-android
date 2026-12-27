@@ -85,6 +85,7 @@ import com.automatethethings.xkey.settings.PairedDeviceRepository
 import com.automatethethings.xkey.storage.dao.KeySharingPolicyDao
 import com.automatethethings.xkey.storage.entity.SharingPolicyType
 import com.automatethethings.xkey.settings.UserVerificationPolicy
+import com.automatethethings.xkey.util.getStringOrNull
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
@@ -5477,7 +5478,7 @@ class RequestHandler private constructor(
         val params = request.params
             ?: return Response.error(request.id, ErrorCodes.INVALID_PARAMS, "Missing params")
 
-        val credentialId = params.optString("credential_id", "")
+        val credentialId = params.getStringOrNull("credential_id").orEmpty()
         if (credentialId.isEmpty()) {
             return Response.error(request.id, ErrorCodes.INVALID_PARAMS, "Missing credential_id")
         }
@@ -5532,9 +5533,9 @@ class RequestHandler private constructor(
         val credential = params.optJSONObject("credential")
             ?: return Response.error(request.id, ErrorCodes.INVALID_PARAMS, "Missing credential")
 
-        val name = credential.optString("name", "")
-        val accountName = credential.optString("account_name", "")
-        val secret = credential.optString("secret", "")
+        val name = credential.getStringOrNull("name").orEmpty()
+        val accountName = credential.getStringOrNull("account_name").orEmpty()
+        val secret = credential.getStringOrNull("secret").orEmpty()
         if (name.isEmpty() || accountName.isEmpty() || secret.isEmpty()) {
             return Response.error(request.id, ErrorCodes.INVALID_PARAMS, "Missing required credential fields")
         }
@@ -5546,8 +5547,8 @@ class RequestHandler private constructor(
                 com.automatethethings.xkey.oath.OathSecretManager()
             )
 
-            val type = credential.optString("type", "totp").lowercase()
-            val issuer = credential.optString("issuer", null)
+            val type = (credential.getStringOrNull("type") ?: "totp").lowercase()
+            val issuer = credential.getStringOrNull("issuer")
             // The issuer and account arrive as separate fields: the structured
             // import keeps a ':' inside either where it is (#152), as
             // SyncEngine.mergeOath does. The id it returns is the one the
@@ -5558,7 +5559,7 @@ class RequestHandler private constructor(
                 issuer = issuer,
                 accountName = accountName,
                 secret = secret,
-                algorithm = credential.optString("algorithm", "SHA1"),
+                algorithm = credential.getStringOrNull("algorithm") ?: "SHA1",
                 digits = credential.optInt("digits", 6),
                 period = credential.optInt("period", 30),
                 counter = credential.optLong("counter", 0),
@@ -5589,7 +5590,7 @@ class RequestHandler private constructor(
         val params = request.params
             ?: return Response.error(request.id, ErrorCodes.INVALID_PARAMS, "Missing params")
 
-        val credentialId = params.optString("credential_id", "")
+        val credentialId = params.getStringOrNull("credential_id").orEmpty()
         if (credentialId.isEmpty()) {
             return Response.error(request.id, ErrorCodes.INVALID_PARAMS, "Missing credential_id")
         }

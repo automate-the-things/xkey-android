@@ -1,0 +1,287 @@
+/*
+ * Copyright (c) 2025 Jeremy Hahn
+ * Copyright (c) 2025 Automate The Things, LLC
+ *
+ * This file is part of xKey.
+ *
+ * xKey is dual-licensed:
+ *
+ * 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+ *    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+ *
+ * 2. Commercial License
+ *    Contact licensing@automatethethings.com for commercial licensing options.
+ */
+package com.automatethethings.xkey.protocol
+
+import android.app.Application
+import android.app.KeyguardManager
+import android.app.NotificationManager
+import android.content.Context
+import com.automatethethings.xkey.audit.AuditLogDao
+import com.automatethethings.xkey.audit.AuditLogEntity
+import com.automatethethings.xkey.audit.AuditLogger
+import com.automatethethings.xkey.crypto.KeystoreManager
+import com.automatethethings.xkey.crypto.PqcSoftwareKeyStore
+import com.automatethethings.xkey.crypto.SoftwareKey
+import com.automatethethings.xkey.crypto.SoftwareKeyStore
+import com.automatethethings.xkey.crypto.SyncCodec
+import com.automatethethings.xkey.crypto.UserKeyKind
+import com.automatethethings.xkey.enterprise.withNoEnterprisePolicy
+import com.automatethethings.xkey.oath.OathCredentialDao
+import com.automatethethings.xkey.oath.OathCredentialEntity
+import com.automatethethings.xkey.oath.OathSecretManager
+import com.automatethethings.xkey.pin.PinManager
+import com.automatethethings.xkey.piv.PivAlgorithm
+import com.automatethethings.xkey.piv.PivKeyManager
+import com.automatethethings.xkey.piv.PivSlot
+import com.automatethethings.xkey.piv.PivSlotInfo
+import com.automatethethings.xkey.settings.DeviceLookup
+import com.automatethethings.xkey.settings.PairedDeviceRepository
+import com.automatethethings.xkey.storage.XKeyDatabase
+import com.automatethethings.xkey.storage.dao.ContactDao
+import com.automatethethings.xkey.storage.dao.KeyDao
+import com.automatethethings.xkey.storage.dao.KeyPolicyDao
+import com.automatethethings.xkey.storage.entity.ContactEntity
+import com.automatethethings.xkey.storage.entity.KeyEntity
+import com.automatethethings.xkey.testing.ReleaseMocks
+import com.automatethethings.xkey.testing.unlockAppLockForTest
+import io.mockk.Called
+import io.mockk.coEvery
+import io.mockk.coVerify
+import io.mockk.every
+import io.mockk.just
+import io.mockk.mockk
+import io.mockk.mockkConstructor
+import io.mockk.mockkObject
+import io.mockk.mockkStatic
+import io.mockk.runs
+import io.mockk.verify
+import java.io.File
+import java.security.KeyPairGenerator
+import java.security.KeyStore
+import java.util.Base64
+import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
+import kotlinx.coroutines.withContext
+import org.json.JSONException
+import org.json.JSONObject
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+/**
+ * A JSON null in a text field of a request counts as a field that was left
+ * out. The requests are read through Android's own `org.json`, whose
+ * `optString` gives the text "null" for a JSON null; the plain JVM tests use
+ * another implementation, which gives the default.
+ */
+@OptIn(ExperimentalCoroutinesApi::class)
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36], application = Application::class)
+class RequestNullFieldsAndroidJsonTest {
+
+    @get:Rule
+    val releaseMocks = ReleaseMocks()
+
+    @get:Rule
+    val tmp = TemporaryFolder()
+
+    private lateinit var handler: RequestHandler
+    private val database = mockk<XKeyDatabase>(relaxed = true)
+    private val oathDao = mockk<OathCredentialDao>(relaxed = true)
+    private val keystoreManager = mockk<KeystoreManager>(relaxed = true)
+    private val pinManager = mockk<PinManager>(relaxed = true)
+    private val pivKeyManager = mockk<PivKeyManager>()
+    private val keyDao = mockk<KeyDao>(relaxed = true)
+    private val contactDao = mockk<ContactDao>(relaxed = true)
+    private val keyPolicyDao = mockk<KeyPolicyDao>(relaxed = true)
+    private val audited = mutableListOf<AuditLogEntity>()
+    private val oathInserted = mutableListOf<OathCredentialEntity>()
+
+    @Suppress("UNCHECKED_CAST")
+    private fun <T> holder(name: String): AtomicReference<T?> =
+        AuditLogger::class.java.getDeclaredField(name)
+            .apply { isAccessible = true }
+            .get(AuditLogger) as AtomicReference<T?>
+
+    @Before
+    fun setUp() {
+        mockkObject(XKeyDatabase.Companion)
+        every { XKeyDatabase.getInstance(any()) } returns database
+        every { database.oathCredentialDao() } returns oathDao
+        coEvery { oathDao.insert(any()) } answers { oathInserted += firstArg<OathCredentialEntity>(); 1L }
+
+        every { database.keyDao() } returns keyDao
+        coEvery { keyDao.getByKeyId(any()) } returns null
+        every { database.contactDao() } returns contactDao
+        coEvery { contactDao.getByFingerprint(any()) } returns null
+        // No key's delete is pending: a relaxed DAO would report one.
+        every { database.keyPolicyDao() } returns keyPolicyDao
+        coEvery { keyPolicyDao.deletion(any()) } returns null
+        coEvery { keyPolicyDao.policyRow(any()) } returns null
+
+        // No Keystore key holds an id.
+        every { keystoreManager.getPublicKeyPEM(any(), any(), any()) } returns null
+        every { keystoreManager.exportKind(any()) } returns UserKeyKind.GENERAL
+        every { keystoreManager.rowKeyKind(any(), any(), any(), any()) } returns UserKeyKind.GENERAL
+        PqcSoftwareKeyStore.clearSharedForTest()
+
+        Dispatchers.setMain(UnconfinedTestDispatcher())
+
+        val auditDao = mockk<AuditLogDao>(relaxed = true)
+        coEvery { auditDao.insert(any()) } answers {
+            audited += firstArg<AuditLogEntity>()
+            audited.size.toLong()
+        }
+        holder<AuditLogDao>("daoRef").set(auditDao)
+        holder<CoroutineScope>("scopeRef").set(CoroutineScope(Dispatchers.Unconfined))
+
+        val context = mockk<Context>(relaxed = true)
+        every { context.filesDir } returns tmp.root
+        every { context.applicationContext } returns context
+        every { context.getSystemService(Context.KEYGUARD_SERVICE) } returns
+            mockk<KeyguardManager>(relaxed = true)
+        every { context.getSystemService(NotificationManager::class.java) } returns
+            mockk<NotificationManager>(relaxed = true)
+
+        handler = RequestHandler(
+            context = context,
+            keystoreManager = keystoreManager,
+            biometricLauncher = null,
+            sessionAuthManager = null,
+            pairedDeviceRepository = pairedDevices(),
+            pinManager = pinManager,
+            pivKeyManager = pivKeyManager
+        ).withNoEnterprisePolicy()
+        // The app lock starts locked, and locked it refuses these requests.
+        unlockAppLockForTest()
+    }
+
+    /** Key use is served only to a paired peer; [PEER] is paired with no attestation required. */
+    private fun pairedDevices(): PairedDeviceRepository {
+        val repo = mockk<PairedDeviceRepository>(relaxed = true)
+        every { repo.lookupDevice(PEER) } returns DeviceLookup.Paired(
+            mockk(relaxed = true) { every { requireAttestationForKeyUse } returns false }
+        )
+        every { repo.isDeviceKnown(PEER) } returns true
+        return repo
+    }
+
+    @After
+    fun tearDown() {
+        holder<AuditLogDao>("daoRef").set(null)
+        holder<CoroutineScope>("scopeRef").set(null)
+        Dispatchers.resetMain()
+        PqcSoftwareKeyStore.clearSharedForTest()
+    }
+
+    @Test
+    fun `the parser under test is Android's`() = assertParserIsAndroids()
+
+    // -----------------------------------------------------------------
+    // OATH
+    // -----------------------------------------------------------------
+
+    @Test
+    fun `oathAdd with a null secret, name or account_name is refused and stores nothing`() = runTest {
+        oathSecretsPassThrough()
+        for (field in listOf("secret", "name", "account_name")) {
+            val response = oathAdd(mapOf(field to null))
+            assertRefused(field, "Missing required credential fields", response)
+        }
+        assertTrue(oathInserted.isEmpty())
+    }
+
+    @Test
+    fun `oathAdd with a null issuer, type and algorithm stores what leaving them out stores`() = runTest {
+        oathSecretsPassThrough()
+        for (extra in listOf(emptyMap(), mapOf("issuer" to null), mapOf("type" to null), mapOf("algorithm" to null))) {
+            val response = oathAdd(extra)
+            assertTrue("$extra: $response", response.has("result"))
+        }
+
+        assertEquals(4, oathInserted.size)
+        for (stored in oathInserted) {
+            assertNull(stored.issuer)
+            assertEquals("alice", stored.accountName)
+            assertEquals("TOTP", stored.oathType)
+            assertEquals("SHA1", stored.algorithm)
+        }
+    }
+
+    @Test
+    fun `oathGenerate and oathRemove report a null credential_id as missing`() = runTest {
+        oathSecretsPassThrough()
+        for (method in listOf(MethodNames.LOCAL_OATH_GENERATE, MethodNames.LOCAL_OATH_REMOVE)) {
+            assertRefused(method, "Missing credential_id", call(method, """{"credential_id":null}"""))
+        }
+        coVerify(exactly = 0) { oathDao.getByOathId(any()) }
+    }
+
+    /** OathSecretManager opens the AndroidKeyStore when it is built. */
+    private fun oathSecretsPassThrough() {
+        mockkStatic(KeyStore::class)
+        every { KeyStore.getInstance(any<String>()) } returns mockk(relaxed = true)
+        mockkConstructor(OathSecretManager::class)
+        every { anyConstructed<OathSecretManager>().encryptSecret(any()) } answers { firstArg() }
+    }
+
+    private suspend fun oathAdd(fields: Map<String, String?>): JSONObject {
+        val credential = JSONObject(mapOf("name" to "chosen", "account_name" to "alice", "secret" to "JBSWY3DPEHPK3PXP"))
+        for ((name, value) in fields) credential.put(name, value ?: JSONObject.NULL)
+        return call(MethodNames.LOCAL_OATH_ADD, JSONObject().put("credential", credential).toString())
+    }
+
+    // -----------------------------------------------------------------
+
+    private fun assertRefused(
+        what: String,
+        message: String,
+        response: JSONObject,
+        code: Int = ErrorCodes.INVALID_PARAMS
+    ) {
+        assertFalse("$what: $response", response.has("result"))
+        val error = response.getJSONObject("error")
+        assertEquals("$what: $response", code, error.getInt("code"))
+        assertEquals(what, message, error.getString("message"))
+    }
+
+    private suspend fun call(method: String, params: String): JSONObject {
+        // Every test goes through here: it means nothing with another parser.
+        assertParserIsAndroids()
+        val request = """{"id":1,"method":"$method","params":$params}"""
+        val binding = SessionBindingProvider { SessionBinding(ByteArray(32) { 3 }, ByteArray(32) { 4 }, ByteArray(0)) }
+        val raw = withContext(RequestHandler.servedConnection(binding, PEER, "test:connection")) {
+            handler.handleRawRequest(request.toByteArray(Charsets.UTF_8))
+        }
+        return JSONObject(String(raw, Charsets.UTF_8))
+    }
+
+    /** Android's JSONException is a checked exception; the other one is not. */
+    private fun assertParserIsAndroids() {
+        assertFalse(RuntimeException::class.java.isAssignableFrom(JSONException::class.java))
+        assertEquals("null", JSONObject("""{"a":null}""").optString("a", ""))
+    }
+
+    private companion object {
+        const val PEER = "aa01"
+        const val PIN = "12345678"
+        const val NEW_PIN = "87654321"
+    }
+}
