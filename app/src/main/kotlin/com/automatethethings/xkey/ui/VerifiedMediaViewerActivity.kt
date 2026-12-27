@@ -30,6 +30,7 @@ import android.view.ViewGroup
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.annotation.StringRes
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
@@ -53,6 +54,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.FileNotFoundException
+import java.io.InputStream
 import java.security.KeyFactory
 import java.security.Signature
 import java.security.spec.X509EncodedKeySpec
@@ -297,8 +300,8 @@ class VerifiedMediaViewerActivity : AppCompatActivity() {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.e(TAG, "Error verifying media", e)
-                withContext(Dispatchers.Main) { showNoSignatures() }
+                Log.e(TAG, "Error verifying media: ${e.javaClass.simpleName}")
+                withContext(Dispatchers.Main) { showCheckFailed() }
             }
         }
     }
@@ -311,21 +314,46 @@ class VerifiedMediaViewerActivity : AppCompatActivity() {
      * `cacheDir/verify_temp.<ext>` makes it look for
      * `verify_temp.<ext>.xkeysig` and never consult the real one. Sidecar-signed
      * media therefore always read as unsigned.
+     *
+     * Null means that there is no sidecar. One that is there but cannot be
+     * read or parsed throws, because its signatures were not checked.
      */
-    private fun readSidecarBesideMedia(uri: Uri): ContentAuthenticityData? = runCatching {
-        val sidecarUri = when {
-            uri.scheme == ContentResolver.SCHEME_FILE ->
-                Uri.fromFile(File(uri.path + SIDECAR_SUFFIX))
-            DocumentsContract.isDocumentUri(this, uri) ->
-                DocumentsContract.buildDocumentUriUsingTree(
-                    uri, DocumentsContract.getDocumentId(uri) + SIDECAR_SUFFIX
-                )
-            else -> return@runCatching null
+    private fun readSidecarBesideMedia(uri: Uri): ContentAuthenticityData? {
+        val stream = when {
+            uri.scheme == ContentResolver.SCHEME_FILE -> openSidecarFile(File(uri.path + SIDECAR_SUFFIX))
+            DocumentsContract.isDocumentUri(this, uri) -> openSidecarDocument(uri)
+            else -> null
         }
-        contentResolver.openInputStream(sidecarUri)?.use { input ->
+        return stream?.use { input ->
             ContentAuthenticityData.fromJsonString(input.readBytes().decodeToString())
         }
-    }.getOrNull()
+    }
+
+    /** Opens [sidecar], or returns null if it does not exist; an existing one that does not open throws. */
+    private fun openSidecarFile(sidecar: File): InputStream? {
+        if (!sidecar.exists()) return null
+        return contentResolver.openInputStream(Uri.fromFile(sidecar))
+            ?: throw FileNotFoundException("The sidecar did not open")
+    }
+
+    /**
+     * Opens the sidecar beside the document [uri], or returns null. A document
+     * outside a tree has no address for it, and a provider answers for a
+     * missing document and for an address it refuses with exceptions of its own
+     * choice, so none of them tells that a sidecar exists.
+     */
+    private fun openSidecarDocument(uri: Uri): InputStream? = try {
+        contentResolver.openInputStream(
+            DocumentsContract.buildDocumentUriUsingTree(
+                uri, DocumentsContract.getDocumentId(uri) + SIDECAR_SUFFIX
+            )
+        )
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Log.d(TAG, "No sidecar document: ${e.javaClass.simpleName}")
+        null
+    }
 
     /**
      * Copy the content URI to a temporary file so that sidecar-based
@@ -352,7 +380,7 @@ class VerifiedMediaViewerActivity : AppCompatActivity() {
                 tempFile.outputStream().use { output ->
                     input.copyTo(output)
                 }
-            } ?: return null
+            } ?: throw FileNotFoundException("The media did not open")
 
             return XmpMetadataHelper.readSignature(tempFile.absolutePath)
         } finally {
@@ -424,8 +452,14 @@ class VerifiedMediaViewerActivity : AppCompatActivity() {
     /**
      * Show the "no signatures" placeholder text and hide the signer list.
      */
-    private fun showNoSignatures() {
+    private fun showNoSignatures() = showInsteadOfSigners(R.string.verified_viewer_no_signatures)
+
+    /** Say that the signatures could not be checked: the file may be signed or not. */
+    private fun showCheckFailed() = showInsteadOfSigners(R.string.verified_viewer_check_failed)
+
+    private fun showInsteadOfSigners(@StringRes text: Int) {
         binding.signerListContainer.visibility = View.GONE
+        binding.textNoSignatures.setText(text)
         binding.textNoSignatures.visibility = View.VISIBLE
     }
 
