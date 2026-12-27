@@ -1,10 +1,11 @@
 # Storage architecture
 
-> **Status: REFERENCE** · Scope: what the app stores and where: the Room schema and its migrations, the DataStore files, the encrypted preference files and the ordinary preference files · Last verified: 2026-12-24
+> **Status: REFERENCE** · Scope: what the app stores and where: the Room schema and its migrations, the DataStore files, the encrypted preference files, the ordinary preference files and the app's own files · Last verified: 2026-12-24
 
 The app keeps its data in a Room database, in Jetpack DataStore files for
-settings, in EncryptedSharedPreferences files, and in ordinary
-SharedPreferences files, which the app does not encrypt. Private keys are not here:
+settings, in EncryptedSharedPreferences files, in ordinary
+SharedPreferences files, which the app does not encrypt, and in
+[files of its own](#files-and-directories).
 [Hardware-backed keys](../hardware-backed-keys/architecture.md) says where each
 key lives. The [app architecture](../architecture.md) shows how the storage
 layer fits with the rest of the app.
@@ -355,3 +356,26 @@ The app does not encrypt these files. They are private to it (`MODE_PRIVATE`).
 | `app_seal_startup` | `settings/AppLockSettings.kt` | A copy of the seal timeout and seal on reboot in force, which the app reads at start-up |
 | `enterprise_managed_config` | `enterprise/ManagedConfigPolicySource.kt` | The SHA-256 of the last managed configuration values handled, so the same policy is not delivered again |
 | `oath_desktop_links` | `ui/OathActivity.kt` | For each paired desktop, the desktop's credential ID of an OATH credential on the phone |
+
+## Files and directories
+
+These are in the app's private storage: in `filesDir`, or in `noBackupFilesDir`
+where the table says so. The last column names the page with the details.
+
+| Path | Holds | Details |
+|------|-------|---------|
+| `password_vault/<subject>/` | The enrolled unlock factors of one desktop's password vault, one file per factor. The subject is the SHA-256 of the desktop's Noise static key. The entries themselves are in the `passwords` table | [Password vault](../password-vault/architecture.md) |
+| `password_vault_attempts/<subject>.json` | The failed-unlock counter of that vault | [Password vault](../password-vault/architecture.md) |
+| `seal_store/` | Secrets that a desktop seals to the phone, each encrypted under a Keystore key, with its name in a file beside it | [Password vault RPCs](../password-vault-rpcs/engineering.md) |
+| `software_keys/` | Exportable software keys, encrypted under a Keystore key, with their metadata | [Exportable symmetric keys](../exportable-symmetric-keys/architecture.md) |
+| `pqc_keys/` | Software ML-DSA private keys, each encrypted under its own Keystore key | [PQC keys](../pqc-keys/architecture.md) |
+| `backups/` | Backups that a desktop stores on the phone. The phone does not inspect or decrypt them | [Desktop backup store](../desktop-backup-store/architecture.md) |
+| `enterprise_policy.bin` | The signed policy in force, encrypted under a Keystore key | [Enterprise policy](../enterprise-policy/architecture.md) |
+| `trust_store` directory (`Context.getDir`) | Trusted certificates in DER, with `metadata.json` | [Trust store bootstrap](../trust-store-bootstrap/architecture.md) |
+| `app_seal/` in `noBackupFilesDir` | The wrapped copies of the app seal's key (`AppSealKeyring`) | [App lock](../app-lock/architecture.md) |
+| `media-signatures/` in `noBackupFilesDir` | Signatures of media the app may not write to, one file per content hash | [Media signing](../media-signing/architecture.md) |
+| `fido_pending_key_deletions` in `noBackupFilesDir` | Ids of FIDO2 keys still to delete and of registrations not yet complete (`FilePendingKeyDeletions`) | |
+
+At each start `removeRetiredVaultAtStartup` in `XKeyApplication.kt` removes what
+earlier releases kept of their one password vault: `password_vault/factors.json`,
+its temporary file, and its counter in the `pin_settings` DataStore.
