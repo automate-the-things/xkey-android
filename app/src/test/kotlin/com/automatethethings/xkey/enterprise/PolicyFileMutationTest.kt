@@ -11,14 +11,14 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * [PolicyEnvelopeVerifier.verify] against generated input: a signed policy
+ * [PolicyFileVerifier.verify] against generated input: a signed policy
  * file with each byte changed, cut at each length, and random files. No input
  * makes it throw, and none is accepted unless it still says what was signed.
  *
  * The changes come from a fixed seed. The key and the signature differ per
  * run, so a failure message carries the whole input.
  */
-class PolicyEnvelopeMutationTest {
+class PolicyFileMutationTest {
 
     private companion object {
         const val SEED = 7001L
@@ -46,7 +46,7 @@ class PolicyEnvelopeMutationTest {
     private val plain = sign(payload(7), soKey)
     private val withAppLock = sign(payload(8, extra = APP_LOCK_FIELDS), soKey)
 
-    private fun verify(input: ByteArray): VerifyResult = PolicyEnvelopeVerifier.verify(
+    private fun verify(input: ByteArray): VerifyResult = PolicyFileVerifier.verify(
         bytes = input,
         pin = soPin,
         managedPin = null,
