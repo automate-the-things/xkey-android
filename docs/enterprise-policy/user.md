@@ -198,8 +198,15 @@ binding. Both also delete everything else the app stores on the phone.
 
 The user can import a policy file in Settings under "Organization policy" with
 "Import policy file" or "Scan policy QR", or by opening or sharing the file to
-the app. The app shows the organization, the organization ID, the serial and the
-signing key, and applies the policy after the user confirms.
+the app. The app shows the organization, the organization ID, the serial, the
+signing key and the class of the signature, and applies the policy after the user
+confirms.
+
+The class is "classical" for a signature with one classical algorithm and
+"hybrid" for one that combines a classical algorithm with ML-DSA. A policy signed
+`ES256`, the only algorithm the app accepts, shows "Signature: classical". The
+"Organization policy" card in Settings shows the same line for the policy in
+force.
 
 Android offers the app for a file with the media type
 `application/xkey-policy+jws` or `application/json`, and for a shared text. It

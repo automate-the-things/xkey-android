@@ -158,6 +158,13 @@ every route, and nothing converts it.
   again: the signature was checked when the policy was accepted, the seal
   protects the record since, and after a key rotation the pin is the next key,
   not the one that signed the file.
+- **Class of the signature.** The import preview and the Settings card show it,
+  "classical" or "hybrid". The preview takes it from the key that signed the
+  file: a P-256 key signs classical. The card takes it from the `alg` of the
+  stored file, which the import checked against that key, because the pin may be
+  the next key; the record has no field of its own for it. A stored file whose
+  `alg` names no known class counts as unreadable. Every policy the phone accepts
+  is signed ES256, so both show "classical".
 - **Unreadable store.** A stored policy that cannot be read counts as in force
   with the strictest values, not as absent. New policies are refused
   `STORE_UNREADABLE`. This includes a record that holds a file in the format
@@ -204,7 +211,7 @@ A refusal has one reason (`RefusalReason`):
 | Route | Carrier | Notes |
 |---|---|---|
 | Managed configuration | `RestrictionsManager` string keys `so_policy`, optional `so_key_pin` (64 hex characters) and optional `so_key` (the SO key's SPKI DER in standard base64), declared in `app/src/main/res/xml/app_restrictions.xml` | Read at start and on every change. The same values are handled once. After `NOT_YET_VALID`, `EXPIRED`, `STORE_UNREADABLE` or `STORE_WRITE_FAILED` they are not remembered, so the next read tries them again and audits another refusal if it fails. `so_key` is needed for the first import. Removing `so_policy` clears nothing. Needs an EMM whose device policy controller is the device or profile owner; the app enrols nothing itself. Absent on unmanaged phones |
-| User import | A file opened or shared to the app or chosen with "Import policy file" in Settings, or a QR code from "Scan policy QR". One code carries at most 2953 characters | Shows the organization, serial and signing key, and applies on confirmation. Brings no key, so it works on a phone that already has a pinned SO key and is refused `NO_KEY` on any other. Verifiable offline |
+| User import | A file opened or shared to the app or chosen with "Import policy file" in Settings, or a QR code from "Scan policy QR". One code carries at most 2953 characters | Shows the organization, serial, signing key and class of the signature, and applies on confirmation. Brings no key, so it works on a phone that already has a pinned SO key and is refused `NO_KEY` on any other. Verifiable offline |
 | Desktop push | `local.setPolicy` over the paired Noise session | Convenient for desktop-led fleets; the desktop is not a trust root, it only forwards the signed file |
 
 All three hand the same bytes to one verifier (E3), and no route trims them. What
@@ -411,7 +418,7 @@ procedure and the results table for U2 are in
 | `EnterprisePolicyStore` | Holds the pin, serial and applied policy under a Keystore key; exposes the effective policy as a flow (`None`, `Unreadable` or `Applied`) |
 | `PolicyIntake` | The one path from every carrier to the store; refuses what is not a policy file |
 | `ManagedConfigPolicySource`, `ManagedConfigWatcher` | The managed configuration carrier |
-| `PolicyImportActivity`, `EnterprisePolicySection.kt` | The user import carrier: preview and confirmation, and the Settings card |
+| `PolicyImportActivity`, `EnterprisePolicySection.kt` | The user import carrier: preview and confirmation, and the Settings card; both show the class of the signature |
 | `DesktopPushPolicySource` | The desktop push carrier; implements `PolicySource` and records the pushing desktop in the audit entry |
 | Settings enforcement | Each settings repository reads the effective policy and refuses writes to a locked field |
 | `EnterprisePolicyGate` | The locks on key creation, sharing, export, store sync and desktop backup |
