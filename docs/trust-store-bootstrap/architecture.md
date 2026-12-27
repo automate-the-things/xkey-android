@@ -41,7 +41,7 @@ certificate, through `IDevIDVerifier`.
 | `BootstrapMethod`, `BootstrapSettingsData`, `BootstrapSettingsRepository` | `app/src/main/kotlin/com/automatethethings/xkey/settings/BootstrapSettings.kt` | Methods `DANE`, `NOISE`, `SPKI`, `DIRECT`; per-method config (`daneConfig`, `noiseConfig`, `spkiConfig`, `directConfig`), `methodOrder`, `timeoutSeconds`, `getEnabledMethods()`, `hasConfiguredMethod()`; the repository stores them and has `deriveSettingsFromUrl` |
 | `CABundleFetcher`, `CABundleFetchException` | `app/src/main/kotlin/com/automatethethings/xkey/truststore/CABundleFetcher.kt` | `fetchBundle(baseUrl)`: GET `/acme/ca-bundle` (30 s connect and read timeouts), with the same 1 MB and 64-certificate limits as `BootstrapClient`; a content type other than `application/pem-certificate-chain` is only logged. Declares its own `CABundleResult` |
 | `TrustStoreRepository`, `TrustedCA`, `VerificationResult`, `ImportResult`, `ClearResult` | `app/src/main/kotlin/com/automatethethings/xkey/truststore/TrustStoreRepository.kt` | Store: `importCertificate`, `importFromURL`, `importInternalCACertificate`, `importSyncedCertificate`, `getAllCertificates`, `getCertificateDER`, `hasCertificate`, `deleteCertificate`, `clearAll`, `getExpiringCertificates`, `getExpiredCertificates`, `refreshSystemInstallStatus`, `updateSystemInstalled`, `verifyIDevIDChain` |
-| `removeTrustedCertificate`, `clearTrustStore` | `app/src/main/kotlin/com/automatethethings/xkey/truststore/TrustStoreDeletion.kt` | Used by the certificate screens: delete from the store, then delete the database row only of a certificate that is no longer trusted |
+| `removeTrustedCertificate`, `clearTrustStore` | `app/src/main/kotlin/com/automatethethings/xkey/truststore/TrustStoreDeletion.kt` | Delete from the store, then delete the database row only of a certificate that is no longer trusted. The certificate screens call `removeTrustedCertificate` through `deleteTrustedCertificate` (in `TrustStoreActivity.kt`), which turns a failure into an outcome the screen shows |
 | `IDevIDVerifier`, `IDevIDVerificationResult` | `app/src/main/kotlin/com/automatethethings/xkey/truststore/IDevIDVerifier.kt` | `verify(certificateChain)`, built on `verifyIDevIDChain`; `isIDevIDStillValid`, which checks a stored earlier result, expiry and self-signing without the trust store |
 | `SettingsActivity` | `app/src/main/kotlin/com/automatethethings/xkey/ui/SettingsActivity.kt` | "Fetch CA Bundle" button: derives server addresses from the CA URL, runs `fetchCABundle`, imports the result. "Run Bootstrap Now" button: the same with the stored settings |
 | `TrustStoreActivity` | `app/src/main/kotlin/com/automatethethings/xkey/ui/TrustStoreActivity.kt` | Trusted-CA screen: bootstrap with one chosen method, URL import, file import, built-in xKey CAs |
@@ -83,7 +83,10 @@ each time the list loads. `SettingsActivity` also imports those two.
 
 `fetchCABundle` tries the enabled methods in `methodOrder` and returns the first
 success. The default order is DANE, NOISE, SPKI, DIRECT, and only DANE is
-enabled by default. Each method is bounded by `timeoutSeconds` (default 15).
+enabled by default. Each method has a time limit of `timeoutSeconds` (default
+15), which is also the connect, read and write timeout of the HTTPS clients and
+the read timeout of the Noise socket. The limit does not interrupt a blocking
+network call, so a method can run longer before it fails.
 
 | Method | How the server is trusted | Transport |
 |--------|---------------------------|-----------|
@@ -173,6 +176,12 @@ Trust store:
   `Invalid(error)`, `SelfSigned` or `NoTrustAnchors`. Certificates that came
   by sync never anchor a chain, so a store that holds only those answers
   `NoTrustAnchors`.
+
+Deleting on a certificate screen (`deleteTrustedCertificate`) ends as `DELETED`,
+`STILL_TRUSTED` (the store did not remove it), `RECORD_LEFT` (no longer trusted,
+but its database row could not be deleted) or `FAILED` (the store threw).
+"Clear all" goes on past a row it cannot delete, and the screen says when
+certificates are still trusted or rows are left.
 
 `IDevIDVerifier.verify(certificateChain)` wraps `verifyIDevIDChain` and
 returns `IDevIDVerificationResult`: `Trusted`, `SelfSigned`,
