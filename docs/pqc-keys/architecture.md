@@ -200,7 +200,8 @@ screen restored alone after process death still finds the software store.
 ## Dialogs
 
 Key Management lists ML-DSA under the signing, TLS and SSH purposes, without
-the sets the enterprise policy does not allow. While an ML-DSA entry is selected, a Storage spinner shows `KeyCreationAlgorithms.storageOptions(set,
+the sets the enterprise policy does not allow. While an ML-DSA entry is
+selected, a Storage spinner shows `KeyCreationAlgorithms.storageOptions(set,
 PqcHardware.supported())`: "Hardware" first (the default) when the device
 makes the set, then "Software (encrypted with a Keystore key)". If only
 software is available, only software is listed. The PIV generate dialog
