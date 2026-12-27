@@ -128,8 +128,8 @@ class EnterprisePolicyStore(
         audit: PolicyAuditSink = PolicyAuditSink.Default,
     ) : this(File(context.filesDir, FILE_NAME), clock, audit)
 
-    /** What the sealed record holds; [envelope] is the policy file without its line break. */
-    private class Record(val pin: PinnedKey, val serial: Long, val envelope: ByteArray, val policy: PolicyPayload)
+    /** What the sealed record holds; [file] is the policy file without its line break. */
+    private class Record(val pin: PinnedKey, val serial: Long, val file: ByteArray, val policy: PolicyPayload)
 
     private sealed interface Loaded {
         data object Empty : Loaded
@@ -191,7 +191,7 @@ class EnterprisePolicyStore(
             is Loaded.Ok -> now.record
         }
         val stored = storedForm(bytes)
-        if (current != null && current.envelope.contentEquals(stored)) return ApplyResult.Unchanged
+        if (current != null && current.file.contentEquals(stored)) return ApplyResult.Unchanged
 
         val verified = PolicyFileVerifier.verify(
             bytes, current?.pin, managedPin, offeredKey, current?.serial, current?.policy?.orgId, clock.instant()
@@ -232,7 +232,7 @@ class EnterprisePolicyStore(
             Loaded.Empty -> null
             is Loaded.Ok -> now.record
         }
-        if (current != null && current.envelope.contentEquals(storedForm(bytes))) {
+        if (current != null && current.file.contentEquals(storedForm(bytes))) {
             return PolicyPreview.Refused(RefusalReason.LOW_SERIAL, current.serial)
         }
         val verified = PolicyFileVerifier.verify(
@@ -407,9 +407,8 @@ class EnterprisePolicyStore(
         private fun header(generation: Long, serial: Long): ByteArray =
             ByteBuffer.allocate(HEADER_BYTES).putLong(generation).putLong(serial).array()
 
-        /** The largest pin (an SPKI DER) and policy file a record holds. */
+        /** The largest pin (an SPKI DER) a record holds; [PolicyFile.MAX_BYTES] limits the policy file. */
         private const val MAX_PIN_BYTES = 1024
-        private const val MAX_ENVELOPE_BYTES = 65536
 
         /** Starts every record and is the AAD of its seal: format version 1. */
         private val MAGIC = "XEP1".toByteArray(Charsets.US_ASCII)
@@ -422,8 +421,8 @@ class EnterprisePolicyStore(
                 data.writeLong(record.serial)
                 data.writeInt(record.pin.spkiDer.size)
                 data.write(record.pin.spkiDer)
-                data.writeInt(record.envelope.size)
-                data.write(record.envelope)
+                data.writeInt(record.file.size)
+                data.write(record.file)
             }
             return out.toByteArray()
         }
@@ -436,15 +435,15 @@ class EnterprisePolicyStore(
             if (!magic.contentEquals(MAGIC)) return null
             val serial = buf.long
             val pin = readBlock(buf, MAX_PIN_BYTES) ?: return null
-            val envelope = readBlock(buf, MAX_ENVELOPE_BYTES) ?: return null
+            val file = readBlock(buf, PolicyFile.MAX_BYTES) ?: return null
             if (buf.hasRemaining() || serial <= 0) return null
             val policy = try {
-                PolicyPayload.from(StrictJson.parse(PolicyFile.read(envelope).payload) as? JsonObject ?: return null)
+                PolicyPayload.from(StrictJson.parse(PolicyFile.read(file).payload) as? JsonObject ?: return null)
             } catch (e: Exception) {
                 return null
             }
             if (policy.policySerial != serial) return null
-            return Record(PinnedKey(pin), serial, envelope, policy)
+            return Record(PinnedKey(pin), serial, file, policy)
         }
 
         /**
