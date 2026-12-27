@@ -17,6 +17,7 @@ package com.automatethethings.xkey.auth
 import com.automatethethings.xkey.settings.AuthTimeWindow
 import com.automatethethings.xkey.settings.BiometricAuthMode
 import com.automatethethings.xkey.settings.BiometricSettingsData
+import com.automatethethings.xkey.settings.SessionLength
 import com.automatethethings.xkey.settings.UserVerificationPolicy
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -60,6 +61,10 @@ class SessionAuthManagerTest {
         uv: UserVerificationPolicy = UserVerificationPolicy.REQUIRED,
         windowSeconds: Int = AuthTimeWindow.MINUTES_10.seconds
     ) = BiometricSettingsData(uvPolicy = uv, authMode = mode, timeWindowSeconds = windowSeconds)
+
+    /** PER_SESSION with a length of [seconds], or none. */
+    private fun session(seconds: Int?) =
+        settings(BiometricAuthMode.PER_SESSION).copy(sessionLengthSeconds = seconds)
 
     // -------------------------------------------------------------------------
     // UV disabled
@@ -306,6 +311,123 @@ class SessionAuthManagerTest {
     }
 
     // -------------------------------------------------------------------------
+    // PER_SESSION with a length
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun `a session stays approved until one millisecond before its length and ends at it`() {
+        for (length in SessionLength.entries) {
+            setUp()
+            manager.recordAuthentication("device-a")
+            val start = now
+
+            now = start + length.seconds * 1000L - 1
+            assertFalse("$length is still open", manager.isBiometricRequired(session(length.seconds), "device-a"))
+
+            now = start + length.seconds * 1000L
+            assertTrue("$length is half-open", manager.isBiometricRequired(session(length.seconds), "device-a"))
+        }
+    }
+
+    @Test
+    fun `a disconnect ends a session before its length has passed`() {
+        manager.recordAuthentication("device-a")
+        now += 1
+        assertFalse(manager.isBiometricRequired(session(HOUR_S), "device-a"))
+
+        manager.clearSession()
+
+        assertTrue(manager.isBiometricRequired(session(HOUR_S), "device-a"))
+    }
+
+    @Test
+    fun `each connection's length runs from its own verification`() {
+        val hour = session(HOUR_S)
+        manager.recordAuthentication("device-a")
+        now += HOUR_S * 1000L / 2
+        manager.recordAuthentication("device-b")
+
+        now += HOUR_S * 1000L / 2
+        assertTrue("device-a's hour is over", manager.isBiometricRequired(hour, "device-a"))
+        assertFalse("device-b has half of its hour left", manager.isBiometricRequired(hour, "device-b"))
+
+        now += HOUR_S * 1000L / 2
+        assertTrue(manager.isBiometricRequired(hour, "device-b"))
+    }
+
+    @Test
+    fun `asking does not extend a session, verifying again does`() {
+        val hour = session(HOUR_S)
+        manager.recordAuthentication("device-a")
+        now += HOUR_S * 1000L - 1
+        assertFalse(manager.isBiometricRequired(hour, "device-a"))
+        now += 1
+        assertTrue(manager.isBiometricRequired(hour, "device-a"))
+
+        manager.recordAuthentication("device-a")
+
+        now += HOUR_S * 1000L - 1
+        assertFalse(manager.isBiometricRequired(hour, "device-a"))
+    }
+
+    @Test
+    fun `a clock reading below the recorded one ends a session that has a length`() {
+        manager.recordAuthentication("device-a")
+
+        now -= 1
+
+        assertTrue(manager.isBiometricRequired(session(HOUR_S), "device-a"))
+    }
+
+    @Test
+    fun `a session with no length has no end in time`() {
+        manager.recordAuthentication("device-a")
+
+        now += 30L * 24 * HOUR_S * 1000
+
+        assertFalse(manager.isBiometricRequired(session(null), "device-a"))
+    }
+
+    @Test
+    fun `a shorter length applies to an approval already given`() {
+        manager.recordAuthentication("device-a")
+        now += SessionLength.MINUTES_15.seconds * 1000L
+        assertFalse(manager.isBiometricRequired(session(null), "device-a"))
+        assertFalse(manager.isBiometricRequired(session(HOUR_S), "device-a"))
+
+        assertTrue(manager.isBiometricRequired(session(SessionLength.MINUTES_15.seconds), "device-a"))
+    }
+
+    @Test
+    fun `a length under the shortest offered one is the shortest, never no length`() {
+        for (seconds in listOf(Int.MIN_VALUE, -1, 0, 299)) {
+            setUp()
+            manager.recordAuthentication("device-a")
+
+            now += SessionLength.MINUTES_5.seconds * 1000L - 1
+            assertFalse("$seconds s", manager.isBiometricRequired(session(seconds), "device-a"))
+            now += 1
+            assertTrue("$seconds s", manager.isBiometricRequired(session(seconds), "device-a"))
+        }
+    }
+
+    @Test
+    fun `at most 64 sessions are approved and the oldest verification is dropped`() {
+        val hour = session(HOUR_S)
+        repeat(64) { manager.recordAuthentication("device-$it") }
+        assertFalse(manager.isBiometricRequired(hour, "device-0"))
+        // Verified again, so device-1 is now the oldest.
+        manager.recordAuthentication("device-0")
+
+        manager.recordAuthentication("device-64")
+
+        assertTrue(manager.isBiometricRequired(hour, "device-1"))
+        for (kept in listOf(0) + (2..64)) {
+            assertFalse("device-$kept", manager.isBiometricRequired(hour, "device-$kept"))
+        }
+    }
+
+    // -------------------------------------------------------------------------
     // Mode switching and concurrency
     // -------------------------------------------------------------------------
 
@@ -353,6 +475,9 @@ class SessionAuthManagerTest {
 
         /** A fake elapsed-realtime reading well past any window length. */
         const val BOOT_PLUS_AN_HOUR_MS = 3_600_000L
+
+        /** One hour, a session length, in seconds. */
+        val HOUR_S = SessionLength.HOURS_1.seconds
 
         /** The default [settings] window in milliseconds. */
         val WINDOW_MS = AuthTimeWindow.MINUTES_10.seconds * 1000L
