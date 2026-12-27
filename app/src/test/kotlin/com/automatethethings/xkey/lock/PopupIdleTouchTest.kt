@@ -1,0 +1,509 @@
+/*
+ * Copyright (c) 2026 Jeremy Hahn
+ * Copyright (c) 2026 Automate The Things, LLC
+ *
+ * This file is part of xkey-android.
+ *
+ * xkey-android is dual-licensed:
+ *
+ * 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+ *    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+ *
+ * 2. Commercial License
+ *    Contact licensing@automatethethings.com for commercial licensing options.
+ */
+
+package com.automatethethings.xkey.lock
+
+import android.app.Activity
+import android.app.Application
+import android.os.Bundle
+import android.os.Looper
+import android.os.SystemClock
+import android.view.ContextThemeWrapper
+import android.view.Gravity
+import android.view.KeyEvent
+import android.view.Menu
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewGroup
+import android.widget.AdapterView
+import android.widget.ArrayAdapter
+import android.widget.AutoCompleteTextView
+import android.widget.FrameLayout
+import android.widget.ListView
+import android.widget.PopupMenu
+import android.widget.PopupWindow
+import android.widget.Spinner
+import androidx.appcompat.app.AppCompatActivity
+import com.automatethethings.xkey.R
+import com.automatethethings.xkey.applock.LockWipeRegistry
+import com.automatethethings.xkey.ui.CountedDropDownField
+import com.automatethethings.xkey.ui.CountedPopups
+import com.automatethethings.xkey.ui.CountedSpinner
+import com.automatethethings.xkey.ui.TransparentBiometricActivity
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.android.controller.ActivityController
+import org.robolectric.annotation.Config
+import org.robolectric.util.ReflectionHelpers
+import org.robolectric.util.ReflectionHelpers.ClassParameter
+import java.time.Duration
+
+/**
+ * A popup menu and an open drop-down list have windows of their own. Using one
+ * is use of the app: it restarts the idle timers of the app lock and the app
+ * seal. What code does to them is not, and an open one nobody touches still
+ * locks on time.
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36], application = Application::class)
+class PopupIdleTouchTest {
+
+    class HostActivity : AppCompatActivity() {
+        override fun onCreate(savedInstanceState: Bundle?) {
+            setTheme(R.style.Theme_xKey)
+            super.onCreate(savedInstanceState)
+            setContentView(FrameLayout(this))
+        }
+    }
+
+    private lateinit var app: Application
+    private val controllers = mutableListOf<ActivityController<out Activity>>()
+    private var now = 0L
+
+    @Before
+    fun setUp() {
+        app = RuntimeEnvironment.getApplication()
+        LockWipeRegistry.clear()
+        AppLock.resetForTest { now }
+        AppLock.machine.unlocked()
+        AppSeal.start(AppSealState(clock = { now }, bootCount = { 0 }))
+        AppSeal.state.markUnsealed()
+        app.registerActivityLifecycleCallbacks(AppLockGate)
+    }
+
+    @After
+    fun tearDown() {
+        controllers.forEach { runCatching { it.pause().stop().destroy() } }
+        idle()
+        app.unregisterActivityLifecycleCallbacks(AppLockGate)
+        AppLock.resetForTest()
+        AppSeal.resetForTest()
+        LockWipeRegistry.clear()
+    }
+
+    // -----------------------------------------------------------------
+    // Popup menu
+    // -----------------------------------------------------------------
+
+    @Test
+    fun choosingAMenuItemCounts() {
+        val chosen = mutableListOf<Int>()
+        val popup = open(menu(host()) { chosen += it })
+
+        assertCounted { tapRow(popup, 1) }
+
+        assertEquals(listOf(1), chosen)
+        assertFalse(popup.isShowing)
+    }
+
+    @Test
+    fun dismissingAMenuCounts() {
+        for (dismiss in listOf(::tapOutside, ::back)) {
+            val chosen = mutableListOf<Int>()
+            val popup = open(menu(host()) { chosen += it })
+
+            assertCounted { dismiss(popup) }
+
+            assertFalse(popup.isShowing)
+            assertEquals(emptyList<Int>(), chosen)
+        }
+    }
+
+    // -----------------------------------------------------------------
+    // Drop-down list of a Spinner
+    // -----------------------------------------------------------------
+
+    @Test
+    fun touchesAndKeysInASpinnerListCount() {
+        val popup = open(spinner(host()))
+
+        assertCounted { send(popup, MotionEvent.ACTION_DOWN, 20f, 20f) }
+        assertCounted { send(popup, MotionEvent.ACTION_MOVE, 20f, 10f) }
+        assertCounted { send(popup, MotionEvent.ACTION_CANCEL, 20f, 10f) }
+        assertCounted { key(popup, KeyEvent.KEYCODE_DPAD_DOWN) }
+
+        assertTrue(popup.isShowing)
+    }
+
+    @Test
+    fun choosingASpinnerEntryCounts() {
+        val spinner = spinner(host())
+        val popup = open(spinner)
+
+        assertCounted { tapRow(popup, 2) }
+
+        assertEquals(2, spinner.selectedItemPosition)
+        assertFalse(popup.isShowing)
+    }
+
+    @Test
+    fun dismissingASpinnerListCounts() {
+        for (dismiss in listOf(::tapOutside, ::back)) {
+            val spinner = spinner(host())
+            val popup = open(spinner)
+
+            assertCounted { dismiss(popup) }
+
+            assertFalse(popup.isShowing)
+            assertEquals(0, spinner.selectedItemPosition)
+        }
+    }
+
+    // -----------------------------------------------------------------
+    // Drop-down list of a text field
+    // -----------------------------------------------------------------
+
+    @Test
+    fun touchesInAFieldListCount() {
+        val popup = open(field(host()))
+
+        assertCounted { send(popup, MotionEvent.ACTION_DOWN, 20f, 20f) }
+        assertCounted { send(popup, MotionEvent.ACTION_MOVE, 20f, 10f) }
+        assertCounted { send(popup, MotionEvent.ACTION_CANCEL, 20f, 10f) }
+
+        assertTrue(popup.isShowing)
+    }
+
+    @Test
+    fun choosingAFieldEntryCounts() {
+        val field = field(host())
+        val popup = open(field)
+
+        assertCounted { tapRow(popup, 2) }
+
+        assertEquals("Entry 2", field.text.toString())
+        assertFalse(popup.isShowing)
+    }
+
+    @Test
+    fun goingBackFromAFieldListCounts() {
+        val field = field(host())
+        val popup = open(field)
+
+        // The field takes this key before its window's callback sees it.
+        assertCounted {
+            field.dispatchKeyEventPreIme(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_BACK))
+            field.dispatchKeyEventPreIme(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_BACK))
+            idle()
+        }
+
+        assertFalse(popup.isShowing)
+    }
+
+    // -----------------------------------------------------------------
+    // What must not count
+    // -----------------------------------------------------------------
+
+    @Test
+    fun whatCodeSelectsDoesNotCount() {
+        val host = host()
+
+        assertNotCounted {
+            val selected = mutableListOf<Int>()
+            val spinner = spinner(host)
+            spinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+                override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                    selected += position
+                }
+
+                override fun onNothingSelected(parent: AdapterView<*>?) = Unit
+            }
+            idle()
+            spinner.setSelection(3)
+            idle()
+            assertEquals(3, selected.last())
+            spinner.adapter = entries(host)
+            field(host).setText("Entry 1", false)
+            idle()
+        }
+    }
+
+    @Test
+    fun openingAPopupDoesNotCountByItself() {
+        val host = host()
+        assertNotCounted { open(menu(host) {}) }
+        assertNotCounted { open(spinner(host)) }
+        assertNotCounted { open(field(host)) }
+    }
+
+    @Test
+    fun aPopupClosedByTheLockDoesNotCount() {
+        val host = host()
+        val spinner = spinner(host)
+        val list = open(spinner)
+        // The gate hides the content; the next layout pass closes the list.
+        assertClosingWhileLockedDoesNotCount(list) { spinner.viewTreeObserver.dispatchOnGlobalLayout() }
+
+        AppLock.machine.unlocked()
+        val menu = menu(host) {}
+        assertClosingWhileLockedDoesNotCount(open(menu)) { menu.dismiss() }
+    }
+
+    /** Only the seal's timer shows it: an unlock starts the lock's again. */
+    private fun assertClosingWhileLockedDoesNotCount(popup: PopupWindow, close: () -> Unit) {
+        AppSeal.state.markUnsealed()
+        now += minutes(4)
+
+        AppLock.machine.lock(LockReason.IDLE)
+        close()
+        idle()
+
+        assertFalse("the popup is closed", popup.isShowing)
+        now += minutes(1)
+        assertTrue("the app seal times out", AppSeal.state.checkTimeout(minutes(TIMEOUT)))
+        AppSeal.state.markUnsealed()
+    }
+
+    @Test
+    fun aListClosedWithItsViewDoesNotCount() {
+        val host = host()
+        for (view in listOf(spinner(host), field(host))) {
+            val popup = if (view is Spinner) open(view) else open(view as AutoCompleteTextView)
+
+            assertNotCounted {
+                (view.parent as ViewGroup).removeView(view)
+                idle()
+            }
+
+            assertFalse(popup.isShowing)
+        }
+    }
+
+    @Test
+    fun aListClosedByHidingItsSpinnerDoesNotCount() {
+        val spinner = spinner(host())
+        val popup = open(spinner)
+
+        assertNotCounted {
+            spinner.visibility = View.GONE
+            idle()
+        }
+
+        assertFalse(popup.isShowing)
+    }
+
+    @Test
+    fun aFieldListClosedByAnotherWindowDoesNotCount() {
+        val popup = open(field(host()))
+
+        assertNotCounted {
+            controllers.single().windowFocusChanged(false)
+            idle()
+        }
+
+        assertFalse(popup.isShowing)
+    }
+
+    @Test
+    fun aPopupOverAPromptHostDoesNotCount() {
+        val prompt = Robolectric.buildActivity(TransparentBiometricActivity::class.java).get()
+        val host = host()
+
+        assertNotCounted { AppLockGate.countPopupUse(prompt) }
+        assertCounted { AppLockGate.countPopupUse(ContextThemeWrapper(host, 0)) }
+    }
+
+    @Test
+    fun anOpenPopupNobodyTouchesLocksAtTheTimeout() {
+        // SystemClock, which the paused looper advances with the gate's timer.
+        AppLock.resetForTest()
+        AppLock.machine.unlocked()
+        val host = host()
+        for (popup in listOf<() -> PopupWindow>({ open(menu(host) {}) }, { open(field(host)) }, { open(spinner(host)) })) {
+            AppLock.machine.unlocked()
+            popup()
+
+            idleFor(4)
+            assertEquals(AppLockState.UNLOCKED, AppLock.machine.state.value)
+            idleFor(1)
+
+            assertEquals(AppLockState.LOCKED, AppLock.machine.state.value)
+            assertEquals(LockReason.IDLE, AppLock.machine.lockReason)
+            // Back in front, as after the lock screen.
+            AppLock.machine.unlocked()
+            controllers.single().pause().resume()
+        }
+    }
+
+    // -----------------------------------------------------------------
+    // The list behaves as before
+    // -----------------------------------------------------------------
+
+    @Test
+    fun anEntryTheAdapterDisablesStaysDisabled() {
+        val host = host()
+        val spinner = attach(host, CountedSpinner(host))
+        spinner.adapter = object : ArrayAdapter<String>(
+            host, android.R.layout.simple_spinner_dropdown_item, List(3) { "Entry $it" }
+        ) {
+            override fun areAllItemsEnabled() = false
+            override fun isEnabled(position: Int) = position != 1
+        }
+        idle()
+        val popup = open(spinner)
+
+        tapRow(popup, 1)
+        assertTrue(popup.isShowing)
+        assertEquals(0, spinner.selectedItemPosition)
+
+        tapRow(popup, 2)
+        assertEquals(2, spinner.selectedItemPosition)
+    }
+
+    // -----------------------------------------------------------------
+
+    private fun menu(host: Activity, chosen: (Int) -> Unit): PopupMenu =
+        CountedPopups.menu(host, anchor(host), Gravity.END).apply {
+            repeat(3) { menu.add(Menu.NONE, it, it, "Item $it") }
+            setOnMenuItemClickListener { item ->
+                chosen(item.itemId)
+                true
+            }
+        }
+
+    private fun spinner(host: Activity): Spinner = attach(host, CountedSpinner(host).apply { adapter = entries(host) })
+
+    private fun field(host: Activity): AutoCompleteTextView =
+        attach(host, CountedDropDownField(host).apply { setAdapter(entries(host)) })
+
+    private fun entries(host: Activity) =
+        ArrayAdapter(host, android.R.layout.simple_spinner_dropdown_item, List(30) { "Entry $it" })
+
+    private fun anchor(host: Activity): View = attach(host, View(host))
+
+    private fun <V : View> attach(host: Activity, view: V): V {
+        host.findViewById<ViewGroup>(android.R.id.content).addView(view, FrameLayout.LayoutParams(300, 60))
+        idle()
+        return view
+    }
+
+    private fun open(menu: PopupMenu): PopupWindow = opened { menu.show() }
+
+    private fun open(spinner: Spinner): PopupWindow = opened { spinner.performClick() }
+
+    private fun open(field: AutoCompleteTextView): PopupWindow = opened { field.showDropDown() }
+
+    private fun opened(open: () -> Unit): PopupWindow {
+        open()
+        idle()
+        return shadowOf(app).latestPopupWindow.also { assertTrue("the popup is open", it.isShowing) }
+    }
+
+    /**
+     * An activity in front, with the window focus. Robolectric does not tell a
+     * window that its app is visible, which a spinner asks before it keeps its
+     * list open, so this does.
+     */
+    private fun host(): HostActivity {
+        val host = Robolectric.buildActivity(HostActivity::class.java).setup().also { controllers += it }
+        val decor = host.get().window.decorView
+        ReflectionHelpers.callInstanceMethod<Unit>(
+            decor.parent, "dispatchAppVisibility", ClassParameter.from(Boolean::class.javaPrimitiveType, true)
+        )
+        host.windowFocusChanged(true)
+        idle()
+        assertEquals(View.VISIBLE, decor.windowVisibility)
+        return host.get()
+    }
+
+    /** [use], four minutes into the idle period, starts both idle periods again. */
+    private fun assertCounted(use: () -> Unit) {
+        val used = useAfterFourMinutes(use)
+        now = used + minutes(TIMEOUT) - 1
+        assertFalse("the app lock did not count the use", AppLock.machine.checkIdle())
+        assertFalse("the app seal did not count the use", AppSeal.state.checkTimeout(minutes(TIMEOUT)))
+        now = used + minutes(TIMEOUT)
+        assertTrue("the app seal still times out", AppSeal.state.checkTimeout(minutes(TIMEOUT)))
+        AppSeal.state.markUnsealed()
+    }
+
+    /** [use], four minutes into the idle period, changes neither timer. */
+    private fun assertNotCounted(use: () -> Unit) {
+        val used = useAfterFourMinutes(use)
+        now = used + minutes(1)
+        assertTrue("the app seal times out", AppSeal.state.checkTimeout(minutes(TIMEOUT)))
+        AppSeal.state.markUnsealed()
+        // Reads the deadline: a lock here would close the popups under test.
+        assertEquals("the app lock times out", now, AppLock.machine.idleDeadline())
+    }
+
+    private fun useAfterFourMinutes(use: () -> Unit): Long {
+        AppLock.machine.unlocked()
+        AppSeal.state.markUnsealed()
+        now += minutes(4)
+        use()
+        return now
+    }
+
+    private fun tapRow(popup: PopupWindow, row: Int) {
+        val list = list(popup.contentView.rootView)!!
+        val view = list.getChildAt(row)
+        val at = IntArray(2).also(view::getLocationInWindow)
+        assertTrue("the row is laid out", view.width > 0 && view.height > 0)
+        tap(popup, at[0] + view.width / 2f, at[1] + view.height / 2f)
+    }
+
+    private fun tapOutside(popup: PopupWindow) = tap(popup, -500f, -500f)
+
+    private fun back(popup: PopupWindow) = key(popup, KeyEvent.KEYCODE_BACK)
+
+    private fun tap(popup: PopupWindow, x: Float, y: Float) {
+        send(popup, MotionEvent.ACTION_DOWN, x, y)
+        send(popup, MotionEvent.ACTION_UP, x, y)
+    }
+
+    /** Hands a touch to the popup's window, as the system does. */
+    private fun send(popup: PopupWindow, action: Int, x: Float, y: Float) {
+        val at = SystemClock.uptimeMillis()
+        val event = MotionEvent.obtain(at, at, action, x, y, 0)
+        popup.contentView.rootView.dispatchTouchEvent(event)
+        event.recycle()
+        idle()
+    }
+
+    private fun key(popup: PopupWindow, code: Int) {
+        val root = popup.contentView.rootView
+        root.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, code))
+        root.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, code))
+        idle()
+    }
+
+    private fun list(view: View): ListView? = when (view) {
+        is ListView -> view
+        is ViewGroup -> (0 until view.childCount).firstNotNullOfOrNull { list(view.getChildAt(it)) }
+        else -> null
+    }
+
+    /** Long enough for a tapped row's click and for a closing list to fade out. */
+    private fun idle() = shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(1))
+
+    private fun idleFor(minutes: Long) =
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMinutes(minutes))
+
+    private fun minutes(m: Int): Long = m * 60_000L
+
+    private companion object {
+        const val TIMEOUT = AppLockMachine.DEFAULT_IDLE_TIMEOUT_MINUTES
+    }
+}
