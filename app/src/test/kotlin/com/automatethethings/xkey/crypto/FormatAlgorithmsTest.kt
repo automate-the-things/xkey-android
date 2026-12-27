@@ -140,4 +140,25 @@ class FormatAlgorithmsTest {
         )
         for (oid in oids) assertNull(oid, FormatAlgorithms.forCertificateOid(oid))
     }
+
+    @Test
+    fun `a certificate signed with ECDSA or with RSA and SHA-2 is classical`() {
+        // ECDSA with SHA-256, SHA-384 and SHA-512, then RSA: PSS, SHA-256, SHA-384 and SHA-512.
+        val oids = listOf(
+            "1.2.840.10045.4.3.2", "1.2.840.10045.4.3.3", "1.2.840.10045.4.3.4",
+            "1.2.840.113549.1.1.10", "1.2.840.113549.1.1.11", "1.2.840.113549.1.1.12", "1.2.840.113549.1.1.13"
+        )
+        for (oid in oids) assertEquals(oid, CLASSICAL, FormatAlgorithms.certificateClass(oid))
+    }
+
+    @Test
+    fun `a certificate signed with any other algorithm has no class`() {
+        // RSA with SHA-1 and SHA-224, a plain RSA key, ECDSA with SHA-1 and SHA-224, Ed25519, ML-DSA-65.
+        val oids = listOf(
+            "1.2.840.113549.1.1.5", "1.2.840.113549.1.1.14", "1.2.840.113549.1.1.1",
+            "1.2.840.10045.4.1", "1.2.840.10045.4.3.1",
+            "1.3.101.112", "2.16.840.1.101.3.4.3.18", ""
+        )
+        for (oid in oids) assertNull(oid, FormatAlgorithms.certificateClass(oid))
+    }
 }
