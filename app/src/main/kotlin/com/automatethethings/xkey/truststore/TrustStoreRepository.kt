@@ -95,7 +95,9 @@ public class TrustStoreRepository(
     /** Deletes one file; tests inject a deleter that refuses. */
     private val fileDeleter: (File) -> Boolean = { it.delete() },
     /** Writes text to one file; tests inject a writer that fails part-way. */
-    private val fileWriter: (File, String) -> Unit = { file, text -> file.writeText(text) }
+    private val fileWriter: (File, String) -> Unit = { file, text -> file.writeText(text) },
+    /** Keeps a copy of damaged metadata; tests inject a copier that fails. */
+    private val fileCopier: (File, File) -> Unit = { from, to -> from.copyTo(to) }
 ) {
     private val trustStoreDir: File by lazy {
         context.getDir("trust_store", Context.MODE_PRIVATE)
@@ -291,6 +293,68 @@ public class TrustStoreRepository(
     }
 
     /**
+     * Reads the metadata for a caller that is about to replace it. Every
+     * writer reads through here, under the store lock.
+     *
+     * A damaged document would lose what it still holds when it is replaced,
+     * so its bytes are kept in a file of their own first, and the certificates
+     * whose rows are lost get new ones from their files. Nothing else is
+     * written: the caller saves the rows.
+     *
+     * @throws IOException if the metadata or the store cannot be read, or the
+     *   bytes cannot be kept; the caller must then change nothing
+     */
+    private fun readMetadataForWrite(): StoredMetadata {
+        val stored = readStoredMetadata()
+        if (!stored.damaged) return stored
+        keepDamagedMetadata()
+        return StoredMetadata(stored.rows + rebuiltRows(stored.rows), damaged = true)
+    }
+
+    /** Copies metadata.json to the first free name, unless an earlier copy holds the same bytes. */
+    private fun keepDamagedMetadata() {
+        val metadataFile = File(trustStoreDir, "metadata.json")
+        val bytes = metadataFile.readBytes()
+        val names = generateSequence(1) { it + 1 }.map { File(trustStoreDir, "$DAMAGED_COPY_PREFIX$it") }
+        for (copy in names) {
+            if (!copy.exists()) {
+                try {
+                    fileCopier(metadataFile, copy)
+                } catch (e: IOException) {
+                    copy.delete()
+                    throw e
+                }
+                return
+            }
+            if (readOrNull(copy)?.contentEquals(bytes) == true) return
+        }
+    }
+
+    /**
+     * New rows for the certificate files that no row in [rows] names. A file
+     * that is not the certificate it is named after gets none.
+     *
+     * Where such a certificate came from is lost, so its source is
+     * [SOURCE_RECOVERED]: it is listed, but it anchors no chain until it is
+     * added on the phone again.
+     */
+    private fun rebuiltRows(rows: List<TrustedCA>): List<TrustedCA> {
+        val known = rows.map { it.fingerprint }.toSet()
+        val files = trustStoreDir.listFiles() ?: throw IOException("cannot list the trust store")
+        return files.sortedBy { it.name }
+            .filter { it.name.endsWith(".der") && it.name.removeSuffix(".der") !in known }
+            .mapNotNull { file ->
+                val cert = try {
+                    file.inputStream().use { certFactory.generateCertificate(it) } as? X509Certificate
+                } catch (e: Exception) {
+                    null
+                }
+                cert?.takeIf { computeFingerprint(it) == file.name.removeSuffix(".der") }
+                    ?.let { rowOf(it, label = null, source = SOURCE_RECOVERED, importedAt = file.lastModified()) }
+            }
+    }
+
+    /**
      * Get a certificate by fingerprint.
      *
      * @param fingerprint The SHA-256 fingerprint of the certificate
@@ -330,16 +394,22 @@ public class TrustStoreRepository(
 
     private fun deleteCertificateLocked(fingerprint: String): Boolean {
         val certFile = getCertificateFile(fingerprint)
-        val all = readMetadataSync()
-        val entry = all.firstOrNull { it.fingerprint == fingerprint }
         val fileExisted = certFile.exists()
 
         // The DER file may already be gone while the metadata row survives.
         // Returning early there would strand the row: it stays listed
         // forever and only clearAll() can remove it.
-        if (!fileExisted && entry == null) {
+        if (!fileExisted && readMetadataSync().none { it.fingerprint == fingerprint }) {
             return false
         }
+        val metadata = try {
+            readMetadataForWrite()
+        } catch (e: IOException) {
+            auditDelete("", fingerprint, "$METADATA_NOT_UPDATED: ${e.message}")
+            return false
+        }
+        val all = metadata.rows
+        val entry = all.firstOrNull { it.fingerprint == fingerprint }
         val subject = entry?.subjectDN ?: ""
 
         // Read the DER before deleting it, so a failed metadata rewrite can
@@ -349,7 +419,7 @@ public class TrustStoreRepository(
             auditDelete(subject, fingerprint, FILE_NOT_DELETED)
             return false
         }
-        if (entry != null) {
+        if (entry != null || metadata.damaged) {
             try {
                 saveMetadataSync(all.filter { it.fingerprint != fingerprint })
             } catch (e: IOException) {
@@ -378,12 +448,21 @@ public class TrustStoreRepository(
      * metadata row are both gone; one that could not be removed stays
      * listed and trusted, is recorded as a failure, and is returned in
      * [ClearResult.failed].
+     *
+     * Copies kept of damaged metadata are removed with the last certificate;
+     * while one is left, so are they.
      */
     public suspend fun clearAll(): ClearResult =
         withContext(Dispatchers.IO) { withStoreLock { clearAllLocked() } }
 
     private fun clearAllLocked(): ClearResult {
-        val entries = readMetadataSync()
+        val stored = try {
+            readStoredMetadata()
+        } catch (e: IOException) {
+            StoredMetadata(emptyList(), damaged = false)
+        }
+        // A certificate whose row is lost must be listed again if its file stays.
+        val entries = stored.rows + if (stored.damaged) rebuiltRowsOrNone(stored.rows) else emptyList()
         // Read each DER before deleting it, so a failed metadata rewrite can
         // write it back. A file that exists but cannot be read is kept.
         val backups = entries.associate { it.fingerprint to readOrNull(getCertificateFile(it.fingerprint)) }
@@ -395,10 +474,9 @@ public class TrustStoreRepository(
 
         val metadataFile = File(trustStoreDir, "metadata.json")
         val metadataError: String? = try {
-            if (kept.isNotEmpty()) {
+            if (kept.isNotEmpty() || (metadataFile.exists() && !removeFile(metadataFile))) {
+                if (stored.damaged) keepDamagedMetadata()
                 saveMetadataSync(kept)
-            } else if (metadataFile.exists() && !removeFile(metadataFile)) {
-                saveMetadataSync(emptyList())
             }
             null
         } catch (e: IOException) {
@@ -420,9 +498,10 @@ public class TrustStoreRepository(
         // failure.
         val keepNames = (kept + restored).map { getCertificateFile(it.fingerprint).name }.toSet() +
             metadataFile.name
+        val keepCopies = kept.isNotEmpty() || metadataError != null
         val listing = trustStoreDir.listFiles()
         val (strays, strayLeft) = listing.orEmpty()
-            .filter { it.name !in keepNames }
+            .filter { it.name !in keepNames && !(keepCopies && it.name.startsWith(DAMAGED_COPY_PREFIX)) }
             .partition { removeFile(it) }
         // A removed certificate file is a removed certificate even when its
         // metadata row was lost: audit it, with no subject to name.
@@ -446,6 +525,13 @@ public class TrustStoreRepository(
             failed = (entries - removed.toSet()).map { it.fingerprint } + strayFailed,
             unlisted = listing == null
         )
+    }
+
+    /** [rebuiltRows], or none when the store cannot be listed, which [clearAllLocked] reports itself. */
+    private fun rebuiltRowsOrNone(rows: List<TrustedCA>): List<TrustedCA> = try {
+        rebuiltRows(rows)
+    } catch (e: IOException) {
+        emptyList()
     }
 
     /**
@@ -534,6 +620,9 @@ public class TrustStoreRepository(
      * Enumerates the Android system + user trusted CA store and compares
      * SHA-256 fingerprints against our trust store entries, updating the
      * [TrustedCA.systemInstalled] field accordingly.
+     *
+     * Damaged metadata is rebuilt on the way. When that is not possible the
+     * status stays as it is: showing the store must not fail over it.
      */
     public suspend fun refreshSystemInstallStatus(): Unit = withContext(Dispatchers.IO) {
         val systemFingerprints = mutableSetOf<String>()
@@ -558,7 +647,12 @@ public class TrustStoreRepository(
         }
 
         withStoreLock {
-            val certs = readMetadataSync()
+            val metadata = try {
+                readMetadataForWrite()
+            } catch (e: IOException) {
+                return@withContext
+            }
+            val certs = metadata.rows
             val updated = certs.map { cert ->
                 val isInstalled = systemFingerprints.contains(cert.fingerprint)
                 if (cert.systemInstalled != isInstalled) {
@@ -567,8 +661,12 @@ public class TrustStoreRepository(
                     cert
                 }
             }
-            if (updated != certs) {
-                saveMetadataSync(updated)
+            if (updated != certs || metadata.damaged) {
+                try {
+                    saveMetadataSync(updated)
+                } catch (e: IOException) {
+                    if (!metadata.damaged) throw e
+                }
             }
         }
     }
@@ -584,7 +682,7 @@ public class TrustStoreRepository(
         installed: Boolean
     ): Unit = withContext(Dispatchers.IO) {
         withStoreLock {
-            val updated = readMetadataSync().map { cert ->
+            val updated = readMetadataForWrite().rows.map { cert ->
                 if (cert.fingerprint == fingerprint) {
                     cert.copy(systemInstalled = installed)
                 } else {
@@ -626,19 +724,38 @@ public class TrustStoreRepository(
      * A certificate first stored through sync is re-stored under [source]
      * when the phone itself adds it, which is what makes it a trust anchor.
      *
+     * Damaged metadata is rebuilt also when the certificate is present.
+     *
      * @return the stored entry, or null if the certificate was already present
      */
     private fun storeIfAbsent(cert: X509Certificate, label: String?, source: String): TrustedCA? =
         withStoreLock {
-            val rows = readMetadataSync()
+            val metadata = readMetadataForWrite()
+            val rows = metadata.rows
             val existing = storedRow(rows, computeFingerprint(cert))
             when {
                 existing == null -> storeCertificate(cert, label, source, rows)
                 !isSyncedSource(source) && isSyncedSource(existing.source) ->
                     storeCertificate(cert, label ?: existing.label, source, rows)
-                else -> null
+                else -> {
+                    if (metadata.damaged) saveMetadataSync(rows)
+                    null
+                }
             }
         }
+
+    /** The metadata row of [cert]. */
+    private fun rowOf(cert: X509Certificate, label: String?, source: String, importedAt: Long) = TrustedCA(
+        fingerprint = computeFingerprint(cert),
+        subjectDN = cert.subjectX500Principal.name,
+        issuerDN = cert.issuerX500Principal.name,
+        notBefore = cert.notBefore.time,
+        notAfter = cert.notAfter.time,
+        label = label,
+        importedAt = importedAt,
+        source = source,
+        systemInstalled = false
+    )
 
     /**
      * Write [cert]'s file, then [rows] with its row added or replaced. When
@@ -656,17 +773,7 @@ public class TrustStoreRepository(
         val created = !certFile.exists()
         replaceFile(certFile) { it.writeBytes(cert.encoded) }
 
-        val trustedCA = TrustedCA(
-            fingerprint = fingerprint,
-            subjectDN = cert.subjectX500Principal.name,
-            issuerDN = cert.issuerX500Principal.name,
-            notBefore = cert.notBefore.time,
-            notAfter = cert.notAfter.time,
-            label = label,
-            importedAt = System.currentTimeMillis(),
-            source = source,
-            systemInstalled = false
-        )
+        val trustedCA = rowOf(cert, label, source, importedAt = System.currentTimeMillis())
 
         try {
             saveMetadataSync(rows.filter { it.fingerprint != fingerprint } + trustedCA)
@@ -729,6 +836,15 @@ public class TrustStoreRepository(
 
         /** Source of a certificate a paired desktop sent through sync; never a trust anchor. */
         const val SOURCE_SYNC = "sync"
+
+        /**
+         * Source of an entry rebuilt from its file after its row was lost. It
+         * counts as synced: nothing says that the phone itself added it.
+         */
+        const val SOURCE_RECOVERED = "$SOURCE_SYNC:recovered"
+
+        /** Name, up to its number, of a kept copy of damaged metadata. */
+        const val DAMAGED_COPY_PREFIX = "metadata.json.damaged-"
 
         fun isSyncedSource(source: String?): Boolean =
             source == SOURCE_SYNC || source?.startsWith("$SOURCE_SYNC:") == true
