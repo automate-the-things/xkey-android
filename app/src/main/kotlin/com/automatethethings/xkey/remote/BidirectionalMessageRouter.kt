@@ -143,12 +143,14 @@ class BidirectionalMessageRouter(
      * names by its id: no better answer will come, so its caller does not wait
      * for the timeout. An error, also a malformed one, is an error reply; a
      * `result` that is not an object is a [MalformedResultException]. A reply
-     * that names no waiting request changes nothing.
+     * with both a readable `result` and an error says neither, so it is
+     * discarded, and one that names no waiting request changes nothing.
      */
     private fun endWithMalformedReply(reply: JSONObject, cause: Exception) {
+        val sentError = reply.opt("error")?.takeIf { it != JSONObject.NULL }
+        if (sentError != null && reply.opt("result") is JSONObject) return
         val id = legacyLongId(reply)
         val deferred = pendingResponses.remove(id) ?: return
-        val sentError = reply.opt("error")?.takeIf { it != JSONObject.NULL }
         when {
             sentError != null -> deferred.complete(Response.error(RpcId.of(id), errorIn(sentError)))
             reply.opt("result") !is JSONObject -> deferred.completeExceptionally(MalformedResultException(cause))

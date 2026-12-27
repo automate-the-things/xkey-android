@@ -278,6 +278,13 @@ class BidirectionalMessageRouterTest {
     }
 
     @Test
+    fun `a reply with both a readable result and an error leaves the request waiting`() = runTest {
+        for (error in listOf("{\"code\":-32603,\"message\":\"nope\"}", "\"broken\"")) {
+            assertNull(error, endOfRequest81("""{"id":81,"result":{"ok":true},"error":$error}"""))
+        }
+    }
+
+    @Test
     fun `a malformed reply that names no waiting request leaves the others waiting`() = runTest {
         for (reply in listOf(
             """{"result":"text"}""",
