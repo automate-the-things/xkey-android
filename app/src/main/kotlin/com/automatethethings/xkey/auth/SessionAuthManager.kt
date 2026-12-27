@@ -199,6 +199,13 @@ class SessionAuthManager(
      */
     fun approveSession(sessionId: String?) = approve(sessionId, clock())
 
+    /**
+     * Records a verification that approves no session: only [lastAuthTime]
+     * moves. For a prompt that was not shown under the PER_SESSION rules in
+     * force when it is recorded.
+     */
+    fun recordVerification() = lastAuthTime.set(clock())
+
     /** Holds [sessionId] as approved at the [clock] reading [at], in the newest place. */
     private fun approve(sessionId: String?, at: Long) {
         synchronized(authenticatedSessions) {

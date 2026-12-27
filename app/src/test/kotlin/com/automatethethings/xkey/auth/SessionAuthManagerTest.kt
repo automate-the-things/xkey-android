@@ -505,6 +505,15 @@ class SessionAuthManagerTest {
     }
 
     @Test
+    fun `a verification that approves no session opens the time window only`() {
+        manager.recordVerification()
+
+        assertFalse(manager.isBiometricRequired(settings(BiometricAuthMode.TIME_WINDOW), "session-1"))
+        assertTrue(manager.isBiometricRequired(session(3600), "session-1"))
+        assertTrue(manager.isBiometricRequired(session(3600), null))
+    }
+
+    @Test
     fun `one authentication satisfies both the time window and the session`() {
         manager.recordAuthentication("device-a")
 
