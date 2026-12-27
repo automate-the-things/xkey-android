@@ -7,6 +7,8 @@ import com.automatethethings.xkey.policy.JsonObject
 import com.automatethethings.xkey.policy.PolicyFile
 import com.automatethethings.xkey.policy.PolicyFormatException
 import com.automatethethings.xkey.policy.PolicyPayload
+import com.automatethethings.xkey.policy.PolicySignature
+import com.automatethethings.xkey.policy.PolicySignatureClass
 import com.automatethethings.xkey.policy.StrictJson
 import java.io.ByteArrayOutputStream
 import java.io.DataOutputStream
@@ -128,8 +130,18 @@ class EnterprisePolicyStore(
         audit: PolicyAuditSink = PolicyAuditSink.Default,
     ) : this(File(context.filesDir, FILE_NAME), clock, audit)
 
-    /** What the sealed record holds; [file] is the policy file without its line break. */
-    private class Record(val pin: PinnedKey, val serial: Long, val file: ByteArray, val policy: PolicyPayload)
+    /**
+     * What the sealed record holds; [file] is the policy file without its line
+     * break. [policy] and [signatureClass] are not stored beside it: a load
+     * reads them from [file].
+     */
+    private class Record(
+        val pin: PinnedKey,
+        val serial: Long,
+        val file: ByteArray,
+        val policy: PolicyPayload,
+        val signatureClass: PolicySignatureClass,
+    )
 
     private sealed interface Loaded {
         data object Empty : Loaded
@@ -202,7 +214,9 @@ class EnterprisePolicyStore(
         }
         val policy = accepted.policy
         // The verifier accepts only what has the form, so there is a stored form.
-        val record = Record(accepted.rotatedTo ?: accepted.key, policy.policySerial, checkNotNull(stored), policy)
+        val record = Record(
+            accepted.rotatedTo ?: accepted.key, policy.policySerial, checkNotNull(stored), policy, classOf(accepted)
+        )
         try {
             write(record)
         } catch (e: Exception) {
@@ -210,7 +224,7 @@ class EnterprisePolicyStore(
             return refuse(RefusalReason.STORE_WRITE_FAILED, source, policy.policySerial, origin)
         }
         loaded = Loaded.Ok(record)
-        state.value = EffectivePolicy.Applied(policy)
+        state.value = EffectivePolicy.Applied(policy, record.signatureClass)
 
         audit.applied(policy.policySerial, policy.orgId, source, accepted.key.keyId, origin)
         accepted.replacedPin?.let { audit.pinReplaced(it.keyId, accepted.key.keyId, policy.policySerial, source) }
@@ -240,7 +254,9 @@ class EnterprisePolicyStore(
         )
         when (verified) {
             is VerifyResult.Refused -> PolicyPreview.Refused(verified.reason, verified.serial)
-            is VerifyResult.Accepted -> PolicyPreview.Accepted(verified.policy, verified.key.keyId, firstPin = current == null)
+            is VerifyResult.Accepted -> PolicyPreview.Accepted(
+                verified.policy, verified.key.keyId, firstPin = current == null, signatureClass = classOf(verified)
+            )
         }
     }
 
@@ -249,16 +265,22 @@ class EnterprisePolicyStore(
         return ApplyResult.Refused(reason)
     }
 
+    /** The class of the key that signed; a key whose signature verified has one. */
+    private fun classOf(accepted: VerifyResult.Accepted): PolicySignatureClass =
+        checkNotNull(PolicySignature.classOfKey(accepted.key.spkiDer))
+
     private fun effectiveOf(loaded: Loaded): EffectivePolicy = when (loaded) {
         Loaded.Empty -> EffectivePolicy.None
         Loaded.Broken -> EffectivePolicy.Unreadable
-        is Loaded.Ok -> EffectivePolicy.Applied(loaded.record.policy)
+        is Loaded.Ok -> EffectivePolicy.Applied(loaded.record.policy, loaded.record.signatureClass)
     }
 
     /**
      * Reads the record. The stored file's signature is not checked again:
      * after a rotation the pin is the next key, not the one that signed it,
-     * and the GCM seal already covers the record's integrity.
+     * and the GCM seal already covers the record's integrity. For the same
+     * reason the class of the signature comes from the file's `alg`, which the
+     * import checked against the signing key, and never from the pin.
      *
      * Only the newest generation key is used, so a saved copy of an older
      * record, sealed under a key since deleted, never opens. A generation key
@@ -427,7 +449,11 @@ class EnterprisePolicyStore(
             return out.toByteArray()
         }
 
-        /** The record in [plain], or null unless it is exactly one well-formed record. */
+        /**
+         * The record in [plain], or null unless it is exactly one well-formed
+         * record. A file whose `alg` names no signature class is not well
+         * formed: no import accepts one.
+         */
         private fun decode(plain: ByteArray): Record? {
             val buf = ByteBuffer.wrap(plain)
             if (buf.remaining() < MAGIC.size + Long.SIZE_BYTES + Int.SIZE_BYTES) return null
@@ -437,13 +463,16 @@ class EnterprisePolicyStore(
             val pin = readBlock(buf, MAX_PIN_BYTES) ?: return null
             val file = readBlock(buf, PolicyFile.MAX_BYTES) ?: return null
             if (buf.hasRemaining() || serial <= 0) return null
+            val signatureClass: PolicySignatureClass
             val policy = try {
-                PolicyPayload.from(StrictJson.parse(PolicyFile.read(file).payload) as? JsonObject ?: return null)
+                val read = PolicyFile.read(file)
+                signatureClass = PolicySignature.classOfAlg(read.alg) ?: return null
+                PolicyPayload.from(StrictJson.parse(read.payload) as? JsonObject ?: return null)
             } catch (e: Exception) {
                 return null
             }
             if (policy.policySerial != serial) return null
-            return Record(PinnedKey(pin), serial, file, policy)
+            return Record(PinnedKey(pin), serial, file, policy, signatureClass)
         }
 
         /**
