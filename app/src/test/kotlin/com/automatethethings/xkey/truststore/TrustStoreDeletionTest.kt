@@ -29,8 +29,10 @@ import java.io.File
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import org.json.JSONObject
 import org.junit.After
@@ -144,16 +146,45 @@ class TrustStoreDeletionTest {
         assertEquals(2, details.length())
     }
 
-    private suspend fun deleteLeafA(from: TrustStoreRepository, deleteRow: suspend () -> Unit): Boolean =
+    private suspend fun deleteLeafA(from: TrustStoreRepository, deleteRow: suspend () -> Int): Boolean =
         recordCertificateDeletion("0a1b", "CN=leaf a", deleteRow) { removeTrustedCertificate(from, fingerprintA, it) }
 
     @Test
     fun `deleting an issued certificate writes one entry once its row is gone`() = runTest {
         var loggedBeforeRow = -1
 
-        assertTrue(deleteLeafA(repository) { loggedBeforeRow = logged.size })
+        assertTrue(deleteLeafA(repository) { 1.also { loggedBeforeRow = logged.size } })
 
         assertEquals(0, loggedBeforeRow)
+        assertOneDeletion(null)
+    }
+
+    @Test
+    fun `deleting a certificate whose row is already gone writes no entry`() = runTest {
+        assertTrue(deleteLeafA(repository) { 1 })
+        assertTrue(deleteLeafA(repository) { 0 })
+
+        assertOneDeletion(null)
+    }
+
+    @Test
+    fun `a deletion cancelled while its row goes is a successful deletion`() = runTest {
+        val rowDeletionStarted = CompletableDeferred<Unit>()
+        val rowDeleted = CompletableDeferred<Unit>()
+        val job = launch {
+            deleteLeafA(repository) {
+                rowDeletionStarted.complete(Unit)
+                rowDeleted.await()
+                1
+            }
+        }
+        rowDeletionStarted.await()
+
+        job.cancel()
+        rowDeleted.complete(Unit)
+        job.join()
+
+        assertTrue(job.isCancelled)
         assertOneDeletion(null)
     }
 
@@ -212,7 +243,7 @@ class TrustStoreDeletionTest {
             throw IllegalStateException("audit log unavailable")
         }
 
-        assertTrue(deleteLeafA(repository) { })
+        assertTrue(deleteLeafA(repository) { 1 })
 
         assertEquals(1, attempts)
     }
