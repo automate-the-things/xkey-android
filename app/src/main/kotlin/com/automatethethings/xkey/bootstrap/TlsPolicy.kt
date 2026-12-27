@@ -1,0 +1,106 @@
+/*
+ * Copyright (c) 2025 Jeremy Hahn
+ * Copyright (c) 2025 Automate The Things, LLC
+ *
+ * This file is part of xKey.
+ *
+ * xKey is dual-licensed:
+ *
+ * 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+ *    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+ *
+ * 2. Commercial License
+ *    Contact licensing@automatethethings.com for commercial licensing options.
+ */
+package com.automatethethings.xkey.bootstrap
+
+import okhttp3.ConnectionSpec
+import okhttp3.OkHttpClient
+import okhttp3.TlsVersion
+import java.net.UnknownServiceException
+import java.security.GeneralSecurityException
+import javax.net.ssl.SSLException
+import javax.net.ssl.SSLPeerUnverifiedException
+
+/**
+ * The TLS policy of the app's own TLS clients: TLS 1.3 and nothing else. They
+ * are the bootstrap clients (direct, DANE, SPKI-pinned), the CA bundle fetcher
+ * and the DNS-over-TLS resolver. Connections a third-party library makes for
+ * itself do not pass through here and follow the platform's TLS defaults.
+ *
+ * There is no fallback to TLS 1.2. On a platform without TLS 1.3 (Android 9,
+ * API 28, has none in its platform provider) these clients cannot open a TLS
+ * connection: OkHttp refuses the socket with an `UnknownServiceException`
+ * before any handshake, and the DNS-over-TLS resolver throws a
+ * [DaneTlsaException]. [failureMessage] turns either, and a server's refusal of
+ * TLS 1.3, into words for the user.
+ *
+ * Plain `http://` URLs are unchanged by this policy: [CONNECTION_SPECS] keeps
+ * [ConnectionSpec.CLEARTEXT], OkHttp's default, so whether cleartext is allowed
+ * is still decided by the platform's network security policy.
+ */
+internal object TlsPolicy {
+
+    private const val MAX_CAUSE_DEPTH = 16
+
+    /**
+     * How the TLS providers word a peer that does not speak TLS 1.3: the JVM's
+     * alert and ServerHello checks, then the same two in Android's BoringSSL.
+     * A general handshake failure is not listed, since it has other causes.
+     */
+    private val SERVER_REFUSALS = listOf(
+        "fatal alert: protocol_version",
+        "is not accepted by client preferences",
+        "ALERT_PROTOCOL_VERSION",
+        "OPENSSL_internal:UNSUPPORTED_PROTOCOL"
+    )
+
+    /** The JSSE protocol name of TLS 1.3. */
+    const val TLS_1_3 = "TLSv1.3"
+
+    /** OkHttp's modern cipher suites, restricted to TLS 1.3. */
+    val TLS_1_3_ONLY: ConnectionSpec = ConnectionSpec.Builder(ConnectionSpec.MODERN_TLS)
+        .tlsVersions(TlsVersion.TLS_1_3)
+        .build()
+
+    /** The connection specs every OkHttp client sets: TLS 1.3 only, plus cleartext. */
+    val CONNECTION_SPECS: List<ConnectionSpec> = listOf(TLS_1_3_ONLY, ConnectionSpec.CLEARTEXT)
+
+    /** Restricts this builder's TLS connections to TLS 1.3. */
+    fun OkHttpClient.Builder.tls13Only(): OkHttpClient.Builder = connectionSpecs(CONNECTION_SPECS)
+
+    /**
+     * [message], with the reason added when [failure] or one of its causes is a
+     * missing or refused TLS 1.3: this Android version, or [server], lacks it.
+     * Any other failure returns [message] unchanged.
+     */
+    fun failureMessage(message: String, failure: Throwable, server: String = "the server"): String {
+        val chain = generateSequence(failure) { it.cause }.take(MAX_CAUSE_DEPTH).toList()
+        return when {
+            // A rejected certificate is no version problem, and its message can
+            // quote names the peer chose, so nothing in it is matched.
+            chain.any { it is GeneralSecurityException || it is SSLPeerUnverifiedException } -> message
+            chain.any(::isPlatformWithoutTls13) ->
+                "$message: the connection needs TLS 1.3, which this Android version does not support"
+            chain.any(::isServerWithoutTls13) ->
+                "$message: the connection needs TLS 1.3, which $server does not offer"
+            else -> message
+        }
+    }
+
+    private fun isPlatformWithoutTls13(failure: Throwable): Boolean {
+        val text = failure.message ?: return false
+        return when (failure) {
+            // OkHttp also uses this type for refused cleartext, and lists the
+            // protocols the socket does have.
+            is UnknownServiceException ->
+                text.startsWith("Unable to find acceptable protocols") &&
+                    TLS_1_3 !in text.substringAfter("supported protocols=", TLS_1_3)
+            is DaneTlsaException -> text.startsWith("DNS-over-TLS needs TLS 1.3")
+            else -> false
+        }
+    }
+
+    private fun isServerWithoutTls13(failure: Throwable): Boolean =
+        failure is SSLException && SERVER_REFUSALS.any { it in failure.message.orEmpty() }
+}
