@@ -12,6 +12,7 @@ Wire-compatible with `pkg/pairing` in go-xkey (Noise-XX + JSON-RPC), not a Go im
 ## Milestones
 
 - [Dev complete](../../milestone/1), a release candidate. Its release criteria are in [docs/SPEC.md](docs/SPEC.md#release-criteria).
+- [Dogfood](../../milestone/3): the smallest set of rows for daily use of go-xkms, go-xkey and xkey-android; play-prerelease is in it.
 
 The sections below follow the status of each feature in [docs/SPEC.md](docs/SPEC.md#features): shipped is Complete, in progress is Now or Next, planned is Later, future is Future.
 
@@ -56,6 +57,7 @@ The sections below follow the status of each feature in [docs/SPEC.md](docs/SPEC
 - **app-lock-policy** — Policy fields for the idle timeout, the seal timeout, the screen-off lock and requests while locked — [#458](../../issues/458) — done
 - **policy-golden-fixture** — A unit test on the phone parses the policy fixture shared with the desktop, whose side is [go-xkey issue 40](https://github.com/automate-the-things/go-xkey/issues/40) — [#447](../../issues/447) — done
 - **desktop-tcp-opt-in** — The phone parses both transport policy fields and keeps its TCP server off when the policy forbids it; the desktop side is [go-xkey issue 39](https://github.com/automate-the-things/go-xkey/issues/39) — [#442](../../issues/442) — done
+- **usb-desktop-scheme** — Tests pin the names and errors of the store methods over USB and the accessory identity the phone accepts; the desktop's `usb://` scheme is [go-xkey issue 123](https://github.com/automate-the-things/go-xkey/issues/123) — [#445](../../issues/445) — done
 - **usb-host-probe** — The `make` targets that set up the phone for the desktop probe's USB mode, whose side is [go-xkey issue 122](https://github.com/automate-the-things/go-xkey/issues/122) — [#443](../../issues/443) — done
 - **oidc-dpop-signer** — A test pins the phone's `local.sign` contract that a generic DPoP signer relies on; the desktop side is [go-xkey issue 124](https://github.com/automate-the-things/go-xkey/issues/124) — [#452](../../issues/452) — done
 
