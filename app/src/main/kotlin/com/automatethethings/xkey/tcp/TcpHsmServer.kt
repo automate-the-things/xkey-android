@@ -23,7 +23,6 @@ import com.automatethethings.xkey.remote.ConnectedDesktop
 import com.automatethethings.xkey.transport.StreamPairingSession
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -113,6 +112,9 @@ class TcpHsmServer(
     /** Test seam: wraps each accepted connection's output stream. */
     @Volatile internal var outputStreamForTest: ((OutputStream) -> OutputStream)? = null
 
+    /** Test seam: runs after a run bound its port, before it publishes that it listens. */
+    @Volatile internal var afterBindForTest: (() -> Unit)? = null
+
     private val _state = MutableStateFlow<TcpHsmState>(TcpHsmState.Stopped)
 
     /** Observable state of the TCP server. */
@@ -125,24 +127,59 @@ class TcpHsmServer(
      */
     fun confirmedPeerKeyHex(): String? = pairingSession.confirmedPeerKeyHex()
 
+    /**
+     * What one [start] owns: its scope and its sockets. Its loop always closes
+     * its own server socket, so a run that ends late can neither leave a port
+     * taken nor touch the run that followed it.
+     */
+    private class Run {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+        // The fields below are read and written under runLock.
+        var serverSocket: ServerSocket? = null
+        var activeSocket: Socket? = null
+
+        /** The loop is over; the next [start] may take its place. */
+        var ended = false
+    }
+
+    /** Guards [currentRun], its sockets and every write of [_state]. */
+    private val runLock = Any()
+
+    /** The run of the last [start], until a [stop]. */
+    private var currentRun: Run? = null
+
+    /** The scope of [currentRun]. */
     private var serverScope: CoroutineScope? = null
-    private var serverSocket: ServerSocket? = null
-    @Volatile private var activeSocket: Socket? = null
-    private var acceptJob: Job? = null
 
     /**
-     * Starts listening on loopback [port]. No-op if already started.
+     * Runs [block] if [run] is still the current one, and returns whether it
+     * did. A [stop] or a newer [start] cannot come in between.
+     */
+    private inline fun publish(run: Run, block: () -> Unit): Boolean = synchronized(runLock) {
+        (currentRun === run).also { if (it) block() }
+    }
+
+    /**
+     * Starts listening on loopback [port]. No-op while a run is starting or
+     * listening; a run that ended in [TcpHsmState.Error] is replaced.
      *
      * @param context Android context for per-connection Noise key loading.
      */
     fun start(context: Context, port: Int = DEFAULT_PORT) {
-        if (serverScope != null) {
-            Log.w(TAG, "TCP server already started")
-            return
+        val run = synchronized(runLock) {
+            if (currentRun?.ended == false) {
+                Log.w(TAG, "TCP server already started")
+                return
+            }
+            serverScope?.cancel()
+            Run().also {
+                currentRun = it
+                serverScope = it.scope
+                _state.value = TcpHsmState.Stopped
+            }
         }
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-        serverScope = scope
-        acceptJob = scope.launch { acceptLoop(context, port) }
+        run.scope.launch { acceptLoop(run, context, port) }
     }
 
     /**
@@ -150,41 +187,59 @@ class TcpHsmServer(
      */
     fun stop() {
         Log.i(TAG, "Stopping TCP server")
-        closeQuietly(activeSocket)
-        activeSocket = null
-        closeQuietly(serverSocket)
-        serverSocket = null
-        serverScope?.cancel()
-        serverScope = null
-        acceptJob = null
-        _state.value = TcpHsmState.Stopped
+        synchronized(runLock) {
+            closeQuietly(currentRun?.activeSocket)
+            closeQuietly(currentRun?.serverSocket)
+            currentRun = null
+            serverScope?.cancel()
+            serverScope = null
+            _state.value = TcpHsmState.Stopped
+        }
     }
 
-    private suspend fun acceptLoop(context: Context, port: Int) {
+    /**
+     * One run from bind to end. A run that fails while it is the current one
+     * leaves [TcpHsmState.Error] until the next [start] or [stop].
+     */
+    private suspend fun acceptLoop(run: Run, context: Context, port: Int) {
         try {
-            val server = ServerSocket()
-            server.reuseAddress = true
-            server.bind(InetSocketAddress(InetAddress.getLoopbackAddress(), port))
-            serverSocket = server
-            _state.value = TcpHsmState.Listening(port)
-            Log.i(TAG, "TCP server listening on loopback:$port")
-
-            while (serverScope?.isActive == true) {
-                val socket = try {
-                    server.accept()
-                } catch (e: IOException) {
-                    // accept() throws when the server socket is closed by stop().
-                    break
-                }
-                activeSocket = socket
-                handleConnection(context, socket)
-                activeSocket = null
-            }
+            ServerSocket().use { server -> listen(run, server, context, port) }
         } catch (e: Exception) {
-            Log.e(TAG, "TCP accept loop error", e)
-            _state.value = TcpHsmState.Error(e.message ?: "accept failed")
+            val failed = publish(run) {
+                run.ended = true
+                _state.value = TcpHsmState.Error(e.message ?: "accept failed")
+            }
+            // accept() also throws when stop() closes the server socket.
+            if (failed) Log.e(TAG, "TCP accept loop error", e) else Log.i(TAG, "TCP accept loop ended by a stop")
         } finally {
-            _state.value = TcpHsmState.Stopped
+            publish(run) {
+                if (!run.ended) {
+                    run.ended = true
+                    _state.value = TcpHsmState.Stopped
+                }
+            }
+        }
+    }
+
+    /** Binds [server] and serves its connections until [run] is no longer the current one. */
+    private suspend fun listen(run: Run, server: ServerSocket, context: Context, port: Int) {
+        // Setting the option creates the socket, so a close from here on, also
+        // one during bind(), really ends it.
+        server.reuseAddress = true
+        if (!publish(run) { run.serverSocket = server }) return
+        server.bind(InetSocketAddress(InetAddress.getLoopbackAddress(), port))
+        afterBindForTest?.invoke()
+        if (!publish(run) { _state.value = TcpHsmState.Listening(port) }) return
+        Log.i(TAG, "TCP server listening on loopback:$port")
+
+        while (true) {
+            val socket = server.accept()
+            if (!publish(run) { run.activeSocket = socket }) {
+                closeQuietly(socket)
+                return
+            }
+            handleConnection(run, context, socket)
+            publish(run) { run.activeSocket = null }
         }
     }
 
@@ -192,12 +247,12 @@ class TcpHsmServer(
      * Serves a single accepted connection for its lifetime, then returns so the
      * accept loop can take the next one.
      */
-    private suspend fun handleConnection(context: Context, socket: Socket) {
+    private suspend fun handleConnection(run: Run, context: Context, socket: Socket) {
         val remote = socket.remoteSocketAddress?.toString() ?: "unknown"
         val handshakeDeadlineMs = handshakeDeadlinesForTest.poll() ?: handshakeTimeoutMs
         try {
             socket.tcpNoDelay = true
-            _state.value = TcpHsmState.Handshaking
+            publish(run) { _state.value = TcpHsmState.Handshaking }
 
             val noiseSession = NoiseSession()
             noiseSession.loadStaticKey(context)
@@ -209,17 +264,15 @@ class TcpHsmServer(
                 // Each accepted socket is its own connection with its own approval.
                 connectionId = "tcp:${UUID.randomUUID()}",
                 handshakeDeadlineMs = handshakeDeadlineMs,
-                isActive = { serverScope?.isActive == true && !socket.isClosed },
-                onConnected = { _state.value = TcpHsmState.Connected(remote) },
+                isActive = { run.scope.isActive && !socket.isClosed },
+                onConnected = { publish(run) { _state.value = TcpHsmState.Connected(remote) } },
             )
         } catch (e: Exception) {
             Log.e(TAG, "TCP connection error from $remote", e)
         } finally {
             closeQuietly(socket)
             Log.i(TAG, "TCP connection closed: $remote")
-            if (serverScope?.isActive == true) {
-                _state.value = TcpHsmState.Listening(socket.localPort)
-            }
+            publish(run) { _state.value = TcpHsmState.Listening(socket.localPort) }
         }
     }
 
