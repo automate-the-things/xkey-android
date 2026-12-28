@@ -31,6 +31,7 @@ import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -162,6 +163,36 @@ class StoredPolicyRecordTest {
         assertTrue("$higher", higher is ApplyResult.Applied)
         assertEquals(8L, store.serialInForce())
         assertEquals(8L, store().serialInForce())
+    }
+
+    @Test
+    fun `a sealed record whose envelope has a malformed sig loads`() {
+        val soKey = p256()
+        placeRecord(serial = 7, plain = record(7, spki(soKey), malformedSig(sign(payload(7), soKey))))
+
+        val store = store()
+
+        assertEquals(7L, store.serialInForce())
+    }
+
+    @Test
+    fun `the same envelope delivered to an empty store is refused`() {
+        val soKey = p256()
+        val store = store()
+
+        val result = store.applyNow(malformedSig(sign(payload(7), soKey)), offeredKey = spki(soKey))
+
+        assertEquals(ApplyResult.Refused(RefusalReason.BAD_FORMAT), result)
+        assertEquals(EffectivePolicy.None, store.effectivePolicy.value)
+        assertFalse("nothing is stored", file.exists())
+    }
+
+    /** [envelope] with a `sig` that is not base64url and everything else as it was. */
+    private fun malformedSig(envelope: ByteArray): ByteArray {
+        val text = String(envelope, Charsets.UTF_8)
+        val at = text.lastIndexOf("\"sig\":\"")
+        assertTrue("the envelope has a sig", at > 0)
+        return (text.substring(0, at) + "\"sig\":\"not base64url!\"}").toByteArray(Charsets.UTF_8)
     }
 
     /**

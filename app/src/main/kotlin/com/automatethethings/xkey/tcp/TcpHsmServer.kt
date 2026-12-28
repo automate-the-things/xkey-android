@@ -45,9 +45,9 @@ import java.util.concurrent.ConcurrentLinkedQueue
  *
  * The phone listens on loopback `:8444`; the desktop reaches it via
  * `adb forward tcp:8444 tcp:8444` and connects to its own `localhost:8444`
- * (matching go-xkms `pkg/pairing` `DefaultTCPAddress = "localhost:8444"`). The
- * pairing protocol — identity exchange, Noise XX handshake, encrypted JSON-RPC
- * loop — is handled by the shared [StreamPairingSession], identical to the USB
+ * (matching go-xkms `xkey/pkg/pairing` `DefaultTCPAddress = "localhost:8444"`).
+ * The pairing protocol — identity exchange, Noise XX handshake, encrypted
+ * JSON-RPC loop — is handled by the shared [StreamPairingSession], identical to the USB
  * transport; only the byte streams differ (a [Socket] instead of a USB
  * accessory file descriptor).
  *
