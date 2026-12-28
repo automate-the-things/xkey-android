@@ -216,6 +216,9 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
 
     /** The watcher from [observeBluetoothAdapter]. */
     private var bluetoothAdapterJob: Job? = null
+
+    /** The watchers of the settings, the connection and the advertising. */
+    private var componentJobs: List<Job> = emptyList()
     private var pairedDeviceRepository: PairedDeviceRepository? = null
     private var enrolledDeviceRepository: EnrolledDeviceRepository? = null
 
@@ -263,6 +266,10 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
     // Service state
     private val _serviceState = MutableStateFlow<ServiceState>(ServiceState.Stopped)
     val serviceState: StateFlow<ServiceState> = _serviceState.asStateFlow()
+
+    /** Set by [cleanupComponents] before its Stopped, which is then the last state. */
+    @Volatile
+    private var cleanedUp = false
 
     /**
      * The shared desktop client and its ready/lost publication; the client is
@@ -519,8 +526,13 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
             )
         )
 
+        // Before the watchers start, so none of them ever finds the Stopped of
+        // a new service. An error initializeBluetooth found stays: the
+        // components exist, but Bluetooth does not work.
+        changeState { now -> ServiceState.Ready.takeIf { now !is ServiceState.Error } }
+
         // Observe settings changes
-        serviceScope.launch {
+        val settingsJob = serviceScope.launch {
             settingsRepository?.settingsFlow?.collect { settings ->
                 currentSettings = settings
                 requestHandler?.updateSettings(settings)
@@ -528,18 +540,19 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
         }
 
         // Observe connection state changes
-        serviceScope.launch {
+        val connectionJob = serviceScope.launch {
             gattServer?.connectionState?.collectLatest { state ->
                 handleConnectionStateChange(state)
             }
         }
 
         // Observe advertising state changes
-        serviceScope.launch {
+        val advertisingJob = serviceScope.launch {
             advertiser?.advertisingState?.collectLatest { state ->
                 handleAdvertisingStateChange(state)
             }
         }
+        componentJobs = listOf(settingsJob, connectionJob, advertisingJob)
 
         // Initialize USB HSM settings
         usbHsmSettingsRepository = UsbHsmSettingsRepository(this)
@@ -558,11 +571,26 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
             ?: SystemBluetoothAdapterState(this).also { bluetoothAdapterState = it }
         bluetoothAdapterJob = observeBluetoothAdapter(adapterState.enabled)
 
-        // An error initializeBluetooth found stays: the components exist, but
-        // Bluetooth does not work.
-        val found = _serviceState.value
-        if (found !is ServiceState.Error) _serviceState.compareAndSet(found, ServiceState.Ready)
         Log.d(TAG, "Components initialized")
+    }
+
+    /**
+     * The one way the state changes once the components exist: to what [next]
+     * makes of the current state, or not at all when that is null. [next] may
+     * run more than once. After [cleanupComponents] nothing changes any more,
+     * also not from a handler that was already running: the Stopped it sets
+     * makes the compareAndSet of such a handler fail, and one that reads that
+     * Stopped finds [cleanedUp] set. It takes no lock, because a collector of
+     * the state can run inside the change. Answers whether the state was set.
+     */
+    private inline fun changeState(next: (ServiceState) -> ServiceState?): Boolean {
+        while (true) {
+            // The state first: cleanupComponents writes the two the other way round.
+            val now = _serviceState.value
+            if (cleanedUp) return false
+            val wanted = next(now) ?: return false
+            if (_serviceState.compareAndSet(now, wanted)) return true
+        }
     }
 
     /**
@@ -600,6 +628,11 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
         biometricLauncher = null
         sessionAuthManager = null
 
+        // A cancel does not end a handler that is already running, so the
+        // state is closed as well; see changeState.
+        componentJobs.forEach { it.cancel() }
+        componentJobs = emptyList()
+        cleanedUp = true
         _serviceState.value = ServiceState.Stopped
     }
 
@@ -637,7 +670,7 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
 
         if (server == null || adv == null) {
             Log.e(TAG, "Components not initialized")
-            _serviceState.value = ServiceState.Error("Components not initialized")
+            changeState { ServiceState.Error("Components not initialized") }
             finishStart()
             return
         }
@@ -645,7 +678,7 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
         // Validate Bluetooth state before proceeding
         if (!bluetoothOn) {
             Log.e(TAG, "Bluetooth not enabled, cannot start advertising")
-            _serviceState.value = BLUETOOTH_NOT_ENABLED
+            changeState { BLUETOOTH_NOT_ENABLED }
             finishStart()
             return
         }
@@ -693,7 +726,7 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
                     if (!started) {
                         Log.e(TAG, "Failed to start GATT server")
                         advertisingGeneration.publish(token) {
-                            _serviceState.value = ServiceState.Error("Failed to start GATT server")
+                            changeState { ServiceState.Error("Failed to start GATT server") }
                             releaseWakeLock()
                         }
                         return@launch
@@ -764,18 +797,13 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
 
     /** Publishes [next] unless a desktop is connected or connecting. */
     private fun publishUnlessConnected(next: ServiceState) {
-        while (true) {
-            val now = _serviceState.value
-            if (now is ServiceState.Connected || now is ServiceState.Connecting) return
-            if (_serviceState.compareAndSet(now, next)) return
-        }
+        changeState { now -> next.takeUnless { now is ServiceState.Connected || now is ServiceState.Connecting } }
     }
 
     /** Turns Advertising into an error; every other state stays as it is. */
     private fun failAdvertising(message: String) {
-        if (_serviceState.compareAndSet(ServiceState.Advertising, ServiceState.Error(message))) {
-            updateNotification()
-        }
+        val failed = changeState { now -> ServiceState.Error(message).takeIf { now is ServiceState.Advertising } }
+        if (failed) updateNotification()
     }
 
     /**
@@ -802,7 +830,7 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
         fidoGattServer?.stop()
         releaseWakeLock()
 
-        _serviceState.value = ServiceState.Ready
+        changeState { ServiceState.Ready }
         updateNotification()
     }
 
@@ -825,7 +853,7 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
 
         when (state) {
             is ConnectionState.Connected -> {
-                _serviceState.value = ServiceState.Connected(state.deviceName, state.deviceAddress)
+                changeState { ServiceState.Connected(state.deviceName, state.deviceAddress) }
                 updateNotification()
                 AuditLogger.logConnectionEstablished(
                     deviceId = state.deviceAddress,
@@ -834,7 +862,7 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
                 )
             }
             is ConnectionState.Connecting -> {
-                _serviceState.value = ServiceState.Connecting
+                changeState { ServiceState.Connecting }
                 updateNotification()
             }
             is ConnectionState.Disconnected -> {
@@ -852,11 +880,11 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
                 sessionAuthManager?.clearSession()
 
                 if (advertiser?.isAdvertising() == true) {
-                    _serviceState.value = ServiceState.Advertising
+                    changeState { ServiceState.Advertising }
                 } else if (previousState !is ServiceState.Error) {
                     // An error stays: the first value of a server that never
                     // had a connection is Disconnected too.
-                    _serviceState.compareAndSet(previousState, ServiceState.Ready)
+                    changeState { now -> ServiceState.Ready.takeIf { now == previousState } }
                 }
                 updateNotification()
             }
@@ -876,9 +904,7 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
                 if (recovered) updateNotification()
             }
             is AdvertisingState.Stopped -> {
-                if (_serviceState.value is ServiceState.Advertising) {
-                    _serviceState.value = ServiceState.Ready
-                }
+                changeState { now -> ServiceState.Ready.takeIf { now is ServiceState.Advertising } }
             }
             is AdvertisingState.Error -> {
                 Log.e(TAG, "Advertising error: ${state.error} - ${state.message}")
@@ -1228,7 +1254,8 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
 
     /** Ends the service's own "Bluetooth not enabled" and starts again what an off ended. */
     private fun onBluetoothOn(turnedOn: Boolean) {
-        if (_serviceState.compareAndSet(BLUETOOTH_NOT_ENABLED, ServiceState.Ready)) updateNotification()
+        val ended = changeState { now -> ServiceState.Ready.takeIf { now == BLUETOOTH_NOT_ENABLED } }
+        if (ended) updateNotification()
         if (turnedOn && synchronized(startLock) { advertisingWanted }) {
             Log.i(TAG, "Bluetooth turned on again, resuming advertising")
             startAdvertising()

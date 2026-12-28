@@ -44,6 +44,7 @@ The sections below follow the status of each feature in [docs/SPEC.md](docs/SPEC
 - **release-signing** — Release builds signed with credentials held outside version control — [v0.1.12-alpha](../../releases/tag/v0.1.12-alpha) — done
 - **remote-backup-password** — The phone sends the password that remote backup create and restore require — [#11](../../issues/11) — done
 - **phone-initiated-pairing** — The phone answers `local.attestDevice` on sessions it opens and shows the pairing SAS — [#14](../../issues/14) — done
+- **request-generation-echo** — Pairing responses echo the generation of their request — [#734](../../issues/734) — done
 - **fido2-built-in-uv** — `local.verifyUser`, a biometric-gated user verification for the desktop authenticator — [#13](../../issues/13) — done
 - **protected-memory** — Noise keys are zeroed after use, as best-effort hygiene on the managed heap — [#6](../../issues/6) — done
 - **key-algorithm-parity** — RSA 3072 and 4096, P-521, AES-192 and HMAC-SHA384 keys, on a par with the desktop — [#333](../../issues/333) — done
@@ -65,7 +66,6 @@ The sections below follow the status of each feature in [docs/SPEC.md](docs/SPEC
 ## Now
 
 - **user-verification** — Biometric authentication mode, user-verification policy and session duration; corrections to the session duration are left — [v0.1.12-alpha](../../releases/tag/v0.1.12-alpha), [#732](../../issues/732) — open
-- **request-generation-echo** — Pairing responses echo the generation of their request; the reply to a Bluetooth message that could not be processed is left — [#10](../../issues/10) — open
 - **signed-policy-envelope** — The policy file becomes a JWS (RFC 7515), signed in the class policy selects (hybrid by default, as one composite signature), which replaces the envelope parser and the canonicalizer; the desktop side is [go-xkey issue 40](https://github.com/automate-the-things/go-xkey/issues/40) — [#695](https://github.com/automate-the-things/xkey-android/issues/695) — open
 - **argon2-bouncycastle** — PIN and password-vault key derivation run Argon2 through Bouncy Castle, with output byte-identical to Signal's Argon2 library; the device timings and the policy that uses PBKDF2 instead are left — [#648](../../issues/648), [#709](../../issues/709) — blocked: device timings are not measured, and the choice of the PBKDF2 implementation waits for the owner; the record that names its derivation can be built now ([plan](docs/plans/709.md))
 - **fido2-phone-backend** — Passkeys on the phone for `xkey fido2 --backend phone`, over the paired session and CTAP2 over BLE — [#733](../../issues/733) — blocked: needs a device check against a CTAP2 BLE client and the desktop command
