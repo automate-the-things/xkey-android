@@ -14,6 +14,7 @@
  */
 package com.automatethethings.xkey.password
 
+import com.automatethethings.xkey.crypto.UserCancelledException
 import com.automatethethings.xkey.pin.PinHasher
 import java.io.File
 import java.io.IOException
@@ -62,6 +63,9 @@ class VaultFactorKey(
  * One enrolled factor of a desktop vault: the vault's data key wrapped under
  * the factor, and what unwrapping needs besides the factor's secret. [key] is
  * set for the key factors and for no other.
+ *
+ * [wrappedDek] lies under the layer of [VaultCheck] whose key [checkedBy]
+ * names, if it is set. A recovery factor's never does.
  */
 class VaultFactorRecord internal constructor(
     val id: String,
@@ -70,8 +74,15 @@ class VaultFactorRecord internal constructor(
     val createdAt: Instant,
     val key: VaultFactorKey?,
     internal val salt: ByteArray,
-    internal val wrappedDek: ByteArray
+    internal val wrappedDek: ByteArray,
+    internal val checkedBy: String? = null
 ) {
+    /** Whether this factor unlocks the vault: every one does but the recovery factor. */
+    internal val unlocks: Boolean get() = type != PasswordVaultCredential.FACTOR_RECOVERY
+
+    internal fun withWrap(wrappedDek: ByteArray, checkedBy: String?) =
+        VaultFactorRecord(id, type, label, createdAt, key, salt, wrappedDek, checkedBy)
+
     internal fun toJson(): JSONObject = JSONObject().apply {
         put("id", id)
         put("type", type)
@@ -90,6 +101,7 @@ class VaultFactorRecord internal constructor(
             for ((name, cost) in ARGON_COSTS) put(name, cost)
         }
         put("wrapped_dek", base64(wrappedDek))
+        if (checkedBy != null) put("check_key", checkedBy)
     }
 
     internal companion object {
@@ -126,6 +138,11 @@ class VaultFactorRecord internal constructor(
                 PasswordVaultCredential.FACTOR_RECOVERY -> null
                 else -> throw malformedField("type")
             }
+            val checkedBy = json.optionalText("check_key")?.also {
+                if (type == PasswordVaultCredential.FACTOR_RECOVERY || !VaultCheck.isGeneration(it)) {
+                    throw malformedField("check_key")
+                }
+            }
             return VaultFactorRecord(
                 id = json.requiredText("id").also { if (!isFactorId(it)) throw malformedField("id") },
                 type = type,
@@ -137,7 +154,11 @@ class VaultFactorRecord internal constructor(
                 },
                 key = key,
                 salt = json.requiredBytes("salt", SALT_SIZE),
-                wrappedDek = json.requiredBytes("wrapped_dek", WRAPPED_DEK_SIZE)
+                wrappedDek = json.requiredBytes(
+                    "wrapped_dek",
+                    if (checkedBy == null) WRAPPED_DEK_SIZE else WRAPPED_DEK_SIZE + VaultCheckLayer.OVERHEAD
+                ),
+                checkedBy = checkedBy
             )
         }
 
@@ -195,6 +216,10 @@ class VaultFactorRecord internal constructor(
  * Every buffer made here that holds a secret is zeroed; the copies inside the
  * platform's ciphers are out of reach.
  *
+ * With the second check on, [put] stores a factor that unlocks the vault under
+ * one more layer ([VaultCheck]), and [lift] takes it off after the check.
+ * [unwrap] opens no record that still has it.
+ *
  * Calls that change the records are the caller's to serialise.
  *
  * @param root the directory of all desktop vaults.
@@ -202,6 +227,7 @@ class VaultFactorRecord internal constructor(
  * @param subject the vault's owner, 64 lower-case hex digits.
  * @param derivation runs the key derivations, which take long and block.
  * @param syncDirectory makes a directory's entries durable, or throws an [IOException].
+ * @param check the second check; null for a keyring whose factors never need it.
  * @throws IllegalArgumentException if [tenant] is empty or [subject] malformed.
  */
 class VaultKeyring internal constructor(
@@ -210,7 +236,8 @@ class VaultKeyring internal constructor(
     private val subject: String,
     private val derivation: CoroutineDispatcher = Dispatchers.Default,
     private val clock: Clock = Clock.systemUTC(),
-    private val syncDirectory: (Path) -> Unit
+    private val syncDirectory: (Path) -> Unit,
+    private val check: VaultCheck? = null
 ) {
     /** The keyring whose writes are synced to the disk. */
     constructor(
@@ -260,20 +287,109 @@ class VaultKeyring internal constructor(
      * aside and renamed, so a crash leaves the old record or the new one;
      * once this returns, the new one is durable.
      *
+     * While the second check is on, a factor that unlocks the vault is stored
+     * under its layer. The user is not asked for that.
+     *
      * @throws IOException if the record may not be durable. The old one stays,
      *   unless only the last sync failed: then the new one is already in place.
-     *   Calling again is safe either way.
+     *   Calling again is safe either way. Nor is the record stored if the
+     *   second check's state cannot be read, or its lost key not be replaced.
      */
     suspend fun put(record: VaultFactorRecord) {
         val file = factorFile(record.id)
         withContext(Dispatchers.IO) {
             VaultFiles.createDirectories(directory, outermost = root, syncDirectory)
-            VaultFiles.replace(
-                file,
-                temporaryOf(file),
-                record.toJson().toString().toByteArray(Charsets.UTF_8),
-                syncDirectory
-            )
+            if (check == null || !record.unlocks || record.checkedBy != null) {
+                replace(file, record)
+            } else {
+                try {
+                    check.storing { sealer -> replace(file, if (sealer == null) record else layered(record, sealer)) }
+                } catch (e: VaultCheckRefusedException) {
+                    throw IOException("the vault factor cannot be stored under the second check", e)
+                }
+            }
+        }
+    }
+
+    private fun replace(file: Path, record: VaultFactorRecord) = VaultFiles.replace(
+        file,
+        temporaryOf(file),
+        record.toJson().toString().toByteArray(Charsets.UTF_8),
+        syncDirectory
+    )
+
+    private fun layered(record: VaultFactorRecord, sealer: VaultCheckSealer) =
+        record.withWrap(sealer.seal(placeOf(record), record.wrappedDek), sealer.generation)
+
+    /** [record] without its layer; null if that is not of [key]'s, or does not open. */
+    private fun lifted(record: VaultFactorRecord, key: VaultCheckKey): VaultFactorRecord? {
+        if (record.checkedBy != key.generation) return null
+        return try {
+            record.withWrap(key.open(placeOf(record), record.wrappedDek), checkedBy = null)
+        } catch (e: VaultCheckGoneException) {
+            null
+        }
+    }
+
+    /** What a layer is bound to: it opens for no other factor and in no other vault. */
+    private fun placeOf(record: VaultFactorRecord) = "$subject|${record.id}"
+
+    /**
+     * Asks for the second check if it is on, once for all [records], and
+     * returns them as [unwrap] takes them. One whose layer was made with a key
+     * that is lost is left out. One that has no layer yet, because turning the
+     * check on was cut short, gets it here.
+     *
+     * @throws VaultCheckGoneException if none of them can be opened any more.
+     * @throws VaultCheckRefusedException if the check cannot be made now.
+     * @throws UserCancelledException if the user cancels, or does not answer in time.
+     */
+    internal suspend fun lift(records: List<VaultFactorRecord>): List<VaultFactorRecord> {
+        if (records.isEmpty()) return records
+        val key = check?.authorize()
+        try {
+            val opened = records.mapNotNull { record ->
+                when {
+                    record.checkedBy == null -> record
+                    key == null -> null
+                    else -> lifted(record, key)
+                }
+            }
+            if (opened.isEmpty()) throw VaultCheckGoneException()
+            if (key != null) records.filter { it.checkedBy == null }.forEach { layerIfPossible(it) }
+            return opened
+        } finally {
+            key?.wipe()
+        }
+    }
+
+    /** Stores [record] under the layer it lacks. If that fails the next opening tries again. */
+    private suspend fun layerIfPossible(record: VaultFactorRecord) = try {
+        put(record)
+    } catch (e: IOException) {
+        Unit
+    }
+
+    /**
+     * Asks for the second check if it is on, for a recovery. If its key is
+     * lost nobody is asked: the recovery code is what is left then.
+     *
+     * @throws VaultCheckRefusedException if the check cannot be made now.
+     * @throws UserCancelledException if the user cancels, or does not answer in time.
+     */
+    internal suspend fun confirm() {
+        try {
+            check?.authorize()?.wipe()
+        } catch (e: VaultCheckGoneException) {
+            return
+        }
+    }
+
+    /** Brings the stored factors in line with the second check, as [CheckedVaults.relayer] says. */
+    internal suspend fun relayer(key: VaultCheckKey?) {
+        for (record in list().filter { it.unlocks }) {
+            val plain = if (key == null) record.takeIf { it.checkedBy == null } else lifted(record, key)
+            if (plain != null) put(plain)
         }
     }
 
@@ -496,6 +612,8 @@ class VaultKeyring internal constructor(
     /** Opens [record], a [type] factor, under the KEK of [deriveKek]. A refusal or a cancellation leaves no DEK behind. */
     private suspend fun open(record: VaultFactorRecord, type: String, deriveKek: () -> ByteArray): ByteArray {
         if (record.type != type) throw VaultCredentialRejectedException()
+        // Not a wrong credential, and it must not count as one.
+        check(record.checkedBy == null) { "the record needs the second check first" }
         val dek = ByteArray(DEK_SIZE)
         var opened = false
         try {

@@ -66,7 +66,12 @@ class PhoneVaultKeyringInstrumentedTest {
         screenLockSet = { keyguard.isDeviceSecure },
         deviceLocked = deviceLocked,
         limits = { VaultUnlockLimits(maxAttempts = 5, lockoutDurationSeconds = 30) },
-        clock = SystemLockoutClock(context.contentResolver)
+        clock = SystemLockoutClock(context.contentResolver),
+        check = VaultCheck(
+            directory = File(context.noBackupFilesDir, "phone_vault_instrumented_test_check"),
+            outermost = context.noBackupFilesDir,
+            prompt = { _, _ -> error("the check is off") }
+        )
     )
 
     @Before

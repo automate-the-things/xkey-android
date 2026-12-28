@@ -1029,6 +1029,19 @@ class PasswordStoreMethodsTest {
         }
     }
 
+    @Test
+    fun `PasswordStoreUnlock whose check the user cancels on the phone answers USER_CANCELLED without detail`() = runTest {
+        val cancelled = mockk<PasswordVault>()
+        coEvery { cancelled.unlock(any()) } throws com.automatethethings.xkey.crypto.UserCancelledException()
+        methods = PasswordStoreMethods(repository, cancelled, clock = { createdAt })
+
+        val response = call("PasswordStoreUnlock", """{"factor":"passphrase","passphrase":"correct horse"}""")
+
+        assertEquals(ErrorCodes.USER_CANCELLED, response.code())
+        assertEquals("the check on the phone was cancelled", response.error!!.message)
+        assertNull(response.error!!.data)
+    }
+
     // -------------------------------------------------------------------------
     // PasswordStoreLock
     // -------------------------------------------------------------------------

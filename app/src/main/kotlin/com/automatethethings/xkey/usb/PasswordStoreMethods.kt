@@ -15,6 +15,7 @@
 package com.automatethethings.xkey.usb
 
 import android.util.Log
+import com.automatethethings.xkey.crypto.UserCancelledException
 import com.automatethethings.xkey.password.PasswordEntity
 import com.automatethethings.xkey.password.PasswordEntryLimit
 import com.automatethethings.xkey.password.PasswordEntryTooLargeException
@@ -195,6 +196,9 @@ class PasswordStoreMethods(
             Response.error(request.id, ErrorCodes.VAULT_CREDENTIAL_REJECTED, e.message ?: "rejected")
         } catch (e: PasswordStoreLockedException) {
             Response.error(request.id, ErrorCodes.PASSWORD_STORE_LOCKED, e.message ?: "locked")
+        } catch (e: UserCancelledException) {
+            // The vaults' second check on the phone: cancelled, or not answered in time.
+            Response.error(request.id, ErrorCodes.USER_CANCELLED, "the check on the phone was cancelled")
         } catch (e: Exception) {
             // Never echo the cause: it may carry an entry's content.
             Response.error(request.id, ErrorCodes.INTERNAL_ERROR, "password store operation failed")

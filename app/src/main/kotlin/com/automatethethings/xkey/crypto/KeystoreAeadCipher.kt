@@ -130,11 +130,16 @@ class KeystoreAeadCipher(private val alias: String) {
         const val ENTERPRISE_POLICY_ALIAS_PREFIX = "$ENTERPRISE_POLICY_ALIAS."
         /** The key around the phone vault's data key: usable only while the device is unlocked. */
         const val PASSWORD_VAULT_PHONE_ALIAS = "password_vault_phone"
+        /** The password vaults' second check: usable only after the user's authentication. */
+        const val PASSWORD_VAULT_CHECK_ALIAS = "password_vault_check"
+        /** Takes turns with [PASSWORD_VAULT_CHECK_ALIAS], so that a new key never destroys the one in use. */
+        const val PASSWORD_VAULT_CHECK_ALIAS_2 = "password_vault_check_2"
 
         /** The app's own wrap keys: never listed, resolved or deleted as a user key. */
         val INTERNAL_ALIASES: Set<String> = setOf(
             PQC_WRAP_ALIAS, SOFTWARE_KEY_STORE_ALIAS, PASSWORD_ALIAS, SEAL_STORE_ALIAS, OATH_SECRET_ALIAS,
-            APP_SEAL_CREDENTIAL_ALIAS, APP_SEAL_RESUME_ALIAS, ENTERPRISE_POLICY_ALIAS, PASSWORD_VAULT_PHONE_ALIAS
+            APP_SEAL_CREDENTIAL_ALIAS, APP_SEAL_RESUME_ALIAS, ENTERPRISE_POLICY_ALIAS, PASSWORD_VAULT_PHONE_ALIAS,
+            PASSWORD_VAULT_CHECK_ALIAS, PASSWORD_VAULT_CHECK_ALIAS_2
         )
 
         /**

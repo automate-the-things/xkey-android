@@ -21,6 +21,7 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
+import com.automatethethings.xkey.settings.VaultCheckMode
 import com.automatethethings.xkey.storage.XKeyDatabase
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -1942,6 +1943,21 @@ object AuditLogger {
 
     fun logPasswordDeleted(passwordId: String, name: String) =
         logPasswordEdit(AuditOperationType.PASSWORD_DELETED, passwordId, name)
+
+    /** Log that the second check of the password vaults is now [mode], once it is in force. */
+    fun logVaultCheckChange(mode: VaultCheckMode) {
+        val details = JSONObject().apply {
+            put("settingName", "passwordVaultCheck")
+            put("newValue", mode.stored)
+        }
+        log(
+            AuditLogEntity(
+                operationType = AuditOperationType.SETTINGS_CHANGED,
+                success = true,
+                details = details.toString()
+            )
+        )
+    }
 
     private fun logPasswordEdit(type: AuditOperationType, passwordId: String, name: String) {
         val details = JSONObject().apply { put("name", name) }

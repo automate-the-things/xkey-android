@@ -14,6 +14,7 @@
  */
 package com.automatethethings.xkey.password
 
+import com.automatethethings.xkey.crypto.UserCancelledException
 import com.automatethethings.xkey.pin.LockoutClock
 import com.automatethethings.xkey.pin.PinHasher
 import com.automatethethings.xkey.pin.PinLockout
@@ -190,9 +191,6 @@ private val subjectLocks = ConcurrentHashMap<String, Mutex>()
 
 private fun lockOf(subject: String): Mutex = subjectLocks.computeIfAbsent(subject) { Mutex() }
 
-/** Whether this factor unlocks the vault: every one does but the recovery factor. */
-private val VaultFactorRecord.unlocks: Boolean get() = type != PasswordVaultCredential.FACTOR_RECOVERY
-
 /** The vaults of all desktops, for what asks about them without being one's session. */
 class PasswordVaults internal constructor(
     private val root: File,
@@ -214,6 +212,11 @@ class PasswordVaults internal constructor(
      */
     suspend fun anyHasFactor(): Boolean = subjects().any { subject ->
         lockOf(subject).withLock { keyring(subject).list().any { it.unlocks } }
+    }
+
+    /** Every desktop's vault, for a change of the second check. Each is rewritten while no call on it runs. */
+    internal val checked: CheckedVaults = CheckedVaults { key ->
+        for (subject in subjects()) lockOf(subject).withLock { keyring(subject).relayer(key) }
     }
 
     private suspend fun subjects(): List<String> = withContext(Dispatchers.IO) {
@@ -270,6 +273,12 @@ class PasswordVaults internal constructor(
  * is on disk before the credential is checked and is taken back when it was
  * none, so an attempt that cannot be counted is refused unchecked, and a
  * process that dies during the check costs the user one attempt.
+ *
+ * With the second check on ([VaultCheck]), [unlock] and [recover] ask the user
+ * on the phone for it, after the lockout is checked and before the credential
+ * is. No other call does. A check that is cancelled counts as no attempt. If
+ * the check's key is lost, no factor stored under it opens the vault, and
+ * [recover] needs the code alone.
  *
  * [close] ends the vault with its session, and it does not open again.
  *
@@ -496,6 +505,8 @@ class PasswordVault internal constructor(
      * @throws IOException if the new records could not be stored, or the removal
      *   of the used one not be made durable; [code] stays valid. If its record
      *   cannot be put back, the new factor stays.
+     * @throws UserCancelledException if the user cancels the second check. Nothing is counted.
+     * @throws VaultCheckRefusedException if the second check cannot be made now. Nothing is counted.
      */
     suspend fun recover(code: CharArray, credential: PasswordVaultCredential): VaultEnrollment = serialised { owner ->
         val fingerprint = requireEnrollable(credential)
@@ -526,6 +537,7 @@ class PasswordVault internal constructor(
         return lockout.attempt(
             owner.subject,
             evaluate = {
+                owner.keyring.confirm()
                 firstOpened(recoveries) { record ->
                     owner.keyring.unwrapRecovery(record, secret).also { used = record }
                 }
@@ -563,6 +575,9 @@ class PasswordVault internal constructor(
      * @throws VaultCredentialRejectedException if the credential opens no
      *   enrolled factor. The failure is counted.
      * @throws PasswordVaultFactorsUnreadableException if the factors or the counter cannot be read.
+     * @throws UserCancelledException if the user cancels the second check. Nothing is counted.
+     * @throws VaultCheckRefusedException if the second check cannot be made now. Nothing is counted.
+     * @throws VaultCheckGoneException if the second check's key is lost: the vault needs its recovery code.
      */
     suspend fun unlock(credential: PasswordVaultCredential) = serialised { owner ->
         requireUnlockBody(credential)
@@ -571,7 +586,9 @@ class PasswordVault internal constructor(
             evaluate = {
                 val factors = owner.keyring.list().filter { it.unlocks }
                 if (factors.isEmpty()) throw VaultNotInitializedException()
-                firstOpened(factors.filter { it.type == credential.factor }) { owner.keyring.unwrap(it, credential) }
+                firstOpened(owner.keyring.lift(factors.filter { it.type == credential.factor })) {
+                    owner.keyring.unwrap(it, credential)
+                }
             },
             accepted = { dek, clear ->
                 clear()
