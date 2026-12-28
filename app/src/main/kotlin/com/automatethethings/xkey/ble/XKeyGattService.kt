@@ -521,7 +521,10 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
             bleTransportJob = observeBleTransport(repository.bleAllowed)
         }
 
-        _serviceState.value = ServiceState.Ready
+        // An error initializeBluetooth found stays: the components exist, but
+        // Bluetooth does not work.
+        val found = _serviceState.value
+        if (found !is ServiceState.Error) _serviceState.compareAndSet(found, ServiceState.Ready)
         Log.d(TAG, "Components initialized")
     }
 
@@ -657,20 +660,47 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
                 // Start advertising (must be on main thread for BLE APIs), only
                 // while no stop has run: a stop after this takes it down.
                 launch(Dispatchers.Main) {
-                    advertisingGeneration.publish(token) {
-                        val advStarted = adv.startAdvertising()
-                        if (!advStarted) {
-                            Log.e(TAG, "Failed to start advertising")
-                            // Don't return - GATT server is still running
-                        }
-
-                        _serviceState.value = ServiceState.Advertising
-                        updateNotification()
-                    }
+                    advertisingGeneration.publish(token) { beginAdvertising(adv) }
                 }
             } finally {
                 isStartingAdvertising = false
             }
+        }
+    }
+
+    /**
+     * Asks [adv] to advertise and publishes how that went. The GATT server
+     * keeps running when it fails, so a connected desktop is not disturbed.
+     */
+    private fun beginAdvertising(adv: Advertiser) {
+        val started = adv.startAdvertising()
+        if (started) {
+            publishUnlessConnected(ServiceState.Advertising)
+            // Read after publishing: a failure the stack reported before that
+            // is seen here, a later one by handleAdvertisingStateChange. The
+            // error of an earlier start also counts until the stack answers.
+            (adv.advertisingState.value as? AdvertisingState.Error)?.let { failAdvertising(it.message) }
+        } else {
+            Log.e(TAG, "Failed to start advertising")
+            val reason = (adv.advertisingState.value as? AdvertisingState.Error)?.message
+            publishUnlessConnected(ServiceState.Error(reason ?: "Failed to start advertising"))
+        }
+        updateNotification()
+    }
+
+    /** Publishes [next] unless a desktop is connected or connecting. */
+    private fun publishUnlessConnected(next: ServiceState) {
+        while (true) {
+            val now = _serviceState.value
+            if (now is ServiceState.Connected || now is ServiceState.Connecting) return
+            if (_serviceState.compareAndSet(now, next)) return
+        }
+    }
+
+    /** Turns Advertising into an error; every other state stays as it is. */
+    private fun failAdvertising(message: String) {
+        if (_serviceState.compareAndSet(ServiceState.Advertising, ServiceState.Error(message))) {
+            updateNotification()
         }
     }
 
@@ -738,8 +768,10 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
 
                 if (advertiser?.isAdvertising() == true) {
                     _serviceState.value = ServiceState.Advertising
-                } else {
-                    _serviceState.value = ServiceState.Ready
+                } else if (previousState !is ServiceState.Error) {
+                    // An error stays: the first value of a server that never
+                    // had a connection is Disconnected too.
+                    _serviceState.compareAndSet(previousState, ServiceState.Ready)
                 }
                 updateNotification()
             }
@@ -754,10 +786,9 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
 
         when (state) {
             is AdvertisingState.Advertising -> {
-                if (_serviceState.value !is ServiceState.Connected &&
-                    _serviceState.value !is ServiceState.Connecting) {
-                    _serviceState.value = ServiceState.Advertising
-                }
+                val recovered = _serviceState.value is ServiceState.Error
+                publishUnlessConnected(ServiceState.Advertising)
+                if (recovered) updateNotification()
             }
             is AdvertisingState.Stopped -> {
                 if (_serviceState.value is ServiceState.Advertising) {
@@ -766,6 +797,7 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
             }
             is AdvertisingState.Error -> {
                 Log.e(TAG, "Advertising error: ${state.error} - ${state.message}")
+                failAdvertising(state.message)
             }
         }
     }
