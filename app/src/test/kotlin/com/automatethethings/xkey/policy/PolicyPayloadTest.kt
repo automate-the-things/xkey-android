@@ -180,6 +180,7 @@ class PolicyPayloadTest {
                 "phone_trusted_boot_keys" to "null",
                 "min_pin_length" to "null",
                 "phone_allow_unprompted_read" to "null",
+                "vault_factor_rule" to "null",
             ),
         )
         // An empty list is a value, not "not set": no extra boot key is trusted.
@@ -197,6 +198,35 @@ class PolicyPayloadTest {
             val refused = assertThrows(bad, PolicyFormatException::class.java) { readWith(key to bad) }
             assertEquals("$key is not a boolean", refused.message)
         }
+    }
+
+    @Test
+    fun `vault_factor_rule absent and any are any`() {
+        val key = "vault_factor_rule"
+        assertNull(read(base).phone.vaultFactorRule)
+        assertNull(readWith(key to "null").phone.vaultFactorRule)
+        assertEquals(PhonePolicy.VAULT_FACTOR_ANY, readWith(key to "\"any\"").phone.vaultFactorRule)
+    }
+
+    @Test
+    fun `another value or type is refused`() {
+        val key = "vault_factor_rule"
+        for (bad in listOf("\"ANY\"", "\"\"", "\" any\"", "\"KEY_WITH_PIN\"", "\"key\"")) {
+            val refused = assertThrows(bad, PolicyFormatException::class.java) { readWith(key to bad) }
+            assertEquals("$key is not any or key_with_pin", refused.message)
+        }
+        for (bad in listOf("true", "1", "[\"any\"]", "{}")) {
+            val refused = assertThrows(bad, PolicyFormatException::class.java) { readWith(key to bad) }
+            assertEquals("$key is not a string", refused.message)
+        }
+    }
+
+    @Test
+    fun `key_with_pin is refused until the phone enforces it`() {
+        val refused = assertThrows(PolicyFormatException::class.java) {
+            readWith("vault_factor_rule" to "\"key_with_pin\"")
+        }
+        assertEquals("vault_factor_rule key_with_pin is not enforced by this version of the app", refused.message)
     }
 
     @Test
