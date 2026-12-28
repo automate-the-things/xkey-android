@@ -652,6 +652,19 @@ mkdir -p "${STUB}"
 printf '#!/usr/bin/env bash\necho "gradle $*" >> "%s"\n' "${CALLS}" > "${STUB}/gradlew"
 printf '#!/usr/bin/env bash\necho "adb $*" >> "%s"\n[ "$1" != devices ] || printf "List of devices attached\\nemulator-5554\\tdevice\\n"\n' \
 	"${CALLS}" > "${STUB}/adb"
+# LinkKeyReporter, run with -r: adb prints what ${REPORT} holds, then exits with
+# STUB_REPORT_RC. report <status line>...: a device's output with those lines,
+# each ended by a carriage return as adb shell may do.
+REPORT="${T}/report"
+printf 'case "$*" in *" -r "*LinkKeyReporter*) cat "%s"; exit "${STUB_REPORT_RC:-0}" ;; esac\n' \
+	"${REPORT}" >> "${STUB}/adb"
+report() {
+	printf '%s\r\n' 'INSTRUMENTATION_STATUS: numtests=1' 'INSTRUMENTATION_STATUS_CODE: 1' "$@" \
+		'INSTRUMENTATION_CODE: -1' > "${REPORT}"
+}
+LINK_KEY='q83vASNFZ4mrze8BI0VniavN7wEjRWeJq83v+/NFZ4k='
+KEY_STATUS="INSTRUMENTATION_STATUS: linkPublicKey=${LINK_KEY}"
+report "${KEY_STATUS}" 'INSTRUMENTATION_STATUS_CODE: 2'
 chmod +x "${STUB}/gradlew" "${STUB}/adb"
 # Make expands ADB and GRADLEW unquoted in its recipes, so quote the stub paths
 # for the recipe shell: T may hold a space (a symlinked TMPDIR resolved to its
@@ -833,6 +846,33 @@ check "(k) make e2e-device: installs the test APK" \
 	has "${CALLED}" "adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk"
 check "(k) make e2e-device: turns TCP pairing on" has "${CALLED}" "TcpHsmSettingEnabler"
 check "(k) make e2e-device: forwards :8444" has "${CALLED}" "adb forward tcp:8444 tcp:8444"
+check "(k) make e2e-device: reads the link key after turning TCP pairing on" \
+	has "${CALLED#*TcpHsmSettingEnabler}" "LinkKeyReporter"
+# key_lines: the lines of OUT that name the link public key.
+key_lines() {
+	local line
+	while IFS= read -r line; do
+		[[ ${line} != *"link public key"* ]] || printf '%s\n' "${line}"
+	done <<< "${OUT}"
+}
+check "(k) make e2e-device: prints one line with the link public key, no carriage return" \
+	eq "$(key_lines)" "link public key: ${LINK_KEY}"
+report 'INSTRUMENTATION_STATUS: stack=the store cannot be opened' 'INSTRUMENTATION_STATUS_CODE: -2'
+setup "${T}/home-empty" -- e2e-device
+check "(k) make e2e-device, no key reported: fails" eq "$((RC != 0))" 1
+check "(k) make e2e-device, no key reported: says so" \
+	has "${ERR}" "the device did not report exactly one link public key"
+check "(k) make e2e-device, no key reported: shows the device's output" \
+	has "${ERR}" "stack=the store cannot be opened"
+check "(k) make e2e-device, no key reported: prints no key line" eq "$(key_lines)" ''
+report "${KEY_STATUS}" "${KEY_STATUS}"
+setup "${T}/home-empty" -- e2e-device
+check "(k) make e2e-device, two keys reported: fails" eq "$((RC != 0))" 1
+check "(k) make e2e-device, two keys reported: prints no key line" eq "$(key_lines)" ''
+report "${KEY_STATUS}"
+setup "${T}/home-empty" STUB_REPORT_RC=1 -- e2e-device
+check "(k) make e2e-device, adb fails: fails" eq "$((RC != 0))" 1
+check "(k) make e2e-device, adb fails: prints no key line" eq "$(key_lines)" ''
 setup "${T}/home-empty" -- e2e-device-usb
 check "(k) make e2e-device-usb, no checkout: runs" eq "${RC}" 0
 check "(k) make e2e-device-usb: turns Native USB on" has "${CALLED}" "NativeUsbSettingEnabler"
