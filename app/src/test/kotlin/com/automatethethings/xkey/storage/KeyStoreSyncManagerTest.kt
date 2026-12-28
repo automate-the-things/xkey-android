@@ -185,6 +185,17 @@ class KeyStoreSyncManagerTest {
         coVerify(exactly = 0) { keyDao.insert(match { it.keyId in internal }) }
     }
 
+    @Test
+    fun `the signing key of the SSH certificates is not taken into the key store`() = runBlocking<Unit> {
+        every { keyStore.aliases() } answers { Collections.enumeration(listOf("xkey_ssh_ca", generalAlias)) }
+
+        val discovered = KeyStoreSyncManager(keystoreManager, credentialDao, keyDao, tables.store()).discoverKeystoreEntries()
+
+        assertEquals(1, discovered)
+        coVerify(exactly = 0) { keyDao.insert(match { it.keyId == "xkey_ssh_ca" }) }
+        coVerify { keyDao.insert(match { it.keyId == "general-1" }) }
+    }
+
     /**
      * Round 9 (2): material whose key row is deleted and whose material
      * delete is still owed (a deletion tombstone) is never listed again as a

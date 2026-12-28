@@ -166,7 +166,7 @@ class UserKeyDeleteTest {
 
     @Test
     fun theAppsOwnAliasesAreProtectedAndUserKeysAreNot() {
-        for (alias in listOf("xkey_seal_store_key", "xkey_password_encryption_key", "xkey_root_ca", "_androidx_security_master_key_", "other")) {
+        for (alias in listOf("xkey_seal_store_key", "xkey_password_encryption_key", "xkey_root_ca", "xkey_ssh_ca", "_androidx_security_master_key_", "other")) {
             assertTrue("$alias listed as a deletable user key", KeyStoreSyncManager.isProtectedAlias(alias))
         }
         for (alias in listOf("xkey_key_k", "xkey_credential_c")) {
