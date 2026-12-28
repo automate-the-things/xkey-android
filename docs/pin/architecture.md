@@ -40,9 +40,11 @@ from either one verifies with the other. The fixtures in
 `scripts/argon2-kat/signal-jni-kat.sh` reproduces with the Signal library
 itself; `Argon2KnownAnswerTest` checks them against `PinHasher` and
 `Argon2PassphraseHasher`.
-`ExistingInstallUpgradeTest` puts the same hashes in the settings and vault
-files of an install made with the Signal library and opens them through
-`PinManager` and `PasswordVault`.
+`ExistingInstallUpgradeTest` puts the same PIN hashes in the settings file of
+an install made with the Signal library and verifies them through `PinManager`.
+It opens no vault: it checks that start-up removes the factor file and the
+counter of that install's one vault, and keeps the PIN settings and the
+desktops' vaults.
 
 `PinHasherInstrumentedTest.pinHashAndVaultVerifierTimingsOnThisDevice`
 measures one PIN hash and one vault verifier on a device (median of 5 after a
