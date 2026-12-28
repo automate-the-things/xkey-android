@@ -15,6 +15,7 @@ import androidx.lifecycle.repeatOnLifecycle
 import com.automatethethings.xkey.R
 import com.automatethethings.xkey.enterprise.EffectivePolicy
 import com.automatethethings.xkey.enterprise.EnterprisePolicyStoreHolder
+import com.automatethethings.xkey.policy.PolicySignatureClass
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.snackbar.Snackbar
 import kotlinx.coroutines.Dispatchers
@@ -32,15 +33,24 @@ internal fun enterprisePolicyStatus(policy: EffectivePolicy, res: Resources): St
         policy.policy.organizationName ?: policy.policy.orgId,
         policy.policy.orgId,
         policy.policy.policySerial,
+        policySignatureText(policy.signatureClass, res),
     )
 }
 
-/** Starts [QrScannerActivity] for a signed policy envelope. */
+/** The line that names [signatureClass], in the import dialog and on the Settings card. */
+internal fun policySignatureText(signatureClass: PolicySignatureClass, res: Resources): String = res.getString(
+    when (signatureClass) {
+        PolicySignatureClass.CLASSICAL -> R.string.policy_signature_classical
+        PolicySignatureClass.HYBRID -> R.string.policy_signature_hybrid
+    }
+)
+
+/** Starts [QrScannerActivity] for a signed policy file. */
 internal fun policyScanIntent(context: Context): Intent = Intent(context, QrScannerActivity::class.java)
     .putExtra(QrScannerActivity.EXTRA_PAYLOAD_KIND, QrPayloadKind.POLICY.name)
 
 /**
- * Hands a scanned envelope to [PolicyImportActivity] as shared text, so the
+ * Hands a scanned policy file to [PolicyImportActivity] as shared text, so the
  * file import's preview and confirmation run unchanged; [showMessage] says
  * why nothing was scanned when the camera was refused.
  */
@@ -52,12 +62,12 @@ internal fun Activity.onPolicyScanResult(scan: QrScanResult, showMessage: (Strin
     }
 }
 
-/** A scanned envelope as text shared to [PolicyImportActivity]. */
-internal fun policyQrImportIntent(context: Context, envelope: String): Intent =
+/** The [text] of a scanned policy file, shared to [PolicyImportActivity]. */
+internal fun policyQrImportIntent(context: Context, text: String): Intent =
     Intent(context, PolicyImportActivity::class.java)
         .setAction(Intent.ACTION_SEND)
         .setType("text/plain")
-        .putExtra(Intent.EXTRA_TEXT, envelope)
+        .putExtra(Intent.EXTRA_TEXT, text)
 
 /**
  * Adds the organization policy card to [parent]: the policy in force, an

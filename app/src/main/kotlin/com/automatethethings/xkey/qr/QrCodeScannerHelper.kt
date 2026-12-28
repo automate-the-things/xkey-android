@@ -18,32 +18,33 @@ import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
 import android.util.Size
-import androidx.annotation.OptIn
 import androidx.camera.core.CameraSelector
-import androidx.camera.core.ExperimentalGetImage
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleOwner
-import com.google.mlkit.vision.barcode.BarcodeScanner
-import com.google.mlkit.vision.barcode.BarcodeScanning
-import com.google.mlkit.vision.barcode.common.Barcode
-import com.google.mlkit.vision.common.InputImage
 import java.util.concurrent.Executors
 
+/**
+ * Reads codes and delivers the text of one to [onResult], on the main thread.
+ *
+ * A caller that collects the codes of a set passes [joinSet]. Each code of a set then goes
+ * to it, on the main thread, and not to [onResult]: null keeps the camera reading, a text is
+ * the whole set and is delivered. Without it a code of a set is a code like any other.
+ */
 class QrCodeScannerHelper(
     private val context: Context,
     private val lifecycleOwner: LifecycleOwner,
     private val previewView: PreviewView,
     private val onResult: (String) -> Unit,
     frameSource: FrameSource? = null,
-    scannerFactory: (() -> BarcodeScanner)? = null
+    private val joinSet: ((String, DecodedQrCode.PlaceInSet) -> String?)? = null
 ) {
     /**
-     * Where the frames come from: the back camera, decoded by ML Kit, unless
-     * a test passes a source of its own.
+     * Where the frames come from: the back camera, unless a test passes a
+     * source of its own.
      */
     interface FrameSource {
         /** Starts delivering frames to [analyzer]; called by every [start]. */
@@ -56,11 +57,11 @@ class QrCodeScannerHelper(
     /** One camera frame. */
     interface Frame {
         /**
-         * Decodes the frame and calls back once: [onBarcodes] with the raw
-         * values of the barcodes found (possibly none), or [onFailure]. The
+         * Decodes the frame and calls back once, on the main thread:
+         * [onBarcodes] with the codes found (possibly none), or [onFailure]. The
          * frame is released once decoded.
          */
-        fun decode(onBarcodes: (List<String?>) -> Unit, onFailure: () -> Unit)
+        fun decode(onBarcodes: (List<DecodedQrCode>) -> Unit, onFailure: () -> Unit)
 
         /** Releases a frame that is not decoded. */
         fun close()
@@ -69,29 +70,8 @@ class QrCodeScannerHelper(
     private val cameraExecutor = Executors.newSingleThreadExecutor()
     private val frames: FrameSource = frameSource ?: CameraFrames()
 
-    /**
-     * Makes the ML Kit client: the given factory, else the real client when
-     * the frames are the camera's. A frame source of a test's own decodes its
-     * frames itself and, without a factory, needs no client.
-     */
-    private val scannerFactory: (() -> BarcodeScanner)? =
-        scannerFactory ?: if (frameSource == null) {
-            { BarcodeScanning.getClient() }
-        } else {
-            null
-        }
-
-    /** Guards [scanner], [decoding] and [stopped]. */
+    /** Guards [stopped]. */
     private val lock = Any()
-
-    /**
-     * The one ML Kit client, made on the first [start] and kept across the
-     * restarts that follow a rejected code; [stop] closes it.
-     */
-    private var scanner: BarcodeScanner? = null
-
-    /** A frame's decode has not called back yet: [stop] leaves the client open for it. */
-    private var decoding = false
 
     /** [stop] ran: frames are dropped and nothing more is delivered. */
     private var stopped = false
@@ -107,41 +87,26 @@ class QrCodeScannerHelper(
     fun start() {
         synchronized(lock) {
             if (stopped) return
-            if (scanner == null) scanner = scannerFactory?.invoke()
             processing = false
         }
         frames.bind(::analyze)
     }
 
     /**
-     * Stops scanning for good: unbinds the frames and closes the client, at
-     * once or, with a decode in flight, when that decode calls back.
+     * Stops scanning for good and unbinds the frames. A decode in flight ends by
+     * itself and delivers nothing.
      */
     fun stop() {
-        val closeNow = synchronized(lock) {
+        synchronized(lock) {
             if (stopped) return
             stopped = true
-            !decoding
         }
         frames.unbind()
         cameraExecutor.shutdown()
-        if (closeNow) closeScanner()
     }
 
-    private fun closeScanner() {
-        val scanner = synchronized(lock) { this.scanner.also { this.scanner = null } } ?: return
-        scanner.close()
-    }
-
-    /** Ends the decode in flight; false once [stop] ran, the client then closed here. */
-    private fun endDecode(): Boolean {
-        val running = synchronized(lock) {
-            decoding = false
-            !stopped
-        }
-        if (!running) closeScanner()
-        return running
-    }
+    /** False once [stop] ran. */
+    private fun running(): Boolean = synchronized(lock) { !stopped }
 
     private fun analyze(frame: Frame) {
         val take = synchronized(lock) {
@@ -149,7 +114,6 @@ class QrCodeScannerHelper(
                 false
             } else {
                 processing = true
-                decoding = true
                 true
             }
         }
@@ -158,9 +122,9 @@ class QrCodeScannerHelper(
             return
         }
         frame.decode(
-            onBarcodes = { values ->
-                if (endDecode()) {
-                    val value = values.firstOrNull { it != null }
+            onBarcodes = { codes ->
+                if (running()) {
+                    val value = codes.firstOrNull()?.let(::valueOf)
                     if (value != null) {
                         // Unbind first: onResult may call start() to scan again.
                         frames.unbind()
@@ -170,14 +134,17 @@ class QrCodeScannerHelper(
                     }
                 }
             },
-            onFailure = { if (endDecode()) processing = false }
+            onFailure = { if (running()) processing = false }
         )
     }
 
-    /** The client for a frame's decode: null only after [stop] closed it. */
-    private fun activeScanner(): BarcodeScanner? = synchronized(lock) { scanner }
+    /** The text to deliver for [code], or null when it is one of a set that is still open. */
+    private fun valueOf(code: DecodedQrCode): String? {
+        val place = code.place
+        return if (joinSet == null || place == null) code.text else joinSet.invoke(code.text, place)
+    }
 
-    /** The back camera, its frames decoded by ML Kit. */
+    /** The back camera. */
     private inner class CameraFrames : FrameSource {
         private var cameraProvider: ProcessCameraProvider? = null
 
@@ -197,7 +164,6 @@ class QrCodeScannerHelper(
         }
     }
 
-    @OptIn(ExperimentalGetImage::class)
     private fun bindCamera(cameraProvider: ProcessCameraProvider, analyzer: (Frame) -> Unit) {
         val preview = Preview.Builder().build().also {
             it.surfaceProvider = previewView.surfaceProvider
@@ -208,33 +174,10 @@ class QrCodeScannerHelper(
             .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
             .build()
 
+        // Frames are decoded on the camera thread; unbinding and onResult need the main one.
+        val mainExecutor = ContextCompat.getMainExecutor(context)
         imageAnalysis.setAnalyzer(cameraExecutor) { imageProxy ->
-            val mediaImage = imageProxy.image
-            if (mediaImage == null) {
-                imageProxy.close()
-                return@setAnalyzer
-            }
-            analyzer(object : Frame {
-                override fun decode(onBarcodes: (List<String?>) -> Unit, onFailure: () -> Unit) {
-                    val client = activeScanner()
-                    if (client == null) {
-                        imageProxy.close()
-                        onFailure()
-                        return
-                    }
-                    val image = InputImage.fromMediaImage(mediaImage, imageProxy.imageInfo.rotationDegrees)
-                    // Exactly one callback, a cancel included, so stop() can close the client.
-                    client.process(image)
-                        .addOnSuccessListener { barcodes -> onBarcodes(barcodes.map { it.rawValue }) }
-                        .addOnFailureListener { onFailure() }
-                        .addOnCanceledListener { onFailure() }
-                        .addOnCompleteListener { imageProxy.close() }
-                }
-
-                override fun close() {
-                    imageProxy.close()
-                }
-            })
+            analyzer(QrCameraFrame(imageProxy, mainExecutor))
         }
 
         cameraProvider.unbindAll()

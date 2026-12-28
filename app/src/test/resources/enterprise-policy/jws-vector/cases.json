@@ -1,0 +1,12 @@
+{"cases":[
+{"file":"accepted.jws","key":"so-key.spki.hex","verify_at":"2026-06-01T00:00:00Z","outcome":"APPLIED"},
+{"file":"refused-header-changed.jws","key":"so-key.spki.hex","verify_at":"2026-06-01T00:00:00Z","outcome":"BAD_SIGNATURE"},
+{"file":"refused-payload-changed.jws","key":"so-key.spki.hex","verify_at":"2026-06-01T00:00:00Z","outcome":"BAD_SIGNATURE"},
+{"file":"refused-typ.jws","key":"so-key.spki.hex","verify_at":"2026-06-01T00:00:00Z","outcome":"BAD_FORMAT"},
+{"file":"refused-alg.jws","key":"so-key.spki.hex","verify_at":"2026-06-01T00:00:00Z","outcome":"BAD_ALG"},
+{"file":"refused-extra-header.jws","key":"so-key.spki.hex","verify_at":"2026-06-01T00:00:00Z","outcome":"BAD_FORMAT"},
+{"file":"refused-envelope.json","key":"envelope-so-key.spki.hex","verify_at":"2026-06-01T00:00:00Z","outcome":"BAD_FORMAT"},
+{"file":"accepted-composite.jws","key":"composite-so-key.spki.hex","verify_at":"2026-06-01T00:00:00Z","outcome":"APPLIED"},
+{"file":"refused-composite-ecdsa-part.jws","key":"composite-so-key.spki.hex","verify_at":"2026-06-01T00:00:00Z","outcome":"BAD_SIGNATURE"},
+{"file":"refused-composite-ml-dsa-part.jws","key":"composite-so-key.spki.hex","verify_at":"2026-06-01T00:00:00Z","outcome":"BAD_SIGNATURE"}
+]}

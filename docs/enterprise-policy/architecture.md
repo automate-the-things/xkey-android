@@ -2,20 +2,20 @@
 
 > **Status: REFERENCE** · Scope: how the enterprise policy is signed, delivered, pinned and applied, and what it locks · Last verified: 2026-12-27
 
-The phone side of the signed policy is built: the envelope check, the store,
-the three carriers, the locks and the TCP gate. The envelope format is to change
-to a JWS. Desktop work is named as such.
+The phone side of the signed policy is built: the check of the signed file, the
+store, the three carriers, the locks and the TCP gate. The signed file is a JWS
+in compact form. Desktop work is named as such.
 The [work items](#work-items) link each part to its SPEC.md row.
 
 ## Summary
 
 A security officer (SO) writes one YAML `policy:` block, signs it with the SO
 key, and delivers the signed file to desktops and phones. The phone accepts a
-policy only when its ES256 signature verifies under the pinned SO key and its
-serial is higher than the one it holds. The file can reach the phone three
-ways: Android managed configuration from an EMM, an import by the user, or a
-push from a paired desktop. Each route is only a carrier: the phone trusts the
-signature, never the route.
+policy only when its signature verifies under the pinned SO key and its serial
+is higher than the one it holds. The file can reach the phone three ways:
+Android managed configuration from an EMM, an import by the user, or a push from
+a paired desktop. Each route is only a carrier: the phone trusts the signature,
+never the route.
 
 The policy sits over these user settings. The user's stored choice is kept, and
 the policy decides the value in force:
@@ -45,7 +45,7 @@ repository, go-xkey.
 | U1 | usb-host-probe | desktop | phone side shipped; desktop side in [go-xkey issue 122](https://github.com/automate-the-things/go-xkey/issues/122) | A USB mode for the desktop conformance probe, and a udev rule for the AOA IDs |
 | U2 | usb-live-run | both | planned | Live AOA run on a dedicated test phone, results recorded in [usb-transport](../usb-transport/engineering.md) |
 | U3 | usb-desktop-scheme | desktop | phone side shipped; desktop side in [go-xkey issue 123](https://github.com/automate-the-things/go-xkey/issues/123) | A `usb://` scheme in the desktop CLI for the store methods |
-| E1 | signed-policy-envelope | both | in progress: the phone reads the four-member envelope today, and a JWS in compact form replaces it ([#695](https://github.com/automate-the-things/xkey-android/issues/695)); desktop side in [go-xkey issue 40](https://github.com/automate-the-things/go-xkey/issues/40) | The signed envelope format, pinning and anti-rollback, which the phone has; the desktop's sign and import commands |
+| E1 | signed-policy-envelope | both | in progress: the phone reads the signed file as a JWS in compact form; a test vector shared by both sides and a file signed by the desktop are still to come ([#695](https://github.com/automate-the-things/xkey-android/issues/695)); desktop side in [go-xkey issue 40](https://github.com/automate-the-things/go-xkey/issues/40) | The signed file format, pinning and anti-rollback, which the phone has; the desktop's sign and import commands |
 | E2 | policy-golden-fixture | both | phone side shipped; desktop side in [go-xkey issue 40](https://github.com/automate-the-things/go-xkey/issues/40) | One shared golden policy fixture parsed by a unit test on each side; the phone has the fixture and its test |
 | E3 | enterprise-policy-store | xkey-android | shipped | Verify, pin, enforce the serial, apply the locks, locked UI states, audit |
 | E4 | policy-carriers | xkey-android | shipped | Managed configuration and user import (file or QR) |
@@ -76,31 +76,59 @@ check, and `xkey policy import <file>` is to verify the signature, then seal
 the section as it does today (or replace the HMAC), with no SO PIN and no
 wizard run per machine.
 
-## Signed policy envelope (E1)
+## Signed policy file (E1)
+
+The signed file is a JWS in compact form ([RFC 7515](https://www.rfc-editor.org/rfc/rfc7515)):
+three segments of unpadded base64url with a dot between them.
 
 ```
-{ "payload": <the policy section>,
-  "alg": "ES256", "kid": <SO key id>, "sig": <signature> }
+BASE64URL(header) "." BASE64URL(payload) "." BASE64URL(signature)
+
+header = { "alg": "ES256" or "ML-DSA-65-ES384", "kid": <SO key id>, "typ": "xkey-policy+jws" }
 ```
 
-- The payload is the shared `policy:` block, plus `policy_serial` (a monotonic
-  integer, distinct from the schema `policy_version`), `org_id`, `not_before`,
-  `expires` and the `phone_*` fields below. The phone requires
+- **Header.** A JSON object with exactly the members `alg`, `kid` and `typ`. Any
+  other header parameter is refused, so the file cannot bring a key of its own
+  or ask for an extension.
+- **`alg`** is one of two algorithms. The accepted key alone decides which:
+  `alg` must agree with it and never chooses a check.
+  - A P-256 key signs `ES256`: ECDSA P-256 with SHA-256
+    ([RFC 7518](https://www.rfc-editor.org/rfc/rfc7518) section 3.4).
+  - A composite key signs `ML-DSA-65-ES384`: ML-DSA-65 together with ECDSA P-384
+    ([draft-ietf-jose-pq-composite-sigs-06](https://datatracker.ietf.org/doc/draft-ietf-jose-pq-composite-sigs/06/)).
+    Its SPKI has the algorithm 1.3.6.1.5.5.7.6.46 without parameters and holds
+    the 1952 bytes of the ML-DSA-65 key, then the uncompressed P-384 point.
+- **`kid`** is the lowercase hex SHA-256 of the SO key's SubjectPublicKeyInfo
+  (SPKI).
+- **`typ`** is `xkey-policy+jws`. It keeps a token the same key signed for
+  another purpose from passing as a policy.
+- **Payload.** The shared `policy:` block as JSON, plus `policy_serial` (a
+  monotonic integer, distinct from the schema `policy_version`), `org_id`,
+  `not_before`, `expires` and the `phone_*` fields below. The phone requires
   `policy_version`, `policy_serial`, `org_id`, `not_before` and `expires`; the
   two times are RFC 3339 UTC, and `expires` is after `not_before`.
   `organization_name` and `next_so_key_spki` are optional.
-- The signature covers the RFC 8785 canonical JSON of the payload. The phone
-  makes the canonical form itself, so the payload in the file may be laid out
-  freely.
-- `alg` is ES256: ECDSA P-256 with SHA-256. `sig` is the unpadded base64url of
-  the 64-byte `r || s`. The SO key may be held on a hardware security key, in a
-  phone's StrongBox or on the key server.
-- `kid` is the hex SHA-256 of the SO key's SubjectPublicKeyInfo (SPKI).
-- A policy file is at most 65536 bytes of UTF-8.
-- The phone parses and verifies the envelope with `PolicyEnvelope`,
-  `PolicyPayload`, `CanonicalJson` and `PolicySignature` (`policy/`) and
-  `PolicyEnvelopeVerifier` (`enterprise/`).
+- **Signature.** Over the ASCII bytes of the first two segments with the dot
+  between them, exactly as delivered. For `ES256` it is the 64-byte `r || s`.
+  For `ML-DSA-65-ES384` it is the 3309 bytes of the ML-DSA-65 signature, then
+  the ECDSA signature in DER form, and it verifies only when both parts do. The
+  segment is then about 4550 characters long, against 86 for `ES256`, so the
+  file does not fit in one QR code and takes a set of them. The payload needs no canonical form: it may
+  be laid out freely, and a changed layout is a changed file with another
+  signature. A P-256 SO key may be held on a hardware security key, in a phone's
+  StrongBox or on the key server.
+- **Size.** At most 65536 bytes. One LF or CR LF at the very end is not part of
+  the file; any other white space makes it no policy file.
+- **Name.** The media type is `application/xkey-policy+jws` and the file name
+  ends in `.xkey-policy`.
+- The phone reads the file with `PolicyFile`, `PolicySignature`, `StrictJson`
+  (a strict JSON reader) and `PolicyPayload` (`policy/`), and
+  `PolicyFileVerifier` (`enterprise/`) makes the checks in order.
 - The commands `xkey policy sign` and `xkey policy import` are desktop work.
+
+The phone reads no other format. A JSON object with the members `payload`,
+`alg`, `kid` and `sig`, the format before this one, is refused `BAD_FORMAT` on
+every route, and nothing converts it.
 
 ## Pinning, downgrade and removal
 
@@ -111,27 +139,46 @@ wizard run per machine.
   present, is used instead and beats trust-on-first-use.
 - **Monotonic serial.** Every later policy must verify under the pinned key
   and carry a `policy_serial` greater than the stored one. A lower or equal
-  serial is refused, so an old policy can never be replayed. When the
-  exact bytes already in force arrive by managed configuration or desktop push
-  they are reported as unchanged and are not stored again; a user import of
-  them is refused `LOW_SERIAL`.
+  serial is refused, so an old policy can never be replayed. When the file
+  already in force arrives again by managed configuration or desktop push, with
+  or without its line break, it is reported as unchanged and is not stored
+  again; a user import of it is refused `LOW_SERIAL`.
+- **Organization.** The `org_id` of the stored policy is bound together with the
+  pin. Every later policy must carry the same `org_id`, compared as exact
+  characters, or it is refused `WRONG_ORG`; so a policy the same SO key signed
+  for another organization does not apply. A policy that rotates the key must
+  carry it too. Two cases are not checked: the first import, and a managed
+  configuration that replaces the pinned key. The `org_id` of that policy is then
+  the one checked. It is read from the stored policy; the record has no field of
+  its own for it.
 - **Validity.** A policy is refused before `not_before` and from `expires` on.
   A policy already applied stays in force after it expires.
 - **Key rotation.** A policy signed by the current SO key may name the next
-  one in `next_so_key_spki` (unpadded base64url of a P-256 SPKI); the phone
-  then moves its pin to it. The only other way to move the pin is a managed
-  configuration whose `so_key_pin` names another key and whose `so_key` brings
-  that key, with a policy signed by it.
+  one in `next_so_key_spki` (unpadded base64url of the SPKI of a P-256 or a
+  composite key); the phone then moves its pin to it. An organization moves from
+  a P-256 key to a composite key in this way. The only other way to move the pin
+  is a managed configuration whose `so_key_pin` names another key and whose
+  `so_key` brings that key, with a policy signed by it.
 - **Storage.** The pin, the serial and the applied policy live in the
   app-private file `enterprise_policy.bin`, sealed with AES-256-GCM under an
   Android Keystore key. The file is separate from the app lock's seal, so the
-  policy is in force while the app is sealed. The store reads a stored record
-  itself, and only from this file: it takes the `payload` of the stored policy
-  file and does not check the signature again, because the signature was
-  checked when the policy was accepted and the seal protects the record since.
+  policy is in force while the app is sealed. The record keeps the signed file
+  as it was delivered, without the line break at its end. When the store loads
+  it, it reads the file's form and its payload and does not check the signature
+  again: the signature was checked when the policy was accepted, the seal
+  protects the record since, and after a key rotation the pin is the next key,
+  not the one that signed the file. A key of at most 4096 bytes fits in the
+  record; a composite key has 2070, a P-256 key 91.
+- **Class of the signature.** The import preview and the Settings card show it,
+  "classical" or "hybrid". The preview takes it from the key that signed the
+  file: a P-256 key signs classical, a composite key hybrid. The card takes it
+  from the `alg` of the stored file, which the import checked against that key,
+  because the pin may be the next key; the record has no field of its own for
+  it. A stored file whose `alg` names no known class counts as unreadable.
 - **Unreadable store.** A stored policy that cannot be read counts as in force
   with the strictest values, not as absent. New policies are refused
-  `STORE_UNREADABLE`.
+  `STORE_UNREADABLE`. This includes a record that holds a file in the format
+  before the JWS: only clearing the app's data ends that state.
 - **Removal.** Only by wiping the app (clear data or uninstall), which also
   destroys every Keystore key the app holds. A user cannot drop to personal
   mode and keep the keys, which is stronger than the desktop, where deleting
@@ -139,15 +186,31 @@ wizard run per machine.
 - **Audit.** Every apply, key rotation, pin replacement and refused policy is
   an [audit-log](../audit-log/architecture.md) event.
 
+The verifier makes its checks in this order and stops at the first that fails:
+
+1. The form of the file, the header and `typ`: `BAD_FORMAT`.
+2. The key to check with, from `so_key_pin`, the stored pin and the key the
+   carrier brings, never from the file: `NO_KEY` or `PIN_MISMATCH`.
+3. `alg`: `BAD_ALG`.
+4. `kid`: `WRONG_KEY`.
+5. The signature: `BAD_SIGNATURE`.
+6. The payload, which is read as JSON only now: `BAD_FORMAT`.
+7. `org_id` against the stored policy's: `WRONG_ORG`.
+8. The serial, then the two times: `LOW_SERIAL`, `NOT_YET_VALID`, `EXPIRED`.
+
+A payload with the member `policy_signature_class` is refused `BAD_FORMAT`: the
+phone cannot enforce it yet and does not drop it silently.
+
 A refusal has one reason (`RefusalReason`):
 
 | Reason | Meaning |
 |---|---|
-| `BAD_FORMAT` | Not a policy file, or a payload the phone cannot read |
-| `BAD_ALG` | `alg` is not `ES256` |
-| `BAD_SIGNATURE` | The signature does not verify |
+| `BAD_FORMAT` | Not a policy file, or a payload the phone cannot read or enforce |
+| `BAD_ALG` | `alg` is not the algorithm of the key to check with |
+| `BAD_SIGNATURE` | The signature, or one part of a composite signature, does not verify |
 | `WRONG_KEY` | `kid` does not name the trusted key |
 | `NO_KEY` | No key is pinned and none was brought |
+| `WRONG_ORG` | `org_id` is not the stored policy's, and no managed configuration replaced the key |
 | `LOW_SERIAL` | The serial is not above the stored one |
 | `NOT_YET_VALID`, `EXPIRED` | Outside `not_before` to `expires` |
 | `PIN_MISMATCH` | The key does not match `so_key_pin`, or `so_key_pin` is malformed |
@@ -157,12 +220,25 @@ A refusal has one reason (`RefusalReason`):
 
 | Route | Carrier | Notes |
 |---|---|---|
-| Managed configuration | `RestrictionsManager` string keys `so_policy`, optional `so_key_pin` (64 hex characters) and optional `so_key` (the SO key's SPKI DER in standard base64), declared in `app/src/main/res/xml/app_restrictions.xml` | Read at start and on every change. The same values are handled once. After `NOT_YET_VALID`, `EXPIRED`, `STORE_UNREADABLE` or `STORE_WRITE_FAILED` they are not remembered, so the next read tries them again and audits another refusal if it fails. `so_key` is needed for the first import. Removing `so_policy` clears nothing. Needs an EMM whose device policy controller is the device or profile owner; the app enrols nothing itself. Absent on unmanaged phones |
-| User import | A file from the Share sheet or from "Import policy file" in Settings, or a QR code from "Scan policy QR" | Shows the organization, serial and signing key, and applies on confirmation. Brings no key, so it works on a phone that already has a pinned SO key and is refused `NO_KEY` on any other. Verifiable offline |
+| Managed configuration | `RestrictionsManager` string keys `so_policy`, optional `so_key_pin` (64 hex characters) and optional `so_key` (the SO key's SPKI DER in standard base64, at most 4096 bytes before the encoding), declared in `app/src/main/res/xml/app_restrictions.xml` | Read at start and on every change. The same values are handled once. After `NOT_YET_VALID`, `EXPIRED`, `STORE_UNREADABLE` or `STORE_WRITE_FAILED` they are not remembered, so the next read tries them again and audits another refusal if it fails. `so_key` is needed for the first import. Removing `so_policy` clears nothing. Needs an EMM whose device policy controller is the device or profile owner; the app enrols nothing itself. Absent on unmanaged phones |
+| User import | A file opened or shared to the app or chosen with "Import policy file" in Settings, or QR codes from "Scan policy QR". One code carries at most 2953 characters; a longer file, as every file with a composite signature is, takes a structured-append set of at most 16 codes | Shows the organization, serial, signing key and class of the signature, and applies on confirmation. Brings no key, so it works on a phone that already has a pinned SO key and is refused `NO_KEY` on any other. Verifiable offline |
 | Desktop push | `local.setPolicy` over the paired Noise session | Convenient for desktop-led fleets; the desktop is not a trust root, it only forwards the signed file |
 
-All three hand the same bytes to one verifier (E3). A route that delivers an
+All three hand the same bytes to one verifier (E3), and no route trims them. What
+is not a policy file by its form is refused `BAD_FORMAT` and audited once without
+a call of the store; the QR scanner does not accept it at all. A route that delivers an
 unsigned or wrongly signed policy changes nothing.
+
+A set of QR codes is the structured append of ISO/IEC 18004: each code carries its
+position, the count and the parity byte of the whole file. `qr.PolicyQrSet`
+collects the codes in any order for the policy scanner; the other scanners do not
+use it. A code of another count or parity is refused and the set stays. The parts
+are joined only when all are read, and the joined bytes are checked against the
+parity; a wrong one drops the set. Only then does the file go to the filter that
+also reads a single code, and on to the import screen. The parity byte finds a mix
+of codes, not an attack: the signature is checked on the joined file as on any
+other. The set lives in the memory of the scanner screen and is neither saved nor
+logged.
 
 `local.setPolicy` takes `envelope` (the file as a string) and an optional
 `soKeySpki` (the SO key's SPKI DER in standard base64), which counts only while
@@ -254,11 +330,47 @@ each repository. The phone has the fixture and its test,
 [go-xkey issue 40](https://github.com/automate-the-things/go-xkey/issues/40).
 
 The fixture is `app/src/test/resources/enterprise-policy/golden-policy.json`:
-the canonical JSON (RFC 8785) of a payload that sets every phone and shared
-field, plus desktop-only and unknown fields. Its SHA-256 is in
+a payload that sets every phone and shared field, plus desktop-only and unknown
+fields. It is a payload alone, without header and signature. It is laid out as
+RFC 8785 canonical JSON, which the signature does not need. Its SHA-256 is in
 `golden-policy.json.sha256` next to it. The desktop repository is to hold the
 same bytes and assert the same hash, so a fixture change lands in both
 repositories with the new hash.
+
+The signed form has a test vector of its own beside the fixture,
+`app/src/test/resources/enterprise-policy/jws-vector/`:
+
+- `accepted.jws`: the fixture's payload without `next_so_key_spki`, whose value
+  there is not a key, signed ES256. It is applied.
+- `accepted-composite.jws`: the same payload signed ML-DSA-65-ES384. It is
+  applied.
+- `refused-*.jws`: a changed header, a changed payload, another `typ`, another
+  `alg` and a fourth header parameter; and the composite file with its ECDSA
+  part altered and with its ML-DSA part altered.
+- `refused-envelope.json`: the policy in a JSON envelope, which is not a policy
+  file.
+- `so-key.spki.hex`, `composite-so-key.spki.hex` and
+  `envelope-so-key.spki.hex`: the public keys, as the hex of the
+  SubjectPublicKeyInfo. The private keys were never written to a file.
+- `cases.json`: for each policy file its key, the time to verify at and the
+  outcome, `APPLIED` or the reason of the refusal.
+- `SHA256SUMS`: the SHA-256 of every other file.
+
+`PolicyVectorTest` hands each file to the intake and the store and expects the
+listed outcome. It also pins the SHA-256 of `SHA256SUMS`. The desktop's tests
+are to read a byte-for-byte copy and pin the same value, so both sides accept
+and refuse the same files; that is desktop work in the same go-xkey issue 40.
+
+`PolicyVectorWriter` writes the vector. `PolicyVectorTest` runs it into a
+temporary directory each time, and into the committed one only when
+`XKEY_POLICY_VECTOR_DIR` names it; the command is in the comment on that test.
+Each run makes new keys, so all the files and the pinned hash change together,
+in both repositories.
+
+`qr-set/`, beside `jws-vector/`, holds `accepted-composite.jws` as the images of
+four QR codes. `PolicyQrSetImageWriter` writes them, and `PolicyQrImportTest` runs
+it in the same way, with `XKEY_POLICY_QR_SET_DIR`. When the vector is written
+again, the images must be too: a test compares them with the file.
 
 ## Transport defaults
 
@@ -332,11 +444,11 @@ procedure and the results table for U2 are in
 
 | Component | Role |
 |---|---|
-| `PolicyEnvelopeVerifier` | Checks the format, `alg`, `kid`, the ES256 signature over the canonical payload, the trusted key, the serial, `not_before` and `expires` |
+| `PolicyFileVerifier` | Checks the form, the trusted key, `alg`, `kid`, the signature over the bytes as delivered, the payload, the serial, `not_before` and `expires`, in this order |
 | `EnterprisePolicyStore` | Holds the pin, serial and applied policy under a Keystore key; exposes the effective policy as a flow (`None`, `Unreadable` or `Applied`) |
 | `PolicyIntake` | The one path from every carrier to the store; refuses what is not a policy file |
 | `ManagedConfigPolicySource`, `ManagedConfigWatcher` | The managed configuration carrier |
-| `PolicyImportActivity`, `EnterprisePolicySection.kt` | The user import carrier: preview and confirmation, and the Settings card |
+| `PolicyImportActivity`, `EnterprisePolicySection.kt` | The user import carrier: preview and confirmation, and the Settings card; both show the class of the signature |
 | `DesktopPushPolicySource` | The desktop push carrier; implements `PolicySource` and records the pushing desktop in the audit entry |
 | Settings enforcement | Each settings repository reads the effective policy and refuses writes to a locked field |
 | `EnterprisePolicyGate` | The locks on key creation, sharing, export, store sync and desktop backup |
@@ -345,7 +457,8 @@ procedure and the results table for U2 are in
 
 The components are in
 `app/src/main/kotlin/com/automatethethings/xkey/enterprise/`, except the two
-import screens, which are in `ui/`. The payload parser is in `policy/`.
+import screens, which are in `ui/`. The readers of the signed file and of its
+payload are in `policy/`.
 
 ## Testing
 
@@ -359,5 +472,10 @@ import screens, which are in `ui/`. The payload parser is in `policy/`.
   and audited once.
 - Device tests use user import (`PolicyImportFlowTest`) and desktop push
   (`TcpSetPolicyTest`), with a throwaway SO test key.
-- Envelope tests cover a good signature, a wrong key, a tampered payload, a
-  lower serial, an expired policy and a key rotation.
+- The verifier's tests cover the order of the checks, a good signature, a wrong
+  key, a changed payload, a lower serial, an expired policy, a key rotation and
+  the refusal of the format before the JWS. `PolicyQrSizeTest` covers the largest
+  file one QR code carries. `PolicyQrSetTest` covers the rules of a set of codes,
+  and `PolicyQrImportTest` takes a composite-signed file from the images of its
+  codes to the applied policy. No gate proves that a real camera reads a dense
+  code: these tests decode drawn frames.

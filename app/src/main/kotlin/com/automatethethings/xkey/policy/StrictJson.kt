@@ -23,54 +23,26 @@ data class JsonBool(val value: Boolean) : JsonValue
 data object JsonNull : JsonValue
 
 /**
- * The JSON form of a signed policy.
+ * The JSON of a signed policy file: its header and its payload.
  *
  * [parse] is a strict reader: it accepts only well-formed UTF-8 JSON whose
  * numbers are integers in the signed 64-bit range, and refuses `-0`,
  * duplicate member names, lone surrogates, trailing data, nesting deeper than
  * [MAX_DEPTH] and input over [MAX_INPUT_BYTES].
- *
- * [encode] writes the canonical form of RFC 8785 (JSON Canonicalization
- * Scheme): object members sorted by the UTF-16 code units of their names, no
- * whitespace, integers in plain decimal and strings with the minimal escapes.
- * The signature of a policy covers these bytes.
  */
-object CanonicalJson {
+object StrictJson {
     /** The largest accepted input, in bytes. */
     const val MAX_INPUT_BYTES = 65536
 
     /** The deepest accepted nesting of arrays and objects; the outermost one is depth 1. */
     const val MAX_DEPTH = 32
 
-    private val HEX = "0123456789abcdef".toCharArray()
-
     /** Reads [bytes] as one JSON value, or throws [PolicyFormatException]. */
-    fun parse(bytes: ByteArray): JsonValue = read(bytes, negativeZeroIsZero = false)
-
-    /**
-     * Reads [bytes] as [parse] does, except that `-0` is 0. It is only for the
-     * policy store's own sealed record: the app has accepted policies with
-     * `-0` and stored their bytes as they came, and such a record must stay
-     * readable. It is no way in for a delivered file, which [parse] reads.
-     */
-    internal fun parseStoredRecord(bytes: ByteArray): JsonValue = read(bytes, negativeZeroIsZero = true)
-
-    private fun read(bytes: ByteArray, negativeZeroIsZero: Boolean): JsonValue {
+    fun parse(bytes: ByteArray): JsonValue {
         if (bytes.size > MAX_INPUT_BYTES) {
             throw PolicyFormatException("JSON input is ${bytes.size} bytes, over the limit of $MAX_INPUT_BYTES")
         }
-        return Reader(decodeUtf8(bytes), negativeZeroIsZero).readDocument()
-    }
-
-    /**
-     * Writes [value] in RFC 8785 form as UTF-8. Throws [PolicyFormatException]
-     * for a string holding a lone surrogate, which has no UTF-8 form, or for
-     * nesting deeper than [MAX_DEPTH], which [parse] would refuse.
-     */
-    fun encode(value: JsonValue): ByteArray {
-        val out = StringBuilder()
-        write(value, out, 0)
-        return out.toString().toByteArray(StandardCharsets.UTF_8)
+        return Reader(decodeUtf8(bytes)).readDocument()
     }
 
     private fun decodeUtf8(bytes: ByteArray): String {
@@ -86,70 +58,8 @@ object CanonicalJson {
         }
     }
 
-    private fun write(value: JsonValue, out: StringBuilder, depth: Int) {
-        when (value) {
-            is JsonObject -> {
-                checkDepth(depth + 1)
-                out.append('{')
-                // String.compareTo orders by UTF-16 code units, as RFC 8785 requires.
-                value.members.keys.sorted().forEachIndexed { index, key ->
-                    if (index > 0) out.append(',')
-                    writeString(key, out)
-                    out.append(':')
-                    write(value.members.getValue(key), out, depth + 1)
-                }
-                out.append('}')
-            }
-            is JsonArray -> {
-                checkDepth(depth + 1)
-                out.append('[')
-                value.elements.forEachIndexed { index, element ->
-                    if (index > 0) out.append(',')
-                    write(element, out, depth + 1)
-                }
-                out.append(']')
-            }
-            is JsonString -> writeString(value.value, out)
-            is JsonInteger -> out.append(value.value)
-            is JsonBool -> out.append(if (value.value) "true" else "false")
-            JsonNull -> out.append("null")
-        }
-    }
-
-    private fun checkDepth(depth: Int) {
-        if (depth > MAX_DEPTH) throw PolicyFormatException("JSON nesting is deeper than $MAX_DEPTH")
-    }
-
-    private fun writeString(s: String, out: StringBuilder) {
-        out.append('"')
-        var i = 0
-        while (i < s.length) {
-            when (val c = s[i]) {
-                '"' -> out.append("\\\"")
-                '\\' -> out.append("\\\\")
-                '\b' -> out.append("\\b")
-                '\u000C' -> out.append("\\f")
-                '\n' -> out.append("\\n")
-                '\r' -> out.append("\\r")
-                '\t' -> out.append("\\t")
-                in '\u0000'..'\u001F' -> out.append("\\u00").append(HEX[c.code shr 4]).append(HEX[c.code and 0xF])
-                in '\uD800'..'\uDBFF' -> {
-                    if (i + 1 >= s.length || !s[i + 1].isLowSurrogate()) {
-                        throw PolicyFormatException("JSON string holds a lone surrogate at index $i")
-                    }
-                    out.append(c).append(s[i + 1])
-                    i++
-                }
-                in '\uDC00'..'\uDFFF' -> throw PolicyFormatException("JSON string holds a lone surrogate at index $i")
-                else -> out.append(c)
-            }
-            i++
-        }
-        out.append('"')
-    }
-
     /** A recursive-descent reader over decoded text. Recursion is bounded by [MAX_DEPTH]. */
-    private class Reader(private val text: String, private val negativeZeroIsZero: Boolean) {
+    private class Reader(private val text: String) {
         private var pos = 0
 
         fun readDocument(): JsonValue {
@@ -319,7 +229,7 @@ object CanonicalJson {
             val value = text.substring(start, pos).toLongOrNull()
                 ?: fail("integer outside the signed 64-bit range", start)
             // RFC 8785 erratum 7920: "-0" is an error, not another spelling of 0.
-            if (value == 0L && text[start] == '-' && !negativeZeroIsZero) fail("negative zero", start)
+            if (value == 0L && text[start] == '-') fail("negative zero", start)
             return JsonInteger(value)
         }
 

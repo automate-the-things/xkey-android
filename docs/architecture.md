@@ -150,7 +150,7 @@ Every activity below is in `ui/` unless a package is given, and is declared in
 | `XmpMetadataHelper` | Reads and writes `ContentAuthenticityData` in the EXIF user comment of a JPEG, a `.xkeysig` sidecar file for other files, or app-private storage when the media cannot be written |
 | `SignatureFormat` | `ContentAuthenticityData` and `SignatureEntry` data model with JSON serialization |
 | `QrCodeGenerator` | QR code bitmap generation via ZXing |
-| `QrCodeScannerHelper` | QR scanning via ML Kit + CameraX |
+| `QrCodeScannerHelper` | QR scanning: camera frames from CameraX, decoded with ZXing |
 
 ## Packages
 
@@ -166,14 +166,14 @@ com.automatethethings.xkey
   /ca             AndroidCA, CertificateEntity, CertificateDao, CertificateProfile, DeviceIdentity, SSHCertificateAuthority
   /credential     XKeyCredentialService, handler/CreateCredentialHandler, handler/GetCredentialHandler
   /crypto         KeystoreManager, KeystoreCapabilities, FileEncryptor, BiometricHelper, CborEncoder, DeviceAttestationKey, UserVerificationKey, SoftwareKeyStore
-  /enterprise     EnterprisePolicyStore, EnterprisePolicyGate, PolicyEnvelopeVerifier
+  /enterprise     EnterprisePolicyStore, EnterprisePolicyGate, PolicyFileVerifier
   /lock           AppLock, AppLockGate, AppLockTileService, AppSealState
   /media          MediaSigningService, MediaHasher, XmpMetadataHelper, SignatureFormat
   /oath           OATH credentials and codes
   /password       Password vault
   /pin            SO PIN and User PIN
   /piv            PIV slots
-  /policy         PolicyEnvelope, PolicyPayload, PolicySignature, CanonicalJson
+  /policy         PolicyFile, PolicyPayload, PolicySignature, StrictJson
   /protocol       RequestHandler (Handler.kt), Messages, AttestationHelper
   /qr             QrCodeGenerator, QrCodeScannerHelper
   /remote         RemoteKeyClient, BidirectionalMessageRouter, RemoteShareClient, RemoteSyncClient

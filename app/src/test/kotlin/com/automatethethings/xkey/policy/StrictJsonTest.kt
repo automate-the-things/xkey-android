@@ -1,28 +1,24 @@
 package com.automatethethings.xkey.policy
 
-import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
 import org.junit.Test
 
-class CanonicalJsonTest {
+class StrictJsonTest {
 
-    private fun parse(text: String): JsonValue = CanonicalJson.parse(text.toByteArray(Charsets.UTF_8))
-
-    private fun canonical(text: String): String = String(CanonicalJson.encode(parse(text)), Charsets.UTF_8)
+    private fun parse(text: String): JsonValue = StrictJson.parse(text.toByteArray(Charsets.UTF_8))
 
     private fun bytesOf(vararg values: Int): ByteArray = ByteArray(values.size) { values[it].toByte() }
 
     private fun assertRejected(bytes: ByteArray) {
-        assertThrows(PolicyFormatException::class.java) { CanonicalJson.parse(bytes) }
+        assertThrows(PolicyFormatException::class.java) { StrictJson.parse(bytes) }
     }
 
     private fun assertRejected(text: String) = assertRejected(text.toByteArray(Charsets.UTF_8))
 
     @Test
-    fun sortsMembersByUtf16CodeUnits() {
-        // The key set of RFC 8785 section 3.2.3. In code point order U+FB33
-        // would come before U+1F600; in UTF-16 code units 0xD83D < 0xFB33.
+    fun readsMemberNamesInTheirInputOrder() {
+        // The key set of RFC 8785 section 3.2.3, as escapes and as raw characters.
         val members = linkedMapOf<String, JsonValue>(
             "\u20ac" to JsonString("Euro Sign"),
             "\r" to JsonString("Carriage Return"),
@@ -32,36 +28,43 @@ class CanonicalJsonTest {
             "\u0080" to JsonString("Control"),
             "\u00f6" to JsonString("Latin Small Letter O With Diaeresis"),
         )
-        val expected = "{\"\\r\":\"Carriage Return\",\"1\":\"One\",\"\u0080\":\"Control\"," +
-            "\"\u00f6\":\"Latin Small Letter O With Diaeresis\",\"\u20ac\":\"Euro Sign\"," +
-            "\"\ud83d\ude00\":\"Emoji: Grinning Face\",\"\ufb33\":\"Hebrew Letter Dalet With Dagesh\"}"
-
-        val encoded = CanonicalJson.encode(JsonObject(members))
-
-        assertArrayEquals(expected.toByteArray(Charsets.UTF_8), encoded)
-        val escapedInput = "{\"\\u20ac\":\"Euro Sign\",\"\\r\":\"Carriage Return\"," +
+        val escaped = "{\"\\u20ac\":\"Euro Sign\",\"\\r\":\"Carriage Return\"," +
             "\"\\ufb33\":\"Hebrew Letter Dalet With Dagesh\",\"1\":\"One\"," +
             "\"\\ud83d\\ude00\":\"Emoji: Grinning Face\",\"\\u0080\":\"Control\"," +
             "\"\\u00f6\":\"Latin Small Letter O With Diaeresis\"}"
-        assertEquals(expected, canonical(escapedInput))
+        val raw = "{\"\u20ac\":\"Euro Sign\",\"\\r\":\"Carriage Return\"," +
+            "\"\ufb33\":\"Hebrew Letter Dalet With Dagesh\",\"1\":\"One\"," +
+            "\"\ud83d\ude00\":\"Emoji: Grinning Face\",\"\u0080\":\"Control\"," +
+            "\"\u00f6\":\"Latin Small Letter O With Diaeresis\"}"
+
+        for (text in listOf(escaped, raw)) {
+            val read = parse(text) as JsonObject
+            assertEquals(JsonObject(members), read)
+            assertEquals(members.keys.toList(), read.members.keys.toList())
+        }
     }
 
     @Test
-    fun encodesStringsWithMinimalEscapes() {
+    fun readsEveryEscapeAndRawCharacters() {
         val value = "\u0000\u0001\b\t\n\u000b\u000c\r\u001a\u001f \"\\/\u007f\u00e9\u20ac\ud83d\ude00"
-        val expected = "\"\\u0000\\u0001\\b\\t\\n\\u000b\\f\\r\\u001a\\u001f \\\"\\\\/\u007f\u00e9\u20ac\ud83d\ude00\""
+        val short = "\"\\u0000\\u0001\\b\\t\\n\\u000b\\f\\r\\u001a\\u001f \\\"\\\\/\u007f\u00e9\u20ac\ud83d\ude00\""
+        val long = "\"" + value.map { "\\u%04X".format(it.code) }.joinToString("") + "\""
 
-        assertArrayEquals(expected.toByteArray(Charsets.UTF_8), CanonicalJson.encode(JsonString(value)))
-        // Escapes the encoder does not use are read and rewritten minimally.
-        assertEquals("\"\u00e9/A\\n\"", canonical("\"\\u00E9\\/\\u0041\\u000A\""))
-        assertEquals(JsonString(value), CanonicalJson.parse(CanonicalJson.encode(JsonString(value))))
+        assertEquals(JsonString(value), parse(short))
+        assertEquals(JsonString(value), parse(long))
+        assertEquals(JsonString("\u00e9/A\n"), parse("\"\\u00E9\\/\\u0041\\u000A\""))
     }
 
     @Test
-    fun encodesIntegersInPlainDecimal() {
-        assertEquals("[0,-1,1234567890,9223372036854775807,-9223372036854775808]",
-            canonical("[0, -1, 1234567890, 9223372036854775807, -9223372036854775808]"))
-        assertEquals("[true,false,null,[],{}]", canonical(" [ true , false , null , [ ] , { } ] "))
+    fun readsIntegersLiteralsAndEmptyValues() {
+        assertEquals(
+            JsonArray(listOf(0L, -1L, 1234567890L, Long.MAX_VALUE, Long.MIN_VALUE).map { JsonInteger(it) }),
+            parse("[0, -1, 1234567890, 9223372036854775807, -9223372036854775808]"),
+        )
+        assertEquals(
+            JsonArray(listOf(JsonBool(true), JsonBool(false), JsonNull, JsonArray(emptyList()), JsonObject(emptyMap()))),
+            parse(" [ true , false , null , [ ] , { } ] "),
+        )
     }
 
     /** RFC 8785 erratum 7920: `-0` is an error, not another spelling of `0`. */
@@ -73,6 +76,7 @@ class CanonicalJsonTest {
         assertRejected("[-0,1]")
         assertRejected("""{"a":-0}""")
         assertRejected("""{"a":{"b":[-0]}}""")
+        for (text in listOf("-00", "-01", "-0.0", "-0e1", "[-0,]", "-0 1", """{"a":-0,"a":0}""")) assertRejected(text)
         val error = assertThrows(PolicyFormatException::class.java) { parse("[1,-0]") }
         assertEquals("negative zero at character 3", error.message)
 
@@ -82,24 +86,7 @@ class CanonicalJsonTest {
     }
 
     @Test
-    fun readsNegativeZeroAsZeroOnlyInAStoredRecord() {
-        fun stored(text: String) = CanonicalJson.parseStoredRecord(text.toByteArray(Charsets.UTF_8))
-
-        assertEquals(JsonInteger(0), stored("-0"))
-        assertEquals(parse("""{"a":{"b":[0,-1]}}"""), stored("""{"a":{"b":[-0,-1]}}"""))
-        // Everything else is as strict as in parse.
-        val refused = listOf("-", "-00", "-01", "-0.0", "-0e1", "[-0,]", "-0 1", """{"a":-0,"a":0}""", "\"\\ud83d\"", "")
-        for (text in refused) {
-            assertRejected(text)
-            assertThrows(text, PolicyFormatException::class.java) { stored(text) }
-        }
-        assertThrows(PolicyFormatException::class.java) {
-            CanonicalJson.parseStoredRecord(ByteArray(CanonicalJson.MAX_INPUT_BYTES + 1) { ' '.code.toByte() })
-        }
-    }
-
-    @Test
-    fun roundTripIsIdempotent() {
+    fun readsNestedValuesInAnyLayout() {
         val pretty = """
             {
               "policy_serial": 42,
@@ -119,18 +106,35 @@ class CanonicalJsonTest {
               "phone_require_strongbox": true
             }
         """.replace("\n", "\r\n")
-        val expected = """{"expires":1798761600,"not_before":1767225600,"org_id":"example.org",""" +
+        val compact = """{"expires":1798761600,"not_before":1767225600,"org_id":"example.org",""" +
             """"phone_require_strongbox":true,"policy":{"allow_backup":false,""" +
             """"allowed_transports":["usb","nfc","ble"],"limit":9223372036854775807,""" +
             """"min_pin_length":8,"note":"café / \"quoted\"","offset":-9223372036854775808,""" +
             """"require_pin":true,"unset":null},"policy_serial":42}"""
+        val expected = JsonObject(
+            mapOf(
+                "policy_serial" to JsonInteger(42),
+                "org_id" to JsonString("example.org"),
+                "not_before" to JsonInteger(1767225600),
+                "expires" to JsonInteger(1798761600),
+                "policy" to JsonObject(
+                    mapOf(
+                        "require_pin" to JsonBool(true),
+                        "allowed_transports" to JsonArray(listOf("usb", "nfc", "ble").map { JsonString(it) }),
+                        "min_pin_length" to JsonInteger(8),
+                        "note" to JsonString("caf\u00e9 / \"quoted\""),
+                        "unset" to JsonNull,
+                        "allow_backup" to JsonBool(false),
+                        "offset" to JsonInteger(Long.MIN_VALUE),
+                        "limit" to JsonInteger(Long.MAX_VALUE),
+                    ),
+                ),
+                "phone_require_strongbox" to JsonBool(true),
+            ),
+        )
 
-        val once = CanonicalJson.encode(parse(pretty))
-        val twice = CanonicalJson.encode(CanonicalJson.parse(once))
-
-        assertEquals(expected, String(once, Charsets.UTF_8))
-        assertArrayEquals(once, twice)
-        assertEquals(parse(pretty), CanonicalJson.parse(once))
+        assertEquals(expected, parse(pretty))
+        assertEquals(expected, parse(compact))
     }
 
     @Test
@@ -229,15 +233,10 @@ class CanonicalJsonTest {
         assertRejected("\"\\uDE00\\uD83D\"")
         assertRejected("\"\\uD83D\\uD83D\"")
         assertRejected("""{"\uD800":1}""")
-        assertThrows(PolicyFormatException::class.java) { CanonicalJson.encode(JsonString("\ud800")) }
-        assertThrows(PolicyFormatException::class.java) { CanonicalJson.encode(JsonString("a\ude00")) }
-        assertThrows(PolicyFormatException::class.java) {
-            CanonicalJson.encode(JsonObject(mapOf("\ud83d" to JsonNull)))
-        }
 
         val grinning = JsonString("\ud83d\ude00")
         assertEquals(grinning, parse("\"\\uD83D\\uDE00\""))
-        assertEquals(grinning, CanonicalJson.parse(bytesOf(quote, 0xF0, 0x9F, 0x98, 0x80, quote)))
+        assertEquals(grinning, StrictJson.parse(bytesOf(quote, 0xF0, 0x9F, 0x98, 0x80, quote)))
     }
 
     @Test
@@ -247,10 +246,6 @@ class CanonicalJsonTest {
         assertRejected("[{\"a\":".repeat(16) + "[]" + "}]".repeat(16))
         // Far past the limit must fail on depth, not overflow the stack.
         assertRejected("[".repeat(60000))
-        // The encoder refuses a tree the reader would refuse.
-        var nested: JsonValue = JsonNull
-        repeat(33) { nested = JsonArray(listOf(nested)) }
-        assertThrows(PolicyFormatException::class.java) { CanonicalJson.encode(nested) }
     }
 
     @Test
@@ -260,7 +255,7 @@ class CanonicalJsonTest {
         // The size is checked before decoding: invalid UTF-8 past the limit
         // is still reported as oversized input.
         val oversized = ByteArray(65537) { 0xFF.toByte() }
-        val error = assertThrows(PolicyFormatException::class.java) { CanonicalJson.parse(oversized) }
+        val error = assertThrows(PolicyFormatException::class.java) { StrictJson.parse(oversized) }
         assertEquals(true, error.message!!.contains("65536"))
     }
 
