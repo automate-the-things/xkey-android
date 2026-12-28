@@ -59,6 +59,8 @@ import com.google.android.material.snackbar.Snackbar
 import com.automatethethings.xkey.R
 import com.automatethethings.xkey.bootstrap.BootstrapClient
 import com.automatethethings.xkey.ca.AndroidCA
+import com.automatethethings.xkey.ca.CertificateDao
+import com.automatethethings.xkey.ca.commonNameOf
 import com.automatethethings.xkey.settings.BootstrapMethod
 import com.automatethethings.xkey.settings.BootstrapSettingsRepository
 import com.automatethethings.xkey.storage.XKeyDatabase
@@ -66,10 +68,13 @@ import com.automatethethings.xkey.truststore.CABundleFetchException
 import com.automatethethings.xkey.truststore.TrustStoreRepository
 import com.automatethethings.xkey.truststore.TrustedCA
 import com.automatethethings.xkey.truststore.clearTrustStore
+import com.automatethethings.xkey.truststore.recordCertificateDeletion
 import com.automatethethings.xkey.truststore.removeTrustedCertificate
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.ByteArrayInputStream
 import java.io.IOException
 import java.security.cert.CertificateFactory
@@ -1645,7 +1650,7 @@ class TrustStoreActivity : AppCompatActivity() {
      * Confirms and deletes a certificate.
      */
     private fun confirmDelete(cert: TrustedCA) {
-        val displayName = extractCN(cert.subjectDN) ?: cert.subjectDN.take(40)
+        val displayName = commonNameOf(cert.subjectDN) ?: cert.subjectDN.take(40)
 
         MaterialAlertDialogBuilder(this)
             .setTitle(R.string.trust_store_delete_title)
@@ -1656,9 +1661,10 @@ class TrustStoreActivity : AppCompatActivity() {
                         trustStoreRepository,
                         cert.fingerprint,
                         deleteRow = {
-                            XKeyDatabase.getInstance(this@TrustStoreActivity)
-                                .certificateDao()
-                                .deleteByFingerprint(cert.fingerprint)
+                            deleteRowAudited(
+                                XKeyDatabase.getInstance(this@TrustStoreActivity).certificateDao(),
+                                cert.fingerprint
+                            )
                         },
                         showResult = { removed ->
                             if (removed) {
@@ -1724,7 +1730,7 @@ class TrustStoreActivity : AppCompatActivity() {
         var recordsLeft = false
         // Rows go only for the certificates the trust store removed.
         val result = clearTrustStore(trustStoreRepository) { fingerprint ->
-            if (!deletedRecord { certDao.deleteByFingerprint(fingerprint) }) recordsLeft = true
+            if (!deletedRecord { deleteRowAudited(certDao, fingerprint) }) recordsLeft = true
         }
         return buildList {
             if (!result.complete) {
@@ -1757,14 +1763,6 @@ class TrustStoreActivity : AppCompatActivity() {
             cert.label?.let { installIntent.putExtra(KeyChain.EXTRA_NAME, it) }
             systemCertInstallLauncher.launch(installIntent)
         }
-    }
-
-    /**
-     * Extracts the Common Name (CN) from a Distinguished Name string.
-     */
-    private fun extractCN(dn: String): String? {
-        val regex = "CN=([^,]+)".toRegex(RegexOption.IGNORE_CASE)
-        return regex.find(dn)?.groupValues?.getOrNull(1)?.trim()
     }
 }
 
@@ -1859,7 +1857,7 @@ private class TrustedCertificateAdapter(
             }
 
             // Extract CN or use label
-            val displayName = extractCN(cert.subjectDN) ?: cert.label ?: cert.subjectDN.take(40)
+            val displayName = commonNameOf(cert.subjectDN) ?: cert.label ?: cert.subjectDN.take(40)
 
             val titleText = TextView(context).apply {
                 text = displayName
@@ -1987,11 +1985,6 @@ private class TrustedCertificateAdapter(
                 true
             }
         }
-
-        private fun extractCN(dn: String): String? {
-            val regex = "CN=([^,]+)".toRegex(RegexOption.IGNORE_CASE)
-            return regex.find(dn)?.groupValues?.getOrNull(1)?.trim()
-        }
     }
 
     private object DiffCallback : DiffUtil.ItemCallback<TrustedCA>() {
@@ -2064,6 +2057,22 @@ internal suspend fun deleteTrustedCertificate(
         TrustedCertificateDelete.FAILED
     }
 }
+
+/**
+ * Deletes the database row of a certificate the trust store no longer holds
+ * and writes the audit entry of that deletion. A certificate without a row,
+ * one that was only imported, writes none. The lookup and the deletion are
+ * not cut short when the screen closes: the certificate is already removed.
+ */
+private suspend fun deleteRowAudited(certificateDao: CertificateDao, fingerprint: String) =
+    withContext(NonCancellable) {
+        val row = certificateDao.getByFingerprint(fingerprint) ?: return@withContext
+        recordCertificateDeletion(
+            row.serialNumber,
+            row.subjectDN,
+            deleteRow = { certificateDao.deleteByFingerprint(fingerprint) }
+        ) { deleteRow -> deleteRow() }
+    }
 
 /** Runs [deleteRow]; false when it failed, so the certificate's record is still there. */
 private suspend fun deletedRecord(deleteRow: suspend () -> Unit): Boolean =
