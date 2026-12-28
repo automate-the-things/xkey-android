@@ -961,11 +961,18 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
 
     /**
      * Starts the TCP pairing server (loopback :8444) for ADB-forwarded and
-     * emulator connections. Idempotent. Shares the [RequestHandler] and pairing
-     * protocol with the BLE and USB transports.
+     * emulator connections. Idempotent, except that a server that failed is
+     * replaced by a new one. Shares the [RequestHandler] and pairing protocol
+     * with the BLE and USB transports.
      */
     private fun startTcpHsmServer() {
-        if (tcpHsmServer != null) return
+        tcpHsmServer?.let { held ->
+            // Only an error says the server is gone: a new one reports Stopped
+            // until its loop has bound the port.
+            if (held.state.value !is com.automatethethings.xkey.tcp.TcpHsmState.Error) return
+            Log.w(TAG, "TCP HSM server failed earlier, replacing it")
+            tearDownTcpHsmServer()
+        }
         if (!usbDebuggingOn()) {
             Log.i(TAG, "USB debugging is off, TCP HSM server not started")
             return
@@ -990,12 +997,17 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
      * Stops the TCP pairing server if running.
      */
     private fun stopTcpHsmServer() {
+        tearDownTcpHsmServer()
+        refreshDesktopSession()
+    }
+
+    /** Stops and drops the held TCP pairing server with its router and state job. */
+    private fun tearDownTcpHsmServer() {
         tcpStateJob?.cancel()
         tcpStateJob = null
         tcpHsmServer?.stop()
         tcpHsmServer = null
         tcpMessageRouter = null
-        refreshDesktopSession()
     }
 
     /**
