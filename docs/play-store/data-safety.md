@@ -16,10 +16,10 @@ owner to decide; the questions are under [Before submitting](#before-submitting)
 
 | Question | Answer |
 |---|---|
-| Does your app collect or share any of the required user data types? | **Open: for the owner to decide**, because of the DNS lookup of a CA download (below). Nothing else leaves the phone except to the user's own paired computers and servers, and no SDK in the app sends data. Passwords (with user name, address and notes) and one-time-password secrets are copied to a paired computer when the user or that computer starts a sync. A paired computer can also read single passwords over USB, and the user can copy single one-time-password secrets to it. |
-| Is all of the user data collected by your app encrypted in transit? | The DNS lookup of a CA download is unencrypted by default. **Open: for the owner to decide** |
+| Does your app collect or share any of the required user data types? | **Open: for Google's help to settle**, only for the DNS lookup of a CA download (below). Nothing else leaves the phone except to the user's own paired computers and servers, and no SDK in the app sends data. Passwords (with user name, address and notes) and one-time-password secrets are copied to a paired computer when the user or that computer starts a sync. A paired computer can also read single passwords over USB, and the user can copy single one-time-password secrets to it. |
+| Is all of the user data collected by your app encrypted in transit? | **Yes**, from the first release that carries [#860](https://github.com/automate-the-things/xkey-android/issues/860): the DNS lookup of a CA download goes over TLS 1.3 by default |
 | Do you provide a way for users to request that their data is deleted? | **No**: the publisher holds no data, so there is nothing to delete on request. Data in the app's own storage is deleted with the app or by clearing its storage. Signatures written into photos, `.xkeysig` files beside other media, and files the user exported stay on the phone until the user deletes them (see the privacy policy) |
-| Data shared with third parties | **None** from an SDK. By default the DNS lookup of a CA download goes to Google Public DNS: **open: for the owner to decide** |
+| Data shared with third parties | **None** from an SDK. By default the DNS lookup of a CA download goes to Google Public DNS, encrypted: **open: for Google's help to settle** |
 
 ## DNS lookup of a CA download
 
@@ -95,7 +95,7 @@ SDK of its own.
 
 | Question | Answer |
 |---|---|
-| Data is encrypted in transit | Open: for the owner to decide. The DNS lookup of a CA download is unencrypted by default |
+| Data is encrypted in transit | **Yes**, from the first release that carries [#860](https://github.com/automate-the-things/xkey-android/issues/860): the DNS lookup of a CA download goes over TLS 1.3 by default |
 | Users can request that data be deleted | No: the publisher holds no data, so there is nothing to delete on request. Data in the app's own storage is deleted with the app or by clearing its storage. Signatures written into photos, `.xkeysig` files beside other media, and files the user exported stay on the phone until the user deletes them |
 | Committed to Play Families Policy | Not applicable (not for children) |
 | Independent security review | No (leave unchecked unless one is done) |
@@ -110,8 +110,11 @@ SDK of its own.
 
 Open: for the owner to decide:
 
-- Does the unencrypted DNS lookup of a CA download change the "encrypted in
-  transit", "collected" and "shared" answers?
+- Is the name of a server the user typed, sent with the phone's IP address to a
+  DNS server for a download the user starts, one of Play's data types, and does
+  Play's exemption for a transfer the user starts cover it under "shared"?
+- Does a setting with which the user can turn the encryption of that lookup off
+  change the "encrypted in transit" answer?
 - How does Play classify a sync to the user's own computer, and a download
   from a server the user chose?
 - Does Play accept the permissions it may ask about

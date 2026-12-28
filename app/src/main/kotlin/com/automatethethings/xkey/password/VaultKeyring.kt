@@ -14,7 +14,8 @@
  */
 package com.automatethethings.xkey.password
 
-import com.automatethethings.xkey.pin.PinHasher
+import com.automatethethings.xkey.pin.PasswordKeyParams
+import com.automatethethings.xkey.pin.UnknownDerivationException
 import java.io.File
 import java.io.IOException
 import java.nio.file.DirectoryIteratorException
@@ -61,7 +62,8 @@ class VaultFactorKey(
 /**
  * One enrolled factor of a desktop vault: the vault's data key wrapped under
  * the factor, and what unwrapping needs besides the factor's secret. [key] is
- * set for the key factors and for no other.
+ * set for the key factors and for no other. A passphrase factor, and no other,
+ * has the record of its [derivation], and its [salt] is the one in there.
  */
 class VaultFactorRecord internal constructor(
     val id: String,
@@ -69,9 +71,19 @@ class VaultFactorRecord internal constructor(
     val label: String?,
     val createdAt: Instant,
     val key: VaultFactorKey?,
-    internal val salt: ByteArray,
-    internal val wrappedDek: ByteArray
+    salt: ByteArray?,
+    internal val wrappedDek: ByteArray,
+    internal val derivation: PasswordKeyParams? = null
 ) {
+    init {
+        require((type == PasswordVaultCredential.FACTOR_PASSPHRASE) == (derivation != null)) {
+            "a passphrase factor and no other has a derivation"
+        }
+        require((salt == null) == (derivation != null)) { "a factor's salt is its own or its derivation's" }
+    }
+
+    internal val salt: ByteArray = salt ?: checkNotNull(derivation).salt
+
     internal fun toJson(): JSONObject = JSONObject().apply {
         put("id", id)
         put("type", type)
@@ -85,10 +97,7 @@ class VaultFactorRecord internal constructor(
             if (key.ref != null) put(VaultKeyRef.FIELD, key.ref.toJson())
             if (!key.certificateSubject.isNullOrEmpty()) put("certificate_subject", key.certificateSubject)
         }
-        put("salt", base64(salt))
-        if (type == PasswordVaultCredential.FACTOR_PASSPHRASE) {
-            for ((name, cost) in ARGON_COSTS) put(name, cost)
-        }
+        if (derivation != null) put(DERIVATION, JSONObject(derivation.text())) else put("salt", base64(salt))
         put("wrapped_dek", base64(wrappedDek))
     }
 
@@ -103,8 +112,7 @@ class VaultFactorRecord internal constructor(
         /** An RSA challenge is as long as the modulus, which the record does not hold. */
         private const val MIN_RSA_CHALLENGE_SIZE = VaultKeySeal.MIN_RSA_BITS / 8
 
-        /** The costs [PinHasher.derive] runs, the only ones a record may name. */
-        private val ARGON_COSTS = mapOf("argon_time" to 3, "argon_memory_kib" to 65536, "argon_threads" to 4)
+        private const val DERIVATION = "derivation"
 
         private val FACTOR_ID = Regex("[0-9a-f]{16}")
 
@@ -119,13 +127,10 @@ class VaultFactorRecord internal constructor(
             val type = json.requiredText("type")
             val key = when (type) {
                 in PasswordVaultCredential.KEY_FACTORS -> factorKey(json)
-                PasswordVaultCredential.FACTOR_PASSPHRASE -> {
-                    for ((name, cost) in ARGON_COSTS) if (json.opt(name) != cost) throw malformedField(name)
-                    null
-                }
-                PasswordVaultCredential.FACTOR_RECOVERY -> null
+                PasswordVaultCredential.FACTOR_PASSPHRASE, PasswordVaultCredential.FACTOR_RECOVERY -> null
                 else -> throw malformedField("type")
             }
+            val derived = type == PasswordVaultCredential.FACTOR_PASSPHRASE
             return VaultFactorRecord(
                 id = json.requiredText("id").also { if (!isFactorId(it)) throw malformedField("id") },
                 type = type,
@@ -136,9 +141,17 @@ class VaultFactorRecord internal constructor(
                     throw malformedField("created_at")
                 },
                 key = key,
-                salt = json.requiredBytes("salt", SALT_SIZE),
-                wrappedDek = json.requiredBytes("wrapped_dek", WRAPPED_DEK_SIZE)
+                salt = if (derived) null else json.requiredBytes("salt", SALT_SIZE),
+                wrappedDek = json.requiredBytes("wrapped_dek", WRAPPED_DEK_SIZE),
+                derivation = if (derived) derivationOf(json) else null
             )
+        }
+
+        /** The derivation of a passphrase factor, one the app knows: there is no other way to read its wrap. */
+        private fun derivationOf(json: JSONObject): PasswordKeyParams = try {
+            PasswordKeyParams.fromJson(json.opt(DERIVATION) as? JSONObject ?: throw malformedField(DERIVATION))
+        } catch (e: UnknownDerivationException) {
+            throw malformedField(DERIVATION)
         }
 
         private fun factorKey(json: JSONObject): VaultFactorKey {
@@ -186,12 +199,14 @@ class VaultFactorRecord internal constructor(
  *
  * The keyring holds no key: a caller gives [wrap] the open DEK and zeroes the
  * one [unwrap] returns. A factor's key-encryption key (KEK) is
- * - Argon2id of a passphrase, with the costs of [PinHasher.derive];
+ * - derived from a passphrase as the factor's [PasswordKeyParams] says;
  * - HKDF-SHA256 of a key factor's 32-byte secret, its info naming the key;
  * - HKDF-SHA256 of the normalized recovery code.
  *
  * It wraps the DEK with AES-256-GCM, whose associated data names the
  * [tenant], the subject and the factor: a wrap opens in its own place only.
+ * For a passphrase they are followed by the text of its derivation record, so
+ * the wrap opens under the record it was sealed with and no other.
  * Every buffer made here that holds a secret is zeroed; the copies inside the
  * platform's ciphers are out of reach.
  *
@@ -386,9 +401,9 @@ class VaultKeyring internal constructor(
             when (credential) {
                 is PasswordVaultCredential.Passphrase -> {
                     PasswordVaultCredential.requirePassphraseLength(credential.passphraseBytes)
-                    newRecord(dek, credential.factor, credential.label) { salt ->
-                        PinHasher.derive(credential.passphraseBytes, salt, PASSPHRASE_DERIVATION)
-                    }
+                    val params = PasswordKeyParams.create()
+                    val kek = PasswordKeyParams.derive(params, credential.passphraseBytes, PASSPHRASE_DERIVATION)
+                    sealRecord(kek, dek, credential.factor, credential.label, derivation = params)
                 }
                 is PasswordVaultCredential.Key -> wrapKey(dek, credential)
                 is PasswordVaultCredential.Passkey -> throw passkeyRefused()
@@ -416,7 +431,7 @@ class VaultKeyring internal constructor(
     suspend fun unwrap(record: VaultFactorRecord, credential: PasswordVaultCredential): ByteArray =
         when (credential) {
             is PasswordVaultCredential.Passphrase -> open(record, credential.factor) {
-                PinHasher.derive(credential.passphraseBytes, record.salt, PASSPHRASE_DERIVATION)
+                PasswordKeyParams.derive(checkNotNull(record.derivation), credential.passphraseBytes, PASSPHRASE_DERIVATION)
             }
             is PasswordVaultCredential.Key -> {
                 val fingerprint = credential.keyFingerprint
@@ -469,6 +484,7 @@ class VaultKeyring internal constructor(
         }
     }
 
+    /** A new factor whose KEK [deriveKek] makes with a new random salt. */
     private inline fun newRecord(
         dek: ByteArray,
         type: String,
@@ -476,21 +492,45 @@ class VaultKeyring internal constructor(
         key: VaultFactorKey? = null,
         deriveKek: (salt: ByteArray) -> ByteArray
     ): VaultFactorRecord {
-        val id = Hex.toHexString(randomBytes(FACTOR_ID_BYTES))
         val salt = randomBytes(VaultFactorRecord.SALT_SIZE)
-        val kek = deriveKek(salt)
+        return sealRecord(deriveKek(salt), dek, type, label, key, salt)
+    }
+
+    /** A new factor with [dek] sealed under [kek], which is zeroed. */
+    private fun sealRecord(
+        kek: ByteArray,
+        dek: ByteArray,
+        type: String,
+        label: String?,
+        key: VaultFactorKey? = null,
+        salt: ByteArray? = null,
+        derivation: PasswordKeyParams? = null
+    ): VaultFactorRecord {
         try {
-            val wrappedDek = seal(kek, dek, id, randomBytes(NONCE_SIZE))
-            return VaultFactorRecord(id, type, label?.ifEmpty { null }, clock.instant(), key, salt, wrappedDek)
+            val id = Hex.toHexString(randomBytes(FACTOR_ID_BYTES))
+            val wrappedDek = seal(kek, dek, id, randomBytes(NONCE_SIZE), derivation)
+            return VaultFactorRecord(
+                id, type, label?.ifEmpty { null }, clock.instant(), key, salt, wrappedDek, derivation
+            )
         } finally {
             kek.fill(0)
         }
     }
 
-    /** `nonce || AES-256-GCM(kek, nonce, dek)` for the factor [id]. A nonce is never used twice but in a known-answer test. */
-    internal fun seal(kek: ByteArray, dek: ByteArray, id: String, nonce: ByteArray): ByteArray {
+    /**
+     * `nonce || AES-256-GCM(kek, nonce, dek)` for the factor [id], with the
+     * [params] a passphrase was derived by. A nonce is never used twice but in
+     * a known-answer test.
+     */
+    internal fun seal(
+        kek: ByteArray,
+        dek: ByteArray,
+        id: String,
+        nonce: ByteArray,
+        params: PasswordKeyParams? = null
+    ): ByteArray {
         require(dek.size == DEK_SIZE) { "the vault key is not $DEK_SIZE bytes" }
-        return nonce + cipher(Cipher.ENCRYPT_MODE, kek, nonce, id).doFinal(dek)
+        return nonce + cipher(Cipher.ENCRYPT_MODE, kek, nonce, id, params).doFinal(dek)
     }
 
     /** Opens [record], a [type] factor, under the KEK of [deriveKek]. A refusal or a cancellation leaves no DEK behind. */
@@ -504,7 +544,7 @@ class VaultKeyring internal constructor(
                 try {
                     val wrapped = record.wrappedDek
                     // Into a new array: Android's provider refuses a buffer without room for the tag.
-                    val plaintext = cipher(Cipher.DECRYPT_MODE, kek, wrapped.copyOf(NONCE_SIZE), record.id)
+                    val plaintext = cipher(Cipher.DECRYPT_MODE, kek, wrapped.copyOf(NONCE_SIZE), record.id, record.derivation)
                         .doFinal(wrapped, NONCE_SIZE, wrapped.size - NONCE_SIZE)
                     plaintext.copyInto(dek)
                     plaintext.fill(0)
@@ -521,10 +561,12 @@ class VaultKeyring internal constructor(
         }
     }
 
-    private fun cipher(mode: Int, kek: ByteArray, nonce: ByteArray, id: String): Cipher =
+    /** The additional data ends with the text of [params] as the app writes it, never as a file has it. */
+    private fun cipher(mode: Int, kek: ByteArray, nonce: ByteArray, id: String, params: PasswordKeyParams?): Cipher =
         Cipher.getInstance("AES/GCM/NoPadding").apply {
             init(mode, SecretKeySpec(kek, "AES"), GCMParameterSpec(TAG_BITS, nonce))
-            updateAAD("$AAD_PREFIX$tenant|$subject|$id".toByteArray(Charsets.UTF_8))
+            val bound = if (params == null) "" else "|${params.text()}"
+            updateAAD("$AAD_PREFIX$tenant|$subject|$id$bound".toByteArray(Charsets.UTF_8))
         }
 
     private fun factorFile(id: String): Path {

@@ -271,7 +271,11 @@ class RequestHandlerLocalKeyFamilyTest {
         assertFalse("a secret key must not appear under keyType=signing", listed.contains(aesKey))
     }
 
-    /** Every key minted through the protocol is tagged `remote_ble`. */
+    /**
+     * A key minted through the protocol is tagged with the origin of its
+     * request's session: `remote_usb` over USB, else `remote_ble`, as for the
+     * requests here, which have no session.
+     */
     @Test
     fun listKeysFiltersBySource() {
         val keyId = generateKey("filter-source-$runId", KeyTypes.SIGNING, "ES256")

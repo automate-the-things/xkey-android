@@ -878,15 +878,19 @@ class MediaSigningService : Service() {
     /**
      * Whether the item at [uri] has a signature: embedded, in a sidecar, or
      * in the private store. Signature data with an empty list is none.
+     * The two reads fail apart, so an unreadable path does not hide a
+     * signature the read through the resolver finds.
      */
-    private fun carriesSignature(uri: Uri): Boolean = try {
-        fun ContentAuthenticityData?.isSigned() = this != null && signatures.isNotEmpty()
-        getFilePathFromUri(uri).path?.let(XmpMetadataHelper::readSignature).isSigned() ||
-            XmpMetadataHelper.readSignatureFromUri(contentResolver, uri, contentResolver.getType(uri)).isSigned()
-    } catch (e: Exception) {
-        // Unreadable is not signed; signing it reports what is wrong.
-        Log.w(TAG, "Cannot check $uri for a signature: ${e.javaClass.simpleName}")
-        false
+    private fun carriesSignature(uri: Uri): Boolean {
+        fun isSigned(read: () -> ContentAuthenticityData?): Boolean = try {
+            read()?.signatures.orEmpty().isNotEmpty()
+        } catch (e: Exception) {
+            // Unreadable is not signed; signing it reports what is wrong.
+            Log.w(TAG, "Cannot check $uri for a signature: ${e.javaClass.simpleName}")
+            false
+        }
+        return isSigned { getFilePathFromUri(uri).path?.let(XmpMetadataHelper::readSignature) } ||
+            isSigned { XmpMetadataHelper.readSignatureFromUri(contentResolver, uri, contentResolver.getType(uri)) }
     }
 
     /** The database row of the key [keyId]. */

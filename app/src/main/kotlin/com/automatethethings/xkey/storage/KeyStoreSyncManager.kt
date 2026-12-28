@@ -16,6 +16,7 @@ package com.automatethethings.xkey.storage
 
 import android.util.Log
 import androidx.annotation.VisibleForTesting
+import com.automatethethings.xkey.ca.commonNameOf
 import com.automatethethings.xkey.crypto.FileEncryptor
 import com.automatethethings.xkey.crypto.KeystoreAeadCipher
 import com.automatethethings.xkey.crypto.KeystoreManager
@@ -431,12 +432,8 @@ class KeyStoreSyncManager(
             val label = when {
                 isCA -> {
                     val x509 = cert as? java.security.cert.X509Certificate
-                    val cn = x509?.subjectX500Principal?.name
-                        ?.split(",")
-                        ?.firstOrNull { it.trimStart().startsWith("CN=") }
-                        ?.substringAfter("CN=")
-                        ?.trim()
-                    cn ?: if (alias == ROOT_CA_ALIAS) "Root CA" else "Intermediate CA"
+                    x509?.subjectX500Principal?.name?.let(::commonNameOf)
+                        ?: if (alias == ROOT_CA_ALIAS) "Root CA" else "Intermediate CA"
                 }
                 isFido2 -> "FIDO2 Credential"
                 isSystemKey -> "System: $alias"
