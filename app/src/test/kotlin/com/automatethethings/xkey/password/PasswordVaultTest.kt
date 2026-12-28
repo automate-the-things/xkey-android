@@ -17,6 +17,9 @@ package com.automatethethings.xkey.password
 import com.automatethethings.xkey.pin.LockoutClock
 import com.automatethethings.xkey.pin.PinHasher
 import com.automatethethings.xkey.settings.PinSettingsData
+import com.automatethethings.xkey.testing.ReleaseMocks
+import io.mockk.coEvery
+import io.mockk.mockk
 import java.io.File
 import java.io.IOException
 import java.nio.file.Path
@@ -33,7 +36,6 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
@@ -73,6 +75,9 @@ import org.junit.rules.TemporaryFolder
  * factors; [VaultKeyringTest] runs the real one.
  */
 class PasswordVaultTest {
+
+    @get:Rule
+    val releaseMocks = ReleaseMocks()
 
     @get:Rule
     val folder = TemporaryFolder()
@@ -1066,7 +1071,7 @@ class PasswordVaultTest {
         lateinit var gate: Deferred<Boolean>
         // The other session holds the lock of the records, and enrolls nothing.
         duringDerivation = {
-            gate = CoroutineScope(Dispatchers.IO).async(start = CoroutineStart.UNDISPATCHED) { vault.isLocked() }
+            gate = async(Dispatchers.IO, CoroutineStart.UNDISPATCHED) { vault.isLocked() }
             assertFalse("the gate waits", gate.isCompleted)
             vault.close()
             throw Crash()
@@ -1076,6 +1081,21 @@ class PasswordVaultTest {
 
         assertTrue(gate.await())
         assertEquals("no factor", 0, records().size)
+    }
+
+    @Test
+    fun `a vault without a factor that closes while its records are read answers locked`() = runBlocking {
+        var duringList: () -> Unit = {}
+        val vault = PasswordVault(attempts, { limits }, lockoutClock) { subject ->
+            val stored = VaultKeyring(root, PasswordVault.TENANT, subject)
+            mockk { coEvery { list() } coAnswers { stored.list().also { duringList() } } }
+        }
+        vault.bind(DESKTOP)
+        assertFalse("open without a factor", vault.isLocked())
+
+        duringList = vault::close
+
+        assertTrue(vault.isLocked())
     }
 
     @Test
