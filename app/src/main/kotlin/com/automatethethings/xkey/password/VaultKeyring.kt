@@ -35,6 +35,7 @@ import javax.crypto.spec.SecretKeySpec
 import javax.security.auth.x500.X500Principal
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import org.bouncycastle.asn1.x509.Certificate
 import org.bouncycastle.crypto.digests.SHA256Digest
@@ -296,6 +297,81 @@ class VaultKeyring internal constructor(
     }
 
     /**
+     * Stores [added] in their order, then removes [replaced] durably. Runs to
+     * its end once begun. A failure puts [replaced] back and takes back what
+     * was added, last first, so that the vault is as before. If [replaced]
+     * cannot be put back, what was added stays, so that the vault still opens.
+     */
+    internal suspend fun exchange(
+        added: List<VaultFactorRecord>,
+        replaced: VaultFactorRecord? = null
+    ) = withContext(NonCancellable) {
+        val begun = ArrayDeque<VaultFactorRecord>()
+        try {
+            for (record in added) {
+                begun.addFirst(record)
+                put(record)
+            }
+        } catch (e: IOException) {
+            takeBack(begun, e)
+            throw e
+        }
+        if (replaced == null) return@withContext
+        try {
+            removeDurably(replaced.id)
+        } catch (e: IOException) {
+            try {
+                put(replaced)
+            } catch (restoring: IOException) {
+                throw IOException("the replaced factor could be neither removed durably nor put back", e)
+                    .apply { addSuppressed(restoring) }
+            }
+            takeBack(begun, e)
+            throw e
+        }
+    }
+
+    /** Removes [records] until one cannot be removed: a factor that stays keeps the recovery record stored before it. */
+    private suspend fun takeBack(records: Iterable<VaultFactorRecord>, cause: IOException) {
+        try {
+            for (record in records) removeDurably(record.id)
+        } catch (e: IOException) {
+            cause.addSuppressed(e)
+        }
+    }
+
+    /**
+     * Removes the record [id], and returns only when the removal is synced: one
+     * that is not could be undone by a restart, and the credential would open
+     * the vault again. A failure is tried again, [REMOVAL_TRIES] times in all.
+     */
+    internal suspend fun removeDurably(id: String) {
+        for (failed in 1 until REMOVAL_TRIES) {
+            try {
+                remove(id)
+                return
+            } catch (e: IOException) {
+                continue
+            }
+        }
+        remove(id)
+    }
+
+    /**
+     * Removes recovery [records] whose code nobody was told. One that cannot be
+     * removed is harmless, and the call that made a new code must not fail for it.
+     */
+    internal suspend fun removeUnneeded(records: List<VaultFactorRecord>) {
+        for (record in records) {
+            try {
+                remove(record.id)
+            } catch (e: IOException) {
+                continue
+            }
+        }
+    }
+
+    /**
      * Wraps [dek] for a new factor made from an enroll [credential]. The
      * record is not stored: that is [put]. [dek] and [credential] stay the
      * caller's to zero.
@@ -501,6 +577,9 @@ class VaultKeyring internal constructor(
         private const val NONCE_SIZE = 12
         private const val TAG_BITS = 128
         private const val FACTOR_ID_BYTES = 8
+
+        /** How often the removal of a record is tried before the call fails. */
+        private const val REMOVAL_TRIES = 3
 
         private const val AAD_PREFIX = "xkms/staticpw/vault/v1|"
         private const val KEY_INFO_PREFIX = "xkms/staticpw/vault/v1/key|"
