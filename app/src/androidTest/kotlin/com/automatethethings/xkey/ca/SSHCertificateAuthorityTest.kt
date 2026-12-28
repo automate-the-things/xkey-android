@@ -66,7 +66,7 @@ class SSHCertificateAuthorityTest {
 
     @Before
     fun setUp() {
-        authority = SSHCertificateAuthority(ApplicationProvider.getApplicationContext())
+        authority = SSHCertificateAuthority(ApplicationProvider.getApplicationContext<android.content.Context>())
 
         KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, "AndroidKeyStore").apply {
             initialize(
