@@ -22,6 +22,8 @@ import android.content.Intent
 import android.content.SharedPreferences
 import android.graphics.Bitmap
 import android.net.Uri
+import android.os.Looper
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
@@ -29,6 +31,8 @@ import android.widget.TextView
 import androidx.appcompat.view.ContextThemeWrapper
 import androidx.room.Room
 import com.automatethethings.xkey.R
+import com.automatethethings.xkey.media.ContentAuthenticityData
+import com.automatethethings.xkey.media.SignatureEntry
 import com.automatethethings.xkey.storage.XKeyDatabase
 import com.automatethethings.xkey.testing.MainLooperWait
 import java.io.File
@@ -44,6 +48,7 @@ import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.android.controller.ActivityController
 import org.robolectric.annotation.Config
 
@@ -156,6 +161,109 @@ class FormatChangeNoticeTest {
         assertTrue("the notice scrolls to its button", area.canScrollVertically(1))
     }
 
+    @Test
+    @Config(qualifiers = "w320dp-h240dp-land")
+    fun manySignersLeaveTheNoticeRoomOnASmallScreen() {
+        signedBy(MANY_SIGNERS)
+        val viewer = openViewer()
+        awaitNotice(viewer)
+        val area = viewer.get().findViewById<View>(R.id.formatChangeNoticeArea)
+        val overlay = viewer.get().findViewById<View>(R.id.verificationOverlay)
+        awaitSigners(viewer, MANY_SIGNERS)
+
+        val button = dismissButton(root(viewer))!!
+        MainLooperWait.until("the notice has room for its button above the results") {
+            area.height >= button.height && button.height > 0 && area.bottom <= overlay.top
+        }
+        assertTrue("the results scroll", overlay.canScrollVertically(1))
+
+        button.performClick()
+
+        MainLooperWait.until("the results take the room of the dismissed notice") { overlay.top == 0 }
+        assertTrue("the results still scroll", overlay.canScrollVertically(1))
+    }
+
+    @Test
+    @Config(qualifiers = "w320dp-h240dp-land")
+    fun theResultsTakeATouchOnlyWhenTheyScroll() {
+        val unsigned = openViewer()
+        awaitNotice(unsigned)
+        dismissButton(root(unsigned))!!.performClick()
+        val result = unsigned.get().findViewById<View>(R.id.textNoSignatures)
+        val overlay = unsigned.get().findViewById<View>(R.id.verificationOverlay)
+        MainLooperWait.until("the result fits") {
+            result.isShown && result.height > 0 && !overlay.canScrollVertically(1)
+        }
+        assertFalse("a touch goes on to the media", touch(unsigned))
+
+        signedBy(MANY_SIGNERS)
+        val signed = openViewer()
+        awaitSigners(signed, MANY_SIGNERS)
+        assertTrue("a touch scrolls the results", touch(signed))
+    }
+
+    // --- the listener --------------------------------------------------------
+
+    @Test
+    fun aDismissedNoticeNoLongerListensToItsWindow() {
+        val preferences = CountingPreferences(
+            app.getSharedPreferences(FormatChangeNotice.PREFS_NAME, Context.MODE_PRIVATE)
+        )
+        val screen = Robolectric.buildActivity(Activity::class.java).also { controllers += it }.setup()
+        val content = FrameLayout(themed())
+        screen.get().setContentView(content)
+        FormatChangeNotice(themed(), preferences).showIn(content)
+        MainLooperWait.until("the notice is laid out") { dismissButton(content)!!.height > 0 }
+        assertTrue("a shown notice reads the flag", readsOnFocus(screen, preferences) > 0)
+
+        dismissButton(content)!!.performClick()
+
+        assertNull("dismissed", dismissButton(content))
+        assertEquals("reads of the removed notice", 0, readsOnFocus(screen, preferences))
+    }
+
+    /** How often [preferences] are read when the window of [screen] gets the focus back. */
+    private fun readsOnFocus(screen: ActivityController<out Activity>, preferences: CountingPreferences): Int {
+        screen.windowFocusChanged(false)
+        shadowOf(Looper.getMainLooper()).idle()
+        val before = preferences.reads
+        screen.windowFocusChanged(true)
+        shadowOf(Looper.getMainLooper()).idle()
+        return preferences.reads - before
+    }
+
+    /** Puts a sidecar with [count] signers, whom the phone does not know, beside [photo]. */
+    private fun signedBy(count: Int) {
+        val signatures = (1..count).map {
+            SignatureEntry(
+                keyFingerprint = "%064x".format(it),
+                signerName = "Signer $it",
+                algorithm = "ES256",
+                value = "AA==",
+                timestamp = "2026-12-28T00:00:00Z"
+            )
+        }
+        File(app.cacheDir, "photo.png.xkeysig")
+            .writeText(ContentAuthenticityData(contentHash = "00", signatures = signatures).toJsonString())
+    }
+
+    private fun awaitSigners(viewer: ActivityController<out Activity>, count: Int) {
+        val list = viewer.get().findViewById<ViewGroup>(R.id.signerListContainer)
+        MainLooperWait.until("the signers are laid out") {
+            list.childCount >= count && list.getChildAt(0).height > 0
+        }
+    }
+
+    /** Whether the results of [viewer] take a finger put down on them. */
+    private fun touch(viewer: ActivityController<out Activity>): Boolean {
+        val event = MotionEvent.obtain(0L, 0L, MotionEvent.ACTION_DOWN, 1f, 1f, 0)
+        return try {
+            viewer.get().findViewById<View>(R.id.verificationOverlay).dispatchTouchEvent(event)
+        } finally {
+            event.recycle()
+        }
+    }
+
     /** Shown at the top of the screen; dismissed there, it is gone from all three, also when opened anew. */
     private fun shownUntilDismissed(open: () -> ActivityController<out Activity>) {
         awaitNotice(open())
@@ -225,6 +333,17 @@ class FormatChangeNoticeTest {
         else -> emptyList()
     }
 
+    /** Preferences that count the reads of a flag. */
+    private class CountingPreferences(private val real: SharedPreferences) : SharedPreferences by real {
+        var reads = 0
+            private set
+
+        override fun getBoolean(key: String?, defValue: Boolean): Boolean {
+            reads++
+            return real.getBoolean(key, defValue)
+        }
+    }
+
     /** Preferences whose write to disk fails after the value reached the memory, as Android's does. */
     private class FailingPreferences(private val real: SharedPreferences) : SharedPreferences by real {
         override fun edit(): SharedPreferences.Editor = FailingEditor(real.edit())
@@ -237,5 +356,10 @@ class FormatChangeNoticeTest {
             real.commit()
             return false
         }
+    }
+
+    private companion object {
+        /** More signers than a small screen has room for. */
+        const val MANY_SIGNERS = 40
     }
 }

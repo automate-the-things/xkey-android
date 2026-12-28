@@ -83,6 +83,7 @@ class VerifiedMediaViewerActivity : AppCompatActivity() {
     private companion object {
         const val TAG = "VerifiedMediaViewer"
         const val MAX_BITMAP_DIMENSION = 2048
+        const val RESULTS_SHARE_BESIDE_NOTICE = 0.5f
     }
 
     private lateinit var binding: ActivityVerifiedViewerBinding
@@ -136,10 +137,21 @@ class VerifiedMediaViewerActivity : AppCompatActivity() {
 
     /**
      * Shows the file format notice at the top. Its area ends where the verification results
-     * begin, however many signers they list, so the notice never covers a result.
+     * begin, so the notice never covers a result. While it is shown, the results take at most
+     * [RESULTS_SHARE_BESIDE_NOTICE] of the height and scroll, however many signers they list, so
+     * the notice keeps room for its button.
      */
     private fun showFormatChangeNotice() {
         val area = binding.formatChangeNoticeArea
+        area.setOnHierarchyChangeListener(object : ViewGroup.OnHierarchyChangeListener {
+            override fun onChildViewAdded(parent: View, child: View) {
+                binding.verificationOverlay.maxHeightShare = RESULTS_SHARE_BESIDE_NOTICE
+            }
+
+            override fun onChildViewRemoved(parent: View, child: View) {
+                binding.verificationOverlay.maxHeightShare = 1f
+            }
+        })
         FormatChangeNotice(this).showIn(area)
         binding.verificationOverlay.addOnLayoutChangeListener { overlay, _, _, _, _, _, _, _, _ ->
             val params = area.layoutParams as ViewGroup.MarginLayoutParams

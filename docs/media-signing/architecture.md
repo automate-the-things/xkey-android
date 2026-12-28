@@ -226,5 +226,6 @@ A card (`FormatChangeNotice`) at the top of the photo viewer, the file
 operation screen and Settings says that a later version of the app does not
 check photos and `.xkeysig` files signed by this one, and to sign them again
 after the update. In the viewer it stays above the verification results and
-scrolls when little space is left. "Got it" on one screen dismisses it on all
-three. The notice reads and changes no signature.
+scrolls when little space is left. While it is shown, the results take at most
+half of the height; a longer list of signers scrolls. "Got it" on one screen
+dismisses it on all three. The notice reads and changes no signature.
