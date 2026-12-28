@@ -32,6 +32,7 @@ The sections below follow the status of each feature in [docs/SPEC.md](docs/SPEC
 - **store-sync** — One `SyncEngine` for the trust store, OATH and passwords — [v0.1.12-alpha](../../releases/tag/v0.1.12-alpha) — done
 - **desktop-backup-store** — The phone holds a paired desktop's backups — [v0.1.12-alpha](../../releases/tag/v0.1.12-alpha) — done
 - **remote-key-access** — The phone uses xkmsd keys through the paired desktop with `remote.*` — [#256](../../issues/256) — done
+- **tls13-only** — The app's own TLS clients use TLS 1.3 only, with no fallback — [#663](../../issues/663) — done
 - **certificate-authority** — A local CA that issues X.509 certificates by profile and tracks their lifecycle — [v0.1.12-alpha](../../releases/tag/v0.1.12-alpha) — done
 - **password-vault** — The phone's password store, synced with the desktop — [v0.1.12-alpha](../../releases/tag/v0.1.12-alpha) — done
 - **contacts** — Recipient public keys for encryption and signature verification — [v0.1.12-alpha](../../releases/tag/v0.1.12-alpha) — done
@@ -59,12 +60,11 @@ The sections below follow the status of each feature in [docs/SPEC.md](docs/SPEC
 - **desktop-tcp-opt-in** — The phone parses both transport policy fields and keeps its TCP server off when the policy forbids it; the desktop side is [go-xkey issue 39](https://github.com/automate-the-things/go-xkey/issues/39) — [#442](../../issues/442) — done
 - **usb-desktop-scheme** — Tests pin the names and errors of the store methods over USB and the accessory identity the phone accepts; the desktop's `usb://` scheme is [go-xkey issue 123](https://github.com/automate-the-things/go-xkey/issues/123) — [#445](../../issues/445) — done
 - **usb-host-probe** — The `make` targets that set up the phone for the desktop probe's USB mode, whose side is [go-xkey issue 122](https://github.com/automate-the-things/go-xkey/issues/122) — [#443](../../issues/443) — done
-- **usb-desktop-scheme** — Tests pin the store methods' names and errors over USB and the accessory identity the phone accepts; the desktop's `usb://` scheme is [go-xkey issue 123](https://github.com/automate-the-things/go-xkey/issues/123) — [#445](../../issues/445) — done
 - **oidc-dpop-signer** — A test pins the phone's `local.sign` contract that a generic DPoP signer relies on; the desktop side is [go-xkey issue 124](https://github.com/automate-the-things/go-xkey/issues/124) — [#452](../../issues/452) — done
 
 ## Now
 
-- **user-verification** — Biometric authentication mode, user-verification policy and session duration; a setting for the session duration is left — [v0.1.12-alpha](../../releases/tag/v0.1.12-alpha) — open
+- **user-verification** — Biometric authentication mode, user-verification policy and session duration; corrections to the session duration are left — [v0.1.12-alpha](../../releases/tag/v0.1.12-alpha), [#732](../../issues/732) — open
 - **request-generation-echo** — Pairing responses echo the generation of their request; the reply to a Bluetooth message that could not be processed is left — [#10](../../issues/10) — open
 - **signed-policy-envelope** — The policy file becomes a JWS (RFC 7515), signed in the class policy selects (hybrid by default, as one composite signature), which replaces the envelope parser and the canonicalizer; the desktop side is [go-xkey issue 40](https://github.com/automate-the-things/go-xkey/issues/40) — [#695](https://github.com/automate-the-things/xkey-android/issues/695) — open
 - **argon2-bouncycastle** — PIN and password-vault key derivation run Argon2 through Bouncy Castle, with output byte-identical to Signal's Argon2 library; the device timings and the policy that uses PBKDF2 instead are left — [#648](../../issues/648), [#709](../../issues/709) — blocked: device timings are not measured, and the choice of the PBKDF2 implementation waits for the owner; the record that names its derivation can be built now ([plan](docs/plans/709.md))
