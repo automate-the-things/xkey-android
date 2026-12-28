@@ -25,6 +25,7 @@ import android.os.Bundle
 import android.util.Log
 import android.util.TypedValue
 import android.view.MenuItem
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.ImageView
@@ -33,6 +34,7 @@ import android.widget.TextView
 import androidx.annotation.StringRes
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.core.view.isVisible
 import androidx.lifecycle.lifecycleScope
 import androidx.media3.common.MediaItem
 import androidx.media3.exoplayer.ExoPlayer
@@ -107,6 +109,22 @@ class VerifiedMediaViewerActivity : AppCompatActivity() {
         binding.verificationOverlay.setBackgroundColor(
             UIHelpers.applyAlpha(ContextCompat.getColor(this, R.color.primary), 0.8f)
         )
+        // A scroll view takes every touch. While the results fit, a touch on them goes to the
+        // player below, whose controls the panel covers.
+        var touchForPlayer = false
+        binding.verificationOverlay.setOnTouchListener { overlay, event ->
+            if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+                touchForPlayer = binding.playerView.isVisible &&
+                    !overlay.canScrollVertically(1) && !overlay.canScrollVertically(-1)
+            }
+            if (touchForPlayer) {
+                val forPlayer = MotionEvent.obtain(event)
+                forPlayer.offsetLocation(overlay.left.toFloat(), overlay.top.toFloat())
+                binding.playerView.dispatchTouchEvent(forPlayer)
+                forPlayer.recycle()
+            }
+            touchForPlayer
+        }
         showFormatChangeNotice()
 
         val db = XKeyDatabase.getInstance(this)
@@ -136,17 +154,27 @@ class VerifiedMediaViewerActivity : AppCompatActivity() {
 
     /**
      * Shows the file format notice at the top. Its area ends where the verification results
-     * begin, however many signers they list, so the notice never covers a result.
+     * begin, so the notice never covers a result. The results leave the notice its own height,
+     * but at most half the screen; what does not fit scrolls, in either part.
      */
     private fun showFormatChangeNotice() {
         val area = binding.formatChangeNoticeArea
+        val overlay = binding.verificationOverlay
         FormatChangeNotice(this).showIn(area)
-        binding.verificationOverlay.addOnLayoutChangeListener { overlay, _, _, _, _, _, _, _, _ ->
-            val params = area.layoutParams as ViewGroup.MarginLayoutParams
-            if (params.bottomMargin != overlay.height) {
-                params.bottomMargin = overlay.height
+        binding.root.addOnLayoutChangeListener { root, _, _, _, _, _, _, _, _ ->
+            // The card has its full height inside the scrolling area, whatever the margins are,
+            // so the margins settle and no further pass is asked for. No card, no space.
+            val reserved = minOf(area.getChildAt(0)?.height ?: 0, root.height / 2)
+            val areaParams = area.layoutParams as ViewGroup.MarginLayoutParams
+            val overlayParams = overlay.layoutParams as ViewGroup.MarginLayoutParams
+            if (overlayParams.topMargin != reserved || areaParams.bottomMargin != overlay.height) {
+                overlayParams.topMargin = reserved
+                areaParams.bottomMargin = overlay.height
                 // A layout pass is running; ask for the next one after it.
-                area.post { area.layoutParams = params }
+                root.post {
+                    overlay.layoutParams = overlayParams
+                    area.layoutParams = areaParams
+                }
             }
         }
     }

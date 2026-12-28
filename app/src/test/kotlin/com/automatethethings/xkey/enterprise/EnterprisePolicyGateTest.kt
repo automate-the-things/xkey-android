@@ -183,6 +183,17 @@ class EnterprisePolicyGateTest {
         assertEquals(EnterprisePolicyGate.FIELD_DESKTOP_BACKUP, EnterprisePolicyGate.desktopBackupRefusal(policy)?.field)
     }
 
+    // --- reads without a prompt ---------------------------------------
+
+    @Test
+    fun `unprompted reads are allowed without a policy and by the field true, and refused by an absent field, by false and by an unreadable policy`() {
+        assertTrue(EnterprisePolicyGate.allowsUnpromptedRead(EffectivePolicy.None))
+        assertTrue(EnterprisePolicyGate.allowsUnpromptedRead(applied(PhonePolicy(phoneAllowUnpromptedRead = true))))
+        assertFalse(EnterprisePolicyGate.allowsUnpromptedRead(applied(PhonePolicy())))
+        assertFalse(EnterprisePolicyGate.allowsUnpromptedRead(applied(PhonePolicy(phoneAllowUnpromptedRead = false))))
+        assertFalse(EnterprisePolicyGate.allowsUnpromptedRead(EffectivePolicy.Unreadable))
+    }
+
     // --- the checks ---------------------------------------------------
 
     @Test
