@@ -354,6 +354,22 @@ object CborDecoder {
         return value
     }
 
+    /** One item read by [decodeAt]; [end] is the offset of the first byte after it. */
+    class Item(val value: Any?, val end: Int)
+
+    /**
+     * Decodes the one item that starts at [offset] and leaves what follows it
+     * unread, for CBOR inside another layout: WebAuthn's authenticator data puts
+     * a COSE key and an extensions map one after the other. The item itself is
+     * read as strictly as by [decode].
+     */
+    fun decodeAt(bytes: ByteArray, offset: Int): Item {
+        if (offset !in bytes.indices) throw CborDecodingException("no CBOR item at offset $offset")
+        val reader = Reader(bytes).apply { pos = offset }
+        val value = reader.read(0)
+        return Item(value, reader.pos)
+    }
+
     private class Reader(val bytes: ByteArray) {
         var pos = 0
 

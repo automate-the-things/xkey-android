@@ -165,7 +165,9 @@ class PinHasherInstrumentedTest {
         const val TIME_COST = 3
         const val PARALLELISM = 4
         const val HASH_LENGTH = 32
-        const val SALT_LENGTH = 16
+
+        // The size of a new salt. A stored salt keeps its own size.
+        const val SALT_LENGTH = 32
 
         const val KNOWN_PIN = "123456"
         const val KNOWN_SALT_HEX = "000102030405060708090a0b0c0d0e0f"

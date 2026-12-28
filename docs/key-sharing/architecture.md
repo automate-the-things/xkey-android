@@ -106,7 +106,9 @@ The full schema is in
 audited with the peer's device id and name and no key bytes. The operation
 types and details are in
 [the audit log architecture](../audit-log/architecture.md#key-sharing-transfers).
-A key sent from the sharing sheet writes no audit entry on the phone.
+A key sent from the sharing sheet writes one `KEY_EXPORTED` entry once the
+transport has admitted the send, and none before that. It is a failed entry when
+the desktop declines the key, the send fails or it is cancelled.
 
 ## Sending keys to the paired desktop
 

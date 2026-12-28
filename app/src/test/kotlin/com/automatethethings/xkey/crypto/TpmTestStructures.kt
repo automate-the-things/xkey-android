@@ -346,7 +346,8 @@ object TpmTestStructures {
         certifiedName: ByteArray,
         extraData: ByteArray = ByteArray(0),
         magic: Int = TpmAttest.TPM_GENERATED,
-        type: Int = TpmAttest.ST_ATTEST_CERTIFY
+        type: Int = TpmAttest.ST_ATTEST_CERTIFY,
+        certifiedQualifiedName: ByteArray = qualifiedNameOf(certifiedName)
     ): ByteArray {
         val out = ByteArrayOutputStream()
         out.writeU32(magic)
@@ -359,7 +360,44 @@ object TpmTestStructures {
         out.write(byteArrayOf(1))            // safe
         out.write(ByteArray(8))              // firmwareVersion
         out.write2B(certifiedName)           // TPMS_CERTIFY_INFO.name
-        out.write2B(certifiedName)           // ... qualifiedName
+        out.write2B(certifiedQualifiedName)  // ... qualifiedName
+        return out.toByteArray()
+    }
+
+    /** The hierarchies a primary key can be under (Part 2, TPM_RH). */
+    const val RH_OWNER = 0x40000001
+    const val RH_NULL = 0x40000007
+    const val RH_ENDORSEMENT = 0x4000000B
+
+    /**
+     * The Qualified Name a TPM writes as `qualifiedSigner` for [area] as a
+     * primary key of [hierarchy]. Worked out here from the raw public area, so
+     * that a structure built with it cannot agree with the verifier by sharing
+     * its code.
+     */
+    fun qualifiedName(area: TpmPublicArea, hierarchy: Int = RH_ENDORSEMENT): ByteArray =
+        qualifiedNameOf(algorithmAndDigest(area.nameAlg, area.raw), hierarchy)
+
+    /** As [qualifiedName], from a [name] that is already known. */
+    fun qualifiedNameOf(name: ByteArray, hierarchy: Int = RH_ENDORSEMENT): ByteArray {
+        val preimage = ByteArrayOutputStream()
+        preimage.writeU32(hierarchy)
+        preimage.write(name)
+        val nameAlg = (name[0].toInt() and 0xFF shl 8) or (name[1].toInt() and 0xFF)
+        return algorithmAndDigest(nameAlg, preimage.toByteArray())
+    }
+
+    private fun algorithmAndDigest(alg: Int, data: ByteArray): ByteArray {
+        val digestName = when (alg) {
+            0x0004 -> "SHA-1"
+            0x000B -> "SHA-256"
+            0x000C -> "SHA-384"
+            0x000D -> "SHA-512"
+            else -> throw IllegalArgumentException("no digest for name algorithm $alg")
+        }
+        val out = ByteArrayOutputStream()
+        out.writeU16(alg)
+        out.write(MessageDigest.getInstance(digestName).digest(data))
         return out.toByteArray()
     }
 

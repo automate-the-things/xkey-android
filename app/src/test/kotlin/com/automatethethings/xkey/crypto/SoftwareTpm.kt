@@ -132,11 +132,21 @@ class SoftwareTpm(
         certificate("CN=Software Phone CA", "CN=Software TPM IAK", iakKeys.public, rootKeys.private)
     }
 
+    /** Another certificate for the same IAK, as a second ceremony issues. */
+    val renewedIakCertificate: X509Certificate by lazy {
+        certificate("CN=Software Phone CA", "CN=Software TPM IAK 2", iakKeys.public, rootKeys.private)
+    }
+
     val idevidKeys: KeyPair = TpmTestStructures.generateRsaKeyPair()
     val idevidPublicArea: ByteArray = TpmTestStructures.rsaPublicArea(
         idevidKeys.public as RSAPublicKey, TpmTestStructures.IDEVID_ATTRIBUTES, scheme = TpmAlg.RSASSA
     )
     val idevid: TpmPublicArea = TpmPublicArea.parse(idevidPublicArea)
+
+    /** A certificate for the IDevID, as a phone issues at the end of a ceremony. */
+    val idevidCertificate: X509Certificate by lazy {
+        certificate("CN=Software Phone CA", "CN=Software TPM IDevID", idevidKeys.public, rootKeys.private)
+    }
 
     /** PCRs 0 to 23 of the SHA-256 bank. */
     val pcrs: Map<Int, ByteArray> = (0..23).associateWith {
@@ -148,7 +158,7 @@ class SoftwareTpm(
 
     /** The TPM2_Certify of the IDevID by the IAK, as it sits in the CSR. */
     fun certify(): Pair<ByteArray, ByteArray> {
-        val info = TpmTestStructures.certifyAttest(iak.name(), idevid.name())
+        val info = TpmTestStructures.certifyAttest(TpmTestStructures.qualifiedName(iak), idevid.name())
         val signer = if (certifiedByStranger) {
             TpmTestStructures.generateRsaKeyPair().private
         } else {
@@ -205,7 +215,7 @@ class SoftwareTpm(
         require(bank == "sha256") { "the software TPM has only the sha256 bank, not $bank" }
         val quoted = indices.associateWith { pcrs.getValue(it) }
         val attest = TpmTestStructures.quoteAttest(
-            qualifiedSigner = iak.name(),
+            qualifiedSigner = TpmTestStructures.qualifiedName(iak),
             extraData = nonce,
             bank = TpmAlg.SHA256,
             pcrIndices = indices.toSet(),

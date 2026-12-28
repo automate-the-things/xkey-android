@@ -137,7 +137,7 @@ class TpmEnrollmentCryptoTest {
         val keys = ecKeyPair()
         val iak = TpmPublicArea.parse(eccPublicArea(keys.public as ECPublicKey))
         val nonce = ByteArray(32) { (it + 9).toByte() }
-        val quoted = quoteAttest(iak.name(), nonce)
+        val quoted = quoteAttest(endorsementQualifiedName(iak.raw), nonce)
         val signature = Signature.getInstance("SHA256withECDSA").apply {
             initSign(keys.private)
             update(quoted)
@@ -180,6 +180,16 @@ class TpmEnrollmentCryptoTest {
         b2(fixed(key.w.affineX))
         b2(fixed(key.w.affineY))
     }.toByteArray()
+
+    /**
+     * The Qualified Name of a SHA-256 primary key of the endorsement hierarchy:
+     * the digest of the hierarchy's handle and the key's Name.
+     */
+    private fun endorsementQualifiedName(area: ByteArray): ByteArray {
+        fun named(data: ByteArray) =
+            byteArrayOf(0x00, 0x0B) + MessageDigest.getInstance("SHA-256").digest(data)
+        return named(byteArrayOf(0x40, 0x00, 0x00, 0x0B) + named(area))
+    }
 
     private fun quoteAttest(signerName: ByteArray, nonce: ByteArray): ByteArray =
         ByteArrayOutputStream().apply {

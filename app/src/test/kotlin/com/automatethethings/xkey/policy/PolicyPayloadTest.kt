@@ -1,5 +1,7 @@
 package com.automatethethings.xkey.policy
 
+import com.automatethethings.xkey.truststore.TestCertificates
+import java.security.cert.X509Certificate
 import java.time.Duration
 import java.time.Instant
 import java.util.Base64
@@ -119,6 +121,7 @@ class PolicyPayloadTest {
             "phone_seal_timeout" to "\"on_reboot\"",
             "phone_lock_on_screen_off" to "true",
             "phone_allow_requests_while_locked" to "false",
+            "phone_allow_unprompted_read" to "true",
             "lock_phone_transport_policy" to "false",
             "lock_phone_pin_policy" to "true",
         )
@@ -149,6 +152,7 @@ class PolicyPayloadTest {
                 phoneSealTimeout = SealTimeout.OnReboot,
                 phoneLockOnScreenOff = true,
                 phoneAllowRequestsWhileLocked = false,
+                phoneAllowUnpromptedRead = true,
                 locks = mapOf("lock_phone_transport_policy" to false, "lock_phone_pin_policy" to true),
             ),
             payload.phone,
@@ -177,10 +181,106 @@ class PolicyPayloadTest {
                 "phone_max_idle_timeout" to "null",
                 "phone_trusted_boot_keys" to "null",
                 "min_pin_length" to "null",
+                "phone_allow_unprompted_read" to "null",
+                "vault_factor_rule" to "null",
             ),
         )
         // An empty list is a value, not "not set": no extra boot key is trusted.
         assertEquals(emptyList<String>(), readWith("phone_trusted_boot_keys" to "[]").phone.phoneTrustedBootKeys)
+    }
+
+    @Test
+    fun `phone_allow_unprompted_read is read, and a value that is not a boolean is refused`() {
+        val key = "phone_allow_unprompted_read"
+        assertEquals(true, readWith(key to "true").phone.phoneAllowUnpromptedRead)
+        assertEquals(false, readWith(key to "false").phone.phoneAllowUnpromptedRead)
+        assertNull(read(base).phone.phoneAllowUnpromptedRead)
+        assertNull(readWith(key to "null").phone.phoneAllowUnpromptedRead)
+        for (bad in listOf("\"true\"", "1")) {
+            val refused = assertThrows(bad, PolicyFormatException::class.java) { readWith(key to bad) }
+            assertEquals("$key is not a boolean", refused.message)
+        }
+    }
+
+    @Test
+    fun `vault_factor_rule absent and any are any`() {
+        val key = "vault_factor_rule"
+        assertNull(read(base).phone.vaultFactorRule)
+        assertNull(readWith(key to "null").phone.vaultFactorRule)
+        assertEquals(PhonePolicy.VAULT_FACTOR_ANY, readWith(key to "\"any\"").phone.vaultFactorRule)
+    }
+
+    @Test
+    fun `another value or type is refused`() {
+        val key = "vault_factor_rule"
+        for (bad in listOf("\"ANY\"", "\"\"", "\" any\"", "\"KEY_WITH_PIN\"", "\"key\"")) {
+            val refused = assertThrows(bad, PolicyFormatException::class.java) { readWith(key to bad) }
+            assertEquals("$key is not any or key_with_pin", refused.message)
+        }
+        for (bad in listOf("true", "1", "[\"any\"]", "{}")) {
+            val refused = assertThrows(bad, PolicyFormatException::class.java) { readWith(key to bad) }
+            assertEquals("$key is not a string", refused.message)
+        }
+    }
+
+    @Test
+    fun `key_with_pin is refused until the phone enforces it`() {
+        val refused = assertThrows(PolicyFormatException::class.java) {
+            readWith("vault_factor_rule" to "\"key_with_pin\"")
+        }
+        assertEquals("vault_factor_rule key_with_pin is not enforced by this version of the app", refused.message)
+    }
+
+    @Test
+    fun `a root that is no certificate of an authority, and a seventeenth root, are refused`() {
+        val key = "phone_vault_factor_roots"
+        val encoder = Base64.getUrlEncoder().withoutPadding()
+        fun list(entries: List<String>) = entries.joinToString(",", "[", "]") { "\"$it\"" }
+        fun roots(entries: List<String>) = readWith(key to list(entries)).phone.phoneVaultFactorRoots
+        fun assertEntriesRefused(reason: String, entries: List<String>) {
+            val refused = assertThrows(reason, PolicyFormatException::class.java) { roots(entries) }
+            assertEquals("$key $reason", refused.message)
+        }
+
+        val der = TestCertificates.der(TestCertificates.ROOT_CA_A_PEM)
+        val root = encoder.encodeToString(der)
+        val other = encoder.encodeToString(TestCertificates.der(TestCertificates.ROOT_CA_B_ANDROID_PEM))
+        assertEquals(
+            listOf(
+                TestCertificates.cert(TestCertificates.ROOT_CA_A_PEM),
+                TestCertificates.cert(TestCertificates.ROOT_CA_B_ANDROID_PEM),
+            ),
+            roots(listOf(root, other)),
+        )
+        assertNull(read(base).phone.phoneVaultFactorRoots)
+        assertNull(readWith(key to "null").phone.phoneVaultFactorRoots)
+        assertEquals(emptyList<X509Certificate>(), roots(emptyList()))
+
+        assertEquals(16, roots(List(16) { root })?.size)
+        assertEntriesRefused("has more than 16 entries", List(17) { root })
+        // The entries are counted before one is read.
+        assertEntriesRefused("has more than 16 entries", List(17) { "!" })
+
+        val leaf = encoder.encodeToString(TestCertificates.der(TestCertificates.LEAF_A_PEM))
+        assertEntriesRefused("entry is not the certificate of an authority", listOf(leaf))
+        assertEntriesRefused("entry is not the certificate of an authority", listOf(root, leaf))
+        val noCertificate = encoder.encodeToString(ByteArray(64) { it.toByte() })
+        assertEntriesRefused("entry is not an X.509 certificate", listOf(noCertificate))
+
+        // The DER at a length whose base64 needs padding, so the padded text differs.
+        val padded = Base64.getUrlEncoder().encodeToString(der + ByteArray(if (der.size % 3 == 0) 1 else 0))
+        assertTrue(padded.endsWith("="))
+        assertEntriesRefused("entry is not unpadded base64url", listOf(padded))
+        assertEntriesRefused("entry is not unpadded base64url", listOf(""))
+
+        val pem = encoder.encodeToString(TestCertificates.ROOT_CA_A_PEM.toByteArray(Charsets.US_ASCII))
+        assertEntriesRefused("entry is not the DER of one X.509 certificate", listOf(pem))
+        val trailing = encoder.encodeToString(der + 0)
+        assertEntriesRefused("entry is not the DER of one X.509 certificate", listOf(trailing))
+        val two = encoder.encodeToString(der + der)
+        assertEntriesRefused("entry is not the DER of one X.509 certificate", listOf(two))
+
+        for (bad in listOf("\"$root\"", "7", "[7]", "[null]", "{}")) assertRefusedWith(key to bad)
     }
 
     @Test
@@ -209,7 +309,7 @@ class PolicyPayloadTest {
             "pairing_allow_unattestable_devices", "fido2_always_uv", "phone_allow_desktop_backup",
             "phone_allow_key_export", "phone_sync_allow_secret_export", "phone_allow_store_sync",
             "user_can_view_audit_log", "phone_lock_on_screen_off", "phone_allow_requests_while_locked",
-            "lock_phone_transport_policy", "lock_anything",
+            "phone_allow_unprompted_read", "lock_phone_transport_policy", "lock_anything",
         )
         for (key in booleans) {
             for (bad in listOf("\"true\"", "1", "0", "[]", "{}")) assertRefusedWith(key to bad)

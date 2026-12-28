@@ -2,13 +2,15 @@
 # Tests ci.yml's runner selection: the run script of preflight's `Balanced
 # runner pool` step, read from the workflow itself, against a curl stub that
 # answers the Actions API from files and logs every URL. Checks the pool each
-# case picks (v1.85.2, ruling 1914: hosted first while this repository is
-# under CI_HOSTED_SHARE; the self-hosted pool when hosted is at its share and
-# the Dells are not full, which any queued self-hosted job of this
-# repository makes them), that a fork
-# and every event but a push to main or a pull request stay hosted with no
-# call, and that preflight's runs-on and the review scope job never send an
-# event the self-hosted runners refuse to them. The balancing cases run with
+# case picks (ci-template v1.90.0: self-hosted while no job of this repository
+# waits for the units the run would use; then hosted while no hosted job is
+# queued; then the pool whose oldest job waited less, a tie self-hosted; a
+# repository that is not public goes hosted only below CI_HOSTED_SHARE), that a
+# fork and every event but a push to main, a pull request or a merge queue run
+# stay hosted with no call, that the five light jobs' runs-on hold the exact
+# CI_LIGHT_RUNNER text and no other job reads that variable, and that the
+# review scope job never sends an event the self-hosted runners refuse to
+# them. The balancing cases run with
 # CI_RUNNER_POOL=balanced; `hosted` runs every job hosted and `self-hosted`
 # every job on the pools, with no call; unset, empty or any other value
 # fails the step with an ::error:: and no output (ci-template v1.86.1). On a merge_group run every
@@ -18,9 +20,8 @@
 # takes those lists first and hosted only as the overflow (ci-template
 # v1.89.0). On a pull request run and
 # a push to main every self-hosted list also carries CI_PR_RUNNER_LABEL when
-# it is a valid label (ci-template v1.88.0). In a public repository a
-# queued job older than 90 s is a backlog that sends the run to the other
-# pool (ci-template v1.79 two-way overflow). Needs bash and jq only.
+# it is a valid label (ci-template v1.88.0), and only a queued job with that
+# label counts as waiting for the units of such a run. Needs bash and jq only.
 # `make runner-select-test`.
 set -euo pipefail
 
@@ -64,7 +65,8 @@ chmod +x "${T}/bin/curl"
 API=https://api.example/repos/o/r/actions
 # fixture <queued jobs> <in-progress jobs>: run 7 holds every job, each given
 # as label sets ("h" hosted, "s1" bigdisk, "s2" bigdisk-docker, "q1" and "q2"
-# the same two with the queue label mq).
+# the same two with the queue label mq, "p1" and "p2" with the pull request
+# label prt, "l1" a light job's: the label light and prt).
 fixture() {
 	rm -rf "${T}/fake"; mkdir -p "${T}/fake"; : > "${T}/fake/calls.log"
 	local jobs="" l st ca now
@@ -81,6 +83,9 @@ fixture() {
 			s2) labels='["self-hosted","linux","x64","bigdisk-docker"]' ;;
 			q1) labels='["self-hosted","linux","x64","bigdisk","mq"]' ;;
 			q2) labels='["self-hosted","linux","x64","bigdisk-docker","mq"]' ;;
+			p1) labels='["self-hosted","linux","x64","bigdisk","prt"]' ;;
+			p2) labels='["self-hosted","linux","x64","bigdisk-docker","prt"]' ;;
+			l1) labels='["self-hosted","linux","x64","light","prt"]' ;;
 			esac
 			jobs="${jobs:+${jobs},}{\"run_id\":7,\"status\":\"${st}\",\"labels\":${labels}${ca}}"
 		done
@@ -130,6 +135,22 @@ pick() {
 	fi
 }
 
+# last_has <name> <file: log|out> <text>, last_lacks: the last pick's file
+# has, or does not have, a line with the text.
+last_has() { if grep -qF -- "$3" "${T}/$2"; then pass "$1"; else fail "$1: no '$3' in: $(cat "${T}/$2")"; fi; }
+last_lacks() { if grep -qF -- "$3" "${T}/$2"; then fail "$1: '$3' in: $(cat "${T}/$2")"; else pass "$1"; fi; }
+
+# The reasons of the measured choice (v1.90.0), as the step prints them.
+OWN="own runners free (v1.90.0)" HFREE="hosted free (v1.90.0)"
+SHARE="hosted share used (v1.90.0)" BOTHW="both pools wait (v1.90.0)"
+# why_pick <reason> <pick's arguments>: pick, and the log gives the reason.
+why_pick() {
+	local why=$1
+	shift
+	pick "$@"
+	last_has "$1: the log gives the reason" log "${why}"
+}
+
 # refuse <name> <want message> <event> <ref> <head repo>: v1.86.1, the step
 # exits non-zero with an ::error:: naming the value, writes no output and
 # makes no call.
@@ -150,21 +171,22 @@ refuse() {
 }
 
 M=refs/heads/main
-# FULLH: this repository's hosted jobs at CI_HOSTED_SHARE (12), so a run
-# that may go self-hosted does (v1.85.2: hosted first below the share).
+# FULLH: this repository's hosted jobs at CI_HOSTED_SHARE (12), none queued.
+# Nothing waits for the self-hosted units then, so the run goes there.
 FULLH="h h h h h h h h h h h h"
-# The selection itself: CI_RUNNER_POOL=balanced (v1.64).
+# The selection itself: CI_RUNNER_POOL=balanced (v1.64), the measured choice
+# (v1.90.0). PRIVATE is not passed here, which reads as not public.
 extra=(POOL=balanced)
-pick "an idle repository: hosted first (v1.85.2)" hosted yes push "${M}" "" "" ""
-pick "equal use: hosted first (v1.85.2)" hosted yes push "${M}" "" "" "h h h s1"
-pick "hosted busier, below its share: hosted first (v1.85.2)" hosted yes push "${M}" "" "" "h h h"
-pick "hosted at its share goes self-hosted" self yes push "${M}" "" "" "${FULLH}"
-pick "the self-hosted pool busier goes hosted" hosted yes push "${M}" "" "" "h s1"
-pick "a queued self-hosted job marks the Dells full: hosted (v1.85.2)" hosted yes push "${M}" "" "s1" "h"
-pick "both full, equal queues: self-hosted" self yes push "${M}" "" "" "h h h h h h h h h h h h s1 s1 s1 s1"
-pick "both full, more self-hosted queued: hosted" hosted yes push "${M}" "" "s1" "h h h h h h h h h h h h s1 s1 s1 s1"
-pick "a same-repository pull request, hosted at its share" self yes pull_request refs/pull/1/merge o/r "" "${FULLH}"
-pick "a same-repository pull request, hosted below its share: hosted" hosted yes pull_request refs/pull/1/merge o/r "" ""
+why_pick "${OWN}" "an idle repository: self-hosted" self yes push "${M}" "" "" ""
+why_pick "${OWN}" "both pools in use, nothing queued: self-hosted" self yes push "${M}" "" "" "h h h s1"
+why_pick "${OWN}" "hosted in use below its share, nothing queued: self-hosted" self yes push "${M}" "" "" "h h h"
+why_pick "${OWN}" "hosted at its share, nothing queued: self-hosted" self yes push "${M}" "" "" "${FULLH}"
+why_pick "${OWN}" "the self-hosted pool busier, nothing queued: self-hosted" self yes push "${M}" "" "" "h s1"
+why_pick "${HFREE}" "a queued self-hosted job, no hosted job queued: hosted" hosted yes push "${M}" "" "s1" "h"
+why_pick "${OWN}" "both pools at their limits, nothing queued: self-hosted, the caps do not decide" self yes push "${M}" "" "" "${FULLH} s1 s1 s1 s1"
+why_pick "${SHARE}" "visibility not read, hosted at its share, a self-hosted job queued: self-hosted" self yes push "${M}" "" "s1" "${FULLH} s1 s1 s1 s1"
+pick "a same-repository pull request, nothing queued: self-hosted" self yes pull_request refs/pull/1/merge o/r "" "${FULLH}"
+pick "a same-repository pull request, a self-hosted job queued: hosted" hosted yes pull_request refs/pull/1/merge o/r "s1" ""
 pick "a fork pull request" hosted no pull_request refs/pull/1/merge someone/r "" ""
 pick "a same-repository pull_request_target" hosted no pull_request_target "${M}" o/r "" ""
 pick "a schedule run" hosted no schedule "${M}" "" "" ""
@@ -173,9 +195,9 @@ pick "a push to another branch" hosted no push refs/heads/topic "" "" ""
 # v1.66 under balanced: a merge_group run on its queue ref is balanced like a
 # same-repository pull request; off a queue ref it stays hosted with no call.
 Q=refs/heads/gh-readonly-queue/main/pr-1-0123456789abcdef0123456789abcdef01234567
-pick "balanced: a merge_group run, an idle repository: hosted first (v1.85.2)" hosted yes merge_group "${Q}" "" "" ""
-pick "balanced: a merge_group run, hosted at its share: self-hosted" self yes merge_group "${Q}" "" "" "${FULLH}"
-pick "balanced: a merge_group run, the self-hosted pool busier: hosted by the balance" hosted yes merge_group "${Q}" "" "" "h s1"
+why_pick "${OWN}" "balanced: a merge_group run, an idle repository: self-hosted" self yes merge_group "${Q}" "" "" ""
+why_pick "${OWN}" "balanced: a merge_group run, hosted at its share, nothing queued: self-hosted" self yes merge_group "${Q}" "" "" "${FULLH}"
+why_pick "${HFREE}" "balanced: a merge_group run, a self-hosted job queued: hosted by the balance" hosted yes merge_group "${Q}" "" "s1" "h s1"
 pick "balanced: a merge_group run off a queue ref stays hosted" hosted no merge_group "${M}" "" "" ""
 # v1.63 under balanced: valid main-only labels take a push to main with no
 # call; a label with a quote is refused and the push balances as before.
@@ -185,22 +207,21 @@ pick "balanced: a pull request does not take the main labels" self yes pull_requ
 pick "balanced: a merge_group run does not take the main labels" self yes merge_group "${Q}" "" "" "${FULLH}"
 extra=(POOL=balanced 'ML=main"a' MLD=main-b)
 pick "balanced: a main label with a quote is refused, the push balances" self yes push "${M}" "" "" "${FULLH}"
-# v1.79 two-way overflow (public repositories): a queued job older than OW
-# (90 s) is a backlog. Self-hosted backlogged and hosted not goes hosted
-# whatever the share says; hosted backlogged (counted only at the hosted
-# share, v1.85.2) and self-hosted not goes self-hosted when the pools are
-# under their caps (v1.86.1, owner order 12-11; v1.86.0 kept it hosted);
-# otherwise the pool choice stands. v1.85.2: the v1.62
-# WAIT_LIMIT branch is gone; any queued self-hosted job marks the Dells full.
+# v1.90.0 in a public repository: the queues alone decide, not the share or the
+# caps. It replaces v1.79's two-way overflow and v1.85.2's hosted first.
 extra=(POOL=balanced PRIVATE=false)
-pick "two-way overflow: self-hosted backlogged: hosted" hosted yes push "${M}" "" "s1@200" "h h h h"
-pick "two-way overflow: self-hosted backlogged, hosted full: hosted" hosted yes push "${M}" "" "s2@200" "h h h h h h h h h h h h"
-pick "two-way overflow: hosted backlogged below its share is no backlog: hosted first (v1.85.2)" hosted yes push "${M}" "" "h@200" "s1"
-pick "two-way overflow: hosted backlogged at its share, the pools under their caps: self-hosted (v1.86.1)" self yes push "${M}" "" "h@200" "h h h h h h h h h h h s1"
-pick "two-way overflow: both backlogged below the hosted share: hosted" hosted yes push "${M}" "" "h@200 s1@200" "h h h h h"
-pick "two-way overflow: neither backlogged, a self-hosted job queued: hosted" hosted yes push "${M}" "" "h@30 s1@30" "h h h h"
-pick "two-way overflow: hosted backlogged, self-hosted full: hosted" hosted yes push "${M}" "" "h@200" "s1 s1 s1 s1"
-pick "two-way overflow: a long self-hosted wait goes hosted" hosted yes push "${M}" "" "s1@700" "h h h h"
+why_pick "${OWN}" "measured: public, nothing in flight: self-hosted" self yes push "${M}" "" "" ""
+why_pick "${HFREE}" "measured: a self-hosted job queued, no hosted one: hosted" hosted yes push "${M}" "" "s1@200" "h h h h"
+why_pick "${HFREE}" "measured: the same on bigdisk-docker, hosted at its share: hosted, the share does not decide" hosted yes push "${M}" "" "s2@200" "${FULLH}"
+why_pick "${OWN}" "measured: only a hosted job queued: self-hosted" self yes push "${M}" "" "h@200" "s1"
+why_pick "${OWN}" "measured: only a hosted job queued, the self-hosted cap reached: self-hosted" self yes push "${M}" "" "h@200" "s1 s1 s1 s1"
+why_pick "${BOTHW}" "measured: both wait, hosted the shorter: hosted" hosted yes push "${M}" "" "s1@300 h@30" ""
+why_pick "${BOTHW}" "measured: both wait, self-hosted the shorter: self-hosted" self yes push "${M}" "" "s1@30 h@300" ""
+why_pick "${BOTHW}" "measured: both wait the same time: self-hosted" self yes push "${M}" "" "h@200 s1@200" "h h h h h"
+why_pick "${BOTHW}" "measured: the longer of the two self-hosted waits counts (bigdisk-docker): hosted" hosted yes push "${M}" "" "s1@20 s2@400 h@200" ""
+why_pick "${BOTHW}" "measured: the longer of the two self-hosted waits counts (bigdisk): hosted" hosted yes push "${M}" "" "s2@20 s1@400 h@200" ""
+why_pick "${BOTHW}" "measured: the oldest job decides, not the number queued: self-hosted" self yes push "${M}" "" "s2@30 s2@30 s2@30 s2@30 h@300" ""
+why_pick "${OWN}" "measured: an old self-hosted job in progress is no wait: self-hosted" self yes push "${M}" "" "" "s2@9000"
 # v1.86.1: under balanced CI_HOSTED_SHARE, CI_SELF_HOSTED_BIGDISK and
 # CI_SELF_HOSTED_BIGDISK_DOCKER are required: unset, 0 or not a whole number
 # fails the step (v1.86.0 read an unset share as 150).
@@ -210,11 +231,17 @@ extra=(POOL=balanced PRIVATE=false C1=0)
 refuse "CI_SELF_HOSTED_BIGDISK 0 under balanced: the step fails" "needs CI_SELF_HOSTED_BIGDISK, a whole number above 0; it is '0'" push "${M}" ""
 extra=(POOL=balanced PRIVATE=false C2=ten)
 refuse "CI_SELF_HOSTED_BIGDISK_DOCKER not a number under balanced: the step fails" "needs CI_SELF_HOSTED_BIGDISK_DOCKER, a whole number above 0; it is 'ten'" push "${M}" ""
-extra=(POOL=balanced PRIVATE=false OW=x)
-pick "two-way overflow: an invalid OW counts as 90 s" hosted yes push "${M}" "" "s1@200" "h h h h"
+# OW is read by the merge queue overflow alone (v1.89.0).
+extra=(POOL=balanced PRIVATE=false QL=mq OW=x)
+pick "an invalid OW counts as 90 s: a queue job queued 200 s: hosted" hosted yes merge_group "${Q}" "" "q1@200" ""
+pick "an invalid OW counts as 90 s: a queue job queued 30 s: the queue lists" queue yes merge_group "${Q}" "" "q1@30" ""
+# v1.90.0: a repository that is not public goes hosted only below its share.
 extra=(POOL=balanced PRIVATE=true)
-pick "two-way overflow: a private repository, self-hosted backlogged: hosted (the Dells are full)" hosted yes push "${M}" "" "s1@200" "h h h h"
-pick "two-way overflow: a private repository, hosted backlogged: hosted first" hosted yes push "${M}" "" "h@200" "s1"
+why_pick "${HFREE}" "a private repository below its hosted share, a self-hosted job queued: hosted" hosted yes push "${M}" "" "s1@200" "h h h h"
+why_pick "${SHARE}" "a private repository at its hosted share, a self-hosted job queued: self-hosted" self yes push "${M}" "" "s1@200" "${FULLH}"
+why_pick "${SHARE}" "a private repository, both wait, hosted the shorter but at its share: self-hosted" self yes push "${M}" "" "s1@300 h@30" "h h h h h h h h h h h"
+why_pick "${BOTHW}" "a private repository below its hosted share, both wait, hosted the shorter: hosted" hosted yes push "${M}" "" "s1@300 h@30" "h h h h"
+why_pick "${OWN}" "a private repository, only a hosted job queued: self-hosted" self yes push "${M}" "" "h@200" "s1"
 # v1.86.1 (owner order 12-11, ruling 1959): CI_RUNNER_POOL is hosted,
 # self-hosted or balanced. Unset, empty or any other value fails the step
 # with an ::error:: naming it, no output and no call, on every event (v1.64
@@ -263,7 +290,7 @@ extra=(POOL=balanced QL=mq)
 pick "queue label: a merge_group run on the self-hosted pool asks for its pool label and mq" queue yes merge_group "${Q}" "" "" "${FULLH}"
 pick "queue label: a push to main keeps the pool lists (v1.68)" self yes push "${M}" "" "" "${FULLH}"
 pick "queue label: a same-repository pull request never takes it" self yes pull_request refs/pull/1/merge o/r "" "${FULLH}"
-pick "queue label: a merge_group run, hosted below its share: the queue lists, not hosted (v1.89.0; hosted before it)" queue yes merge_group "${Q}" "" "" "h s1"
+pick "queue label: a merge_group run, a self-hosted job without the label queued: the queue lists, not hosted (v1.89.0; hosted before it)" queue yes merge_group "${Q}" "" "s1" "h s1"
 pick "queue label: a fork's pull request stays hosted" hosted no pull_request refs/pull/1/merge someone/r "" ""
 extra=(POOL=balanced QL=mq ML=main-a MLD=main-b)
 pick "queue label: a push to main keeps the main-only lists, no queue label (v1.68)" main no push "${M}" "" "" ""
@@ -283,18 +310,22 @@ refuse "queue label without CI_RUNNER_POOL: a merge_group run fails" "CI_RUNNER_
 # a hosted pick, the main-only lists, and an unset, empty or invalid value
 # never take it. A pull_request_target run is always hosted, so only its
 # warning shows that it reads the value.
-# last_has <name> <file: log|out> <text>, last_lacks: the last pick's file
-# has, or does not have, a line with the text.
-last_has() { if grep -qF -- "$3" "${T}/$2"; then pass "$1"; else fail "$1: no '$3' in: $(cat "${T}/$2")"; fi; }
-last_lacks() { if grep -qF -- "$3" "${T}/$2"; then fail "$1: '$3' in: $(cat "${T}/$2")"; else pass "$1"; fi; }
 extra=(POOL=balanced PL=prt)
 pick "pull request label: a same-repository pull request asks for its pool label and prt" pr yes pull_request refs/pull/1/merge o/r "" "${FULLH}"
 last_has "pull request label: the notice names the event and the variable" log "a pull_request run; every self-hosted job of this run runs only on a runner with its pool label and the label prt from CI_PR_RUNNER_LABEL"
 pick "pull request label: a push to main asks for its pool label and prt" pr yes push "${M}" "" "" "${FULLH}"
 pick "pull request label: a merge_group run never takes it" self yes merge_group "${Q}" "" "" "${FULLH}"
 last_lacks "pull request label: a merge_group run's docker list has no prt" out prt
-pick "pull request label: a pull request the balance sends hosted stays hosted" hosted yes pull_request refs/pull/1/merge o/r "" ""
+pick "pull request label: a pull request the balance sends hosted stays hosted" hosted yes pull_request refs/pull/1/merge o/r "p1" ""
 last_has "pull request label: the docker list stays hosted too" out 'runner_docker="ubuntu-latest"'
+# v1.90.0: only a queued job that asks for the run's own label waits for its
+# units; without a label every self-hosted job on the pools counts.
+why_pick "${HFREE}" "pull request label: a queued job with the label on bigdisk-docker counts: hosted" hosted yes pull_request refs/pull/1/merge o/r "p2@20" ""
+why_pick "${OWN}" "pull request label: a queued job of the merge queue units does not count: self-hosted" pr yes pull_request refs/pull/1/merge o/r "q2@900" ""
+last_has "pull request label: the log counts no queued job then" log "(0 self-hosted queued)"
+why_pick "${OWN}" "pull request label: a queued job with no extra label does not count: self-hosted" pr yes pull_request refs/pull/1/merge o/r "s1@900" ""
+why_pick "${OWN}" "pull request label: a queued light job is no wait for the heavy units: self-hosted" pr yes pull_request refs/pull/1/merge o/r "l1@900" ""
+why_pick "${BOTHW}" "pull request label: another label's wait is not read as this run's: self-hosted" pr yes pull_request refs/pull/1/merge o/r "q1@900 p1@20 h@300" ""
 pick "pull request label: a fork's pull request stays hosted" hosted no pull_request refs/pull/1/merge someone/r "" ""
 pick "pull request label: a pull_request_target run stays hosted" hosted no pull_request_target "${M}" o/r "" ""
 pick "pull request label: a push to another branch stays hosted" hosted no push refs/heads/topic "" "" ""
@@ -336,10 +367,10 @@ mq_pick() {
 	last_lacks "$1: no other reason" log "$4"
 }
 extra=(POOL=balanced PRIVATE=false QL=mq)
-mq_pick "queue first M1: nothing runs anywhere: the queue lists" queue "${MF}" "hosted first" "" ""
-mq_pick "queue first M2: both caps reached and jobs of other events queued there: still the queue lists" queue "${MF}" "the self-hosted pool is full" \
+mq_pick "queue first M1: nothing runs anywhere: the queue lists" queue "${MF}" "${OWN}" "" ""
+mq_pick "queue first M2: both caps reached and jobs of other events queued there: still the queue lists" queue "${MF}" "${OWN}" \
 	"s1 s1 s1 s2 s2 s2 s2 s2" "s1 s1 s1 s1 s2 s2 s2 s2"
-mq_pick "queue first M3: a pool job without the queue label queued 900 s: still the queue lists" queue "${MF}" "two-way overflow" "s1@900" ""
+mq_pick "queue first M3: a pool job without the queue label queued 900 s: still the queue lists" queue "${MF}" "${HFREE}" "s1@900" ""
 last_lacks "queue first M3: it is no queue wait" log "${MO}"
 mq_pick "queue first M4: a queue job queued 900 s, no hosted job queued: hosted, the overflow" hosted "${MO}" "${MF}" "q2@900" ""
 last_has "queue first M4: the docker list is hosted too" out 'runner_docker="ubuntu-latest"'
@@ -348,20 +379,19 @@ mq_pick "queue first M5: a queue job queued 30 s: the queue lists" queue "${MF}"
 mq_pick "queue first M6: a queue job queued 900 s, a hosted job 7200 s: the queue lists, the shorter wait" queue "${MF}" "${MO}" "q2@900 h@7200" ""
 mq_pick "queue first M7: an old queue job in progress is no wait: the queue lists" queue "${MF}" "${MO}" "" "q2@9000"
 extra=(POOL=balanced PRIVATE=false)
-mq_pick "queue first M8: the label unset, hosted below its share: hosted first, as before" hosted "hosted first" "merge queue " "" "h h"
+mq_pick "queue first M8: the label unset, a self-hosted job queued: hosted by the measured choice" hosted "${HFREE}" "merge queue " "s1" "h h"
 extra=(POOL=balanced PRIVATE=false QL=mq)
-pick "queue first M9: a pull request, the queue label set: hosted first, as before" hosted yes pull_request refs/pull/1/merge o/r "" "h h"
-last_has "queue first M9: the log gives the reason" log "hosted first"
+why_pick "${HFREE}" "queue first M9: a pull request, the queue label set, a self-hosted job queued: hosted by the measured choice" hosted yes pull_request refs/pull/1/merge o/r "s1" "h h"
 last_lacks "queue first M9: no queue reason" log "merge queue "
 # The step's counts take QEXTRA, which is the pull request label here.
 extra=(POOL=balanced PRIVATE=false QL=mq PL=prt)
-pick "queue first: a pull request with its own label set: hosted first, as before" hosted yes pull_request refs/pull/1/merge o/r "" "h h"
+why_pick "${HFREE}" "queue first: a pull request with its own label set, a job with it queued past OW: hosted by the measured choice" hosted yes pull_request refs/pull/1/merge o/r "p1@900" "h h"
 last_lacks "queue first: a pull request with its own label set: no queue reason" log "merge queue "
 extra=(POOL=hosted PRIVATE=false QL=mq)
 pick "queue first M10: CI_RUNNER_POOL=hosted: every job hosted, no count" hosted no merge_group "${Q}" "" "" ""
 last_lacks "queue first M10: no queue reason" log "${MF}"
 extra=(POOL=balanced PRIVATE=false 'QL=bad","x')
-mq_pick "queue first M11: an invalid label, hosted below its share: hosted first, as before" hosted "hosted first" "${MF}" "" "h h"
+mq_pick "queue first M11: an invalid label, a self-hosted job queued: hosted by the measured choice" hosted "${HFREE}" "${MF}" "s1" "h h"
 extra=()
 # The cases above pass PL themselves; the step must read it from the variable.
 if grep -qF '          PL: ${{ vars.CI_PR_RUNNER_LABEL }} ' "${CI}"; then
@@ -370,34 +400,59 @@ else
 	fail "pull request label: the step does not read PL from CI_PR_RUNNER_LABEL"
 fi
 
-# v1.76: preflight runs on ubuntu-latest on every event; it never reads the
-# main-only labels, which its own step checks after runs-on is resolved.
-# gitleaks and queue-sweep are hosted on every event too, merge_group included
-# (merge-queue-tests.py L8 checks all three event by event).
+# v1.90.0: the five light jobs' runs-on is exactly LIGHT, then the value the
+# job had before: CI_LIGHT_RUNNER names an own unit only under balanced, on a
+# push to main, a merge_group run or a same-repository pull request, and only
+# from three literals; unset, or for a fork, the old value holds
+# (merge-queue-tests.py L8 evaluates it event by event). preflight never reads
+# the main-only labels, which its own step checks after runs-on is resolved.
+LIGHT=$(
+	cat << 'EOF'
+github.server_url == 'https://github.com' && vars.CI_RUNNER_POOL == 'balanced' && (github.event_name == 'merge_group' || github.event_name == 'push' && github.ref == 'refs/heads/main' || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && contains(fromJSON('["light","bigdisk","bigdisk-docker"]'), vars.CI_LIGHT_RUNNER) && fromJSON(format('["self-hosted","linux","x64","{0}","pr-tier"]', vars.CI_LIGHT_RUNNER)) ||
+EOF
+)
 runs_on() { awk -v job="  $1:" '$0 == job { on = 1; next } on && /^    runs-on:/ { print; exit }' "${CI}"; }
-for job in preflight gitleaks queue-sweep; do
+LIGHT_JOBS="preflight template-harness gitleaks ci-gate queue-sweep"
+for job in ${LIGHT_JOBS}; do
+	note="v1.90.0: a light job"
 	case ${job} in
-	preflight) want="v1.76" ;;
-	gitleaks) want="ruling 999: the literal hosted label, no host split" ;;
-	queue-sweep) want="v1.86.0: hosted, API calls only" ;;
+	preflight | gitleaks) old="'ubuntu-latest'" ;;
+	template-harness)
+		old="github.server_url == 'https://github.com' && 'ubuntu-latest' || 'bigdisk'"
+		note="${note}, python3 on the runner"
+		;;
+	ci-gate) old="github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner || '\"ubuntu-latest\"') || 'ci-gate'" ;;
+	queue-sweep)
+		old="'ubuntu-latest'"
+		note="${note}, API calls only"
+		;;
 	esac
 	got=$(runs_on "${job}")
-	if [ "${got}" = "    runs-on: ubuntu-latest   # ${want}" ]; then
-		pass "${job}'s runs-on is ubuntu-latest on every event"
+	if [ "${got}" = "    runs-on: \${{ ${LIGHT} ${old} }}   # ${note}" ]; then
+		pass "${job}'s runs-on is the light runner text, then its old value"
 	else
-		fail "${job}'s runs-on is not ubuntu-latest on every event: ${got}"
+		fail "${job}'s runs-on is not the light runner text, then its old value: ${got}"
 	fi
 done
+# Outside comments the variable is read on those five lines alone, whatever
+# the case of its name (expression names ignore case).
+readers=$(awk '/^  [A-Za-z_][A-Za-z0-9_-]*:/ { job = $1; sub(/:.*/, "", job) }
+	!/^ *#/ && tolower($0) ~ /ci_light_runner/ { printf "%s%s", sep, job; sep = " " }' "${CI}")
+if [ "${readers}" = "${LIGHT_JOBS}" ]; then
+	pass "the light jobs, and no other job, read CI_LIGHT_RUNNER"
+else
+	fail "CI_LIGHT_RUNNER is not read by the light jobs alone, once each: ${readers}"
+fi
 pre=$(runs_on preflight)
 if printf '%s\n' "${pre}" | grep -q 'CI_MAIN_RUNNER_LABEL'; then
 	fail "preflight's runs-on reads a main-only label before its step checks it: ${pre}"
 else
 	pass "preflight's runs-on reads no main-only label"
 fi
-if printf '%s\n' "${pre}" | grep -q 'CI_PREFLIGHT_RUNS_ON\|CI_RUNNER_POOL'; then
-	fail "preflight's runs-on still reads CI_PREFLIGHT_RUNS_ON or CI_RUNNER_POOL: ${pre}"
+if printf '%s\n' "${pre/"${LIGHT}"/}" | grep -q 'CI_PREFLIGHT_RUNS_ON\|CI_RUNNER_POOL'; then
+	fail "preflight's runs-on still reads CI_PREFLIGHT_RUNS_ON or CI_RUNNER_POOL after the light runner text: ${pre}"
 else
-	pass "preflight's runs-on reads neither CI_PREFLIGHT_RUNS_ON nor CI_RUNNER_POOL (v1.76)"
+	pass "preflight's runs-on reads neither CI_PREFLIGHT_RUNS_ON nor CI_RUNNER_POOL after the light runner text (v1.76, v1.90.0)"
 fi
 # The review scope job runs on pull_request_target, which the self-hosted
 # runners refuse: it stays hosted on github.com.

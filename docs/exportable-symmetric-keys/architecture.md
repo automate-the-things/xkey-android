@@ -6,7 +6,7 @@
 ## Overview
 
 Keys made in the Android Keystore never expose their material. A caller that
-needs a symmetric key it can share or sync passes `exportable: true` to
+needs a symmetric key it can share passes `exportable: true` to
 `local.generateKey`. The phone then generates random AES or HMAC material in
 software, stores it encrypted at rest in `SoftwareKeyStore`, and stores a row
 in the unified key table (`KeyEntity`, `exportable = true`, `strongBoxBacked =

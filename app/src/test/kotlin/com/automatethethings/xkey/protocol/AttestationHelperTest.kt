@@ -15,19 +15,28 @@
 package com.automatethethings.xkey.protocol
 
 import android.app.Application
+import android.content.Context
+import androidx.test.core.app.ApplicationProvider
 import com.automatethethings.xkey.R
 import com.automatethethings.xkey.ble.BleClient
 import com.automatethethings.xkey.ble.EnrolledDesktop
 import com.automatethethings.xkey.ble.EnrolledDesktop.Companion.EARLIER_CHECK
 import com.automatethethings.xkey.ble.EnrollmentRequester
 import com.automatethethings.xkey.ca.EnrolledDeviceRepository
+import com.automatethethings.xkey.enterprise.enterprisePolicyFlow
+import com.automatethethings.xkey.enterprise.noEnterprisePolicy
 import com.automatethethings.xkey.protocol.AttestationHelper.AttestationResult
+import com.automatethethings.xkey.settings.CertificateAuthoritySource
 import com.automatethethings.xkey.settings.DeviceLookup
+import com.automatethethings.xkey.settings.InMemorySharedPreferences
 import com.automatethethings.xkey.settings.PairedDeviceRepository
+import com.automatethethings.xkey.settings.TrustedComputingSettingsRepository
 import com.automatethethings.xkey.testing.ReleaseMocks
+import com.automatethethings.xkey.ui.FakeAndroidKeyStore
 import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
+import io.mockk.mockkStatic
 import io.mockk.spyk
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.cancel
@@ -111,7 +120,8 @@ class AttestationHelperTest {
         assertEquals("tpm", stored.securityLevel)
         assertFalse(stored.bootStateVerified)
         assertNull(stored.bootHashHex)
-        assertEquals("the enrolled record follows", at, desktop.record.lastVerifiedAt)
+        assertFalse(stored.hasRejectedCheck)
+        assertNull("the paired record is the one that holds the check", desktop.record.lastVerifiedAt)
     }
 
     @Test
@@ -141,6 +151,7 @@ class AttestationHelperTest {
             val (reason, answer) = case
             desktop.enroll()
             desktop.recordCheck()
+            val before = System.currentTimeMillis()
 
             val result = check { desktop.answer(it) }
 
@@ -150,8 +161,24 @@ class AttestationHelperTest {
             assertTrue("$what: ${result.detail}", result.detail!!.contains(reason))
             assertNull("$what leaves no check", desktop.stored.lastAttestationTime)
             assertNull(what, desktop.stored.securityLevel)
+            assertEquals("$what is stored as the reason", result.detail, desktop.stored.lastRejectedCheckReason)
+            val rejectedAt = requireNotNull(desktop.stored.lastRejectedCheckTime) { "$what: no time stored" }
+            assertTrue("$what: rejected at $rejectedAt", rejectedAt in before..System.currentTimeMillis())
             assertNull("$what does not count as a verification", desktop.record.lastVerifiedAt)
         }
+    }
+
+    @Test
+    fun `a check that verifies after a rejected one leaves no rejection`() {
+        desktop.enroll()
+        check { desktop.quoteFor(it, from = EnrolledDesktop.otherTpm) }
+        assertTrue(desktop.stored.hasRejectedCheck)
+
+        val at = (check() as AttestationResult.Verified).verifiedAt
+
+        assertFalse(desktop.stored.hasRejectedCheck)
+        assertNull(desktop.stored.lastRejectedCheckReason)
+        assertEquals(at, desktop.stored.lastAttestationTime)
     }
 
     @Test
@@ -302,9 +329,37 @@ class AttestationHelperTest {
         }
     }
 
+    @Test
+    fun `a rejection from before a new enrollment with the same key leaves the new check alone`() {
+        listOf(EnrolledDesktop.otherTpm, desktop.tpm).forEach { answers ->
+            desktop.enroll()
+            val pairing = desktop.pairing
+
+            val result = check {
+                desktop.enroll { record -> record.copy(iakCertificateDER = desktop.tpm.renewedIakCertificate.encoded) }
+                desktop.recordCheck()
+                desktop.quoteFor(it, from = answers)
+            }
+
+            assertEquals("the pairing is the same one", pairing, desktop.pairing)
+            assertEquals(notVerified(R.string.desktop_check_enrollment_changed), result)
+            assertEquals("the new enrollment's own check", EARLIER_CHECK, desktop.stored.lastAttestationTime)
+        }
+    }
+
     // -------------------------------------------------------------------------
     // Nothing to check the desktop with
     // -------------------------------------------------------------------------
+
+    /** What the phone's own records say before a session is opened. */
+    private fun refusal(helper: AttestationHelper = helper()) = runBlocking { helper.refusalFor(PEER) }
+
+    @Test
+    fun `an enrolled desktop is not refused before a session`() {
+        desktop.enroll()
+
+        assertNull(refusal())
+    }
 
     /** The check is [reasonRes], the desktop is asked nothing, and an earlier check stays. */
     private fun assertNotAsked(what: String, reasonRes: Int) {
@@ -312,6 +367,7 @@ class AttestationHelperTest {
         val before = desktop.stored
 
         assertEquals(what, notVerified(reasonRes), check())
+        assertEquals("$what: known before a session", notVerified(reasonRes), refusal())
 
         assertEquals("$what: nothing is asked", 0, asked.size)
         assertEquals("$what: nothing stored changes", before, desktop.stored)
@@ -351,6 +407,30 @@ class AttestationHelperTest {
         }
     }
 
+    /** A ceremony that broke off between the phone's two stores, and a record it did not make. */
+    @Test
+    fun `a desktop whose paired record lacks the ceremony's certificate is asked nothing`() {
+        desktop.enroll()
+        val record = desktop.record
+        desktop.pairAgain()
+        desktop.enrolled.enroll(record.copy(enrolledInPairing = desktop.pairing))
+        assertNotAsked("no certificate in the paired record", R.string.desktop_check_not_enrolled)
+
+        desktop.enroll { it.copy(trustLevel = "external-ca") }
+        assertNotAsked("a certificate with another trust level", R.string.desktop_check_not_enrolled)
+    }
+
+    @Test
+    fun `a desktop whose paired record holds another certificate than the ceremony's is asked nothing`() {
+        desktop.enroll()
+        val other = EnrolledDesktop.otherTpm.idevidCertificate.encoded
+        desktop.enrolled.enroll(desktop.record.copy(idevidCertificateDER = other))
+        assertNotAsked("another certificate", R.string.desktop_check_not_enrolled)
+
+        desktop.enrolled.enroll(desktop.record.copy(idevidCertificateDER = null))
+        assertNotAsked("no certificate in the enrolled record", R.string.desktop_check_not_enrolled)
+    }
+
     @Test
     fun `a desktop that is not paired is asked nothing`() {
         desktop.enroll()
@@ -368,6 +448,44 @@ class AttestationHelperTest {
         assertNotAsked("server configured", R.string.desktop_check_server_configured)
     }
 
+    /** The stores and the settings are the ones the app opens. */
+    @Test
+    fun `a server is the certificate authority also with trusted computing switched off`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        FakeAndroidKeyStore.install()
+        mockkStatic("com.automatethethings.xkey.enterprise.EnterprisePolicyFlowKt")
+        every { enterprisePolicyFlow(any()) } returns noEnterprisePolicy()
+        val settings = TrustedComputingSettingsRepository(context)
+        val earlier = runBlocking { settings.getSettings() }
+        val desktop = EnrolledDesktop(
+            PEER,
+            paired = PairedDeviceRepository(context),
+            enrolled = EnrolledDeviceRepository(context)
+        )
+        try {
+            desktop.enroll()
+            desktop.recordCheck()
+            val before = desktop.stored
+            runBlocking {
+                settings.updateSettings(
+                    earlier.copy(
+                        enabled = false,
+                        caSource = CertificateAuthoritySource.XKMS,
+                        xkmsEndpoint = "https://xkms.example.com"
+                    )
+                )
+            }
+
+            assertEquals(notVerified(R.string.desktop_check_server_configured), check(AttestationHelper(context)))
+
+            assertEquals(0, asked.size)
+            assertEquals("the earlier check stays", before, desktop.stored)
+        } finally {
+            runBlocking { settings.updateSettings(earlier) }
+            FakeAndroidKeyStore.clear()
+        }
+    }
+
     // -------------------------------------------------------------------------
     // The phone's own stores fail
     // -------------------------------------------------------------------------
@@ -381,19 +499,31 @@ class AttestationHelperTest {
                 every { lookupDevice(any()) } returns DeviceLookup.Unreadable(broken)
             }),
             "enrolled" to helper(enrolled = spyk(desktop.enrolled) {
-                every { requireReadable(any()) } throws broken
+                every { getDeviceByPublicKey(any()) } throws broken
             }),
             "settings" to AttestationHelper({ desktop.paired }, { desktop.enrolled }, { throw broken })
         )
 
         helpers.forEach { (what, helper) ->
-            assertEquals(
-                what,
-                AttestationResult.Failure("the store is damaged", R.string.desktop_check_store_failed),
-                check(helper)
-            )
+            val expected = AttestationResult.Failure("the store is damaged", R.string.desktop_check_store_failed)
+            assertEquals(what, expected, check(helper))
+            assertEquals("$what: known before a session", expected, refusal(helper))
         }
         assertEquals(0, asked.size)
+    }
+
+    @Test
+    fun `a damaged paired list is a store error and nothing is asked`() {
+        val prefs = InMemorySharedPreferences()
+        val desktop = EnrolledDesktop(PEER, paired = PairedDeviceRepository(prefs))
+        desktop.enroll()
+        prefs.edit().putString("paired_devices", "not json").apply()
+
+        val result = check(helper(desktop.paired, desktop.enrolled))
+
+        assertEquals("$result", R.string.desktop_check_store_failed, (result as? AttestationResult.Failure)?.messageRes)
+        assertEquals(0, asked.size)
+        assertEquals("the list stays as it was", "not json", prefs.getString("paired_devices", null))
     }
 
     @Test
@@ -401,7 +531,7 @@ class AttestationHelperTest {
         desktop.enroll()
         val paired = spyk(desktop.paired) {
             every { updateDeviceAttestation(any(), any(), any()) } throws IllegalStateException("disk full")
-            every { clearDeviceAttestation(any(), any()) } throws IllegalStateException("disk full")
+            every { clearDeviceAttestation(any(), any(), any(), any()) } throws IllegalStateException("disk full")
         }
 
         listOf(desktop.tpm, EnrolledDesktop.otherTpm).forEach { tpm ->
@@ -410,6 +540,40 @@ class AttestationHelperTest {
                 check(helper(paired = paired)) { desktop.quoteFor(it, from = tpm) }
             )
         }
+    }
+
+    private fun assertStoreFailure(result: AttestationResult) =
+        assertEquals("$result", R.string.desktop_check_store_failed, (result as? AttestationResult.Failure)?.messageRes)
+
+    @Test
+    fun `a check whose write does not reach disk is a store failure and leaves no fresh check`() {
+        val prefs = InMemorySharedPreferences()
+        val desktop = EnrolledDesktop(PEER, paired = PairedDeviceRepository(prefs))
+        desktop.enroll()
+        desktop.recordCheck()
+        val before = desktop.stored
+        prefs.commitsReachDisk = false
+
+        assertStoreFailure(check(helper(desktop.paired, desktop.enrolled)))
+
+        assertEquals("the earlier check stands", before, desktop.stored)
+        assertNull(desktop.record.lastVerifiedAt)
+    }
+
+    /** The check is refuted, so this process does not go on with it. */
+    @Test
+    fun `a rejection whose write does not reach disk is a store failure`() {
+        val prefs = InMemorySharedPreferences()
+        val desktop = EnrolledDesktop(PEER, paired = PairedDeviceRepository(prefs))
+        desktop.enroll()
+        desktop.recordCheck()
+        prefs.commitsReachDisk = false
+
+        assertStoreFailure(
+            check(helper(desktop.paired, desktop.enrolled)) { desktop.quoteFor(it, from = EnrolledDesktop.otherTpm) }
+        )
+
+        assertNull("no check is left", desktop.stored.lastAttestationTime)
     }
 
     // -------------------------------------------------------------------------

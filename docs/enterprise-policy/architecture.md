@@ -1,6 +1,6 @@
 # Enterprise policy architecture
 
-> **Status: REFERENCE** · Scope: how the enterprise policy is signed, delivered, pinned and applied, and what it locks · Last verified: 2026-12-27
+> **Status: REFERENCE** · Scope: how the enterprise policy is signed, delivered, pinned and applied, and what it locks · Last verified: 2026-12-28
 
 The phone side of the signed policy is built: the envelope check, the store,
 the three carriers, the locks and the TCP gate. The envelope format is to change
@@ -197,6 +197,8 @@ or operation throws `PolicyLockedException` and is audited; over the wire it is
 | Audit | `user_can_view_audit_log` | `false` hides the audit log |
 | Verified boot | `phone_trusted_boot_keys` | See below |
 | App lock | `phone_max_idle_timeout`, `phone_seal_timeout`, `phone_lock_on_screen_off`, `phone_allow_requests_while_locked` | See [app-lock](../app-lock/architecture.md) (L4) |
+| Reads without a prompt | `phone_allow_unprompted_read` (boolean) | Whether the phone may give a paired desktop an entry of the phone's own password vault without a prompt. Only `true` allows it: an absent field, `null` and `false` do not, and neither does a policy that cannot be read. Without a policy the user decides. The app has no such read yet, so the field is read and type-checked and changes nothing today. The reads of a desktop's own password store over USB are not part of it |
+| Vault factors | `vault_factor_rule`, `phone_vault_factor_roots` | None yet; see [Vault factor rule](#vault-factor-rule) |
 
 ### Trusted verified-boot keys
 
@@ -213,6 +215,30 @@ list; an unlocked bootloader is never accepted. With the list empty only
 The phone checks its own boot state when a desktop calls `local.attestDevice`,
 and answers `ATTESTATION_FAILED` when the state is not accepted
 (`BootStateGate`).
+
+### Vault factor rule
+
+Two fields say which factors may open the vault of a paired desktop:
+
+| Field | Value |
+|---|---|
+| `vault_factor_rule` | `any` or `key_with_pin`, exact characters. Absent or `null` means `any`. The field is shared with the desktop |
+| `phone_vault_factor_roots` | A list of at most 16 root certificates of the makers whose keys can show that they are used with a PIN. Each entry is the DER of one X.509 certificate as unpadded base64url, and its basic constraints must say CA |
+
+- **`key_with_pin` is refused for now.** The phone does not enforce it yet, and a
+  rule it does not enforce must not pass as applied. A policy with this value is
+  refused as a format error (`BAD_FORMAT`), as is any other value.
+- **The roots are read and checked, and not used yet.** Nothing compares a key
+  with them. One entry that is not such a certificate, or a seventeenth entry,
+  refuses the whole policy. The dates of a root, and whether it is self-signed,
+  are not checked. An empty list is allowed and means no roots.
+- **The answer of the gate.** `EnterprisePolicyGate.vaultFactorRule` returns the
+  rule and its roots. Without a policy the rule is `any` with no roots. A policy
+  that cannot be read counts as `key_with_pin` with no roots, the strictest
+  answer: with no root, no key can show that it is used with its PIN.
+
+The two fields are not in the golden policy file described below. They join it
+with the change that makes the phone enforce the rule.
 
 ## One YAML block for both sides
 
@@ -339,7 +365,7 @@ procedure and the results table for U2 are in
 | `PolicyImportActivity`, `EnterprisePolicySection.kt` | The user import carrier: preview and confirmation, and the Settings card |
 | `DesktopPushPolicySource` | The desktop push carrier; implements `PolicySource` and records the pushing desktop in the audit entry |
 | Settings enforcement | Each settings repository reads the effective policy and refuses writes to a locked field |
-| `EnterprisePolicyGate` | The locks on key creation, sharing, export, store sync and desktop backup |
+| `EnterprisePolicyGate` | The locks on key creation, sharing, export, store sync and desktop backup, and two answers nothing asks for yet: whether a read of the phone's own vault without a prompt is allowed (`allowsUnpromptedRead`), and which factors may open a desktop's vault (`vaultFactorRule`) |
 | `BootStateGate` | The trusted verified-boot keys |
 | Audit events | Apply, refuse, rotate and pin replacement events |
 
