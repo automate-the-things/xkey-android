@@ -52,14 +52,16 @@ import com.automatethethings.xkey.util.getStringOrNull
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.channels.ClosedReceiveChannelException
+import kotlinx.coroutines.channels.ChannelResult
 import kotlinx.coroutines.channels.ReceiveChannel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -141,10 +143,11 @@ class StreamPairingSession(
         private const val PROLOGUE_VERSION = "xkey-v1"
 
         /**
-         * Frames read ahead of the request being answered. A request-response
-         * peer has one request in flight, plus the answers to the phone's own
-         * requests, which each client awaits one at a time: more than this
-         * ends the connection.
+         * Frames read ahead of the request being answered, decrypted or not. A
+         * request-response peer has one request in flight, plus the answers to
+         * the phone's own requests, which each client awaits one at a time:
+         * more than this ends the connection. An answer counts until it is
+         * routed, a request until it is answered.
          */
         private const val FRAME_BUFFER = 16
 
@@ -621,11 +624,13 @@ class StreamPairingSession(
 
     /**
      * Answers the peer's frames in order, one request at a time, while
-     * [readFrames] watches the stream: a peer that goes away while a request
-     * waits -- on a prompt nobody will answer -- cancels the request and its
-     * prompt at once (Codex 7369, finding 2). The frames it sent before it
-     * went away are still drained, so a response among them settles its
-     * request (Codex 7380); then the loop returns and the connection ends.
+     * [readFrames] watches the stream. A request's handler can ask the peer
+     * something and get the response before it replies. A peer that goes away
+     * while a request waits -- on a prompt nobody will answer -- cancels the
+     * request and its prompt at once (Codex 7369, finding 2). The frames it
+     * sent before it went away are still drained, so a response among them
+     * settles its request (Codex 7380); then the loop returns and the
+     * connection ends.
      */
     private suspend fun messageLoop(connection: Connection, isActive: () -> Boolean) {
         val frames = Channel<ByteArray>(FRAME_BUFFER + 1)
@@ -645,9 +650,11 @@ class StreamPairingSession(
      *
      * The reader never waits on [frames]: a peer that sends more than
      * [FRAME_BUFFER] frames ahead of the request being answered has broken
-     * request-response, and its connection ends at once. A reader parked on
-     * a full buffer would stop watching the stream, and a disconnect while a
-     * prompt waits would never cancel it (Codex 7374).
+     * request-response, and its connection ends at once. The count decides
+     * that, not the room in [frames], since the message loop takes a request
+     * out before its turn. A reader parked on a full buffer would stop
+     * watching the stream, and a disconnect while a prompt waits would never
+     * cancel it (Codex 7374).
      *
      * A blocking read cannot be cancelled, so this runs apart from [serve],
      * which returns without waiting for it; ending the connection closes the
@@ -672,24 +679,49 @@ class StreamPairingSession(
     }
 
     /**
-     * Decrypts and dispatches the frames in the order they were read. Once
-     * the peer's stream has ended, the frames it sent before are drained: a
-     * response still settles the phone's request with the peer's own result
-     * (Codex 7380), but a request is not run and nothing more is written,
-     * since nobody will read it.
+     * Decrypts the frames in the order they were read; nothing else does. It
+     * goes on while a request runs, in a coroutine of its own: a response to
+     * one of the phone's requests is routed at once, before the next frame
+     * is decrypted, so a handler can wait for it, and a further request
+     * waits, decrypted but not looked at, until the one before it is
+     * answered. See [answerRequest] for a request whose turn has come.
+     *
+     * Once the peer's stream has ended, the frames it sent before are
+     * drained: a response still settles the phone's request with the peer's
+     * own result (Codex 7380), but a request is not run and nothing more is
+     * written, since nobody will read it.
+     *
+     * A frame that does not decrypt ends the connection at once, and with it
+     * the running request, whose handler may never return on its own.
      */
     private suspend fun answerFrames(
         connection: Connection,
         frames: ReceiveChannel<ByteArray>,
         isActive: () -> Boolean,
-    ) {
+    ) = coroutineScope {
+        val waiting = ArrayDeque<ByteArray>()
+        var running: Deferred<Boolean>? = null
         while (isActive() && connection.isLive) {
-            val ciphertext = try {
-                frames.receive()
-            } catch (e: ClosedReceiveChannelException) {
-                break
-            } catch (e: IOException) {
-                Log.i(TAG, "[$transportLabel] peer disconnected: ${e.message}")
+            if (running == null) {
+                running = waiting.removeFirstOrNull()?.let { request -> async { answerRequest(connection, request) } }
+            }
+
+            // The running request's end comes first, so no frame is taken after a last reply.
+            var goesOn = true
+            val read = select<ChannelResult<ByteArray>?> {
+                running?.onAwait { goesOn = it; null }
+                frames.onReceiveCatching { it }
+            }
+            if (read == null) {
+                running = null
+                if (goesOn) continue else break
+            }
+
+            val ciphertext = read.getOrNull()
+            if (ciphertext == null) {
+                val cause = read.exceptionOrNull()
+                if (cause != null && cause !is IOException) throw cause
+                if (cause != null) Log.i(TAG, "[$transportLabel] peer disconnected: ${cause.message}")
                 break
             }
 
@@ -697,22 +729,35 @@ class StreamPairingSession(
                 connection.noise.decrypt(ciphertext)
             } catch (e: Exception) {
                 Log.e(TAG, "[$transportLabel] decryption failed", e)
+                // Now, since this scope waits for the running request before it returns.
+                connection.end()
                 break
             }
 
             if (isResponse(plaintext)) {
                 connection.pendingFrames.decrementAndGet()
                 if (!routeResponse(connection, plaintext)) break
-                continue
-            }
-            val goesOn = connection.inputEnded || answerFrame(connection, plaintext)
-            connection.pendingFrames.decrementAndGet()
-            if (!goesOn) break
-            if (connection.closeAfterReply) {
-                Log.i(TAG, "[$transportLabel] pairing.confirm did not confirm the peer; closing the connection")
-                break
+            } else {
+                waiting.addLast(plaintext)
             }
         }
+    }
+
+    /**
+     * Answers the peer's [request], whose turn has come, unless the peer's
+     * stream has ended.
+     *
+     * @return false when the loop must stop: the connection ended, or the
+     *   reply was its last
+     */
+    private suspend fun answerRequest(connection: Connection, request: ByteArray): Boolean {
+        val goesOn = connection.inputEnded || answerFrame(connection, request)
+        connection.pendingFrames.decrementAndGet()
+        if (goesOn && connection.closeAfterReply) {
+            Log.i(TAG, "[$transportLabel] pairing.confirm did not confirm the peer; closing the connection")
+            return false
+        }
+        return goesOn
     }
 
     /**
