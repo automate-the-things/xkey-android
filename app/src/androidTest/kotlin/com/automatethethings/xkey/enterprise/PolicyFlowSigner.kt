@@ -14,7 +14,7 @@
  */
 package com.automatethethings.xkey.enterprise
 
-import com.automatethethings.xkey.policy.CanonicalJson
+import com.automatethethings.xkey.policy.PolicyFile
 import com.automatethethings.xkey.policy.PolicySignature
 import java.security.KeyPair
 import java.security.KeyPairGenerator
@@ -30,8 +30,8 @@ import org.bouncycastle.util.BigIntegers
 
 /**
  * Builds signed policy files on the device, the way the policy signer does:
- * ES256 over the canonical payload, written as the 64-byte r||s, with `kid`
- * the hex SHA-256 of the signer's SPKI. The key is a throwaway made in
+ * a compact JWS with an ES256 signature, written as the 64-byte r||s, and
+ * `kid` the hex SHA-256 of the signer's SPKI. The key is a throwaway made in
  * software, never in the Keystore, and the validity window is taken from the
  * device clock so the fixture never lapses.
  */
@@ -64,10 +64,10 @@ object PolicyFlowSigner {
 
     /** A policy file holding [payload], signed by [signer]. */
     fun sign(payload: String, signer: KeyPair): ByteArray {
-        val canonical = CanonicalJson.encode(CanonicalJson.parse(payload.toByteArray(Charsets.UTF_8)))
-        val kid = PolicySignature.keyId(spki(signer))
-        val text = """{"payload":$payload,"alg":"ES256","kid":"$kid","sig":"${b64(signRaw(signer, canonical))}"}"""
-        return text.toByteArray(Charsets.UTF_8)
+        val header = """{"alg":"ES256","kid":"${PolicySignature.keyId(spki(signer))}","typ":"${PolicyFile.TYP}"}"""
+        val signingInput = "${b64(header.toByteArray(Charsets.UTF_8))}.${b64(payload.toByteArray(Charsets.UTF_8))}"
+        val signature = b64(signRaw(signer, signingInput.toByteArray(Charsets.US_ASCII)))
+        return "$signingInput.$signature".toByteArray(Charsets.US_ASCII)
     }
 
     private fun b64(bytes: ByteArray): String = Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)

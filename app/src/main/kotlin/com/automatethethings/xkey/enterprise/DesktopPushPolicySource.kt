@@ -42,16 +42,16 @@ class DesktopPushPolicySource(
     override fun deliveries(): Flow<PolicyDelivery> = pushed.asSharedFlow()
 
     /**
-     * Hands [envelope], the signed policy file's exact bytes, to the intake
+     * Hands [file], the signed policy file's exact bytes, to the intake
      * with [offeredKey] (the SO key's SPKI DER, for a first import), and
      * records [peerPublicKeyHex], the pushing desktop, in the audit entry.
      */
     suspend fun applyPushedPolicy(
-        envelope: ByteArray,
+        file: ByteArray,
         peerPublicKeyHex: String,
         offeredKey: ByteArray?,
     ): PushResult {
-        val delivery = PolicyDelivery(envelope, managedPin = null, offeredKey = offeredKey)
+        val delivery = PolicyDelivery(file, managedPin = null, offeredKey = offeredKey)
         val result = intake.submitPolicy(PolicySourceKind.DESKTOP_PUSH, delivery, origin = peerPublicKeyHex)
         val outcome = when (result) {
             is ApplyResult.Applied -> PushResult.Applied(result.policy.policySerial, result.rotated)

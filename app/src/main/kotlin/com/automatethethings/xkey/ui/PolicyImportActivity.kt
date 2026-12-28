@@ -23,6 +23,7 @@ import com.automatethethings.xkey.enterprise.PolicyIntake
 import com.automatethethings.xkey.enterprise.PolicyPreview
 import com.automatethethings.xkey.enterprise.PolicySourceKind
 import com.automatethethings.xkey.enterprise.RefusalReason
+import com.automatethethings.xkey.policy.PolicyFile
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import java.io.ByteArrayOutputStream
 import java.io.IOException
@@ -152,7 +153,7 @@ class PolicyImportActivity : AppCompatActivity() {
 
     /** The bytes the intent carries: a shared or opened stream, else shared text. */
     private fun readIntent(intent: Intent): PolicyImportReader.ReadResult {
-        val limit = PolicyIntake.MAX_ENVELOPE_BYTES
+        val limit = PolicyFile.MAX_BYTES
         val uri = if (intent.action == Intent.ACTION_SEND) {
             IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
         } else {
@@ -194,6 +195,7 @@ class PolicyImportActivity : AppCompatActivity() {
             RefusalReason.BAD_SIGNATURE -> R.string.policy_refused_bad_signature
             RefusalReason.WRONG_KEY -> R.string.policy_refused_wrong_key
             RefusalReason.NO_KEY -> R.string.policy_refused_no_key
+            RefusalReason.WRONG_ORG -> R.string.policy_refused_wrong_org
             RefusalReason.LOW_SERIAL -> R.string.policy_refused_low_serial
             RefusalReason.NOT_YET_VALID -> R.string.policy_refused_not_yet_valid
             RefusalReason.EXPIRED -> R.string.policy_refused_expired

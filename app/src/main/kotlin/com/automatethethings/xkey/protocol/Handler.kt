@@ -5925,7 +5925,7 @@ class RequestHandler private constructor(
      * Handle local.setPolicy: a paired desktop pushes a signed security
      * officer policy.
      *
-     * The desktop is a carrier only: the envelope's exact bytes go to the
+     * The desktop is a carrier only: the file's exact bytes go to the
      * policy store, which verifies them against the pinned key and serial as
      * for every carrier and alone decides whether they apply. A bad request is
      * refused before the store is reached. A refusal names the reason only,
