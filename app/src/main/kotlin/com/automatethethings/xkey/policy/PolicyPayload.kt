@@ -3,11 +3,10 @@ package com.automatethethings.xkey.policy
 import java.time.Duration
 import java.time.Instant
 import java.time.format.DateTimeParseException
-import java.util.Base64
 import java.util.Locale
 
 /**
- * The typed payload of a [PolicyEnvelope]: the fields the phone reads from a
+ * The typed payload of a [PolicyFile]: the fields the phone reads from a
  * security-officer policy. A `phone_*` key the phone does not read is refused
  * as a format error, since a restriction the phone cannot enforce must not be
  * silently dropped. Other unknown keys and the desktop-only keys
@@ -295,15 +294,13 @@ internal class PayloadFields(private val members: Map<String, JsonValue>) {
 
     fun base64Url(key: String): ByteArray? {
         val text = string(key) ?: return null
-        val decoded = try {
-            Base64.getUrlDecoder().decode(text)
-        } catch (e: IllegalArgumentException) {
-            throw PolicyFormatException("$key is not base64url", e)
+        return try {
+            PolicyFile.decodeBase64Url(text)
+        } catch (e: PolicyFormatException) {
+            // Only text that does not decode at all has a cause.
+            val form = if (e.cause != null) "base64url" else "unpadded base64url"
+            throw PolicyFormatException("$key is not $form", e)
         }
-        if (decoded.isEmpty() || Base64.getUrlEncoder().withoutPadding().encodeToString(decoded) != text) {
-            throw PolicyFormatException("$key is not unpadded base64url")
-        }
-        return decoded
     }
 
     fun requiredLong(key: String): Long = long(key) ?: throw PolicyFormatException("$key is missing")

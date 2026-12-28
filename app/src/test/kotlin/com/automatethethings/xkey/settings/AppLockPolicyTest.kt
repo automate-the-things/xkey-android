@@ -14,12 +14,12 @@
  */
 package com.automatethethings.xkey.settings
 
-import com.automatethethings.xkey.policy.CanonicalJson
 import com.automatethethings.xkey.policy.JsonObject
 import com.automatethethings.xkey.policy.PhonePolicy
 import com.automatethethings.xkey.policy.PolicyFormatException
 import com.automatethethings.xkey.policy.PolicyPayload
 import com.automatethethings.xkey.policy.SealTimeout
+import com.automatethethings.xkey.policy.StrictJson
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -123,7 +123,7 @@ class AppLockPolicyTest {
 
     @Test
     fun goldenFixture() {
-        val payload = PolicyPayload.from(CanonicalJson.parse(goldenPolicy()) as JsonObject)
+        val payload = PolicyPayload.from(StrictJson.parse(goldenPolicy()) as JsonObject)
 
         val policy = AppLockPolicy.from(payload.phone)
 

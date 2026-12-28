@@ -168,6 +168,7 @@
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />
                 <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="application/xkey-policy+jws" />
                 <data android:mimeType="application/json" />
                 <data android:mimeType="text/plain" />
             </intent-filter>
@@ -175,7 +176,21 @@
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:scheme="content" />
+                <data android:mimeType="application/xkey-policy+jws" />
                 <data android:mimeType="application/json" />
+            </intent-filter>
+            <!-- A file of any type whose address ends in ".xkey-policy". A
+                 pathPattern stops at the first dot, so names with one and two
+                 more dots have patterns of their own. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="content" />
+                <data android:host="*" />
+                <data android:mimeType="*/*" />
+                <data android:pathPattern=".*\\.xkey-policy" />
+                <data android:pathPattern=".*\\..*\\.xkey-policy" />
+                <data android:pathPattern=".*\\..*\\..*\\.xkey-policy" />
             </intent-filter>
         </activity>
 

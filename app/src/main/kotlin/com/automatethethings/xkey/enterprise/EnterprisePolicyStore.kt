@@ -3,9 +3,13 @@ package com.automatethethings.xkey.enterprise
 import android.content.Context
 import com.automatethethings.xkey.audit.AuditLogger
 import com.automatethethings.xkey.crypto.KeystoreAeadCipher
-import com.automatethethings.xkey.policy.CanonicalJson
 import com.automatethethings.xkey.policy.JsonObject
+import com.automatethethings.xkey.policy.PolicyFile
+import com.automatethethings.xkey.policy.PolicyFormatException
 import com.automatethethings.xkey.policy.PolicyPayload
+import com.automatethethings.xkey.policy.PolicySignature
+import com.automatethethings.xkey.policy.PolicySignatureClass
+import com.automatethethings.xkey.policy.StrictJson
 import java.io.ByteArrayOutputStream
 import java.io.DataOutputStream
 import java.io.File
@@ -88,7 +92,7 @@ sealed interface ApplyResult {
     /** Nothing changed; [reason] says why. */
     data class Refused(val reason: RefusalReason) : ApplyResult
 
-    /** The bytes are the policy already in force: nothing written, nothing logged. */
+    /** The file is the policy already in force: nothing written, nothing logged. */
     data object Unchanged : ApplyResult
 }
 
@@ -126,8 +130,18 @@ class EnterprisePolicyStore(
         audit: PolicyAuditSink = PolicyAuditSink.Default,
     ) : this(File(context.filesDir, FILE_NAME), clock, audit)
 
-    /** What the sealed record holds. */
-    private class Record(val pin: PinnedKey, val serial: Long, val envelope: ByteArray, val policy: PolicyPayload)
+    /**
+     * What the sealed record holds; [file] is the policy file without its line
+     * break. [policy] and [signatureClass] are not stored beside it: a load
+     * reads them from [file].
+     */
+    private class Record(
+        val pin: PinnedKey,
+        val serial: Long,
+        val file: ByteArray,
+        val policy: PolicyPayload,
+        val signatureClass: PolicySignatureClass,
+    )
 
     private sealed interface Loaded {
         data object Empty : Loaded
@@ -153,17 +167,20 @@ class EnterprisePolicyStore(
     val effectivePolicy: StateFlow<EffectivePolicy> = state.asStateFlow()
 
     /**
-     * Verifies [bytes] against the stored pin and serial at the clock's now
-     * ([PolicyEnvelopeVerifier.verify]) and, when accepted, stores the new pin
+     * Verifies [bytes] against the stored pin, the serial and the organization
+     * of the stored policy at the clock's now
+     * ([PolicyFileVerifier.verify]) and, when accepted, stores the new pin
      * (the policy's next key if it names one, else its signing key), its
-     * serial and [bytes] in one atomic write.
+     * serial and the file, without the line break at its end, in one atomic
+     * write.
      *
      * A [managedPin], when present, is authoritative and replaces a stored pin
      * that differs from it; without one, [offeredKey] counts only on first
-     * import (no stored pin). Bytes identical to the policy in force are [ApplyResult.Unchanged],
-     * with no write and no audit entry, so a carrier may deliver the same
-     * policy at every start. While the store is unreadable every apply is
-     * refused ([RefusalReason.STORE_UNREADABLE]) and nothing is written.
+     * import (no stored pin). The file already in force, with or without its
+     * line break, is [ApplyResult.Unchanged], with no write and no audit
+     * entry, so a carrier may deliver the same policy at every start. While
+     * the store is unreadable every apply is refused
+     * ([RefusalReason.STORE_UNREADABLE]) and nothing is written.
      *
      * Every store on the same file in this process shares one lock, and each
      * apply re-reads the record under it, so a store that loaded an older
@@ -185,17 +202,21 @@ class EnterprisePolicyStore(
             Loaded.Empty -> null
             is Loaded.Ok -> now.record
         }
-        if (current != null && current.envelope.contentEquals(bytes)) return ApplyResult.Unchanged
+        val stored = storedForm(bytes)
+        if (current != null && current.file.contentEquals(stored)) return ApplyResult.Unchanged
 
-        val verified = PolicyEnvelopeVerifier.verify(
-            bytes, current?.pin, managedPin, offeredKey, current?.serial, clock.instant()
+        val verified = PolicyFileVerifier.verify(
+            bytes, current?.pin, managedPin, offeredKey, current?.serial, current?.policy?.orgId, clock.instant()
         )
         val accepted = when (verified) {
             is VerifyResult.Refused -> return refuse(verified.reason, source, verified.serial, origin)
             is VerifyResult.Accepted -> verified
         }
         val policy = accepted.policy
-        val record = Record(accepted.rotatedTo ?: accepted.key, policy.policySerial, bytes.copyOf(), policy)
+        // The verifier accepts only what has the form, so there is a stored form.
+        val record = Record(
+            accepted.rotatedTo ?: accepted.key, policy.policySerial, checkNotNull(stored), policy, classOf(accepted)
+        )
         try {
             write(record)
         } catch (e: Exception) {
@@ -203,7 +224,7 @@ class EnterprisePolicyStore(
             return refuse(RefusalReason.STORE_WRITE_FAILED, source, policy.policySerial, origin)
         }
         loaded = Loaded.Ok(record)
-        state.value = EffectivePolicy.Applied(policy)
+        state.value = EffectivePolicy.Applied(policy, record.signatureClass)
 
         audit.applied(policy.policySerial, policy.orgId, source, accepted.key.keyId, origin)
         accepted.replacedPin?.let { audit.pinReplaced(it.keyId, accepted.key.keyId, policy.policySerial, source) }
@@ -213,11 +234,11 @@ class EnterprisePolicyStore(
 
     /**
      * What [applyPolicy] would do with [bytes] now, from any carrier with no
-     * managed pin: the same verification against the stored pin and serial at
-     * the clock's now, under the same lock. It writes nothing, changes no
+     * managed pin: the same verification against the stored pin, serial and
+     * organization at the clock's now, under the same lock. It writes nothing, changes no
      * state and audits nothing. [offeredKey] counts only when no pin is
-     * stored. Bytes identical to the policy in force are refused
-     * [RefusalReason.LOW_SERIAL], since their serial is not above its own.
+     * stored. The file already in force, with or without its line break, is
+     * refused [RefusalReason.LOW_SERIAL], since its serial is not above its own.
      */
     suspend fun previewPolicy(bytes: ByteArray, offeredKey: ByteArray?): PolicyPreview = mutex.withLock {
         val current = when (val now = loaded) {
@@ -225,12 +246,17 @@ class EnterprisePolicyStore(
             Loaded.Empty -> null
             is Loaded.Ok -> now.record
         }
-        if (current != null && current.envelope.contentEquals(bytes)) {
+        if (current != null && current.file.contentEquals(storedForm(bytes))) {
             return PolicyPreview.Refused(RefusalReason.LOW_SERIAL, current.serial)
         }
-        when (val verified = PolicyEnvelopeVerifier.verify(bytes, current?.pin, null, offeredKey, current?.serial, clock.instant())) {
+        val verified = PolicyFileVerifier.verify(
+            bytes, current?.pin, null, offeredKey, current?.serial, current?.policy?.orgId, clock.instant()
+        )
+        when (verified) {
             is VerifyResult.Refused -> PolicyPreview.Refused(verified.reason, verified.serial)
-            is VerifyResult.Accepted -> PolicyPreview.Accepted(verified.policy, verified.key.keyId, firstPin = current == null)
+            is VerifyResult.Accepted -> PolicyPreview.Accepted(
+                verified.policy, verified.key.keyId, firstPin = current == null, signatureClass = classOf(verified)
+            )
         }
     }
 
@@ -239,16 +265,22 @@ class EnterprisePolicyStore(
         return ApplyResult.Refused(reason)
     }
 
+    /** The class of the key that signed; a key whose signature verified has one. */
+    private fun classOf(accepted: VerifyResult.Accepted): PolicySignatureClass =
+        checkNotNull(PolicySignature.classOfKey(accepted.key.spkiDer))
+
     private fun effectiveOf(loaded: Loaded): EffectivePolicy = when (loaded) {
         Loaded.Empty -> EffectivePolicy.None
         Loaded.Broken -> EffectivePolicy.Unreadable
-        is Loaded.Ok -> EffectivePolicy.Applied(loaded.record.policy)
+        is Loaded.Ok -> EffectivePolicy.Applied(loaded.record.policy, loaded.record.signatureClass)
     }
 
     /**
-     * Reads the record. The stored envelope's signature is not checked again:
+     * Reads the record. The stored file's signature is not checked again:
      * after a rotation the pin is the next key, not the one that signed it,
-     * and the GCM seal already covers the record's integrity.
+     * and the GCM seal already covers the record's integrity. For the same
+     * reason the class of the signature comes from the file's `alg`, which the
+     * import checked against the signing key, and never from the pin.
      *
      * Only the newest generation key is used, so a saved copy of an older
      * record, sealed under a key since deleted, never opens. A generation key
@@ -397,14 +429,13 @@ class EnterprisePolicyStore(
         private fun header(generation: Long, serial: Long): ByteArray =
             ByteBuffer.allocate(HEADER_BYTES).putLong(generation).putLong(serial).array()
 
-        /** The largest pin (an SPKI DER) and envelope a record holds. */
+        /** The largest pin (an SPKI DER) a record holds; [PolicyFile.MAX_BYTES] limits the policy file. */
         private const val MAX_PIN_BYTES = 1024
-        private const val MAX_ENVELOPE_BYTES = 65536
 
         /** Starts every record and is the AAD of its seal: format version 1. */
         private val MAGIC = "XEP1".toByteArray(Charsets.US_ASCII)
 
-        /** `MAGIC | serial (8) | pin length (4) | pin | envelope length (4) | envelope`, big-endian. */
+        /** `MAGIC | serial (8) | pin length (4) | pin | file length (4) | policy file`, big-endian. */
         private fun encode(record: Record): ByteArray {
             val out = ByteArrayOutputStream()
             DataOutputStream(out).use { data ->
@@ -412,13 +443,17 @@ class EnterprisePolicyStore(
                 data.writeLong(record.serial)
                 data.writeInt(record.pin.spkiDer.size)
                 data.write(record.pin.spkiDer)
-                data.writeInt(record.envelope.size)
-                data.write(record.envelope)
+                data.writeInt(record.file.size)
+                data.write(record.file)
             }
             return out.toByteArray()
         }
 
-        /** The record in [plain], or null unless it is exactly one well-formed record. */
+        /**
+         * The record in [plain], or null unless it is exactly one well-formed
+         * record. A file whose `alg` names no signature class is not well
+         * formed: no import accepts one.
+         */
         private fun decode(plain: ByteArray): Record? {
             val buf = ByteBuffer.wrap(plain)
             if (buf.remaining() < MAGIC.size + Long.SIZE_BYTES + Int.SIZE_BYTES) return null
@@ -426,27 +461,30 @@ class EnterprisePolicyStore(
             if (!magic.contentEquals(MAGIC)) return null
             val serial = buf.long
             val pin = readBlock(buf, MAX_PIN_BYTES) ?: return null
-            val envelope = readBlock(buf, MAX_ENVELOPE_BYTES) ?: return null
+            val file = readBlock(buf, PolicyFile.MAX_BYTES) ?: return null
             if (buf.hasRemaining() || serial <= 0) return null
+            val signatureClass: PolicySignatureClass
             val policy = try {
-                PolicyPayload.from(storedEnvelopePayload(envelope) ?: return null)
+                val read = PolicyFile.read(file)
+                signatureClass = PolicySignature.classOfAlg(read.alg) ?: return null
+                PolicyPayload.from(StrictJson.parse(read.payload) as? JsonObject ?: return null)
             } catch (e: Exception) {
                 return null
             }
             if (policy.policySerial != serial) return null
-            return Record(PinnedKey(pin), serial, envelope, policy)
+            return Record(PinnedKey(pin), serial, file, policy, signatureClass)
         }
 
         /**
-         * The `payload` of a stored policy file: [stored] is one strict JSON
-         * object, in which `-0` is 0 ([CanonicalJson.parseStoredRecord]), whose
-         * `payload` member is an object, else this is null or throws. It reads
-         * only bytes from the store's own sealed record, whose signature was
-         * checked when it was accepted, and checks no signature; it is no way
-         * in for a delivered file.
+         * [bytes] as a record keeps them: the policy file without the line
+         * break at its end. Null when they have not the form of a policy file;
+         * the verifier refuses those.
          */
-        private fun storedEnvelopePayload(stored: ByteArray): JsonObject? =
-            (CanonicalJson.parseStoredRecord(stored) as? JsonObject)?.members?.get("payload") as? JsonObject
+        private fun storedForm(bytes: ByteArray): ByteArray? = try {
+            PolicyFile.read(bytes).text.toByteArray(Charsets.US_ASCII)
+        } catch (e: PolicyFormatException) {
+            null
+        }
 
         private fun readBlock(buf: ByteBuffer, max: Int): ByteArray? {
             if (buf.remaining() < Int.SIZE_BYTES) return null
