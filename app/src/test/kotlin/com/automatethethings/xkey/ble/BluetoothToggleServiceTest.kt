@@ -26,13 +26,20 @@ import com.automatethethings.xkey.enterprise.EffectivePolicy
 import com.automatethethings.xkey.policy.PhonePolicy
 import com.automatethethings.xkey.policy.PolicyPayload
 import com.automatethethings.xkey.testing.ReleaseMocks
+import io.mockk.every
 import io.mockk.verify
 import java.time.Instant
+import java.util.concurrent.ConcurrentLinkedQueue
+import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.EmptyCoroutineContext
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -288,6 +295,91 @@ class BluetoothToggleServiceTest {
         assertEquals(ServiceState.Stopped, service.serviceState.value)
     }
 
+    // --- A stopped service stays stopped --------------------------------------------
+
+    @Test
+    fun `a first value handled after the cleanup leaves the service stopped`() {
+        val steps = startWithHeldWatchers()
+        // Every watcher has started; none has handled its first value yet.
+        steps.runQueued()
+        assertEquals(ServiceState.Ready, service.serviceState.value)
+
+        fixture.call("cleanupComponents")
+        steps.runAll()
+
+        assertEquals(ServiceState.Stopped, service.serviceState.value)
+    }
+
+    @Test
+    fun `a first value handled before the cleanup keeps the service ready`() {
+        val steps = startWithHeldWatchers()
+
+        steps.runAll()
+
+        assertEquals(ServiceState.Ready, service.serviceState.value)
+    }
+
+    @Test
+    fun `the state watchers follow the components and end with them`() {
+        val steps = startWithHeldWatchers()
+        val connection = stateOf<ConnectionState>("gattServer", "_connectionState")
+        val advertising = stateOf<AdvertisingState>("advertiser", "_advertisingState")
+        steps.runAll()
+
+        advertising.value = ADVERTISING
+        steps.runAll()
+        assertEquals(ServiceState.Advertising, service.serviceState.value)
+        advertising.value = AdvertisingState.Stopped
+        steps.runAll()
+        assertEquals(ServiceState.Ready, service.serviceState.value)
+        connection.value = CONNECTED
+        steps.runAll()
+        assertEquals(ServiceState.Connected("desktop", ADDRESS), service.serviceState.value)
+
+        fixture.call("cleanupComponents")
+        steps.runAll()
+
+        assertEquals("connection watchers", 0, connection.subscriptionCount.value)
+        assertEquals("advertising watchers", 0, advertising.subscriptionCount.value)
+        assertEquals(ServiceState.Stopped, service.serviceState.value)
+    }
+
+    @Test
+    fun `a handler already running at the cleanup leaves the service stopped`() {
+        // The cleanup lands in the middle of the handler, which then goes on.
+        every { fixture.advertiser.isAdvertising() } answers {
+            fixture.call("cleanupComponents")
+            true
+        }
+
+        connectionReports(ConnectionState.Disconnected)
+
+        assertEquals(ServiceState.Stopped, service.serviceState.value)
+    }
+
+    @Test
+    fun `nothing changes the state after the cleanup`() {
+        watch()
+        bluetoothTurns(true)
+        fixture.call("cleanupComponents")
+
+        val late = mapOf<String, () -> Unit>(
+            "connecting" to { connectionReports(ConnectionState.Connecting) },
+            "connected" to { connectionReports(CONNECTED) },
+            "disconnected" to { connectionReports(ConnectionState.Disconnected) },
+            "advertising" to { fixture.advertiserReports(ADVERTISING) },
+            "advertising stopped" to { fixture.advertiserReports(AdvertisingState.Stopped) },
+            "Bluetooth off" to { bluetoothTurns(false) },
+            "Bluetooth on" to { bluetoothTurns(true) },
+            "stop" to { service.stopAdvertising() },
+            "start" to { service.startAdvertising() },
+        )
+        late.forEach { (what, happens) ->
+            happens()
+            assertEquals(what, ServiceState.Stopped, service.serviceState.value)
+        }
+    }
+
     // --- The system's adapter -------------------------------------------------------
 
     @Test
@@ -326,6 +418,47 @@ class BluetoothToggleServiceTest {
     private fun receivers(application: Application) = shadowOf(application).registeredReceivers
         .filter { it.intentFilter.hasAction(BluetoothAdapter.ACTION_STATE_CHANGED) }
 
+    /** Runs what is dispatched to it only when the test says so. */
+    private class HeldDispatcher : CoroutineDispatcher() {
+        private val held = ConcurrentLinkedQueue<Runnable>()
+
+        override fun dispatch(context: CoroutineContext, block: Runnable) {
+            held.add(block)
+        }
+
+        /** Runs what is queued now, and leaves queued what that adds. */
+        fun runQueued() = repeat(held.size) { held.poll()?.run() }
+
+        fun runAll() {
+            while (true) (held.poll() ?: return).run()
+        }
+    }
+
+    /** The service starts from Stopped, its watchers held in the returned dispatcher. */
+    private fun startWithHeldWatchers(): HeldDispatcher {
+        val steps = HeldDispatcher()
+        fixture.setField("serviceScope", CoroutineScope(SupervisorJob() + steps))
+        fixture.prepareComponents()
+        service.bluetoothAdapterState = bluetooth
+        fixture.setServiceState(ServiceState.Stopped)
+        fixture.call("initializeComponents")
+        // The held cleanup of a failed test never unregisters it.
+        fixture.getField<BiometricActivityLauncher?>("biometricLauncher")?.unregister()
+        assertEquals(ServiceState.Ready, service.serviceState.value)
+        return steps
+    }
+
+    /** The state [field] of the service's [component] publishes. */
+    private fun <T> stateOf(component: String, field: String): MutableStateFlow<T> {
+        val owner = fixture.getField<Any>(component)
+        @Suppress("UNCHECKED_CAST")
+        return owner.javaClass.getDeclaredField(field).apply { isAccessible = true }.get(owner) as MutableStateFlow<T>
+    }
+
+    /** What the service's collector does when the GATT server's state changes. */
+    private fun connectionReports(state: ConnectionState) =
+        fixture.call("handleConnectionStateChange", ConnectionState::class.java, state)
+
     private fun watch() {
         service.observeBluetoothAdapter(bluetooth.enabled, watchers, EmptyCoroutineContext)
     }
@@ -361,6 +494,9 @@ class BluetoothToggleServiceTest {
 
     private companion object {
         val NOT_ENABLED = ServiceState.Error("Bluetooth not enabled")
+        const val ADDRESS = "02:00:00:00:00:01"
+        val CONNECTED = ConnectionState.Connected("desktop", ADDRESS)
+        val ADVERTISING = AdvertisingState.Advertising(connectable = true, txPowerLevel = 2, mode = 1)
         val BLE_FORBIDDEN = EffectivePolicy.Applied(
             PolicyPayload(
                 policyVersion = 1,
