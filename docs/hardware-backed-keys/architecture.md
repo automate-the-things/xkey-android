@@ -348,7 +348,7 @@ OKM  = 32 bytes (AES-256 key)
 | `xkey_user_verification_key` | Key that signs `local.verifyUser` answers (see `docs/fido2-built-in-uv/`) |
 | `xkey_root_ca`, `xkey_intermediate_ca` | Local CA keys (see `docs/certificate-authority/`) |
 | `xkey_device_identity_<...>` | Device identity keys issued by the local CA |
-| `xkey_oath_secret_encryption_key`, `xkey_password_encryption_key`, `xkey_seal_store_key`, `xkey_software_key_store` | AES keys that encrypt OATH secrets, vault entries, sealed blobs and exportable key material in the database |
+| `xkey_oath_secret_encryption_key`, `xkey_password_encryption_key`, `xkey_seal_store_key`, `xkey_software_key_store` | AES keys that encrypt OATH secrets and vault entries in the database, and sealed blobs and exportable key material in files |
 | `xkey_pqc_wrap`, `xkey_pqc_wrap_<id>` | AES keys that wrap software ML-DSA keys (see `docs/pqc-keys/`) |
 | `xkey_pqc_probe_<...>` | Temporary key that tests whether the device makes an ML-DSA set in hardware, deleted after the test |
 | `xkey_app_seal_credential`, `xkey_app_seal_resume` | The two keys that hold the app data key while the app is sealed and unsealed (see `docs/app-lock/`) |
