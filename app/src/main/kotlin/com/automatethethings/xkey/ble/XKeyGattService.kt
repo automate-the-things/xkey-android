@@ -219,6 +219,18 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
     private var isStartingAdvertising = false
 
     /**
+     * Guards [isStartingAdvertising] with the fields below it. Taken before
+     * the lock of [advertisingGeneration], never while holding that.
+     */
+    private val startLock = Any()
+
+    /** The token of the start in progress; null until it has one. */
+    private var startingToken: Long? = null
+
+    /** A start asked for after a stop, while the older start had not ended yet. */
+    private var startPending = false
+
+    /**
      * Where the pairing confirmation is raised: the app-wide record of the
      * resumed screen, never a reference one activity sets and another clears
      * (#320). Tests may pin it with [setActivity].
@@ -570,16 +582,26 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
      * This also acquires a partial wake lock to keep the BLE radio active
      * even when the phone screen is off or the device is in Doze mode.
      * While the enterprise policy forbids BLE, the start opens nothing and
-     * records a `POLICY_DENIED` entry.
+     * records a `POLICY_DENIED` entry. A start that follows a stop while an
+     * older start still waits on the stack runs once that one has ended.
      */
     fun startAdvertising() {
         Log.d(TAG, "Starting advertising")
 
-        if (isStartingAdvertising) {
-            Log.w(TAG, "Already starting advertising, ignoring duplicate call")
-            return
+        synchronized(startLock) {
+            if (isStartingAdvertising) {
+                val running = startingToken
+                if (running != null && !advertisingGeneration.isCurrent(running)) {
+                    Log.i(TAG, "A stopped start is still ending, starting again after it")
+                    startPending = true
+                } else {
+                    Log.w(TAG, "Already starting advertising, ignoring duplicate call")
+                }
+                return
+            }
+            isStartingAdvertising = true
+            startPending = false
         }
-        isStartingAdvertising = true
 
         val server = gattServer
         val adv = advertiser
@@ -587,7 +609,7 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
         if (server == null || adv == null) {
             Log.e(TAG, "Components not initialized")
             _serviceState.value = ServiceState.Error("Components not initialized")
-            isStartingAdvertising = false
+            finishStart()
             return
         }
 
@@ -595,7 +617,7 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
         if (bluetoothAdapter?.isEnabled != true) {
             Log.e(TAG, "Bluetooth not enabled, cannot start advertising")
             _serviceState.value = ServiceState.Error("Bluetooth not enabled")
-            isStartingAdvertising = false
+            finishStart()
             return
         }
 
@@ -605,9 +627,10 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
         // A stopAdvertising() while this start waits on the stack wins: the
         // start then publishes nothing (no FIDO service, no advertising).
         val token = advertisingGeneration.begin() ?: run {
-            isStartingAdvertising = false
+            finishStart()
             return
         }
+        synchronized(startLock) { startingToken = token }
         val stale = { !advertisingGeneration.isCurrent(token) }
 
         // Start GATT server on background thread (start() blocks waiting for service to be added)
@@ -635,8 +658,10 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
                     if (!started && stale()) return@launch
                     if (!started) {
                         Log.e(TAG, "Failed to start GATT server")
-                        _serviceState.value = ServiceState.Error("Failed to start GATT server")
-                        releaseWakeLock()
+                        advertisingGeneration.publish(token) {
+                            _serviceState.value = ServiceState.Error("Failed to start GATT server")
+                            releaseWakeLock()
+                        }
                         return@launch
                     }
                 }
@@ -663,8 +688,23 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
                     advertisingGeneration.publish(token) { beginAdvertising(adv) }
                 }
             } finally {
-                isStartingAdvertising = false
+                finishStart()
             }
+        }
+    }
+
+    /** Ends the start in progress and carries out the one that waited for it. */
+    private fun finishStart() {
+        val again = synchronized(startLock) {
+            isStartingAdvertising = false
+            startingToken = null
+            startPending
+        }
+        if (!again) return
+        serviceScope.launch(Dispatchers.Main) {
+            // A stop, or a start that came first, has taken the request back.
+            val stillWanted = synchronized(startLock) { startPending.also { startPending = false } }
+            if (stillWanted) startAdvertising()
         }
     }
 
@@ -710,6 +750,7 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
     fun stopAdvertising() {
         Log.d(TAG, "Stopping advertising")
 
+        synchronized(startLock) { startPending = false }
         // First, so a start still waiting on the stack publishes nothing.
         advertisingGeneration.advance()
         advertiser?.stopAdvertising()

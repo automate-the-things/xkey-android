@@ -162,6 +162,21 @@ class AdvertisingStateServiceTest {
     }
 
     @Test
+    fun `a refused start leaves a connection alone`() {
+        val connected = ServiceState.Connected("desktop", "02:00:00:00:00:01")
+        every { fixture.advertiser.startAdvertising() } answers {
+            fixture.setServiceState(connected)
+            fixture.advertisingState.value = NOT_SUPPORTED
+            false
+        }
+
+        service.startAdvertising()
+        fixture.settle()
+
+        assertEquals(connected, service.serviceState.value)
+    }
+
+    @Test
     fun `a missing adapter stays the error once the components exist`() {
         val manager = mockk<BluetoothManager>()
         every { manager.adapter } returns null
@@ -185,6 +200,22 @@ class AdvertisingStateServiceTest {
     }
 
     // --- Start, stop, start -----------------------------------------------------
+
+    @Test
+    fun `a start after a stop is carried out when the older start ends`() {
+        fixture.holdFirstGattStart()
+        service.startAdvertising()
+        fixture.awaitHeldGattStart()
+
+        service.stopAdvertising()
+        service.startAdvertising()
+        fixture.releaseGattStart()
+        fixture.settle()
+
+        assertEquals(ServiceState.Advertising, service.serviceState.value)
+        assertTrue("the server runs", fixture.gattRunning)
+        verify(exactly = 1) { fixture.advertiser.startAdvertising() }
+    }
 
     @Test
     fun `a stop during a start ends stopped`() {
