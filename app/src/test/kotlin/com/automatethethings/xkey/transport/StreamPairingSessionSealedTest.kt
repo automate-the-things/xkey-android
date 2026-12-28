@@ -504,6 +504,7 @@ class StreamPairingSessionSealedTest {
             },
         )
         pairing = session
+        connections.track(session)
         val accepted = connections.track(listener.accept())
         val noise = NoiseSession().also { it.loadStaticKey(context) }
         val connected = CompletableDeferred<Unit>()
