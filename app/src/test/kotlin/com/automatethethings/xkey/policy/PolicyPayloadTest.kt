@@ -119,6 +119,7 @@ class PolicyPayloadTest {
             "phone_seal_timeout" to "\"on_reboot\"",
             "phone_lock_on_screen_off" to "true",
             "phone_allow_requests_while_locked" to "false",
+            "phone_allow_unprompted_read" to "true",
             "lock_phone_transport_policy" to "false",
             "lock_phone_pin_policy" to "true",
         )
@@ -149,6 +150,7 @@ class PolicyPayloadTest {
                 phoneSealTimeout = SealTimeout.OnReboot,
                 phoneLockOnScreenOff = true,
                 phoneAllowRequestsWhileLocked = false,
+                phoneAllowUnpromptedRead = true,
                 locks = mapOf("lock_phone_transport_policy" to false, "lock_phone_pin_policy" to true),
             ),
             payload.phone,
@@ -177,10 +179,24 @@ class PolicyPayloadTest {
                 "phone_max_idle_timeout" to "null",
                 "phone_trusted_boot_keys" to "null",
                 "min_pin_length" to "null",
+                "phone_allow_unprompted_read" to "null",
             ),
         )
         // An empty list is a value, not "not set": no extra boot key is trusted.
         assertEquals(emptyList<String>(), readWith("phone_trusted_boot_keys" to "[]").phone.phoneTrustedBootKeys)
+    }
+
+    @Test
+    fun `phone_allow_unprompted_read is read, and a value that is not a boolean is refused`() {
+        val key = "phone_allow_unprompted_read"
+        assertEquals(true, readWith(key to "true").phone.phoneAllowUnpromptedRead)
+        assertEquals(false, readWith(key to "false").phone.phoneAllowUnpromptedRead)
+        assertNull(read(base).phone.phoneAllowUnpromptedRead)
+        assertNull(readWith(key to "null").phone.phoneAllowUnpromptedRead)
+        for (bad in listOf("\"true\"", "1")) {
+            val refused = assertThrows(bad, PolicyFormatException::class.java) { readWith(key to bad) }
+            assertEquals("$key is not a boolean", refused.message)
+        }
     }
 
     @Test
@@ -209,7 +225,7 @@ class PolicyPayloadTest {
             "pairing_allow_unattestable_devices", "fido2_always_uv", "phone_allow_desktop_backup",
             "phone_allow_key_export", "phone_sync_allow_secret_export", "phone_allow_store_sync",
             "user_can_view_audit_log", "phone_lock_on_screen_off", "phone_allow_requests_while_locked",
-            "lock_phone_transport_policy", "lock_anything",
+            "phone_allow_unprompted_read", "lock_phone_transport_policy", "lock_anything",
         )
         for (key in booleans) {
             for (bad in listOf("\"true\"", "1", "0", "[]", "{}")) assertRefusedWith(key to bad)

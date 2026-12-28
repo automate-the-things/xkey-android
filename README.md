@@ -117,8 +117,7 @@ the phone is the accessory. No ADB is involved.
 
 **NPU.** The app's own code does not use the NPU, GPU or any ML accelerator and
 picks no compute backend; the only hardware choice it makes is StrongBox versus
-TEE for keys. QR codes are read with the ML Kit barcode scanner, which the app
-uses without choosing a backend for it.
+TEE for keys. QR codes are read on the CPU with ZXing.
 
 ## Install
 

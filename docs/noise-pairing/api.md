@@ -147,7 +147,7 @@ desktop may not use. `local.getPublicKey` answers `KEY_NOT_FOUND` for them.
 | `local.verifyUser` | in | `protocolVersion` (`2`), `nonce` (32 bytes) | `protocolVersion`, `certificateChain`, `signature`, `signatureAlgorithm` | `INVALID_PARAMS`, `ATTESTATION_FAILED`, `SIGNING_FAILED`, `BIOMETRIC_FAILED` | [user-verification](../user-verification/architecture.md) |
 | `local.setPolicy` | in | `envelope` (at most 64 KiB), `soKeySpki?` | `applied`, `policySerial?`, `keyRotated?` (only when applied), `unchanged?` (only when nothing changes) | `INVALID_PARAMS`, `FEATURE_UNAVAILABLE`, `OPERATION_DENIED` | [enterprise-policy](../enterprise-policy/architecture.md) |
 | `local.getDeviceEnrollmentRequest` | in | `nonce`, `subject?` | `format`, `csr`, `attestationChain`, `securityLevel`, `platformModel?` | `INVALID_PARAMS`, `ATTESTATION_FAILED` | [trusted-computing-enrollment](../trusted-computing-enrollment/architecture.md) |
-| `local.storeDeviceCredential` | in | `certificate`, `chain?` | `stored`, `fingerprint`, `notAfter` | `INVALID_PARAMS` | [trusted-computing-enrollment](../trusted-computing-enrollment/architecture.md) |
+| `local.storeDeviceCredential` | in | `certificate`, `chain?` | `stored`, `fingerprint`, `notAfter` | `INVALID_PARAMS`, `INTERNAL_ERROR` | [trusted-computing-enrollment](../trusted-computing-enrollment/architecture.md) |
 | `local.biometricPending` | out | `operation`, `rpName?`, `timeoutSecs` | none: the phone reads no answer, although the message carries an `id`. Sent only while the phone is locked | none | [user-verification](../user-verification/architecture.md) |
 
 `local.attestDevice` is also the one method the phone answers on a BLE
