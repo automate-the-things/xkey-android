@@ -61,7 +61,7 @@ USB `Password*` methods are described in
 | `PivKeyEvidence` | `app/src/main/kotlin/com/automatethethings/xkey/password/PivKeyEvidence.kt` | Reads the key and the PIN policy of a PIV slot's attestation certificate, for `KeyUseEvidence` |
 | `WebAuthnKeyEvidence` | `app/src/main/kotlin/com/automatethethings/xkey/password/WebAuthnKeyEvidence.kt` | Reads and checks a passkey's registration with a `packed` attestation, for `KeyUseEvidence` |
 | `VaultRecoveryCode` | `app/src/main/kotlin/com/automatethethings/xkey/password/VaultRecoveryCode.kt` | A recovery code: 20 random bytes in unpadded base32, in groups of four joined by "-". `PasswordVault` makes one at the first enrollment and at each recovery, `PhoneVaultKeyring` when its vault is made, recovered or given a new code |
-| `VaultKeyring`, `VaultFactorRecord` | `app/src/main/kotlin/com/automatethethings/xkey/password/VaultKeyring.kt` | Keeps one record file per factor in `<root>/<subject>/`. Each record wraps the vault's data key with AES-256-GCM, under a key from Argon2id of a passphrase, HKDF-SHA256 of a key factor's secret, or HKDF-SHA256 of the recovery code; a passkey is refused. A stored or removed record survives a power loss once `put` or `remove` returns. A failed sync is an `IOException`, and the call can be repeated. `exchange` stores new records and then removes the one they replace, and takes the change back if either fails. `PasswordVault` and `PhoneVaultKeyring` are its callers, and each serialises the calls for one vault |
+| `VaultKeyring`, `VaultFactorRecord` | `app/src/main/kotlin/com/automatethethings/xkey/password/VaultKeyring.kt` | Keeps one record file per factor in `<root>/<subject>/`. Each record wraps the vault's data key with AES-256-GCM, under a key from Argon2id of a passphrase, whose derivation the record names, HKDF-SHA256 of a key factor's secret, or HKDF-SHA256 of the recovery code; a passkey is refused. A stored or removed record survives a power loss once `put` or `remove` returns. A failed sync is an `IOException`, and the call can be repeated. `exchange` stores new records and then removes the one they replace, and takes the change back if either fails. `PasswordVault` and `PhoneVaultKeyring` are its callers, and each serialises the calls for one vault |
 | `PasswordSync` | `app/src/main/kotlin/com/automatethethings/xkey/sync/PasswordSync.kt` | Sync gather and merge behind the lock |
 | `PasswordStoreMethods` | `app/src/main/kotlin/com/automatethethings/xkey/usb/PasswordStoreMethods.kt` | USB `Password*` methods; `routingContext()` adds `SessionPasswordVault` to every USB request |
 | `XKeyGattService` | `app/src/main/kotlin/com/automatethethings/xkey/ble/XKeyGattService.kt` | Builds one `PasswordVault` per USB accessory attach, and only when "Native USB Mode" is on; BLE and TCP get no vault |
@@ -119,7 +119,12 @@ every call with `PasswordStoreLockedException`, and reads and writes nothing.
 
 - **Records**: `filesDir/password_vault/<subject>/`, one file per factor
   (`VaultKeyring`). Every wrap authenticates the tenant `xkey`, the subject and
-  the factor's id, so a record does not open under another desktop's name.
+  the factor's id, so a record does not open under another desktop's name. A
+  passphrase factor's record has no `salt` of its own: its member `derivation` is
+  the [derivation record](../pin/architecture.md#derivation-records) a PIN has,
+  with the salt and the costs. Its wrap also authenticates that record's text, so
+  it opens under no other derivation. A passphrase record whose derivation is
+  missing or not known is unreadable, and the vault stays shut.
 - **Counter**: `filesDir/password_vault_attempts/<subject>.json`.
 - **Changes**: all changes to one vault are serialised across every
   `PasswordVault` of the process, because a new attach builds a new one.
@@ -373,7 +378,7 @@ the store open.
 | `PivKeyEvidenceTest` (`app/src/test/.../password/`) | Each PIN policy and an attestation of another key |
 | `WebAuthnKeyEvidenceTest` (`app/src/test/.../password/`) | A registration with each part changed: signed data, signature, ids, certificate, algorithm and document |
 | `VaultRecoveryCodeTest` (`app/src/test/.../password/`) | Size, alphabet, grouping and normal form of a recovery code |
-| `VaultKeyringTest` (`app/src/test/.../password/`) | Wrapping, unwrapping, storing and removing factor records, known answers, malformed records, directory syncs |
+| `VaultKeyringTest` (`app/src/test/.../password/`) | Wrapping, unwrapping, storing and removing factor records, known answers, the derivation of a passphrase factor, malformed records, directory syncs |
 | `VaultFilesTest` (`app/src/test/.../password/`) | Replacing a file when a rename or a sync fails |
 | `VaultFilesAndroidJsonTest` (`app/src/test/.../password/`) | Strict reading of factor records and counters with Android's JSON parser |
 | `VaultKeyringInstrumentedTest` (`app/src/androidTest/.../password/`) | Storing, listing and removing a factor on Android's file system |

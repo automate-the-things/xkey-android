@@ -122,7 +122,11 @@ class PinLockedException(val lockoutStatus: LockoutStatus) :
  *   maximum attempts and lockout duration.
  *
  * All PIN hashes and salts are persisted via [PinSettingsRepository]
- * using Base64 encoding (android.util.Base64, NO_WRAP flag).
+ * using Base64 encoding (android.util.Base64, NO_WRAP flag), each hash with
+ * the record of its derivation ([PasswordKeyParams]). A hash without a record
+ * is version 1 with its stored salt, and gets its record at the next correct
+ * entry. A PIN whose record this app does not know is refused with an
+ * [UnknownDerivationException], and no attempt is counted.
  *
  * Every operation that mutates PIN state is serialized process-wide so that
  * concurrent attempts cannot interleave their read-modify-write of the
@@ -207,15 +211,16 @@ class PinManager(
         }
 
         PinHasher.validatePinLength(newSOPIN)
-        val salt = PinHasher.generateSalt()
-        val hash = withContext(Dispatchers.Default) { PinHasher.hashPin(newSOPIN, salt) }
+        val derivation = PasswordKeyParams.create()
+        val hash = withContext(Dispatchers.Default) { PinHasher.hashPin(newSOPIN, derivation.salt) }
 
         val wasAlreadySet = settings.soPinSet
         pinSettingsRepository.updateSettings(
             withLockoutState(PinType.SO_PIN, settings, LockoutState()).copy(
                 soPinSet = true,
                 soPinHashBase64 = Base64.encodeToString(hash, Base64.NO_WRAP),
-                soPinSaltBase64 = Base64.encodeToString(salt, Base64.NO_WRAP)
+                soPinSaltBase64 = Base64.encodeToString(derivation.salt, Base64.NO_WRAP),
+                soPinDerivation = derivation.text()
             )
         )
         if (wasAlreadySet) AuditLogger.logPinChanged(PinType.SO_PIN.auditName)
@@ -289,8 +294,8 @@ class PinManager(
         verifyPinInternal(soPIN, PinType.SO_PIN, settings)
 
         PinHasher.validatePinLength(newUserPIN)
-        val salt = PinHasher.generateSalt()
-        val hash = withContext(Dispatchers.Default) { PinHasher.hashPin(newUserPIN, salt) }
+        val derivation = PasswordKeyParams.create()
+        val hash = withContext(Dispatchers.Default) { PinHasher.hashPin(newUserPIN, derivation.salt) }
 
         // Re-read settings after SO PIN verification (it may have updated attempt counters)
         val currentSettings = pinSettingsRepository.getSettings()
@@ -299,7 +304,8 @@ class PinManager(
             withLockoutState(PinType.USER_PIN, currentSettings, LockoutState()).copy(
                 userPinSet = true,
                 userPinHashBase64 = Base64.encodeToString(hash, Base64.NO_WRAP),
-                userPinSaltBase64 = Base64.encodeToString(salt, Base64.NO_WRAP)
+                userPinSaltBase64 = Base64.encodeToString(derivation.salt, Base64.NO_WRAP),
+                userPinDerivation = derivation.text()
             )
         )
         if (wasAlreadySet) AuditLogger.logPinChanged(PinType.USER_PIN.auditName)
@@ -325,8 +331,8 @@ class PinManager(
         verifyPinInternal(currentUserPIN, PinType.USER_PIN, settings)
 
         PinHasher.validatePinLength(newUserPIN)
-        val salt = PinHasher.generateSalt()
-        val hash = withContext(Dispatchers.Default) { PinHasher.hashPin(newUserPIN, salt) }
+        val derivation = PasswordKeyParams.create()
+        val hash = withContext(Dispatchers.Default) { PinHasher.hashPin(newUserPIN, derivation.salt) }
 
         // Re-read settings after User PIN verification (it may have updated attempt counters)
         val currentSettings = pinSettingsRepository.getSettings()
@@ -334,7 +340,8 @@ class PinManager(
             withLockoutState(PinType.USER_PIN, currentSettings, LockoutState()).copy(
                 userPinSet = true,
                 userPinHashBase64 = Base64.encodeToString(hash, Base64.NO_WRAP),
-                userPinSaltBase64 = Base64.encodeToString(salt, Base64.NO_WRAP)
+                userPinSaltBase64 = Base64.encodeToString(derivation.salt, Base64.NO_WRAP),
+                userPinDerivation = derivation.text()
             )
         )
         AuditLogger.logPinChanged(PinType.USER_PIN.auditName)
@@ -456,26 +463,27 @@ class PinManager(
             throw PinLockedException(lockoutStatus)
         }
 
-        // Step 2: Retrieve stored hash and salt
+        // Step 2: Retrieve the stored hash and how it was derived. A record this
+        // app does not know ends the check here: nothing is derived, compared
+        // or counted, and the salt setting is not used in its place.
         val hashBase64: String
-        val saltBase64: String
+        val derivation: PasswordKeyParams
         when (pinType) {
             PinType.SO_PIN -> {
                 hashBase64 = settings.soPinHashBase64
                     ?: throw PinRequiredException("SO PIN hash is not stored")
-                saltBase64 = settings.soPinSaltBase64
+                derivation = storedDerivation(settings.soPinDerivation, settings.soPinSaltBase64)
                     ?: throw PinRequiredException("SO PIN salt is not stored")
             }
             PinType.USER_PIN -> {
                 hashBase64 = settings.userPinHashBase64
                     ?: throw PinRequiredException("User PIN hash is not stored")
-                saltBase64 = settings.userPinSaltBase64
+                derivation = storedDerivation(settings.userPinDerivation, settings.userPinSaltBase64)
                     ?: throw PinRequiredException("User PIN salt is not stored")
             }
         }
 
         val expectedHash = Base64.decode(hashBase64, Base64.NO_WRAP)
-        val salt = Base64.decode(saltBase64, Base64.NO_WRAP)
 
         // Steps 3-5 run as one unit that the caller's cancellation cannot split:
         // once a derivation is admitted, its outcome is recorded exactly once,
@@ -487,16 +495,47 @@ class PinManager(
         // not the outcome: NonCancellable keeps the caller's dispatcher, so
         // withContext would not check for cancellation on the way out.
         val outcome = withContext(NonCancellable) {
-            runCatching { checkAndRecord(pin, pinType, settings, state, policy, salt, expectedHash) }
+            runCatching { checkAndRecord(pin, pinType, settings, state, policy, derivation, expectedHash) }
         }
         currentCoroutineContext().ensureActive()
         return outcome.getOrThrow()
     }
 
     /**
+     * How a stored PIN hash was derived: its [record], or for a hash stored
+     * without one version 1 with the salt setting.
+     *
+     * @return `null` when there is neither a record nor a salt.
+     * @throws UnknownDerivationException if the app does not know the record.
+     */
+    private fun storedDerivation(record: String?, saltBase64: String?): PasswordKeyParams? = when {
+        record != null -> PasswordKeyParams.parse(record)
+        saltBase64 != null -> PasswordKeyParams.version1(Base64.decode(saltBase64, Base64.NO_WRAP))
+        else -> null
+    }
+
+    /**
+     * [settings] with [derivation] as [pinType]'s record, if it has none. A
+     * salt too short for a record leaves the hash without one.
+     */
+    private fun withDerivation(
+        pinType: PinType,
+        settings: com.automatethethings.xkey.settings.PinSettingsData,
+        derivation: PasswordKeyParams
+    ): com.automatethethings.xkey.settings.PinSettingsData {
+        if (derivation.salt.size < PasswordKeyParams.MIN_SALT_LENGTH) return settings
+        return when (pinType) {
+            PinType.SO_PIN -> settings.copy(soPinDerivation = settings.soPinDerivation ?: derivation.text())
+            PinType.USER_PIN -> settings.copy(userPinDerivation = settings.userPinDerivation ?: derivation.text())
+        }
+    }
+
+    /**
      * Steps 3-5 of [verifyPinInternal]: derive and compare, then reset the
-     * count on a match or count the failure. Called under [pinStateMutex] in a
-     * [NonCancellable] context, so the outcome is always recorded.
+     * count on a match or count the failure. A match also adds the derivation
+     * record of a hash that has none, in the write that resets the count.
+     * Called under [pinStateMutex] in a [NonCancellable] context, so the
+     * outcome is always recorded.
      */
     private suspend fun checkAndRecord(
         pin: String,
@@ -504,15 +543,17 @@ class PinManager(
         settings: com.automatethethings.xkey.settings.PinSettingsData,
         state: LockoutState,
         policy: PinLockout.Policy,
-        salt: ByteArray,
+        derivation: PasswordKeyParams,
         expectedHash: ByteArray
     ): Boolean {
         // Step 3: Hash and compare, off the caller's thread (see the class doc)
-        val isValid = withContext(Dispatchers.Default) { PinHasher.verifyPin(pin, salt, expectedHash) }
+        val isValid = withContext(Dispatchers.Default) { PinHasher.verifyPin(pin, derivation.salt, expectedHash) }
 
         if (isValid) {
             // Step 5: Reset failed attempts on success
-            pinSettingsRepository.updateSettings(withLockoutState(pinType, settings, LockoutState()))
+            pinSettingsRepository.updateSettings(
+                withDerivation(pinType, withLockoutState(pinType, settings, LockoutState()), derivation)
+            )
             AuditLogger.logPinVerificationSuccess(pinType.auditName)
             return true
         }
