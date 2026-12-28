@@ -1,5 +1,9 @@
 package com.automatethethings.xkey.policy
 
+import java.io.ByteArrayInputStream
+import java.security.cert.CertificateException
+import java.security.cert.CertificateFactory
+import java.security.cert.X509Certificate
 import java.time.Duration
 import java.time.Instant
 import java.time.format.DateTimeParseException
@@ -139,6 +143,8 @@ data class PhonePolicy(
      * second until the phone enforces it.
      */
     val vaultFactorRule: String? = null,
+    /** `phone_vault_factor_roots`: the makers whose keys can show that they are used with a PIN. */
+    val phoneVaultFactorRoots: List<X509Certificate>? = null,
     /** Every `lock_*` key of the payload with its value; a key absent here is not set. */
     val locks: Map<String, Boolean> = emptyMap(),
 ) {
@@ -154,6 +160,9 @@ data class PhonePolicy(
 
         /** The `vault_factor_rule` that lets only a key used with its PIN open a vault. */
         const val VAULT_FACTOR_KEY_WITH_PIN = "key_with_pin"
+
+        /** The most certificates `phone_vault_factor_roots` can hold. */
+        private const val MAX_VAULT_FACTOR_ROOTS = 16
         private const val ON_REBOOT = "on_reboot"
         private val BOOT_KEY = Regex("[0-9a-fA-F]{64}")
 
@@ -180,6 +189,7 @@ data class PhonePolicy(
             "phone_lock_on_screen_off",
             "phone_allow_requests_while_locked",
             "phone_allow_unprompted_read",
+            "phone_vault_factor_roots",
         )
 
         internal fun from(fields: PayloadFields): PhonePolicy {
@@ -224,6 +234,7 @@ data class PhonePolicy(
             phoneAllowRequestsWhileLocked = fields.boolean("phone_allow_requests_while_locked"),
             phoneAllowUnpromptedRead = fields.boolean("phone_allow_unprompted_read"),
             vaultFactorRule = vaultFactorRule(fields),
+            phoneVaultFactorRoots = fields.authorityCertificates("phone_vault_factor_roots", MAX_VAULT_FACTOR_ROOTS),
             locks = fields.locks(),
         )
 
@@ -331,6 +342,40 @@ internal class PayloadFields(private val members: Map<String, JsonValue>) {
         }
     }
 
+    /**
+     * A list of at most [max] certificates of authorities, each the DER of one
+     * X.509 certificate as unpadded base64url. The dates are not checked: a
+     * payload is read without a clock.
+     */
+    fun authorityCertificates(key: String, max: Int): List<X509Certificate>? {
+        val texts = stringList(key) ?: return null
+        if (texts.size > max) throw PolicyFormatException("$key has more than $max entries")
+        if (texts.isEmpty()) return emptyList()
+        val factory = CertificateFactory.getInstance("X.509")
+        return texts.map { authorityCertificate(key, it, factory) }
+    }
+
+    private fun authorityCertificate(key: String, text: String, factory: CertificateFactory): X509Certificate {
+        val der = try {
+            PolicyFile.decodeBase64Url(text)
+        } catch (e: PolicyFormatException) {
+            throw PolicyFormatException("$key entry is not unpadded base64url", e)
+        }
+        val certificate = try {
+            factory.generateCertificate(ByteArrayInputStream(der)) as? X509Certificate
+        } catch (e: CertificateException) {
+            throw PolicyFormatException("$key entry is not an X.509 certificate", e)
+        }
+        // The factory also takes PEM text, and leaves bytes after the certificate unread.
+        if (certificate == null || !certificate.encoded.contentEquals(der)) {
+            throw PolicyFormatException("$key entry is not the DER of one X.509 certificate")
+        }
+        if (certificate.basicConstraints == NOT_AN_AUTHORITY) {
+            throw PolicyFormatException("$key entry is not the certificate of an authority")
+        }
+        return certificate
+    }
+
     fun requiredLong(key: String): Long = long(key) ?: throw PolicyFormatException("$key is missing")
 
     fun requiredString(key: String): String = string(key) ?: throw PolicyFormatException("$key is missing")
@@ -353,6 +398,8 @@ internal class PayloadFields(private val members: Map<String, JsonValue>) {
         .toMap()
 
     private companion object {
+        /** What [X509Certificate.getBasicConstraints] answers for a certificate that is no CA. */
+        const val NOT_AN_AUTHORITY = -1
         val RFC3339_UTC = Regex("[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\\.[0-9]{1,9})?Z")
     }
 }
