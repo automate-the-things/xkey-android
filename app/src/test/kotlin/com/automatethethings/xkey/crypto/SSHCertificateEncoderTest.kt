@@ -166,14 +166,16 @@ class SSHCertificateEncoderTest {
         )
     }
 
-    /** Options/extensions are name || string(string(value)) pairs. */
+    /** Options/extensions are name || string(string(value)) pairs; a flag is name || string(). */
     private fun parseOptions(blob: ByteArray): List<Pair<String, String>> {
         val r = SshReader(blob)
         val out = mutableListOf<Pair<String, String>>()
         while (r.remaining > 0) {
             val name = r.text()
             val wrapped = r.bytes()
-            out += name to SshReader(wrapped).text()
+            val value = if (wrapped.isEmpty()) "" else SshReader(wrapped).text()
+            assertEquals("$name: a flag has empty data", wrapped.isEmpty(), value.isEmpty())
+            out += name to value
         }
         return out
     }
@@ -431,7 +433,7 @@ class SSHCertificateEncoderTest {
     }
 
     @Test
-    fun `buildCertificateBody sorts extensions and wraps empty values as empty strings`() {
+    fun `buildCertificateBody sorts extensions and leaves the data of a flag empty`() {
         val parsed = parseBody(
             buildBody(
                 extensions = linkedMapOf(
