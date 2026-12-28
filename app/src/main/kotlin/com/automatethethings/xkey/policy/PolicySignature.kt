@@ -17,9 +17,9 @@ import org.bouncycastle.asn1.ASN1Integer
 import org.bouncycastle.asn1.DERSequence
 
 /**
- * The signature check of a [PolicyEnvelope]: ES256 (ECDSA on P-256 with
- * SHA-256) over [PolicyEnvelope.signedBytes], with the signature written as
- * the 64-byte r||s of JOSE.
+ * The signature check of a signed policy: ES256 (ECDSA on P-256 with SHA-256)
+ * over the signed bytes, for a [PolicyFile] its [PolicyFile.signedBytes],
+ * with the signature written as the 64-byte r||s of JOSE.
  */
 object PolicySignature {
     private const val SCALAR_BYTES = 32
@@ -58,26 +58,21 @@ object PolicySignature {
     }
 
     /**
-     * True only if [soSpkiDer] is a P-256 public key, the envelope's kid is
-     * its [keyId], and the envelope's sig is a valid 64-byte r||s ES256
-     * signature by that key over the canonical payload. Any other key,
-     * signature or input gives false; this never throws.
+     * True only if [soSpkiDer] is a P-256 public key and [signature] is a
+     * valid 64-byte r||s ES256 signature by that key over [signingInput], the
+     * bytes as they are. Any other key, signature or input gives false; this
+     * never throws.
      */
-    fun verify(envelope: PolicyEnvelope, soSpkiDer: ByteArray): Boolean {
-        if (envelope.alg != PolicyEnvelope.ALG_ES256) return false
+    fun verify(signingInput: ByteArray, signature: ByteArray, soSpkiDer: ByteArray): Boolean {
         val key = p256PublicKey(soSpkiDer) ?: return false
-        if (envelope.kid != keyId(soSpkiDer)) return false
-        val der = rawToDer(envelope.sig, p256.order) ?: return false
+        val der = rawToDer(signature, p256.order) ?: return false
         return try {
-            val signedBytes = envelope.signedBytes()
             Signature.getInstance("SHA256withECDSA").run {
                 initVerify(key)
-                update(signedBytes)
+                update(signingInput)
                 verify(der)
             }
         } catch (e: GeneralSecurityException) {
-            false
-        } catch (e: PolicyFormatException) {
             false
         }
     }
