@@ -13,6 +13,7 @@ import com.automatethethings.xkey.R
 import com.automatethethings.xkey.audit.AuditLogger
 import com.automatethethings.xkey.ca.DeviceIdentity
 import com.automatethethings.xkey.ca.DeviceIdentityException
+import com.automatethethings.xkey.ca.DeviceIdentitySaveException
 import com.automatethethings.xkey.ca.subjectName
 import org.bouncycastle.asn1.x500.X500Name
 import com.automatethethings.xkey.auth.BiometricNotificationHelper
@@ -85,6 +86,7 @@ import com.automatethethings.xkey.settings.PairedDeviceRepository
 import com.automatethethings.xkey.storage.dao.KeySharingPolicyDao
 import com.automatethethings.xkey.storage.entity.SharingPolicyType
 import com.automatethethings.xkey.settings.UserVerificationPolicy
+import com.automatethethings.xkey.util.getStringOrNull
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
@@ -347,6 +349,12 @@ class RequestHandler private constructor(
             2 to "strongbox"
         )
 
+        /** The [KeyEntity.source] of a key made by a request that arrived over Bluetooth. */
+        const val KEY_SOURCE_REMOTE_BLE = "remote_ble"
+
+        /** The [KeyEntity.source] of a key made by a request that arrived over USB. */
+        const val KEY_SOURCE_REMOTE_USB = "remote_usb"
+
         /**
          * The context a transport installs around one request that arrived on a
          * connection it *serves*: that connection's channel binding and
@@ -364,12 +372,16 @@ class RequestHandler private constructor(
          * @param connectionId the id the transport assigned the connection when
          *   it connected, unique to it and never reused; PER_SESSION approval
          *   is checked and recorded against it
+         * @param keySource the [KeyEntity.source] stored with a key the request
+         *   makes. TCP has no value of its own and keeps the default.
          */
         fun servedConnection(
             binding: SessionBindingProvider,
             peerPublicKeyHex: String?,
             connectionId: String,
-        ): CoroutineContext = CallerSession(binding, peerPublicKeyHex, served = true, connectionId = connectionId)
+            keySource: String = KEY_SOURCE_REMOTE_BLE,
+        ): CoroutineContext =
+            CallerSession(binding, peerPublicKeyHex, served = true, connectionId = connectionId, keySource = keySource)
     }
 
     // Unified key storage DAO
@@ -725,15 +737,22 @@ class RequestHandler private constructor(
      *
      * @property served whether this phone serves the session, which is then
      *   the one the installed message sender reaches
+     * @property keySource the origin stored with a key the request makes; a
+     *   session this phone opened is Bluetooth, the default
      */
     private class CallerSession(
         val binding: SessionBindingProvider,
         val peerPublicKeyHex: String?,
         val served: Boolean,
         val connectionId: String? = null,
+        val keySource: String = KEY_SOURCE_REMOTE_BLE,
     ) : AbstractCoroutineContextElement(Key) {
         companion object Key : CoroutineContext.Key<CallerSession>
     }
+
+    /** The origin of a key the running request makes: its session's, or Bluetooth for a request with none. */
+    private suspend fun requestKeySource(): String =
+        currentCoroutineContext()[CallerSession]?.keySource ?: KEY_SOURCE_REMOTE_BLE
 
     /**
      * Handles a raw request (JSON bytes).
@@ -814,7 +833,7 @@ class RequestHandler private constructor(
         if (request.method in KEY_WRITING_METHODS) return
         val params = request.params ?: return
         val named = KEY_ID_PARAMS.mapNotNull { name ->
-            params.optString(name, "").takeIf { it.isNotEmpty() }?.let { keyId -> keyId to namedKind(name) }
+            params.getStringOrNull(name).orEmpty().takeIf { it.isNotEmpty() }?.let { keyId -> keyId to namedKind(name) }
         }.distinct()
         for ((keyId, kind) in named) {
             if (!keyPolicyStore.isDeletionPending(keyId)) continue
@@ -833,9 +852,9 @@ class RequestHandler private constructor(
      *
      * When the policy allows requests while locked
      * ([AppLockState.requestsAllowedWhileLocked]), the reads go on to their
-     * handlers and their own prompts, each one audited once no later gate
-     * refuses it; a backup stays refused. The seal gate runs first, so a
-     * sealed app refuses them all.
+     * handlers, each one audited once no later gate refuses it; a backup
+     * stays refused. The seal gate runs first, so a sealed app refuses them
+     * all.
      *
      * @return true when the request goes on only because the policy allows it
      *   while locked; the caller audits it after its last refusing check.
@@ -2202,7 +2221,7 @@ class RequestHandler private constructor(
                     } else {
                         SharingPolicyType.PRIVATE
                     },
-                    source = "remote_ble"
+                    source = requestKeySource()
                 )
             )
 
@@ -2269,7 +2288,7 @@ class RequestHandler private constructor(
                 } else {
                     SharingPolicyType.PRIVATE
                 },
-                source = "remote_ble",
+                source = requestKeySource(),
                 rpId = genParams.rpId,
                 rpName = genParams.rpName,
                 userId = genParams.userId,
@@ -2386,7 +2405,7 @@ class RequestHandler private constructor(
                             } else {
                                 SharingPolicyType.PRIVATE
                             },
-                            source = "remote_ble"
+                            source = requestKeySource()
                         )
                     )
                     publicKeyDer to level
@@ -3878,7 +3897,7 @@ class RequestHandler private constructor(
 
         // go-xkms LocalDeleteKeyParams sends `keyId`; the legacy base
         // `deleteKey` shape used `credentialId`. Accept both.
-        val keyId = params.optString("keyId").ifEmpty { params.optString("credentialId") }
+        val keyId = params.getStringOrNull("keyId").orEmpty().ifEmpty { params.getStringOrNull("credentialId").orEmpty() }
             .ifEmpty { throw ProtocolException("Missing 'keyId' parameter", errorCode = ErrorCodes.INVALID_PARAMS) }
         return deleteUserKey(request, keyId)
     }
@@ -4413,6 +4432,11 @@ class RequestHandler private constructor(
 
             val stored = try {
                 deviceIdentity.storeCredential(certificate, chain)
+            } catch (e: DeviceIdentitySaveException) {
+                throw ProtocolException(
+                    e.message ?: "The credential could not be saved",
+                    errorCode = ErrorCodes.INTERNAL_ERROR
+                )
             } catch (e: DeviceIdentityException) {
                 throw ProtocolException(
                     e.message ?: "The credential was refused",
@@ -5477,7 +5501,7 @@ class RequestHandler private constructor(
         val params = request.params
             ?: return Response.error(request.id, ErrorCodes.INVALID_PARAMS, "Missing params")
 
-        val credentialId = params.optString("credential_id", "")
+        val credentialId = params.getStringOrNull("credential_id").orEmpty()
         if (credentialId.isEmpty()) {
             return Response.error(request.id, ErrorCodes.INVALID_PARAMS, "Missing credential_id")
         }
@@ -5532,9 +5556,9 @@ class RequestHandler private constructor(
         val credential = params.optJSONObject("credential")
             ?: return Response.error(request.id, ErrorCodes.INVALID_PARAMS, "Missing credential")
 
-        val name = credential.optString("name", "")
-        val accountName = credential.optString("account_name", "")
-        val secret = credential.optString("secret", "")
+        val name = credential.getStringOrNull("name").orEmpty()
+        val accountName = credential.getStringOrNull("account_name").orEmpty()
+        val secret = credential.getStringOrNull("secret").orEmpty()
         if (name.isEmpty() || accountName.isEmpty() || secret.isEmpty()) {
             return Response.error(request.id, ErrorCodes.INVALID_PARAMS, "Missing required credential fields")
         }
@@ -5546,8 +5570,8 @@ class RequestHandler private constructor(
                 com.automatethethings.xkey.oath.OathSecretManager()
             )
 
-            val type = credential.optString("type", "totp").lowercase()
-            val issuer = credential.optString("issuer", null)
+            val type = (credential.getStringOrNull("type") ?: "totp").lowercase()
+            val issuer = credential.getStringOrNull("issuer")
             // The issuer and account arrive as separate fields: the structured
             // import keeps a ':' inside either where it is (#152), as
             // SyncEngine.mergeOath does. The id it returns is the one the
@@ -5558,7 +5582,7 @@ class RequestHandler private constructor(
                 issuer = issuer,
                 accountName = accountName,
                 secret = secret,
-                algorithm = credential.optString("algorithm", "SHA1"),
+                algorithm = credential.getStringOrNull("algorithm") ?: "SHA1",
                 digits = credential.optInt("digits", 6),
                 period = credential.optInt("period", 30),
                 counter = credential.optLong("counter", 0),
@@ -5589,7 +5613,7 @@ class RequestHandler private constructor(
         val params = request.params
             ?: return Response.error(request.id, ErrorCodes.INVALID_PARAMS, "Missing params")
 
-        val credentialId = params.optString("credential_id", "")
+        val credentialId = params.getStringOrNull("credential_id").orEmpty()
         if (credentialId.isEmpty()) {
             return Response.error(request.id, ErrorCodes.INVALID_PARAMS, "Missing credential_id")
         }
@@ -6169,7 +6193,7 @@ class RequestHandler private constructor(
     private suspend fun handleSharePublicKey(request: Request): Response {
         val params = request.params
             ?: return Response.error(request.id, ErrorCodes.INVALID_PARAMS, "Missing params")
-        val pem = params.optString("public_key_pem", "")
+        val pem = params.getStringOrNull("public_key_pem").orEmpty()
         if (pem.isEmpty()) {
             return Response.error(request.id, ErrorCodes.INVALID_PARAMS, "Missing public_key_pem")
         }
@@ -6181,8 +6205,8 @@ class RequestHandler private constructor(
                 return Response.error(request.id, ErrorCodes.INVALID_PARAMS, "Invalid public_key_pem")
             }
             val fingerprint = com.automatethethings.xkey.crypto.SyncCodec.sha256Hex(der)
-            val keyId = params.optString("key_id", "")
-            val label = params.optString("label", "").ifBlank { keyId.ifBlank { "shared-key" } }
+            val keyId = params.getStringOrNull("key_id").orEmpty()
+            val label = params.getStringOrNull("label").orEmpty().ifBlank { keyId.ifBlank { "shared-key" } }
             val dao = XKeyDatabase.getInstance(context).contactDao()
             if (dao.getByFingerprint(fingerprint) == null) {
                 persistAudited(
@@ -6192,9 +6216,9 @@ class RequestHandler private constructor(
                                 name = label,
                                 publicKeyDer = der,
                                 publicKeyFingerprint = fingerprint,
-                                algorithm = params.optString("algorithm", "").ifBlank { "unknown" },
+                                algorithm = params.getStringOrNull("algorithm").orEmpty().ifBlank { "unknown" },
                                 source = "shared",
-                                notes = params.optString("backend", "").ifBlank { null }
+                                notes = params.getStringOrNull("backend").orEmpty().ifBlank { null }
                             )
                         )
                     },
@@ -6237,18 +6261,18 @@ class RequestHandler private constructor(
     private suspend fun handleShareSymmetric(request: Request): Response {
         val params = request.params
             ?: return Response.error(request.id, ErrorCodes.INVALID_PARAMS, "Missing params")
-        val wrappedB64 = params.optString("wrapped_key", "")
+        val wrappedB64 = params.getStringOrNull("wrapped_key").orEmpty()
         if (wrappedB64.isEmpty()) {
             return Response.error(request.id, ErrorCodes.INVALID_PARAMS, "Missing wrapped_key")
         }
         val peerPublicKeyHex = requireConfirmedPeer("shareSymmetric")
         return try {
             val material = decodeBase64Strict("wrapped_key", wrappedB64)
-            val keyId = params.optString("label", "").ifBlank {
-                params.optString("key_id", "").ifBlank { "shared-sym-${System.currentTimeMillis()}" }
+            val keyId = params.getStringOrNull("label").orEmpty().ifBlank {
+                params.getStringOrNull("key_id").orEmpty().ifBlank { "shared-sym-${System.currentTimeMillis()}" }
             }
             val store = com.automatethethings.xkey.crypto.SoftwareKeyStore(context)
-            val algorithm = params.optString("algorithm", "").ifBlank { "AES" }
+            val algorithm = params.getStringOrNull("algorithm").orEmpty().ifBlank { "AES" }
             // The check and the write in the store's one serialisation of
             // this id's key material (#193 r8); the write and its audit are
             // one step (#234).
@@ -6302,7 +6326,7 @@ class RequestHandler private constructor(
     private suspend fun handleImportSharedKey(request: Request): Response {
         val params = request.params
             ?: return Response.error(request.id, ErrorCodes.INVALID_PARAMS, "Missing params")
-        val keyId = params.optString("key_id", "")
+        val keyId = params.getStringOrNull("key_id").orEmpty()
         if (keyId.isEmpty()) {
             return Response.error(request.id, ErrorCodes.INVALID_PARAMS, "Missing key_id")
         }
@@ -6471,9 +6495,9 @@ class RequestHandler private constructor(
         // An anonymous or unpaired session cannot ask the owner to vouch for anything.
         requirePairedPeer("Co-signing")
 
-        val contentHash = params.optString("hash", "")
-        val hashAlgorithm = params.optString("hashAlgorithm", "SHA-256")
-        val keyId = params.optString("keyId", "")
+        val contentHash = params.getStringOrNull("hash").orEmpty()
+        val hashAlgorithm = params.getStringOrNull("hashAlgorithm") ?: "SHA-256"
+        val keyId = params.getStringOrNull("keyId").orEmpty()
 
         if (contentHash.isEmpty()) {
             return Response.error(request.id, ErrorCodes.INVALID_PARAMS, "Missing content hash")
@@ -6686,8 +6710,8 @@ class RequestHandler private constructor(
         val params = request.params
             ?: return Response.error(request.id, ErrorCodes.INVALID_PARAMS, "Missing params")
 
-        val signature = params.optString("signature", "")
-        val keyFingerprint = params.optString("keyFingerprint", "")
+        val signature = params.getStringOrNull("signature").orEmpty()
+        val keyFingerprint = params.getStringOrNull("keyFingerprint").orEmpty()
 
         if (signature.isEmpty() || keyFingerprint.isEmpty()) {
             return Response.error(request.id, ErrorCodes.INVALID_PARAMS, "Missing signature or fingerprint")
@@ -6722,8 +6746,8 @@ class RequestHandler private constructor(
     private suspend fun handlePinVerify(request: Request): Response {
         val pm = pinManager ?: return Response.error(request.id, ErrorCodes.FEATURE_UNAVAILABLE, "PIN support is not available on this transport")
         val params = request.params ?: return Response.error(request.id, ErrorCodes.INVALID_PARAMS, "Missing params")
-        val pin = params.optString("pin", "")
-        val pinType = params.optString("pinType", "USER_PIN")
+        val pin = params.getStringOrNull("pin").orEmpty()
+        val pinType = params.getStringOrNull("pinType") ?: "USER_PIN"
         if (pinType != "SO_PIN" && pinType != "USER_PIN") {
             return Response.error(request.id, ErrorCodes.INVALID_PARAMS, "Invalid pinType: $pinType")
         }
@@ -6749,16 +6773,16 @@ class RequestHandler private constructor(
     private suspend fun handlePinSet(request: Request): Response {
         val pm = pinManager ?: return Response.error(request.id, ErrorCodes.FEATURE_UNAVAILABLE, "PIN support is not available on this transport")
         val params = request.params ?: return Response.error(request.id, ErrorCodes.INVALID_PARAMS, "Missing params")
-        val pinType = params.optString("pinType", "")
-        val currentPin = params.optString("currentPin", "").ifEmpty { null }
-        val newPin = params.optString("newPin", "")
+        val pinType = params.getStringOrNull("pinType").orEmpty()
+        val currentPin = params.getStringOrNull("currentPin").orEmpty().ifEmpty { null }
+        val newPin = params.getStringOrNull("newPin").orEmpty()
         if (newPin.isEmpty()) return Response.error(request.id, ErrorCodes.INVALID_PARAMS, "New PIN is required")
         newPinLengthError(request, newPin)?.let { return it }
         return try {
             when (pinType) {
                 "SO_PIN" -> pm.setSOPIN(currentPin, newPin)
                 "USER_PIN" -> {
-                    val soPin = params.optString("soPin", "")
+                    val soPin = params.getStringOrNull("soPin").orEmpty()
                     if (soPin.isEmpty()) return Response.error(request.id, ErrorCodes.PIN_REQUIRED, "SO PIN required to set User PIN")
                     pm.setUserPIN(soPin, newPin)
                 }
@@ -6777,9 +6801,9 @@ class RequestHandler private constructor(
     private suspend fun handlePinChange(request: Request): Response {
         val pm = pinManager ?: return Response.error(request.id, ErrorCodes.FEATURE_UNAVAILABLE, "PIN support is not available on this transport")
         val params = request.params ?: return Response.error(request.id, ErrorCodes.INVALID_PARAMS, "Missing params")
-        val pinType = params.optString("pinType", "")
-        val currentPin = params.optString("currentPin", "")
-        val newPin = params.optString("newPin", "")
+        val pinType = params.getStringOrNull("pinType").orEmpty()
+        val currentPin = params.getStringOrNull("currentPin").orEmpty()
+        val newPin = params.getStringOrNull("newPin").orEmpty()
         if (newPin.isEmpty()) return Response.error(request.id, ErrorCodes.INVALID_PARAMS, "New PIN required")
         if (currentPin.isEmpty()) return Response.error(request.id, ErrorCodes.PIN_REQUIRED, "Current PIN required")
         newPinLengthError(request, newPin)?.let { return it }
@@ -6802,7 +6826,7 @@ class RequestHandler private constructor(
     private suspend fun handlePinResetLockout(request: Request): Response {
         val pm = pinManager ?: return Response.error(request.id, ErrorCodes.FEATURE_UNAVAILABLE, "PIN support is not available on this transport")
         val params = request.params ?: return Response.error(request.id, ErrorCodes.INVALID_PARAMS, "Missing params")
-        val soPin = params.optString("soPin", "")
+        val soPin = params.getStringOrNull("soPin").orEmpty()
         if (soPin.isEmpty()) return Response.error(request.id, ErrorCodes.PIN_REQUIRED, "SO PIN required")
         return try {
             pm.resetLockout(soPin)
@@ -6858,7 +6882,7 @@ class RequestHandler private constructor(
      * (`protocol_piv.go`); older Android callers send `slotId`.
      */
     private fun JSONObject.pivSlotId(): String =
-        optString("slot").ifEmpty { optString("slotId") }
+        getStringOrNull("slot").orEmpty().ifEmpty { getStringOrNull("slotId").orEmpty() }
 
     /**
      * Reads a PIV algorithm, accepting go-xkms spellings ("ECDSA-P256",
@@ -6924,7 +6948,7 @@ class RequestHandler private constructor(
         val pkm = pivKeyManager ?: return Response.error(request.id, ErrorCodes.FEATURE_UNAVAILABLE, "PIV support is not available on this transport")
         val params = request.params ?: return Response.error(request.id, ErrorCodes.INVALID_PARAMS, "Missing params")
         val slotId = params.pivSlotId()
-        val algorithmName = params.optString("algorithm", "ES256")
+        val algorithmName = params.getStringOrNull("algorithm") ?: "ES256"
         val slot = PivSlot.fromHexId(slotId) ?: return Response.error(request.id, ErrorCodes.PIV_INVALID_SLOT, "Invalid slot: $slotId")
         val algorithm = pivAlgorithmOf(algorithmName)
             ?: return Response.error(request.id, ErrorCodes.INVALID_ALGORITHM, "Invalid algorithm: $algorithmName")
@@ -6991,7 +7015,7 @@ class RequestHandler private constructor(
         val pkm = pivKeyManager ?: return Response.error(request.id, ErrorCodes.FEATURE_UNAVAILABLE, "PIV support is not available on this transport")
         val params = request.params ?: return Response.error(request.id, ErrorCodes.INVALID_PARAMS, "Missing params")
         val slotId = params.pivSlotId()
-        val certBase64 = params.optString("certificate_der").ifEmpty { params.optString("certificate") }
+        val certBase64 = params.getStringOrNull("certificate_der").orEmpty().ifEmpty { params.getStringOrNull("certificate").orEmpty() }
         val slot = PivSlot.fromHexId(slotId) ?: return Response.error(request.id, ErrorCodes.PIV_INVALID_SLOT, "Invalid slot: $slotId")
         if (certBase64.isEmpty()) return Response.error(request.id, ErrorCodes.INVALID_PARAMS, "Certificate is required")
         val certDer = try {
@@ -7015,10 +7039,10 @@ class RequestHandler private constructor(
         val pkm = pivKeyManager ?: return Response.error(request.id, ErrorCodes.FEATURE_UNAVAILABLE, "PIV support is not available on this transport")
         val params = request.params ?: return Response.error(request.id, ErrorCodes.INVALID_PARAMS, "Missing params")
         val slotId = params.pivSlotId()
-        val dataBase64 = params.optString("data", "")
+        val dataBase64 = params.getStringOrNull("data").orEmpty()
         // No algorithm means the slot's own; the manager falls back to ES256
         // only for a slot whose row records none.
-        val algorithmName = params.optString("algorithm", "")
+        val algorithmName = params.getStringOrNull("algorithm").orEmpty()
         val slot = PivSlot.fromHexId(slotId) ?: return Response.error(request.id, ErrorCodes.PIV_INVALID_SLOT, "Invalid slot: $slotId")
         if (dataBase64.isEmpty()) return Response.error(request.id, ErrorCodes.INVALID_PARAMS, "Data is required")
         val algorithm = if (algorithmName.isBlank()) {

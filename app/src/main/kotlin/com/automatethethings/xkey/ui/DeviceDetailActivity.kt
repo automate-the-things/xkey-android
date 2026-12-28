@@ -72,6 +72,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.text.DateFormat
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -238,6 +239,11 @@ class DeviceDetailActivity : AppCompatActivity() {
 
     // Set once the refusal of a device no longer paired is on screen.
     private var refusalDialogShown = false
+
+    // The outcome of the last check until it is dismissed. The SnackbarManager
+    // holds a Snackbar that waits behind another only weakly: without this one
+    // a garbage collection drops the outcome before the user sees it.
+    private var checkOutcome: Snackbar? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -1304,8 +1310,11 @@ class DeviceDetailActivity : AppCompatActivity() {
                 DesktopTrustLabel.VERIFIED_BY_THIS_PHONE ->
                     getString(R.string.desktop_trust_verified_by_this_phone)
                 DesktopTrustLabel.CERTIFICATE_EXPIRED -> getString(R.string.desktop_trust_certificate_expired)
-                DesktopTrustLabel.NOT_VERIFIED ->
+                DesktopTrustLabel.NOT_VERIFIED -> if (d.hasRejectedCheck) {
+                    getString(R.string.desktop_check_quote_rejected, d.lastRejectedCheckReason.orEmpty())
+                } else {
                     d.idevidTrustLevel?.uppercase() ?: getString(R.string.device_na)
+                }
             }
             idevidFingerprintText.text = d.idevidCertificateDER?.let { computeFingerprint(it) }
                 ?: getString(R.string.device_na)
@@ -1508,9 +1517,21 @@ class DeviceDetailActivity : AppCompatActivity() {
     }
 
     /**
-     * Requests device re-attestation using the appropriate method.
+     * Requests device re-attestation. What this phone's own records already
+     * refuse is shown at once: it needs no session, and no instructions for one.
      */
     private fun requestReattest() {
+        activityScope.launch {
+            val refusal = withContext(Dispatchers.IO) {
+                AttestationHelper(this@DeviceDetailActivity).refusalFor(publicKeyHex)
+            }
+            if (isFinishing || isDestroyed) return@launch
+            if (refusal != null) showDesktopCheckResult(refusal) else startReattest()
+        }
+    }
+
+    /** Asks the desktop over the session there is, or opens one. */
+    private fun startReattest() {
         val service = gattService
         val d = device ?: return
 
@@ -1638,7 +1659,14 @@ class DeviceDetailActivity : AppCompatActivity() {
             is AttestationHelper.AttestationResult.Failure -> getString(result.messageRes, result.reason)
         }
         loadDevice()
-        Snackbar.make(rootLayout, text, Snackbar.LENGTH_LONG).show()
+        val outcome = Snackbar.make(rootLayout, text, Snackbar.LENGTH_LONG)
+        outcome.addCallback(object : Snackbar.Callback() {
+            override fun onDismissed(dismissed: Snackbar?, event: Int) {
+                if (checkOutcome === dismissed) checkOutcome = null
+            }
+        })
+        checkOutcome = outcome
+        outcome.show()
     }
 
     /**
