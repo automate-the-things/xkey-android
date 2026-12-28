@@ -67,7 +67,8 @@ graph TB
 
 The RSA name sets the signature hash. The modulus is the `keySizeBits`
 parameter of `generateKeyForAlgorithm` (2048, 3072 or 4096 for any RSA name);
-without it, the default in the table applies.
+without it, the default in the table applies. On the wire, a
+`local.generateKey` `keySizeBits` of 0 counts as absent, so the default applies.
 
 ML-DSA keys and their two backings are described in
 [../pqc-keys/architecture.md](../pqc-keys/architecture.md).
