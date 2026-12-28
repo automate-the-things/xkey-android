@@ -178,13 +178,7 @@ class AdvertisingStateServiceTest {
 
     @Test
     fun `a missing adapter stays the error once the components exist`() {
-        val manager = mockk<BluetoothManager>()
-        every { manager.adapter } returns null
-        shadowOf(ApplicationProvider.getApplicationContext<Application>())
-            .setSystemService(Context.BLUETOOTH_SERVICE, manager)
-        mockkObject(XKeyDatabase.Companion)
-        every { XKeyDatabase.getInstance(any()) } returns mockk(relaxed = true)
-        service.adbDebuggingState = DebuggingOff
+        fixture.prepareComponents()
 
         fixture.call("initializeBluetooth")
         assertEquals(ServiceState.Error("Bluetooth not available"), service.serviceState.value)
@@ -266,11 +260,6 @@ class AdvertisingStateServiceTest {
         verify(exactly = 0) { fixture.advertiser.startAdvertising() }
     }
 
-    private object DebuggingOff : AdbDebuggingState {
-        override val enabled: Flow<Boolean> = MutableStateFlow(false)
-        override fun isEnabled(): Boolean = false
-    }
-
     private companion object {
         val NOT_SUPPORTED =
             AdvertisingState.Error(AdvertiseError.NOT_SUPPORTED, "BLE advertising is not supported")
@@ -291,6 +280,11 @@ internal class AdvertisingServiceFixture {
         override val data: Flow<Preferences> get() = state
         override suspend fun updateData(transform: suspend (t: Preferences) -> Preferences): Preferences =
             transform(state.value).also { state.value = it }
+    }
+
+    private object DebuggingOff : AdbDebuggingState {
+        override val enabled: Flow<Boolean> = MutableStateFlow(false)
+        override fun isEnabled(): Boolean = false
     }
 
     val policy = MutableStateFlow<EffectivePolicy>(EffectivePolicy.None)
@@ -344,6 +338,20 @@ internal class AdvertisingServiceFixture {
         release.countDown()
         serviceScope().cancel()
         FakeAndroidKeyStore.clear()
+    }
+
+    /**
+     * Lets the service's own `initializeComponents` run, on a phone without a
+     * Bluetooth adapter. It registers a launcher the test unregisters.
+     */
+    fun prepareComponents() {
+        val manager = mockk<BluetoothManager>()
+        every { manager.adapter } returns null
+        shadowOf(ApplicationProvider.getApplicationContext<Application>())
+            .setSystemService(Context.BLUETOOTH_SERVICE, manager)
+        mockkObject(XKeyDatabase.Companion)
+        every { XKeyDatabase.getInstance(any()) } returns mockk(relaxed = true)
+        service.adbDebuggingState = DebuggingOff
     }
 
     /** The next start of the GATT server waits for [releaseGattStart]. */

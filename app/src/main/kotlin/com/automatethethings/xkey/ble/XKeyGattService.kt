@@ -127,6 +127,9 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
         /** How often the service checks the seal timeout. */
         private const val SEAL_TIMEOUT_CHECK_MS = 60_000L
 
+        /** The adapter is off. It ends when the adapter comes on. */
+        private val BLUETOOTH_NOT_ENABLED = ServiceState.Error("Bluetooth not enabled")
+
         // Intent actions
         const val ACTION_START_ADVERTISING = "com.automatethethings.xkey.action.START_ADVERTISING"
         const val ACTION_STOP_ADVERTISING = "com.automatethethings.xkey.action.STOP_ADVERTISING"
@@ -201,6 +204,16 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
 
     /** The watcher from [observeBleTransport]; it stops BLE when the policy turns it off. */
     private var bleTransportJob: Job? = null
+
+    /**
+     * Whether the phone's Bluetooth is on. Set in [initializeComponents]
+     * unless a test set a fake first.
+     */
+    @VisibleForTesting
+    internal var bluetoothAdapterState: BluetoothAdapterState? = null
+
+    /** The watcher from [observeBluetoothAdapter]. */
+    private var bluetoothAdapterJob: Job? = null
     private var pairedDeviceRepository: PairedDeviceRepository? = null
     private var enrolledDeviceRepository: EnrolledDeviceRepository? = null
 
@@ -229,6 +242,13 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
 
     /** A start asked for after a stop, while the older start had not ended yet. */
     private var startPending = false
+
+    /**
+     * Whether advertising is wanted: set by a start that found Bluetooth on,
+     * cleared by a stop and by a policy that refuses the start. Bluetooth
+     * going off keeps it, so [observeBluetoothAdapter] knows what to resume.
+     */
+    private var advertisingWanted = false
 
     /**
      * Where the pairing confirmation is raised: the app-wide record of the
@@ -405,7 +425,7 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
             Log.d(TAG, "Bluetooth enabled: $enabled")
             if (!enabled) {
                 Log.e(TAG, "Bluetooth not enabled")
-                _serviceState.value = ServiceState.Error("Bluetooth not enabled")
+                _serviceState.value = BLUETOOTH_NOT_ENABLED
                 return
             }
         } catch (e: SecurityException) {
@@ -532,6 +552,9 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
             // The enterprise policy's phone_allow_ble: false stops BLE.
             bleTransportJob = observeBleTransport(repository.bleAllowed)
         }
+        val adapterState = bluetoothAdapterState
+            ?: SystemBluetoothAdapterState(this).also { bluetoothAdapterState = it }
+        bluetoothAdapterJob = observeBluetoothAdapter(adapterState.enabled)
 
         // An error initializeBluetooth found stays: the components exist, but
         // Bluetooth does not work.
@@ -551,6 +574,8 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
         tcpTransportJob = null
         bleTransportJob?.cancel()
         bleTransportJob = null
+        bluetoothAdapterJob?.cancel()
+        bluetoothAdapterJob = null
         usbHsmSettingsRepository = null
 
         advertisingGeneration.end()
@@ -588,12 +613,14 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
     fun startAdvertising() {
         Log.d(TAG, "Starting advertising")
 
+        val bluetoothOn = bluetoothAdapter?.isEnabled == true
         synchronized(startLock) {
             if (isStartingAdvertising) {
                 val running = startingToken
                 if (running != null && !advertisingGeneration.isCurrent(running)) {
                     Log.i(TAG, "A stopped start is still ending, starting again after it")
                     startPending = true
+                    if (bluetoothOn) advertisingWanted = true
                 } else {
                     Log.w(TAG, "Already starting advertising, ignoring duplicate call")
                 }
@@ -614,9 +641,9 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
         }
 
         // Validate Bluetooth state before proceeding
-        if (bluetoothAdapter?.isEnabled != true) {
+        if (!bluetoothOn) {
             Log.e(TAG, "Bluetooth not enabled, cannot start advertising")
-            _serviceState.value = ServiceState.Error("Bluetooth not enabled")
+            _serviceState.value = BLUETOOTH_NOT_ENABLED
             finishStart()
             return
         }
@@ -626,11 +653,15 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
 
         // A stopAdvertising() while this start waits on the stack wins: the
         // start then publishes nothing (no FIDO service, no advertising).
-        val token = advertisingGeneration.begin() ?: run {
+        val token = synchronized(startLock) {
+            advertisingGeneration.begin()?.also {
+                startingToken = it
+                advertisingWanted = true
+            }
+        } ?: run {
             finishStart()
             return
         }
-        synchronized(startLock) { startingToken = token }
         val stale = { !advertisingGeneration.isCurrent(token) }
 
         // Start GATT server on background thread (start() blocks waiting for service to be added)
@@ -641,6 +672,7 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
                 // through observeBleTransport, which makes this start stale.
                 if (!bleAllowedByPolicy()) {
                     refuseBleAdvertising()
+                    synchronized(startLock) { if (!stale()) advertisingWanted = false }
                     releaseWakeLock()
                     return@launch
                 }
@@ -749,10 +781,20 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
      */
     fun stopAdvertising() {
         Log.d(TAG, "Stopping advertising")
+        tearDownAdvertising(keepWanted = false)
+    }
 
-        synchronized(startLock) { startPending = false }
+    /**
+     * Ends the advertising, both GATT servers and any start in progress or
+     * waiting. Only with [keepWanted] does Bluetooth coming on start again.
+     */
+    private fun tearDownAdvertising(keepWanted: Boolean) {
         // First, so a start still waiting on the stack publishes nothing.
-        advertisingGeneration.advance()
+        synchronized(startLock) {
+            startPending = false
+            if (!keepWanted) advertisingWanted = false
+            advertisingGeneration.advance()
+        }
         advertiser?.stopAdvertising()
         gattServer?.stop()
         fidoGattServer?.stop()
@@ -1147,6 +1189,47 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
                 Log.i(TAG, "Enterprise policy forbids BLE: advertising stopped")
                 withContext(mainContext) { stopAdvertising() }
             }
+        }
+    }
+
+    /**
+     * Follows the phone's Bluetooth. Turning it off ends the GATT servers and
+     * the advertising in the stack, so it runs the teardown of a stop; turning
+     * it on starts them again if they were wanted before. [mainContext] is
+     * where both run, as in [observeBleTransport].
+     */
+    @VisibleForTesting
+    internal fun observeBluetoothAdapter(
+        enabled: Flow<Boolean>,
+        scope: CoroutineScope = serviceScope,
+        mainContext: CoroutineContext = Dispatchers.Main
+    ): Job = scope.launch {
+        var before: Boolean? = null
+        enabled.distinctUntilChanged().collect { on ->
+            val was = before
+            before = on
+            withContext(mainContext) {
+                if (on) onBluetoothOn(turnedOn = was == false) else onBluetoothOff(turnedOff = was == true)
+            }
+        }
+    }
+
+    /**
+     * Runs the teardown of a stop and keeps what was wanted. An adapter found
+     * off at the start, with nothing wanted, has nothing to end.
+     */
+    private fun onBluetoothOff(turnedOff: Boolean) {
+        if (!turnedOff && !synchronized(startLock) { advertisingWanted }) return
+        Log.i(TAG, "Bluetooth turned off")
+        tearDownAdvertising(keepWanted = true)
+    }
+
+    /** Ends the service's own "Bluetooth not enabled" and starts again what an off ended. */
+    private fun onBluetoothOn(turnedOn: Boolean) {
+        if (_serviceState.compareAndSet(BLUETOOTH_NOT_ENABLED, ServiceState.Ready)) updateNotification()
+        if (turnedOn && synchronized(startLock) { advertisingWanted }) {
+            Log.i(TAG, "Bluetooth turned on again, resuming advertising")
+            startAdvertising()
         }
     }
 
