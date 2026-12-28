@@ -62,7 +62,6 @@ import com.automatethethings.xkey.ca.AndroidCA
 import com.automatethethings.xkey.ca.CertificateDao
 import com.automatethethings.xkey.ca.commonNameOf
 import com.automatethethings.xkey.settings.BootstrapMethod
-import com.automatethethings.xkey.settings.BootstrapSettingsData
 import com.automatethethings.xkey.settings.BootstrapSettingsRepository
 import com.automatethethings.xkey.storage.XKeyDatabase
 import com.automatethethings.xkey.truststore.CABundleFetchException
@@ -134,6 +133,9 @@ class TrustStoreActivity : AppCompatActivity() {
     private lateinit var bootstrapProgress: ProgressBar
 
     private lateinit var adapter: TrustedCertificateAdapter
+
+    // Shows every message of this screen: one can wait behind another.
+    private val messages = HeldMessages()
 
     // -------------------------------------------------------------------------
     // File Picker
@@ -1062,11 +1064,11 @@ class TrustStoreActivity : AppCompatActivity() {
             .setPositiveButton("Bootstrap") { _, _ ->
                 val url = urlInput.text.toString().trim()
                 if (url.isBlank() || url == "https://") {
-                    Snackbar.make(
+                    messages.show(Snackbar.make(
                         rootLayout,
                         getString(R.string.trust_store_url_required),
                         Snackbar.LENGTH_SHORT
-                    ).show()
+                    ))
                     return@setPositiveButton
                 }
 
@@ -1079,41 +1081,31 @@ class TrustStoreActivity : AppCompatActivity() {
                     else -> BootstrapMethod.DANE
                 }
 
-                // Build settings from dialog inputs
-                var settings = BootstrapSettingsData().deriveFromUrl(url)
-                settings = when (selectedMethod) {
-                    BootstrapMethod.DANE -> settings.copy(
-                        daneEnabled = true,
-                        noiseEnabled = false,
-                        spkiEnabled = false,
-                        directEnabled = false
-                    )
-                    BootstrapMethod.NOISE -> settings.copy(
-                        daneEnabled = false,
-                        noiseEnabled = true,
-                        spkiEnabled = false,
-                        directEnabled = false,
-                        noiseServerStaticKey = noiseKeyInput.text.toString().trim()
-                    )
-                    BootstrapMethod.SPKI -> settings.copy(
-                        daneEnabled = false,
-                        noiseEnabled = false,
-                        spkiEnabled = true,
-                        directEnabled = false,
-                        spkiPinSha256 = spkiPinInput.text.toString().trim()
-                    )
-                    BootstrapMethod.DIRECT -> settings.copy(
-                        daneEnabled = false,
-                        noiseEnabled = false,
-                        spkiEnabled = false,
-                        directEnabled = true
-                    )
-                }
+                val noiseKey = noiseKeyInput.text.toString().trim()
+                val spkiPin = spkiPinInput.text.toString().trim()
 
                 bootstrapProgress.visibility = View.VISIBLE
 
                 lifecycleScope.launch {
                     try {
+                        // Read only: this one import must not change the stored settings.
+                        val settings = bootstrapDialogSettings(
+                            stored = bootstrapSettingsRepository.getSettings(),
+                            url = url,
+                            method = selectedMethod,
+                            noiseKey = noiseKey,
+                            spkiPin = spkiPin
+                        )
+                        if (settings == null) {
+                            bootstrapProgress.visibility = View.GONE
+                            Snackbar.make(
+                                rootLayout,
+                                getString(R.string.bootstrap_ca_url_refused),
+                                Snackbar.LENGTH_LONG
+                            ).show()
+                            return@launch
+                        }
+
                         val client = BootstrapClient(settings)
                         val result = client.fetchWithMethod(selectedMethod)
 
@@ -1129,18 +1121,18 @@ class TrustStoreActivity : AppCompatActivity() {
                             successSuffix = " via ${result.method.displayName}"
                         )
 
-                        Snackbar.make(rootLayout, message, Snackbar.LENGTH_LONG).show()
+                        messages.show(Snackbar.make(rootLayout, message, Snackbar.LENGTH_LONG))
                         loadCertificates()
 
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
                         bootstrapProgress.visibility = View.GONE
-                        Snackbar.make(
+                        messages.show(Snackbar.make(
                             rootLayout,
                             getString(R.string.trust_store_fetch_error, e.message),
                             Snackbar.LENGTH_LONG
-                        ).show()
+                        ))
                     }
                 }
             }
@@ -1215,23 +1207,23 @@ class TrustStoreActivity : AppCompatActivity() {
 
                 val message = importOutcomeMessage(result.toOutcome())
 
-                Snackbar.make(rootLayout, message, Snackbar.LENGTH_LONG).show()
+                messages.show(Snackbar.make(rootLayout, message, Snackbar.LENGTH_LONG))
                 loadCertificates()
 
             } catch (e: CABundleFetchException) {
                 progressIndicator.visibility = View.GONE
-                Snackbar.make(
+                messages.show(Snackbar.make(
                     rootLayout,
                     getString(R.string.trust_store_fetch_error, e.message),
                     Snackbar.LENGTH_LONG
-                ).show()
+                ))
             } catch (e: Exception) {
                 progressIndicator.visibility = View.GONE
-                Snackbar.make(
+                messages.show(Snackbar.make(
                     rootLayout,
                     getString(R.string.trust_store_import_error, e.message),
                     Snackbar.LENGTH_LONG
-                ).show()
+                ))
             }
         }
     }
@@ -1264,11 +1256,11 @@ class TrustStoreActivity : AppCompatActivity() {
 
                 if (certificates.isEmpty()) {
                     progressIndicator.visibility = View.GONE
-                    Snackbar.make(
+                    messages.show(Snackbar.make(
                         rootLayout,
                         getString(R.string.trust_store_no_certificates_in_file),
                         Snackbar.LENGTH_LONG
-                    ).show()
+                    ))
                     return@launch
                 }
 
@@ -1281,18 +1273,18 @@ class TrustStoreActivity : AppCompatActivity() {
 
                 val message = importOutcomeMessage(outcome)
 
-                Snackbar.make(rootLayout, message, Snackbar.LENGTH_LONG).show()
+                messages.show(Snackbar.make(rootLayout, message, Snackbar.LENGTH_LONG))
                 loadCertificates()
 
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 progressIndicator.visibility = View.GONE
-                Snackbar.make(
+                messages.show(Snackbar.make(
                     rootLayout,
                     getString(R.string.trust_store_import_error, e.message),
                     Snackbar.LENGTH_LONG
-                ).show()
+                ))
             }
         }
     }
@@ -1525,7 +1517,7 @@ class TrustStoreActivity : AppCompatActivity() {
             setOnClickListener {
                 val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                 clipboard.setPrimaryClip(ClipData.newPlainText("Fingerprint", cert.fingerprint))
-                Snackbar.make(content, "Fingerprint copied", Snackbar.LENGTH_SHORT).show()
+                messages.show(Snackbar.make(content, "Fingerprint copied", Snackbar.LENGTH_SHORT))
             }
         }
 
@@ -1679,18 +1671,19 @@ class TrustStoreActivity : AppCompatActivity() {
                         },
                         showResult = { removed ->
                             if (removed) {
-                                Snackbar.make(rootLayout, R.string.trust_store_deleted, Snackbar.LENGTH_SHORT)
-                                    .show()
+                                messages.show(
+                                    Snackbar.make(rootLayout, R.string.trust_store_deleted, Snackbar.LENGTH_SHORT)
+                                )
                             } else {
-                                Snackbar.make(
+                                messages.show(Snackbar.make(
                                     rootLayout,
                                     "Certificate could not be removed; it is still trusted",
                                     Snackbar.LENGTH_LONG
-                                ).show()
+                                ))
                             }
                         },
                         refresh = { loadCertificates() },
-                        showFailure = { Snackbar.make(rootLayout, it, Snackbar.LENGTH_LONG).show() }
+                        showFailure = { messages.show(Snackbar.make(rootLayout, it, Snackbar.LENGTH_LONG)) }
                     )
                 }
             }
@@ -1716,12 +1709,13 @@ class TrustStoreActivity : AppCompatActivity() {
                         listOf(getString(R.string.cert_delete_failed))
                     }
                     if (problems.isEmpty()) {
-                        Snackbar.make(rootLayout, R.string.trust_store_cleared, Snackbar.LENGTH_SHORT).show()
+                        messages.show(Snackbar.make(rootLayout, R.string.trust_store_cleared, Snackbar.LENGTH_SHORT))
                     } else {
-                        Snackbar.make(rootLayout, problems.joinToString("\n"), Snackbar.LENGTH_LONG)
-                            // The two messages together do not fit the usual two lines.
-                            .setTextMaxLines(8)
-                            .show()
+                        messages.show(
+                            Snackbar.make(rootLayout, problems.joinToString("\n"), Snackbar.LENGTH_LONG)
+                                // The two messages together do not fit the usual two lines.
+                                .setTextMaxLines(8)
+                        )
                     }
                     loadCertificates()
                 }
@@ -1761,11 +1755,11 @@ class TrustStoreActivity : AppCompatActivity() {
         lifecycleScope.launch {
             val certDER = trustStoreRepository.getCertificateDER(cert.fingerprint)
             if (certDER == null) {
-                Snackbar.make(
+                messages.show(Snackbar.make(
                     rootLayout,
                     getString(R.string.cert_install_failed),
                     Snackbar.LENGTH_SHORT
-                ).show()
+                ))
                 return@launch
             }
 

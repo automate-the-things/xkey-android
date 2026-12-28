@@ -31,6 +31,7 @@ import android.view.animation.DecelerateInterpolator
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.annotation.StringRes
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.widget.Toolbar
 import androidx.coordinatorlayout.widget.CoordinatorLayout
@@ -48,6 +49,8 @@ import com.automatethethings.xkey.audit.AuditLogger
 import com.automatethethings.xkey.ca.AndroidCA
 import com.automatethethings.xkey.ca.CertificateEntity
 import com.automatethethings.xkey.ca.commonNameOf
+import com.automatethethings.xkey.crypto.AlgorithmClass
+import com.automatethethings.xkey.crypto.FormatAlgorithms
 import com.automatethethings.xkey.storage.XKeyDatabase
 import com.automatethethings.xkey.truststore.TrustStoreRepository
 import com.automatethethings.xkey.truststore.recordCertificateDeletion
@@ -61,6 +64,18 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import kotlin.math.abs
+
+/**
+ * The text for the class of [certificate], read from its signature algorithm.
+ * An algorithm the app does not know is "Unknown", never one of the classes.
+ */
+@StringRes
+internal fun certificateClassLabel(certificate: X509Certificate): Int =
+    when (FormatAlgorithms.certificateClass(certificate.sigAlgOID)) {
+        AlgorithmClass.HYBRID -> R.string.algorithm_class_hybrid
+        AlgorithmClass.CLASSICAL -> R.string.algorithm_class_classical
+        null -> R.string.algorithm_class_unknown
+    }
 
 /**
  * Premium certificate detail activity with collapsing toolbar and premium cards.
@@ -491,6 +506,7 @@ class CertificateDetailActivity : AppCompatActivity() {
         val x509 = parsedCert
         if (x509 != null) {
             addPremiumDetailRow(content, getString(R.string.cert_detail_signature_algorithm), x509.sigAlgName)
+            addPremiumDetailRow(content, getString(R.string.cert_detail_class), getString(certificateClassLabel(x509)))
 
             val basicConstraints = x509.basicConstraints
             if (basicConstraints >= 0) {

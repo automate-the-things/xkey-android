@@ -16,10 +16,15 @@ package com.automatethethings.xkey.remote
 
 import android.util.Log
 import com.automatethethings.xkey.protocol.ErrorCodes
+import com.automatethethings.xkey.protocol.ErrorObject
+import com.automatethethings.xkey.protocol.MalformedResultException
+import com.automatethethings.xkey.protocol.ProtocolException
 import com.automatethethings.xkey.protocol.RequestHandler
 import com.automatethethings.xkey.protocol.Response
 import com.automatethethings.xkey.protocol.RpcId
+import com.automatethethings.xkey.protocol.legacyLongId
 import kotlinx.coroutines.CompletableDeferred
+import org.json.JSONException
 import org.json.JSONObject
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
@@ -78,9 +83,13 @@ class BidirectionalMessageRouter(
         val hasResult = obj.has("result") && !obj.isNull("result")
         val hasError = obj.has("error") && !obj.isNull("error")
 
-        if (!hasMethod && (hasResult || hasError)) {
+        // A null result is no result, unless one of our requests waits for it
+        val answersPending = obj.has("result") && !obj.has("method") &&
+            pendingResponses.containsKey(legacyLongId(obj))
+
+        if (!hasMethod && (hasResult || hasError || answersPending)) {
             // This is a response to one of our outbound requests
-            handleIncomingResponse(json)
+            handleIncomingResponse(json, obj)
             return null // No response to send back
         }
 
@@ -108,9 +117,10 @@ class BidirectionalMessageRouter(
     }
 
     /**
-     * Routes an incoming response to the matching pending request.
+     * Routes an incoming response, [json] parsed as [obj], to the matching
+     * pending request.
      */
-    private fun handleIncomingResponse(json: String) {
+    private fun handleIncomingResponse(json: String, obj: JSONObject) {
         try {
             val response = Response.fromJson(json)
             // The phone numbers its own requests with Longs; an answer with
@@ -124,8 +134,37 @@ class BidirectionalMessageRouter(
             }
         } catch (e: Exception) {
             Log.e(TAG, "Failed to parse incoming response", e)
+            endWithMalformedReply(obj, e)
         }
     }
+
+    /**
+     * Ends the request that [reply], which did not parse as a [Response],
+     * names by its id: no better answer will come, so its caller does not wait
+     * for the timeout. An error, also a malformed one, is an error reply; a
+     * `result` that is not an object is a [MalformedResultException]. A reply
+     * with both a readable `result` and an error says neither, so it is
+     * discarded, and one that names no waiting request changes nothing.
+     */
+    private fun endWithMalformedReply(reply: JSONObject, cause: Exception) {
+        val sentError = reply.opt("error")?.takeIf { it != JSONObject.NULL }
+        if (sentError != null && reply.opt("result") is JSONObject) return
+        val id = legacyLongId(reply)
+        val deferred = pendingResponses.remove(id) ?: return
+        when {
+            sentError != null -> deferred.complete(Response.error(RpcId.of(id), errorIn(sentError)))
+            reply.opt("result") !is JSONObject -> deferred.completeExceptionally(MalformedResultException(cause))
+            else -> deferred.completeExceptionally(
+                ProtocolException("The desktop's reply cannot be read: ${cause.message}", cause)
+            )
+        }
+    }
+
+    private fun errorIn(sent: Any): ErrorObject = try {
+        (sent as? JSONObject)?.let { ErrorObject.fromJson(it) }
+    } catch (_: JSONException) {
+        null
+    } ?: ErrorObject(ErrorCodes.INTERNAL_ERROR, "The desktop's error cannot be read")
 
     /**
      * Cancels all pending requests with an error.

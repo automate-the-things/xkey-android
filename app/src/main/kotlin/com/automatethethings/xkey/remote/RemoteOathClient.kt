@@ -24,7 +24,7 @@ import java.util.concurrent.atomic.AtomicLong
  * - `remote.oathGenerate`: ask the desktop for the current code of a
  *   credential it holds.
  *
- * Wire shapes follow go-xkms `pkg/pairing/protocol_oath.go`
+ * Wire shapes follow go-xkms `pkg/pairingproto/protocol_oath.go`
  * (RemoteOATHAddParams / OATHCredentialInfo / RemoteOATHAddResult and
  * RemoteOATHGenerateParams / RemoteOATHGenerateResult). Replies are type
  * checked strictly; anything off-shape throws [ProtocolException].
