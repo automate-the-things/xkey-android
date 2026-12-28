@@ -22,6 +22,7 @@ import androidx.fragment.app.Fragment
 import androidx.fragment.app.FragmentManager
 import androidx.room.withTransaction
 import com.automatethethings.xkey.R
+import com.automatethethings.xkey.remote.SharePermissionLedger
 import com.automatethethings.xkey.settings.PairedDeviceRepository
 import com.automatethethings.xkey.storage.KeyPolicyStore
 import com.automatethethings.xkey.storage.XKeyDatabase
@@ -31,17 +32,23 @@ import com.automatethethings.xkey.storage.entity.KeyEntity
 import com.automatethethings.xkey.storage.entity.KeyPolicyEntity
 import com.automatethethings.xkey.storage.entity.KeySharingPolicy
 import com.automatethethings.xkey.storage.entity.SharingPolicyType
+import com.automatethethings.xkey.testing.ReleaseMocks
+import io.mockk.coEvery
 import io.mockk.every
+import io.mockk.mockkObject
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.android.controller.ActivityController
+import org.robolectric.shadows.ShadowToast
 
 /** The sharing sheet when a grant or a policy it was asked for is not stored: it shows what is stored. */
 @RunWith(RobolectricTestRunner::class)
@@ -55,6 +62,9 @@ class KeySharingWriteFailureTest : WriteFailureTestBase() {
             SharingPolicyType.SELECTED_PEERS to 0x7f0a0003
         )
     }
+
+    @get:Rule
+    val releaseMocks = ReleaseMocks()
 
     private val desktop = "ab".repeat(32)
 
@@ -193,6 +203,73 @@ class KeySharingWriteFailureTest : WriteFailureTestBase() {
         await("the failure is shown") { toast() == notSaved }
 
         await("the stored policy is chosen again") { chosen() == listOf(SharingPolicyType.ALL_PEERS) }
+    }
+
+    /** The answer to the first policy choice, kept from the sheet although the choice is stored. */
+    private class LateAnswer {
+        val mayArrive = CompletableDeferred<Unit>()
+
+        /** How many answers have reached the sheet, the late one included. */
+        val arrived = AtomicInteger()
+    }
+
+    /**
+     * Makes the answer to the next policy choice late; every later one arrives
+     * as it is given. The store calls the ledger too, inside a choice: only
+     * the sheet's own calls are choices.
+     */
+    private fun answerLate(): LateAnswer {
+        val late = LateAnswer()
+        val choices = AtomicInteger()
+        mockkObject(SharePermissionLedger)
+        coEvery { SharePermissionLedger.revoking<Boolean>("key-1", any()) } coAnswers {
+            val edit = secondArg<suspend () -> Boolean>()
+            val choice = if (edit.javaClass.name.startsWith(KeySharingBottomSheet::class.java.name)) choices.incrementAndGet() else 0
+            val stored = edit()
+            if (choice == 1) late.mayArrive.await()
+            if (choice > 0) late.arrived.incrementAndGet()
+            stored
+        }
+        return late
+    }
+
+    @Test
+    fun `an earlier policy whose answer comes after the failure is chosen again`() {
+        val late = answerLate()
+        choose(SharingPolicyType.ALL_PEERS)
+        await("the policy is stored") { storedPolicy() == SharingPolicyType.ALL_PEERS }
+        failingWrites = setOf("setKeyPolicy")
+
+        choose(SharingPolicyType.PRIVATE)
+        await("the failure is shown") { toast() == notSaved }
+        assertEquals("the sheet has no other answer yet", listOf(SharingPolicyType.SELECTED_PEERS), chosen())
+        late.mayArrive.complete(Unit)
+
+        await("the stored policy is chosen again") { chosen() == listOf(SharingPolicyType.ALL_PEERS) }
+        assertEquals(SharingPolicyType.ALL_PEERS, storedPolicy())
+        assertEquals("showing it writes nothing", 2, callsOf("setKeyPolicy"))
+    }
+
+    @Test
+    fun `a late answer replaces neither a newer choice nor a newer stored policy`() {
+        val late = answerLate()
+        failingWrites = setOf("setKeyPolicy#2", "setKeyPolicy#4")
+        choose(SharingPolicyType.ALL_PEERS)
+        choose(SharingPolicyType.PRIVATE)
+        await("the failure is shown") { toast() == notSaved }
+
+        choose(SharingPolicyType.PRIVATE)
+        await("the sheet has the answers to both newer choices") { late.arrived.get() == 2 }
+        assertEquals("the newer policy is stored", SharingPolicyType.PRIVATE, storedPolicy())
+        late.mayArrive.complete(Unit)
+        await("the late answer arrives") { late.arrived.get() == 3 }
+        assertEquals("the newer choice stays", listOf(SharingPolicyType.PRIVATE), chosen())
+
+        ShadowToast.reset()
+        choose(SharingPolicyType.ALL_PEERS)
+        await("the second failure is shown") { toast() == notSaved }
+        await("the newer stored policy is chosen again") { chosen() == listOf(SharingPolicyType.PRIVATE) }
+        assertEquals("showing it writes nothing", 4, callsOf("setKeyPolicy"))
     }
 
     @Test

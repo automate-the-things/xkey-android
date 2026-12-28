@@ -59,6 +59,9 @@ class TrustCertificateWriteFailureTest : WriteFailureTestBase() {
 
     @Before
     fun setUpCertificates() {
+        // The SnackbarManager outlives each test: forget a Snackbar an earlier
+        // one left behind, or this test's messages would queue behind it.
+        DesktopKeysTestService.resetSnackbars()
         val certificates = database.certificateDao()
         every { database.certificateDao() } returns object : CertificateDao by certificates {
             override suspend fun deleteBySerial(serialNumber: String) =
@@ -160,9 +163,11 @@ class TrustCertificateWriteFailureTest : WriteFailureTestBase() {
         confirm()
     }
 
+    /** Opens the screen [type], waits until it shows the certificate `a`, and deletes that. */
     private fun deleteOn(type: Class<out Activity>): ActivityController<*> {
         val intent = Intent(context, type).putExtra(CertificateDetailActivity.EXTRA_SERIAL_NUMBER, "a")
         val controller = open(type, intent)
+        await("the certificate is shown") { "a" in shownTexts(controller) }
         call(controller.get(), "deleteCertificate", record("a")!!)
         return controller
     }
