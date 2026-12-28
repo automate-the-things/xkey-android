@@ -100,6 +100,7 @@ class UsbAccessoryServer(
         pairedDeviceRepository = pairedDeviceRepository,
         transportLabel = "USB",
         transportMethods = storeMethods,
+        keySource = RequestHandler.KEY_SOURCE_REMOTE_USB,
     )
 
     private val _state = MutableStateFlow<UsbAccessoryState>(UsbAccessoryState.Disconnected)

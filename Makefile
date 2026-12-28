@@ -520,12 +520,29 @@ goxkey-layout:
 
 # e2e-device and e2e-device-usb set up the phone only: they need Gradle and adb,
 # not a desktop checkout, so a probe run from go-xkms/xkey uses them directly.
-e2e-device: install ## Configure a connected device/emulator for a conformance probe built elsewhere (TCP pairing on, adb forward :8444; no desktop checkout)
+# e2e-device prints one line "link public key: <base64>", the key a paired
+# desktop stores for the phone. am instrument prints a status only with -r and
+# exits 0 when the test failed, and adb shell may end lines with a carriage
+# return, so the recipe reads the status line itself; a second key brings a
+# newline into the value, which the character check refuses.
+e2e-device: install ## Configure a connected device/emulator for a conformance probe built elsewhere (TCP pairing on, adb forward :8444, prints the phone's link public key; no desktop checkout)
 	$(GRADLE) assembleDebugAndroidTest
 	$(ADB) install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
 	$(ADB) shell am instrument -w \
 		-e class com.automatethethings.xkey.e2e.TcpHsmSettingEnabler \
 		com.automatethethings.xkey.debug.test/com.automatethethings.xkey.XKeyTestRunner
+	@out=$$($(ADB) shell am instrument -w -r \
+		-e class com.automatethethings.xkey.e2e.LinkKeyReporter \
+		com.automatethethings.xkey.debug.test/com.automatethethings.xkey.XKeyTestRunner 2>&1); rc=$$?; \
+	key=$$(printf '%s\n' "$$out" | tr -d '\r' | sed -n 's/^INSTRUMENTATION_STATUS: linkPublicKey=//p'); \
+	[ "$$rc" -eq 0 ] || key=; \
+	case $$key in \
+	'' | *[!A-Za-z0-9+/=]*) \
+		printf '%s\n' "$$out" >&2; \
+		echo "e2e-device: the device did not report exactly one link public key (LinkKeyReporter, adb exit $$rc); its output is above" >&2; \
+		exit 1 ;; \
+	esac; \
+	printf 'link public key: %s\n' "$$key"
 	$(ADB) forward tcp:8444 tcp:8444
 
 e2e-device-usb: install ## Configure a connected test device for a conformance probe built elsewhere, over USB (native USB on, no adb forward; no desktop checkout)

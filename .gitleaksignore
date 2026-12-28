@@ -5,6 +5,9 @@
 # VaultKeyringTest, derived from the fixed inputs in the same file. The
 # literal was rewritten in a later commit.
 ee83faa8175590e23d7e768b49078b6c36bd639e:app/src/test/kotlin/com/automatethethings/xkey/password/VaultKeyringTest.kt:generic-api-key:459
+# Test fixture, not a secret: a made-up public key that the stubbed adb of
+# e2eprobe-args-test.sh reports. The script now makes it from fixed bytes.
+de2f3ca743a23d13c5d5de7d90e9a90a570c3bad:scripts/e2eprobe-args-test.sh:generic-api-key:665
 # Test fixture, not a secret: the base64 text of the bytes 0 to 15, passed as
 # a wrapped key in HandlerErrorTextTest. The test now makes it in code.
 ed68c1d823cebd362e3a8383fad18b0aba65f6f3:app/src/test/kotlin/com/automatethethings/xkey/protocol/HandlerErrorTextTest.kt:generic-api-key:292

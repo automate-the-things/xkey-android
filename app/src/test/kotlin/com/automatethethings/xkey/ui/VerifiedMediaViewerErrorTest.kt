@@ -21,8 +21,11 @@ import android.content.ContentValues
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ProviderInfo
+import android.content.res.AssetFileDescriptor
 import android.database.Cursor
+import android.database.MatrixCursor
 import android.net.Uri
+import android.os.Bundle
 import android.provider.DocumentsContract
 import com.automatethethings.xkey.R
 import com.automatethethings.xkey.media.ContentAuthenticityData
@@ -36,10 +39,12 @@ import io.mockk.mockkObject
 import kotlinx.coroutines.CancellationException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.android.controller.ActivityController
@@ -49,8 +54,26 @@ import java.io.IOException
 import java.io.InputStream
 import java.util.concurrent.atomic.AtomicBoolean
 
+/** An [EmptyProvider] that has a row for every document it is asked for. */
+class ListingProvider : EmptyProvider() {
+    override fun query(
+        uri: Uri,
+        projection: Array<out String>?,
+        selection: String?,
+        selectionArgs: Array<out String>?,
+        sortOrder: String?
+    ): Cursor = MatrixCursor(arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID)).apply {
+        addRow(arrayOf(DocumentsContract.getDocumentId(uri)))
+    }
+}
+
+/** An [EmptyProvider] that answers every open with no stream. */
+class NoStreamProvider : EmptyProvider() {
+    override fun openTypedAssetFile(uri: Uri, mimeTypeFilter: String, opts: Bundle?): AssetFileDescriptor? = null
+}
+
 /** A provider the viewer can ask for a type; the streams come from the resolver's shadow. */
-class EmptyProvider : ContentProvider() {
+open class EmptyProvider : ContentProvider() {
     override fun onCreate() = true
     override fun getType(uri: Uri): String? = null
     override fun insert(uri: Uri, values: ContentValues?): Uri? = null
@@ -177,6 +200,32 @@ class VerifiedMediaViewerErrorTest : VerifyTestBase() {
         assertFalse(holds(controller, checkFailed))
     }
 
+    @Test
+    fun `a good sidecar is used although the media itself could not be read`() {
+        mockkObject(XmpMetadataHelper)
+        every { XmpMetadataHelper.readSignatureFromUri(any(), any(), any()) } throws IOException(SECRET)
+        sidecar.writeText(signed())
+
+        val controller = viewPhoto()
+
+        awaitText(controller, VERIFIED_MARK)
+        assertFalse(holds(controller, checkFailed))
+    }
+
+    @Test
+    fun `a signature read from the temporary copy is used although the sidecar is damaged`() {
+        val inside = ContentAuthenticityData.fromJsonString(signed())
+        mockkObject(XmpMetadataHelper)
+        every { XmpMetadataHelper.readSignature(any()) } returns inside
+        sidecar.writeText("damaged")
+
+        val controller = viewPhoto()
+
+        awaitText(controller, VERIFIED_MARK)
+        assertFalse(holds(controller, checkFailed))
+        assertFalse("the copy is deleted", File(context.cacheDir, "verify_temp.png").exists())
+    }
+
     // --- media of a content provider -------------------------------------
 
     private fun serve(uri: Uri, open: () -> InputStream?) =
@@ -245,6 +294,35 @@ class VerifiedMediaViewerErrorTest : VerifyTestBase() {
         serve(sidecarOf(document)) { throw SecurityException("not a child of the tree") }
 
         assertSays(none, view(document))
+    }
+
+    @Test
+    fun `a sidecar document its provider opens without a stream could not be checked`() {
+        val document = documentInTree()
+        Robolectric.setupContentProvider(NoStreamProvider::class.java, AUTHORITY)
+        assertNull(context.contentResolver.openInputStream(sidecarOf(document)))
+
+        assertSays(checkFailed, view(document))
+    }
+
+    @Test
+    fun `an unexpected error of the sidecar's provider could not be checked`() {
+        val document = documentInTree()
+        serve(sidecarOf(document)) { throw IllegalStateException(SECRET) }
+
+        val controller = view(document)
+
+        assertSays(checkFailed, controller)
+        assertLoggedByClassName(controller)
+    }
+
+    @Test
+    fun `a refused sidecar document its provider lists could not be checked`() {
+        val document = documentInTree()
+        Robolectric.setupContentProvider(ListingProvider::class.java, AUTHORITY)
+        serve(sidecarOf(document)) { throw SecurityException(SECRET) }
+
+        assertSays(checkFailed, view(document))
     }
 
     @Test
