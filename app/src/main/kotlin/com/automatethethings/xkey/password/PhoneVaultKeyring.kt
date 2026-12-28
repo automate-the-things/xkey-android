@@ -19,6 +19,7 @@ import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
 import com.automatethethings.xkey.crypto.AppDataKey
 import com.automatethethings.xkey.crypto.KeystoreAeadCipher
+import com.automatethethings.xkey.pin.LockoutClock
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
@@ -41,6 +42,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.bouncycastle.util.encoders.Hex
+import org.json.JSONObject
 
 /** The device has no screen lock, so nothing would keep the phone vault shut. */
 class PhoneVaultNoScreenLockException :
@@ -75,6 +77,18 @@ class PhoneVaultKeyRefusedException(cause: Throwable) :
 class PhoneVaultUnreadableException(cause: Throwable? = null) :
     PasswordVaultException("the file of the phone's password vault does not open", cause)
 
+/** The phone vault was not recovered, for its Keystore key opens it. */
+class PhoneVaultRecoveryNotNeededException :
+    PasswordVaultException("the phone's password vault opens without its recovery code")
+
+/** No recovery code that is still the phone vault's was returned to be confirmed. */
+class PhoneVaultNoCodeToConfirmException :
+    PasswordVaultException("the phone's password vault has no new recovery code to confirm")
+
+/** The user has confirmed the phone vault's recovery code, so it is not replaced. */
+class PhoneVaultCodeConfirmedException :
+    PasswordVaultException("the recovery code of the phone's password vault is confirmed already")
+
 /** One lock for the whole process, as there is one Keystore key. */
 private val changes = Mutex()
 
@@ -87,12 +101,17 @@ private val changes = Mutex()
  * - `dek`: a version byte, the 12-byte IV and the DEK under AES-256-GCM with
  *   its tag, with `xkey/password-vault/phone/v1` as associated data;
  * - `recovery`: the recovery records, a [VaultKeyring] of its own;
+ * - `attempts`: the counter of wrong recovery codes, a [VaultAttempts];
  * - `confirmed.json`: names the recovery record whose code the user confirmed.
  *
  * A vault exists once `dek` or `confirmed.json` does. Recovery records with
  * neither are what a [create] that was cut short leaves, and the next one
  * removes them. A `dek` that is missing beside `confirmed.json` is a vault
  * that does not open, never "no vault".
+ *
+ * A code is unconfirmed until [confirmRecoveryCode], and nobody may have
+ * written it down: an entry may be stored only once [isRecoveryCodeConfirmed].
+ * [renewRecoveryCode] replaces a code that was lost before that.
  *
  * The caller closes the vault when the screen turns off with the device
  * locked, and also when the app seals. [dataKey] asks on each use whether the
@@ -107,6 +126,8 @@ private val changes = Mutex()
  * @param outermost the level from which directories are synced: [directory] or above it.
  * @param screenLockSet whether the device has a screen lock.
  * @param deviceLocked whether the device is locked now.
+ * @param limits the lockout's limits, read before each check of a recovery code.
+ * @param clock the lockout's clock.
  * @param syncDirectory makes a directory's entries durable, or throws an [IOException].
  */
 internal class PhoneVaultKeyring(
@@ -114,6 +135,8 @@ internal class PhoneVaultKeyring(
     outermost: File,
     private val screenLockSet: () -> Boolean,
     private val deviceLocked: () -> Boolean,
+    limits: suspend () -> VaultUnlockLimits,
+    clock: LockoutClock,
     private val random: SecureRandom = SecureRandom(),
     private val syncDirectory: (Path) -> Unit = VaultFiles::syncDirectory
 ) {
@@ -128,6 +151,11 @@ internal class PhoneVaultKeyring(
         subject = SUBJECT,
         syncDirectory = syncDirectory
     )
+
+    private val lockout = VaultLockout(VaultAttempts(File(directory, "attempts"), syncDirectory), limits, clock)
+
+    /** The id of the recovery record whose code was returned last. Guarded by [changes]. */
+    private var told: String? = null
 
     private val monitor = Any()
 
@@ -229,6 +257,177 @@ internal class PhoneVaultKeyring(
         }
     }
 
+    /**
+     * Opens a vault whose Keystore key is gone or whose file does not open,
+     * with its recovery [code]: makes a new Keystore key, stores the same DEK
+     * under it, and replaces the code. Returns the new code, which is
+     * unconfirmed and is the caller's to zero, as [code] is. If the vault is
+     * closed or the device locks meanwhile, the vault ends closed and the new
+     * code is returned all the same.
+     *
+     * The code is typed on the phone's own screen. No method that a desktop
+     * can call may come here.
+     *
+     * A call that is cut short leaves a vault that opens, or one that [code]
+     * opens still. One that throws keeps [code] valid, unless an
+     * [IOException] says otherwise.
+     *
+     * @throws PhoneVaultNoScreenLockException if the device has no screen lock.
+     * @throws PhoneVaultDeviceLockedException if the device is locked.
+     * @throws VaultNotInitializedException if there is no vault.
+     * @throws PhoneVaultRecoveryNotNeededException if the vault opens.
+     * @throws PhoneVaultKeyRefusedException if the Keystore refuses the present
+     *   key now, or makes no new one. [code] stays valid.
+     * @throws VaultCredentialInvalidException if [code] is not well formed. Nothing is counted.
+     * @throws VaultUnlockLockedOutException if the lockout has not ended. The code is not tried.
+     * @throws VaultCredentialRejectedException if [code] is not the vault's. The failure is counted.
+     * @throws PasswordVaultFactorsUnreadableException if the recovery records or the counter cannot be read.
+     * @throws IOException if a file could not be stored, or the removal of the
+     *   used record not be made durable. [code] stays valid, unless its record
+     *   cannot be put back: then the vault opens without a code, and
+     *   [renewRecoveryCode] makes one.
+     */
+    suspend fun recover(code: CharArray): CharArray {
+        val before = closesSoFar()
+        val secret = VaultRecoveryCode.normalize(code)
+        try {
+            if (!VaultRecoveryCode.isWellFormed(secret)) {
+                throw VaultCredentialInvalidException(
+                    "the recovery code is not ${VaultRecoveryCode.CODE_DIGITS} base32 digits"
+                )
+            }
+            return changes.withLock {
+                requireUsableDevice()
+                uninterrupted {
+                    requireNeedOfRecovery()
+                    recoverWith(secret, before)
+                }
+            }
+        } finally {
+            secret.fill(0)
+        }
+    }
+
+    /** Returns only if the vault is there and only its recovery code opens it. */
+    private fun requireNeedOfRecovery() {
+        try {
+            unwrap().fill(0)
+        } catch (e: PhoneVaultKeyGoneException) {
+            return
+        } catch (e: PhoneVaultUnreadableException) {
+            return
+        }
+        throw PhoneVaultRecoveryNotNeededException()
+    }
+
+    private suspend fun recoverWith(secret: ByteArray, before: Long): CharArray {
+        val records = recovery.list()
+        var used: VaultFactorRecord? = null
+        return lockout.attempt(
+            SUBJECT,
+            evaluate = {
+                records.firstNotNullOfOrNull { record ->
+                    try {
+                        recovery.unwrapRecovery(record, secret).also { used = record }
+                    } catch (e: VaultCredentialRejectedException) {
+                        null
+                    }
+                }
+            },
+            accepted = { dek, clear ->
+                withNewRecoveryCode(dek) { record ->
+                    // The used record goes last: until then its code opens a
+                    // vault whose file is not under the new key yet.
+                    store(dek, newKey())
+                    recovery.exchange(added = listOf(record), replaced = used)
+                    hold(dek, before)
+                    recovery.removeUnneeded(records.filterNot { it.id == used?.id })
+                    clearIfPossible(clear)
+                }
+            }
+        )
+    }
+
+    /** Clears the counter. The recovery is stored by now, and its code must reach the user even if this fails. */
+    private suspend fun clearIfPossible(clear: suspend () -> Unit) = try {
+        clear()
+    } catch (e: IOException) {
+        Unit
+    }
+
+    /**
+     * Whether the user has confirmed the vault's present recovery code. A
+     * confirmation that cannot be read is none.
+     *
+     * @throws PasswordVaultFactorsUnreadableException if the recovery records cannot be read.
+     */
+    suspend fun isRecoveryCodeConfirmed(): Boolean = changes.withLock {
+        withContext(Dispatchers.IO) { isConfirmed(recovery.list()) }
+    }
+
+    /**
+     * Takes the code this instance returned last for confirmed: the user has
+     * written it down. Calling it again is safe.
+     *
+     * @throws PhoneVaultNoCodeToConfirmException if this instance has returned
+     *   no code, or the code is not the vault's any more.
+     * @throws PasswordVaultFactorsUnreadableException if the recovery records cannot be read.
+     * @throws IOException if the confirmation could not be stored.
+     */
+    suspend fun confirmRecoveryCode() = changes.withLock {
+        uninterrupted {
+            val record = recovery.list().find { it.id == told } ?: throw PhoneVaultNoCodeToConfirmException()
+            VaultFiles.replace(
+                confirmedFile,
+                directory.resolve("confirmed.json.tmp"),
+                JSONObject().put(FIELD_RECORD, record.id).toString().toByteArray(Charsets.UTF_8),
+                syncDirectory
+            )
+        }
+    }
+
+    /**
+     * Replaces the unconfirmed recovery code of an open vault. Returns the new
+     * one, which is unconfirmed and is the caller's to zero. The code before it
+     * opens nothing afterwards.
+     *
+     * @throws PhoneVaultNoScreenLockException if the device has no screen lock.
+     * @throws PhoneVaultDeviceLockedException if the device is locked.
+     * @throws PasswordStoreLockedException if the vault is closed.
+     * @throws PhoneVaultCodeConfirmedException if the present code is confirmed.
+     * @throws PasswordVaultFactorsUnreadableException if the recovery records cannot be read.
+     * @throws IOException if the new record could not be stored, or the removal
+     *   of an old one not be made durable. The vault keeps a code, and it is
+     *   unconfirmed still: call again.
+     */
+    suspend fun renewRecoveryCode(): CharArray = changes.withLock {
+        requireUsableDevice()
+        val dek = synchronized(monitor) { held?.copyBytes() } ?: throw PasswordStoreLockedException()
+        try {
+            uninterrupted {
+                val records = recovery.list()
+                if (isConfirmed(records)) throw PhoneVaultCodeConfirmedException()
+                withNewRecoveryCode(dek) { record ->
+                    // More than one is what an earlier call that failed left.
+                    for (old in records.dropLast(1)) recovery.removeDurably(old.id)
+                    recovery.exchange(added = listOf(record), replaced = records.lastOrNull())
+                }
+            }
+        } finally {
+            dek.fill(0)
+        }
+    }
+
+    /** Whether the confirmation names one of [records]. */
+    private fun isConfirmed(records: List<VaultFactorRecord>): Boolean {
+        val confirmed = try {
+            VaultFiles.readObject(confirmedFile).opt(FIELD_RECORD)
+        } catch (e: IOException) {
+            return false
+        }
+        return records.any { it.id == confirmed }
+    }
+
     /** Refuses, and closes the vault, unless the device has a screen lock and is unlocked. */
     private fun requireUsableDevice() {
         if (!screenLockSet()) {
@@ -287,6 +486,7 @@ internal class PhoneVaultKeyring(
             }
             store(record)
             stored = true
+            told = record.id
             return code
         } finally {
             if (!stored) code.fill('\u0000')
@@ -384,6 +584,9 @@ internal class PhoneVaultKeyring(
 
         const val FILE_VERSION: Byte = 1
         const val FILE_SIZE = 1 + IV_SIZE + VaultKeyring.DEK_SIZE + TAG_SIZE
+
+        /** The field of the confirmation: the id of a recovery record. */
+        const val FIELD_RECORD = "record"
 
         val ASSOCIATED_DATA = "xkey/password-vault/phone/v1".toByteArray(Charsets.UTF_8)
 

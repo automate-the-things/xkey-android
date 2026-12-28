@@ -19,6 +19,7 @@ import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
 import com.automatethethings.xkey.crypto.AppDataKey
 import com.automatethethings.xkey.crypto.KeystoreAeadCipher
+import com.automatethethings.xkey.pin.LockoutClock
 import com.automatethethings.xkey.testing.ReleaseMocks
 import com.automatethethings.xkey.ui.FakeAndroidKeyStore
 import io.mockk.every
@@ -38,6 +39,7 @@ import java.security.UnrecoverableKeyException
 import javax.crypto.Cipher
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.SecretKeySpec
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
@@ -80,6 +82,15 @@ class PhoneVaultKeyringTest {
     /** Runs before each sync of a directory. */
     private var onSync: () -> Unit = {}
 
+    /** The lockout's fake clock, in epoch milliseconds: the monotonic and the wall clock, on one boot. */
+    private var now = 1_700_000_000_000L
+
+    private val lockoutClock = object : LockoutClock {
+        override fun elapsedRealtime(): Long = now
+        override fun bootId(): String = "example-boot"
+        override fun currentTimeMillis(): Long = now
+    }
+
     private fun sync(directory: Path) {
         onSync()
         VaultFiles.syncDirectory(directory)
@@ -93,6 +104,8 @@ class PhoneVaultKeyringTest {
             onLockQuestion()
             locked
         },
+        limits = { VaultUnlockLimits(MAX_ATTEMPTS, LOCKOUT_SECONDS) },
+        clock = lockoutClock,
         syncDirectory = ::sync
     )
 
@@ -139,11 +152,31 @@ class PhoneVaultKeyringTest {
     /** The process dies: nothing after it runs, unlike after an [IOException]. */
     private class Crash : Error()
 
-    /** Makes a vault and closes it. Returns its data key. */
-    private suspend fun made(): ByteArray {
+    /** What a vault was made with: its data key and the code that opens it. */
+    private class Made(val dek: ByteArray, val code: CharArray)
+
+    /** Makes a vault and closes it. */
+    private suspend fun made(confirmed: Boolean = false): Made {
         val vault = vault()
-        vault.create()
-        return dekOf(vault).also { vault.close() }
+        val code = vault.create()
+        if (confirmed) vault.confirmRecoveryCode()
+        return Made(dekOf(vault), code).also { vault.close() }
+    }
+
+    private suspend fun failedAttempts(): Int = VaultAttempts(File(directory, "attempts")).read(SUBJECT).failedAttempts
+
+    /** The vault's files but the counter's, by name and content. */
+    private fun files(): Map<String, String> = directory.walk()
+        .filter { it.isFile && !it.startsWith(File(directory, "attempts")) }
+        .associate { it.relativeTo(directory).path to it.readBytes().contentToString() }
+
+    /** Expects a new instance to open with [code] once the Keystore key is lost. Returns the code after it. */
+    private suspend fun assertCodeOpens(what: String, code: CharArray, dek: ByteArray): CharArray {
+        FakeAndroidKeyStore.keys.remove(ALIAS)
+        val vault = vault()
+        val next = vault.recover(code)
+        assertArrayEquals(what, dek, dekOf(vault))
+        return next
     }
 
     private fun cipher(mode: Int, iv: ByteArray, associated: String = ASSOCIATED_DATA): Cipher =
@@ -408,7 +441,7 @@ class PhoneVaultKeyringTest {
 
     @Test
     fun `a vault is never replaced`() = runBlocking<Unit> {
-        val dek = made()
+        val dek = made().dek
         val content = dekFile.readBytes()
         val key = FakeAndroidKeyStore.keys.getValue(ALIAS)
         refused<PhoneVaultExistsException> { vault().create() }
@@ -458,6 +491,7 @@ class PhoneVaultKeyringTest {
                 val again = vault()
                 if (dekFile.exists()) {
                     again.open()
+                    assertFalse(what, again.isRecoveryCodeConfirmed())
                     refused<PhoneVaultExistsException>(what) { again.create() }
                 } else {
                     refused<VaultNotInitializedException>(what) { again.open() }
@@ -469,10 +503,337 @@ class PhoneVaultKeyringTest {
         }
     }
 
+    // The recovery code
+
+    @Test
+    fun `a vault whose key is gone opens with its code, which is replaced`() = runBlocking<Unit> {
+        val made = made(confirmed = true)
+        loseKey()
+        val vault = vault()
+
+        val code = vault.recover(made.code)
+
+        assertTrue(vault.isOpen())
+        assertArrayEquals(made.dek, dekOf(vault))
+        assertSpec()
+        assertFalse(code.contentEquals(made.code))
+        assertFalse("a new code is unconfirmed", vault.isRecoveryCodeConfirmed())
+        assertEquals(1, recoveryRecords().size)
+        assertEquals(0, failedAttempts())
+        val again = vault()
+        again.open()
+        assertArrayEquals(made.dek, dekOf(again))
+
+        loseKey()
+        refused<VaultCredentialRejectedException> { vault.recover(made.code) }
+        refused<VaultCredentialRejectedException> { vault().recover(made.code) }
+        assertCodeOpens("the new code", code, made.dek)
+    }
+
+    @Test
+    fun `a vault whose file does not open does so with its code`() = runBlocking<Unit> {
+        val damages = mapOf<String, () -> Unit>(
+            "a damaged file" to { dekFile.writeBytes(ByteArray(3)) },
+            "a missing file" to { assertTrue(dekFile.delete()) },
+            // What a recovery that ended after it had made the key leaves.
+            "a file under the key before" to {
+                FakeAndroidKeyStore.keys[ALIAS] = SecretKeySpec(ByteArray(32) { 7 }, "AES")
+            }
+        )
+        for ((what, damage) in damages) {
+            startOver()
+            val made = made(confirmed = true)
+            damage()
+            val vault = vault()
+            refused<PhoneVaultUnreadableException>(what) { vault.open() }
+            vault.recover(made.code)
+            assertArrayEquals(what, made.dek, dekOf(vault))
+            vault().open()
+        }
+    }
+
+    @Test
+    fun `wrong codes are counted, change nothing and lock the recovery out`() = runBlocking<Unit> {
+        val made = made(confirmed = true)
+        val wrong = VaultRecoveryCode.generate()
+        loseKey()
+        val files = files()
+
+        for (failed in 1..MAX_ATTEMPTS) {
+            val vault = vault()
+            refused<VaultCredentialRejectedException> { vault.recover(wrong) }
+            assertEquals("a new instance counts on", failed, failedAttempts())
+            assertFalse(vault.isOpen())
+        }
+        assertEquals(files, files())
+        assertFalse("no key is made", ALIAS in FakeAndroidKeyStore.keys)
+
+        refused<VaultUnlockLockedOutException> { vault().recover(made.code) }
+        assertEquals("the right code was not tried", MAX_ATTEMPTS, failedAttempts())
+        assertEquals(files, files())
+
+        now += LOCKOUT_SECONDS * 1000L
+        assertCodeOpens("after the lockout", made.code, made.dek)
+        assertEquals(0, failedAttempts())
+    }
+
+    @Test
+    fun `a recovery that cannot be or is not needed is refused and not counted`() = runBlocking<Unit> {
+        refused<VaultNotInitializedException> { vault().recover(VaultRecoveryCode.generate()) }
+        assertFalse(outermost.exists())
+
+        val made = made()
+        val key = FakeAndroidKeyStore.keys.getValue(ALIAS)
+        val files = files()
+        for (code in listOf(made.code, VaultRecoveryCode.generate())) {
+            refused<PhoneVaultRecoveryNotNeededException> { vault().recover(code) }
+            refuseKey()
+            refused<PhoneVaultKeyRefusedException> { vault().recover(code) }
+            FakeAndroidKeyStore.keys[ALIAS] = key
+        }
+
+        loseKey()
+        refused<VaultCredentialInvalidException> { vault().recover("example".toCharArray()) }
+        lockSet = false
+        refused<PhoneVaultNoScreenLockException> { vault().recover(made.code) }
+        lockSet = true
+        locked = true
+        refused<PhoneVaultDeviceLockedException> { vault().recover(made.code) }
+        locked = false
+
+        assertEquals(0, failedAttempts())
+        assertEquals(files, files())
+        assertFalse("no key is made", ALIAS in FakeAndroidKeyStore.keys)
+        assertCodeOpens("the code is as good as before", made.code, made.dek)
+    }
+
+    @Test
+    fun `a close or a lock while the vault is recovered leaves it closed`() = runBlocking<Unit> {
+        val made = made()
+        loseKey()
+        val vault = vault()
+        onSync = { vault.close() }
+
+        val code = vault.recover(made.code)
+
+        assertFalse(vault.isOpen())
+        onSync = {}
+        vault.open()
+        vault.close()
+        loseKey()
+        onLockQuestion = { onLockQuestion = { locked = true } }
+
+        val next = vault.recover(code)
+
+        assertFalse(vault.isOpen())
+        locked = false
+        onLockQuestion = {}
+        assertCodeOpens("the code of a vault that ended closed", next, made.dek)
+    }
+
+    @Test
+    fun `a recovery whose vault file cannot be written keeps the old code`() = runBlocking<Unit> {
+        val made = made(confirmed = true)
+        loseKey()
+        val files = files()
+        // A directory that is not empty is in the way of the temporary file.
+        val obstacle = File(directory, "dek.tmp")
+        assertTrue(File(obstacle, "example").mkdirs())
+
+        val vault = vault()
+        refused<IOException> { vault.recover(made.code) }
+
+        assertFalse(vault.isOpen())
+        assertEquals(files, files())
+        assertEquals("a right code is no failed attempt", 0, failedAttempts())
+        obstacle.deleteRecursively()
+        refused<PhoneVaultUnreadableException> { vault.open() }
+        assertCodeOpens("the old code", made.code, made.dek)
+    }
+
+    @Test
+    fun `a recovery cut short at any write is repeated with the old code or has given the vault back`() =
+        runBlocking<Unit> {
+            for (fault in Fault.entries) {
+                var failures = 0
+                while (true) {
+                    startOver()
+                    val made = made(confirmed = true)
+                    val used = recoveryRecords().single()
+                    loseKey()
+                    var syncs = 0
+                    var failed = false
+                    onSync = {
+                        syncs++
+                        if (syncs == failures + 1 || syncs > failures && fault.lasts) {
+                            failed = true
+                            throw fault.failure()
+                        }
+                    }
+                    val vault = vault()
+                    val code = try {
+                        vault.recover(made.code)
+                    } catch (e: IOException) {
+                        null
+                    } catch (e: Crash) {
+                        null
+                    }
+                    onSync = {}
+                    if (!failed) break
+                    failures++
+                    val what = "$fault at write $failures"
+                    if (code != null) {
+                        assertArrayEquals(what, made.dek, dekOf(vault))
+                        assertCodeOpens(what, code, made.dek)
+                        continue
+                    }
+                    if (fault != Fault.CRASH) assertFalse(what, vault.isOpen())
+                    val again = vault()
+                    val opened = try {
+                        again.open()
+                        true
+                    } catch (e: PhoneVaultKeyGoneException) {
+                        false
+                    } catch (e: PhoneVaultUnreadableException) {
+                        false
+                    }
+                    if (used in recoveryRecords()) {
+                        assertCodeOpens(what, made.code, made.dek)
+                    } else {
+                        assertTrue("$what: the used record could be put back", fault.lasts)
+                        assertTrue(what, opened)
+                        assertArrayEquals(what, made.dek, dekOf(again))
+                        assertCodeOpens(what, again.renewRecoveryCode(), made.dek)
+                    }
+                }
+                assertTrue("$fault: only $failures writes", failures >= 5)
+            }
+        }
+
+    /** How a write fails: once, from then on, or with the process. */
+    private enum class Fault(val lasts: Boolean, val failure: () -> Throwable) {
+        ONCE(false, { IOException("example") }),
+        FROM_THEN_ON(true, { IOException("example") }),
+        CRASH(true, { Crash() })
+    }
+
+    @Test
+    fun `a code is unconfirmed until it is confirmed`() = runBlocking<Unit> {
+        val vault = vault()
+        refused<PhoneVaultNoCodeToConfirmException> { vault.confirmRecoveryCode() }
+        assertFalse(vault.isRecoveryCodeConfirmed())
+        assertFalse(outermost.exists())
+
+        vault.create()
+        assertFalse(vault.isRecoveryCodeConfirmed())
+        refused<PhoneVaultNoCodeToConfirmException>("another instance was told no code") { vault().confirmRecoveryCode() }
+
+        vault.confirmRecoveryCode()
+        vault.confirmRecoveryCode()
+
+        assertTrue(vault.isRecoveryCodeConfirmed())
+        assertTrue(vault().isRecoveryCodeConfirmed())
+        confirmedFile.writeText("{")
+        assertFalse("a damaged confirmation is none", vault().isRecoveryCodeConfirmed())
+    }
+
+    @Test
+    fun `an unconfirmed code is replaced and a confirmed one is not`() = runBlocking<Unit> {
+        val made = made()
+        val vault = vault()
+        refused<PasswordStoreLockedException> { vault.renewRecoveryCode() }
+        vault.open()
+
+        val code = vault.renewRecoveryCode()
+
+        assertTrue(vault.isOpen())
+        assertFalse(vault.isRecoveryCodeConfirmed())
+        assertEquals(1, recoveryRecords().size)
+        vault.confirmRecoveryCode()
+        refused<PhoneVaultCodeConfirmedException> { vault.renewRecoveryCode() }
+        locked = true
+        refused<PhoneVaultDeviceLockedException> { vault.renewRecoveryCode() }
+        assertFalse(vault.isOpen())
+        locked = false
+
+        loseKey()
+        refused<VaultCredentialRejectedException> { vault().recover(made.code) }
+        assertCodeOpens("the renewed code", code, made.dek)
+    }
+
+    @Test
+    fun `a code replaced by another instance is not confirmed any more`() = runBlocking<Unit> {
+        val vault = vault()
+        vault.create()
+        val other = vault()
+        other.open()
+        other.renewRecoveryCode()
+
+        refused<PhoneVaultNoCodeToConfirmException> { vault.confirmRecoveryCode() }
+
+        assertFalse(vault.isRecoveryCodeConfirmed())
+    }
+
+    @Test
+    fun `a renewal that fails keeps the code and can be repeated`() = runBlocking<Unit> {
+        for (lasts in listOf(false, true)) {
+            var failures = 0
+            while (true) {
+                startOver()
+                val made = made()
+                val vault = vault()
+                vault.open()
+                var syncs = 0
+                var failed = false
+                onSync = {
+                    syncs++
+                    if (syncs == failures + 1 || syncs > failures && lasts) {
+                        failed = true
+                        throw IOException("example")
+                    }
+                }
+                val renewed = try {
+                    vault.renewRecoveryCode()
+                } catch (e: IOException) {
+                    null
+                }
+                onSync = {}
+                if (!failed) break
+                failures++
+                val what = "write $failures, lasting: $lasts"
+                assertTrue(what, vault.isOpen())
+                assertFalse(what, vault.isRecoveryCodeConfirmed())
+                if (renewed == null && !lasts) {
+                    assertCodeOpens(what, made.code, made.dek)
+                }
+                val code = vault.renewRecoveryCode()
+                assertEquals(what, 1, recoveryRecords().size)
+                loseKey()
+                refused<VaultCredentialRejectedException>(what) { vault().recover(made.code) }
+                assertCodeOpens(what, code, made.dek)
+            }
+            assertTrue("only $failures writes", failures >= 2)
+        }
+    }
+
+    @Test
+    fun `no refusal tells the code`() = runBlocking<Unit> {
+        made()
+        loseKey()
+        val wrong = VaultRecoveryCode.generate()
+        for (code in listOf(wrong, "example".toCharArray())) {
+            val refusal = refused<PasswordVaultException> { vault().recover(code) }
+            assertFalse(generateSequence<Throwable>(refusal) { it.cause }.any { String(code) in it.message.orEmpty() })
+        }
+        assertTrue("the caller's code is the caller's to zero", wrong.any { it != '\u0000' })
+    }
+
     private companion object {
         const val KEYSTORE = "AndroidKeyStore"
         const val ALIAS = KeystoreAeadCipher.PASSWORD_VAULT_PHONE_ALIAS
         const val ASSOCIATED_DATA = "xkey/password-vault/phone/v1"
+        const val MAX_ATTEMPTS = 3
+        const val LOCKOUT_SECONDS = 30
 
         /** SHA-256 of [ASSOCIATED_DATA]. */
         val SUBJECT: String = MessageDigest.getInstance("SHA-256")
