@@ -223,7 +223,7 @@ Two fields say which factors may open the vault of a paired desktop:
 | Field | Value |
 |---|---|
 | `vault_factor_rule` | `any` or `key_with_pin`, exact characters. Absent or `null` means `any`. The field is shared with the desktop |
-| `phone_vault_factor_roots` | A list of at most 16 root certificates of the makers whose keys can show that they are used with a PIN. Each entry is the DER of one X.509 certificate as unpadded base64url, and its basic constraints must say CA |
+| `phone_vault_factor_roots` | A list of at most 16 root certificates of the makers whose keys can show that they are used with a PIN. Each entry is the DER of one X.509 certificate as unpadded base64url. Its basic constraints must say CA, and a key usage, when it has one, must allow `keyCertSign` |
 
 - **`key_with_pin` is refused for now.** The phone does not enforce it yet, and a
   rule it does not enforce must not pass as applied. A policy with this value is
