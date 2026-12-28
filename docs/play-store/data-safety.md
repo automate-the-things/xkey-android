@@ -23,14 +23,29 @@ owner to decide; the questions are under [Before submitting](#before-submitting)
 
 ## DNS lookup of a CA download
 
-When the app checks the server of a CA download with DANE, which is the
-default, it looks up the server's name in DNS. By default the lookup goes
-unencrypted to Google Public DNS, which sees the name and the phone's IP
-address. For downloads started in Settings the user can choose another DNS
-server or DNS over TLS. Downloads started on the Trust Store screen with DANE
-always use Google Public DNS. A lookup happens only when the user starts a
-download. Whether it counts as collected data is open: for the owner to
-decide. Code:
+The answers in this section hold from the first release that carries
+[#860](https://github.com/automate-the-things/xkey-android/issues/860).
+Until then the DNS lookup is unencrypted by default, and the form is not
+submitted with them.
+
+When the user starts a CA download, the app looks up the server's name in DNS:
+its address, and with DANE, the default method, its TLSA records. The lookup
+goes over DNS over TLS 1.3 to a server whose certificate is checked: the one the
+phone's Private DNS names, else the one in the app's settings, else Google
+Public DNS. If that server cannot be reached, the download fails; nothing is
+sent unencrypted instead. No lookup happens unless the user starts a download.
+
+| Question | Answer |
+|---|---|
+| What is sent | The name of the server the user entered, and the phone's IP address as the sender |
+| Encrypted in transit | Yes, by default. A user can choose an unencrypted DNS server, or the phone's own resolver, which encrypts only where the phone's Private DNS does; the settings screen says so |
+| Processed ephemerally | No: Google Public DNS keeps the IP address in temporary logs for 24 to 48 hours, and a sample of queries without it for longer (<https://developers.google.com/speed/public-dns/privacy>) |
+| Required or optional | Optional: only when the user starts a CA download |
+| Purpose | App functionality |
+| Data type, collected, shared | Open: for Google's help to settle, see [Before submitting](#before-submitting) |
+
+As with every HTTPS download, the network can see the address of the CA server
+and its name in the TLS handshake. Code:
 [`BootstrapSettings`](../../app/src/main/kotlin/com/automatethethings/xkey/settings/BootstrapSettings.kt),
 [`DaneTlsa`](../../app/src/main/kotlin/com/automatethethings/xkey/bootstrap/DaneTlsa.kt),
 [`TrustStoreActivity`](../../app/src/main/kotlin/com/automatethethings/xkey/ui/TrustStoreActivity.kt).
