@@ -21,6 +21,7 @@ import android.graphics.Typeface
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.ViewTreeObserver
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.annotation.StringRes
@@ -72,10 +73,25 @@ class FormatChangeNotice(
         column.addView(createText(R.string.format_change_notice_signed))
         column.addView(createDismissButton { if (dismiss()) remove(card) })
 
-        card.viewTreeObserver.addOnWindowFocusChangeListener { hasFocus ->
+        removeWhenDismissedElsewhere(card)
+        return card
+    }
+
+    /**
+     * Removes [card] when its window gets the focus back and the notice was dismissed meanwhile.
+     * The window outlives the card, so the listener is on it only while the card is attached.
+     */
+    private fun removeWhenDismissedElsewhere(card: View) {
+        val onFocus = ViewTreeObserver.OnWindowFocusChangeListener { hasFocus ->
             if (hasFocus && isDismissed()) remove(card)
         }
-        return card
+        card.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(view: View) =
+                view.viewTreeObserver.addOnWindowFocusChangeListener(onFocus)
+
+            override fun onViewDetachedFromWindow(view: View) =
+                view.viewTreeObserver.removeOnWindowFocusChangeListener(onFocus)
+        })
     }
 
     private fun isDismissed(): Boolean = preferences.getBoolean(KEY_DISMISSED, false)
