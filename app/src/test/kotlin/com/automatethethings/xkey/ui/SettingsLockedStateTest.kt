@@ -28,6 +28,7 @@ import com.automatethethings.xkey.policy.PhonePolicy
 import com.automatethethings.xkey.policy.PolicyPayload
 import com.automatethethings.xkey.settings.forcesAttestation
 import com.automatethethings.xkey.storage.XKeyDatabase
+import com.automatethethings.xkey.testing.MainLooperWait
 import com.google.android.material.materialswitch.MaterialSwitch
 import java.time.Instant
 import org.junit.After
@@ -192,6 +193,8 @@ class SettingsLockedStateTest {
         val activity = Robolectric.buildActivity(SettingsActivity::class.java).setup()
             .also { controller = it }
             .get()
+        val initializing = SettingsActivity::class.java.getDeclaredField("isInitializing").apply { isAccessible = true }
+        MainLooperWait.until("the settings never loaded") { !initializing.getBoolean(activity) }
         idle()
         return activity
     }

@@ -17,6 +17,7 @@ package com.automatethethings.xkey.ui
 
 import android.app.Activity
 import android.content.Intent
+import android.os.Looper
 import android.view.View
 import android.widget.CheckBox
 import android.widget.RadioButton
@@ -30,6 +31,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.ParameterizedRobolectricTestRunner
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.android.controller.ActivityController
 import com.automatethethings.xkey.storage.entity.SharingPolicyType as StoredSharingPolicy
 
@@ -78,8 +80,13 @@ class DetailScreensLoadFailureTest(private val screen: Screen) : LoadFailureTest
     private fun openScreen(): ActivityController<*> =
         open(screen.type, Intent(context, screen.type).putExtra(screen.extra, screen.id))
 
+    /** Returns to the screen: it reads again, or starts no new read if it does not [Screen.rereads]. */
     private fun restart(controller: ActivityController<*>) {
-        controller.pause().stop().start().resume()
+        if (screen.rereads) return returnAndReadAgain(controller, screen.read)
+        val before = attemptsOf(screen.read)
+        returnTo(controller)
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals("the screen starts no new read", before, attemptsOf(screen.read))
     }
 
     /** What makes the screen read its row again. */

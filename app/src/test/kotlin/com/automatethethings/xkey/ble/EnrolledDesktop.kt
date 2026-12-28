@@ -47,20 +47,35 @@ class EnrolledDesktop(
 
     val record: EnrolledDevice get() = enrolled.getDeviceByPublicKey(peer)!!
 
-    /** Stores the record of a ceremony in the current pairing, after [change]. */
-    fun enroll(change: (EnrolledDevice) -> EnrolledDevice = { it }) = enrolled.enroll(
-        change(
+    /**
+     * Stores what a ceremony in the current pairing leaves: its record, after
+     * [change], and that record's IDevID certificate with the paired desktop.
+     */
+    fun enroll(change: (EnrolledDevice) -> EnrolledDevice = { it }) {
+        val record = change(
             EnrolledDevice(
                 deviceId = peer,
                 publicKeyHex = peer,
                 iakCertificateDER = tpm.iakCertificate.encoded,
                 iakPublicArea = tpm.iakPublicArea,
                 enrolledInPairing = pairing,
+                idevidCertificateDER = tpm.idevidCertificate.encoded,
                 enrolledAt = ENROLLED_AT,
                 trustLevel = "full-attestation"
             )
         )
-    )
+        enrolled.enroll(record)
+        record.idevidCertificateDER?.let {
+            paired.updateDeviceIDevID(
+                publicKeyHex = peer,
+                certificateDER = it,
+                certificateChain = null,
+                trustLevel = record.trustLevel,
+                subjectDN = tpm.idevidCertificate.subjectX500Principal.name,
+                notAfter = tpm.idevidCertificate.notAfter.time
+            )
+        }
+    }
 
     /** Records a check made at [at], as an earlier verified quote leaves it. */
     fun recordCheck(at: Long = EARLIER_CHECK) {

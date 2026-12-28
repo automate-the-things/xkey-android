@@ -128,11 +128,13 @@ class KeystoreAeadCipher(private val alias: String) {
         const val ENTERPRISE_POLICY_ALIAS = "xkey_enterprise_policy_key"
         /** Each write of the policy store has its own key: this prefix and the write's generation. */
         const val ENTERPRISE_POLICY_ALIAS_PREFIX = "$ENTERPRISE_POLICY_ALIAS."
+        /** The key around the phone vault's data key: usable only while the device is unlocked. */
+        const val PASSWORD_VAULT_PHONE_ALIAS = "password_vault_phone"
 
         /** The app's own wrap keys: never listed, resolved or deleted as a user key. */
         val INTERNAL_ALIASES: Set<String> = setOf(
             PQC_WRAP_ALIAS, SOFTWARE_KEY_STORE_ALIAS, PASSWORD_ALIAS, SEAL_STORE_ALIAS, OATH_SECRET_ALIAS,
-            APP_SEAL_CREDENTIAL_ALIAS, APP_SEAL_RESUME_ALIAS, ENTERPRISE_POLICY_ALIAS
+            APP_SEAL_CREDENTIAL_ALIAS, APP_SEAL_RESUME_ALIAS, ENTERPRISE_POLICY_ALIAS, PASSWORD_VAULT_PHONE_ALIAS
         )
 
         /**
