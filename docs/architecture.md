@@ -166,14 +166,14 @@ com.automatethethings.xkey
   /ca             AndroidCA, CertificateEntity, CertificateDao, CertificateProfile, DeviceIdentity, SSHCertificateAuthority
   /credential     XKeyCredentialService, handler/CreateCredentialHandler, handler/GetCredentialHandler
   /crypto         KeystoreManager, KeystoreCapabilities, FileEncryptor, BiometricHelper, CborEncoder, DeviceAttestationKey, UserVerificationKey, SoftwareKeyStore
-  /enterprise     EnterprisePolicyStore, EnterprisePolicyGate, PolicyEnvelopeVerifier
+  /enterprise     EnterprisePolicyStore, EnterprisePolicyGate, PolicyFileVerifier
   /lock           AppLock, AppLockGate, AppLockTileService, AppSealState
   /media          MediaSigningService, MediaHasher, XmpMetadataHelper, SignatureFormat
   /oath           OATH credentials and codes
   /password       Password vault
   /pin            SO PIN and User PIN
   /piv            PIV slots
-  /policy         PolicyEnvelope, PolicyPayload, PolicySignature, CanonicalJson
+  /policy         PolicyFile, PolicyPayload, PolicySignature, StrictJson
   /protocol       RequestHandler (Handler.kt), Messages, AttestationHelper
   /qr             QrCodeGenerator, QrCodeScannerHelper
   /remote         RemoteKeyClient, BidirectionalMessageRouter, RemoteShareClient, RemoteSyncClient

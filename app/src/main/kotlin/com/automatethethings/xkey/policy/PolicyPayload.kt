@@ -3,11 +3,10 @@ package com.automatethethings.xkey.policy
 import java.time.Duration
 import java.time.Instant
 import java.time.format.DateTimeParseException
-import java.util.Base64
 import java.util.Locale
 
 /**
- * The typed payload of a [PolicyEnvelope]: the fields the phone reads from a
+ * The typed payload of a [PolicyFile]: the fields the phone reads from a
  * security-officer policy. A `phone_*` key the phone does not read is refused
  * as a format error, since a restriction the phone cannot enforce must not be
  * silently dropped. Other unknown keys and the desktop-only keys
@@ -29,6 +28,12 @@ data class PolicyPayload(
     /** The SPKI DER of the next signing key (`next_so_key_spki`), read only. */
     val nextSoKeySpki: ByteArray?,
     val phone: PhonePolicy,
+    /**
+     * The class every later policy file must be signed in while this policy is
+     * in force (`policy_signature_class`), or null when it requires none. It
+     * says nothing about the signature of its own file.
+     */
+    val requiredSignatureClass: PolicySignatureClass? = null,
 ) {
     /** True when [notBefore] <= [now] < [expires]. */
     fun isWithin(now: Instant): Boolean = !now.isBefore(notBefore) && now.isBefore(expires)
@@ -42,7 +47,8 @@ data class PolicyPayload(
             expires == other.expires &&
             organizationName == other.organizationName &&
             nextSoKeySpki.contentEquals(other.nextSoKeySpki) &&
-            phone == other.phone
+            phone == other.phone &&
+            requiredSignatureClass == other.requiredSignatureClass
 
     override fun hashCode(): Int {
         var result = policyVersion
@@ -53,22 +59,44 @@ data class PolicyPayload(
         result = 31 * result + (organizationName?.hashCode() ?: 0)
         result = 31 * result + (nextSoKeySpki?.contentHashCode() ?: 0)
         result = 31 * result + phone.hashCode()
+        result = 31 * result + (requiredSignatureClass?.hashCode() ?: 0)
         return result
     }
 
     override fun toString(): String =
         "PolicyPayload(policyVersion=$policyVersion, policySerial=$policySerial, orgId=$orgId, " +
             "notBefore=$notBefore, expires=$expires, organizationName=$organizationName, " +
-            "nextSoKeySpki=${nextSoKeySpki?.let { "${it.size} bytes" }}, phone=$phone)"
+            "nextSoKeySpki=${nextSoKeySpki?.let { "${it.size} bytes" }}, phone=$phone, " +
+            "requiredSignatureClass=$requiredSignatureClass)"
 
     companion object {
+        private const val SIGNATURE_CLASS = "policy_signature_class"
+        private const val HYBRID = "hybrid"
+
+        /**
+         * The class [text] requires: the one value is `hybrid`, exactly so
+         * written. Anything else throws [PolicyFormatException] and never
+         * reads as "not required". [name] is the setting that holds [text].
+         */
+        fun requiredClassOf(text: String, name: String = SIGNATURE_CLASS): PolicySignatureClass {
+            if (text != HYBRID) throw PolicyFormatException("$name is not $HYBRID")
+            return PolicySignatureClass.HYBRID
+        }
+
+        /** The class `policy_signature_class` requires, or null when the member is absent. */
+        private fun requiredClass(fields: PayloadFields): PolicySignatureClass? {
+            if (SIGNATURE_CLASS !in fields.keys()) return null
+            return requiredClassOf(fields.requiredString(SIGNATURE_CLASS))
+        }
+
         /**
          * Reads a payload. Throws [PolicyFormatException] when `policy_version`
          * (a positive int), `policy_serial` (a positive integer), `org_id` (a
          * non-blank string), `not_before` or `expires` (RFC 3339 UTC, `expires`
          * after `not_before`) is missing or wrong, or when any other known key
          * has the wrong type or value. A JSON null for an optional key means
-         * the policy does not set it.
+         * the policy does not set it, except for `policy_signature_class`: it is
+         * `hybrid` or absent, and a null is refused like any other value.
          */
         fun from(payload: JsonObject): PolicyPayload {
             val fields = PayloadFields(payload.members)
@@ -88,6 +116,7 @@ data class PolicyPayload(
                 organizationName = fields.string("organization_name"),
                 nextSoKeySpki = fields.base64Url("next_so_key_spki"),
                 phone = PhonePolicy.from(fields),
+                requiredSignatureClass = requiredClass(fields),
             )
         }
     }
@@ -295,15 +324,13 @@ internal class PayloadFields(private val members: Map<String, JsonValue>) {
 
     fun base64Url(key: String): ByteArray? {
         val text = string(key) ?: return null
-        val decoded = try {
-            Base64.getUrlDecoder().decode(text)
-        } catch (e: IllegalArgumentException) {
-            throw PolicyFormatException("$key is not base64url", e)
+        return try {
+            PolicyFile.decodeBase64Url(text)
+        } catch (e: PolicyFormatException) {
+            // Only text that does not decode at all has a cause.
+            val form = if (e.cause != null) "base64url" else "unpadded base64url"
+            throw PolicyFormatException("$key is not $form", e)
         }
-        if (decoded.isEmpty() || Base64.getUrlEncoder().withoutPadding().encodeToString(decoded) != text) {
-            throw PolicyFormatException("$key is not unpadded base64url")
-        }
-        return decoded
     }
 
     fun requiredLong(key: String): Long = long(key) ?: throw PolicyFormatException("$key is missing")

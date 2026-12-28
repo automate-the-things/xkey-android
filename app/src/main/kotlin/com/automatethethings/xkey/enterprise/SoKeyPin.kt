@@ -6,8 +6,11 @@ import java.util.Base64
 object SoKeyPin {
     private const val PIN_BYTES = 32
 
-    /** The largest SO key SPKI DER the store keeps. */
-    const val MAX_KEY_BYTES = 1024
+    /**
+     * The largest SO key SPKI DER that a managed configuration carries and
+     * the store keeps. A composite key's is 2070 bytes, a P-256 key's 91.
+     */
+    const val MAX_KEY_BYTES = 4096
 
     /**
      * Reads `so_key_pin`: 64 hex digits of any case, surrounding whitespace
@@ -30,7 +33,7 @@ object SoKeyPin {
     /**
      * Reads `so_key`: the SO key's SPKI DER in standard base64 (RFC 4648,
      * padded), surrounding whitespace trimmed, non-empty and at most
-     * [MAX_KEY_BYTES]. Anything else is null. The key's curve is checked when
+     * [MAX_KEY_BYTES]. Anything else is null. The key's type is checked when
      * the policy is verified, not here.
      */
     fun parseKey(value: String): ByteArray? {

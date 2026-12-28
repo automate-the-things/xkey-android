@@ -74,10 +74,11 @@ class ManagedConfigWatcher(
         }
     }
 
-    private companion object {
-        const val TAG = "ManagedConfigWatcher"
+    companion object {
+        private const val TAG = "ManagedConfigWatcher"
 
-        fun defaultRestrictions(context: Context): () -> Bundle = {
+        /** Reads the app's managed configuration as it is at each call; [EnterprisePolicyStoreHolder] uses it too. */
+        internal fun defaultRestrictions(context: Context): () -> Bundle = {
             val manager = context.getSystemService(Context.RESTRICTIONS_SERVICE) as RestrictionsManager?
             manager?.applicationRestrictions ?: Bundle.EMPTY
         }

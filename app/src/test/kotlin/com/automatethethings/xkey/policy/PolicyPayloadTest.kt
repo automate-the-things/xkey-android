@@ -6,6 +6,7 @@ import java.util.Base64
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
@@ -28,7 +29,7 @@ class PolicyPayloadTest {
 
     private fun json(members: Map<String, String>): JsonObject {
         val text = members.entries.joinToString(",", "{", "}") { (k, v) -> "\"$k\":$v" }
-        return CanonicalJson.parse(text.toByteArray(Charsets.UTF_8)) as JsonObject
+        return StrictJson.parse(text.toByteArray(Charsets.UTF_8)) as JsonObject
     }
 
     private fun read(members: Map<String, String>): PolicyPayload = PolicyPayload.from(json(members))
@@ -87,6 +88,26 @@ class PolicyPayloadTest {
             payload.phone,
         )
         assertEquals(true, payload.phone.lockPhoneTransportPolicy)
+    }
+
+    @Test
+    fun readsRequiredSignatureClass() {
+        val without = read(base)
+        val with = readWith("policy_signature_class" to "\"hybrid\"")
+
+        assertNull(without.requiredSignatureClass)
+        assertEquals(PolicySignatureClass.HYBRID, with.requiredSignatureClass)
+        assertEquals(with, readWith("policy_signature_class" to "\"hybrid\""))
+        assertEquals(with.hashCode(), readWith("policy_signature_class" to "\"hybrid\"").hashCode())
+        assertNotEquals(without, with)
+        assertTrue(with.toString(), with.toString().contains("requiredSignatureClass=HYBRID"))
+    }
+
+    @Test
+    fun anyOtherSignatureClassRefused() {
+        for (value in listOf("\"classical\"", "\"HYBRID\"", "\"hybrid \"", "\"\"", "1", "true", "[\"hybrid\"]", "null")) {
+            assertRefusedWith("policy_signature_class" to value)
+        }
     }
 
     @Test

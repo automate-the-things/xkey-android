@@ -10,23 +10,26 @@ the design behind it.
 
 ## Managed configuration keys
 
-The app declares three keys in `app/src/main/res/xml/app_restrictions.xml`. All
+The app declares four keys in `app/src/main/res/xml/app_restrictions.xml`. All
 are strings and none has a default.
 
 | Key | Value | Effect |
 |---|---|---|
-| `so_policy` | The signed policy file as JSON text | The policy to apply. Blank or absent delivers nothing and removes nothing |
+| `so_policy` | The text of the signed policy file | The policy to apply. Blank or absent delivers nothing and removes nothing |
 | `so_key_pin` | SHA-256 of the SO public key (SubjectPublicKeyInfo, DER), 64 hex digits | The only SO key the app accepts from managed configuration |
-| `so_key` | The SO public key (SubjectPublicKeyInfo, DER) in standard padded base64, at most 1024 bytes | The key itself. The first policy needs it |
+| `so_key` | The SO public key (SubjectPublicKeyInfo, DER) in standard padded base64, at most 4096 bytes before the encoding | The key itself. The first policy needs it |
+| `so_signature_class` | `hybrid` | The app refuses every policy signed with a classical key, however it is delivered. See [Require a composite key](#require-a-composite-key) |
 
 There is no managed configuration key for a single app setting. Settings are
 controlled only through the fields of the signed policy.
 
 A pin that is not 64 hex digits is refused with `PIN_MISMATCH`. A key that is
-not valid base64, or is longer than 1024 bytes, is refused with `BAD_FORMAT`.
+not valid base64, or is longer than 4096 bytes, is refused with `BAD_FORMAT`.
+While `so_signature_class` has any value other than `hybrid`, every policy is
+refused with `BAD_FORMAT`. A blank value counts as absent.
 
 The app reads the managed configuration when its process starts and when Android
-reports a change while the process runs. It handles the same three values only
+reports a change while the process runs. It handles the same values only
 once, except after `NOT_YET_VALID`, `EXPIRED`, `STORE_UNREADABLE` or
 `STORE_WRITE_FAILED`. After one of these it tries the same values again the next
 time it reads the configuration. Each refused try adds an entry to the audit
@@ -34,19 +37,84 @@ log.
 
 ## The signed policy file
 
-The file is one JSON object with exactly four members, at most 65536 bytes:
+The file is a JWS in compact form (RFC 7515): three segments of unpadded
+base64url with a dot between them, `header.payload.signature`, at most 65536
+bytes. Its media type is `application/xkey-policy+jws` and its name ends in
+`.xkey-policy`.
 
-| Member | Value |
+| Segment | Content |
 |---|---|
-| `payload` | The policy, a JSON object |
-| `alg` | `ES256` |
+| header | A JSON object with exactly the three members below |
+| payload | The policy, a JSON object |
+| signature | The signature, in the form of its algorithm, see [Key types](#key-types) |
+
+| Header member | Value |
+|---|---|
+| `alg` | `ES256` or `ML-DSA-65-ES384`, as the signing key requires |
 | `kid` | SHA-256 of the signing key's SubjectPublicKeyInfo, 64 lowercase hex digits |
-| `sig` | The 64-byte `r \|\| s` signature in unpadded base64url |
+| `typ` | `xkey-policy+jws` |
 
-This is the format the app reads today; a JWS is to replace it.
+The signature covers the characters `header.payload` as they stand in the file.
+Nothing may be changed after signing, not even the layout of the payload's JSON.
 
-The signature covers the payload in RFC 8785 canonical form. The SO key is a
-P-256 key. The app verifies policies; it has no function to create or sign one.
+One line break at the end of the file is allowed. Any other white space, before,
+in or after the three segments, makes the app refuse the file.
+
+The app verifies policies; it has no function to create or sign one.
+
+### Key types
+
+The SO key has one of two types. The type alone decides the algorithm: a file
+signed with the other one is refused with `BAD_ALG`.
+
+| SO key | `alg` | Signature | Class shown |
+|---|---|---|---|
+| P-256 | `ES256` | 64 bytes, `r \|\| s` | classical |
+| Composite of ML-DSA-65 and P-384 | `ML-DSA-65-ES384` | The 3309 bytes of the ML-DSA-65 signature, then the ECDSA signature in DER form | hybrid |
+
+The composite key is a SubjectPublicKeyInfo as in
+[RFC 10073](https://www.rfc-editor.org/rfc/rfc10073), and the signature follows
+[draft-ietf-jose-pq-composite-sigs-06](https://datatracker.ietf.org/doc/draft-ietf-jose-pq-composite-sigs/06/).
+The app accepts such a file only when both parts of the signature verify.
+
+The signature of a composite file is about 4550 characters long in the file,
+against 86 for `ES256`. Such a file does not fit in one QR code: import it as a
+file, or deliver it another way.
+
+### Require a composite key
+
+An organization that has moved to a composite key can make the phone refuse
+every policy signed with a P-256 key. Either of these requires it:
+
+- the field `policy_signature_class` with the value `hybrid` in the policy in
+  force. It counts for the policies after that one, not for the policy that
+  carries it. Repeat the field in every later policy: one without it ends the
+  requirement.
+- the managed configuration key `so_signature_class` with the value `hybrid`.
+  It also counts for the first policy, and for a file, a QR code and a paired
+  desktop as well as for the managed configuration.
+
+A policy signed with a P-256 key is then refused with `BAD_ALG`. A policy
+already in force stays in force, whichever key signed it.
+
+**Warning:** move to the composite key before you require it, or in the same
+policy with `next_so_key_spki`. If a policy in force requires `hybrid` while the
+phone still accepts only a P-256 key, the phone refuses every later policy until
+the managed configuration brings a composite key in `so_key_pin` and `so_key`,
+with a policy signed by it.
+
+### Files in the older format
+
+Earlier versions of the app read a policy file that was one JSON object with the
+members `payload`, `alg`, `kid` and `sig`. The app does not read or convert that
+format any more:
+
+- A file in that format is refused with `BAD_FORMAT`. Sign the policy again in
+  the format above, with a `policy_serial` higher than the one in force.
+- **Warning:** a phone that stored a policy in that format cannot read it after
+  the upgrade. The app then applies its strictest rules and refuses every new
+  policy with `STORE_UNREADABLE`. Only clearing the app's data ends this, and
+  that destroys the app's keys and pairings.
 
 ### Payload fields that identify the policy
 
@@ -54,11 +122,12 @@ P-256 key. The app verifies policies; it has no function to create or sign one.
 |---|---|---|---|
 | `policy_version` | positive integer | yes | Format version of the policy |
 | `policy_serial` | positive integer | yes | Must be higher than the serial in force |
-| `org_id` | non-blank string | yes | Identifier of the organization |
+| `org_id` | non-blank string | yes | Identifier of the organization. Must be the same as in the policy in force, see [Change the organization ID](#change-the-organization-id) |
 | `not_before` | time | yes | The policy is refused before this time |
 | `expires` | time, after `not_before` | yes | The policy is refused from this time on |
 | `organization_name` | string | no | Name shown to the user |
-| `next_so_key_spki` | unpadded base64url | no | Next SO key (P-256). Once this policy applies, the app accepts only that key |
+| `next_so_key_spki` | unpadded base64url | no | Next SO key, of either [type](#key-types). Once this policy applies, the app accepts only that key |
+| `policy_signature_class` | `hybrid` | no | Later policies must be signed with a composite key, see [Require a composite key](#require-a-composite-key) |
 
 Times are RFC 3339 in UTC, for example `2030-01-01T00:00:00Z`. The validity
 dates are checked when a policy is applied. A policy already in force stays in
@@ -99,7 +168,9 @@ integer), `phone_sync_allow_secret_export` (boolean) and every field that starts
 with `lock_` (boolean).
 
 A known field with the wrong type, or a `phone_` field the app does not know,
-makes the app refuse the whole policy. Other unknown fields are ignored. A number
+makes the app refuse the whole policy. So does the field
+`policy_signature_class` with any value other than `hybrid`, `null` included.
+Other unknown fields are ignored. A number
 that is not a 64-bit integer, or a member name used twice in one object, makes
 the app refuse the file wherever it stands.
 
@@ -111,6 +182,10 @@ server that the policy decides is disabled and shows "Set by your organisation".
 
 ### Prepare the key and the file
 
+These steps make a P-256 key and an `ES256` file. For a composite key, make the
+key and the files with a tool that supports `ML-DSA-65-ES384`. `so_key`,
+`so_key_pin` and `kid` are made from its SubjectPublicKeyInfo in the same way.
+
 1. Create a P-256 key and keep it off the phone:
    `openssl ecparam -name prime256v1 -genkey -noout -out so-key.pem`.
 2. Get the value of `so_key`:
@@ -118,11 +193,14 @@ server that the policy decides is disabled and shows "Set by your organisation".
 3. Get the value of `so_key_pin`:
    `openssl ec -in so-key.pem -pubout -outform DER | sha256sum`. Use the 64 hex
    digits. They are also the `kid`.
-4. Write the payload and put it in RFC 8785 canonical form.
-5. Sign the canonical bytes with ES256. Convert the signature to the 64-byte
-   `r || s` form and encode it in unpadded base64url. `openssl dgst -sha256 -sign`
-   writes the signature in DER form, which the app does not accept.
-6. Put `payload`, `alg`, `kid` and `sig` in one JSON object.
+4. Write the payload as JSON, and the header
+   `{"alg":"ES256","kid":"<the 64 hex digits>","typ":"xkey-policy+jws"}`.
+5. Encode the header and the payload each in unpadded base64url and join them
+   with a dot: `header.payload`. Sign these ASCII bytes with ES256.
+   `openssl dgst -sha256 -sign` writes the signature in DER form, which the app
+   does not accept: convert it to the 64-byte `r || s` form.
+6. Encode the signature in unpadded base64url and add it after a second dot.
+   Save the result in a file whose name ends in `.xkey-policy`.
 
 The app has no tool for steps 4 to 6.
 
@@ -142,12 +220,52 @@ After a policy with `next_so_key_spki` applies, set `so_key_pin` and `so_key` to
 the new key together with the next policy. Until then the pin names the old key,
 and managed configuration cannot deliver a policy signed with the new key.
 
+### Change the organization ID
+
+The first policy binds the phone to its `org_id`. A later policy with another
+`org_id` is refused with `WRONG_ORG`, on every way of delivery. The app compares
+the ID letter by letter: `Example-Org` is not `example-org`, and a space more is
+another ID. So choose the ID once and copy it into every policy.
+
+A policy that names the next key in `next_so_key_spki` must carry the same
+`org_id` too. A change of the key in that way does not allow another ID.
+
+To change the ID, use a new key and the managed configuration:
+
+1. Create a new SO key.
+2. Sign a policy with it that has the new `org_id` and a `policy_serial` higher
+   than the one in force.
+3. Set `so_key_pin`, `so_key` and `so_policy` to the new key and this policy
+   together.
+
+From then on the app accepts only the new ID. On a phone without managed
+configuration, only clearing the app's storage or uninstalling the app ends the
+binding. Both also delete everything else the app stores on the phone.
+
 ### By file or QR code
 
 The user can import a policy file in Settings under "Organization policy" with
 "Import policy file" or "Scan policy QR", or by opening or sharing the file to
-the app. The app shows the organization, the organization ID, the serial and the
-signing key, and applies the policy after the user confirms.
+the app. The app shows the organization, the organization ID, the serial, the
+signing key and the class of the signature, and applies the policy after the user
+confirms.
+
+The class is "classical" for a signature with one classical algorithm and
+"hybrid" for one that combines a classical algorithm with ML-DSA. A policy signed
+`ES256` shows "Signature: classical", one signed `ML-DSA-65-ES384` shows
+"Signature: hybrid". The "Organization policy" card in Settings shows the same
+line for the policy in force.
+
+Android offers the app for a file with the media type
+`application/xkey-policy+jws` or `application/json`, and for a shared text. It
+also offers it for a file whose name ends in `.xkey-policy`, but only when the
+app that opens the file puts the file name in the address it passes on, and only
+when that address has at most two dots before the ending's own. If the app is not
+offered, use "Import policy file".
+
+A QR code holds the text of the file. One code carries at most 2953 characters
+(version 40 at error correction level L). Deliver a longer file another way. A
+file signed with a composite key is always longer.
 
 This works only on a phone that already has an SO key. The first policy must
 come through managed configuration or from a paired desktop.
@@ -166,16 +284,17 @@ A refused policy changes nothing: the policy in force stays.
 
 | Reason | Cause |
 |---|---|
-| `BAD_FORMAT` | The file, a field or the key is malformed |
-| `BAD_ALG` | `alg` is not `ES256` |
-| `BAD_SIGNATURE` | The signature does not verify |
+| `BAD_FORMAT` | The file, a field or the key is malformed, the file is in the older format, or `policy_signature_class` or `so_signature_class` has a value other than `hybrid` |
+| `BAD_ALG` | `alg` is not the algorithm of the SO key, see [Key types](#key-types), or the SO key is a P-256 key and a [composite key is required](#require-a-composite-key) |
+| `BAD_SIGNATURE` | The signature does not verify. For a composite key, at least one of its two parts does not |
 | `WRONG_KEY` | The policy is signed with another key than the accepted one |
 | `NO_KEY` | The phone has no SO key and none was delivered |
 | `PIN_MISMATCH` | No available key matches `so_key_pin`, or the pin is malformed |
+| `WRONG_ORG` | `org_id` is not the same, letter by letter, as in the policy in force |
 | `LOW_SERIAL` | `policy_serial` is not higher than the one in force |
 | `NOT_YET_VALID` | `not_before` is in the future |
 | `EXPIRED` | `expires` has passed |
-| `STORE_UNREADABLE` | The stored policy cannot be read |
+| `STORE_UNREADABLE` | The stored policy or the managed configuration cannot be read |
 | `STORE_WRITE_FAILED` | The policy could not be stored |
 
 Applied and refused policies are recorded in the

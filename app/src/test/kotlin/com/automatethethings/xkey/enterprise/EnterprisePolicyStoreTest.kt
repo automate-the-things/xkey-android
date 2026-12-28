@@ -1,6 +1,10 @@
 package com.automatethethings.xkey.enterprise
 
 import android.app.Application
+import android.content.Context
+import android.content.RestrictionsManager
+import android.os.Bundle
+import androidx.test.core.app.ApplicationProvider
 import com.automatethethings.xkey.crypto.AppSealKeyring
 import com.automatethethings.xkey.crypto.KeystoreAeadCipher
 import com.automatethethings.xkey.enterprise.PolicyTestSigner.p256
@@ -8,7 +12,9 @@ import com.automatethethings.xkey.enterprise.PolicyTestSigner.payload
 import com.automatethethings.xkey.enterprise.PolicyTestSigner.pinOf
 import com.automatethethings.xkey.enterprise.PolicyTestSigner.sign
 import com.automatethethings.xkey.enterprise.PolicyTestSigner.spki
+import com.automatethethings.xkey.policy.PolicyFormatException
 import com.automatethethings.xkey.policy.PolicySignature
+import com.automatethethings.xkey.policy.PolicySignatureClass
 import com.automatethethings.xkey.ui.FakeAndroidKeyStore
 import java.io.ByteArrayOutputStream
 import java.io.DataOutputStream
@@ -27,6 +33,7 @@ import java.util.Date
 import java.util.Enumeration
 import javax.crypto.Cipher
 import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
 import java.time.Clock
 import java.time.Instant
 import java.time.ZoneOffset
@@ -45,6 +52,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
@@ -108,7 +116,8 @@ class EnterprisePolicyStoreTest {
         FakeAndroidKeyStore.clear()
     }
 
-    private fun store() = EnterprisePolicyStore(file, clock, sink)
+    private fun store(managedClass: () -> PolicySignatureClass? = { null }) =
+        EnterprisePolicyStore(file, clock, sink, managedClass)
 
     private fun EnterprisePolicyStore.applyNow(
         bytes: ByteArray,
@@ -120,6 +129,9 @@ class EnterprisePolicyStoreTest {
     private fun EnterprisePolicyStore.serialInForce(): Long? =
         (effectivePolicy.value as? EffectivePolicy.Applied)?.policy?.policySerial
 
+    private fun EnterprisePolicyStore.classInForce(): PolicySignatureClass? =
+        (effectivePolicy.value as? EffectivePolicy.Applied)?.signatureClass
+
     private fun keyId(key: java.security.KeyPair) = PolicySignature.keyId(spki(key))
 
     private fun alias(generation: Long) = KeystoreAeadCipher.ENTERPRISE_POLICY_ALIAS_PREFIX + generation
@@ -128,6 +140,8 @@ class EnterprisePolicyStoreTest {
         FakeAndroidKeyStore.keys.keys.filter { it.startsWith(KeystoreAeadCipher.ENTERPRISE_POLICY_ALIAS_PREFIX) }.toSet()
 
     private val tmp: File get() = File(file.parentFile, file.name + ".tmp")
+
+    private val REQUIRES_HYBRID = "\"policy_signature_class\":\"hybrid\""
 
     /** The magic that starts every record and its seal's associated data. */
     private val MAGIC = "XEP1".toByteArray(Charsets.US_ASCII)
@@ -346,6 +360,89 @@ class EnterprisePolicyStoreTest {
         assertEquals(3L, reopened.serialInForce())
     }
 
+    /** [bytes] is refused `WRONG_ORG` with one audit entry, and the policy of [serial] stays. */
+    private fun assertWrongOrg(
+        store: EnterprisePolicyStore,
+        bytes: ByteArray,
+        refusedSerial: Long,
+        serial: Long,
+        managedPin: ByteArray? = null,
+    ) {
+        val before = file.readBytes()
+        val inForce = store.effectivePolicy.value
+        sink.events.clear()
+
+        assertEquals(ApplyResult.Refused(RefusalReason.WRONG_ORG), store.applyNow(bytes, managedPin = managedPin))
+
+        assertEquals(listOf("refused reason=WRONG_ORG source=USER_IMPORT serial=$refusedSerial"), sink.events)
+        assertEquals(inForce, store.effectivePolicy.value)
+        assertEquals(serial, store.serialInForce())
+        assertArrayEquals(before, file.readBytes())
+    }
+
+    @Test
+    fun `a policy of another organization is refused and the stored one kept`() {
+        val store = store()
+        store.applyNow(sign(payload(3), soKey))
+
+        assertWrongOrg(store, sign(payload(4, orgId = "example.net"), soKey), refusedSerial = 4, serial = 3)
+        assertWrongOrg(store, sign(payload(4, orgId = "Example.org"), soKey), refusedSerial = 4, serial = 3)
+        // A managed pin that names the stored key replaces nothing, so it lifts nothing.
+        assertWrongOrg(
+            store,
+            sign(payload(4, orgId = "example.net"), soKey),
+            refusedSerial = 4,
+            serial = 3,
+            managedPin = pinOf(soKey),
+        )
+
+        // The pin and the serial are as before: the next serial under the same key applies.
+        assertEquals(ApplyResult.Applied::class, store.applyNow(sign(payload(4), soKey), offeredKey = null)::class)
+        assertEquals(4L, store.serialInForce())
+    }
+
+    @Test
+    fun `the organization is still checked after the store is opened again`() {
+        store().applyNow(sign(payload(3), soKey))
+
+        assertWrongOrg(store(), sign(payload(4, orgId = "example.net"), soKey), refusedSerial = 4, serial = 3)
+        assertWrongOrg(store(), sign(payload(2, orgId = "example.net"), soKey), refusedSerial = 2, serial = 3)
+    }
+
+    @Test
+    fun `a key rotation keeps the organization`() {
+        val store = store()
+        store.applyNow(sign(payload(1), soKey))
+        val movesBoth = sign(payload(2, next = spki(nextKey), orgId = "example.net"), soKey)
+        assertWrongOrg(store, movesBoth, refusedSerial = 2, serial = 1)
+
+        val rotation = store.applyNow(sign(payload(2, next = spki(nextKey)), soKey))
+
+        assertTrue((rotation as ApplyResult.Applied).rotated)
+        assertWrongOrg(store, sign(payload(3, orgId = "example.net"), nextKey), refusedSerial = 3, serial = 2)
+        assertWrongOrg(store(), sign(payload(3, orgId = "example.net"), nextKey), refusedSerial = 3, serial = 2)
+        assertEquals(ApplyResult.Applied::class, store.applyNow(sign(payload(3), nextKey))::class)
+    }
+
+    @Test
+    fun `a managed key replacement takes the new policy's organization`() {
+        val store = store()
+        store.applyNow(sign(payload(1), soKey))
+
+        val managed = store.applyNow(
+            sign(payload(2, orgId = "example.net"), otherKey),
+            source = PolicySourceKind.MANAGED_CONFIGURATION,
+            managedPin = pinOf(otherKey),
+            offeredKey = spki(otherKey),
+        )
+
+        assertEquals(ApplyResult.Applied::class, managed::class)
+        assertWrongOrg(store, sign(payload(3), otherKey), refusedSerial = 3, serial = 2)
+        assertWrongOrg(store(), sign(payload(3), otherKey), refusedSerial = 3, serial = 2, managedPin = pinOf(otherKey))
+        val next = store.applyNow(sign(payload(3, orgId = "example.net"), otherKey), offeredKey = null)
+        assertEquals(ApplyResult.Applied::class, next::class)
+    }
+
     @Test
     fun `a lower serial after a restart is refused`() {
         store().applyNow(sign(payload(5), soKey))
@@ -416,6 +513,32 @@ class EnterprisePolicyStoreTest {
         assertArrayEquals(before, file.readBytes())
         assertTrue(sink.events.isEmpty())
         assertEquals(3L, reopened.serialInForce())
+    }
+
+    @Test
+    fun `the same file with and without its line break is unchanged`() {
+        val bytes = sign(payload(3), soKey)
+        val forms = listOf(bytes, bytes + "\n".toByteArray(), bytes + "\r\n".toByteArray())
+        for (first in forms) {
+            FakeAndroidKeyStore.clear()
+            file.delete()
+            store().applyNow(first)
+            val before = file.readBytes()
+            sink.events.clear()
+
+            val reopened = store()
+            for (again in forms) {
+                assertEquals(ApplyResult.Unchanged, reopened.applyNow(again))
+                assertEquals(
+                    PolicyPreview.Refused(RefusalReason.LOW_SERIAL, 3),
+                    runBlocking { reopened.previewPolicy(again, null) },
+                )
+            }
+
+            assertArrayEquals(before, file.readBytes())
+            assertTrue(sink.events.isEmpty())
+            assertEquals(3L, reopened.serialInForce())
+        }
     }
 
     @Test
@@ -643,6 +766,8 @@ class EnterprisePolicyStoreTest {
             "empty pin" to record(3, ByteArray(0), envelope),
             "pin past the end" to record(3, pin, envelope).also { ByteBuffer.wrap(it).putInt(12, 1 shl 20) },
             "not an envelope" to record(3, pin, "{}".toByteArray()),
+            "alg of no known class" to record(3, pin, sign(payload(3), soKey, alg = "ES384")),
+            "alg not a string" to record(3, pin, sign(payload(3), soKey, algJson = "7")),
             "serial not the policy's" to record(4, pin, envelope),
             "no magic" to record(3, pin, envelope).also { it[0] = 'Y'.code.toByte() },
         )
@@ -659,6 +784,262 @@ class EnterprisePolicyStoreTest {
         }
     }
 
+    @Test
+    fun `the class of the stored file's signature is kept through a rotation and a restart`() {
+        val store = store()
+        assertTrue(store.applyNow(sign(payload(1), soKey)) is ApplyResult.Applied)
+        assertEquals(PolicySignatureClass.CLASSICAL, store.classInForce())
+        assertEquals(PolicySignatureClass.CLASSICAL, store().classInForce())
+
+        val rotation = store.applyNow(sign(payload(2, next = spki(nextKey)), soKey))
+        assertTrue((rotation as ApplyResult.Applied).rotated)
+        assertEquals(PolicySignatureClass.CLASSICAL, store.classInForce())
+        assertEquals(PolicySignatureClass.CLASSICAL, store().classInForce())
+    }
+
+    @Test
+    fun `the class of the stored signature comes from the file and not from the pin`() {
+        val signed = sign(payload(3), soKey)
+        store().applyNow(signed)
+        val key = FakeAndroidKeyStore.keys.getValue(alias(1)) as SecretKey
+        // The pin is the next key after a rotation. A P-384 key has no class,
+        // so a class read from the pin would not be classical here.
+        val pin = spki(PolicyTestSigner.keyPair("secp384r1"))
+        file.writeBytes(sealed(key, 1, 3, record(3, pin, signed)))
+
+        assertEquals(PolicySignatureClass.CLASSICAL, store().classInForce())
+    }
+
+    @Test
+    fun `a rotation from a P-256 key to a composite key is applied and survives a restart`() {
+        val composite = PolicyTestSigner.composite()
+        val store = store()
+        store.applyNow(sign(payload(1), soKey))
+
+        val rotation = store.applyNow(sign(payload(2, next = spki(composite)), soKey))
+        assertTrue("$rotation", (rotation as ApplyResult.Applied).rotated)
+        // The P-256 key signed the policy in force; the pin is the composite key.
+        assertEquals(PolicySignatureClass.CLASSICAL, store.classInForce())
+
+        val reopened = store()
+        assertEquals(2L, reopened.serialInForce())
+        assertEquals(PolicySignatureClass.CLASSICAL, reopened.classInForce())
+        assertEquals(ApplyResult.Refused(RefusalReason.BAD_ALG), reopened.applyNow(sign(payload(3), soKey)))
+        val next = reopened.applyNow(sign(payload(3), composite))
+        assertTrue("$next", next is ApplyResult.Applied)
+        assertEquals(PolicySignatureClass.HYBRID, reopened.classInForce())
+
+        val last = store()
+        assertEquals(3L, last.serialInForce())
+        assertEquals(PolicySignatureClass.HYBRID, last.classInForce())
+    }
+
+    @Test
+    fun `a policy in force that requires hybrid refuses an ES256 file and takes a composite one`() {
+        val composite = PolicyTestSigner.composite()
+        store().applyNow(sign(payload(1, extra = REQUIRES_HYBRID), soKey))
+        val before = file.readBytes()
+        sink.events.clear()
+
+        // The requirement is read from the stored file, so it holds after a restart.
+        val store = store()
+        assertEquals(ApplyResult.Refused(RefusalReason.BAD_ALG), store.applyNow(sign(payload(2), soKey)))
+        assertEquals(1L, store.serialInForce())
+        assertArrayEquals(before, file.readBytes())
+        assertEquals(listOf("refused reason=BAD_ALG source=USER_IMPORT serial=null"), sink.events)
+
+        val moved = store.applyNow(
+            sign(payload(2), composite), managedPin = pinOf(composite), offeredKey = spki(composite)
+        )
+        assertTrue("$moved", moved is ApplyResult.Applied)
+        assertEquals(PolicySignatureClass.HYBRID, store.classInForce())
+    }
+
+    @Test
+    fun `a file's own requirement does not count for itself and a later file can drop it`() {
+        val composite = PolicyTestSigner.composite()
+        val store = store()
+
+        val first = store.applyNow(sign(payload(1, next = spki(composite), extra = REQUIRES_HYBRID), soKey))
+        assertTrue("$first", (first as ApplyResult.Applied).rotated)
+        val second = store.applyNow(sign(payload(2, next = spki(nextKey)), composite))
+        assertTrue("$second", (second as ApplyResult.Applied).rotated)
+        // The policy in force names no class any more, and the pin is a P-256 key again.
+        val third = store.applyNow(sign(payload(3), nextKey))
+        assertTrue("$third", third is ApplyResult.Applied)
+    }
+
+    @Test
+    fun `the managed configuration alone requires hybrid, on a first import too`() {
+        val composite = PolicyTestSigner.composite()
+        val store = store { PolicySignatureClass.HYBRID }
+
+        assertEquals(ApplyResult.Refused(RefusalReason.BAD_ALG), store.applyNow(sign(payload(1), soKey)))
+        assertEquals(EffectivePolicy.None, store.effectivePolicy.value)
+        assertFalse(file.exists())
+        val first = store.applyNow(sign(payload(1), composite), offeredKey = spki(composite))
+        assertTrue("$first", first is ApplyResult.Applied)
+        val next = store.applyNow(sign(payload(2), composite), offeredKey = null)
+        assertTrue("$next", next is ApplyResult.Applied)
+    }
+
+    @Test
+    fun `the managed requirement is read for each file and not once`() {
+        var managed: PolicySignatureClass? = null
+        val store = store { managed }
+        assertTrue(store.applyNow(sign(payload(1), soKey)) is ApplyResult.Applied)
+
+        managed = PolicySignatureClass.HYBRID
+        assertEquals(ApplyResult.Refused(RefusalReason.BAD_ALG), store.applyNow(sign(payload(2), soKey)))
+        managed = null
+        assertTrue(store.applyNow(sign(payload(2), soKey)) is ApplyResult.Applied)
+    }
+
+    @Test
+    fun `the file in force stays unchanged when its own class is no longer accepted`() {
+        val signed = sign(payload(1, extra = REQUIRES_HYBRID), soKey)
+        store().applyNow(signed)
+        val before = file.readBytes()
+        sink.events.clear()
+
+        val requirements = listOf<() -> PolicySignatureClass?>(
+            { null }, { PolicySignatureClass.HYBRID }, { throw PolicyFormatException("x") }, { throw SecurityException() }
+        )
+        for (managed in requirements) assertEquals(ApplyResult.Unchanged, store(managed).applyNow(signed))
+        assertArrayEquals(before, file.readBytes())
+        assertEquals(emptyList<String>(), sink.events)
+    }
+
+    @Test
+    fun `a managed requirement that is unknown or cannot be read refuses every file`() {
+        val composite = PolicyTestSigner.composite()
+        store().applyNow(sign(payload(1, next = spki(composite), extra = REQUIRES_HYBRID), soKey))
+        val before = file.readBytes()
+        val unknown = store { throw PolicyFormatException("unknown class") }
+        val unreadable = store { throw SecurityException("no access") }
+
+        // Also when the policy in force already requires the class of the file.
+        for (bytes in listOf(sign(payload(2), composite), sign(payload(2), soKey))) {
+            assertEquals(ApplyResult.Refused(RefusalReason.BAD_FORMAT), unknown.applyNow(bytes))
+            assertEquals(ApplyResult.Refused(RefusalReason.STORE_UNREADABLE), unreadable.applyNow(bytes))
+        }
+        assertArrayEquals(before, file.readBytes())
+
+        // Nothing is remembered: the same file passes once the value can be read.
+        val later = store().applyNow(sign(payload(2), composite))
+        assertTrue("$later", later is ApplyResult.Applied)
+    }
+
+    @Test
+    fun `a file, a scanned code and a desktop push are held to the managed requirement they do not carry`() {
+        val composite = PolicyTestSigner.composite()
+        store().applyNow(sign(payload(1), soKey))
+        val audit = RecordingPolicyAudit()
+        val store = store { PolicySignatureClass.HYBRID }
+        val intake = PolicyIntake.of(store, audit)
+        val push = DesktopPushPolicySource(store, intake)
+        val es256 = sign(payload(2), soKey)
+
+        // A file and a scanned code are one route: a preview, then an import by the user.
+        val preview = runBlocking { intake.previewPolicy(PolicySourceKind.USER_IMPORT, es256) }
+        assertEquals(PolicyPreview.Refused(RefusalReason.BAD_ALG), preview)
+        val imported = runBlocking { intake.submitPolicy(PolicySourceKind.USER_IMPORT, PolicyDelivery(es256, null, null)) }
+        assertEquals(ApplyResult.Refused(RefusalReason.BAD_ALG), imported)
+        val pushed = runBlocking { push.applyPushedPolicy(es256, "00", spki(soKey)) }
+        assertEquals(PushResult.Refused(RefusalReason.BAD_ALG), pushed)
+        assertEquals(1L, store.serialInForce())
+
+        // With a composite key pinned the same routes pass.
+        store().applyNow(sign(payload(2, next = spki(composite)), soKey))
+        val byUser = runBlocking {
+            intake.submitPolicy(PolicySourceKind.USER_IMPORT, PolicyDelivery(sign(payload(3), composite), null, null))
+        }
+        assertTrue("$byUser", byUser is ApplyResult.Applied)
+        val byDesktop = runBlocking { push.applyPushedPolicy(sign(payload(4), composite), "00", null) }
+        assertEquals(PushResult.Applied(4, rotated = false), byDesktop)
+    }
+
+    @Test
+    fun `the app's store reads the requirement from the real managed configuration`() {
+        val context = ApplicationProvider.getApplicationContext<Application>()
+        val manager = shadowOf(context.getSystemService(Context.RESTRICTIONS_SERVICE) as RestrictionsManager)
+        fun managed(value: String?) = manager.setApplicationRestrictions(
+            Bundle().apply { value?.let { putString(ManagedConfigPolicySource.KEY_SIGNATURE_CLASS, it) } }
+        )
+        fun preview() = runBlocking {
+            EnterprisePolicyStoreHolder.get(context).previewPolicy(sign(payload(1), soKey), spki(soKey))
+        }
+        EnterprisePolicyStoreHolder.resetForTest()
+        try {
+            managed(null)
+            assertTrue(preview() is PolicyPreview.Accepted)
+            managed("hybrid")
+            assertEquals(PolicyPreview.Refused(RefusalReason.BAD_ALG), preview())
+            managed("classical")
+            assertEquals(PolicyPreview.Refused(RefusalReason.BAD_FORMAT), preview())
+            managed(" ")
+            assertTrue(preview() is PolicyPreview.Accepted)
+        } finally {
+            EnterprisePolicyStoreHolder.resetForTest()
+        }
+    }
+
+    @Test
+    fun `a record holds a pin of up to 4096 bytes`() {
+        val signed = sign(payload(3), soKey)
+        store().applyNow(signed)
+        val key = FakeAndroidKeyStore.keys.getValue(alias(1)) as SecretKey
+
+        for (size in listOf(1024, 1025, 4096)) {
+            file.writeBytes(sealed(key, 1, 3, record(3, ByteArray(size) { 1 }, signed)))
+            assertEquals("$size bytes", 3L, store().serialInForce())
+        }
+        file.writeBytes(sealed(key, 1, 3, record(3, ByteArray(4097) { 1 }, signed)))
+        assertEquals(EffectivePolicy.Unreadable, store().effectivePolicy.value)
+    }
+
+    @Test
+    fun `an apply writes the record in the same form, with no class in it`() {
+        val signed = sign(payload(3), soKey)
+        store().applyNow(signed)
+        val key = FakeAndroidKeyStore.keys.getValue(alias(1)) as SecretKey
+
+        assertArrayEquals(record(3, spki(soKey), signed), opened(key, file.readBytes()))
+    }
+
+    @Test
+    fun `a record that holds an envelope makes the store unreadable`() {
+        val signed = sign(payload(3), soKey)
+        store().applyNow(signed)
+        val key = FakeAndroidKeyStore.keys.getValue(alias(1)) as SecretKey
+        val envelope = PolicyTestSigner.envelope(payload(3), soKey)
+        file.writeBytes(sealed(key, 1, 3, record(3, spki(soKey), envelope)))
+        val before = file.readBytes()
+        sink.events.clear()
+
+        val reopened = store()
+
+        assertEquals(EffectivePolicy.Unreadable, reopened.effectivePolicy.value)
+        for (next in listOf(signed, sign(payload(4), soKey))) {
+            assertEquals(ApplyResult.Refused(RefusalReason.STORE_UNREADABLE), reopened.applyNow(next))
+        }
+        assertEquals(EffectivePolicy.Unreadable, reopened.effectivePolicy.value)
+        assertArrayEquals(before, file.readBytes())
+        assertEquals(List(2) { "refused reason=STORE_UNREADABLE source=USER_IMPORT serial=null" }, sink.events)
+    }
+
+    @Test
+    fun `a stored file whose signature does not verify still loads`() {
+        store().applyNow(sign(payload(3), soKey))
+        val key = FakeAndroidKeyStore.keys.getValue(alias(1)) as SecretKey
+        // The seal protects the record; the signature was checked when the policy came in.
+        val unverified = PolicyTestSigner.tampered(payload(5), signedPayload = payload(3), signer = soKey)
+
+        file.writeBytes(sealed(key, 1, 5, record(5, spki(soKey), unverified)))
+
+        assertEquals(5L, store().serialInForce())
+    }
+
     /** `MAGIC | serial | pin length | pin | envelope length | envelope | tail`, as the store encodes a record. */
     private fun record(serial: Long, pin: ByteArray, envelope: ByteArray, tail: ByteArray = ByteArray(0)): ByteArray {
         val out = ByteArrayOutputStream()
@@ -672,6 +1053,15 @@ class EnterprisePolicyStoreTest {
             data.write(tail)
         }
         return out.toByteArray()
+    }
+
+    /** The plaintext record in [sealed], a file the store wrote under [key]. */
+    private fun opened(key: SecretKey, sealed: ByteArray): ByteArray {
+        val headerBytes = 2 * Long.SIZE_BYTES
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, sealed, headerBytes, 12))
+        cipher.updateAAD(MAGIC + sealed.copyOf(headerBytes))
+        return cipher.doFinal(sealed, headerBytes + 12, sealed.size - headerBytes - 12)
     }
 
     /** [plain] sealed under [key] as the store seals a record of [generation] and [serial]. */
