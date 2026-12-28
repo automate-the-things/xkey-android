@@ -189,6 +189,7 @@ class VerifyUserPerConnectionTest {
             pairedDeviceRepository = repo,
             transportLabel = "TEST",
         )
+        connections.track(pairing)
         listener = ServerSocket(0, 1, InetAddress.getLoopbackAddress())
     }
 

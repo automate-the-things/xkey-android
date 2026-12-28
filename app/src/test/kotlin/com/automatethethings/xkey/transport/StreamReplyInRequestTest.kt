@@ -136,6 +136,7 @@ class StreamReplyInRequestTest {
             transportLabel = "TEST",
             transportMethods = listOf(methods),
         )
+        connections.track(pairing)
         listener = ServerSocket(0, 1, InetAddress.getLoopbackAddress())
     }
 

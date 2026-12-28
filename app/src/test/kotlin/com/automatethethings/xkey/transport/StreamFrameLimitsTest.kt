@@ -127,6 +127,7 @@ class StreamFrameLimitsTest {
             pairedDeviceRepository = repo,
             transportLabel = "TEST",
         )
+        connections.track(pairing)
         listener = ServerSocket(0, 4, InetAddress.getLoopbackAddress())
     }
 
