@@ -62,12 +62,13 @@ class KeyUsePermit @PublishedApi internal constructor(private val aliases: Set<S
  *
  * The PKCS#8 private key is sealed with a non-exportable Keystore
  * AES-256-GCM key of its own ([PqcWrapKeyring]) before it reaches the disk.
- * Deleting or replacing a key removes that Keystore key first, so a copy of
- * the old record put back, with any generation file, never opens again. The sealed plaintext binds the key to its alias and
- * parameter set, so a record copied under another alias, or holding another
- * record's sealed blob, is refused. The sealed plaintext also carries the
- * key's user-authentication policy, which [sign] enforces for every caller.
- * Every plaintext copy this class makes is zeroed after use; no key byte is
+ * Deleting or replacing a key removes its record and that Keystore key, so a
+ * copy of the old record put back, with any generation file, never opens
+ * again. The sealed plaintext binds the key to its alias and parameter set, so
+ * a record copied under another alias, or holding another record's sealed
+ * blob, is refused. The sealed plaintext also carries the key's
+ * user-authentication policy, which [sign] enforces for every caller. Every
+ * plaintext byte array this class makes is zeroed after use; no key byte is
  * logged.
  *
  * Signatures are pure ML-DSA (FIPS 204, empty context) over the message.

@@ -93,12 +93,10 @@ class MainActivityLoadFailureTest(private val read: String, private val place: I
         val controller = open(MainActivity::class.java)
         PLACES.forEach { awaitAt(controller, it, filled(it)) }
         failing = setOf(read)
-        val before = attemptsOf(read)
 
-        controller.pause().stop().start().resume()
-        await("the read is tried again and its failure is logged") {
-            attemptsOf(read) > before &&
-                ShadowLog.getLogs().any { "IllegalStateException" in it.msg.orEmpty() }
+        returnAndReadAgain(controller, read)
+        await("the failure is logged") {
+            ShadowLog.getLogs().any { "IllegalStateException" in it.msg.orEmpty() }
         }
         assertEquals(filled(place), shownAt(controller, place))
         awaitOthersFilled(controller)
@@ -112,7 +110,7 @@ class MainActivityLoadFailureTest(private val read: String, private val place: I
         awaitAt(controller, place, unavailable)
         failing = emptySet()
 
-        controller.pause().stop().start().resume()
+        returnAndReadAgain(controller, read)
 
         PLACES.forEach { awaitAt(controller, it, filled(it)) }
     }
