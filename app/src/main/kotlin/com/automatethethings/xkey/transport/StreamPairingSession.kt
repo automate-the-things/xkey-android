@@ -381,9 +381,8 @@ class StreamPairingSession(
          * before it closed settles its request (Codex 7380), so [response] is
          * left alone -- but the request the peer is waiting on, perhaps on a
          * prompt, is cancelled: nobody will read its answer. A drain that has
-         * not finished by
-         * [DRAIN_TIMEOUT_MS], such as one stuck behind a write the peer no
-         * longer reads, ends the connection.
+         * not finished by [DRAIN_TIMEOUT_MS], such as one stuck behind a write
+         * the peer no longer reads, ends the connection.
          */
         fun endInput() {
             inputEnded = true
