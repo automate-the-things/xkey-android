@@ -662,7 +662,11 @@ report() {
 	printf '%s\r\n' 'INSTRUMENTATION_STATUS: numtests=1' 'INSTRUMENTATION_STATUS_CODE: 1' "$@" \
 		'INSTRUMENTATION_CODE: -1' > "${REPORT}"
 }
-LINK_KEY='q83vASNFZ4mrze8BI0VniavN7wEjRWeJq83v+/NFZ4k='
+# A made-up key: 32 fixed bytes whose base64 holds a "+", a "/" and a "=".
+LINK_KEY="$({
+	printf '\xab\xcd\xef\x01\x23\x45\x67\x89%.0s' 1 2 3
+	printf '\xab\xcd\xef\xfb\xf3\x45\x67\x89'
+} | base64)"
 KEY_STATUS="INSTRUMENTATION_STATUS: linkPublicKey=${LINK_KEY}"
 report "${KEY_STATUS}" 'INSTRUMENTATION_STATUS_CODE: 2'
 chmod +x "${STUB}/gradlew" "${STUB}/adb"
