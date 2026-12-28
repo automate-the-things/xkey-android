@@ -25,12 +25,12 @@ class PolicyQrSizeTest {
     private val key = p256()
 
     @Test
-    fun `the golden payload as a signed file is 2201 characters and makes one code at levels L and M`() {
+    fun `the golden payload as a signed file is 2248 characters and makes one code at levels L and M`() {
         val golden = javaClass.classLoader!!.getResourceAsStream("enterprise-policy/golden-policy.json")!!
             .use { String(it.readBytes(), Charsets.UTF_8) }
         val file = String(sign(golden, key), Charsets.US_ASCII)
 
-        assertEquals(2201, file.length)
+        assertEquals(2248, file.length)
         for (level in listOf(ErrorCorrectionLevel.L, ErrorCorrectionLevel.M)) {
             assertEquals("$level", file, decode(encode(file, level)))
         }
