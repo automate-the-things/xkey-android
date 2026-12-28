@@ -1,6 +1,6 @@
 # Password vault architecture
 
-> **Status: REFERENCE** · Scope: the phone's password store, its vault lock and its sync · Last verified: 2026-12-27
+> **Status: REFERENCE** · Scope: the phone's password store, its vault lock and its sync · Last verified: 2026-12-28
 > As-built description of the phone's password store, the vault lock in front of it, the phone's own vault key, and the store's sync with the desktop.
 
 ## Summary
@@ -29,6 +29,10 @@ belongs to no desktop: see [the phone's own vault](#the-phones-own-vault). No
 screen, no wire method and no sync uses it yet, and no entry is encrypted under
 its key.
 
+`VaultCheck` can require the user's authentication on the phone before any vault
+opens: see [the second check](#the-second-check). No screen turns it on yet, so
+no vault asks for it.
+
 The store syncs with the desktop through `local.syncPasswords` and
 `remote.syncPasswords` (see [store-sync](../store-sync/architecture.md)), via
 `PasswordSync`, which checks the lock before it reads or writes anything. The
@@ -48,6 +52,9 @@ USB `Password*` methods are described in
 | `PasswordVaults` | same file | Every desktop's vault: `anyHasFactor`, for the paths without a session vault |
 | `PhoneVaultKeyring` | `app/src/main/kotlin/com/automatethethings/xkey/password/PhoneVaultKeyring.kt` | The data key of the phone's own vault: `create`, `open`, `recover`, `dataKey`, `close`, `isOpen`, `isRecoveryCodeConfirmed`, `confirmRecoveryCode`, `renewRecoveryCode`. No production code makes one yet |
 | `DeviceLockFollower` | `app/src/main/kotlin/com/automatethethings/xkey/password/DeviceLockFollower.kt` | Closes the phone's own vault when the device locks, also when it locks some time after the screen went off. No production code makes one yet |
+| `VaultCheck`, `VaultCheckPrompt`, `CheckedVaults` | `app/src/main/kotlin/com/automatethethings/xkey/password/VaultCheck.kt` | The second check: `mode`, `authorize`, `storing`, `change`. The caller gives the prompt. `PasswordVaults.checked` and `PhoneVaultKeyring.checked` are the vaults that a change rewraps. No production code makes one yet |
+| `VaultKeystore` | `app/src/main/kotlin/com/automatethethings/xkey/password/VaultKeystore.kt` | Finds and deletes the vaults' Keystore keys, and tells a key that is gone from one that is refused |
+| `VaultSettingsRepository`, `VaultCheckMode` | `app/src/main/kotlin/com/automatethethings/xkey/settings/VaultSettings.kt` | The kind of second check the user chose: off (the default), device credential or biometric. A change is written to the audit log. No screen shows it yet |
 | `VaultLockout` | `app/src/main/kotlin/com/automatethethings/xkey/password/VaultLockout.kt` | Runs one check of a credential or recovery code under the lockout: refuses it while locked out, counts it before it is checked, and takes the count back when it was no failure. Used by `PasswordVault` and `PhoneVaultKeyring` |
 | `VaultAttempts`, `VaultUnlockAttempts` | `app/src/main/kotlin/com/automatethethings/xkey/password/VaultAttempts.kt` | The failed-attempt counters, one file per vault, durable once written: the desktops' in `filesDir/password_vault_attempts/`, the phone's own in its vault's directory. A counter that cannot be read whole is an error, never zero |
 | `VaultFiles` | `app/src/main/kotlin/com/automatethethings/xkey/password/VaultFiles.kt` | File access shared by the counters and the keyring: replaces a file durably, creates directories durably, and reads JSON strictly (UTF-8, no repeated field name, no unknown escape, no missing element, and only whitespace after the value) |
@@ -165,7 +172,7 @@ The vault has a directory of its own, apart from the desktops' vaults:
 
 | Entry | Content |
 |-------|---------|
-| `dek` | One version byte (1), the 12-byte IV, and the data key under AES-256-GCM with its tag; associated data `xkey/password-vault/phone/v1` |
+| `dek` | One version byte (1), the 12-byte IV, and the data key under AES-256-GCM with its tag; associated data `xkey/password-vault/phone/v1`. Under the second check: one version byte (2), the 8-byte name of the layer's key, and all of the former under the layer |
 | `recovery/<subject>/` | The recovery record, in the form `VaultKeyring` gives a desktop vault's. The subject is the SHA-256 of `xkey/password-vault/phone/v1` in lower-case hex, the tenant is `xkey` |
 | `attempts/<subject>.json` | The counter of wrong recovery codes, a `VaultAttempts` |
 | `confirmed.json` | The id of the recovery record whose code the user confirmed |
@@ -228,6 +235,65 @@ desktop vault's.
 - **Lockout**: wrong codes count in the vault's own counter, through the same
   `VaultLockout` as a desktop vault's. A malformed code does not count. A
   recovery clears the counter once it is stored.
+
+## The second check
+
+With the second check on, a vault opens only after the user has confirmed on the
+phone, with the device credential or with a Class 3 biometric. The class is
+complete and tested, and **nothing in the app turns it on yet**: no screen
+offers the setting, no prompt exists, and the vaults of a USB session are made
+without it.
+
+The check is a property of keys, not a screen. While it is on, what opens a
+vault lies under one more layer:
+
+- the wrapped data key in each record of a desktop's vault that unlocks it; the
+  record's field `check_key` names the layer's key;
+- the phone vault's `dek` file, in its second version.
+
+The layer is AES-256-GCM under a key from HKDF-SHA256 of an X25519 agreement
+with a fresh key for each layer. It is bound to the vault and the factor, so it
+does not open anywhere else. Putting it on takes only the public key, so
+enrolling and rotating a factor in an open vault ask nobody. The private key is
+wrapped with RSA-OAEP under a Keystore key that needs the user's authentication
+for each use; before API 30 the device credential counts for five seconds
+instead. One key serves every vault, so no opening and no change asks twice. A
+recovery record never has the layer: its code is what opens a vault whose check
+key is gone.
+
+The state is `check.json` in a directory of its own. It alone says what is in
+force; the stored setting is the user's wish. A state that is damaged keeps the
+check on, and one of a later version refuses every opening.
+
+| Call | With the second check on |
+|------|--------------------------|
+| `unlock` | Asks once, after the lockout and only if a factor of the credential's type exists. A wrong credential is counted after it |
+| `recover`, of either kind of vault | Asks before the code is checked. If the check's key is gone it asks nobody and takes the code |
+| `PhoneVaultKeyring.open` | Asks unless the vault is open or its Keystore key is gone |
+| `enroll`, `rotate`, `removeFactor`, `status`, `create` | Ask nobody |
+
+A check that is cancelled, or not answered in 60 seconds, throws
+`UserCancelledException`, changes nothing and is no failed attempt.
+`PasswordStoreUnlock` answers it with `ErrorCodes.USER_CANCELLED` (-32001).
+
+`VaultCheck.change` turns the check on or off or changes its kind. Turning it on
+asks nobody; the other two ask once, in the mode that was in force. Turning it on
+or off rewrites every record and the phone vault's file. A change of kind wraps
+the layer's private key under a new Keystore key and leaves the layers as they
+are. No data key changes. A change that is cut short leaves the check on, and
+calling again finishes it; a record it did not reach needs the check all the
+same, and gets its layer at the next opening.
+
+The Keystore keys are `password_vault_check` and `password_vault_check_2`,
+internal aliases both. They take turns, so a new key never replaces the one the
+state still names. Android invalidates them when the screen lock is removed, and
+the biometric one also when a biometric is enrolled. The vaults then answer
+`VaultCheckGoneException` or `PhoneVaultKeyGoneException`, and open with their
+recovery codes. The first write after that makes a new layer key.
+
+After such a recovery, a desktop vault still lists the factors under the lost
+key, and they open nothing. `rotate` replaces one, also by the same credential.
+Enrolling the same key factor again is refused as enrolled already.
 
 ## The lock check
 
@@ -320,10 +386,13 @@ not per entry: see [store-sync](../store-sync/architecture.md).
 | `PhoneVaultNoScreenLockException` | The device has no screen lock; the phone's own vault is neither made nor opened |
 | `PhoneVaultDeviceLockedException` | The device is locked; the phone's own vault is closed |
 | `PhoneVaultExistsException` | `create` with a phone vault in place, also one that does not open |
-| `PhoneVaultKeyGoneException` | The Keystore key of the phone's own vault is gone for good; the recovery code opens the vault |
-| `PhoneVaultKeyRefusedException` | The Keystore refuses that key now, or makes none; trying later can succeed |
+| `PhoneVaultKeyGoneException` | The Keystore key of the phone's own vault, or of the second check, is gone for good; the recovery code opens the vault |
+| `PhoneVaultKeyRefusedException` | The Keystore refuses that key now, or makes none, or the second check cannot be made; trying later can succeed |
 | `PhoneVaultUnreadableException` | The file of the phone's own vault is missing, damaged or made with another key; never taken as "no vault" |
 | `PhoneVaultRecoveryNotNeededException` | `recover` on a phone vault that opens without its code |
+| `VaultCheckGoneException` | No factor of a desktop's vault opens any more, because the second check's key is gone; the recovery code opens the vault. Not counted |
+| `VaultCheckRefusedException` | The Keystore refuses the second check's key now, or the check's state cannot be read. Not counted. A factor that cannot be stored for this reason is an `IOException` |
+| `UserCancelledException` | The user cancelled the second check, or did not answer in time. Not counted |
 | `PhoneVaultNoCodeToConfirmException` | `confirmRecoveryCode` without a code returned before, or with one that was replaced since |
 | `PhoneVaultCodeConfirmedException` | `renewRecoveryCode` with a code the user has confirmed |
 
@@ -341,7 +410,11 @@ the store open.
 | `PhoneVaultKeyringTest` (`app/src/test/.../password/`) | The phone's own vault: its Keystore key and file, opening, closing, a locked device, a gone and a refused key, a damaged file, recovery, confirming and renewing the code, lockout, failed writes |
 | `DeviceLockFollowerTest` (`app/src/test/.../password/`) | Closing at screen off, a lock that comes later, a screen that turns on again, stopping |
 | `PhoneVaultKeyringInstrumentedTest` (`app/src/androidTest/.../password/`) | The phone's own vault with the real Keystore: the screen lock closes it, and the recovery code opens it once the screen lock is removed. For an emulator without a screen lock |
-| `KeystoreManagerPqcLifecycleTest` (`app/src/test/.../crypto/`) | The alias of the phone's own vault is never resolved or deleted as a user's key |
+| `VaultCheckTest` (`app/src/test/.../password/`) | The second check's Keystore key for each kind and Android version, its state, its layer, and changes that are cancelled, cut short or concurrent |
+| `CheckedPasswordVaultTest` (`app/src/test/.../password/`) | The desktops' vaults under the second check: unlocking, enrolling, recovering, changes of the setting, a lost check key |
+| `CheckedPhoneVaultTest` (`app/src/test/.../password/`) | The phone's own vault under the second check: the same, and a lock or a close during the check |
+| `VaultSettingsTest` (`app/src/test/.../settings/`) | The stored kind of second check and its audit entry |
+| `KeystoreManagerPqcLifecycleTest` (`app/src/test/.../crypto/`) | The aliases of the phone's own vault and of the second check are never resolved or deleted as a user's key |
 | `VaultAttemptsTest` (`app/src/test/.../password/`) | The persisted counter of each vault |
 | `ExistingInstallUpgradeTest` (`app/src/test/.../pin/`) | The start-up deletion keeps the PIN's settings and the vaults |
 | `StreamPairingSessionSealedTest` (`app/src/test/.../transport/`) | A confirmed desktop's key names the session's vault |
