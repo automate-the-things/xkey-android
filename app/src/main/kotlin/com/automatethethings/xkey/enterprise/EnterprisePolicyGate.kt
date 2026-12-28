@@ -40,9 +40,12 @@ import kotlinx.coroutines.withContext
  * `OPERATION_DENIED` answer, with the requesting peer, so a refusal there is
  * never recorded twice.
  *
- * A null field locks nothing. An [EffectivePolicy.Unreadable] store fails
- * closed: no key is created, nothing is exported, synced or backed up, and
- * only the private sharing policy may be set.
+ * A null field locks nothing, with one exception: a policy in which
+ * `phone_allow_unprompted_read` is absent does not allow a read of the phone's
+ * own vault without a prompt ([allowsUnpromptedRead]). An
+ * [EffectivePolicy.Unreadable] store fails closed: no key is created, nothing
+ * is exported, synced or backed up, that read is not allowed, and only the
+ * private sharing policy may be set.
  */
 class EnterprisePolicyGate(
     private val policy: Flow<EffectivePolicy>,
@@ -157,6 +160,19 @@ class EnterprisePolicyGate(
             EffectivePolicy.None -> false
             EffectivePolicy.Unreadable -> true
             is EffectivePolicy.Applied -> policy.policy.phone.phoneRequireStrongbox == true
+        }
+
+        /**
+         * True when [policy] lets the phone give a desktop an entry of the
+         * phone's own password vault without a prompt
+         * (`phone_allow_unprompted_read`). Without a policy the user decides,
+         * so it is allowed. Under a policy only the field `true` allows it:
+         * an absent field does not, and neither does an unreadable policy.
+         */
+        fun allowsUnpromptedRead(policy: EffectivePolicy): Boolean = when (policy) {
+            EffectivePolicy.None -> true
+            EffectivePolicy.Unreadable -> false
+            is EffectivePolicy.Applied -> policy.policy.phone.phoneAllowUnpromptedRead == true
         }
 
         fun keyCreationRefusal(
