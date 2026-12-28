@@ -1,5 +1,7 @@
 package com.automatethethings.xkey.policy
 
+import com.automatethethings.xkey.truststore.TestCertificates
+import java.security.cert.X509Certificate
 import java.time.Duration
 import java.time.Instant
 import java.util.Base64
@@ -227,6 +229,58 @@ class PolicyPayloadTest {
             readWith("vault_factor_rule" to "\"key_with_pin\"")
         }
         assertEquals("vault_factor_rule key_with_pin is not enforced by this version of the app", refused.message)
+    }
+
+    @Test
+    fun `a root that is no certificate of an authority, and a seventeenth root, are refused`() {
+        val key = "phone_vault_factor_roots"
+        val encoder = Base64.getUrlEncoder().withoutPadding()
+        fun list(entries: List<String>) = entries.joinToString(",", "[", "]") { "\"$it\"" }
+        fun roots(entries: List<String>) = readWith(key to list(entries)).phone.phoneVaultFactorRoots
+        fun assertEntriesRefused(reason: String, entries: List<String>) {
+            val refused = assertThrows(reason, PolicyFormatException::class.java) { roots(entries) }
+            assertEquals("$key $reason", refused.message)
+        }
+
+        val der = TestCertificates.der(TestCertificates.ROOT_CA_A_PEM)
+        val root = encoder.encodeToString(der)
+        val other = encoder.encodeToString(TestCertificates.der(TestCertificates.ROOT_CA_B_ANDROID_PEM))
+        assertEquals(
+            listOf(
+                TestCertificates.cert(TestCertificates.ROOT_CA_A_PEM),
+                TestCertificates.cert(TestCertificates.ROOT_CA_B_ANDROID_PEM),
+            ),
+            roots(listOf(root, other)),
+        )
+        assertNull(read(base).phone.phoneVaultFactorRoots)
+        assertNull(readWith(key to "null").phone.phoneVaultFactorRoots)
+        assertEquals(emptyList<X509Certificate>(), roots(emptyList()))
+
+        assertEquals(16, roots(List(16) { root })?.size)
+        assertEntriesRefused("has more than 16 entries", List(17) { root })
+        // The entries are counted before one is read.
+        assertEntriesRefused("has more than 16 entries", List(17) { "!" })
+
+        val leaf = encoder.encodeToString(TestCertificates.der(TestCertificates.LEAF_A_PEM))
+        assertEntriesRefused("entry is not the certificate of an authority", listOf(leaf))
+        assertEntriesRefused("entry is not the certificate of an authority", listOf(root, leaf))
+        val noCertificate = encoder.encodeToString(ByteArray(64) { it.toByte() })
+        assertEntriesRefused("entry is not an X.509 certificate", listOf(noCertificate))
+
+        // The DER at a length whose base64 needs padding, so the padded text differs.
+        val padded = Base64.getUrlEncoder().encodeToString(der + ByteArray(if (der.size % 3 == 0) 1 else 0))
+        assertTrue(padded.endsWith("="))
+        assertEntriesRefused("entry is not unpadded base64url", listOf(padded))
+        assertEntriesRefused("entry is not unpadded base64url", listOf(""))
+
+        val pem = encoder.encodeToString(TestCertificates.ROOT_CA_A_PEM.toByteArray(Charsets.US_ASCII))
+        assertEntriesRefused("entry is not the DER of one X.509 certificate", listOf(pem))
+        val trailing = encoder.encodeToString(der + 0)
+        assertEntriesRefused("entry is not the DER of one X.509 certificate", listOf(trailing))
+        val two = encoder.encodeToString(der + der)
+        assertEntriesRefused("entry is not the DER of one X.509 certificate", listOf(two))
+
+        for (bad in listOf("\"$root\"", "7", "[7]", "[null]", "{}")) assertRefusedWith(key to bad)
     }
 
     @Test
