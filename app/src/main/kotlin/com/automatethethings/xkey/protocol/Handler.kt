@@ -835,9 +835,9 @@ class RequestHandler private constructor(
      *
      * When the policy allows requests while locked
      * ([AppLockState.requestsAllowedWhileLocked]), the reads go on to their
-     * handlers and their own prompts, each one audited once no later gate
-     * refuses it; a backup stays refused. The seal gate runs first, so a
-     * sealed app refuses them all.
+     * handlers, each one audited once no later gate refuses it; a backup
+     * stays refused. The seal gate runs first, so a sealed app refuses them
+     * all.
      *
      * @return true when the request goes on only because the policy allows it
      *   while locked; the caller audits it after its last refusing check.
