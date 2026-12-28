@@ -28,7 +28,7 @@ class PolicyPayloadTest {
 
     private fun json(members: Map<String, String>): JsonObject {
         val text = members.entries.joinToString(",", "{", "}") { (k, v) -> "\"$k\":$v" }
-        return CanonicalJson.parse(text.toByteArray(Charsets.UTF_8)) as JsonObject
+        return StrictJson.parse(text.toByteArray(Charsets.UTF_8)) as JsonObject
     }
 
     private fun read(members: Map<String, String>): PolicyPayload = PolicyPayload.from(json(members))

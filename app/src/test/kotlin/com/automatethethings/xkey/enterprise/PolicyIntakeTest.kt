@@ -5,14 +5,16 @@ import com.automatethethings.xkey.enterprise.PolicyTestSigner.payload
 import com.automatethethings.xkey.enterprise.PolicyTestSigner.pinOf
 import com.automatethethings.xkey.enterprise.PolicyTestSigner.sign
 import com.automatethethings.xkey.enterprise.PolicyTestSigner.spki
-import com.automatethethings.xkey.policy.CanonicalJson
 import com.automatethethings.xkey.policy.JsonObject
+import com.automatethethings.xkey.policy.PolicyFile
 import com.automatethethings.xkey.policy.PolicyPayload
+import com.automatethethings.xkey.policy.StrictJson
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /** Every refusal a policy audit sink was told of, in order. */
@@ -56,7 +58,7 @@ class PolicyIntakeTest {
     private val store = RecordingStoreImport()
     private val intake = PolicyIntake(store.call, audit)
     private val soKey = p256()
-    private val envelope = sign(payload(3), soKey)
+    private val policyFile = sign(payload(3), soKey)
 
     private fun submit(bytes: ByteArray, kind: PolicySourceKind = PolicySourceKind.USER_IMPORT): ApplyResult =
         runBlocking { intake.submitPolicy(kind, PolicyDelivery(bytes)) }
@@ -69,21 +71,61 @@ class PolicyIntakeTest {
 
     @Test
     fun `the intake limit is the store's limit`() {
-        assertEquals(65536, PolicyIntake.MAX_ENVELOPE_BYTES)
+        assertEquals(65536, PolicyFile.MAX_BYTES)
     }
 
     @Test
-    fun `an envelope over the limit is refused and the store is never called`() {
-        val padded = String(envelope, Charsets.UTF_8).dropLast(1) +
-            " ".repeat(PolicyIntake.MAX_ENVELOPE_BYTES + 1 - envelope.size) + "}"
-        val bytes = padded.toByteArray(Charsets.UTF_8)
-        assertEquals(PolicyIntake.MAX_ENVELOPE_BYTES + 1, bytes.size)
-        assertRefusedBeforeStore(bytes, PolicySourceKind.MANAGED_CONFIGURATION)
+    fun `a file over the limit is refused and the store is never called`() {
+        // Four characters for each three bytes, so the sizes run past the limit.
+        val spaces = (PolicyFile.MAX_BYTES - policyFile.size) * 3 / 4
+        val (fits, over) = (-3..3).map { sign(payload(3) + " ".repeat(spaces + it), soKey) }
+            .partition { it.size <= PolicyFile.MAX_BYTES }
+        assertTrue(PolicyIntake.isPolicyFile(fits.last()))
+        assertTrue("only just over", over.first().size <= PolicyFile.MAX_BYTES + 2)
+        assertRefusedBeforeStore(over.first(), PolicySourceKind.MANAGED_CONFIGURATION)
+    }
+
+    @Test
+    fun `an envelope is refused BAD_FORMAT from every carrier, audited once, without the store`() {
+        var previews = 0
+        val envelope = PolicyTestSigner.envelope(payload(3), soKey)
+        for (kind in PolicySourceKind.entries) {
+            val audit = RecordingPolicyAudit()
+            val intake = PolicyIntake(store.call, audit, { _, _ ->
+                previews++
+                PolicyPreview.Refused(RefusalReason.NO_KEY)
+            })
+            val refused = listOf(Triple(RefusalReason.BAD_FORMAT, kind, null))
+
+            val result = runBlocking { intake.submitPolicy(kind, PolicyDelivery(envelope, pinOf(soKey), spki(soKey))) }
+
+            assertEquals(ApplyResult.Refused(RefusalReason.BAD_FORMAT), result)
+            assertEquals(refused, audit.refusals)
+
+            audit.refusals.clear()
+            val preview = runBlocking { intake.previewPolicy(kind, envelope) }
+
+            assertEquals(PolicyPreview.Refused(RefusalReason.BAD_FORMAT), preview)
+            assertEquals(refused, audit.refusals)
+        }
+        assertEquals(0, store.calls.size)
+        assertEquals(0, previews)
+    }
+
+    @Test
+    fun `a policy file's line break reaches the store and other white space is refused here`() {
+        val withLineBreak = policyFile + "\n".toByteArray()
+
+        submit(withLineBreak)
+
+        assertArrayEquals(withLineBreak, store.calls.single().bytes)
+        store.calls.clear()
+        assertRefusedBeforeStore(" ".toByteArray() + policyFile)
     }
 
     @Test
     fun `bytes that are not UTF-8 are refused`() {
-        val bytes = envelope.copyOf().also { it[it.size / 2] = 0xC3.toByte(); it[it.size / 2 + 1] = 0x28 }
+        val bytes = policyFile.copyOf().also { it[it.size / 2] = 0xC3.toByte(); it[it.size / 2 + 1] = 0x28 }
         assertRefusedBeforeStore(bytes)
     }
 
@@ -104,15 +146,20 @@ class PolicyIntakeTest {
     }
 
     @Test
-    fun `a well-formed envelope reaches the store byte for byte with its kind, pin and key`() {
+    fun `a file missing its signature segment is refused`() {
+        assertRefusedBeforeStore(String(policyFile, Charsets.US_ASCII).substringBeforeLast('.').toByteArray())
+    }
+
+    @Test
+    fun `a well-formed policy file reaches the store byte for byte with its kind, pin and key`() {
         val pin = pinOf(soKey)
         val key = spki(soKey)
         val result = runBlocking {
-            intake.submitPolicy(PolicySourceKind.MANAGED_CONFIGURATION, PolicyDelivery(envelope, pin, key))
+            intake.submitPolicy(PolicySourceKind.MANAGED_CONFIGURATION, PolicyDelivery(policyFile, pin, key))
         }
         assertSame(ApplyResult.Unchanged, result)
         val call = store.calls.single()
-        assertArrayEquals(envelope, call.bytes)
+        assertArrayEquals(policyFile, call.bytes)
         assertEquals(PolicySourceKind.MANAGED_CONFIGURATION, call.kind)
         assertArrayEquals(pin, call.pin)
         assertArrayEquals(key, call.key)
@@ -121,14 +168,14 @@ class PolicyIntakeTest {
 
     @Test
     fun `a delivery with no pin and no key reaches the store with neither`() {
-        submit(envelope)
+        submit(policyFile)
         assertNull(store.calls.single().pin)
         assertNull(store.calls.single().key)
     }
 
     @Test
     fun `the store's results come back unchanged`() {
-        val policy = PolicyPayload.from(CanonicalJson.parse(payload(3).toByteArray(Charsets.UTF_8)) as JsonObject)
+        val policy = PolicyPayload.from(StrictJson.parse(payload(3).toByteArray(Charsets.UTF_8)) as JsonObject)
         val results = listOf(
             ApplyResult.Refused(RefusalReason.LOW_SERIAL),
             ApplyResult.Applied(policy, rotated = false),
@@ -136,7 +183,7 @@ class PolicyIntakeTest {
         )
         for (expected in results) {
             store.result = expected
-            assertSame(expected, submit(envelope))
+            assertSame(expected, submit(policyFile))
         }
         assertEquals(3, store.calls.size)
         assertEquals(emptyList<Any>(), audit.refusals)
