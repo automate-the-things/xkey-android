@@ -133,6 +133,12 @@ data class PhonePolicy(
     val phoneAllowRequestsWhileLocked: Boolean? = null,
     /** Unlike the other fields, one that is not set does not allow: only true does. */
     val phoneAllowUnpromptedRead: Boolean? = null,
+    /**
+     * `vault_factor_rule`: which factors may open a desktop's vault,
+     * [VAULT_FACTOR_ANY] or [VAULT_FACTOR_KEY_WITH_PIN]. [from] refuses the
+     * second until the phone enforces it.
+     */
+    val vaultFactorRule: String? = null,
     /** Every `lock_*` key of the payload with its value; a key absent here is not set. */
     val locks: Map<String, Boolean> = emptyMap(),
 ) {
@@ -142,6 +148,12 @@ data class PhonePolicy(
     companion object {
         const val LOCK_PREFIX = "lock_"
         const val LOCK_PHONE_TRANSPORT_POLICY = "lock_phone_transport_policy"
+
+        /** The `vault_factor_rule` that lets every kind of factor open a vault. */
+        const val VAULT_FACTOR_ANY = "any"
+
+        /** The `vault_factor_rule` that lets only a key used with its PIN open a vault. */
+        const val VAULT_FACTOR_KEY_WITH_PIN = "key_with_pin"
         private const val ON_REBOOT = "on_reboot"
         private val BOOT_KEY = Regex("[0-9a-fA-F]{64}")
 
@@ -211,6 +223,7 @@ data class PhonePolicy(
             phoneLockOnScreenOff = fields.boolean("phone_lock_on_screen_off"),
             phoneAllowRequestsWhileLocked = fields.boolean("phone_allow_requests_while_locked"),
             phoneAllowUnpromptedRead = fields.boolean("phone_allow_unprompted_read"),
+            vaultFactorRule = vaultFactorRule(fields),
             locks = fields.locks(),
         )
 
@@ -219,6 +232,17 @@ data class PhonePolicy(
                 throw PolicyFormatException("phone_trusted_boot_keys entry is not 64 hex characters")
             }
             return text.lowercase(Locale.ROOT)
+        }
+
+        /** A rule the phone does not enforce must not pass as applied, so `key_with_pin` is refused. */
+        private fun vaultFactorRule(fields: PayloadFields): String? {
+            val key = "vault_factor_rule"
+            return when (val text = fields.string(key)) {
+                null, VAULT_FACTOR_ANY -> text
+                VAULT_FACTOR_KEY_WITH_PIN ->
+                    throw PolicyFormatException("$key $text is not enforced by this version of the app")
+                else -> throw PolicyFormatException("$key is not $VAULT_FACTOR_ANY or $VAULT_FACTOR_KEY_WITH_PIN")
+            }
         }
 
         private fun sealTimeout(fields: PayloadFields): SealTimeout? {
