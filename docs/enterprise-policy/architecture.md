@@ -197,6 +197,7 @@ or operation throws `PolicyLockedException` and is audited; over the wire it is
 | Audit | `user_can_view_audit_log` | `false` hides the audit log |
 | Verified boot | `phone_trusted_boot_keys` | See below |
 | App lock | `phone_max_idle_timeout`, `phone_seal_timeout`, `phone_lock_on_screen_off`, `phone_allow_requests_while_locked` | See [app-lock](../app-lock/architecture.md) (L4) |
+| Reads without a prompt | `phone_allow_unprompted_read` (boolean) | Whether the phone may give a paired desktop an entry of the phone's own password vault without a prompt. Only `true` allows it: an absent field, `null` and `false` do not, and neither does a policy that cannot be read. Without a policy the user decides. The app has no such read yet, so the field is read and type-checked and changes nothing today. The reads of a desktop's own password store over USB are not part of it |
 
 ### Trusted verified-boot keys
 
@@ -339,7 +340,7 @@ procedure and the results table for U2 are in
 | `PolicyImportActivity`, `EnterprisePolicySection.kt` | The user import carrier: preview and confirmation, and the Settings card |
 | `DesktopPushPolicySource` | The desktop push carrier; implements `PolicySource` and records the pushing desktop in the audit entry |
 | Settings enforcement | Each settings repository reads the effective policy and refuses writes to a locked field |
-| `EnterprisePolicyGate` | The locks on key creation, sharing, export, store sync and desktop backup |
+| `EnterprisePolicyGate` | The locks on key creation, sharing, export, store sync and desktop backup, and the answer whether a read of the phone's own vault without a prompt is allowed (`allowsUnpromptedRead`), which nothing asks yet |
 | `BootStateGate` | The trusted verified-boot keys |
 | Audit events | Apply, refuse, rotate and pin replacement events |
 

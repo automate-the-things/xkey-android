@@ -50,7 +50,7 @@ same name prompt and the same insert (`insertContact`), which also records a
 file's bytes go to `ContactKeyParser`. Source `file`.
 
 **Scan QR Code.** Asks for the camera permission, then opens a camera preview
-in a dialog (`QrCodeScannerHelper`: CameraX with ML Kit). The decoded text is
+in a dialog (`QrCodeScannerHelper`: CameraX with ZXing). The decoded text is
 handled by `ContactImportCandidate.fromScannedPayload`. Text starting with `{`
 is read as an xKey contact envelope; anything else is read as PEM. A payload
 with no usable key shows `contact_qr_invalid`. Source `qr`.
