@@ -66,6 +66,16 @@ stored certificates. Rows in the `certificates` table stay.
   described in
   [trusted computing enrollment](../trusted-computing-enrollment/architecture.md).
 
+Both screens show the class of a certificate's signature algorithm:
+"Classical", "Hybrid", or "Unknown" when the app does not know the algorithm.
+The detail screen shows it in the "Class" line under the signature algorithm.
+Certificate management shows the class of the root certificate on its summary
+card and in the issue dialog, and nothing while there is no CA. The class comes
+from the certificate's signature algorithm OID, which `FormatAlgorithms`
+(`crypto/FormatAlgorithms.kt`) maps to a name of the cryptographic agility
+contract of go-xkms. ECDSA with SHA-256, SHA-384 and SHA-512 is mapped today,
+so every certificate this CA issues is shown as "Classical".
+
 Every issuance path (`issueCertificate`, `issueIDevIDCertificate`, `signCSR`,
 `issueCertificateWithProfile`) goes through `issueForPublicKey`.
 

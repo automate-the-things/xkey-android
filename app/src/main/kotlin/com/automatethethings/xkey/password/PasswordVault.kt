@@ -15,7 +15,6 @@
 package com.automatethethings.xkey.password
 
 import com.automatethethings.xkey.pin.LockoutClock
-import com.automatethethings.xkey.pin.LockoutState
 import com.automatethethings.xkey.pin.PinHasher
 import com.automatethethings.xkey.pin.PinLockout
 import com.automatethethings.xkey.settings.PinSettingsRepository
@@ -278,9 +277,9 @@ class PasswordVaults internal constructor(
  * A credential or code passed in stays the caller's to zero.
  */
 class PasswordVault internal constructor(
-    private val attempts: VaultAttempts,
-    private val limits: suspend () -> VaultUnlockLimits,
-    private val clock: LockoutClock,
+    attempts: VaultAttempts,
+    limits: suspend () -> VaultUnlockLimits,
+    clock: LockoutClock,
     private val keyring: (subject: String) -> VaultKeyring
 ) {
     /** The vault kept under the app's [filesDir], held to the PIN lockout of [settings]. */
@@ -301,6 +300,8 @@ class PasswordVault internal constructor(
 
     @Volatile
     private var owner: Owner? = null
+
+    private val lockout = VaultLockout(attempts, limits, clock)
 
     private val dekMonitor = Any()
 
@@ -394,7 +395,7 @@ class PasswordVault internal constructor(
         withOpenDek(records) { dek ->
             requireNewKey(fingerprint, records)
             val factor = owner.keyring.wrap(dek, credential)
-            exchange(owner.keyring, added = listOf(factor))
+            owner.keyring.exchange(added = listOf(factor))
             VaultEnrollment(VaultFactorInfo(factor), recoveryCode = null)
         }
     }
@@ -410,9 +411,9 @@ class PasswordVault internal constructor(
             return withNewRecoveryCode(keyring, newDek) { recovery ->
                 val factor = keyring.wrap(newDek, credential)
                 withContext(NonCancellable) {
-                    exchange(keyring, added = listOf(recovery, factor))
+                    keyring.exchange(added = listOf(recovery, factor))
                     open(newDek)
-                    removeUnneeded(keyring, abandoned)
+                    keyring.removeUnneeded(abandoned)
                 }
                 factor
             }
@@ -445,7 +446,7 @@ class PasswordVault internal constructor(
             }
             requireNewKey(fingerprint, records - old)
             val factor = owner.keyring.wrap(dek, credential)
-            exchange(owner.keyring, added = listOf(factor), replaced = old)
+            owner.keyring.exchange(added = listOf(factor), replaced = old)
             VaultFactorInfo(factor)
         }
     }
@@ -468,7 +469,7 @@ class PasswordVault internal constructor(
             withOpenDek(records) {
                 val factor = unlockFactor(id, records)
                 if (records.count { it.unlocks } == 1) throw VaultLastFactorException()
-                exchange(owner.keyring, added = emptyList(), replaced = factor)
+                owner.keyring.exchange(added = emptyList(), replaced = factor)
             }
         }
     }
@@ -522,8 +523,8 @@ class PasswordVault internal constructor(
         if (records.none { it.unlocks }) throw VaultNotInitializedException()
         val recoveries = records.filterNot { it.unlocks }
         var used: VaultFactorRecord? = null
-        return attempt(
-            owner,
+        return lockout.attempt(
+            owner.subject,
             evaluate = {
                 firstOpened(recoveries) { record ->
                     owner.keyring.unwrapRecovery(record, secret).also { used = record }
@@ -534,9 +535,9 @@ class PasswordVault internal constructor(
                 withNewRecoveryCode(owner.keyring, dek) { recovery ->
                     val factor = owner.keyring.wrap(dek, credential)
                     withContext(NonCancellable) {
-                        exchange(owner.keyring, added = listOf(factor, recovery), replaced = used)
+                        owner.keyring.exchange(added = listOf(factor, recovery), replaced = used)
                         open(dek)
-                        removeUnneeded(owner.keyring, recoveries.filterNot { it.id == used?.id })
+                        owner.keyring.removeUnneeded(recoveries.filterNot { it.id == used?.id })
                         try {
                             clear()
                         } catch (e: IOException) {
@@ -565,8 +566,8 @@ class PasswordVault internal constructor(
      */
     suspend fun unlock(credential: PasswordVaultCredential) = serialised { owner ->
         requireUnlockBody(credential)
-        attempt(
-            owner,
+        lockout.attempt(
+            owner.subject,
             evaluate = {
                 val factors = owner.keyring.list().filter { it.unlocks }
                 if (factors.isEmpty()) throw VaultNotInitializedException()
@@ -675,160 +676,6 @@ class PasswordVault internal constructor(
         }
     }
 
-    /**
-     * Stores [added] in their order, then removes [replaced] durably. Runs to
-     * its end once begun. A failure puts [replaced] back and takes back what
-     * was added, last first, so that the vault is as before. If [replaced]
-     * cannot be put back, what was added stays, so that the vault still opens.
-     */
-    private suspend fun exchange(
-        keyring: VaultKeyring,
-        added: List<VaultFactorRecord>,
-        replaced: VaultFactorRecord? = null
-    ) = withContext(NonCancellable) {
-        val begun = ArrayDeque<VaultFactorRecord>()
-        try {
-            for (record in added) {
-                begun.addFirst(record)
-                keyring.put(record)
-            }
-        } catch (e: IOException) {
-            takeBack(keyring, begun, e)
-            throw e
-        }
-        if (replaced == null) return@withContext
-        try {
-            removeDurably(keyring, replaced.id)
-        } catch (e: IOException) {
-            try {
-                keyring.put(replaced)
-            } catch (restoring: IOException) {
-                throw IOException("the replaced factor could be neither removed durably nor put back", e)
-                    .apply { addSuppressed(restoring) }
-            }
-            takeBack(keyring, begun, e)
-            throw e
-        }
-    }
-
-    /** Removes [records] until one cannot be removed: a factor that stays keeps the recovery record stored before it. */
-    private suspend fun takeBack(keyring: VaultKeyring, records: Iterable<VaultFactorRecord>, cause: IOException) {
-        try {
-            for (record in records) removeDurably(keyring, record.id)
-        } catch (e: IOException) {
-            cause.addSuppressed(e)
-        }
-    }
-
-    /**
-     * Removes the record [id], and returns only when the removal is synced: one
-     * that is not could be undone by a restart, and the credential would open
-     * the vault again. A failure is tried again, [REMOVAL_TRIES] times in all.
-     */
-    private suspend fun removeDurably(keyring: VaultKeyring, id: String) {
-        for (failed in 1 until REMOVAL_TRIES) {
-            try {
-                keyring.remove(id)
-                return
-            } catch (e: IOException) {
-                continue
-            }
-        }
-        keyring.remove(id)
-    }
-
-    /**
-     * Removes recovery [records] whose code nobody was told. One that cannot be
-     * removed is harmless, and the call that made a new code must not fail for it.
-     */
-    private suspend fun removeUnneeded(keyring: VaultKeyring, records: List<VaultFactorRecord>) {
-        for (record in records) {
-            try {
-                keyring.remove(record.id)
-            } catch (e: IOException) {
-                continue
-            }
-        }
-    }
-
-    /**
-     * Holds [evaluate] to the lockout: refuses without running it while the
-     * vault is locked out, and takes a null for a wrong credential. The data
-     * key it returns goes to [accepted], with the call that clears the counter,
-     * and is zeroed afterwards.
-     *
-     * The attempt is on disk as a failed one before [evaluate] runs, so that no
-     * credential is tried that is not counted. A wrong one leaves it so. When
-     * anything else ends the attempt before the counter is cleared, a
-     * cancellation included, the counter from before the call is written back;
-     * if it cannot be, the failed attempt stands. It stands also when the
-     * process dies in between: that costs the user one attempt.
-     */
-    private suspend fun <T> attempt(
-        owner: Owner,
-        evaluate: suspend () -> ByteArray?,
-        accepted: suspend (dek: ByteArray, clear: suspend () -> Unit) -> T
-    ): T {
-        val counter = attempts.read(owner.subject)
-        val limits = limits()
-        val policy = PinLockout.Policy(
-            maxAttempts = limits.maxAttempts,
-            lockoutDurationSeconds = limits.lockoutDurationSeconds,
-            backoff = limits.backoffEnabled,
-            // A permanent block would lose the vault's contents for good:
-            // no other credential can reset it.
-            permanentBlock = false
-        )
-        val state = PinLockout.fromStored(
-            failedAttempts = counter.failedAttempts,
-            remainingMs = counter.remainingMs,
-            anchorElapsedMs = counter.anchorElapsedMs,
-            anchorBootId = counter.anchorBootId,
-            legacyLockedUntil = counter.lockedUntil,
-            wallNow = clock.currentTimeMillis()
-        )
-        if (PinLockout.isLocked(state, policy, clock)) {
-            val reanchored = PinLockout.reanchor(state, clock)
-            if (reanchored != state) attempts.write(owner.subject, counterOf(reanchored, policy))
-            throw VaultUnlockLockedOutException()
-        }
-        var opened: ByteArray? = null
-        var settled = false
-        try {
-            attempts.write(owner.subject, counterOf(PinLockout.recordFailure(state, policy, clock), policy))
-            opened = evaluate()
-            if (opened == null) {
-                settled = true
-                throw VaultCredentialRejectedException()
-            }
-            return accepted(opened) {
-                attempts.write(owner.subject, VaultUnlockAttempts())
-                settled = true
-            }
-        } finally {
-            opened?.fill(0)
-            if (!settled) putBack(owner, counter)
-        }
-    }
-
-    /** Writes [counter] again. If that fails, the attempt stays counted, and the caller's own failure is the one to throw. */
-    private suspend fun putBack(owner: Owner, counter: VaultUnlockAttempts) = withContext(NonCancellable) {
-        try {
-            attempts.write(owner.subject, counter)
-        } catch (e: IOException) {
-            Unit
-        }
-    }
-
-    /** The persisted counter of [state], with its informational wall-clock deadline. */
-    private fun counterOf(state: LockoutState, policy: PinLockout.Policy) = VaultUnlockAttempts(
-        failedAttempts = state.failedAttempts,
-        lockedUntil = PinLockout.displayDeadline(state, policy, clock),
-        remainingMs = state.remainingMs,
-        anchorElapsedMs = state.anchorElapsedMs,
-        anchorBootId = state.anchorBootId
-    )
-
     /** The data key from the first of [records] that [unwrap] opens; null if it opens none. */
     private suspend fun firstOpened(
         records: List<VaultFactorRecord>,
@@ -917,9 +764,6 @@ class PasswordVault internal constructor(
         const val TENANT = "xkey"
 
         private const val STATIC_KEY_SIZE = 32
-
-        /** How often the removal of a record is tried before the call fails. */
-        private const val REMOVAL_TRIES = 3
 
         /** The subject of the desktop with the Noise static key [peerStaticKey]: the key's SHA-256, in lower-case hex. */
         internal fun subjectOf(peerStaticKey: ByteArray): String {
