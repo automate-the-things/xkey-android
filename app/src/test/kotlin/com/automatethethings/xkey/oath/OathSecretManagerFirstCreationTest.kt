@@ -149,12 +149,22 @@ class OathSecretManagerFirstCreationTest {
         assertEquals("no key is generated while one is stored", 0, generations.get())
     }
 
+    /**
+     * Every other file goes through the shared cipher, whose lock keeps two
+     * callers from making one key twice. The phone vault makes its own key
+     * because that one needs an unlocked device, which the shared cipher's
+     * keys do not. It does so only under a lock of its own for the whole
+     * process: PhoneVaultKeyringTest has two instances create at once.
+     */
     @Test
-    fun `only the shared locked cipher and user key generation make secret keys`() {
+    fun `only the shared locked cipher, user key generation and the locked phone vault make secret keys`() {
         val root = File("src/main/kotlin/com/automatethethings/xkey")
         val makers = root.walk()
             .filter { it.extension == "kt" && it.readText().contains("KeyGenerator.getInstance") }
             .map { it.relativeTo(root).path }.sorted().toList()
-        assertEquals(listOf("crypto/KeystoreAeadCipher.kt", "crypto/KeystoreManager.kt"), makers)
+        assertEquals(
+            listOf("crypto/KeystoreAeadCipher.kt", "crypto/KeystoreManager.kt", "password/PhoneVaultKeyring.kt"),
+            makers
+        )
     }
 }
