@@ -289,7 +289,7 @@ class HandlerErrorTextTest {
         emptySoftwareStore()
         every { anyConstructed<SoftwareKeyStore>().put(any()) } throws FAULT
 
-        val answer = shareSymmetric(wrappedKey = "AAECAwQFBgcICQoLDA0ODw==")
+        val answer = shareSymmetric(wrappedKey = Base64.getEncoder().encodeToString(ByteArray(16) { it.toByte() }))
 
         assertFixedAnswer(ErrorCodes.INTERNAL_ERROR, "shareSymmetric failed", answer)
         assertCauseLogged()
