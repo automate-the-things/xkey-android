@@ -37,6 +37,8 @@ class PairedDeviceCheckGuardTest {
         val KEY = "0a".repeat(32)
         val OTHER = "0b".repeat(32)
         const val AT = 1_700_000_100_000L
+        const val REJECTED_AT = 1_700_000_200_000L
+        const val REASON = "quote omits PCRs [4]"
     }
 
     private val paired = PairedDeviceRepository(InMemorySharedPreferences()).apply {
@@ -71,13 +73,64 @@ class PairedDeviceCheckGuardTest {
     }
 
     @Test
-    fun `clearing removes the check and nothing else`() {
-        val before = paired.getDevice(KEY)
+    fun `a rejected check takes the place of the recorded one and nothing else changes`() {
+        val before = paired.getDevice(KEY)!!
         paired.updateDeviceAttestation(KEY, pairing(), AT)
 
-        assertTrue(paired.clearDeviceAttestation(KEY, pairing()))
+        assertTrue(paired.clearDeviceAttestation(KEY, pairing(), REASON, REJECTED_AT))
 
-        assertEquals(before, paired.getDevice(KEY))
+        assertEquals(
+            before.copy(lastRejectedCheckTime = REJECTED_AT, lastRejectedCheckReason = REASON),
+            paired.getDevice(KEY)
+        )
+    }
+
+    @Test
+    fun `the stored reason of a rejected check has a limited length`() {
+        val limit = PairedDeviceData.REJECTED_REASON_LIMIT
+
+        paired.clearDeviceAttestation(KEY, pairing(), "x".repeat(limit) + "the rest", REJECTED_AT)
+
+        assertEquals("x".repeat(limit), paired.getDevice(KEY)!!.lastRejectedCheckReason)
+    }
+
+    private fun assertNoRejection() {
+        val stored = paired.getDevice(KEY)!!
+        assertFalse(stored.hasRejectedCheck)
+        assertNull(stored.lastRejectedCheckReason)
+        assertEquals(AT, stored.lastAttestationTime)
+    }
+
+    @Test
+    fun `a later verified check ends a rejection`() {
+        paired.clearDeviceAttestation(KEY, pairing(), REASON, REJECTED_AT)
+        assertTrue(paired.getDevice(KEY)!!.hasRejectedCheck)
+
+        paired.updateDeviceAttestation(KEY, pairing(), AT)
+
+        assertNoRejection()
+    }
+
+    /** Only the ceremony's own verified quote ends it, not a certificate alone. */
+    @Test
+    fun `a later ceremony ends a rejection`() {
+        fun storeCertificate(quoteVerifiedAt: Long?) = paired.updateDeviceIDevID(
+            publicKeyHex = KEY,
+            certificateDER = byteArrayOf(0x30, 0x00),
+            certificateChain = null,
+            trustLevel = "external-ca",
+            subjectDN = "CN=desk",
+            notAfter = AT,
+            quoteVerifiedAt = quoteVerifiedAt
+        )
+        paired.clearDeviceAttestation(KEY, pairing(), REASON, REJECTED_AT)
+
+        storeCertificate(quoteVerifiedAt = null)
+        assertEquals(REASON, paired.getDevice(KEY)!!.lastRejectedCheckReason)
+        assertTrue(paired.getDevice(KEY)!!.hasRejectedCheck)
+
+        storeCertificate(quoteVerifiedAt = AT)
+        assertNoRejection()
     }
 
     @Test
@@ -96,9 +149,9 @@ class PairedDeviceCheckGuardTest {
         pairAgain()
         paired.updateDeviceAttestation(KEY, pairing(), AT)
 
-        assertFalse(paired.clearDeviceAttestation(KEY, earlier))
+        assertFalse(paired.clearDeviceAttestation(KEY, earlier, REASON))
 
-        assertEquals(AT, paired.getDevice(KEY)!!.lastAttestationTime)
+        assertNoRejection()
     }
 
     @Test
@@ -107,7 +160,7 @@ class PairedDeviceCheckGuardTest {
         paired.removeDevice(KEY)
 
         assertFalse(paired.updateDeviceAttestation(KEY, earlier, AT))
-        assertFalse(paired.clearDeviceAttestation(KEY, earlier))
+        assertFalse(paired.clearDeviceAttestation(KEY, earlier, REASON))
 
         assertNull(paired.getDevice(KEY))
     }

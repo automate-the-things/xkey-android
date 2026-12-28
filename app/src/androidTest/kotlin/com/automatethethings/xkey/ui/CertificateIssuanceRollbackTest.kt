@@ -34,6 +34,7 @@ import com.automatethethings.xkey.ca.AndroidCA
 import com.automatethethings.xkey.ca.CASubject
 import com.automatethethings.xkey.ca.CaTestSupport
 import com.automatethethings.xkey.ca.CertificateDao
+import com.automatethethings.xkey.ca.commonNameOf
 import com.automatethethings.xkey.storage.XKeyDatabase
 import com.automatethethings.xkey.storage.dao.KeyDao
 import kotlinx.coroutines.runBlocking
@@ -56,10 +57,10 @@ import java.security.KeyStore
  * — so a failed issuance used to leave a Keystore alias and a key row behind
  * with no certificate referencing them and nothing to notice.
  *
- * The failure this suite provokes is an ordinary user mistake: a comma inside
- * the common name. The dialog joins the subject's RDNs with commas, so
- * `X500Name` sees a second RDN with no `=` in it and refuses the whole string —
- * after the key exists, and before the CSR is built.
+ * The failure this suite provokes is an ordinary user mistake: a common name of
+ * 65 characters. `subjectName` refuses more than 64 (RFC 5280 ub-common-name),
+ * after the key exists and before the CSR is built. A comma in the common name
+ * is no failure: it is part of the name, and one test here issues it.
  *
  * ## Shared state
  *
@@ -121,7 +122,7 @@ class CertificateIssuanceRollbackTest {
     fun anIssuanceThatFailsAfterKeyGeneration_leavesNoKeyBehind() {
         val scenario = launch()
 
-        issue(scenario, commonName = "Rollback, Fail $runId")
+        issue(scenario, commonName = tooLong("Rollback Fail $runId"))
 
         assertIssuanceFailed(scenario)
         awaitCondition(
@@ -140,7 +141,7 @@ class CertificateIssuanceRollbackTest {
     fun anIssuanceThatFails_storesNoCertificate() {
         val scenario = launch()
 
-        issue(scenario, commonName = "Rollback, None $runId")
+        issue(scenario, commonName = tooLong("Rollback None $runId"))
 
         assertIssuanceFailed(scenario)
         assertEquals(
@@ -189,9 +190,31 @@ class CertificateIssuanceRollbackTest {
         scenario.close()
     }
 
+    /** A comma is part of the common name, never the start of another attribute. */
+    @Test
+    fun aCommonNameWithAComma_isIssuedAsTyped() {
+        val scenario = launch()
+        val commonName = "Acme, Inc. $runId"
+
+        issue(scenario, commonName)
+
+        awaitCondition(
+            "A certificate for \"$commonName\" should have been issued",
+            ISSUE_TIMEOUT_MS
+        ) {
+            runBlocking { certificateDao.getAll() }.any {
+                it.serialNumber !in serialsBefore && commonNameOf(it.subjectDN) == commonName
+            }
+        }
+        scenario.close()
+    }
+
     // -----------------------------------------------------------------
     // Helpers
     // -----------------------------------------------------------------
+
+    /** [name] made one character longer than a common name may be. */
+    private fun tooLong(name: String): String = name.padEnd(65, 'x')
 
     private fun launch(): ActivityScenario<CertificateManagementActivity> =
         ActivityScenario.launch(CertificateManagementActivity::class.java)

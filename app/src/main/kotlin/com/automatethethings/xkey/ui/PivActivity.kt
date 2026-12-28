@@ -42,6 +42,7 @@ import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import com.automatethethings.xkey.R
 import com.automatethethings.xkey.ble.XKeyGattService
+import com.automatethethings.xkey.ca.commonNameOf
 import com.automatethethings.xkey.crypto.PqcBacking
 import com.automatethethings.xkey.crypto.PqcHardware
 import com.automatethethings.xkey.crypto.PqcSoftwareKeyStore
@@ -921,7 +922,7 @@ class PivActivity : AppCompatActivity() {
                 gravity = Gravity.CENTER_VERTICAL
 
                 // Subject CN
-                val subjectCn = extractCn(cert.subjectX500Principal.name)
+                val subjectCn = cert.subjectX500Principal.name.let { commonNameOf(it) ?: it }
                 val subjectText = TextView(this@PivActivity).apply {
                     text = subjectCn
                     textSize = 11f
@@ -1235,24 +1236,6 @@ class PivActivity : AppCompatActivity() {
             putExtra(PivSlotDetailActivity.EXTRA_DESKTOP_HAS_KEY, info.hasKey)
         }
         startActivity(intent)
-    }
-
-    // -------------------------------------------------------------------------
-    // Utility
-    // -------------------------------------------------------------------------
-
-    /**
-     * Extracts the Common Name (CN) from an X.500 distinguished name string.
-     *
-     * @param dn The distinguished name string (e.g., "CN=example,O=org").
-     * @return The CN value, or the full DN if no CN is found.
-     */
-    private fun extractCn(dn: String): String {
-        return dn.split(",")
-            .map { it.trim() }
-            .firstOrNull { it.startsWith("CN=", ignoreCase = true) }
-            ?.substringAfter("=")
-            ?: dn
     }
 }
 

@@ -52,6 +52,7 @@ import com.google.android.material.button.MaterialButton
 import com.google.android.material.card.MaterialCardView
 import com.google.android.material.snackbar.Snackbar
 import com.automatethethings.xkey.R
+import com.automatethethings.xkey.ca.commonNameOf
 import com.automatethethings.xkey.crypto.KeystoreManager
 import com.automatethethings.xkey.storage.KeyPolicyStore
 import com.automatethethings.xkey.storage.orRefuse
@@ -1444,7 +1445,7 @@ class KeyDetailActivity : AppCompatActivity() {
                 else -> "Intermediate #$index"
             }
             addPremiumDetailRow(layout, certLabel, cert.subjectX500Principal.name.let { dn ->
-                Regex("CN=([^,]+)").find(dn)?.groupValues?.getOrNull(1) ?: dn
+                commonNameOf(dn) ?: dn
             })
             addPremiumDetailRow(layout, "  Valid", "${dateFormat.format(cert.notBefore)} - ${dateFormat.format(cert.notAfter)}")
         }

@@ -254,7 +254,7 @@ data class DpopProofInput(
  * quotes or other lenient forms) and finds any member name repeated within one object,
  * comparing names after their escapes are decoded.
  */
-private class StrictJsonScan private constructor(private val text: String) {
+internal class StrictJsonScan private constructor(private val text: String) {
 
     enum class Result { OK, MALFORMED, REPEATED_KEY }
 

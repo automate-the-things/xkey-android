@@ -178,6 +178,12 @@ class KeySharingBottomSheet : BottomSheetDialogFragment() {
     /** How many policies the user has chosen; tells a newer choice from the one that failed. */
     private var policyChoices = 0
 
+    /** The choice [storedPolicy] was stored by; 0 while it is the loaded one. */
+    private var storedChoice = 0
+
+    /** The newest choice that was not stored; 0 while every one was. */
+    private var failedChoice = 0
+
     private val selectedPolicyFlow = MutableStateFlow(SharingPolicyType.PRIVATE)
 
     /** Null while the peers are unread: that is not "no paired devices". */
@@ -1021,6 +1027,12 @@ class KeySharingBottomSheet : BottomSheetDialogFragment() {
      *
      * A policy that is not stored gives way to the stored one, unless the
      * user has made another [choice] since.
+     *
+     * The choices are stored in the order they were made, but their answers
+     * can arrive here in another one: the newest choice's failure can come
+     * before the answer to an earlier choice that was stored. So an answer
+     * never replaces the policy of a newer stored choice, and one that comes
+     * after the newest choice failed is shown.
      */
     private suspend fun persistSharingPolicy(policy: SharingPolicyType, choice: Int) {
         val key = keyEntity ?: return
@@ -1030,11 +1042,15 @@ class KeySharingBottomSheet : BottomSheetDialogFragment() {
         // for any pending desktop share of the key: it is refused at the
         // transport's admission unless admitted before this started.
         if (SharePermissionLedger.revoking(keyId) { sharingPeers.setKeyPolicy(policy, key.id) }) {
-            storedPolicy = policy
+            if (choice > storedChoice) {
+                storedChoice = choice
+                storedPolicy = policy
+            }
         } else {
+            failedChoice = maxOf(failedChoice, choice)
             showPolicyNotSaved()
-            if (choice == policyChoices) showPolicy(storedPolicy)
         }
+        if (failedChoice == policyChoices) showPolicy(storedPolicy)
         refreshDesktopSection()
     }
 

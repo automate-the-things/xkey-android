@@ -32,12 +32,11 @@ bouncycastle = "1.87"
 # QR Code
 zxingCore = "3.6.0"
 
-# ML Kit & CameraX
-mlkitBarcode = "17.3.0"
+# CameraX
 camerax = "1.7.0"
 
 # Media3
-media3 = "1.11.1"
+media3 = "1.11.2"
 
 # ExifInterface
 exifinterface = "1.4.2"
@@ -121,9 +120,6 @@ guava-android = { group = "com.google.guava", name = "guava", version.ref = "gua
 
 # QR Code
 zxing-core = { group = "com.google.zxing", name = "core", version.ref = "zxingCore" }
-
-# ML Kit Barcode
-mlkit-barcode = { group = "com.google.mlkit", name = "barcode-scanning", version.ref = "mlkitBarcode" }
 
 # CameraX
 camerax-core = { group = "androidx.camera", name = "camera-core", version.ref = "camerax" }

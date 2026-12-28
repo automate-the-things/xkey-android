@@ -1,6 +1,6 @@
 # Trusted computing enrollment architecture
 
-> **Status: REFERENCE** · Scope: TCG enrollment with the phone as CA · Last verified: 2026-12-26
+> **Status: REFERENCE** · Scope: TCG enrollment with the phone as CA · Last verified: 2026-12-27
 > How the phone, acting as the certificate authority of a freshly paired desktop, runs TCG IAK and IDevID enrollment against the desktop's TPM, how it refuses, and why the phone's own `local.*` TCG methods answer `NOT_APPLICABLE`.
 
 ## Summary
@@ -45,8 +45,10 @@ All paths are under `app/src/main/kotlin/com/automatethethings/xkey/`.
   read-modify-write, and device keys compare without regard to case.
   `refusalChanges` tells open screens to reload. Enrolling a device replaces
   its record and clears its refusal in one write. Removing a device removes
-  both in one write. If the preferences cannot be read, the change fails and
-  nothing is written.
+  both in one write. If the preferences cannot be read, or a stored list cannot
+  be decoded, the change fails and nothing is written. The paired-device store
+  treats its list the same way: a damaged list is an error, not an empty list,
+  and no pairing or unpairing replaces it.
 - `ui/EnrollmentRefusalLabel.kt`: the labels the screens show for the refusal
   cases.
 - `ca/AndroidCA.kt`: `issueForPublicKey` with `CertificateProfile.IDevID()`,
@@ -109,8 +111,8 @@ names the enrollee, so the requests are `remote.*`: the desktop is enrolled.
 | 1 | Ask for the enrollment package: the TCG-CSR-IDEVID, the IAK and IDevID public areas, and the EK certificate. | `remote.getTCGCSRIDevID` |
 | 2 | Verify the package: the CSR parses; the IAK and IDevID public areas beside it equal the ones inside it; its self-signature verifies; the EK certificate is present, the copies inside and beside the CSR agree when both are sent, it parses, is in date, and `IDevIDVerifier` returns `Trusted`. | none |
 | 3 | Credential activation: a random secret is wrapped to the endorsement key and bound to the IAK's Name with `TpmMakeCredential.make`, under the profile `TpmMakeCredential.ekProfile` takes from the EK certificate's key (RSA 2048 and ECC P-256: SHA-256, AES-128; RSA 3072 and ECC P-384: SHA-384, AES-256; ECC P-521: SHA-512, AES-256), with RSA-OAEP for an RSA EK and ECDH plus KDFe for an ECC EK; the desktop must return exactly that secret. | `remote.activateCredential` |
-| 4 | Quote: a fresh 32-byte random nonce, PCRs 0 to 7, in the PCR bank of the IAK's name algorithm. The quote must echo the nonce, carry every requested PCR and verify under the IAK (`TpmQuoteVerifier`). | `remote.getAttestationQuote` |
-| 5 | The IDevID must be certified by the IAK: the certify structure in the CSR is checked with `TpmCertifyVerifier`. | none |
+| 4 | Quote: a fresh 32-byte random nonce, PCRs 0 to 7, in the PCR bank of the IAK's name algorithm. The quote must echo the nonce, carry every requested PCR, name the IAK as its signer and verify under the IAK (`TpmQuoteVerifier`; see [The signer's name](#the-signers-name)). | `remote.getAttestationQuote` |
+| 5 | The IDevID must be certified by the IAK: the certify structure in the CSR is checked with `TpmCertifyVerifier`. It must name the IAK as its signer, as in step 4, and the IDevID as the certified object. | none |
 | 6 | If the desktop is still paired on its session, issue the IAK certificate and the IDevID certificate with the IDevID profile. | none |
 | 7 | Hand both certificates and the CA bundle back. Then, if the desktop is still paired, record it with `enroll` (EK fingerprint and certificate, both issued certificates, the IAK's public area, the number of the pairing the ceremony ran in, the quote, its signature and PCR values) and update the paired device with `updateDeviceIDevID`: its IDevID certificate and, in the same write, the check of the quote (see [The recorded check](#the-recorded-check)). | `remote.storeEnrollmentCerts` |
 
@@ -119,6 +121,25 @@ in the package is public. The quote (step 4) shows the IAK signs this TPM's
 current state now. Certification (step 5) is what ties the IDevID to the same
 TPM; the CSR's self-signature alone only shows that someone holds the IDevID
 private key, which a software key satisfies.
+
+### The signer's name
+
+A TPM writes the Qualified Name of the signing key into a quote and into a
+certify structure (`qualifiedSigner`), not the key's plain Name. The Name covers
+only the key's public area. The Qualified Name also covers where the key sits in
+the TPM: it is the digest of the parent's Qualified Name and the key's Name. The
+parent of a primary key is its hierarchy.
+
+Both verifiers compare the field with
+`TpmPublicArea.endorsementQualifiedName`: the Qualified Name of the IAK as a
+primary key of the endorsement hierarchy, which is where the TCG template puts
+it and where the desktop creates it. No other place is accepted. A structure
+that carries the plain Name, the Qualified Name under another hierarchy or that
+of another key is refused. The phone cannot work out the Qualified Name of an
+IAK below another key, because it does not have the parent's.
+
+The certified object's Name in a certify structure is a plain Name, and is
+compared as one.
 
 ## The recorded check
 
@@ -130,12 +151,23 @@ phone has nothing to compare them with. A ceremony that fails at any step, also
 after the quote, records no check and leaves an earlier one as it was.
 
 A later check that verifies records the same (see
-[The later check](#the-later-check)). Nothing else records a check.
+[The later check](#the-later-check)). Nothing else records a check. A later
+check whose answer is rejected removes the recorded one and stores the rejection
+in its place: its time (`lastRejectedCheckTime`) and the start of its reason
+(`lastRejectedCheckReason`). The next check that verifies, or a completed
+ceremony, removes the rejection.
+
+The paired record is the only place that holds a check or a rejection. The
+enrolled record holds what the ceremony proved, and a later check writes nothing
+there. The result of a later check counts only when it is on disk. If the write
+of a verified check fails, the record is put back as it was. If the write of a
+rejection fails, the earlier check still does not come back while the app runs.
 
 Each stored check carries the version of the rule it was recorded under
 (`attestationVersion`). When a record with no version or an older one is loaded,
 its check time, boot hash, boot state and security level are dropped; the
-pairing, its settings and the reconnect fingerprint are kept.
+pairing, its settings, the reconnect fingerprint and a stored rejection are
+kept.
 
 Two settings use the check: `requireAttestationForKeyUse`, off by default, and
 `requireAttestationForKeyAttestation`, on by default. Each is set per desktop,
@@ -158,15 +190,23 @@ It sends the desktop one request, `remote.getAttestationQuote`, and only when al
 of these hold:
 
 - the desktop is paired, and no server is configured as the certificate
-  authority;
+  authority. A server is configured when `caSource` is `XKMS` and its address is
+  set, also with trusted computing switched off
+  (`TrustedComputingSettingsData.xkmsServerConfigured`);
 - the desktop completed a ceremony in its current pairing, and the IAK's public
-  area is stored with it;
+  area is stored with it. The ceremony is complete when the paired record is at
+  trust level `full-attestation` and holds the same IDevID certificate as the
+  enrolled record: the ceremony writes the paired record last;
 - that public area parses, and its key is the one in the stored IAK certificate.
 
 Otherwise the desktop is asked nothing, the recorded check stays as it is and
-the screen shows which of them does not hold. A desktop enrolled without a
-stored public area has to enroll again: unpair it, then pair it again over
-Bluetooth.
+the screen shows which of them does not hold. These are the phone's own records,
+so the screen asks `AttestationHelper.refusalFor` before it looks for a session:
+the reason is shown with no connection and no instructions for making one.
+`checkDesktop` looks again before it asks the desktop. If a record cannot be
+read, the outcome is `Failure`, not a missing pairing or enrollment. A desktop
+enrolled without a stored public area has to enroll again: unpair it, then pair
+it again over Bluetooth.
 
 The request and the checks of the answer are those of step 4 of the ceremony,
 with a new nonce each time; both use `ble/DesktopQuoteCheck.kt`. There are three
@@ -174,13 +214,15 @@ outcomes:
 
 | Outcome | When | What is stored |
 |---------|------|----------------|
-| `Verified` | The quote passes every check of step 4 under the enrolled IAK. | The time and `tpm`, as after a ceremony, and `lastVerifiedAt` in the enrolled record. |
-| `NotVerified` | The answer does not parse, echoes another nonce, omits a requested PCR or fails verification; or nothing was asked, for one of the reasons above. | An answer that was received and rejected removes the recorded check, so a request that needs a recent check is refused at once. With nothing asked, nothing changes. |
-| `Failure` | The desktop answers an error or does not answer, the connection is lost, or a store of this phone cannot be read or written. | Nothing changes. |
+| `Verified` | The quote passes every check of step 4 under the enrolled IAK. | The time and `tpm` in the paired record, as after a ceremony. An earlier rejection is removed. |
+| `NotVerified` | The answer does not parse, has a `result` that is not an object, echoes another nonce, omits a requested PCR or fails verification; or nothing was asked, for one of the reasons above. | An answer that was received and rejected removes the recorded check, so a request that needs a recent check is refused at once, and stores the time and the reason of the rejection. With nothing asked, nothing changes. |
+| `Failure` | The desktop answers an error or does not answer, the connection is lost, or a store of this phone cannot be read or written. An answer that names no request counts as no answer. | Nothing changes, except that a rejection whose write failed still ends the earlier check while the app runs. |
 
 A result is stored only for the enrollment it was made under. While the check is
-written, the stored public area and the pairing number are compared with those
-the desktop was asked under. If the desktop was unpaired, paired again or
+written, the stored public area, the stored IAK certificate and the pairing
+number are compared with those the desktop was asked under. A new ceremony
+issues a new certificate, so it is noticed also when the desktop enrolls the
+same key again. If the desktop was unpaired, paired again or
 enrolled again in the meantime, nothing is stored and the outcome is
 `NotVerified`.
 
@@ -250,10 +292,12 @@ the device may still be paired and turns its settings off. If unpairing from
 this screen fails, the screen stays open and shows the same message.
 
 Both screens show "Verified by this phone" for a desktop only when this phone's
-own ceremony has completed for it and the certificate the phone issued is in
-date (`ui/DesktopTrustLabel.kt`). The detail screen shows it in the certificate
-badge and in the trust level row; once that certificate is out of date the badge
-says "EXPIRED" and the row "Certificate expired". A stored certificate with any
+own ceremony has completed for it, the certificate the phone issued is in date
+and no rejected check is stored for it (`ui/DesktopTrustLabel.kt`). The detail
+screen shows it in the certificate badge and in the trust level row; once that certificate is out of date the badge
+says "EXPIRED" and the row "Certificate expired". With a rejected check stored
+the badge says "NOT VERIFIED" and the row gives the reason, also after the app
+was closed and opened. A stored certificate with any
 other trust level is "NOT VERIFIED", with the stored value in the trust level
 row. The paired list shows the text in the desktop's row, and nothing in its
 place when it does not apply.
@@ -350,7 +394,11 @@ These are the current behaviour, not plans:
 - The phone side is proven against a software TPM fixture and the pinned wire
   fixtures; the desktop's handlers are run by the desktop's own suite in
   go-xkey `v0.67.1-alpha`, with its own software TPM. Neither the phone's
-  tests nor that suite runs a hardware TPM.
+  tests nor that suite runs a hardware TPM: the check is not proven against a
+  real TPM (#459).
+- A desktop whose IAK is not a primary key of the endorsement hierarchy is
+  refused: with `QuoteInvalid` in the ceremony, and as not verified in the later
+  check.
 
 ## Tests
 
@@ -387,6 +435,16 @@ Unit tests (JVM, `app/src/test`), run in CI:
 - `crypto.SoftwareTpmTest`: the test TPM fixture itself.
 - `crypto.TpmMakeCredentialTest`: the credential challenge, recovered by
   `SoftwareTpm.activateCredential`.
+- `crypto.TpmAttestTest` and `crypto.TpmCertifyVerifierTest`: the two verifiers,
+  with known answers for the Qualified Name, and the plain Name, other
+  hierarchies and other keys refused.
+- `protocol.AttestationHelperTest`: the later check: what is asked and stored for
+  each outcome, the refusals from the phone's own records, stores that cannot be
+  read or written, and a new pairing or enrollment during the check.
+- `ble.DesktopCheckServiceTest`: the later check of a connected desktop, with an
+  answer that is not an object.
+- `ui.DesktopTrustLabelTest` and `ui.DesktopTrustScreensTest`: what the screens
+  show for each outcome, also when they are opened again.
 - `protocol.HandlerTpmOnlyRefusalTest`: the five `local.*` methods answer
   `NOT_APPLICABLE`.
 - `ble.GattServerEndorsementVerifierTest`: how the ceremony's

@@ -1,6 +1,6 @@
 # Phone-initiated pairing sessions architecture
 
-> **Status: REFERENCE** · Scope: the BLE sessions the phone opens to a desktop · Last verified: 2026-12-26
+> **Status: REFERENCE** · Scope: the BLE sessions the phone opens to a desktop · Last verified: 2026-12-27
 > The sessions the phone opens to a desktop over BLE, and how the phone answers the desktop's `local.attestDevice` on them.
 
 ## Summary
@@ -25,10 +25,12 @@ first-time pairing. `BleClient` asks `NewDevicePairingGate` about it before it
 sends anything (see
 [trusted-computing-enrollment](../trusted-computing-enrollment/architecture.md)).
 
-The one caller is device re-attestation in `DeviceDetailActivity`: when the
-desktop is not already connected and its BLE address is stored, the phone
-opens a session, checks the desktop with `AttestationHelper.checkDesktop` and
-disconnects. The check asks for a TPM quote with `remote.getAttestationQuote`
+The one caller is device re-attestation in `DeviceDetailActivity`. It first asks
+the phone's own records whether the desktop can be checked at all
+(`AttestationHelper.refusalFor`); if not, it shows the reason and opens no
+session. Otherwise, when the desktop is not already connected and its BLE
+address is stored, the phone opens a session, checks the desktop with
+`AttestationHelper.checkDesktop` and disconnects. The check asks for a TPM quote with `remote.getAttestationQuote`
 and verifies it under the attestation key the desktop enrolled with, exactly as
 for a desktop that is already connected. What it needs, its three outcomes and
 what each stores are described in
@@ -51,15 +53,20 @@ Paths are relative to `app/src/main/kotlin/com/automatethethings/xkey/`.
 | `NewDevicePairingGate` | `ble/NewDevicePairingGate.kt` | `refuses`: whether a first-time pairing is refused: trusted computing is on with `trustNewDevices` off, or the settings cannot be read |
 | `XKeyGattService.phoneInitiatedRequestHandler` | `ble/XKeyGattService.kt` | Returns a `PhoneInitiatedRequestHandler` over `RequestHandler.handleRawRequest(data, binding, peerPublicKeyHex)`; null until the `RequestHandler` exists |
 | `RequestHandler.handleRawRequest` (3-argument form) | `protocol/Handler.kt` | Runs the request under a `CallerSession` with `served = false`, so attestation reads this session's binding and peer |
-| `DeviceDetailActivity.requestReattest` / `initiatePhoneConnection` / `sasConfirmation` | `ui/DeviceDetailActivity.kt` | The re-attest entry point that opens the session, and the SAS dialog it passes (`pairing_dialog_message_sas`, the text the accepted sessions show) |
+| `DeviceDetailActivity.requestReattest` / `startReattest` / `initiatePhoneConnection` / `sasConfirmation` | `ui/DeviceDetailActivity.kt` | The re-attest entry point, which shows a refusal from the phone's own records before it looks for a session; the choice between the session there is and a new one; the call that opens the session; and the SAS dialog it passes (`pairing_dialog_message_sas`, the text the accepted sessions show) |
+| `AttestationHelper.refusalFor` | `protocol/AttestationHelper.kt` | Why the phone's own records already rule out a check, or null when the desktop can be asked. It needs no session |
 | `AttestationHelper.checkDesktop` | `protocol/AttestationHelper.kt` | The later check of an enrolled desktop: `Verified`, `NotVerified` with its reason, or `Failure`. It reaches the desktop through the requester it is given; `AttestationHelper.requesterFor(client)` is the one for an open `BleClient` |
 | `DeviceDetailActivity.showDesktopCheckResult` | `ui/DeviceDetailActivity.kt` | Shows the outcome, the same way for this session and for one the desktop opened |
 
 ## Wire methods and Android entry points
 
 - Entry point: the "Re-attest Now" button on a paired device's detail screen
-  (`DeviceDetailActivity.requestReattest`). If that desktop is the one already
-  connected to the phone, the phone asks over that session instead
+  (`DeviceDetailActivity.requestReattest`). A desktop that the phone's own
+  records rule out (for example not enrolled, or a server is configured) gets
+  its reason shown at once: no session, no advertising and no instructions,
+  also when the service is not running or no BLE address is stored. Records that
+  cannot be read are shown as such in the same way. If the desktop is the one
+  already connected to the phone, the phone asks over that session instead
   (`XKeyGattService.requestDeviceAttestation`).
 - With no stored BLE address, or when `connect` fails, the screen starts
   advertising if it is off and shows instructions for connecting from the
@@ -84,6 +91,8 @@ sequenceDiagram
     participant AH as AttestationHelper
 
     User->>DDA: Re-attest
+    DDA->>AH: refusalFor(publicKeyHex)
+    AH-->>DDA: null (a refusal is shown and ends here)
     DDA->>BC: BleClient(context, phoneInitiatedRequestHandler(), sasConfirmation(), newDevicePairingGate)
     DDA->>BC: connect(bleAddress, privateKey, expectedRemoteKey)
     BC->>BC: desktop not in the paired-device store: ask NewDevicePairingGate
