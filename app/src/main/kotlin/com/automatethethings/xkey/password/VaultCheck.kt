@@ -561,7 +561,9 @@ internal class VaultCheck(
         private const val RSA_KEY_SIZE_BITS = 3072
         private const val TRANSFORMATION = "RSA/ECB/OAEPWithSHA-256AndMGF1Padding"
         private const val CREDENTIAL_VALIDITY_SECONDS = 5
-        private const val GENERATION_BYTES = 8
+
+        /** The size of a layer key's name, which is written as hex digits. */
+        const val GENERATION_BYTES = 8
 
         /** SHA-256 OAEP with MGF1 over SHA-1, the MGF1 digest every Keystore version accepts. */
         private val OAEP = OAEPParameterSpec("SHA-256", "MGF1", MGF1ParameterSpec.SHA1, PSource.PSpecified.DEFAULT)

@@ -113,6 +113,7 @@ class PhoneVaultKeyringTest {
         },
         limits = { VaultUnlockLimits(MAX_ATTEMPTS, LOCKOUT_SECONDS) },
         clock = lockoutClock,
+        check = VaultCheck(File(folder.root, "check"), folder.root, prompt = { _, _ -> error("the check is off") }),
         syncDirectory = ::sync
     )
 

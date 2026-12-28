@@ -15,10 +15,10 @@
 package com.automatethethings.xkey.password
 
 import android.security.keystore.KeyGenParameterSpec
-import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
 import com.automatethethings.xkey.crypto.AppDataKey
 import com.automatethethings.xkey.crypto.KeystoreAeadCipher
+import com.automatethethings.xkey.crypto.UserCancelledException
 import com.automatethethings.xkey.pin.LockoutClock
 import java.io.File
 import java.io.IOException
@@ -26,11 +26,9 @@ import java.nio.file.Files
 import java.nio.file.NoSuchFileException
 import java.nio.file.Path
 import java.security.GeneralSecurityException
-import java.security.KeyStore
 import java.security.MessageDigest
 import java.security.ProviderException
 import java.security.SecureRandom
-import java.security.UnrecoverableKeyException
 import javax.crypto.BadPaddingException
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -56,8 +54,9 @@ class PhoneVaultDeviceLockedException :
 class PhoneVaultExistsException : PasswordVaultException("the phone's password vault exists already")
 
 /**
- * The Keystore key around the phone vault's data key is gone for good, as it
- * is once the screen lock was removed. The recovery code opens the vault.
+ * The Keystore key around the phone vault's data key, or the one of the second
+ * check, is gone for good, as it is once the screen lock was removed. The
+ * recovery code opens the vault.
  */
 class PhoneVaultKeyGoneException(cause: Throwable? = null) :
     PasswordVaultException("the Keystore key of the phone's password vault is gone", cause)
@@ -99,10 +98,15 @@ private val changes = Mutex()
  *
  * The files, all in [directory]:
  * - `dek`: a version byte, the 12-byte IV and the DEK under AES-256-GCM with
- *   its tag, with `xkey/password-vault/phone/v1` as associated data;
+ *   its tag, with `xkey/password-vault/phone/v1` as associated data. While the
+ *   second check is on, all of that lies under the layer of [VaultCheck],
+ *   behind a version byte of its own and the name of the layer's key;
  * - `recovery`: the recovery records, a [VaultKeyring] of its own;
  * - `attempts`: the counter of wrong recovery codes, a [VaultAttempts];
  * - `confirmed.json`: names the recovery record whose code the user confirmed.
+ *
+ * With the second check on, [open] and [recover] ask the user for it, and
+ * nothing else does. A cancelled check changes nothing and counts nothing.
  *
  * A vault exists once `dek` or `confirmed.json` does. Recovery records with
  * neither are what a [create] that was cut short leaves, and the next one
@@ -128,6 +132,7 @@ private val changes = Mutex()
  * @param deviceLocked whether the device is locked now.
  * @param limits the lockout's limits, read before each check of a recovery code.
  * @param clock the lockout's clock.
+ * @param check the second check, the one that the desktops' vaults have too.
  * @param syncDirectory makes a directory's entries durable, or throws an [IOException].
  */
 internal class PhoneVaultKeyring(
@@ -137,6 +142,7 @@ internal class PhoneVaultKeyring(
     private val deviceLocked: () -> Boolean,
     limits: suspend () -> VaultUnlockLimits,
     clock: LockoutClock,
+    private val check: VaultCheck,
     private val random: SecureRandom = SecureRandom(),
     private val syncDirectory: (Path) -> Unit = VaultFiles::syncDirectory
 ) {
@@ -164,6 +170,15 @@ internal class PhoneVaultKeyring(
 
     /** How often [close] was called: what began before the last one does not open the vault. Guarded by [monitor]. */
     private var closes = 0L
+
+    /**
+     * This vault's file, for a change of the second check. It needs neither
+     * the vault open nor its Keystore key. A file that does not open is left
+     * as it is: a recovery replaces it, in line with the check.
+     */
+    val checked = CheckedVaults { key ->
+        changes.withLock { uninterrupted { relayer(key) } }
+    }
 
     /** Whether the vault holds its DEK. It says nothing of the device: [dataKey] does. */
     fun isOpen(): Boolean = synchronized(monitor) { held != null }
@@ -227,13 +242,15 @@ internal class PhoneVaultKeyring(
     }
 
     /**
-     * Opens the vault. An open one stays as it is.
+     * Opens the vault, after the second check if it is on. An open one stays
+     * as it is, and nobody is asked.
      *
      * @throws PhoneVaultNoScreenLockException if the device has no screen lock.
      * @throws PhoneVaultDeviceLockedException if the device is locked, or locks meanwhile.
      * @throws VaultNotInitializedException if there is no vault.
-     * @throws PhoneVaultKeyGoneException if the Keystore key is gone.
-     * @throws PhoneVaultKeyRefusedException if the Keystore refuses the key now.
+     * @throws UserCancelledException if the user cancels the second check, or does not answer in time.
+     * @throws PhoneVaultKeyGoneException if the Keystore key is gone, or the second check's.
+     * @throws PhoneVaultKeyRefusedException if the Keystore refuses the key now, or the second check cannot be made.
      * @throws PhoneVaultUnreadableException if the vault's file does not open.
      * @throws PasswordStoreLockedException if [close] was called meanwhile.
      */
@@ -243,7 +260,13 @@ internal class PhoneVaultKeyring(
             requireUsableDevice()
             if (isOpen()) return
             withContext(Dispatchers.IO) {
-                val dek = unwrap()
+                val content = sealedDek()
+                val key = authorized()
+                val dek = try {
+                    unwrap(content, key)
+                } finally {
+                    key?.wipe()
+                }
                 try {
                     hold(dek, before)
                 } finally {
@@ -265,6 +288,9 @@ internal class PhoneVaultKeyring(
      * closed or the device locks meanwhile, the vault ends closed and the new
      * code is returned all the same.
      *
+     * If the second check is on the user is asked for it first, unless its key
+     * is gone: the code is what is left then.
+     *
      * The code is typed on the phone's own screen. No method that a desktop
      * can call may come here.
      *
@@ -276,8 +302,9 @@ internal class PhoneVaultKeyring(
      * @throws PhoneVaultDeviceLockedException if the device is locked.
      * @throws VaultNotInitializedException if there is no vault.
      * @throws PhoneVaultRecoveryNotNeededException if the vault opens.
+     * @throws UserCancelledException if the user cancels the second check, or does not answer in time.
      * @throws PhoneVaultKeyRefusedException if the Keystore refuses the present
-     *   key now, or makes no new one. [code] stays valid.
+     *   key now, or makes no new one, or the second check cannot be made. [code] stays valid.
      * @throws VaultCredentialInvalidException if [code] is not well formed. Nothing is counted.
      * @throws VaultUnlockLockedOutException if the lockout has not ended. The code is not tried.
      * @throws VaultCredentialRejectedException if [code] is not the vault's. The failure is counted.
@@ -298,26 +325,39 @@ internal class PhoneVaultKeyring(
             }
             return changes.withLock {
                 requireUsableDevice()
-                uninterrupted {
-                    requireNeedOfRecovery()
-                    recoverWith(secret, before)
-                }
+                // Nothing is written yet, and a user may be waited for: this can be cancelled.
+                withContext(Dispatchers.IO) { requireNeedOfRecovery() }
+                uninterrupted { recoverWith(secret, before) }
             }
         } finally {
             secret.fill(0)
         }
     }
 
-    /** Returns only if the vault is there and only its recovery code opens it. */
-    private fun requireNeedOfRecovery() {
-        try {
-            unwrap().fill(0)
+    /** Returns only if the vault is there, only its recovery code opens it, and the user has passed the check there is. */
+    private suspend fun requireNeedOfRecovery() {
+        val content = try {
+            sealedDek()
+        } catch (e: PhoneVaultKeyGoneException) {
+            null
+        } catch (e: PhoneVaultUnreadableException) {
+            null
+        }
+        val key = try {
+            authorized()
         } catch (e: PhoneVaultKeyGoneException) {
             return
-        } catch (e: PhoneVaultUnreadableException) {
-            return
         }
-        throw PhoneVaultRecoveryNotNeededException()
+        val opens = try {
+            content != null && unwrap(content, key).fill(0).let { true }
+        } catch (e: PhoneVaultKeyGoneException) {
+            false
+        } catch (e: PhoneVaultUnreadableException) {
+            false
+        } finally {
+            key?.wipe()
+        }
+        if (opens) throw PhoneVaultRecoveryNotNeededException()
     }
 
     private suspend fun recoverWith(secret: ByteArray, before: Long): CharArray {
@@ -493,8 +533,11 @@ internal class PhoneVaultKeyring(
         }
     }
 
-    /** The DEK in the vault's file, which is the caller's to zero. */
-    private fun unwrap(): ByteArray {
+    /**
+     * The content of the vault's file, in the form of either version. A
+     * missing Keystore key is told here, before the user is asked for anything.
+     */
+    private fun sealedDek(): ByteArray {
         val content = try {
             Files.readAllBytes(dekFile)
         } catch (e: NoSuchFileException) {
@@ -502,18 +545,55 @@ internal class PhoneVaultKeyring(
         } catch (e: IOException) {
             throw PhoneVaultUnreadableException(e)
         }
-        if (content.size != FILE_SIZE || content[0] != FILE_VERSION) throw PhoneVaultUnreadableException()
-        return withKeystore {
-            val key = presentKey()
+        if (!isPlain(content) && !isLayered(content)) throw PhoneVaultUnreadableException()
+        withKeystore { presentKey() }
+        return content
+    }
+
+    private fun isPlain(content: ByteArray) = content.size == FILE_SIZE && content[0] == FILE_VERSION
+
+    private fun isLayered(content: ByteArray) = content.size == LAYERED_FILE_SIZE && content[0] == LAYERED_FILE_VERSION
+
+    /** The second check's key, after the check; null if it is off. */
+    private suspend fun authorized(): VaultCheckKey? = try {
+        check.authorize()
+    } catch (e: VaultCheckGoneException) {
+        throw PhoneVaultKeyGoneException(e)
+    } catch (e: VaultCheckRefusedException) {
+        throw PhoneVaultKeyRefusedException(e)
+    }
+
+    /**
+     * The DEK in [content] of the vault's file, which is the caller's to zero.
+     * A file that has no layer yet, because turning the check on was cut
+     * short, gets it here.
+     */
+    private fun unwrap(content: ByteArray, checkKey: VaultCheckKey?): ByteArray {
+        val plain = if (isPlain(content)) content else lifted(content, checkKey) ?: throw PhoneVaultKeyGoneException()
+        if (!isPlain(plain)) throw PhoneVaultUnreadableException()
+        val dek = withKeystore {
             Cipher.getInstance(TRANSFORMATION).run {
-                init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(TAG_SIZE * Byte.SIZE_BITS, content, 1, IV_SIZE))
+                init(Cipher.DECRYPT_MODE, presentKey(), GCMParameterSpec(TAG_SIZE * Byte.SIZE_BITS, plain, 1, IV_SIZE))
                 updateAAD(ASSOCIATED_DATA)
-                doFinal(content, 1 + IV_SIZE, content.size - 1 - IV_SIZE)
+                doFinal(plain, 1 + IV_SIZE, plain.size - 1 - IV_SIZE)
             }
+        }
+        if (checkKey != null && plain === content) writeIfPossible(plain)
+        return dek
+    }
+
+    /** What lies under the layer of [content]; null if the layer is not [key]'s, or does not open. */
+    private fun lifted(content: ByteArray, key: VaultCheckKey?): ByteArray? {
+        val generation = Hex.toHexString(content, 1, VaultCheck.GENERATION_BYTES)
+        if (key == null || key.generation != generation) return null
+        return try {
+            key.open(CHECK_PLACE, content.copyOfRange(1 + VaultCheck.GENERATION_BYTES, content.size))
+        } catch (e: VaultCheckGoneException) {
+            null
         }
     }
 
-    /** Writes the vault's file: [dek] under the Keystore's [key], with an IV of the Keystore's. */
+    /** Writes the vault's file: [dek] under the Keystore's [key], with an IV of the Keystore's, and the layer if there is one. */
     private fun store(dek: ByteArray, key: SecretKey) {
         val content = withKeystore {
             Cipher.getInstance(TRANSFORMATION).run {
@@ -523,22 +603,49 @@ internal class PhoneVaultKeyring(
             }
         }
         check(content.size == FILE_SIZE) { "the Keystore sealed the vault's key in ${content.size} bytes" }
-        VaultFiles.replace(dekFile, directory.resolve("dek.tmp"), content, syncDirectory)
+        write(content)
+    }
+
+    /**
+     * Writes [plain], a file's content without a layer, with the layer that
+     * the second check asks for now.
+     *
+     * @throws IOException also if the check's state cannot be read or its lost key not be replaced.
+     */
+    private fun write(plain: ByteArray) = try {
+        check.storing { sealer ->
+            val content = if (sealer == null) {
+                plain
+            } else {
+                byteArrayOf(LAYERED_FILE_VERSION) + Hex.decode(sealer.generation) + sealer.seal(CHECK_PLACE, plain)
+            }
+            VaultFiles.replace(dekFile, directory.resolve("dek.tmp"), content, syncDirectory)
+        }
+    } catch (e: VaultCheckRefusedException) {
+        throw IOException("the phone vault's file cannot be stored under the second check", e)
+    }
+
+    /** Gives the file the layer it lacks. If that fails the next opening tries again. */
+    private fun writeIfPossible(plain: ByteArray) = try {
+        write(plain)
+    } catch (e: IOException) {
+        Unit
+    }
+
+    /** Brings the vault's file in line with the second check, as [CheckedVaults.relayer] says. */
+    private fun relayer(key: VaultCheckKey?) {
+        val content = try {
+            Files.readAllBytes(dekFile)
+        } catch (e: NoSuchFileException) {
+            return
+        }
+        val plain = if (key == null) content else if (isLayered(content)) lifted(content, key) else null
+        if (plain != null && isPlain(plain)) write(plain)
     }
 
     /** The vault's Keystore key. A missing one is told, never made. */
-    private fun presentKey(): SecretKey {
-        val keyStore = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
-        val key = try {
-            keyStore.getKey(ALIAS, null)
-        } catch (e: UnrecoverableKeyException) {
-            // The lookup of a permanently invalidated key fails with its
-            // message alone; every other failure has the Keystore's as cause.
-            if (e.cause == null) throw PhoneVaultKeyGoneException(e)
-            throw e
-        }
-        return key as? SecretKey ?: throw PhoneVaultKeyGoneException()
-    }
+    private fun presentKey(): SecretKey =
+        VaultKeystore.find(ALIAS) as? SecretKey ?: throw PhoneVaultKeyGoneException()
 
     /** Makes the vault's Keystore key, in place of the one there may be. */
     private fun newKey(): SecretKey = withKeystore {
@@ -548,7 +655,7 @@ internal class PhoneVaultKeyring(
             .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
             .setUnlockedDeviceRequired(true)
             .build()
-        KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE_PROVIDER).run {
+        KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, VaultKeystore.PROVIDER).run {
             init(spec)
             generateKey()
         }
@@ -566,17 +673,11 @@ internal class PhoneVaultKeyring(
         throw refusalOf(e)
     }
 
-    /** The cipher may wrap the Keystore's exception in its own. */
     private fun refusalOf(e: Exception): PasswordVaultException =
-        if (generateSequence<Throwable>(e) { it.cause }.any { it is KeyPermanentlyInvalidatedException }) {
-            PhoneVaultKeyGoneException(e)
-        } else {
-            PhoneVaultKeyRefusedException(e)
-        }
+        if (VaultKeystore.saysKeyIsGone(e)) PhoneVaultKeyGoneException(e) else PhoneVaultKeyRefusedException(e)
 
     private companion object {
         const val ALIAS = KeystoreAeadCipher.PASSWORD_VAULT_PHONE_ALIAS
-        const val KEYSTORE_PROVIDER = "AndroidKeyStore"
         const val TRANSFORMATION = "AES/GCM/NoPadding"
         const val KEY_SIZE_BITS = 256
         const val IV_SIZE = 12
@@ -584,6 +685,13 @@ internal class PhoneVaultKeyring(
 
         const val FILE_VERSION: Byte = 1
         const val FILE_SIZE = 1 + IV_SIZE + VaultKeyring.DEK_SIZE + TAG_SIZE
+
+        /** The version of a file under the second check's layer: then the name of the layer's key, then the layer. */
+        const val LAYERED_FILE_VERSION: Byte = 2
+        const val LAYERED_FILE_SIZE = 1 + VaultCheck.GENERATION_BYTES + VaultCheckLayer.OVERHEAD + FILE_SIZE
+
+        /** What the layer is bound to. No desktop vault's place has this form. */
+        const val CHECK_PLACE = "phone"
 
         /** The field of the confirmation: the id of a recovery record. */
         const val FIELD_RECORD = "record"
