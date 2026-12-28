@@ -103,6 +103,16 @@ class BackupRulesManifestTest {
     }
 
     private companion object {
-        val DOMAINS = listOf("root", "file", "database", "sharedpref", "external")
+        val DOMAINS = listOf(
+            "root",
+            "file",
+            "database",
+            "sharedpref",
+            "external",
+            "device_root",
+            "device_file",
+            "device_database",
+            "device_sharedpref"
+        )
     }
 }
