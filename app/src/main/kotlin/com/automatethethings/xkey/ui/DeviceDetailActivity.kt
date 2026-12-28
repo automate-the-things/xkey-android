@@ -239,6 +239,11 @@ class DeviceDetailActivity : AppCompatActivity() {
     // Set once the refusal of a device no longer paired is on screen.
     private var refusalDialogShown = false
 
+    // The outcome of the last check until it is dismissed. The SnackbarManager
+    // holds a Snackbar that waits behind another only weakly: without this one
+    // a garbage collection drops the outcome before the user sees it.
+    private var checkOutcome: Snackbar? = null
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
@@ -1638,7 +1643,14 @@ class DeviceDetailActivity : AppCompatActivity() {
             is AttestationHelper.AttestationResult.Failure -> getString(result.messageRes, result.reason)
         }
         loadDevice()
-        Snackbar.make(rootLayout, text, Snackbar.LENGTH_LONG).show()
+        val outcome = Snackbar.make(rootLayout, text, Snackbar.LENGTH_LONG)
+        outcome.addCallback(object : Snackbar.Callback() {
+            override fun onDismissed(dismissed: Snackbar?, event: Int) {
+                if (checkOutcome === dismissed) checkOutcome = null
+            }
+        })
+        checkOutcome = outcome
+        outcome.show()
     }
 
     /**
