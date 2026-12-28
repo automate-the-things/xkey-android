@@ -19,13 +19,16 @@ import androidx.annotation.VisibleForTesting
 import com.automatethethings.xkey.crypto.FileEncryptor
 import com.automatethethings.xkey.crypto.KeystoreAeadCipher
 import com.automatethethings.xkey.crypto.KeystoreManager
+import com.automatethethings.xkey.crypto.MlDsaParameterSet
 import com.automatethethings.xkey.piv.PIV_KEYSTORE_ALIAS_PREFIX
 import com.automatethethings.xkey.remote.SharePermissionLedger
 import com.automatethethings.xkey.storage.dao.CredentialMetadataDao
 import com.automatethethings.xkey.storage.dao.KeyDao
 import com.automatethethings.xkey.storage.entity.CredentialMetadataEntity
 import com.automatethethings.xkey.storage.entity.KeyEntity
+import org.bouncycastle.asn1.x509.SubjectPublicKeyInfo
 import java.security.KeyStore
+import java.security.PublicKey
 import java.security.interfaces.ECPublicKey
 import java.security.interfaces.RSAPublicKey
 import javax.crypto.SecretKey
@@ -67,6 +70,15 @@ class KeyStoreSyncManager(
         private const val ROOT_CA_ALIAS = "xkey_root_ca"
         private const val INTERMEDIATE_CA_ALIAS = "xkey_intermediate_ca"
         private val CA_ALIASES = setOf(ROOT_CA_ALIAS, INTERMEDIATE_CA_ALIAS)
+
+        /** The algorithm OID of an Ed25519 public key's encoding (RFC 8410). */
+        private const val ED25519_OID = "1.3.101.112"
+
+        /** The sizes an AES key can have, in bits. */
+        private val AES_KEY_BITS = setOf(128, 192, 256)
+
+        /** The digest lengths, in bits, that name an HMAC key's algorithm. */
+        private val HMAC_DIGEST_BITS = listOf(256, 384, 512)
 
         /**
          * FileEncryptor's per-operation agreement keys. They live for one
@@ -313,6 +325,48 @@ class KeyStoreSyncManager(
     }
 
     /**
+     * The algorithm name and size in bits of an Ed25519 or ML-DSA
+     * [publicKey], or null for any other key. The algorithm OID of its
+     * encoding (SPKI) decides: the Keystore does not give these keys one
+     * class or one algorithm name on every API level.
+     */
+    private fun factsOfEncoding(publicKey: PublicKey): Pair<String, Int>? {
+        val spki = runCatching { publicKey.encoded }.getOrNull() ?: return null
+        MlDsaParameterSet.fromSpki(spki)?.let { return it.wireName to it.publicKeyBytes * 8 }
+        val oid = runCatching { SubjectPublicKeyInfo.getInstance(spki).algorithm.algorithm.id }.getOrNull()
+        return if (oid == ED25519_OID) "EdDSA" to 256 else null
+    }
+
+    /**
+     * The algorithm name and size in bits of the secret [key] at [alias].
+     * The size is its KeyInfo's; when that cannot be read, an AES key is
+     * listed as AES256 and an HMAC key with its digest length.
+     */
+    private fun factsOfSecretKey(alias: String, key: SecretKey): Pair<String, Int> {
+        val algo = key.algorithm
+        return when {
+            algo.contains("AES", ignoreCase = true) -> {
+                val bits = secretKeyBits(alias, key)?.takeIf { it in AES_KEY_BITS } ?: 256
+                "AES$bits" to bits
+            }
+            algo.contains("HMAC", ignoreCase = true) -> {
+                val digestBits = HMAC_DIGEST_BITS.firstOrNull { algo.endsWith("SHA$it", ignoreCase = true) } ?: 256
+                "HMAC-SHA$digestBits" to (secretKeyBits(alias, key) ?: digestBits)
+            }
+            else -> "Unknown" to 0
+        }
+    }
+
+    /** The size in bits the KeyInfo of [key] at [alias] gives, or null when it gives none. */
+    private fun secretKeyBits(alias: String, key: SecretKey): Int? =
+        try {
+            keystoreManager.keyInfoReader(alias, key).keySize.takeIf { it > 0 }
+        } catch (e: Exception) {
+            Log.w(TAG, "The size of the key at $alias could not be read", e)
+            null
+        }
+
+    /**
      * Builds a KeyEntity from a Keystore entry by inspecting the key's
      * certificate and properties.
      */
@@ -327,7 +381,8 @@ class KeyStoreSyncManager(
             val cert = keyStore.getCertificate(alias)
             val publicKey = cert?.publicKey
 
-            val (algorithm, keySizeBits) = when (publicKey) {
+            val encodedFacts = publicKey?.let(::factsOfEncoding)
+            val (algorithm, keySizeBits) = encodedFacts ?: when (publicKey) {
                 is ECPublicKey -> {
                     val bitLength = publicKey.params.order.bitLength()
                     val algo = when {
@@ -350,14 +405,7 @@ class KeyStoreSyncManager(
                         null
                     }
                     when (key) {
-                        is SecretKey -> {
-                            val algo = key.algorithm
-                            when {
-                                algo.contains("AES", ignoreCase = true) -> "AES256" to 256
-                                algo.contains("HMAC", ignoreCase = true) -> "HMAC-SHA256" to 256
-                                else -> "Unknown" to 0
-                            }
-                        }
+                        is SecretKey -> factsOfSecretKey(alias, key)
                         null -> {
                             // Key exists but we can't read it (auth required, etc.)
                             // Still create an entry with minimal info

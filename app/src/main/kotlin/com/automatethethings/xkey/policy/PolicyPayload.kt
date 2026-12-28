@@ -3,7 +3,6 @@ package com.automatethethings.xkey.policy
 import java.time.Duration
 import java.time.Instant
 import java.time.format.DateTimeParseException
-import java.util.Base64
 import java.util.Locale
 
 /**
@@ -132,6 +131,8 @@ data class PhonePolicy(
     val phoneSealTimeout: SealTimeout? = null,
     val phoneLockOnScreenOff: Boolean? = null,
     val phoneAllowRequestsWhileLocked: Boolean? = null,
+    /** Unlike the other fields, one that is not set does not allow: only true does. */
+    val phoneAllowUnpromptedRead: Boolean? = null,
     /** Every `lock_*` key of the payload with its value; a key absent here is not set. */
     val locks: Map<String, Boolean> = emptyMap(),
 ) {
@@ -166,6 +167,7 @@ data class PhonePolicy(
             "phone_seal_timeout",
             "phone_lock_on_screen_off",
             "phone_allow_requests_while_locked",
+            "phone_allow_unprompted_read",
         )
 
         internal fun from(fields: PayloadFields): PhonePolicy {
@@ -208,6 +210,7 @@ data class PhonePolicy(
             phoneSealTimeout = sealTimeout(fields),
             phoneLockOnScreenOff = fields.boolean("phone_lock_on_screen_off"),
             phoneAllowRequestsWhileLocked = fields.boolean("phone_allow_requests_while_locked"),
+            phoneAllowUnpromptedRead = fields.boolean("phone_allow_unprompted_read"),
             locks = fields.locks(),
         )
 
@@ -295,15 +298,13 @@ internal class PayloadFields(private val members: Map<String, JsonValue>) {
 
     fun base64Url(key: String): ByteArray? {
         val text = string(key) ?: return null
-        val decoded = try {
-            Base64.getUrlDecoder().decode(text)
-        } catch (e: IllegalArgumentException) {
-            throw PolicyFormatException("$key is not base64url", e)
+        return try {
+            PolicyFile.decodeBase64Url(text)
+        } catch (e: PolicyFormatException) {
+            // Only text that does not decode at all has a cause.
+            val form = if (e.cause != null) "base64url" else "unpadded base64url"
+            throw PolicyFormatException("$key is not $form", e)
         }
-        if (decoded.isEmpty() || Base64.getUrlEncoder().withoutPadding().encodeToString(decoded) != text) {
-            throw PolicyFormatException("$key is not unpadded base64url")
-        }
-        return decoded
     }
 
     fun requiredLong(key: String): Long = long(key) ?: throw PolicyFormatException("$key is missing")
