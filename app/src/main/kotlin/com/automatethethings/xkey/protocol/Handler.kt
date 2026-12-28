@@ -2551,7 +2551,7 @@ class RequestHandler private constructor(
                 } else {
                     SharingPolicyType.PRIVATE
                 },
-                source = "local"
+                source = requestKeySource()
             )
         ) },
             audit = { auditKeyCreated(genParams, algorithmName, strongBox = false) }
