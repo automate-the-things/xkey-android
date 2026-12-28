@@ -1,8 +1,7 @@
 # Certificate authority architecture
 
-> **Status: REFERENCE** · Scope: the phone's local X.509 and SSH certificate authority: keys, issuance, storage and screens · Last verified: 2026-12-23
-> This page describes the phone's local X.509 certificate authority: its keys,
-> what it issues, where certificates are stored, and the screens that drive it.
+> **Status: REFERENCE** · Scope: the phone's local X.509 and SSH certificate authority: keys, issuance, storage and screens · Last verified: 2026-12-28
+> This page describes the phone's local certificate authority: its keys, what it issues, where certificates are stored, and the screens that drive it.
 > Validity and revocation rules are in [engineering.md](engineering.md).
 
 Short source paths on this page are relative to
@@ -30,7 +29,11 @@ DER in the SharedPreferences file `xkey_ca`. When the `AndroidCA` has a
 `CertificateDao`, each is also written to the `certificates` table with
 profile `ca-root` or `ca-intermediate`.
 
-`reset()` deletes both Keystore entries and then the stored CA certificates.
+SSH certificates are signed with a third key, `xkey_ssh_ca` (see
+[SSH certificates](#ssh-certificates)).
+
+`reset()` deletes the root and intermediate Keystore entries and then the stored
+CA certificates. It leaves `xkey_ssh_ca` in place.
 If a key cannot be deleted it throws `KeyDeletionException` and keeps the
 stored certificates. Rows in the `certificates` table stay.
 
@@ -114,10 +117,31 @@ screens and the enrollment flow above.
 
 ## SSH certificates
 
-`ca/SSHCertificateAuthority.kt` builds OpenSSH user and host certificates,
-signed with the intermediate key by default. The default validity is 365 days
-for a user certificate and 730 days for a host certificate. No screen, RPC or
-service calls it.
+`ca/SSHCertificateAuthority.kt` builds OpenSSH user and host certificates. The
+default validity is 365 days for a user certificate and 730 days for a host
+certificate. No screen, RPC or service calls it.
+
+By default it signs with a key of its own, never with a key of the X.509 CA, so
+the form of that CA does not matter to it:
+
+| Keystore alias | Key | Made |
+|----------------|-----|------|
+| `xkey_ssh_ca` | EC P-256, SHA256withECDSA, no user authentication | On first use, in StrongBox, or in the TEE when StrongBox cannot make it |
+
+The key is looked up and made under one lock for the process, so two first
+uses at the same time make one key. A key that is there but cannot be read is
+an error and is not replaced. A caller can name another Keystore alias, which
+must exist: only `xkey_ssh_ca` is ever made here.
+
+`xkey_ssh_ca` is one of the app's internal aliases (`INTERNAL_ALIASES` in
+`crypto/KeystoreAeadCipher.kt`): it is not listed as a user key, a sync does
+not take it into the key store, and it is not deleted as a user key. `reset()`
+of `AndroidCA` does not delete it either.
+
+The result, `IssuedSSHCertificate`, names the class of the signature on the
+certificate: `algorithmClass` is `CLASSICAL`, taken from
+`FormatAlgorithm.SSH_ECDSA_P256`, and `algorithmClassLabel` is its text,
+"Classical".
 
 ## Storage
 
@@ -165,6 +189,10 @@ Unit tests in `app/src/test/kotlin/com/automatethethings/xkey/ca/`, among
 them `CertificateValidityTest`, `AndroidCAIssuanceValidityTest`,
 `AndroidCARevocationTest`, `AndroidCAResetFailureTest`,
 `AndroidCACertificateStoreTest` and `CertificateProfileTest`.
+`SSHCertificateClassTest` covers the class of an SSH certificate and the key
+`xkey_ssh_ca`. `SSHCertificateOpenSshTest` gives issued certificates to
+`ssh-keygen -L`; it needs the OpenSSH client and is skipped only in the
+integration image, which sets `XKEY_INTEGRATION_IMAGE`.
 
 Instrumented tests in
 `app/src/androidTest/kotlin/com/automatethethings/xkey/ca/`: `AndroidCATest`,
