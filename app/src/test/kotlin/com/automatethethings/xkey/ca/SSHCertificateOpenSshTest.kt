@@ -1,0 +1,145 @@
+/*
+ * Copyright (c) 2025 Jeremy Hahn
+ * Copyright (c) 2025 Automate The Things, LLC
+ *
+ * This file is part of xKey.
+ *
+ * xKey is dual-licensed:
+ *
+ * 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+ *    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+ *
+ * 2. Commercial License
+ *    Contact licensing@automatethethings.com for commercial licensing options.
+ */
+package com.automatethethings.xkey.ca
+
+import android.app.Application
+import com.automatethethings.xkey.crypto.AlgorithmClass
+import com.automatethethings.xkey.crypto.FormatAlgorithm
+import com.automatethethings.xkey.crypto.SSHCertificateEncoder
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import java.security.KeyPair
+import java.security.KeyPairGenerator
+import java.security.MessageDigest
+import java.security.Signature
+import java.security.spec.ECGenParameterSpec
+import java.util.Base64
+import java.util.concurrent.TimeUnit
+
+/**
+ * OpenSSH reads the certificates the authority issues: `ssh-keygen -L` accepts one, and
+ * refuses it when its signature or its signed content was altered.
+ *
+ * The integration image has no OpenSSH client and says so with `XKEY_INTEGRATION_IMAGE`;
+ * everywhere else a missing `ssh-keygen` fails the test.
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(application = Application::class)
+class SSHCertificateOpenSshTest {
+
+    @get:Rule
+    val folder = TemporaryFolder()
+
+    private val ca = ecKeys()
+    private val aliases = mutableListOf<String>()
+
+    private val authority = SSHCertificateAuthority { alias ->
+        aliases += alias
+        SSHCertificateSigner(ca.public) { data ->
+            Signature.getInstance("SHA256withECDSA").run {
+                initSign(ca.private)
+                update(data)
+                sign()
+            }
+        }
+    }
+
+    @Before
+    fun needsTheOpenSshClient() {
+        assumeTrue(System.getenv("XKEY_INTEGRATION_IMAGE").isNullOrEmpty())
+    }
+
+    private fun ecKeys(): KeyPair = KeyPairGenerator.getInstance("EC")
+        .apply { initialize(ECGenParameterSpec("secp256r1")) }
+        .generateKeyPair()
+
+    private fun issue(): IssuedSSHCertificate = runBlocking {
+        authority.issueUserCertificate(ecKeys().public, "alice@example.com", listOf("alice", "deploy"))
+    }
+
+    /** The exit code and the output of `ssh-keygen -L` on [certificate]. */
+    private fun list(certificate: String): Pair<Int, String> {
+        val file = folder.newFile().apply { writeText("$certificate\n") }
+        val process = ProcessBuilder("ssh-keygen", "-L", "-f", file.path).redirectErrorStream(true).start()
+        process.outputStream.close()
+        val output = process.inputStream.bufferedReader().readText()
+        assertTrue("ssh-keygen did not end", process.waitFor(30, TimeUnit.SECONDS))
+        return process.exitValue() to output
+    }
+
+    /** The certificate line [certificate] with [change] made to its bytes. */
+    private fun altered(certificate: String, change: (ByteArray) -> Unit): String {
+        val (type, data) = certificate.split(' ')
+        val bytes = Base64.getDecoder().decode(data).also(change)
+        return "$type ${Base64.getEncoder().encodeToString(bytes)}"
+    }
+
+    private fun assertRefused(certificate: String) {
+        val (exit, output) = list(certificate)
+        assertNotEquals(output, 0, exit)
+        assertTrue(output, "Signing CA:" !in output)
+    }
+
+    @Test
+    fun `OpenSSH accepts a user certificate and prints what was issued`() {
+        val issued = issue()
+        val (exit, output) = list(issued.certificate)
+
+        assertEquals(output, 0, exit)
+        val lines = output.lines().map { it.trim() }
+        val name = FormatAlgorithm.SSH_ECDSA_P256.contractName
+        assertTrue(output, "Type: $name user certificate" in lines)
+        assertEquals(AlgorithmClass.CLASSICAL, issued.algorithmClass)
+
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest(SSHCertificateEncoder.encodePublicKeyBlob(ca.public))
+        val fingerprint = Base64.getEncoder().withoutPadding().encodeToString(digest)
+        assertTrue(output, "Signing CA: ECDSA SHA256:$fingerprint (using ecdsa-sha2-nistp256)" in lines)
+
+        assertTrue(output, "Key ID: \"alice@example.com\"" in lines)
+        assertTrue(output, "Serial: ${issued.serialNumber}" in lines)
+        val principals = lines.subList(lines.indexOf("Principals:") + 1, lines.indexOf("Critical Options: (none)"))
+        assertEquals(output, listOf("alice", "deploy"), principals)
+        assertTrue(output, "permit-pty" in lines.drop(lines.indexOf("Extensions:")))
+        assertEquals(listOf("xkey_ssh_ca"), aliases)
+    }
+
+    @Test
+    fun `OpenSSH refuses a certificate whose signature was altered`() {
+        // The last byte is the low byte of the signature's s: the encoding stays valid.
+        assertRefused(altered(issue().certificate) { it[it.lastIndex] = (it[it.lastIndex].toInt() xor 1).toByte() })
+    }
+
+    @Test
+    fun `OpenSSH refuses a certificate whose principal was altered`() {
+        assertRefused(
+            altered(issue().certificate) {
+                val at = String(it, Charsets.ISO_8859_1).indexOf("deploy")
+                assertTrue(at > 0)
+                it[at] = 'x'.code.toByte()
+            }
+        )
+    }
+}

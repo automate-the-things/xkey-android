@@ -19,6 +19,7 @@ import android.security.keystore.KeyProperties
 import android.util.Base64
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.automatethethings.xkey.crypto.AlgorithmClass
 import com.automatethethings.xkey.crypto.SSHCertificateEncoder
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -45,8 +46,9 @@ import java.security.spec.ECGenParameterSpec
  * Signing happens with an Android Keystore private key and the certificate is
  * assembled through `android.util.Base64`, so this can only run on a device. The
  * CA key is created under a per-run alias (rather than reusing the real
- * `xkey_intermediate_ca`) so the suite cannot disturb the app's CA state, and it
- * is deleted in `@After`.
+ * `xkey_ssh_ca`) so the suite cannot disturb the app's CA state, and it is
+ * deleted in `@After`. One test uses `xkey_ssh_ca`, the default, and deletes it
+ * only when the test made it.
  *
  * The certificates are not merely inspected as strings: each one is Base64-decoded
  * and walked field by field with an independent SSH-wire reader, and the trailing
@@ -204,7 +206,7 @@ class SSHCertificateAuthorityTest {
     }
 
     /** Re-encodes the SSH (r, s) signature as DER and verifies it over the body. */
-    private fun signatureVerifies(decoded: DecodedCertificate): Boolean {
+    private fun signatureVerifies(decoded: DecodedCertificate, signer: PublicKey = caPublicKey): Boolean {
         val blob = SshReader(decoded.signatureBlob)
         assertEquals("ecdsa-sha2-nistp256", blob.text())
         val rs = SshReader(blob.bytes())
@@ -213,7 +215,7 @@ class SSHCertificateAuthorityTest {
 
         val der = derSequence(derInteger(r) + derInteger(s))
         return Signature.getInstance("SHA256withECDSA").run {
-            initVerify(caPublicKey)
+            initVerify(signer)
             update(decoded.body)
             verify(der)
         }
@@ -384,6 +386,33 @@ class SSHCertificateAuthorityTest {
         )
 
         assertEquals(730L * 86_400, issued.validBefore - issued.validAfter)
+    }
+
+    // -------------------------------------------------------------------------
+    // The authority's own key
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun byDefaultBothKindsAreSignedByTheAuthoritysOwnKey() = runBlocking {
+        val ownAlias = "xkey_ssh_ca"
+        val keyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        // A key that is there already is the app's: it is used, and never deleted here.
+        val before = if (keyStore.containsAlias(ownAlias)) keyStore.getCertificate(ownAlias).publicKey else null
+        try {
+            val user = authority.issueUserCertificate(subjectKey, "alice@example.com", listOf("alice"))
+            val host = authority.issueHostCertificate(subjectKey, "server.example.com", listOf("server"))
+
+            val own = keyStore.getCertificate(ownAlias).publicKey
+            if (before != null) assertArrayEquals("the key must be kept", before.encoded, own.encoded)
+            for (issued in listOf(user, host)) {
+                val decoded = decode(issued.certificate)
+                assertArrayEquals(SSHCertificateEncoder.encodePublicKeyBlob(own), decoded.signatureKeyBlob)
+                assertTrue("the authority's own key must sign the body", signatureVerifies(decoded, own))
+                assertEquals(AlgorithmClass.CLASSICAL, issued.algorithmClass)
+            }
+        } finally {
+            if (before == null && keyStore.containsAlias(ownAlias)) keyStore.deleteEntry(ownAlias)
+        }
     }
 
     // -------------------------------------------------------------------------
