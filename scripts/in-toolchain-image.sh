@@ -96,7 +96,7 @@ args=(
   --init
   --cap-drop ALL
   --security-opt no-new-privileges:true
-  --pids-limit 4096
+  --pids-limit 16384
   --ulimit memlock=67108864:67108864
   --ulimit core=1048576:1048576
   --ulimit nofile=65536:65536

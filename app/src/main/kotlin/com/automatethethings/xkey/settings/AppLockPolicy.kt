@@ -24,14 +24,16 @@ import java.time.Duration
  * The four app lock fields of a security officer policy. Each is null when the
  * policy does not set it; a null field leaves the user's setting in force.
  *
- * Every field only tightens the app lock: [maxIdleTimeout] caps the user's
- * idle timeout, [sealTimeout] seals after idle time or at every boot,
- * [lockOnScreenOff] true forces the screen-off lock on, and
- * [allowRequestsWhileLocked] true lets a paired desktop's stored-secret reads
- * through while the app is locked (each still with its own prompt).
+ * Three fields only tighten the app lock: [maxIdleTimeout] caps the user's
+ * idle timeout, [sealTimeout] seals after idle time and starts the app sealed
+ * at every process start, and [lockOnScreenOff] true forces the screen-off
+ * lock on. [allowRequestsWhileLocked] true relaxes it: a paired desktop's
+ * stored-secret reads, which are refused while the app is locked, go through
+ * without a prompt.
  *
  * @property maxIdleTimeout The longest idle timeout the user may set, 1 to 60 minutes.
- * @property sealTimeout Seal after this much idle time, or at every boot.
+ * @property sealTimeout Seal after this much idle time, or only at process start;
+ *   either value starts the app sealed at every process start.
  * @property lockOnScreenOff True forces the screen-off lock on.
  * @property allowRequestsWhileLocked True lets stored-secret reads through while locked.
  */

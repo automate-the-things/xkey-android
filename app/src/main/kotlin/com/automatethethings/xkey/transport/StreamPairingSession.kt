@@ -52,14 +52,16 @@ import com.automatethethings.xkey.util.getStringOrNull
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.channels.ClosedReceiveChannelException
+import kotlinx.coroutines.channels.ChannelResult
 import kotlinx.coroutines.channels.ReceiveChannel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -76,6 +78,7 @@ import java.io.InputStream
 import java.io.OutputStream
 import java.security.MessageDigest
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.EmptyCoroutineContext
 
@@ -144,10 +147,11 @@ class StreamPairingSession(
         private const val PROLOGUE_VERSION = "xkey-v1"
 
         /**
-         * Frames read ahead of the request being answered. A request-response
-         * peer has one request in flight, plus the answers to the phone's own
-         * requests, which each client awaits one at a time: more than this
-         * ends the connection.
+         * Frames read ahead of the request being answered, decrypted or not. A
+         * request-response peer has one request in flight, plus the answers to
+         * the phone's own requests, which each client awaits one at a time:
+         * more than this ends the connection. An answer counts until it is
+         * routed, a request until it is answered.
          */
         private const val FRAME_BUFFER = 16
 
@@ -281,11 +285,18 @@ class StreamPairingSession(
         /** The handshake was not followed by pairing.confirm in time, which ended the connection. */
         @Volatile var confirmExpired = false
 
-        /** The request the message loop is waiting on, if any. */
+        /** The peer's request that is running, if any. */
         @Volatile var request: Job? = null
 
-        /** [request], when it is one the peer sent rather than a response being routed. */
-        @Volatile var inboundRequest: Job? = null
+        /** The peer's response that is being routed, if any; it may arrive while [request] runs. */
+        @Volatile var response: Job? = null
+
+        /**
+         * The frames read that are neither delivered, dropped nor answered yet:
+         * those the message loop has not taken, the requests that wait their
+         * turn and the one that runs. See [FRAME_BUFFER].
+         */
+        val pendingFrames = AtomicInteger()
 
         /** The peer's stream has ended: the frames already read are all it will send. */
         @Volatile var inputEnded = false
@@ -371,15 +382,15 @@ class StreamPairingSession(
         /**
          * The peer will send nothing more. The connection stays live so the
          * frames already read are still delivered -- a response the peer sent
-         * before it closed settles its request (Codex 7380) -- but the request
-         * the peer is waiting on, perhaps on a prompt, is cancelled: nobody
-         * will read its answer. A drain that has not finished by
-         * [DRAIN_TIMEOUT_MS], such as one stuck behind a write the peer no
-         * longer reads, ends the connection.
+         * before it closed settles its request (Codex 7380), so [response] is
+         * left alone -- but the request the peer is waiting on, perhaps on a
+         * prompt, is cancelled: nobody will read its answer. A drain that has
+         * not finished by [DRAIN_TIMEOUT_MS], such as one stuck behind a write
+         * the peer no longer reads, ends the connection.
          */
         fun endInput() {
             inputEnded = true
-            inboundRequest?.cancel()
+            request?.cancel()
             drainDeadline = teardownScope.launch {
                 delay(DRAIN_TIMEOUT_MS)
                 end()
@@ -427,7 +438,7 @@ class StreamPairingSession(
             true
         }
 
-        /** Marks the connection ended, stops its request and closes its streams. */
+        /** Marks the connection ended, stops its request and response and closes its streams. */
         fun end() {
             synchronized(state) { ended = true }
             drainDeadline?.cancel()
@@ -435,8 +446,14 @@ class StreamPairingSession(
             closeStreams()
         }
 
+        /**
+         * Cancels what runs for the connection. [response] is cancelled here
+         * and not only by [over], which its waiter notices later: a result
+         * must not be delivered once the connection is revoked.
+         */
         private fun stop() {
             request?.cancel()
+            response?.cancel()
             over.complete(Unit)
         }
 
@@ -610,14 +627,16 @@ class StreamPairingSession(
 
     /**
      * Answers the peer's frames in order, one request at a time, while
-     * [readFrames] watches the stream: a peer that goes away while a request
-     * waits -- on a prompt nobody will answer -- cancels the request and its
-     * prompt at once (Codex 7369, finding 2). The frames it sent before it
-     * went away are still drained, so a response among them settles its
-     * request (Codex 7380); then the loop returns and the connection ends.
+     * [readFrames] watches the stream. A request's handler can ask the peer
+     * something and get the response before it replies. A peer that goes away
+     * while a request waits -- on a prompt nobody will answer -- cancels the
+     * request and its prompt at once (Codex 7369, finding 2). The frames it
+     * sent before it went away are still drained, so a response among them
+     * settles its request (Codex 7380); then the loop returns and the
+     * connection ends.
      */
     private suspend fun messageLoop(connection: Connection, isActive: () -> Boolean) {
-        val frames = Channel<ByteArray>(FRAME_BUFFER)
+        val frames = Channel<ByteArray>(FRAME_BUFFER + 1)
         val reader = readScope.launch { readFrames(connection, frames) }
         try {
             answerFrames(connection, frames, isActive)
@@ -634,9 +653,11 @@ class StreamPairingSession(
      *
      * The reader never waits on [frames]: a peer that sends more than
      * [FRAME_BUFFER] frames ahead of the request being answered has broken
-     * request-response, and its connection ends at once. A reader parked on
-     * a full buffer would stop watching the stream, and a disconnect while a
-     * prompt waits would never cancel it (Codex 7374).
+     * request-response, and its connection ends at once. The count decides
+     * that, not the room in [frames], since the message loop takes a request
+     * out before its turn. A reader parked on a full buffer would stop
+     * watching the stream, and a disconnect while a prompt waits would never
+     * cancel it (Codex 7374).
      *
      * A blocking read cannot be cancelled, so this runs apart from [serve],
      * which returns without waiting for it; ending the connection closes the
@@ -646,7 +667,7 @@ class StreamPairingSession(
         try {
             while (connection.isLive) {
                 val frame = StreamMessageFraming.readMessage(connection.input)
-                if (!frames.trySend(frame).isSuccess) {
+                if (connection.pendingFrames.incrementAndGet() > FRAME_BUFFER + 1 || !frames.trySend(frame).isSuccess) {
                     Log.w(TAG, "[$transportLabel] peer sent more than $FRAME_BUFFER frames ahead of a request; ending the connection")
                     connection.end()
                     frames.close()
@@ -661,24 +682,49 @@ class StreamPairingSession(
     }
 
     /**
-     * Decrypts and dispatches the frames in the order they were read. Once
-     * the peer's stream has ended, the frames it sent before are drained: a
-     * response still settles the phone's request with the peer's own result
-     * (Codex 7380), but a request is not run and nothing more is written,
-     * since nobody will read it.
+     * Decrypts the frames in the order they were read; nothing else does. It
+     * goes on while a request runs, in a coroutine of its own: a response to
+     * one of the phone's requests is routed at once, before the next frame
+     * is decrypted, so a handler can wait for it, and a further request
+     * waits, decrypted but not looked at, until the one before it is
+     * answered. See [answerRequest] for a request whose turn has come.
+     *
+     * Once the peer's stream has ended, the frames it sent before are
+     * drained: a response still settles the phone's request with the peer's
+     * own result (Codex 7380), but a request is not run and nothing more is
+     * written, since nobody will read it.
+     *
+     * A frame that does not decrypt ends the connection at once, and with it
+     * the running request, whose handler may never return on its own.
      */
     private suspend fun answerFrames(
         connection: Connection,
         frames: ReceiveChannel<ByteArray>,
         isActive: () -> Boolean,
-    ) {
+    ) = coroutineScope {
+        val waiting = ArrayDeque<ByteArray>()
+        var running: Deferred<Boolean>? = null
         while (isActive() && connection.isLive) {
-            val ciphertext = try {
-                frames.receive()
-            } catch (e: ClosedReceiveChannelException) {
-                break
-            } catch (e: IOException) {
-                Log.i(TAG, "[$transportLabel] peer disconnected: ${e.message}")
+            if (running == null) {
+                running = waiting.removeFirstOrNull()?.let { request -> async { answerRequest(connection, request) } }
+            }
+
+            // The running request's end comes first, so no frame is taken after a last reply.
+            var goesOn = true
+            val read = select<ChannelResult<ByteArray>?> {
+                running?.onAwait { goesOn = it; null }
+                frames.onReceiveCatching { it }
+            }
+            if (read == null) {
+                running = null
+                if (goesOn) continue else break
+            }
+
+            val ciphertext = read.getOrNull()
+            if (ciphertext == null) {
+                val cause = read.exceptionOrNull()
+                if (cause != null && cause !is IOException) throw cause
+                if (cause != null) Log.i(TAG, "[$transportLabel] peer disconnected: ${cause.message}")
                 break
             }
 
@@ -686,22 +732,53 @@ class StreamPairingSession(
                 connection.noise.decrypt(ciphertext)
             } catch (e: Exception) {
                 Log.e(TAG, "[$transportLabel] decryption failed", e)
+                // Now, since this scope waits for the running request before it returns.
+                connection.end()
                 break
             }
 
-            val inbound = !isResponse(plaintext)
-            if (inbound && connection.inputEnded) continue
-
-            if (!answerFrame(connection, plaintext, inbound)) break
-            if (connection.closeAfterReply) {
-                Log.i(TAG, "[$transportLabel] pairing.confirm did not confirm the peer; closing the connection")
-                break
+            if (isResponse(plaintext)) {
+                connection.pendingFrames.decrementAndGet()
+                if (!routeResponse(connection, plaintext)) break
+            } else {
+                waiting.addLast(plaintext)
             }
         }
     }
 
     /**
-     * Runs one decrypted frame and sends its reply, both in one reply scope:
+     * Answers the peer's [request], whose turn has come, unless the peer's
+     * stream has ended.
+     *
+     * @return false when the loop must stop: the connection ended, or the
+     *   reply was its last
+     */
+    private suspend fun answerRequest(connection: Connection, request: ByteArray): Boolean {
+        val goesOn = connection.inputEnded || answerFrame(connection, request)
+        connection.pendingFrames.decrementAndGet()
+        if (goesOn && connection.closeAfterReply) {
+            Log.i(TAG, "[$transportLabel] pairing.confirm did not confirm the peer; closing the connection")
+            return false
+        }
+        return goesOn
+    }
+
+    /**
+     * Routes the peer's [response] to the phone's own request it answers. It
+     * runs in no request's reply scope, and nothing is sent for it.
+     *
+     * @return false when the connection ended and the loop must stop
+     */
+    private suspend fun routeResponse(connection: Connection, response: ByteArray): Boolean = try {
+        runOnMain(connection, response, { connection.response = it })
+        true
+    } catch (e: IOException) {
+        Log.i(TAG, "[$transportLabel] connection ended while a response was routed: ${e.message}")
+        false
+    }
+
+    /**
+     * Runs one decrypted request and sends its reply, both in one reply scope:
      * a handler whose reply discloses what a key's sharing permission gates
      * takes the key's baseline from it, and admission checks it. A reply
      * admission refuses for a revoke is answered with OPERATION_DENIED for
@@ -709,16 +786,16 @@ class StreamPairingSession(
      *
      * @return false when the connection ended and the loop must stop
      */
-    private suspend fun answerFrame(connection: Connection, plaintext: ByteArray, inbound: Boolean): Boolean =
+    private suspend fun answerFrame(connection: Connection, plaintext: ByteArray): Boolean =
         SharePermissionLedger.withReplyScope { reply ->
             val responseBytes = try {
-                runRequest(connection, plaintext, inbound)
+                runOnMain(connection, plaintext, { connection.request = it }, { connection.inputEnded })
             } catch (e: IOException) {
                 Log.i(TAG, "[$transportLabel] connection ended while a request ran: ${e.message}")
                 return@withReplyScope false
             }
-            // Null: a response to one of our outbound requests, or a request
-            // whose peer went away while it ran.
+            // Null: a frame that needs no answer, or a request whose peer
+            // went away while it ran.
             if (responseBytes != null && !connection.inputEnded) {
                 try {
                     try {
@@ -791,18 +868,26 @@ class StreamPairingSession(
     }
 
     /**
-     * Runs one request on the main thread and waits for it, or for the
-     * connection to be revoked or end, whichever comes first. A request
-     * outlived by its connection is cancelled and answers nothing; so is an
-     * [inbound] one -- a request the peer sent, not a response being routed
-     * -- once the peer's stream has ended.
+     * Runs one decrypted frame on the main thread and waits for it, or for
+     * the connection to be revoked or end, whichever comes first. A frame
+     * outlived by its connection is cancelled and answers nothing.
+     *
+     * [store] keeps the frame's job in the connection field it is cancelled
+     * through, and clears it at the end: [Connection.request], which the end
+     * of the peer's stream cancels too, or [Connection.response]. [refused]
+     * is asked once the job is stored, so an end that came before the job
+     * was there to cancel still cancels it.
      */
-    private suspend fun runRequest(connection: Connection, plaintext: ByteArray, inbound: Boolean): ByteArray? {
+    private suspend fun runOnMain(
+        connection: Connection,
+        plaintext: ByteArray,
+        store: (Job?) -> Unit,
+        refused: () -> Boolean = { false },
+    ): ByteArray? {
         val context = currentCoroutineContext().minusKey(Job) + Dispatchers.Main
         val job = requestScope.async(context) { interceptOrRoute(plaintext, connection) }
-        connection.request = job
-        if (inbound) connection.inboundRequest = job
-        if (!connection.isLive || (inbound && connection.inputEnded)) job.cancel()
+        store(job)
+        if (!connection.isLive || refused()) job.cancel()
         try {
             val response = try {
                 select<ByteArray?> {
@@ -810,7 +895,7 @@ class StreamPairingSession(
                     connection.over.onAwait { null }
                 }
             } catch (e: CancellationException) {
-                // Our own caller was cancelled, or the connection cancelled the request.
+                // Our own caller was cancelled, or the connection cancelled the job.
                 currentCoroutineContext().ensureActive()
                 null
             }
@@ -818,8 +903,7 @@ class StreamPairingSession(
             return response
         } finally {
             if (!job.isCompleted) job.cancel()
-            connection.request = null
-            connection.inboundRequest = null
+            store(null)
         }
     }
 
