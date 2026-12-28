@@ -61,6 +61,14 @@ fun interface EnrollmentRequester {
 }
 
 /**
+ * Ends a ceremony because an xkms server is configured as the certificate
+ * authority: this phone issues a desktop nothing and records nothing for it.
+ */
+class XkmsServerConfiguredException : IllegalStateException(
+    "an xkms server is configured as the certificate authority, so this phone cannot enroll the desktop"
+)
+
+/**
  * The TCG IAK and IDevID enrollment of a freshly paired desktop, run by this
  * phone as its certificate authority (steps 1 to 7 of the ceremony
  * [GattServer] starts after pairing).
@@ -69,6 +77,12 @@ fun interface EnrollmentRequester {
  * the paired session as against a test double. [isCurrent] answers whether the
  * session the desktop was paired on is still live and its peer still paired;
  * nothing is issued or recorded once it answers false.
+ *
+ * [xkmsServerConfigured] answers whether an xkms server is configured as the
+ * certificate authority. It is asked before anything is issued and again
+ * before anything is recorded; once it answers true the ceremony ends with
+ * [XkmsServerConfiguredException]. A settings read that fails ends the
+ * ceremony with its own cause.
  *
  * [onboardingRequired] is set when trusted computing requires a trusted IDevID
  * or full attestation: the desktop is then trusted only once the ceremony has
@@ -83,6 +97,7 @@ class TcgEnrollmentCeremony(
     private val pairedRepo: PairedDeviceRepository?,
     private val idevidVerifier: IDevIDVerifier?,
     private val isCurrent: () -> Boolean,
+    private val xkmsServerConfigured: suspend () -> Boolean,
     private val onboardingRequired: Boolean = false
 ) {
     private fun ByteArray.toHexString(): String = joinToString("") { "%02x".format(it) }
@@ -182,6 +197,8 @@ class TcgEnrollmentCeremony(
      *
      * @throws EnrollmentRefusedException when a verification step refuses
      * @throws PeerNotPairedException when the desktop is unpaired before issue
+     * @throws XkmsServerConfiguredException when an xkms server is configured
+     *   before the certificates are issued or before they are recorded
      */
     suspend fun run(publicKeyHex: String, deviceName: String) {
         var enrolled = false
@@ -374,7 +391,9 @@ class TcgEnrollmentCeremony(
 
             // Step 6: issue. Everything above has passed, so this device has
             // proved it is the TPM its certificate names. A desktop unpaired
-            // during the ceremony is issued nothing.
+            // during the ceremony is issued nothing. With an xkms server
+            // configured this phone issues no desktop anything.
+            if (xkmsServerConfigured()) throw XkmsServerConfiguredException()
             if (!isCurrent()) throw PeerNotPairedException(publicKeyHex)
             val iakCertificate = ca.issueForPublicKey(
                 publicKey = iak.publicKey,
@@ -444,6 +463,7 @@ class TcgEnrollmentCeremony(
                 enrolledAt = System.currentTimeMillis(),
                 trustLevel = TRUST_LEVEL_FULL_ATTESTATION
             )
+            if (xkmsServerConfigured()) throw XkmsServerConfiguredException()
             if (!isCurrent()) throw PeerNotPairedException(publicKeyHex)
             enrolledRepo.enroll(enrolledDevice)
             enrolled = true

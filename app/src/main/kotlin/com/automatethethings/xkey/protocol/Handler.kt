@@ -4103,8 +4103,10 @@ class RequestHandler private constructor(
                     } catch (e: kotlinx.coroutines.CancellationException) {
                         throw e
                     } catch (e: Exception) {
+                        Log.w(TAG, "setKeyPolicy was not approved", e)
                         throw ProtocolException(
-                            "Owner did not approve sharing the key with all peers: ${e.message}",
+                            "Owner did not approve sharing the key with all peers",
+                            cause = e,
                             errorCode = ErrorCodes.BIOMETRIC_FAILED
                         )
                     } finally {
@@ -4430,8 +4432,10 @@ class RequestHandler private constructor(
                 factory.generateCertificate(storeParams.getCertificateBytes().inputStream())
                     as java.security.cert.X509Certificate
             } catch (e: Exception) {
+                Log.w(TAG, "storeDeviceCredential could not read the issued certificate", e)
                 throw ProtocolException(
-                    "The issued credential is not a valid X.509 certificate: ${e.message}",
+                    "The issued credential is not a valid X.509 certificate",
+                    cause = e,
                     errorCode = ErrorCodes.INVALID_PARAMS
                 )
             }
@@ -4442,8 +4446,10 @@ class RequestHandler private constructor(
                         java.util.Base64.getDecoder().decode(encoded).inputStream()
                     ) as java.security.cert.X509Certificate
                 } catch (e: Exception) {
+                    Log.w(TAG, "storeDeviceCredential could not read the issuer chain", e)
                     throw ProtocolException(
-                        "The issuer chain contains an invalid certificate: ${e.message}",
+                        "The issuer chain contains an invalid certificate",
+                        cause = e,
                         errorCode = ErrorCodes.INVALID_PARAMS
                     )
                 }
@@ -5698,7 +5704,7 @@ class RequestHandler private constructor(
                 peerId, peerName, 0, AuditLogger.SYNC_INBOUND,
                 success = false, errorMessage = "syncTrustStore failed: ${e.javaClass.simpleName}"
             )
-            Response.error(request.id, ErrorCodes.INTERNAL_ERROR, "syncTrustStore failed: ${e.message}")
+            Response.error(request.id, ErrorCodes.INTERNAL_ERROR, "syncTrustStore failed")
         }
     }
 
@@ -5773,7 +5779,7 @@ class RequestHandler private constructor(
         } catch (e: Exception) {
             Log.e(TAG, "$label failed", e)
             failed("$label failed: ${e.javaClass.simpleName}")
-            Response.error(request.id, ErrorCodes.INTERNAL_ERROR, "$label failed: ${e.message}")
+            Response.error(request.id, ErrorCodes.INTERNAL_ERROR, "$label failed")
         }
     }
 
@@ -5814,7 +5820,7 @@ class RequestHandler private constructor(
             })
         } catch (e: Exception) {
             Log.e(TAG, "syncStatus failed", e)
-            Response.error(request.id, ErrorCodes.INTERNAL_ERROR, "syncStatus failed: ${e.message}")
+            Response.error(request.id, ErrorCodes.INTERNAL_ERROR, "syncStatus failed")
         }
     }
 
@@ -5860,7 +5866,7 @@ class RequestHandler private constructor(
             Response.error(request.id, e.errorCode, e.message ?: "Invalid backup_data")
         } catch (e: Exception) {
             Log.e(TAG, "createBackup failed", e)
-            Response.error(request.id, ErrorCodes.INTERNAL_ERROR, "createBackup failed: ${e.message}")
+            Response.error(request.id, ErrorCodes.INTERNAL_ERROR, "createBackup failed")
         }
     }
 
@@ -5919,7 +5925,7 @@ class RequestHandler private constructor(
             })
         } catch (e: Exception) {
             Log.e(TAG, "restoreBackup failed", e)
-            Response.error(request.id, ErrorCodes.INTERNAL_ERROR, "restoreBackup failed: ${e.message}")
+            Response.error(request.id, ErrorCodes.INTERNAL_ERROR, "restoreBackup failed")
         }
     }
 
@@ -6263,7 +6269,7 @@ class RequestHandler private constructor(
             throw e
         } catch (e: Exception) {
             Log.e(TAG, "sharePublicKey failed", e)
-            Response.error(request.id, ErrorCodes.INTERNAL_ERROR, "sharePublicKey failed: ${e.message}")
+            Response.error(request.id, ErrorCodes.INTERNAL_ERROR, "sharePublicKey failed")
         }
     }
 
@@ -6339,9 +6345,11 @@ class RequestHandler private constructor(
         } catch (e: KeyPolicyStore.DeletionPendingException) {
             // The dispatcher's one answer to an unfinished delete.
             throw e
+        } catch (e: ProtocolException) {
+            Response.error(request.id, e.errorCode, e.message ?: "Invalid wrapped_key")
         } catch (e: Exception) {
             Log.e(TAG, "shareSymmetric failed", e)
-            Response.error(request.id, ErrorCodes.INTERNAL_ERROR, "shareSymmetric failed: ${e.message}")
+            Response.error(request.id, ErrorCodes.INTERNAL_ERROR, "shareSymmetric failed")
         }
     }
 
@@ -6484,7 +6492,7 @@ class RequestHandler private constructor(
             throw e
         } catch (e: Exception) {
             Log.e(TAG, "importSharedKey failed", e)
-            Response.error(request.id, ErrorCodes.INTERNAL_ERROR, "importSharedKey failed: ${e.message}")
+            Response.error(request.id, ErrorCodes.INTERNAL_ERROR, "importSharedKey failed")
         }
     }
 
@@ -6643,13 +6651,16 @@ class RequestHandler private constructor(
             throw e
         } catch (e: com.automatethethings.xkey.storage.KeyPolicyStore.KeyDeletedException) {
             throw e
-        } catch (e: Exception) {
-            Log.w(TAG, "Co-sign not approved: ${e.message}")
+        } catch (e: CosignNotApprovedException) {
+            Log.w(TAG, "Co-sign not approved", e)
             return Response.error(
                 request.id,
                 ErrorCodes.BIOMETRIC_FAILED,
                 "Co-sign not approved: ${e.message}"
             )
+        } catch (e: Exception) {
+            Log.w(TAG, "Co-sign not approved", e)
+            return Response.error(request.id, ErrorCodes.BIOMETRIC_FAILED, "Co-sign not approved")
         } finally {
             notice.close()
         }
@@ -6684,7 +6695,7 @@ class RequestHandler private constructor(
                     return@useApprovedKey Response.error(
                         request.id,
                         ErrorCodes.SIGNING_FAILED,
-                        "Co-sign failed: ${e.message}"
+                        "Co-sign failed"
                     )
                 }
             } }) {
@@ -6788,7 +6799,8 @@ class RequestHandler private constructor(
             // rather than by returning false.
             pinError(request, e, "PIN verification failed")
         } catch (e: Exception) {
-            Response.error(request.id, ErrorCodes.INTERNAL_ERROR, e.message ?: "PIN verification error")
+            Log.e(TAG, "pinVerify failed: ${e.javaClass.simpleName}")
+            Response.error(request.id, ErrorCodes.INTERNAL_ERROR, "PIN verification error")
         }
     }
 
@@ -6816,7 +6828,8 @@ class RequestHandler private constructor(
         } catch (e: PinException) {
             pinError(request, e, "PIN set failed")
         } catch (e: Exception) {
-            Response.error(request.id, ErrorCodes.INTERNAL_ERROR, e.message ?: "PIN set error")
+            Log.e(TAG, "pinSet failed: ${e.javaClass.simpleName}")
+            Response.error(request.id, ErrorCodes.INTERNAL_ERROR, "PIN set error")
         }
     }
 
@@ -6841,7 +6854,8 @@ class RequestHandler private constructor(
         } catch (e: PinException) {
             pinError(request, e, "PIN change failed")
         } catch (e: Exception) {
-            Response.error(request.id, ErrorCodes.INTERNAL_ERROR, e.message ?: "PIN change error")
+            Log.e(TAG, "pinChange failed: ${e.javaClass.simpleName}")
+            Response.error(request.id, ErrorCodes.INTERNAL_ERROR, "PIN change error")
         }
     }
 
@@ -6858,7 +6872,8 @@ class RequestHandler private constructor(
         } catch (e: PinException) {
             pinError(request, e, "Reset failed")
         } catch (e: Exception) {
-            Response.error(request.id, ErrorCodes.INTERNAL_ERROR, e.message ?: "Reset error")
+            Log.e(TAG, "pinResetLockout failed: ${e.javaClass.simpleName}")
+            Response.error(request.id, ErrorCodes.INTERNAL_ERROR, "Reset error")
         }
     }
 
@@ -6962,7 +6977,8 @@ class RequestHandler private constructor(
             result.put("slots", slotsArray)
             Response.success(request.id, result)
         } catch (e: Exception) {
-            Response.error(request.id, ErrorCodes.INTERNAL_ERROR, e.message ?: "List slots failed")
+            Log.e(TAG, "pivListSlots failed", e)
+            Response.error(request.id, ErrorCodes.INTERNAL_ERROR, "List slots failed")
         }
     }
 
@@ -7006,7 +7022,8 @@ class RequestHandler private constructor(
         } catch (e: UnsupportedAlgorithmException) {
             Response.error(request.id, ErrorCodes.FEATURE_UNAVAILABLE, "${algorithm.displayName} is not available with this storage")
         } catch (e: Exception) {
-            Response.error(request.id, ErrorCodes.KEY_GENERATION_FAILED, e.message ?: "PIV key generation failed")
+            Log.e(TAG, "pivGenerateKey failed", e)
+            Response.error(request.id, ErrorCodes.KEY_GENERATION_FAILED, "PIV key generation failed")
         }
     }
 
@@ -7053,7 +7070,8 @@ class RequestHandler private constructor(
         } catch (e: com.automatethethings.xkey.piv.PivSlotEmptyException) {
             Response.error(request.id, ErrorCodes.PIV_SLOT_NOT_FOUND, e.message ?: "No key in slot $slotId")
         } catch (e: Exception) {
-            Response.error(request.id, ErrorCodes.INTERNAL_ERROR, e.message ?: "Certificate import failed")
+            Log.e(TAG, "pivImportCert failed", e)
+            Response.error(request.id, ErrorCodes.INTERNAL_ERROR, "Certificate import failed")
         }
     }
 
@@ -7082,7 +7100,8 @@ class RequestHandler private constructor(
         } catch (e: PivAlgorithmMismatchException) {
             Response.error(request.id, ErrorCodes.INVALID_ALGORITHM, e.message ?: "Algorithm does not match the slot key")
         } catch (e: Exception) {
-            Response.error(request.id, ErrorCodes.PIV_SIGN_FAILED, e.message ?: "PIV signing failed")
+            Log.e(TAG, "pivSign failed", e)
+            Response.error(request.id, ErrorCodes.PIV_SIGN_FAILED, "PIV signing failed")
         }
     }
 
@@ -7103,7 +7122,8 @@ class RequestHandler private constructor(
                 Response.error(request.id, ErrorCodes.PIV_SLOT_NOT_FOUND, "No certificate in slot $slotId")
             }
         } catch (e: Exception) {
-            Response.error(request.id, ErrorCodes.INTERNAL_ERROR, e.message ?: "Get certificate failed")
+            Log.e(TAG, "pivGetCert failed", e)
+            Response.error(request.id, ErrorCodes.INTERNAL_ERROR, "Get certificate failed")
         }
     }
 
