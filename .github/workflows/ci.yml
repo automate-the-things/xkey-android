@@ -3656,7 +3656,8 @@ jobs:
   # a mismatch fails the job. Any finding fails it, with the secret redacted
   # in the log. A repository's .gitleaks.toml and .gitleaksignore at the
   # root are read; a change to either is reviewed like code. A light job
-  # (v1.90.0; hosted while CI_LIGHT_RUNNER is unset), with a read-only token and no credentials persisted. The job runs on every
+  # (v1.90.0; hosted while CI_LIGHT_RUNNER is unset), with a read-only token
+  # and no credentials persisted. The job runs on every
   # event; DIFF_EVENT gates its scanning steps, so on any other event it
   # scans nothing and passes. CI Gate checks it as `diff`: required on
   # pull_request and merge_group.
