@@ -17,6 +17,7 @@ package com.automatethethings.xkey.ca
 import android.content.SharedPreferences
 import com.automatethethings.xkey.settings.InMemorySharedPreferences
 import org.json.JSONArray
+import org.json.JSONException
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
@@ -320,5 +321,54 @@ class EnrolledDeviceRepositoryRefusalTest {
         val updated = service.getAllDevices().single()
         assertEquals("newer", updated.sshUserCertificate)
         assertNotNull("the newer record is the one updated", updated.lastVerifiedAt)
+    }
+
+    /** Runs [body] for each form of damage of the list under [key]. */
+    private fun forEachDamage(key: String, whole: JSONObject, body: (what: String) -> Unit) {
+        val withoutId = JSONObject(whole.toString()).apply { remove("deviceId") }
+        listOf("not json", JSONArray(listOf(whole, withoutId)).toString()).forEach {
+            prefs.edit().putString(key, it).apply()
+            hooked.writes = 0
+            body("$key: $it")
+            assertEquals("$key: the damaged list stays", it, prefs.getString(key, null))
+            assertEquals("$key: no write", 0, hooked.writes)
+        }
+    }
+
+    @Test
+    fun `a damaged list of enrolled devices throws, it is not an empty one`() =
+        forEachDamage(DEVICES, device(DESK_X).toJson()) { what ->
+            listOf<() -> Unit>(
+                { screen.getDeviceByPublicKey(DESK_X) },
+                { screen.getAllDevices() },
+                { screen.isEnrolled(DESK_X) },
+                { screen.enroll(device(DESK_Y)) },
+                { screen.removeDevice(DESK_X) },
+                { screen.updateLastVerified(DESK_X) }
+            ).forEachIndexed { i, call -> assertThrows("$what: call $i", JSONException::class.java) { call() } }
+        }
+
+    @Test
+    fun `a damaged list of refusals throws, it is not an empty one`() =
+        forEachDamage(REFUSALS, refusal(DESK_X).toJson()) { what ->
+            val read = screen.readRefusals()
+            assertTrue("$what: $read", read is RefusalsRead.Unreadable && read.cause is JSONException)
+            listOf<() -> Unit>(
+                { screen.getAllRefusals() },
+                { screen.lastRefusal(DESK_X) },
+                { screen.recordRefusal(refusal(DESK_Y)) },
+                { screen.clearRefusal(DESK_X) },
+                { screen.enroll(device(DESK_Y)) }
+            ).forEachIndexed { i, call -> assertThrows("$what: call $i", JSONException::class.java) { call() } }
+        }
+
+    @Test
+    fun `clearing the store resets damaged lists`() {
+        prefs.edit().putString(DEVICES, "not json").putString(REFUSALS, "not json").apply()
+
+        service.clear()
+
+        assertEquals(emptyList<EnrolledDevice>(), service.getAllDevices())
+        assertEquals(emptyList<EnrollmentRefusalRecord>(), service.getAllRefusals())
     }
 }
