@@ -64,6 +64,10 @@ import kotlinx.coroutines.flow.map
  * @property userPinLockoutRemainingMs As [soPinLockoutRemainingMs], for the User PIN.
  * @property userPinLockoutAnchorElapsedMs As [soPinLockoutAnchorElapsedMs], for the User PIN.
  * @property userPinLockoutBootId As [soPinLockoutBootId], for the User PIN.
+ * @property soPinDerivation How [soPinHashBase64] was derived: the JSON text of
+ *   a [com.automatethethings.xkey.pin.PasswordKeyParams], with the salt. `null`
+ *   for a hash stored without a record, which is version 1 with [soPinSaltBase64].
+ * @property userPinDerivation As [soPinDerivation], for the User PIN.
  */
 public data class PinSettingsData(
     val soPinSet: Boolean = false,
@@ -84,7 +88,9 @@ public data class PinSettingsData(
     val soPinLockoutBootId: String? = null,
     val userPinLockoutRemainingMs: Long = 0,
     val userPinLockoutAnchorElapsedMs: Long = -1,
-    val userPinLockoutBootId: String? = null
+    val userPinLockoutBootId: String? = null,
+    val soPinDerivation: String? = null,
+    val userPinDerivation: String? = null
 )
 
 /**
@@ -185,6 +191,8 @@ public class PinSettingsRepository internal constructor(
             preferences[KEY_USER_PIN_LOCKOUT_REMAINING_MS] = settings.userPinLockoutRemainingMs
             preferences[KEY_USER_PIN_LOCKOUT_ANCHOR_ELAPSED_MS] = settings.userPinLockoutAnchorElapsedMs
             preferences[KEY_USER_PIN_LOCKOUT_BOOT_ID] = settings.userPinLockoutBootId ?: ""
+            preferences[KEY_SO_PIN_DERIVATION] = settings.soPinDerivation ?: ""
+            preferences[KEY_USER_PIN_DERIVATION] = settings.userPinDerivation ?: ""
         }
     }
 
@@ -211,46 +219,54 @@ public class PinSettingsRepository internal constructor(
     }
 
     /**
-     * Update the SO PIN hash (Base64-encoded).
+     * Update the SO PIN hash (Base64-encoded), and clear its derivation record
+     * in the same edit, because the record describes the hash it was stored with.
      *
      * @param hashBase64 The Base64-encoded Argon2id hash of the SO PIN.
      */
     public suspend fun updateSoPinHashBase64(hashBase64: String?) {
         dataStore.edit { preferences ->
             preferences[KEY_SO_PIN_HASH_BASE64] = hashBase64 ?: ""
+            preferences[KEY_SO_PIN_DERIVATION] = ""
         }
     }
 
     /**
-     * Update the User PIN hash (Base64-encoded).
+     * Update the User PIN hash (Base64-encoded), and clear its derivation record
+     * in the same edit, because the record describes the hash it was stored with.
      *
      * @param hashBase64 The Base64-encoded Argon2id hash of the User PIN.
      */
     public suspend fun updateUserPinHashBase64(hashBase64: String?) {
         dataStore.edit { preferences ->
             preferences[KEY_USER_PIN_HASH_BASE64] = hashBase64 ?: ""
+            preferences[KEY_USER_PIN_DERIVATION] = ""
         }
     }
 
     /**
-     * Update the SO PIN salt (Base64-encoded).
+     * Update the SO PIN salt (Base64-encoded), and clear the derivation record
+     * in the same edit, because the record holds the salt it was stored with.
      *
      * @param saltBase64 The Base64-encoded salt for SO PIN hashing.
      */
     public suspend fun updateSoPinSaltBase64(saltBase64: String?) {
         dataStore.edit { preferences ->
             preferences[KEY_SO_PIN_SALT_BASE64] = saltBase64 ?: ""
+            preferences[KEY_SO_PIN_DERIVATION] = ""
         }
     }
 
     /**
-     * Update the User PIN salt (Base64-encoded).
+     * Update the User PIN salt (Base64-encoded), and clear the derivation record
+     * in the same edit, because the record holds the salt it was stored with.
      *
      * @param saltBase64 The Base64-encoded salt for User PIN hashing.
      */
     public suspend fun updateUserPinSaltBase64(saltBase64: String?) {
         dataStore.edit { preferences ->
             preferences[KEY_USER_PIN_SALT_BASE64] = saltBase64 ?: ""
+            preferences[KEY_USER_PIN_DERIVATION] = ""
         }
     }
 
@@ -386,7 +402,9 @@ public class PinSettingsRepository internal constructor(
             soPinLockoutBootId = preferences[KEY_SO_PIN_LOCKOUT_BOOT_ID]?.ifEmpty { null },
             userPinLockoutRemainingMs = preferences[KEY_USER_PIN_LOCKOUT_REMAINING_MS] ?: 0,
             userPinLockoutAnchorElapsedMs = preferences[KEY_USER_PIN_LOCKOUT_ANCHOR_ELAPSED_MS] ?: -1,
-            userPinLockoutBootId = preferences[KEY_USER_PIN_LOCKOUT_BOOT_ID]?.ifEmpty { null }
+            userPinLockoutBootId = preferences[KEY_USER_PIN_LOCKOUT_BOOT_ID]?.ifEmpty { null },
+            soPinDerivation = preferences[KEY_SO_PIN_DERIVATION]?.ifEmpty { null },
+            userPinDerivation = preferences[KEY_USER_PIN_DERIVATION]?.ifEmpty { null }
         )
     }
 
@@ -410,6 +428,8 @@ public class PinSettingsRepository internal constructor(
         val KEY_USER_PIN_LOCKOUT_REMAINING_MS = longPreferencesKey("user_pin_lockout_remaining_ms")
         val KEY_USER_PIN_LOCKOUT_ANCHOR_ELAPSED_MS = longPreferencesKey("user_pin_lockout_anchor_elapsed_ms")
         val KEY_USER_PIN_LOCKOUT_BOOT_ID = stringPreferencesKey("user_pin_lockout_boot_id")
+        val KEY_SO_PIN_DERIVATION = stringPreferencesKey("so_pin_derivation")
+        val KEY_USER_PIN_DERIVATION = stringPreferencesKey("user_pin_derivation")
 
         /** What an earlier release counted its password vault's failed unlocks under. */
         val VAULT_UNLOCK_COUNTER_KEYS = listOf(

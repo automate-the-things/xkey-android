@@ -42,12 +42,12 @@ class PinHasherTest {
     // -------------------------------------------------------------------------
 
     @Test
-    fun `generateSalt returns 16 bytes`() {
+    fun `generateSalt returns 32 bytes`() {
         val salt = PinHasher.generateSalt()
 
         assertEquals(
-            "Salt must be 16 bytes (SALT_LENGTH)",
-            16,
+            "A new salt must be 32 bytes (SALT_LENGTH)",
+            32,
             salt.size
         )
     }

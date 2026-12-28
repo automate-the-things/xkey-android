@@ -54,6 +54,7 @@ import com.automatethethings.xkey.audit.AuditLogger
 import com.automatethethings.xkey.ca.AndroidCA
 import com.automatethethings.xkey.ca.CertificateEntity
 import com.automatethethings.xkey.ca.CertificateProfile
+import com.automatethethings.xkey.ca.commonNameOf
 import com.automatethethings.xkey.ca.subjectName
 import com.automatethethings.xkey.crypto.KeystoreManager
 import com.automatethethings.xkey.storage.KeyPolicyStore
@@ -70,6 +71,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.security.cert.X509Certificate
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -112,9 +114,6 @@ class CertificateManagementActivity : AppCompatActivity() {
 
         /** Threshold for "expiring soon" in milliseconds (30 days). */
         private const val EXPIRING_SOON_THRESHOLD_MS = 30L * 24 * 60 * 60 * 1000
-
-        /** Regex for extracting CN from a distinguished name. */
-        private val CN_REGEX = Regex("CN=([^,]+)")
     }
 
     // -------------------------------------------------------------------------
@@ -751,25 +750,27 @@ class CertificateManagementActivity : AppCompatActivity() {
     }
 
     /**
-     * Shows the authority's class on the summary card, read again each time the
+     * Shows the root's class on the summary card, read again each time the
      * screen starts: the authority is created on another screen.
      */
     private fun observeAuthorityClass() {
         lifecycleScope.launch {
             lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-                showAuthorityClass(authorityClassText)
+                showAuthorityClass(authorityClassText) {
+                    if (androidCA.isRootCAGenerated()) androidCA.getRootCertificate() else null
+                }
             }
         }
     }
 
     /**
-     * Writes the class of the authority's root certificate into [view], and hides
-     * [view] when there is no authority or its certificate cannot be read.
+     * Writes the class of the authority's certificate that [read] returns into [view],
+     * and hides [view] when [read] returns none or fails. [read] runs off the main thread.
      */
-    private suspend fun showAuthorityClass(view: TextView) {
+    private suspend fun showAuthorityClass(view: TextView, read: () -> X509Certificate?) {
         val label = withContext(Dispatchers.IO) {
             try {
-                if (androidCA.isRootCAGenerated()) certificateClassLabel(androidCA.getRootCertificate()) else null
+                read()?.let { certificateClassLabel(it) }
             } catch (e: Exception) {
                 android.util.Log.w("CertManagement", "The authority's certificate cannot be read", e)
                 null
@@ -1061,13 +1062,17 @@ class CertificateManagementActivity : AppCompatActivity() {
             )
         }
 
-        // Class of the authority that signs the certificate
+        // Class of the intermediate, which signs the certificate
         val authorityClassLabel = TextView(this).apply {
             setTextAppearance(com.google.android.material.R.style.TextAppearance_Material3_LabelMedium)
             visibility = View.GONE
         }
         dialogLayout.addView(authorityClassLabel)
-        lifecycleScope.launch { showAuthorityClass(authorityClassLabel) }
+        lifecycleScope.launch {
+            showAuthorityClass(authorityClassLabel) {
+                if (androidCA.isIntermediateCAGenerated()) androidCA.getIntermediateCertificate() else null
+            }
+        }
 
         // Profile spinner
         val profileLabel = TextView(this).apply {
@@ -1201,8 +1206,9 @@ class CertificateManagementActivity : AppCompatActivity() {
             .setView(scrollView)
             .setPositiveButton(getString(R.string.cert_issue_title)) { _, _ ->
                 val profile = profiles[profileSpinner.selectedItemPosition]
-                val cn = cnInput.text.toString().trim()
-                val org = orgInput.text.toString().trim()
+                // Names go into the subject as typed; only spaces count as an empty field.
+                val cn = cnInput.text.toString().ifBlank { "" }
+                val org = orgInput.text.toString().ifBlank { "" }
                 val validityDays = validityInput.text.toString().toIntOrNull() ?: profile.defaultValidityDays
                 val sansText = sansInput.text.toString().trim()
                 issueCertificate(profile, cn, org, validityDays, sansText)
@@ -1376,7 +1382,7 @@ class CertificateManagementActivity : AppCompatActivity() {
      * Extracts the Common Name (CN) from a distinguished name string.
      */
     private fun extractCN(subjectDN: String): String {
-        return CN_REGEX.find(subjectDN)?.groupValues?.getOrNull(1) ?: subjectDN
+        return commonNameOf(subjectDN) ?: subjectDN
     }
 
     /**

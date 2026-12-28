@@ -848,7 +848,7 @@
     <string name="cert_detail_validity">Validity</string>
     <string name="cert_detail_security">Security</string>
     <string name="cert_detail_signature_algorithm">Signature Algorithm</string>
-    <string name="cert_detail_class">Class</string>
+    <string name="cert_detail_class">Signature class</string>
     <string name="cert_ca_class">Authority class: %1$s</string>
     <string name="algorithm_class_hybrid">Hybrid</string>
     <string name="algorithm_class_classical">Classical</string>

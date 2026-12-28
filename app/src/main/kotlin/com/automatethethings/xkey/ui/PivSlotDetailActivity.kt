@@ -41,6 +41,7 @@ import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import com.automatethethings.xkey.R
 import com.automatethethings.xkey.ble.XKeyGattService
+import com.automatethethings.xkey.ca.commonNameOf
 import com.automatethethings.xkey.piv.PivAlgorithm
 import com.automatethethings.xkey.piv.PivKeyManager
 import com.automatethethings.xkey.piv.PivSlot
@@ -960,19 +961,8 @@ class PivSlotDetailActivity : AppCompatActivity() {
         return digest.joinToString(":") { "%02X".format(it) }
     }
 
-    /**
-     * Extracts the Common Name (CN) from an X.500 distinguished name string.
-     *
-     * @param dn The distinguished name string (e.g., "CN=example,O=org").
-     * @return The CN value, or the full DN if no CN is found.
-     */
-    private fun extractCn(dn: String): String {
-        return dn.split(",")
-            .map { it.trim() }
-            .firstOrNull { it.startsWith("CN=", ignoreCase = true) }
-            ?.substringAfter("=")
-            ?: dn
-    }
+    /** The common name in [dn], or all of [dn] when it has none. */
+    private fun extractCn(dn: String): String = commonNameOf(dn) ?: dn
 
     /**
      * Copies text to the system clipboard.
