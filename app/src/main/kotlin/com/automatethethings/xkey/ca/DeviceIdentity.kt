@@ -177,8 +177,9 @@ class DeviceIdentity(private val context: Context) {
      * an attempt to bind this device to a key it does not hold, and storing it
      * would leave the device presenting a certificate it cannot use.
      *
-     * @throws DeviceIdentityException when no request is pending, or the
-     *   certificate does not match it.
+     * @throws DeviceIdentityException when no request is pending, the
+     *   certificate does not match it, or the new state could not be saved. The
+     *   credential held before then stays in force and the request stays pending.
      */
     fun storeCredential(
         certificate: X509Certificate,
@@ -199,15 +200,10 @@ class DeviceIdentity(private val context: Context) {
             )
         }
 
-        // Retire the generation this one replaces. Done after the match is
-        // confirmed, so a credential that does not fit costs nothing.
         val previous = activeAlias()
-        if (previous != null && previous != pendingAlias && keyStore.containsAlias(previous)) {
-            keyStore.deleteEntry(previous)
-        }
-
+        val before = prefs.all
         val fingerprint = fingerprintOf(certificate)
-        prefs.edit()
+        val saved = prefs.edit()
             .putInt(PREF_ACTIVE_GENERATION, generationOf(pendingAlias))
             .remove(PREF_PENDING_ALIAS)
             .putString(PREF_CERT_DER, Base64.getEncoder().encodeToString(certificate.encoded))
@@ -220,10 +216,56 @@ class DeviceIdentity(private val context: Context) {
             .putString(PREF_FINGERPRINT, fingerprint)
             .putLong(PREF_NOT_AFTER, certificate.notAfter.time)
             .putString(PREF_ISSUER, certificate.issuerX500Principal.name)
-            .apply()
+            .commit()
+        if (!saved) {
+            restoreCredentialState(before)
+            throw DeviceIdentityException("The issued certificate could not be saved on this device")
+        }
+
+        if (previous != null && previous != pendingAlias) {
+            retireKey(previous)
+        }
 
         Log.i(TAG, "Device credential stored: issuer=${certificate.issuerX500Principal}")
         return StoredCredential(fingerprint, certificate.notAfter.time)
+    }
+
+    /**
+     * Puts the values [storeCredential] writes back to what [before] holds.
+     *
+     * A failed `commit()` has still changed the values in memory, so without
+     * this the running app would answer with the new generation while the file
+     * names the old one. The answer of this second write does not matter: it
+     * restores memory either way, and the file never took the new values.
+     */
+    private fun restoreCredentialState(before: Map<String, *>) {
+        val editor = prefs.edit()
+        for (key in CREDENTIAL_KEYS) {
+            when (val value = before[key]) {
+                is Int -> editor.putInt(key, value)
+                is Long -> editor.putLong(key, value)
+                is String -> editor.putString(key, value)
+                else -> editor.remove(key)
+            }
+        }
+        editor.commit()
+    }
+
+    /**
+     * Deletes the key of the generation a stored credential replaced.
+     *
+     * Called only once the new state is saved: until then the file still names
+     * this key, and deleting it first would leave the device without an
+     * identity if the process ended or the write failed. A key that cannot be
+     * deleted is no longer named by anything and stays unused until [reset], so
+     * the new credential stands.
+     */
+    private fun retireKey(alias: String) {
+        try {
+            if (keyStore.containsAlias(alias)) keyStore.deleteEntry(alias)
+        } catch (e: Exception) {
+            Log.w(TAG, "The replaced device identity key was not deleted: ${e.javaClass.simpleName}")
+        }
     }
 
     /** Discards the credential and every identity key, leaving no enrollment. */
@@ -301,7 +343,7 @@ class DeviceIdentity(private val context: Context) {
     }
 
     private fun defaultSubject(): X500Name =
-        X500Name("CN=${Build.MODEL ?: "Android device"}, O=xKey")
+        subjectName(Build.MODEL ?: "Android device", "xKey")
 
     /**
      * Reads the attestation security level from the leaf.
@@ -391,6 +433,17 @@ class DeviceIdentity(private val context: Context) {
         private const val PREF_ISSUER = "credential_issuer"
         private const val PREF_ACTIVE_GENERATION = "active_generation"
         private const val PREF_PENDING_ALIAS = "pending_alias"
+
+        /** Every value [storeCredential] writes, and so has to put back when the save fails. */
+        private val CREDENTIAL_KEYS = listOf(
+            PREF_ACTIVE_GENERATION,
+            PREF_PENDING_ALIAS,
+            PREF_CERT_DER,
+            PREF_CHAIN_DER,
+            PREF_FINGERPRINT,
+            PREF_NOT_AFTER,
+            PREF_ISSUER
+        )
 
         private const val CHAIN_SEPARATOR = "|"
     }

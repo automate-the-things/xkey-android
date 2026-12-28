@@ -552,8 +552,8 @@ object ErrorCodes {
      */
     const val ATTEST_PROTOCOL_DOWNGRADE = -32037
 
-    // Password vault errors (go-xkms docs/password-vault/api.md). A malformed
-    // credential is INVALID_PARAMS and an unknown ID is KEY_NOT_FOUND.
+    // Password vault errors (go-xkms docs/password-vault/api.md). Malformed
+    // params are INVALID_PARAMS and an unknown password ID is KEY_NOT_FOUND.
 
     /** PasswordStoreUnlock arrived before any vault factor was enrolled. */
     const val VAULT_NOT_INITIALIZED = -32044
@@ -563,6 +563,30 @@ object ErrorCodes {
      * part was wrong, so a guesser learns nothing from the refusal.
      */
     const val VAULT_CREDENTIAL_REJECTED = -32045
+
+    /** The params are well formed, but no vault factor can be made of or opened with that credential. */
+    const val VAULT_INVALID_CREDENTIAL = -32046
+
+    /** No enrolled factor has that ID. */
+    const val VAULT_FACTOR_NOT_FOUND = -32047
+
+    /** Removing the last factor that unlocks the vault is refused. */
+    const val VAULT_LAST_FACTOR = -32048
+
+    /** The recovery code recovers the vault; it is no factor to enroll, rotate, remove or unlock with. */
+    const val VAULT_RECOVERY_FACTOR = -32049
+
+    /** The passkey is already enrolled. */
+    const val VAULT_PASSKEY_EXISTS = -32050
+
+    /** The key is already enrolled. */
+    const val VAULT_KEY_EXISTS = -32051
+
+    /** The passkey belongs to another relying party than the vault's. */
+    const val VAULT_RELYING_PARTY_MISMATCH = -32052
+
+    /** The passkey cannot be used as a vault factor here. */
+    const val VAULT_PASSKEY_UNAVAILABLE = -32053
 
     /** The vault is initialized and locked; unlock it before using the store. */
     const val PASSWORD_STORE_LOCKED = -32054

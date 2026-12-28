@@ -15,6 +15,7 @@
 package com.automatethethings.xkey.remote
 
 import android.util.Log
+import com.automatethethings.xkey.audit.AuditLogger
 import com.automatethethings.xkey.ca.DeviceIdentity
 import com.automatethethings.xkey.crypto.DeviceAttestationKey
 import com.automatethethings.xkey.crypto.FileEncryptor
@@ -30,6 +31,7 @@ import com.automatethethings.xkey.storage.entity.KeyEntity
 import com.automatethethings.xkey.storage.entity.SharingPolicyType
 import kotlin.coroutines.AbstractCoroutineContextElement
 import kotlin.coroutines.CoroutineContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.TimeoutCancellationException
@@ -39,6 +41,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import org.json.JSONObject
 import java.util.Base64
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 /**
@@ -701,6 +704,9 @@ class DesktopKeyShare(
      * [software]'s material is zeroed, and [baseline] closed, before this
      * returns, whatever the outcome.
      * [currentEntity] reads the key's record from the store, not a snapshot.
+     * Once the transport has admitted the send, its outcome is one export
+     * entry in the audit log; before that nothing left the phone and none is
+     * written.
      */
     internal suspend fun send(
         baseline: SharePermissionLedger.Baseline,
@@ -721,6 +727,8 @@ class DesktopKeyShare(
             }
             if (baseline.keyId != entity.keyId) return Outcome.Refused(DesktopShareDecision.POLICY_DENIED)
             val peer = session.peerPublicKeyHex
+            // Set by the transport's thread.
+            val began = AtomicBoolean(false)
             val result = try {
                 session.client(requestTimeoutMs) {
                     val now = DesktopShareGate.decide(
@@ -729,7 +737,10 @@ class DesktopKeyShare(
                     if (now != DesktopShareDecision.PUBLIC_KEY) throw SharePermissionRevokedException(entity.keyId)
                     // The baseline predates the inputs: a revoke, delete or
                     // replacement committed since they were loaded is caught here.
-                    return@client { SharePermissionLedger.requireUnchanged(baseline.keyId, baseline.revision) }
+                    return@client {
+                        SharePermissionLedger.requireUnchanged(baseline.keyId, baseline.revision)
+                        began.set(true)
+                    }
                 }.sharePublicKey(
                     RemoteShareClient.PublicKeyShare(
                         keyId = entity.keyId,
@@ -740,16 +751,37 @@ class DesktopKeyShare(
                         backend = null
                     )
                 )
-            } catch (e: ConnectionChangedException) {
-                return Outcome.SessionChanged
-            } catch (e: SharePermissionRevokedException) {
-                return Outcome.Refused(DesktopShareDecision.POLICY_DENIED)
+            } catch (e: Throwable) {
+                // The class name only: the message can be the desktop's text.
+                if (began.get()) {
+                    auditExport(entity, peer, if (e is CancellationException) "cancelled" else e.javaClass.simpleName)
+                }
+                when (e) {
+                    is ConnectionChangedException -> return Outcome.SessionChanged
+                    is SharePermissionRevokedException -> return Outcome.Refused(DesktopShareDecision.POLICY_DENIED)
+                    else -> throw e
+                }
             }
+            auditExport(entity, peer, if (result.accepted) null else "the desktop declined the key")
             return if (result.accepted) Outcome.Sent(result) else Outcome.Declined(result)
         } finally {
             software?.material.let { it?.fill(0) }
             baseline.close()
         }
+    }
+
+    /** One export entry for [entity]'s public key, sent to [peer]; failed when [error] is given. */
+    private fun auditExport(entity: KeyEntity, peer: String?, error: String?) {
+        if (!AuditLogger.isInitialized()) return
+        AuditLogger.logKeyExported(
+            keyId = entity.keyId,
+            keyLabel = entity.label,
+            keyType = entity.keyType,
+            format = "pem",
+            deviceId = peer,
+            success = error == null,
+            errorMessage = error
+        )
     }
 
     /**

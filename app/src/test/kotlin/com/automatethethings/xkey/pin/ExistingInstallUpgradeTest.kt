@@ -20,20 +20,23 @@ import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.test.core.app.ApplicationProvider
-import com.automatethethings.xkey.password.FilePasswordVaultFactorStore
-import com.automatethethings.xkey.password.PasswordVault
-import com.automatethethings.xkey.password.PasswordVaultCredential
-import com.automatethethings.xkey.password.PinSettingsVaultUnlockAttemptStore
+import com.automatethethings.xkey.password.VaultAttempts
+import com.automatethethings.xkey.password.VaultKeyring
+import com.automatethethings.xkey.password.VaultUnlockAttempts
+import com.automatethethings.xkey.removeRetiredVaultAtStartup
 import com.automatethethings.xkey.settings.PinSettingsData
 import com.automatethethings.xkey.settings.PinSettingsRepository
+import java.io.IOException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
-import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -49,11 +52,11 @@ import java.util.Base64
 
 /**
  * An install made while xKey hashed with Signal's Argon2 library, opened by
- * this build: its PIN settings file and vault factor file are written here
- * with the key names, JSON fields and Base64 those releases used, holding
- * hashes that library produced ([Argon2KatVectors]). The production stores,
- * [PinManager], [PasswordVault] and the real hashers then read them, with no
- * migration and no re-enrolment.
+ * this build: its PIN settings file is written here with the key names and
+ * Base64 those releases used, holding hashes that library produced
+ * ([Argon2KatVectors]). The production store, [PinManager] and the real hasher
+ * then read it, with no migration. The one vault for every desktop of those
+ * releases, its factor file and its counter, is removed at start-up.
  *
  * The names are spelled out rather than taken from the stores, so a rename
  * there fails here as it would on an upgraded phone.
@@ -64,8 +67,6 @@ class ExistingInstallUpgradeTest {
 
     @get:Rule
     val tmp = TemporaryFolder()
-
-    private val passphrase = Argon2KatVectors.named("vault-passphrase")
 
     @Test
     fun `the stored PINs verify and a wrong PIN is still refused`() {
@@ -108,41 +109,121 @@ class ExistingInstallUpgradeTest {
     }
 
     @Test
-    fun `the stored vault factor opens the vault and its file is not rewritten`() {
+    fun `start-up removes the one vault's factor file and counter, and nothing else`() {
         withInstall { settings, vaultDir ->
-            val factors = File(vaultDir, "factors.json")
-            val before = factors.readBytes()
-            val clock = FakeLockoutClock()
-            val vault = PasswordVault(
-                FilePasswordVaultFactorStore(vaultDir),
-                PinSettingsVaultUnlockAttemptStore(PinSettingsRepository(settings, clock)),
-                clock = clock
-            )
+            writeEarlierCounter(settings)
+            File(vaultDir, "factors.json.tmp").writeText("[")
+            val attempts = VaultAttempts(File(tmp.root, "password_vault_attempts"))
+            attempts.write(SUBJECT, VaultUnlockAttempts(failedAttempts = 2))
+            VaultKeyring(vaultDir, "xkey", SUBJECT).run { put(wrapRecovery(ByteArray(32), ByteArray(32) { 1 })) }
+            val kept = files(tmp.root).filterKeys { !it.startsWith("password_vault/factors.json") } - PIN_SETTINGS
+            assertEquals("a record and its counter", 2, kept.size)
+            val pins = settings.data.first().asMap().filterKeys { it.name !in COUNTER_KEYS }
 
-            assertTrue("the vault opened without its passphrase", vault.isLocked())
-            vault.unlock(PasswordVaultCredential.Passphrase(checkNotNull(passphrase.input)))
+            assertTrue(removeRetiredVaultAtStartup(tmp.root) { PinSettingsRepository(settings, FakeLockoutClock()) })
 
-            assertFalse(vault.isLocked())
-            assertArrayEquals(before, factors.readBytes())
+            assertEquals(kept, files(tmp.root) - PIN_SETTINGS)
+            assertEquals("only the vault's counter leaves the PIN settings", pins, settings.data.first().asMap())
+            val repository = PinSettingsRepository(settings, FakeLockoutClock())
+            assertStoredPinsUnchanged(repository.getSettings())
+            assertTrue(PinManager(repository).verifyUserPIN(checkNotNull(userPin.input)))
+            assertEquals(1, VaultKeyring(vaultDir, "xkey", SUBJECT).list().size)
+            assertEquals(2, attempts.read(SUBJECT).failedAttempts)
+
+            // Every later start finds nothing to do.
+            assertTrue(removeRetiredVaultAtStartup(tmp.root) { PinSettingsRepository(settings, FakeLockoutClock()) })
+            assertEquals(kept, files(tmp.root) - PIN_SETTINGS)
         }
+    }
+
+    @Test
+    fun `a removal that fails at start-up is not thrown, stops no other one, and is tried at the next start`() {
+        withInstall { settings, vaultDir ->
+            writeEarlierCounter(settings)
+            // A directory with a file in it is not deleted as a file is.
+            val factors = File(vaultDir, "factors.json")
+            assertTrue(factors.delete() && factors.mkdir())
+            val blocker = File(factors, "blocker").apply { writeText("x") }
+
+            assertFalse(removeRetiredVaultAtStartup(tmp.root) { PinSettingsRepository(settings, FakeLockoutClock()) })
+
+            assertTrue(factors.exists())
+            val left = settings.data.first().asMap().keys.map { it.name }
+            assertEquals("the counter went all the same", emptyList<String>(), left.filter { it in COUNTER_KEYS })
+
+            assertTrue(blocker.delete())
+            assertTrue(removeRetiredVaultAtStartup(tmp.root) { PinSettingsRepository(settings, FakeLockoutClock()) })
+            assertFalse(factors.exists())
+        }
+    }
+
+    @Test
+    fun `settings that cannot be opened at start-up keep the counter for the next start and still remove the file`() {
+        withInstall { _, vaultDir ->
+            assertFalse(removeRetiredVaultAtStartup(tmp.root) { throw IOException("no settings") })
+
+            assertFalse(File(vaultDir, "factors.json").exists())
+        }
+    }
+
+    @Test
+    fun `start-up on an install that never had a vault creates nothing`() = runBlocking {
+        val job = Job()
+        try {
+            val settings = PreferenceDataStoreFactory.create(scope = CoroutineScope(Dispatchers.IO + job)) {
+                File(tmp.root, PIN_SETTINGS)
+            }
+            assertTrue(removeRetiredVaultAtStartup(tmp.root) { PinSettingsRepository(settings, FakeLockoutClock()) })
+        } finally {
+            job.cancelAndJoin()
+        }
+        assertFalse(File(tmp.root, "password_vault").exists())
+    }
+
+    /** Every file under [root] by its path from there, with what it holds. */
+    private fun files(root: File): Map<String, String> = root.walk().filter { it.isFile }
+        .associate { it.relativeTo(root).path to base64(it.readBytes()) }
+
+    /** Stores the one vault's failed unlocks under the key names earlier releases used. */
+    private suspend fun writeEarlierCounter(settings: DataStore<Preferences>) {
+        settings.edit {
+            it[intPreferencesKey("failed_vault_unlock_attempts")] = 4
+            it[longPreferencesKey("vault_unlock_locked_until")] = 1_700_000_000_000
+            it[longPreferencesKey("vault_unlock_remaining_ms")] = 60_000
+            it[longPreferencesKey("vault_unlock_anchor_elapsed_ms")] = 1_000
+            it[stringPreferencesKey("vault_unlock_boot_id")] = "boot-1"
+        }
+        assertTrue(settings.data.first().asMap().keys.map { it.name }.containsAll(COUNTER_KEYS))
     }
 
     /** Runs [block] on the files an earlier release left, and closes the DataStore after it. */
     private fun withInstall(block: suspend (DataStore<Preferences>, File) -> Unit) = runBlocking {
         val job = Job()
         try {
-            val file = File(tmp.root, "pin_settings.preferences_pb")
+            val file = File(tmp.root, PIN_SETTINGS)
             val settings = PreferenceDataStoreFactory.create(scope = CoroutineScope(Dispatchers.IO + job)) { file }
             writeEarlierPins(settings)
             val vaultDir = tmp.newFolder("password_vault")
             File(vaultDir, "factors.json").writeText(
                 """[{"id":"f1","factor":"passphrase","label":"laptop","created_at":1700000000000,""" +
-                    """"salt":"${base64(passphrase.salt)}","verifier":"${base64(passphrase.tag)}"}]"""
+                    """"salt":"${base64(ByteArray(16))}","verifier":"${base64(ByteArray(32))}"}]"""
             )
             block(settings, vaultDir)
         } finally {
             job.cancelAndJoin()
         }
+    }
+
+    private companion object {
+        const val PIN_SETTINGS = "pin_settings.preferences_pb"
+        val SUBJECT = "ab".repeat(32)
+        val COUNTER_KEYS = listOf(
+            "failed_vault_unlock_attempts",
+            "vault_unlock_locked_until",
+            "vault_unlock_remaining_ms",
+            "vault_unlock_anchor_elapsed_ms",
+            "vault_unlock_boot_id"
+        )
     }
 }
 

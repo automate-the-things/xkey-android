@@ -32,10 +32,12 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -143,11 +145,63 @@ class BiometricSettingsRepositoryJvmTest {
             authMode = BiometricAuthMode.TIME_WINDOW,
             timeWindowSeconds = AuthTimeWindow.MINUTES_10.seconds,
             attestationBiometricPolicy = AttestationBiometricPolicy.PAIRED_DEVICES_SKIP,
-            strictUserVerification = false
+            strictUserVerification = false,
+            sessionLengthSeconds = SessionLength.HOURS_4.seconds
         )
         repository.updateSettings(written)
 
         assertEquals(written, reopened().getSettings())
+    }
+
+    @Test
+    fun `updateSessionLength round-trips each length and until the disconnect`() = runBlocking {
+        for (length in SessionLength.entries) {
+            repository.updateSessionLength(length)
+            assertEquals(length.seconds, reopened().getSettings().effectiveSessionLengthSeconds)
+        }
+
+        repository.updateSessionLength(null)
+        assertNull(reopened().getSettings().effectiveSessionLengthSeconds)
+        assertNull(store.data.first()[intPreferencesKey("session_length_seconds")])
+    }
+
+    @Test
+    fun `updateSettings without a session length removes the stored one`() = runBlocking {
+        repository.updateSessionLength(SessionLength.HOURS_1)
+
+        repository.updateSettings(BiometricSettingsData.CONVENIENCE)
+
+        assertEquals(BiometricSettingsData.CONVENIENCE, reopened().getSettings())
+        assertNull(store.data.first()[intPreferencesKey("session_length_seconds")])
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun `updateSessionLength of zero is refused`() = runBlocking {
+        repository.updateSessionLength(0)
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun `updateSessionLength of a negative value is refused`() = runBlocking {
+        repository.updateSessionLength(-1)
+    }
+
+    @Test
+    fun `stored session lengths out of range are clamped and never read as none`() = runBlocking {
+        val shortest = SessionLength.MINUTES_5.seconds
+        val longest = SessionLength.HOURS_8.seconds
+        val expected = mapOf(
+            0 to shortest,
+            -1 to shortest,
+            Int.MIN_VALUE to shortest,
+            shortest - 1 to shortest,
+            longest + 1 to longest,
+            Int.MAX_VALUE to longest,
+            1000 to 1000
+        )
+        for ((stored, read) in expected) {
+            store.edit { it[intPreferencesKey("session_length_seconds")] = stored }
+            assertEquals("stored $stored", read, repository.getSettings().effectiveSessionLengthSeconds)
+        }
     }
 
     @Test
@@ -239,6 +293,7 @@ class BiometricSettingsRepositoryJvmTest {
             it[intPreferencesKey("time_window_seconds")] = 300
             it[stringPreferencesKey("attestation_biometric_policy")] = "NEVER"
             it[booleanPreferencesKey("strict_user_verification")] = false
+            it[intPreferencesKey("session_length_seconds")] = 900
         }
 
         assertEquals(
@@ -247,7 +302,8 @@ class BiometricSettingsRepositoryJvmTest {
                 authMode = BiometricAuthMode.PER_SESSION,
                 timeWindowSeconds = 300,
                 attestationBiometricPolicy = AttestationBiometricPolicy.NEVER,
-                strictUserVerification = false
+                strictUserVerification = false,
+                sessionLengthSeconds = 900
             ),
             repository.getSettings()
         )
@@ -354,6 +410,33 @@ class BiometricSettingsRepositoryJvmTest {
     }
 
     @Test
+    fun `updateSessionLength records the old and new length and nothing when unchanged`() = runBlocking {
+        repository.updateSessionLength(null)
+        assertEquals(emptyList<AuditLogEntity>(), inserted)
+
+        repository.updateSessionLength(SessionLength.HOURS_1)
+        assertEquals(1, inserted.size)
+        assertChange(inserted[0], "sessionLengthSeconds", "untilDisconnect", "3600")
+
+        repository.updateSessionLength(SessionLength.HOURS_1.seconds)
+        assertEquals(1, inserted.size)
+
+        repository.updateSessionLength(null)
+        assertEquals(2, inserted.size)
+        assertChange(inserted[1], "sessionLengthSeconds", "3600", "untilDisconnect")
+    }
+
+    @Test
+    fun `updateSessionLength records the clamped stored length as the old value`() = runBlocking {
+        store.edit { it[intPreferencesKey("session_length_seconds")] = 0 }
+
+        repository.updateSessionLength(SessionLength.MINUTES_15)
+
+        assertEquals(1, inserted.size)
+        assertChange(inserted[0], "sessionLengthSeconds", "300", "900")
+    }
+
+    @Test
     fun `updateSettings records one entry per changed field`() = runBlocking {
         repository.updateSettings(
             BiometricSettingsData(
@@ -361,7 +444,8 @@ class BiometricSettingsRepositoryJvmTest {
                 authMode = BiometricAuthMode.TIME_WINDOW,
                 timeWindowSeconds = AuthTimeWindow.MINUTES_5.seconds,
                 attestationBiometricPolicy = AttestationBiometricPolicy.NEVER,
-                strictUserVerification = false
+                strictUserVerification = false,
+                sessionLengthSeconds = SessionLength.HOURS_8.seconds
             )
         )
 
@@ -371,7 +455,8 @@ class BiometricSettingsRepositoryJvmTest {
                 "authMode" to ("PER_OPERATION" to "TIME_WINDOW"),
                 "timeWindowSeconds" to ("120" to "300"),
                 "attestationBiometricPolicy" to ("ALWAYS" to "NEVER"),
-                "strictUserVerification" to ("true" to "false")
+                "strictUserVerification" to ("true" to "false"),
+                "sessionLengthSeconds" to ("untilDisconnect" to "28800")
             ),
             changes(inserted)
         )

@@ -681,11 +681,12 @@ class ReleaseOnPushTest(unittest.TestCase):
 
     REPO = "org/xkey-android"
 
-    def git_repo(self, tmp, commits, ages=None, release_yml=None):
+    def git_repo(self, tmp, commits, ages=None, release_yml=None, files=None):
         """commits: one list of tags per commit, oldest first; origin/main is the last.
 
         ages: how many days ago each commit was made (default: now).
-        release_yml: the release.yml text to commit, by commit index (default: empty commits)."""
+        release_yml: the release.yml text to commit, by commit index (default: empty commits).
+        files: the paths each commit changes, one list per commit (default: empty commits)."""
         repo = Path(tmp) / "repo"
         repo.mkdir()
 
@@ -702,6 +703,11 @@ class ReleaseOnPushTest(unittest.TestCase):
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(release_yml[i])
                 git("add", ".github/workflows/release.yml")
+            for name in files[i] if files else ():
+                path = repo / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(f"c{i}\n")
+                git("add", name)
             git("commit", "-q", "--allow-empty", "-m", f"c{i}", GIT_COMMITTER_DATE=f"@{when} +0000")
             shas.append(git("rev-parse", "HEAD"))
             for tag in tags:
@@ -709,10 +715,12 @@ class ReleaseOnPushTest(unittest.TestCase):
         git("update-ref", "refs/remotes/origin/main", "HEAD")
         return repo, shas, git
 
-    def reconcile(self, tmp, repo, head, ci_runs=(), releases=(), release_runs=None, ci_proof=(), **overrides):
+    def reconcile(self, tmp, repo, head, ci_runs=(), releases=(), release_runs=None, ci_proof=(), push_runs=(),
+                  **overrides):
         """Run the reconcile step against a stubbed gh; returns (result, gh calls).
 
-        ci_runs answers the listing of green pushes, ci_proof the query for one head_sha."""
+        ci_runs answers the listing of green pushes, ci_proof the query for one head_sha.
+        push_runs: `sha event branch` lines; the query for a commit's push runs gets those of its sha."""
         fix = Path(tmp) / "fix"
         fix.mkdir(exist_ok=True)
         # The job runs in a checkout of main, which holds the versionCode script.
@@ -721,6 +729,7 @@ class ReleaseOnPushTest(unittest.TestCase):
         (fix / "ci-runs").write_text("".join(f"{line}\n" for line in ci_runs))
         (fix / "releases").write_text("".join(f"{line}\n" for line in releases))
         (fix / "ci-proof").write_text("".join(f"{line}\n" for line in ci_proof))
+        (fix / "push-runs").write_text("".join(f"{line}\n" for line in push_runs))
         (fix / "release-runs").write_text("".join(
             f"{tag} {status}\n" for tag, statuses in (release_runs or {}).items() for status in statuses))
         log = Path(tmp) / "gh.log"
@@ -730,6 +739,9 @@ class ReleaseOnPushTest(unittest.TestCase):
                          '  "api --method POST "*) exit "${POST_STATUS:-0}" ;;\n'
                          '  "workflow run "*) exit "${DISPATCH_STATUS:-0}" ;;\n'
                          '  *"/releases?"*) cat "$FIX/releases" ;;\n'
+                         '  *"/ci.yml/runs?head_sha="*"&event=push"*)\n'
+                         '    query="$*" sha=${query#*head_sha=}\n'
+                         '    grep "^${sha%%&*} " "$FIX/push-runs"; exit "${PUSH_RUNS_STATUS:-0}" ;;\n'
                          '  *"/ci.yml/runs?head_sha="*) cat "$FIX/ci-proof"; exit "${PROOF_STATUS:-0}" ;;\n'
                          '  *"/ci.yml/runs?"*) cat "$FIX/ci-runs" ;;\n'
                          '  *"/release.yml/runs?created="*) cat "$FIX/release-runs" ;;\n'
@@ -955,6 +967,136 @@ class ReleaseOnPushTest(unittest.TestCase):
                                            releases=self.published("v0.1.0-alpha"))
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(self.posts(calls), [self.post("v0.1.1-alpha", shas[2])])
+
+    CODE, DOCS = ["app/a.kt"], ["docs/a.svg", "README.md"]
+    NOT_TAGGED = "Commit {} changes documentation only; it gets no tag"
+
+    def reconcile_history(self, tmp, history, **kwargs):
+        """history: (tags, files, state) per commit, oldest first; the CI run of the last one starts the run.
+
+        state: of the commit's CI push run: green, red, running, or none when it has no run."""
+        repo, shas, git = self.git_repo(tmp, [tags for tags, _, _ in history], files=[f for _, f, _ in history])
+        states = list(zip(shas, (state for _, _, state in history)))
+        kwargs.setdefault("push_runs", [f"{s} push main" for s, state in states if state != "none"])
+        result, calls = self.reconcile(
+            tmp, repo, shas[-1], ci_runs=[f"{s} success push main" for s, state in states if state == "green"],
+            releases=self.published(*(t for tags, _, _ in history for t in tags)), **kwargs)
+        return result, calls, shas, git
+
+    def test_documentation_commit_is_tagged_only_for_code_its_run_tested(self):
+        tag, code, docs = (["v0.1.0-alpha"], self.CODE, "green"), self.CODE, self.DOCS
+        cases = [  # the commits after the tag; which get a tag; which are reported as documentation
+            ("green code, then documentation", [(code, "green"), (docs, "green")], {1: "v0.1.1-alpha"}, [2]),
+            ("documentation after the tag", [(docs, "green"), (docs, "green")], {}, [1, 2]),
+            ("failed code", [(code, "red"), (docs, "green"), (docs, "green")], {}, [2, 3]),
+            ("code still running", [(code, "running"), (docs, "green")], {}, [2]),
+            ("code without a run", [(code, "none"), (docs, "green"), (docs, "green")], {2: "v0.1.1-alpha"}, [3]),
+            ("code and documentation without a run", [(code, "none"), (docs, "none"), (docs, "green")],
+             {3: "v0.1.1-alpha"}, []),
+            ("first run after the code failed", [(code, "none"), (docs, "red"), (docs, "green")], {}, [3]),
+            ("first run after the code still running", [(code, "none"), (docs, "running"), (docs, "green")], {}, [3]),
+            ("failed code below code without a run", [(code, "red"), (code, "none"), (docs, "green")],
+             {3: "v0.1.1-alpha"}, []),
+            ("code and documentation in one commit", [(code, "red"), (docs + code, "green")], {2: "v0.1.1-alpha"}, []),
+            ("empty diff", [(code, "red"), ([], "green")], {2: "v0.1.1-alpha"}, []),
+        ]
+        for name, commits, tagged, reported in cases:
+            with self.subTest(name), tempfile.TemporaryDirectory() as tmp:
+                result, calls, shas, _ = self.reconcile_history(tmp, [tag] + [([], f, s) for f, s in commits])
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(self.posts(calls), [self.post(t, shas[i]) for i, t in tagged.items()])
+                self.assertEqual(self.dispatches(calls), list(tagged.values()))
+                self.assertEqual([line for line in result.stdout.splitlines() if "documentation only" in line],
+                                 [self.NOT_TAGGED.format(shas[i]) for i in reported])
+
+    def test_documentation_after_tagged_code_without_a_run_is_not_tagged(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            result, calls, shas, _ = self.reconcile_history(tmp, [
+                (["v0.1.0-alpha"], self.CODE, "none"), ([], self.DOCS, "green")])
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(self.posts(calls) + self.dispatches(calls), [])
+            self.assertIn(self.NOT_TAGGED.format(shas[1]), result.stdout)
+
+    def test_late_documentation_commit_is_tagged_below_the_newest_tag(self):
+        for state, expected in [("none", "v0.1.0-alpha.2"), ("red", None)]:
+            with self.subTest(state), tempfile.TemporaryDirectory() as tmp:
+                result, calls, shas, _ = self.reconcile_history(tmp, [
+                    (["v0.1.0-alpha"], self.CODE, "green"), ([], self.CODE, state), ([], self.DOCS, "green"),
+                    (["v0.1.1-alpha"], self.CODE, "green")])
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(self.posts(calls), [self.post(expected, shas[2])] if expected else [])
+
+    def test_first_release_follows_the_documentation_rule(self):
+        cases = [
+            ("failed code", [(self.CODE, "red"), (self.DOCS, "green")], False),
+            ("code without a run", [(self.CODE, "none"), (self.DOCS, "green")], True),
+            ("no parent", [(self.DOCS, "green")], True),
+        ]
+        for name, commits, tagged in cases:
+            with self.subTest(name), tempfile.TemporaryDirectory() as tmp:
+                result, calls, shas, _ = self.reconcile_history(tmp, [([], f, s) for f, s in commits])
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(self.posts(calls), [self.post("v0.1.0-alpha", shas[-1])] if tagged else [])
+
+    def test_code_moved_into_the_documentation_counts_as_code(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, _, git = self.git_repo(tmp, [["v0.1.0-alpha"]], files=[["a.kt"]])
+            (repo / "docs").mkdir()
+            git("mv", "a.kt", "docs/a.kt")
+            git("commit", "-q", "-m", "move")
+            git("update-ref", "refs/remotes/origin/main", "HEAD")
+            head = git("rev-parse", "HEAD")
+            result, calls = self.reconcile(tmp, repo, head, releases=self.published("v0.1.0-alpha"))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(self.posts(calls), [self.post("v0.1.1-alpha", head)])
+
+    def test_unreadable_diff_counts_as_code(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fix = Path(tmp) / "fix"
+            fix.mkdir()
+            real = subprocess.run(["bash", "-c", "command -v git"], capture_output=True, text=True, check=True,
+                                  timeout=10).stdout.strip()
+            # It prints a documentation path before it fails: the status decides.
+            stub(fix / "git", f'if [ "$1" = diff ]; then echo README.md; exit 128; fi\nexec {real} "$@"\n')
+            result, calls, shas, _ = self.reconcile_history(tmp, [
+                (["v0.1.0-alpha"], self.CODE, "green"), ([], self.DOCS, "green")])
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(self.posts(calls), [self.post("v0.1.1-alpha", shas[1])])
+
+    def test_push_run_query(self):
+        history = [(["v0.1.0-alpha"], self.CODE, "green"), ([], self.CODE, "none"), ([], self.DOCS, "green")]
+        with tempfile.TemporaryDirectory() as tmp:
+            result, calls, shas, _ = self.reconcile_history(tmp, history)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            # Only the commits of the walk are asked about, and not those known to be green.
+            queries = [c for c in calls if "head_sha=" in c]
+            self.assertEqual(len(queries), 1)
+            self.assertIn(f"api repos/{self.REPO}/actions/workflows/ci.yml/runs?head_sha={shas[1]}"
+                          "&branch=main&event=push&per_page=100", queries[0])
+            self.assertNotIn("status=", queries[0])
+
+        # A run of the same commit for another event or branch is not its push run.
+        for line in ("{} merge_group main", "{} push other"):
+            with self.subTest(line), tempfile.TemporaryDirectory() as tmp:
+                repo, shas, _ = self.git_repo(tmp, [t for t, _, _ in history], files=[f for _, f, _ in history])
+                result, calls = self.reconcile(tmp, repo, shas[2], releases=self.published("v0.1.0-alpha"),
+                                               push_runs=[line.format(shas[1])])
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(self.posts(calls), [self.post("v0.1.1-alpha", shas[2])])
+
+        # A failed query is an error, never "no run".
+        with tempfile.TemporaryDirectory() as tmp:
+            result, calls, shas, git = self.reconcile_history(tmp, history, PUSH_RUNS_STATUS="1")
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(f"Could not list the CI push runs of {shas[1]}", result.stderr)
+            self.assertEqual(self.posts(calls) + self.dispatches(calls), [])
+            self.assertEqual(git("tag", "--list"), "v0.1.0-alpha")
+
+    def test_documentation_pattern_is_the_one_of_ci(self):
+        ci = re.findall(r"(?m)^  DOCS_ONLY_PATTERN: ('[^'\n]+')$", (WORKFLOWS / "ci.yml").read_text())
+        own = re.findall(r"(?m)^ +DOCS_ONLY_PATTERN=('[^'\n]+')", self.workflow)
+        self.assertEqual(len(ci), 1)
+        self.assertEqual(own, ci)
 
     def test_resume_tag_awaiting_publication(self):
         # c1 was tagged v0.1.1-alpha, but its release never published.

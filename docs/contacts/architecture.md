@@ -1,6 +1,6 @@
 # Contacts architecture
 
-> **Status: REFERENCE** · Scope: the `contacts` table and how a contact gets into it · Last verified: 2026-12-23
+> **Status: REFERENCE** · Scope: the `contacts` table and how a contact gets into it · Last verified: 2026-12-27
 
 The `contacts` table is in the xKey Room database (`storage/XKeyDatabase.kt`,
 schema version 16). `MIGRATION_6_7` creates the table and its three indexes; no

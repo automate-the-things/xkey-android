@@ -23,6 +23,7 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.os.IBinder
+import android.util.Log
 import android.view.Gravity
 import android.view.MenuItem
 import android.view.View
@@ -44,6 +45,7 @@ import com.automatethethings.xkey.ble.XKeyGattService
 import com.automatethethings.xkey.crypto.PqcBacking
 import com.automatethethings.xkey.crypto.PqcHardware
 import com.automatethethings.xkey.crypto.PqcSoftwareKeyStore
+import com.automatethethings.xkey.enterprise.PolicyLockedException
 import com.automatethethings.xkey.piv.PivAlgorithm
 import com.automatethethings.xkey.piv.PivKeyManager
 import com.automatethethings.xkey.piv.PivSlot
@@ -77,7 +79,8 @@ import java.util.Locale
 /**
  * Activity for managing PIV (Personal Identity Verification) smart card key slots.
  *
- * Displays all 25 PIV slots defined by NIST SP 800-73-4 in a scrollable card layout.
+ * Displays the 24 standard certificate slots of NIST SP 800-73-5 and the YubiKey
+ * attestation slot (F9) in a scrollable card layout.
  * Primary slots (9A, 9C, 9D, 9E, F9) are shown prominently, while retired key history
  * slots (82-95) are grouped in a collapsible section.
  *
@@ -1068,12 +1071,17 @@ class PivActivity : AppCompatActivity() {
                     getString(R.string.piv_generate_success, slot.hexId),
                     Snackbar.LENGTH_SHORT
                 ).show()
-            } catch (e: Exception) {
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: PolicyLockedException) {
                 Snackbar.make(
                     rootLayout,
                     getString(R.string.piv_generate_error, e.message),
                     Snackbar.LENGTH_LONG
                 ).show()
+            } catch (e: Exception) {
+                Log.w("PivActivity", "Slot key not created: ${e.javaClass.simpleName}")
+                Snackbar.make(rootLayout, R.string.piv_generate_incomplete, Snackbar.LENGTH_LONG).show()
             }
         }
     }

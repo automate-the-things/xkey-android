@@ -16,6 +16,7 @@ package com.automatethethings.xkey.settings
 
 import android.content.Context
 import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.booleanPreferencesKey
@@ -89,11 +90,11 @@ public enum class BiometricAuthMode {
     TIME_WINDOW,
 
     /**
-     * Require biometric authentication once per session.
+     * Require biometric authentication once per desktop connection.
      *
-     * Authentication is required when the app starts or resumes from background.
-     * Subsequent operations proceed without additional prompts until the
-     * session ends (app is closed or moved to background).
+     * The approval ends when the desktop disconnects, or
+     * [BiometricSettingsData.sessionLengthSeconds] after the user was
+     * verified, whichever is first.
      */
     PER_SESSION
 }
@@ -215,6 +216,49 @@ public enum class AuthTimeWindow(public val seconds: Int) {
 }
 
 /**
+ * The lengths offered for one [BiometricAuthMode.PER_SESSION] approval.
+ *
+ * No length at all, null in [BiometricSettingsData.sessionLengthSeconds],
+ * means the approval ends only when the desktop disconnects. The shortest
+ * length is the window a key made in this mode gets, so a session is never
+ * shorter than its keys' window.
+ *
+ * @property seconds The length in seconds.
+ */
+public enum class SessionLength(public val seconds: Int) {
+    /** 5 minutes, the shortest length offered. */
+    MINUTES_5(300),
+
+    /** 15 minutes. */
+    MINUTES_15(900),
+
+    /** 30 minutes. */
+    MINUTES_30(1_800),
+
+    /** 1 hour. */
+    HOURS_1(3_600),
+
+    /** 4 hours. */
+    HOURS_4(14_400),
+
+    /** 8 hours, the longest length offered. */
+    HOURS_8(28_800);
+
+    public companion object {
+        /**
+         * Clamp a stored length into the offered range, [MINUTES_5] to
+         * [HOURS_8]. The result is always a length, never "until the desktop
+         * disconnects".
+         *
+         * @param seconds The stored length in seconds, which may be out of range.
+         * @return The length clamped to 300-28800 s.
+         */
+        public fun clampSeconds(seconds: Int): Int =
+            seconds.coerceIn(MINUTES_5.seconds, HOURS_8.seconds)
+    }
+}
+
+/**
  * Data class containing biometric authentication settings.
  *
  * This immutable data class encapsulates all biometric-related configuration
@@ -259,7 +303,13 @@ public data class BiometricSettingsData(
      * parties will reject those assertions, which is the correct outcome; the
      * option exists for local testing and for lenient internal deployments.
      */
-    val strictUserVerification: Boolean = true
+    val strictUserVerification: Boolean = true,
+    /**
+     * How long one [BiometricAuthMode.PER_SESSION] approval lasts, in seconds
+     * from the user verification, or null for "until the desktop
+     * disconnects". The disconnect ends the approval in either case.
+     */
+    val sessionLengthSeconds: Int? = null
 ) {
     /**
      * Indicates whether biometric authentication is enabled.
@@ -275,6 +325,16 @@ public data class BiometricSettingsData(
      */
     val effectiveTimeWindowSeconds: Int
         get() = AuthTimeWindow.clampSeconds(timeWindowSeconds)
+
+    /**
+     * The session length in seconds, at least [SessionLength.MINUTES_5], or
+     * null for "until the desktop disconnects"; read this, never
+     * [sessionLengthSeconds]. It has no upper bound of its own: a stored
+     * length is clamped to [SessionLength.HOURS_8] when it is read, and an
+     * enterprise limit past that is a session's length when the user chose none.
+     */
+    val effectiveSessionLengthSeconds: Int?
+        get() = sessionLengthSeconds?.coerceAtLeast(SessionLength.MINUTES_5.seconds)
 
     /**
      * Get the [AuthTimeWindow] enum value matching [timeWindowSeconds].
@@ -425,6 +485,7 @@ public class BiometricSettingsRepository internal constructor(
             preferences[KEY_TIME_WINDOW_SECONDS] = settings.timeWindowSeconds
             preferences[KEY_ATTESTATION_BIOMETRIC_POLICY] = settings.attestationBiometricPolicy.name
             preferences[KEY_STRICT_USER_VERIFICATION] = settings.strictUserVerification
+            storeSessionLength(preferences, settings.sessionLengthSeconds)
             listOfNotNull(
                 AuditLogger.changeOf("userVerificationPolicy", old.uvPolicy.name, settings.uvPolicy.name),
                 AuditLogger.changeOf("authMode", old.authMode.name, settings.authMode.name),
@@ -442,6 +503,11 @@ public class BiometricSettingsRepository internal constructor(
                     "strictUserVerification",
                     old.strictUserVerification.toString(),
                     settings.strictUserVerification.toString()
+                ),
+                AuditLogger.changeOf(
+                    AUDIT_SESSION_LENGTH,
+                    sessionLengthText(old.sessionLengthSeconds),
+                    sessionLengthText(settings.sessionLengthSeconds)
                 )
             )
         }
@@ -522,6 +588,49 @@ public class BiometricSettingsRepository internal constructor(
      */
     public suspend fun updateTimeWindow(timeWindow: AuthTimeWindow) {
         updateTimeWindow(timeWindow.seconds)
+    }
+
+    /**
+     * Update how long one [BiometricAuthMode.PER_SESSION] approval lasts.
+     *
+     * @param seconds The length in seconds, or null for "until the desktop
+     *   disconnects".
+     * @throws PolicyLockedException when [seconds] is null or longer than the
+     *   enterprise policy's `phone_auth_time_window_max`, or, when the policy
+     *   cannot be read, longer than the stored length; nothing is stored.
+     */
+    public suspend fun updateSessionLength(seconds: Int?) {
+        require(seconds == null || seconds > 0) { "Session length must be positive" }
+        when (val current = policyFlow.first()) {
+            EffectivePolicy.None -> Unit
+            EffectivePolicy.Unreadable -> {
+                val stored = mapPreferencesToSettings(dataStore.data.first()).sessionLengthSeconds
+                if (stored != null && (seconds == null || seconds > stored)) {
+                    refuseUnreadable(FIELD_TIME_WINDOW_MAX, AUDIT_SESSION_LENGTH)
+                }
+            }
+            is EffectivePolicy.Applied -> current.policy.phone.phoneAuthTimeWindowMax?.let { max ->
+                if (seconds == null || seconds > capSeconds(max)) {
+                    refuseSet(FIELD_TIME_WINDOW_MAX, "${max.seconds}s", AUDIT_SESSION_LENGTH)
+                }
+            }
+        }
+        AuditLogger.editAuditedSetting(dataStore, AUDIT_SESSION_LENGTH) { preferences ->
+            // The old value is the clamped read, the length the app was using.
+            val oldValue = sessionLengthText(mapPreferencesToSettings(preferences).sessionLengthSeconds)
+            storeSessionLength(preferences, seconds)
+            val newValue = sessionLengthText(seconds)
+            if (oldValue == newValue) null else AuditLogger.SettingChange(oldValue, newValue)
+        }
+    }
+
+    /**
+     * Update the session length using an offered [SessionLength].
+     *
+     * @param length The session length enum value.
+     */
+    public suspend fun updateSessionLength(length: SessionLength) {
+        updateSessionLength(length.seconds)
     }
 
     /**
@@ -614,9 +723,23 @@ public class BiometricSettingsRepository internal constructor(
                 runCatching { AttestationBiometricPolicy.valueOf(name) }.getOrNull()
             } ?: AttestationBiometricPolicy.ALWAYS,
             // Absent preference means compliant: WebAuthn conformance is the default.
-            strictUserVerification = strictUserVerification ?: true
+            strictUserVerification = strictUserVerification ?: true,
+            // Absent means "until the desktop disconnects"; a stored number never does.
+            sessionLengthSeconds = preferences[KEY_SESSION_LENGTH_SECONDS]?.let(SessionLength::clampSeconds)
         )
     }
+
+    /** Stores [seconds] as the session length; null removes it. */
+    private fun storeSessionLength(preferences: MutablePreferences, seconds: Int?) {
+        if (seconds == null) {
+            preferences.remove(KEY_SESSION_LENGTH_SECONDS)
+        } else {
+            preferences[KEY_SESSION_LENGTH_SECONDS] = seconds
+        }
+    }
+
+    /** A session length as an audit entry names it. */
+    private fun sessionLengthText(seconds: Int?): String = seconds?.toString() ?: "untilDisconnect"
 
     private companion object {
         val KEY_UV_POLICY = stringPreferencesKey("uv_policy")
@@ -624,8 +747,10 @@ public class BiometricSettingsRepository internal constructor(
         val KEY_TIME_WINDOW_SECONDS = intPreferencesKey("time_window_seconds")
         val KEY_ATTESTATION_BIOMETRIC_POLICY = stringPreferencesKey("attestation_biometric_policy")
         val KEY_STRICT_USER_VERIFICATION = booleanPreferencesKey("strict_user_verification")
+        val KEY_SESSION_LENGTH_SECONDS = intPreferencesKey("session_length_seconds")
         const val AUDIT_UV_POLICY = "userVerificationPolicy"
         const val AUDIT_TIME_WINDOW = "timeWindowSeconds"
+        const val AUDIT_SESSION_LENGTH = "sessionLengthSeconds"
         const val AUDIT_ATTESTATION_BIOMETRIC = "attestationBiometricPolicy"
         const val FIELD_FIDO2_ALWAYS_UV = "fido2_always_uv"
         const val FIELD_TIME_WINDOW_MAX = "phone_auth_time_window_max"
@@ -644,9 +769,11 @@ public class BiometricSettingsRepository internal constructor(
          * - `fido2_always_uv = true` forces [UserVerificationPolicy.REQUIRED].
          * - `phone_auth_time_window_max` caps how long one verification lasts
          *   when verification is required: a [BiometricAuthMode.TIME_WINDOW]
-         *   window is cut to the cap; a [BiometricAuthMode.PER_SESSION] longer
-         *   than the cap becomes a time window of the cap; a cap under the
-         *   shortest window ([AuthTimeWindow.SECONDS_30]) makes it
+         *   window is cut to the cap; a [BiometricAuthMode.PER_SESSION] approval
+         *   lasts no longer than the cap, which is its length when the user
+         *   chose none, and under a cap below [SESSION_DURATION_SECONDS] it
+         *   becomes a time window of the cap; a cap under the shortest window
+         *   ([AuthTimeWindow.SECONDS_30]) makes it
          *   [BiometricAuthMode.PER_OPERATION].
          * - `phone_attestation_biometric_policy` sets the attestation policy
          *   (see [attestationBiometricPolicyOf]).
@@ -689,7 +816,7 @@ public class BiometricSettingsRepository internal constructor(
                         settings.copy(timeWindowSeconds = minOf(settings.timeWindowSeconds, cap))
                     cap < SESSION_DURATION_SECONDS ->
                         settings.copy(authMode = BiometricAuthMode.TIME_WINDOW, timeWindowSeconds = cap)
-                    else -> settings
+                    else -> settings.copy(sessionLengthSeconds = minOf(settings.sessionLengthSeconds ?: cap, cap))
                 }
             }
         }

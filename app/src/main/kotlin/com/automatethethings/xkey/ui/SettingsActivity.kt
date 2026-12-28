@@ -82,6 +82,7 @@ import com.automatethethings.xkey.media.MediaSigningService
 import com.automatethethings.xkey.settings.MediaSigningSettingsData
 import com.automatethethings.xkey.settings.MediaSigningSettingsRepository
 import com.automatethethings.xkey.settings.PinSettingsRepository
+import com.automatethethings.xkey.settings.SessionLength
 import com.automatethethings.xkey.usb.UsbHsmSettingsRepository
 import com.google.android.material.card.MaterialCardView
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
@@ -91,6 +92,7 @@ import com.google.android.material.snackbar.Snackbar
 import java.security.cert.X509Certificate
 import java.text.DateFormat
 import java.util.Date
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
@@ -201,6 +203,18 @@ class SettingsActivity : AppCompatActivity() {
     private var authModeContainer: LinearLayout? = null
     private var spinnerTimeWindow: Spinner? = null
     private var timeWindowContainer: LinearLayout? = null
+    private var spinnerSessionLength: Spinner? = null
+    private var sessionLengthContainer: LinearLayout? = null
+
+    /** The length in seconds behind each entry of the session length list; null is until the disconnect. */
+    private var sessionLengthValues: List<Int?> = emptyList()
+
+    /** The entry of the session length list that needs no write: the one last shown or last chosen. */
+    private var shownSessionLength: Int? = null
+
+    /** True while [showSessionLength] fills the list, which can report a selection nobody made. */
+    private var fillingSessionLengths: Boolean = false
+
     private var attestationPolicyRadioGroup: RadioGroup? = null
     private var switchCredentialProvider: MaterialSwitch? = null
     private var buttonOpenSystemSettings: Button? = null
@@ -347,6 +361,8 @@ class SettingsActivity : AppCompatActivity() {
         detachFromParent(binding.cardTimeWindow)
         detachFromParent(binding.cardSecurityInfo)
         detachFromParent(binding.cardCredentialProvider)
+
+        FormatChangeNotice(this).showIn(rootLinearLayout)
 
         // Build all section cards
         buildAuthPasskeysSection(rootLinearLayout)
@@ -528,6 +544,7 @@ class SettingsActivity : AppCompatActivity() {
 
         timeWindowSection.addView(timeSpinner)
         authModeSection.addView(timeWindowSection)
+        authModeSection.addView(createSessionLengthSection())
         contentPadding.addView(authModeSection)
 
         // Divider
@@ -1188,24 +1205,22 @@ class SettingsActivity : AppCompatActivity() {
                         val client = BootstrapClient(settings)
                         val result = client.fetchCABundle()
 
-                        var imported = 0
-                        for (certDER in result.certificates) {
-                            try {
-                                val trustedCA = trustStoreRepository.importCertificate(
-                                    certDER,
-                                    "Bootstrap (${result.method.displayName})"
-                                )
-                                if (trustedCA != null) imported++
-                            } catch (_: Exception) {
-                                // Skip failed individual cert imports
-                            }
-                        }
+                        val outcome = trustStoreRepository.importAll(
+                            result.certificates,
+                            "Bootstrap (${result.method.displayName})"
+                        )
+                        val message = importOutcomeMessage(
+                            outcome,
+                            successSuffix = " via ${result.method.displayName}"
+                        )
 
                         Snackbar.make(
                             card,
-                            "Imported $imported certificate(s) via ${result.method.displayName}",
+                            message,
                             Snackbar.LENGTH_LONG
                         ).show()
+                    } catch (e: CancellationException) {
+                        throw e
                     } catch (e: NoMethodsConfiguredException) {
                         Snackbar.make(
                             card,
@@ -1415,25 +1430,23 @@ class SettingsActivity : AppCompatActivity() {
                     val client = BootstrapClient(settings)
                     val result = client.fetchCABundle()
 
-                    var imported = 0
-                    for (certDER in result.certificates) {
-                        try {
-                            val trustedCA = trustStoreRepository.importCertificate(
-                                certDER,
-                                "Bootstrap (${result.method.displayName})"
-                            )
-                            if (trustedCA != null) imported++
-                        } catch (e: Exception) {
-                            // Skip failed imports
-                        }
-                    }
+                    val outcome = trustStoreRepository.importAll(
+                        result.certificates,
+                        "Bootstrap (${result.method.displayName})"
+                    )
+                    val message = importOutcomeMessage(
+                        outcome,
+                        successSuffix = " via ${result.method.displayName}"
+                    )
 
                     Snackbar.make(
                         card,
-                        "Imported $imported certificate(s) via ${result.method.displayName}",
+                        message,
                         Snackbar.LENGTH_LONG
                     ).show()
 
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: BootstrapFailedException) {
                     val details = StringBuilder("All bootstrap methods failed:\n\n")
                     for (attempt in e.attempts) {
@@ -3036,6 +3049,91 @@ class SettingsActivity : AppCompatActivity() {
         populateUi { updateUIWithBiometricSettings(enforced) }
     }
 
+    /** The session length list with its title, shown only for "Per session". */
+    private fun createSessionLengthSection(): LinearLayout {
+        val section = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            setPadding(0, dp(12), 0, 0)
+        }
+        sessionLengthContainer = section
+
+        section.addView(createSubsectionLabel(getString(R.string.settings_session_length_title)))
+        section.addView(TextView(this).apply {
+            text = getString(R.string.settings_session_length_description)
+            setTextAppearance(com.google.android.material.R.style.TextAppearance_Material3_BodySmall)
+            setTextColor(UIHelpers.resolveThemeColor(this@SettingsActivity, com.google.android.material.R.attr.colorOnSurfaceVariant))
+        })
+
+        val spinner = Spinner(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(8) }
+            background = ContextCompat.getDrawable(this@SettingsActivity, R.drawable.spinner_background)
+            setPadding(dp(12), dp(12), dp(12), dp(12))
+        }
+        spinnerSessionLength = spinner
+
+        spinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                if (fillingSessionLengths || position !in sessionLengthValues.indices) return
+                val chosen = sessionLengthValues[position]
+                // The list also reports the entry the screen itself selected.
+                if (chosen == shownSessionLength) return
+                shownSessionLength = chosen
+                lifecycleScope.launch {
+                    try {
+                        settingsRepository.updateSessionLength(chosen)
+                    } catch (e: PolicyLockedException) {
+                        showEnforcedBiometricSettings()
+                    }
+                }
+            }
+            override fun onNothingSelected(parent: AdapterView<*>?) {}
+        }
+        section.addView(spinner)
+        return section
+    }
+
+    /**
+     * Selects [seconds] in the session length list, null being until the
+     * disconnect. A length that is not offered, as an enterprise limit can
+     * leave one, gets an entry of its own, so the list never shows another
+     * length than the one in force. Writes nothing.
+     */
+    private fun showSessionLength(seconds: Int?) {
+        val spinner = spinnerSessionLength ?: return
+        val lengths = (SessionLength.entries.map { it.seconds } + listOfNotNull(seconds)).distinct().sorted()
+        val values: List<Int?> = lengths + null
+        fillingSessionLengths = true
+        try {
+            shownSessionLength = seconds
+            if (values != sessionLengthValues) {
+                sessionLengthValues = values
+                spinner.adapter = ArrayAdapter(
+                    this,
+                    android.R.layout.simple_spinner_item,
+                    values.map(::sessionLengthLabel)
+                ).apply { setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item) }
+            }
+            spinner.setSelection(values.indexOf(seconds))
+        } finally {
+            fillingSessionLengths = false
+        }
+    }
+
+    /** [seconds] in the largest unit that states it exactly; null is until the disconnect. */
+    private fun sessionLengthLabel(seconds: Int?): String {
+        if (seconds == null) return getString(R.string.session_length_until_disconnect)
+        val (unit, count) = when {
+            seconds % 3600 == 0 -> R.plurals.session_length_hours to seconds / 3600
+            seconds % 60 == 0 -> R.plurals.session_length_minutes to seconds / 60
+            else -> R.plurals.session_length_seconds to seconds
+        }
+        return resources.getQuantityString(unit, count, count)
+    }
+
     /**
      * Updates UI with biometric settings.
      */
@@ -3055,6 +3153,7 @@ class SettingsActivity : AppCompatActivity() {
         if (timeWindowIndex >= 0) {
             spinnerTimeWindow?.setSelection(timeWindowIndex)
         }
+        showSessionLength(settings.effectiveSessionLengthSeconds)
 
         // Attestation policy
         val attestRadioGroup = attestationPolicyRadioGroup
@@ -3074,14 +3173,16 @@ class SettingsActivity : AppCompatActivity() {
         authModeContainer?.visibility = if (isBiometricEnabled) View.VISIBLE else View.GONE
         if (!isBiometricEnabled) {
             timeWindowContainer?.visibility = View.GONE
+            sessionLengthContainer?.visibility = View.GONE
         }
     }
 
     /**
-     * Updates visibility of time window options.
+     * Shows the time window or the session length list, whichever [authMode] uses.
      */
     private fun updateTimeWindowVisibility(authMode: BiometricAuthMode) {
         timeWindowContainer?.visibility = if (authMode == BiometricAuthMode.TIME_WINDOW) View.VISIBLE else View.GONE
+        sessionLengthContainer?.visibility = if (authMode == BiometricAuthMode.PER_SESSION) View.VISIBLE else View.GONE
     }
 
     override fun onOptionsItemSelected(item: MenuItem): Boolean {

@@ -1,11 +1,12 @@
 # Remote key access architecture
 
-> **Status: REFERENCE** · Scope: the phone's `remote.*` requests to the paired desktop · Last verified: 2026-12-24
+> **Status: REFERENCE** · Scope: the phone's `remote.*` requests to the paired desktop · Last verified: 2026-12-27
 > How xKey sends `remote.*` requests to the paired desktop and matches the answers.
 
 The phone sends `remote.*` requests to the desktop on the session the desktop
-opened. The desktop answers on the same session. Inbound plaintext goes
-through `BidirectionalMessageRouter.processMessage`: a message with `result`
+opened. The desktop answers on the same session. The one exception is the
+[check on a session the phone opens](#check-on-a-session-the-phone-opens).
+Inbound plaintext on a session the desktop opened goes through `BidirectionalMessageRouter.processMessage`: a message with `result`
 or `error` and no `method` is an answer to one of the phone's requests and is
 matched to it by id; anything else is a request for `RequestHandler`. Paths
 below are relative to `app/src/main/kotlin/com/automatethethings/xkey/`.
@@ -14,8 +15,9 @@ below are relative to `app/src/main/kotlin/com/automatethethings/xkey/`.
 
 `protocol/Messages.kt` names them in `MethodNames`. The `Remote*Client`
 classes live in `remote/`. The enrollment requests are built by
-`ble/TcgEnrollmentCeremony.kt` and sent by `ble/GattServer.kt`, so they go
-over BLE only. Each row draws request ids from its own range. The
+`ble/TcgEnrollmentCeremony.kt`, its quote request by
+`ble/DesktopQuoteCheck.kt`, and sent by `ble/GattServer.kt`, so they go
+over BLE only. Each row of the table draws request ids from its own range. The
 `RemoteKeyClient` counter is held per router and the enrollment counter per
 `GattServer`; each other counter is shared by all instances of its client.
 
@@ -91,8 +93,8 @@ ask the servers directly.
   `ConnectedDesktopBindingTest` fails if one of the four clients takes any
   other sender, if a transport is itself a sender or exposes a send, or if an
   `XKeyGattService` method returns a `MessageSender`.
-- `XKeyGattService.remoteKeyClient()`, `desktopSession()` and device
-  attestation go through `DesktopSessions`. It keeps one `RemoteKeyClient` per
+- `XKeyGattService.remoteKeyClient()`, `desktopSession()` and
+  `requestDeviceAttestation()` go through `DesktopSessions`. It keeps one `RemoteKeyClient` per
   router and connection. Once the peer is confirmed, the client is bound to
   the `ConfirmedConnection` it was confirmed on.
 - A transport's sender also carries the scoped send: `confirmedConnection()`
@@ -104,6 +106,17 @@ ask the servers directly.
 - `RemoteShareClient` takes a `MessageSender` and a router. `ShareSession`
   builds it with a sender that checks the session again before each send and
   uses `sendEncryptedMessageOn`.
+
+### Check on a session the phone opens
+
+When the device detail screen re-attests a desktop that is not connected and
+whose BLE address is stored, the phone opens the session itself with
+`ble/BleClient`. `AttestationHelper.requesterFor(client)` sends
+`remote.getAttestationQuote` on it, with the current time in milliseconds as
+the request id. `BleClient.sendRequest` waits up to 60 seconds and returns the
+answer directly: no `RemoteKeyClient`, `ConnectedDesktop` or
+`BidirectionalMessageRouter` takes part. The phone closes the session after
+the check.
 
 ## Desktop keys screen
 
@@ -177,7 +190,7 @@ sequenceDiagram
     end
 ```
 
-A client waits up to its request timeout for the answer: 30 seconds, or 60
+A `Remote*Client` or the enrollment waits up to its request timeout for the answer: 30 seconds, or 60
 for `RemoteBackupClient`. A timeout is a `ProtocolException` with
 `INTERNAL_ERROR`; `RemoteBackupClient` throws `RemoteBackupException.TimedOut`
 instead. When a session ends, `cancelAllPending` answers every waiting

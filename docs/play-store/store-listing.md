@@ -1,6 +1,6 @@
 # Store listing draft
 
-> **Status: REFERENCE** · Scope: the text of the Google Play store listing · Last verified: 2026-12-23
+> **Status: REFERENCE** · Scope: the text of the Google Play store listing · Last verified: 2026-12-27
 > The Google Play store listing for xKey, for the owner to review and enter in
 > the Play Console (Grow → Store presence → Main store listing). Placeholders
 > are in angle brackets.
@@ -90,7 +90,7 @@ between versions.
 | Email (required, public) | `<support email>` |
 | Website | `<project website>` |
 | Phone | `<optional>` |
-| Privacy policy URL | `<public URL of privacy-policy.md once published>` |
+| Privacy policy URL | <https://automatethethings.com/privacy/xkey-android/> |
 
 ## Graphics
 

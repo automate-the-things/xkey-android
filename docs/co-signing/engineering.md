@@ -1,6 +1,6 @@
 # Co-signing payloads
 
-> **Status: REFERENCE** · Scope: co-signing roles, QR payloads, signature storage and verification · Last verified: 2026-12-23
+> **Status: REFERENCE** · Scope: co-signing roles, QR payloads, signature storage and verification · Last verified: 2026-12-27
 > Engineering reference for co-signing: roles, the QR payloads and their checks, how signatures are stored, and how they are verified.
 
 The flows and the `cosign.request` handler are in
@@ -116,6 +116,10 @@ in [file operations](../file-operations/architecture.md):
    to the fingerprint does.
 3. With a public key, the signature is checked: verified or failed. With
    none, the signer is unknown.
+
+Both screens read the contacts and local keys before they call `verify`. When
+that read fails and the content hash matches, the entry is shown as "Could not
+be checked", not as failed or unknown.
 
 ## Audit events
 

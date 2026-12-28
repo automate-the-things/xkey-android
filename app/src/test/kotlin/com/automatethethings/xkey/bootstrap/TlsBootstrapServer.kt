@@ -50,7 +50,9 @@ internal class TlsBootstrapServer(
     private val chain: List<X509Certificate>,
     private val privateKey: PrivateKey,
     private val status: Int = 200,
-    private val body: ByteArray = ByteArray(0)
+    private val body: ByteArray = ByteArray(0),
+    /** The TLS versions the server offers; null keeps the JSSE defaults. */
+    private val protocols: List<String>? = null
 ) : AutoCloseable {
 
     constructor(
@@ -65,7 +67,7 @@ internal class TlsBootstrapServer(
         context.init(arrayOf<KeyManager>(ChainKeyManager()), null, null)
         context.serverSocketFactory.createServerSocket(0, BACKLOG, InetAddress.getLoopbackAddress())
             as SSLServerSocket
-    }
+    }.also { socket -> protocols?.let { socket.enabledProtocols = it.toTypedArray() } }
 
     /** The loopback port the server listens on. */
     val port: Int = server.localPort

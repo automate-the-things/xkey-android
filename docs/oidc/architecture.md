@@ -1,6 +1,6 @@
 # OIDC architecture
 
-> **Status: REFERENCE** · Scope: the phone's roles in the xkey desktop's OIDC logins · Last verified: 2026-12-24
+> **Status: REFERENCE** · Scope: the phone's roles in the xkey desktop's OIDC logins · Last verified: 2026-12-27
 
 ## Summary
 
@@ -8,9 +8,9 @@ The phone does not store refresh tokens for the desktop, does not export them
 to it, and does not run an OIDC client on the desktop's behalf. Its two roles
 are the user's passkey when they sign in at the identity provider (O1,
 planned), and the holder of a non-exportable StrongBox key that signs DPoP
-proofs when the desktop refreshes (O3, in progress; it waits for the
-desktop side of O2). Phone-gated refresh (O4) is planned, to build only on
-demand.
+proofs when the desktop refreshes (O3, in progress). A third is planned: the
+holder of a key that the desktop's stored refresh token is sealed to (O4), for
+identity providers without DPoP.
 
 The app has no OIDC or OAuth client code, and nothing in it calls an
 OIDC-protected API. Its only DPoP code is `DpopProofInput`, the proof check
@@ -27,8 +27,8 @@ repository.
 |---|---|---|---|
 | O1 | oidc-phone-passkey | docs | Sign in to the identity provider with the phone's passkey (hybrid over BLE) |
 | O2 | oidc-dpop-signer | desktop | The desktop's DPoP code signs through a generic signer; a TPM-held DPoP key on the desktop, tracked in [go-xkey issue 124](https://github.com/automate-the-things/go-xkey/issues/124) |
-| O3 | oidc-phone-dpop-key | both | A StrongBox DPoP key on the phone for refresh-time proofs; needs O2 |
-| O4 | oidc-phone-gated-refresh | both | Optional, on demand: the desktop's refresh token wrapped to a phone key |
+| O3 | oidc-phone-dpop-key | both | A StrongBox DPoP key on the phone for refresh-time proofs |
+| O4 | oidc-phone-gated-refresh | both | The desktop's refresh token sealed to a key on the phone, opened after the user approves |
 
 ## The desktop today
 
@@ -87,8 +87,8 @@ stolen refresh token is useless.
   signing input unhashed, and accepts a DER or a raw `r || s` signature. A key
   held by a signer cannot be exported. Using it with a key in the desktop's TPM
   or on the phone is
-  [go-xkey issue 124](https://github.com/automate-the-things/go-xkey/issues/124),
-  which O3 waits for. The phone side is built: `LocalSignJwsContractTest` pins
+  [go-xkey issue 124](https://github.com/automate-the-things/go-xkey/issues/124).
+  The phone side is built: `LocalSignJwsContractTest` pins
   what `local.getPublicKey` and `local.sign` answer.
 - **O3 (both).** The intended design: the desktop keeps the refresh token; the
   DPoP key is a non-exportable StrongBox P-256 key on the phone. Each proof is
@@ -112,11 +112,13 @@ What the phone does today:
 - `local.sign` takes `userVerificationRequired` (default true). When it is
   true, the phone's
   [user verification settings](../user-verification/architecture.md), with the
-  enterprise policy applied, decide whether to prompt. When it is false, only
-  a key that itself needs authentication prompts.
+  enterprise policy applied, decide whether to prompt. A key that needs
+  authentication for each use prompts whatever the request says.
 - `KeyTypes` has no DPoP key type. `local.generateKey` prefers StrongBox for an
-  ES256 key and falls back to the TEE, unless the enterprise policy's
-  `phone_require_strongbox` refuses a key outside StrongBox.
+  ES256 key by default (`preferStrongBox`) and falls back to the TEE, unless
+  the enterprise policy's `phone_require_strongbox` refuses a key outside
+  StrongBox. A request with `exportable` true makes a software key instead,
+  which can leave the phone.
 
 O3 fits flows that need a proof only at the token endpoint. The AWS Console
 login is one: its API calls use short-lived signed AWS credentials, so the
@@ -124,13 +126,25 @@ phone signs once per refresh. That rate suits a phone prompt or a biometric
 session window. It does not fit a resource server that needs a proof on every
 request; for those the DPoP key belongs in the desktop TPM (O2).
 
-## O4 (optional): phone-gated refresh
+## O4: phone-gated refresh
 
-For identity providers without DPoP, the desktop's stored refresh token could
-be wrapped to a phone key, so each refresh needs the phone to unwrap it (ECDH
-or decrypt) after the user approves. Theft of the desktop disk alone then gets
-nothing, but a compromised running desktop still sees the token while it is
-unwrapped. Medium value: build only on demand.
+Planned ([plan 454](../plans/454.md)). For an identity provider without DPoP
+the desktop stores its refresh token only sealed to a key on the phone, and the
+user approves each opening.
+
+- **The seal** is HPKE (RFC 9180), made and opened by the desktop. Its suite is
+  a name of the go-xkms agility contract, by default the hybrid
+  `DHKEM-P-256+ML-KEM-768/HKDF-SHA-256/AES-256-GCM`.
+- **The key** has the type `refresh-wrap`: P-256 in Android Keystore, and
+  ML-KEM-768 sealed under a Keystore key until the hardware can hold it.
+- **An opening** is one `local.decapsulate`. The phone shows a prompt that names
+  the login and the desktop, runs the two private-key operations and answers
+  their shared secrets. The token never reaches the phone.
+- **After a refresh** the desktop seals the rotated token with the public keys
+  alone, without a prompt.
+
+A copy of the desktop's disk then holds no usable token. A compromised running
+desktop still sees the token while it is open.
 
 ## Not needed: an OIDC client for the phone's own use
 
@@ -146,4 +160,5 @@ client of its own. If one is ever needed it is a separate row.
 - O3, planned: a device test that a StrongBox key's DER signature converts to a
   proof the desktop verifies; live runs against a test identity provider and
   test account only.
-- O4, planned: unit tests for wrap and unwrap with an injected key.
+- O4, planned: unit tests for the key, the prompt and `local.decapsulate`, held
+  to go-xkms's shared vector, and a device test of both parts of the key.

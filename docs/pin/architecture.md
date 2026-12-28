@@ -25,7 +25,7 @@ call with `FEATURE_UNAVAILABLE`.
 | `RequestHandler` (`handlePinStatus`, `handlePinVerify`, `handlePinSet`, `handlePinChange`, `handlePinResetLockout`) | `app/src/main/kotlin/com/automatethethings/xkey/protocol/Handler.kt` | Wire handlers; map `PinManager` exceptions to error codes |
 | `PinManager`, `PinType`, `LockoutStatus`, `PinException`, `PinLockedException` | `app/src/main/kotlin/com/automatethethings/xkey/pin/PinManager.kt` | PIN lifecycle and lockout; every read-modify-write runs under one process-wide `pinStateMutex`, shared by all `PinManager` instances |
 | `PinHasher` | `app/src/main/kotlin/com/automatethethings/xkey/pin/PinHasher.kt` | Argon2id v1.3 (Bouncy Castle `Argon2BytesGenerator`, pure Java): 64 MiB, 3 iterations, 4 lanes, 32-byte hash, 16-byte salt; PIN length 6 to 63 UTF-8 bytes (`MIN_PIN_LENGTH`, `MAX_PIN_LENGTH`). `derive` also serves the password vault's passphrase verifier and the passphrase key of `VaultKeyring`. The 64 MiB matrix lives on the managed heap, so derivations run one at a time process-wide, the app asks for `android:largeHeap`, and a heap that still cannot hold the matrix fails the PIN operation or unlock with `Argon2MemoryException` (nothing derived, no attempt counted). `PinManager` runs its derivations on `Dispatchers.Default` |
-| `PinLockout` | `app/src/main/kotlin/com/automatethethings/xkey/pin/PinLockout.kt` | One lockout rule on a monotonic clock, with backoff and a permanent block, also used for the password vault's passphrase (`PasswordVault`, which keeps its counter in the same settings through `PinSettingsVaultUnlockAttemptStore`); see [Lockout](#lockout). Only a success or a reset clears the count |
+| `PinLockout` | `app/src/main/kotlin/com/automatethethings/xkey/pin/PinLockout.kt` | One lockout rule on a monotonic clock, with backoff and a permanent block, also used for the password vault's passphrase (`PasswordVault`, which keeps one counter for each desktop in files of its own through `VaultAttempts`); see [Lockout](#lockout). Only a success or a reset clears the count |
 | `PinSettingsData`, `PinSettingsRepository` | `app/src/main/kotlin/com/automatethethings/xkey/settings/PinSettings.kt` | Jetpack DataStore persistence of the hashes and salts (Base64, `NO_WRAP`), attempt counters and each PIN's lockout state (time left plus a monotonic anchor, so a lockout survives a restart); defaults `maxPinAttempts = 5`, `lockoutDurationSeconds = 300`, `backoffEnabled = true`, which no screen or wire method changes |
 | `PinManagementActivity` | `app/src/main/kotlin/com/automatethethings/xkey/ui/PinManagementActivity.kt` | On-phone PIN screen over its own `PinManager`: set and change either PIN, reset the User PIN lockout |
 | `PinLockoutDisplay` | `app/src/main/kotlin/com/automatethethings/xkey/ui/PinLockoutDisplay.kt` | The lockout state that screen shows, built from `LockoutStatus` |
@@ -39,10 +39,12 @@ from either one verifies with the other. The fixtures in
 `app/src/test/resources/argon2-kat/` hold known answers that
 `scripts/argon2-kat/signal-jni-kat.sh` reproduces with the Signal library
 itself; `Argon2KnownAnswerTest` checks them against `PinHasher` and
-`Argon2PassphraseHasher`, and `PasswordVaultTest` checks the vault verifier.
-`ExistingInstallUpgradeTest` puts the same hashes in the settings and vault
-files of an install made with the Signal library and opens them through
-`PinManager` and `PasswordVault`.
+`Argon2PassphraseHasher`.
+`ExistingInstallUpgradeTest` puts the same PIN hashes in the settings file of
+an install made with the Signal library and verifies them through `PinManager`.
+It opens no vault: it checks that start-up removes the factor file and the
+counter of that install's one vault, and keeps the PIN settings and the
+desktops' vaults.
 
 `PinHasherInstrumentedTest.pinHashAndVaultVerifierTimingsOnThisDevice`
 measures one PIN hash and one vault verifier on a device (median of 5 after a
@@ -176,7 +178,7 @@ does not refuse the `local.pin*` methods.
 
 ## Tests
 
-- Unit (`app/src/test`): `PinLockoutTest` (wall-clock changes, escalation, permanent block), `PinManagerTest`, `PinHasherTest`, `PinHasherVerifyTest`, `Argon2KnownAnswerTest`, `ExistingInstallUpgradeTest`, `PinSettingsDataTest`, `ProtocolConstantsTest`, `PinOathHandlerErrorsTest` (the handler error codes), `PinSettingsVaultUnlockAttemptStoreTest`, `PinLockoutDisplayTest`, `PinManagementActivityErrorTest` (a heap failure is reported), `PinManagementActivitySecureTest` (the screen and its dialogs are `FLAG_SECURE`).
+- Unit (`app/src/test`): `PinLockoutTest` (wall-clock changes, escalation, permanent block), `PinManagerTest`, `PinHasherTest`, `PinHasherVerifyTest`, `Argon2KnownAnswerTest`, `ExistingInstallUpgradeTest`, `PinSettingsDataTest`, `ProtocolConstantsTest`, `PinOathHandlerErrorsTest` (the handler error codes), `VaultAttemptsTest` (the password vault's counters), `PinLockoutDisplayTest`, `PinManagementActivityErrorTest` (a heap failure is reported), `PinManagementActivitySecureTest` (the screen and its dialogs are `FLAG_SECURE`).
 - Instrumented (`app/src/androidTest`): `PinLockoutPersistenceTest` (lockout and block survive a restart), `PinHasherInstrumentedTest`, `PinSettingsRepositoryTest`, `RequestHandlerPinAndDataFamilyTest`, `RequestHandlerErrorPathTest`, `ProtocolIntegrationTest`, `PinManagementActivityUiTest`, `PinManagementFlowTest`.
 
 ## Related features

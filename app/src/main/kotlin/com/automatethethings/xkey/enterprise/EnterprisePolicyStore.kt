@@ -3,7 +3,8 @@ package com.automatethethings.xkey.enterprise
 import android.content.Context
 import com.automatethethings.xkey.audit.AuditLogger
 import com.automatethethings.xkey.crypto.KeystoreAeadCipher
-import com.automatethethings.xkey.policy.PolicyEnvelope
+import com.automatethethings.xkey.policy.CanonicalJson
+import com.automatethethings.xkey.policy.JsonObject
 import com.automatethethings.xkey.policy.PolicyPayload
 import java.io.ByteArrayOutputStream
 import java.io.DataOutputStream
@@ -428,13 +429,24 @@ class EnterprisePolicyStore(
             val envelope = readBlock(buf, MAX_ENVELOPE_BYTES) ?: return null
             if (buf.hasRemaining() || serial <= 0) return null
             val policy = try {
-                PolicyPayload.from(PolicyEnvelope.parse(envelope).payload)
+                PolicyPayload.from(storedEnvelopePayload(envelope) ?: return null)
             } catch (e: Exception) {
                 return null
             }
             if (policy.policySerial != serial) return null
             return Record(PinnedKey(pin), serial, envelope, policy)
         }
+
+        /**
+         * The `payload` of a stored policy file: [stored] is one strict JSON
+         * object, in which `-0` is 0 ([CanonicalJson.parseStoredRecord]), whose
+         * `payload` member is an object, else this is null or throws. It reads
+         * only bytes from the store's own sealed record, whose signature was
+         * checked when it was accepted, and checks no signature; it is no way
+         * in for a delivered file.
+         */
+        private fun storedEnvelopePayload(stored: ByteArray): JsonObject? =
+            (CanonicalJson.parseStoredRecord(stored) as? JsonObject)?.members?.get("payload") as? JsonObject
 
         private fun readBlock(buf: ByteBuffer, max: Int): ByteArray? {
             if (buf.remaining() < Int.SIZE_BYTES) return null

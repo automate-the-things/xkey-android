@@ -71,6 +71,20 @@ class ConnectionsTest {
     }
 
     @Test
+    fun `a server that sends nothing after the client's last flight has still finished`() {
+        for (client in listOf(true, false)) {
+            val ends = listOf(side(own, peer), side(peer, own))
+            // Above a week the JDK's server sends no session ticket, as Android 12's did not.
+            for (end in ends) end.context.serverSessionContext.sessionTimeout = 8 * 24 * 3600
+            val found = Findings()
+            Connections.engineToEngine(ends[0], ends[1], client, 247, Hashes(), found)
+            // One flight from the server, so no ticket came after it.
+            assertEquals(1, (found.snapshot()[if (client) "flights_in" else "flights_out"] as List<*>).size)
+            assertTrue(exporters(found).all { it["equal_to_peer"] == true })
+        }
+    }
+
+    @Test
     fun `engine to socket, in both roles`() {
         for (client in listOf(true, false)) {
             val found = Findings()

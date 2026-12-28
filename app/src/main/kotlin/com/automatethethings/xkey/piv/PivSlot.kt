@@ -17,16 +17,18 @@ package com.automatethethings.xkey.piv
 import com.automatethethings.xkey.crypto.MlDsaParameterSet
 
 /**
- * Represents the standard PIV (Personal Identity Verification) smart card key slots
- * as defined by NIST SP 800-73-4.
+ * The PIV (Personal Identity Verification) smart card key slots shown here: the
+ * 24 standard certificate slots of NIST SP 800-73-5, and the attestation slot
+ * of YubiKey devices.
  *
- * Each slot has a specific purpose in the PIV specification:
- * - **Primary slots** (9A, 9C, 9D, 9E, F9): Core PIV functions including authentication,
- *   digital signatures, key management, card authentication, and attestation.
- * - **Retired slots** (82-95): Key history slots for maintaining access to previously
- *   encrypted data after key rotation.
+ * - **Primary slots** (9A, 9C, 9D, 9E): authentication, digital signature, key
+ *   management and card authentication, as in SP 800-73-5.
+ * - **Attestation slot** (F9): not a NIST slot. It is the YubiKey's own slot for
+ *   its attestation key; [isPrimarySlot] counts it with the primary slots.
+ * - **Retired slots** (82-95): SP 800-73-5 key history slots for maintaining access
+ *   to previously encrypted data after key rotation.
  *
- * @property hexId The two-character hex identifier for the slot as defined in the PIV spec.
+ * @property hexId The two-character hex identifier for the slot.
  * @property label Human-readable short label for display purposes.
  * @property description Brief description of the slot's intended use case.
  */

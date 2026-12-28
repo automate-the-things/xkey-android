@@ -159,8 +159,10 @@ object Connections {
             at(OWN) { mine.start() }
             at(PEER) { theirs.start() }
             while (!mine.finished || !theirs.finished) {
-                val moved = move(OWN, mine, theirs, mtu)
-                if (!move(PEER, theirs, mine, mtu) && !moved) throw SSLException("both ends wait for each other")
+                val ownMoved = move(OWN, mine, theirs, mtu)
+                val moved = move(PEER, theirs, mine, mtu) || ownMoved
+                // A server can finish on the client's last flight and have nothing to send.
+                if (!moved && !(mine.finished && theirs.finished)) throw SSLException("both ends wait for each other")
             }
         } finally {
             note(mine, mtu, found)

@@ -1,6 +1,6 @@
 # Post-quantum ML-DSA keys
 
-> **Status: REFERENCE** · Scope: ML-DSA signing keys, software and hardware · Last verified: 2026-12-23
+> **Status: REFERENCE** · Scope: ML-DSA signing keys, software and hardware · Last verified: 2026-12-27
 
 xKey makes ML-DSA-44, ML-DSA-65 and ML-DSA-87 (FIPS 204) signing keys. Each
 key has one of two backings:
@@ -139,6 +139,12 @@ empty when no backend is registered.
 The backing is checked before the approval prompt and checked again when the
 key is made, because the backend can change in between.
 
+An enterprise policy can refuse a request the table accepts: a set that
+`phone_allowed_key_algorithms` does not list, and, with
+`phone_require_strongbox`, every software key, every hardware key outside
+StrongBox and every PIV slot key (see
+[../enterprise-policy/architecture.md](../enterprise-policy/architecture.md)).
+
 `KeystoreManager` routes every general-key path through both backings:
 
 - `generateMlDsaKey`
@@ -193,7 +199,8 @@ screen restored alone after process death still finds the software store.
 
 ## Dialogs
 
-Key Management lists ML-DSA under Signing and TLS. While an ML-DSA entry is
+Key Management lists ML-DSA under the signing, TLS and SSH purposes, without
+the sets the enterprise policy does not allow. While an ML-DSA entry is
 selected, a Storage spinner shows `KeyCreationAlgorithms.storageOptions(set,
 PqcHardware.supported())`: "Hardware" first (the default) when the device
 makes the set, then "Software (encrypted with a Keystore key)". If only

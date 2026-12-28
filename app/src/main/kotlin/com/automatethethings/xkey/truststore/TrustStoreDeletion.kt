@@ -14,6 +14,9 @@
  */
 package com.automatethethings.xkey.truststore
 
+import com.automatethethings.xkey.audit.AuditLogger
+import kotlinx.coroutines.CancellationException
+
 /**
  * Removes one certificate from the trust store, then its database row.
  *
@@ -34,6 +37,55 @@ public suspend fun removeTrustedCertificate(
     }
     deleteRow()
     return true
+}
+
+/**
+ * Runs [delete], a deletion of an issued certificate through
+ * [removeTrustedCertificate], and writes its one audit entry: a successful one
+ * only when the certificate's row is gone, else a failed one that names the
+ * exception's class, never its message. The result or exception of [delete]
+ * is passed on.
+ *
+ * @param deleteRow deletes the certificate's database row
+ * @param delete removes the certificate, with the row deletion it must use
+ */
+internal suspend fun <T> recordCertificateDeletion(
+    serialNumber: String,
+    subjectDN: String,
+    deleteRow: suspend () -> Unit,
+    delete: suspend (deleteRow: suspend () -> Unit) -> T
+): T {
+    var rowDeleted = false
+    var error: Throwable? = null
+    try {
+        return delete {
+            try {
+                deleteRow()
+                rowDeleted = true
+            } catch (e: Throwable) {
+                error = e
+                throw e
+            }
+        }
+    } catch (e: Throwable) {
+        error = e
+        throw e
+    } finally {
+        if (AuditLogger.isInitialized()) {
+            val failure = error
+            AuditLogger.logCertificateDeleted(
+                serialNumber,
+                subjectDN,
+                success = rowDeleted,
+                errorMessage = when {
+                    rowDeleted -> null
+                    failure == null -> "the certificate was not removed from the trust store"
+                    failure is CancellationException -> "cancelled"
+                    else -> failure.javaClass.simpleName
+                }
+            )
+        }
+    }
 }
 
 /**

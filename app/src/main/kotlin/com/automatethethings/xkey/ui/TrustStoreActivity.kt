@@ -23,6 +23,7 @@ import android.net.Uri
 import android.os.Bundle
 import android.security.KeyChain
 import android.text.InputType
+import android.util.Log
 import android.view.Gravity
 import android.view.MenuItem
 import android.view.View
@@ -39,6 +40,7 @@ import android.widget.ScrollView
 import android.widget.TextView
 import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.annotation.StringRes
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.widget.Toolbar
 import androidx.core.content.ContextCompat
@@ -66,6 +68,7 @@ import com.automatethethings.xkey.truststore.TrustStoreRepository
 import com.automatethethings.xkey.truststore.TrustedCA
 import com.automatethethings.xkey.truststore.clearTrustStore
 import com.automatethethings.xkey.truststore.removeTrustedCertificate
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import java.io.ByteArrayInputStream
@@ -910,91 +913,6 @@ class TrustStoreActivity : AppCompatActivity() {
     // -------------------------------------------------------------------------
 
     /**
-     * Tally of what one import attempt did with a bundle of certificates.
-     *
-     * [rejected] is deliberately not folded into [skipped]. A skip means the
-     * certificate was already trusted and there is nothing to do; a rejection
-     * means the store refused it, and telling the user it was "already imported"
-     * hides the one outcome they have to act on.
-     */
-    private data class ImportOutcome(
-        val imported: Int,
-        val skipped: Int,
-        val rejected: Int,
-        val errors: List<String>
-    )
-
-    /**
-     * Imports each DER-encoded certificate in [certificates] under [label].
-     *
-     * Both the file picker and the bootstrap dialog import a bundle this way, so
-     * the loop and its tally live here rather than being duplicated at each call
-     * site and drifting apart.
-     */
-    private suspend fun importAll(
-        certificates: List<ByteArray>,
-        label: String
-    ): ImportOutcome {
-        var imported = 0
-        var skipped = 0
-        var rejected = 0
-        val errors = mutableListOf<String>()
-
-        for (certDER in certificates) {
-            try {
-                if (trustStoreRepository.importCertificate(certDER, label) != null) {
-                    imported++
-                } else {
-                    skipped++
-                }
-            } catch (e: IllegalArgumentException) {
-                // The store only throws this for a certificate it refuses to
-                // trust, which is a failure and not a duplicate.
-                rejected++
-                errors.add(e.message ?: "Certificate rejected")
-            } catch (e: Exception) {
-                errors.add(e.message ?: "Unknown error")
-            }
-        }
-
-        return ImportOutcome(imported, skipped, rejected, errors)
-    }
-
-    /**
-     * Renders [outcome] as the message shown after an import.
-     *
-     * Rejections come first: they are the only outcome that needs the user to do
-     * something, and reporting them after the "already imported" arm is what let
-     * a refused certificate masquerade as a duplicate. [successSuffix] is
-     * appended to the plain-success message only, for callers that want to name
-     * the transport they used.
-     */
-    private fun importOutcomeMessage(
-        outcome: ImportOutcome,
-        successSuffix: String = ""
-    ): String = when {
-        outcome.rejected > 0 && outcome.imported == 0 ->
-            getString(R.string.trust_store_import_rejected, outcome.rejected)
-        outcome.rejected > 0 ->
-            getString(
-                R.string.trust_store_import_partial_rejected,
-                outcome.imported,
-                outcome.rejected
-            )
-        outcome.imported > 0 && outcome.errors.isEmpty() ->
-            getString(R.string.trust_store_import_success, outcome.imported) + successSuffix
-        outcome.imported > 0 ->
-            getString(R.string.trust_store_import_partial, outcome.imported, outcome.errors.size)
-        outcome.skipped > 0 ->
-            getString(R.string.trust_store_import_all_exist)
-        else ->
-            getString(
-                R.string.trust_store_import_failed,
-                outcome.errors.firstOrNull() ?: "Unknown"
-            )
-    }
-
-    /**
      * Shows a dialog to configure and initiate bootstrap from a server.
      *
      * The dialog collects a server URL and bootstrap method selection,
@@ -1194,7 +1112,7 @@ class TrustStoreActivity : AppCompatActivity() {
                         val client = BootstrapClient(settings)
                         val result = client.fetchWithMethod(selectedMethod)
 
-                        val outcome = importAll(
+                        val outcome = trustStoreRepository.importAll(
                             result.certificates,
                             "Bootstrap (${result.method.displayName})"
                         )
@@ -1209,6 +1127,8 @@ class TrustStoreActivity : AppCompatActivity() {
                         Snackbar.make(rootLayout, message, Snackbar.LENGTH_LONG).show()
                         loadCertificates()
 
+                    } catch (e: CancellationException) {
+                        throw e
                     } catch (e: Exception) {
                         bootstrapProgress.visibility = View.GONE
                         Snackbar.make(
@@ -1288,16 +1208,7 @@ class TrustStoreActivity : AppCompatActivity() {
 
                 progressIndicator.visibility = View.GONE
 
-                // The repository reports its own rejections as plain errors, so
-                // there is no separate rejected count to carry here.
-                val message = importOutcomeMessage(
-                    ImportOutcome(
-                        imported = result.imported,
-                        skipped = result.skipped,
-                        rejected = 0,
-                        errors = result.errors
-                    )
-                )
+                val message = importOutcomeMessage(result.toOutcome())
 
                 Snackbar.make(rootLayout, message, Snackbar.LENGTH_LONG).show()
                 loadCertificates()
@@ -1356,7 +1267,7 @@ class TrustStoreActivity : AppCompatActivity() {
                     return@launch
                 }
 
-                val outcome = importAll(
+                val outcome = trustStoreRepository.importAll(
                     certificates.map { it.encoded },
                     fileName ?: "File import"
                 )
@@ -1368,6 +1279,8 @@ class TrustStoreActivity : AppCompatActivity() {
                 Snackbar.make(rootLayout, message, Snackbar.LENGTH_LONG).show()
                 loadCertificates()
 
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 progressIndicator.visibility = View.GONE
                 Snackbar.make(
@@ -1770,7 +1683,8 @@ class TrustStoreActivity : AppCompatActivity() {
                                 ).show()
                             }
                         },
-                        refresh = { loadCertificates() }
+                        refresh = { loadCertificates() },
+                        showFailure = { Snackbar.make(rootLayout, it, Snackbar.LENGTH_LONG).show() }
                     )
                 }
             }
@@ -1787,28 +1701,51 @@ class TrustStoreActivity : AppCompatActivity() {
             .setMessage(R.string.trust_store_clear_message)
             .setPositiveButton(R.string.trust_store_clear_all) { _, _ ->
                 lifecycleScope.launch {
-                    val certDao = XKeyDatabase.getInstance(this@TrustStoreActivity).certificateDao()
-                    // Rows go only for the certificates the trust store removed.
-                    val result = clearTrustStore(trustStoreRepository) { certDao.deleteByFingerprint(it) }
-                    if (result.complete) {
-                        Snackbar.make(
-                            rootLayout,
-                            R.string.trust_store_cleared,
-                            Snackbar.LENGTH_SHORT
-                        ).show()
+                    val problems = try {
+                        clearAll()
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Log.w("TrustStoreActivity", "Trust store clear failed: ${e.javaClass.simpleName}")
+                        listOf(getString(R.string.cert_delete_failed))
+                    }
+                    if (problems.isEmpty()) {
+                        Snackbar.make(rootLayout, R.string.trust_store_cleared, Snackbar.LENGTH_SHORT).show()
                     } else {
-                        Snackbar.make(
-                            rootLayout,
-                            "Trust store only partly cleared: ${result.failed.size} " +
-                                "certificate(s) could not be removed and are still trusted",
-                            Snackbar.LENGTH_LONG
-                        ).show()
+                        Snackbar.make(rootLayout, problems.joinToString("\n"), Snackbar.LENGTH_LONG)
+                            // The two messages together do not fit the usual two lines.
+                            .setTextMaxLines(8)
+                            .show()
                     }
                     loadCertificates()
                 }
             }
             .setNegativeButton(android.R.string.cancel, null)
             .show()
+    }
+
+    /**
+     * Clears the trust store and the records of the certificates it removed.
+     * A record that cannot be deleted does not stop the others.
+     *
+     * @return what was not done, in the words of the screen; empty when all was
+     */
+    private suspend fun clearAll(): List<String> {
+        val certDao = XKeyDatabase.getInstance(this).certificateDao()
+        var recordsLeft = false
+        // Rows go only for the certificates the trust store removed.
+        val result = clearTrustStore(trustStoreRepository) { fingerprint ->
+            if (!deletedRecord { certDao.deleteByFingerprint(fingerprint) }) recordsLeft = true
+        }
+        return buildList {
+            if (!result.complete) {
+                add(
+                    "Trust store only partly cleared: ${result.failed.size} " +
+                        "certificate(s) could not be removed and are still trusted"
+                )
+            }
+            if (recordsLeft) add(getString(R.string.trust_records_not_deleted))
+        }
     }
 
     /**
@@ -2081,22 +2018,72 @@ private class TrustedCertificateAdapter(
 
 /**
  * Deletes one certificate for the trust-store screen's confirmation, shows
- * whether it was removed, and refreshes the list either way.
+ * what became of it, and refreshes the list in every case.
  *
  * @param deleteRow deletes the certificate's database row
  * @param showResult shows whether the certificate was removed
  * @param refresh reloads the displayed list
+ * @param showFailure shows the message for a delete that did not finish
  */
 internal suspend fun deleteFromTrustStoreScreen(
     repository: TrustStoreRepository,
     fingerprint: String,
     deleteRow: suspend () -> Unit,
     showResult: (removed: Boolean) -> Unit,
-    refresh: () -> Unit
+    refresh: () -> Unit,
+    showFailure: (message: Int) -> Unit = {}
 ) {
     // The row goes only once the trust store has removed the certificate;
     // one that stays trusted stays listed, and the list shows either state.
-    val removed = removeTrustedCertificate(repository, fingerprint, deleteRow)
-    showResult(removed)
+    val outcome = deleteTrustedCertificate(repository, fingerprint, deleteRow)
+    outcome.failure?.let(showFailure) ?: showResult(outcome == TrustedCertificateDelete.DELETED)
     refresh()
 }
+
+/**
+ * What [deleteTrustedCertificate] did; [failure] is the message for a delete
+ * that did not finish. [RECORD_LEFT]: no longer trusted, its record is still
+ * there. [FAILED]: the trust store failed, so nothing is said about trust.
+ */
+internal enum class TrustedCertificateDelete(@StringRes val failure: Int? = null) {
+    DELETED,
+    STILL_TRUSTED,
+    RECORD_LEFT(R.string.trust_record_not_deleted),
+    FAILED(R.string.cert_delete_failed)
+}
+
+/** [removeTrustedCertificate] for the screens: a failure is an outcome, not an exception. */
+internal suspend fun deleteTrustedCertificate(
+    repository: TrustStoreRepository,
+    fingerprint: String,
+    deleteRow: suspend () -> Unit
+): TrustedCertificateDelete {
+    var recordLeft = false
+    return try {
+        val removed = removeTrustedCertificate(repository, fingerprint) {
+            recordLeft = !deletedRecord { deleteRow() }
+        }
+        when {
+            !removed -> TrustedCertificateDelete.STILL_TRUSTED
+            recordLeft -> TrustedCertificateDelete.RECORD_LEFT
+            else -> TrustedCertificateDelete.DELETED
+        }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Log.w("TrustStoreActivity", "Certificate delete failed: ${e.javaClass.simpleName}")
+        TrustedCertificateDelete.FAILED
+    }
+}
+
+/** Runs [deleteRow]; false when it failed, so the certificate's record is still there. */
+private suspend fun deletedRecord(deleteRow: suspend () -> Unit): Boolean =
+    try {
+        deleteRow()
+        true
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Log.w("TrustStoreActivity", "Certificate record not deleted: ${e.javaClass.simpleName}")
+        false
+    }

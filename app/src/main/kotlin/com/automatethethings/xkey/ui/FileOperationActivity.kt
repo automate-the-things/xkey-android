@@ -343,6 +343,9 @@ class FileOperationActivity : AppCompatActivity() {
         // 6. Result card
         contentLayout.addView(buildResultCard(dp))
 
+        // Above the cards, until the user dismisses it
+        FormatChangeNotice(this).showIn(contentLayout)
+
         scrollView.addView(contentLayout)
         rootLayout.addView(scrollView)
 
@@ -1035,7 +1038,7 @@ class FileOperationActivity : AppCompatActivity() {
                     staging.deliverTo(tempFile) { contentResolver.openOutputStream(uri) }
 
                     // Record usage and audit
-                    keyDao.recordUsage(key.keyId)
+                    recordUsage(key.keyId)
                     AuditLogger.logFileSigned(key.keyId, key.label, fileName)
 
                     withContext(Dispatchers.Main) {
@@ -1045,7 +1048,7 @@ class FileOperationActivity : AppCompatActivity() {
                     // Save as sidecar: prompt user for output location
                     pendingSignatureJson = cad.toJsonString()
 
-                    keyDao.recordUsage(key.keyId)
+                    recordUsage(key.keyId)
                     AuditLogger.logFileSigned(key.keyId, key.label, fileName)
 
                     withContext(Dispatchers.Main) {
@@ -1055,6 +1058,20 @@ class FileOperationActivity : AppCompatActivity() {
             } catch (e: Exception) {
                 withContext(Dispatchers.Main) { showError(e) }
             }
+        }
+    }
+
+    /**
+     * Counts one use of the key. The operation is done by then, so a count
+     * that is not stored does not fail it; the audit log call follows it.
+     */
+    private suspend fun recordUsage(keyId: String) {
+        try {
+            keyDao.recordUsage(keyId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "Key use not counted: ${e.javaClass.simpleName}")
         }
     }
 
@@ -1419,7 +1436,7 @@ class FileOperationActivity : AppCompatActivity() {
                         } ?: throw IllegalStateException("Cannot open input file")
                     },
                     prepare = {
-                        keyDao.recordUsage(key.keyId)
+                        recordUsage(key.keyId)
                         AuditLogger.logFileDecrypted(key.keyId, originalName)
                     },
                     handOff = { tempFile ->

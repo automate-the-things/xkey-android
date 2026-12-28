@@ -21,10 +21,12 @@ import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkStatic
 import com.automatethethings.xkey.testing.releaseMocks
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -87,6 +89,18 @@ class IDevIDVerifierTest {
         val result = verifier.verify(listOf(TestCertificates.der(TestCertificates.LEAF_A_PEM)))
 
         assertEquals(IDevIDVerificationResult.Error("store offline"), result)
+    }
+
+    @Test
+    fun `verify lets a cancellation through instead of reporting an Error`() = runTest {
+        val cancelled = CancellationException("caller went away")
+        coEvery { trustStore.verifyIDevIDChain(any()) } throws cancelled
+
+        val outcome = runCatching {
+            verifier.verify(listOf(TestCertificates.der(TestCertificates.LEAF_A_PEM)))
+        }
+
+        assertSame(cancelled, outcome.exceptionOrNull())
     }
 
     // -------------------------------------------------------------------------

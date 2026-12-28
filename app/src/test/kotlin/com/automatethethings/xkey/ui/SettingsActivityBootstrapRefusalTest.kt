@@ -26,11 +26,19 @@ import androidx.lifecycle.lifecycleScope
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import com.automatethethings.xkey.R
+import com.automatethethings.xkey.bootstrap.BootstrapClient
+import com.automatethethings.xkey.bootstrap.CABundleResult
+import com.automatethethings.xkey.settings.BootstrapMethod
 import com.automatethethings.xkey.settings.BootstrapSettingsData
 import com.automatethethings.xkey.settings.BootstrapSettingsRepository
 import com.automatethethings.xkey.settings.TrustedComputingSettingsRepository
 import com.automatethethings.xkey.storage.XKeyDatabase
 import com.automatethethings.xkey.testing.MainLooperWait
+import com.automatethethings.xkey.testing.ReleaseMocks
+import com.automatethethings.xkey.truststore.TestCertificates
+import com.automatethethings.xkey.truststore.TrustStoreRepository
+import io.mockk.coEvery
+import io.mockk.mockkConstructor
 import kotlinx.coroutines.job
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -38,6 +46,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -51,6 +60,9 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36], application = Application::class)
 class SettingsActivityBootstrapRefusalTest {
+
+    @get:Rule
+    val releaseMocks = ReleaseMocks()
 
     private val context = ApplicationProvider.getApplicationContext<Context>()
     private val repository by lazy { BootstrapSettingsRepository(context) }
@@ -175,6 +187,93 @@ class SettingsActivityBootstrapRefusalTest {
             assertEquals(endpointBefore, runBlocking { trusted.getSettings() }.xkmsEndpoint)
             assertEquals(BootstrapSettingsData.DEFAULT, runBlocking { repository.getSettings() })
         }
+    }
+
+    /**
+     * Serves [pems] as the fetched CA bundle, imports it with the button
+     * [button] finds, and checks that the screen shows [message].
+     */
+    private fun assertImportShows(message: String, button: (SettingsActivity) -> Button, vararg pems: String) {
+        mockkConstructor(BootstrapClient::class)
+        coEvery { anyConstructed<BootstrapClient>().fetchCABundle() } returns
+            CABundleResult(ByteArray(0), pems.map { TestCertificates.der(it) }, BootstrapMethod.DIRECT)
+        runBlocking { repository.updateDirectSettings(enabled = true, serverUrl = "https://kms.example.com") }
+        ActivityScenario.launch(SettingsActivity::class.java).use { scenario ->
+            scenario.onActivity { activity ->
+                assertTrue("settings never finished loading", waitUntil { !isInitializing(activity) })
+                field<EditText>(activity, "editTextCAUrl").setText("https://kms.example.com")
+                val pressed = button(activity)
+                pressed.performClick()
+                val shown = waitUntil { message in shownTexts(activity) }
+                assertTrue(
+                    "\"$message\" is not shown, but ${shownTexts(activity).filter { "mport" in it || "ailed" in it }}",
+                    shown
+                )
+                assertTrue("the button is never re-enabled", waitUntil { pressed.isEnabled })
+            }
+        }
+    }
+
+    private val runBootstrapNow = { activity: SettingsActivity ->
+        views(activity.window.decorView).filterIsInstance<Button>().single { it.text.toString() == "Run Bootstrap Now" }
+    }
+
+    private val fetchCaBundle = { activity: SettingsActivity -> field<Button>(activity, "buttonFetchCA") }
+
+    private fun storeAlready(pem: String) {
+        runBlocking { TrustStoreRepository(context).importCertificate(TestCertificates.der(pem)) }
+    }
+
+    @Test
+    fun `Run Bootstrap Now says that a bundle of only self-signed roots was rejected`() = assertImportShows(
+        context.getString(R.string.trust_store_import_rejected, 2),
+        runBootstrapNow,
+        TestCertificates.ROOT_CA_A_PEM,
+        TestCertificates.ROOT_CA_B_ANDROID_PEM
+    )
+
+    @Test
+    fun `Fetch CA Bundle says that a bundle of only self-signed roots was rejected`() = assertImportShows(
+        context.getString(R.string.trust_store_import_rejected, 2),
+        fetchCaBundle,
+        TestCertificates.ROOT_CA_A_PEM,
+        TestCertificates.ROOT_CA_B_ANDROID_PEM
+    )
+
+    @Test
+    fun `Run Bootstrap Now says that one certificate was imported and one rejected`() = assertImportShows(
+        context.getString(R.string.trust_store_import_partial_rejected, 1, 1),
+        runBootstrapNow,
+        TestCertificates.LEAF_A_PEM,
+        TestCertificates.ROOT_CA_A_PEM
+    )
+
+    @Test
+    fun `Fetch CA Bundle says that one certificate was imported and one rejected`() = assertImportShows(
+        context.getString(R.string.trust_store_import_partial_rejected, 1, 1),
+        fetchCaBundle,
+        TestCertificates.LEAF_A_PEM,
+        TestCertificates.ROOT_CA_A_PEM
+    )
+
+    @Test
+    fun `Run Bootstrap Now says that a bundle of duplicates is imported already`() {
+        storeAlready(TestCertificates.LEAF_A_PEM)
+        assertImportShows(
+            context.getString(R.string.trust_store_import_all_exist),
+            runBootstrapNow,
+            TestCertificates.LEAF_A_PEM
+        )
+    }
+
+    @Test
+    fun `Fetch CA Bundle says that a bundle of duplicates is imported already`() {
+        storeAlready(TestCertificates.LEAF_A_PEM)
+        assertImportShows(
+            context.getString(R.string.trust_store_import_all_exist),
+            fetchCaBundle,
+            TestCertificates.LEAF_A_PEM
+        )
     }
 
     @Test
