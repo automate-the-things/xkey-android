@@ -52,7 +52,7 @@ import org.robolectric.annotation.Config
 @Config(sdk = [36], application = Application::class)
 class SettingsLoadingStateTest {
 
-    private lateinit var controller:ActivityController<SettingsActivity>
+    private lateinit var controller: ActivityController<SettingsActivity>
     private val activity get() = controller.get()
 
     @Before
