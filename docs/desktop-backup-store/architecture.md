@@ -202,11 +202,11 @@ sequenceDiagram
 | `local.createBackup` with no params | `ErrorCodes.INVALID_PARAMS`, "Missing params" |
 | `backup_data` missing, empty or not a JSON string | `ErrorCodes.INVALID_PARAMS`, "Missing backup_data" |
 | `backup_data` not valid base64 | `ErrorCodes.INVALID_PARAMS`, "Field 'backup_data' is not valid base64" |
-| The write fails, or an existing record cannot be read | `ErrorCodes.INTERNAL_ERROR`, "createBackup failed: ..." |
+| The write fails, or an existing record cannot be read | `ErrorCodes.INTERNAL_ERROR`, "createBackup failed" |
 | `backup_id` present but neither a JSON string nor null | `ErrorCodes.INVALID_PARAMS`, "backup_id must be a string" |
 | `local.restoreBackup` with no id and no stored backup | `ErrorCodes.INVALID_PARAMS`, "No backup available" |
 | No backup under the id | `ErrorCodes.INVALID_PARAMS`, "Backup not found: <id>" |
-| A read failure, or the record to restore is cut short | `ErrorCodes.INTERNAL_ERROR`, "restoreBackup failed: ..." |
+| A read failure, or the record to restore is cut short | `ErrorCodes.INTERNAL_ERROR`, "restoreBackup failed" |
 
 ## Tests
 
