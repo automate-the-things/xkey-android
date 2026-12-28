@@ -16,10 +16,10 @@ owner to decide; the questions are under [Before submitting](#before-submitting)
 
 | Question | Answer |
 |---|---|
-| Does your app collect or share any of the required user data types? | **Yes**: the ML Kit barcode scanner sends diagnostics to Google (below). Nothing else leaves the phone except to the user's own paired computers and servers, and for the DNS lookup of a CA download (below). Passwords (with user name, address and notes) and one-time-password secrets are copied to a paired computer when the user or that computer starts a sync. A paired computer can also read single passwords over USB, and the user can copy single one-time-password secrets to it. |
-| Is all of the user data collected by your app encrypted in transit? | ML Kit sends over HTTPS. The DNS lookup of a CA download is unencrypted by default. **Open: for the owner to decide** |
-| Do you provide a way for users to request that their data is deleted? | **No**: the only collected data is the diagnostics ML Kit sends to Google, and neither the app nor the publisher has a way to have those deleted. The publisher holds no data. Data in the app's own storage is deleted with the app or by clearing its storage. Signatures written into photos, `.xkeysig` files beside other media, and files the user exported stay on the phone until the user deletes them (see the privacy policy) |
-| Data shared with third parties | **None** from ML Kit. By default the DNS lookup goes to Google Public DNS: **open: for the owner to decide** |
+| Does your app collect or share any of the required user data types? | **Open: for the owner to decide**, because of the DNS lookup of a CA download (below). Nothing else leaves the phone except to the user's own paired computers and servers, and no SDK in the app sends data. Passwords (with user name, address and notes) and one-time-password secrets are copied to a paired computer when the user or that computer starts a sync. A paired computer can also read single passwords over USB, and the user can copy single one-time-password secrets to it. |
+| Is all of the user data collected by your app encrypted in transit? | The DNS lookup of a CA download is unencrypted by default. **Open: for the owner to decide** |
+| Do you provide a way for users to request that their data is deleted? | **No**: the publisher holds no data, so there is nothing to delete on request. Data in the app's own storage is deleted with the app or by clearing its storage. Signatures written into photos, `.xkeysig` files beside other media, and files the user exported stay on the phone until the user deletes them (see the privacy policy) |
+| Data shared with third parties | **None** from an SDK. By default the DNS lookup of a CA download goes to Google Public DNS: **open: for the owner to decide** |
 
 ## DNS lookup of a CA download
 
@@ -52,25 +52,9 @@ and its name in the TLS handshake. Code:
 
 ## Data collected
 
-Apart from the open question above, only through the ML Kit barcode-scanning SDK
-(`com.google.mlkit:barcode-scanning`, the bundled model), used by the QR
-scanner: [`QrCodeScannerHelper`](../../app/src/main/kotlin/com/automatethethings/xkey/qr/QrCodeScannerHelper.kt).
-Google's ML Kit data disclosure
-(<https://developers.google.com/ml-kit/android-data-disclosure>) lists, for
-bundled features: device
-information, application information, per-installation identifiers,
-performance metrics, API configuration, input and output sizes, feature
-version, event types and error codes; encrypted in transit, not shared with
-third parties.
-
-| Data type (Play) | Collected | Shared | Processed ephemerally | Required or optional | Purposes |
-|---|---|---|---|---|---|
-| Device or other IDs (per-installation identifier) | Yes | No | No | Required (open: when it sends is not confirmed) | Analytics |
-| App info and performance → Diagnostics | Yes | No | No | Required (open: when it sends is not confirmed) | Analytics |
-| App info and performance → Other app performance data | Yes | No | No | Required (open: when it sends is not confirmed) | Analytics |
-
-The camera image itself is decoded on the phone and is not sent: the bundled
-model runs locally.
+None, apart from the open question above. The QR scanner decodes camera images
+on the phone with ZXing, which has no network code:
+[`QrFrameDecoder`](../../app/src/main/kotlin/com/automatethethings/xkey/qr/QrFrameDecoder.kt).
 
 ## Data the app handles but does not collect
 
@@ -94,7 +78,7 @@ decide.
 | Audit log | A record of app activity such as key use, pairing and sync, kept for up to 90 days or 10,000 entries. It leaves the phone only if the user exports it | [`AuditLogger`](../../app/src/main/kotlin/com/automatethethings/xkey/audit/AuditLogger.kt) |
 | Pairing traffic (Bluetooth, USB, local TCP) | Pairing with the xKey desktop app is end-to-end encrypted (Noise) and approved on the phone. FIDO2 over Bluetooth uses standard Bluetooth pairing and encryption. The TCP server listens on the loopback address only, reached through `adb forward` | [`GattServer`](../../app/src/main/kotlin/com/automatethethings/xkey/ble/GattServer.kt), [`FidoGattServer`](../../app/src/main/kotlin/com/automatethethings/xkey/ble/fido/FidoGattServer.kt), [`UsbAccessoryServer`](../../app/src/main/kotlin/com/automatethethings/xkey/usb/UsbAccessoryServer.kt), [`TcpHsmServer`](../../app/src/main/kotlin/com/automatethethings/xkey/tcp/TcpHsmServer.kt), [`StreamPairingSession`](../../app/src/main/kotlin/com/automatethethings/xkey/transport/StreamPairingSession.kt) |
 | Backups | The phone sends the backup password to the paired computer over the encrypted session. The computer encrypts the backup with it and returns the encrypted backup; the phone stores it in the app's private storage, deleted with the app, and sends it back to a paired computer to restore. A paired computer can also store a backup on the phone and read it back | [`RemoteBackupClient`](../../app/src/main/kotlin/com/automatethethings/xkey/remote/RemoteBackupClient.kt), [`BackupStore`](../../app/src/main/kotlin/com/automatethethings/xkey/backup/BackupStore.kt) |
-| Camera images | Decoded on the phone for QR codes (CameraX and the bundled ML Kit model); never stored or sent | [`QrCodeScannerHelper`](../../app/src/main/kotlin/com/automatethethings/xkey/qr/QrCodeScannerHelper.kt) |
+| Camera images | Decoded on the phone for QR codes (CameraX and ZXing); never stored or sent | [`QrCodeScannerHelper`](../../app/src/main/kotlin/com/automatethethings/xkey/qr/QrCodeScannerHelper.kt) |
 | Photos and videos | If the user turns on Auto-Sign Media (off by default), the app reads and signs every new photo and video of the types the user selects; this needs access to all photos or videos, not to selected ones. The signature holds the key's name, the key's fingerprint and the time. Where Android lets the app write, it goes into a JPEG photo, or into an `.xkeysig` file beside any other file, and a signature inside a photo goes with it when the user shares it. On Android 11 and later the app usually cannot change files made by another app, such as the camera. The signature is then kept in the app's private storage. Co-signing shows the content hash and the signer's key fingerprint, and in the answer the co-signer's signature, key name and public key, as QR codes for the other phone to scan | [`MediaSigningService`](../../app/src/main/kotlin/com/automatethethings/xkey/media/MediaSigningService.kt), [`XmpMetadataHelper`](../../app/src/main/kotlin/com/automatethethings/xkey/media/XmpMetadataHelper.kt) |
 | CA certificates | If the user fetches CA certificates, the app downloads them from the server the user enters, over HTTPS or an encrypted Noise connection. The server sees the phone's IP address | [`CABundleFetcher`](../../app/src/main/kotlin/com/automatethethings/xkey/truststore/CABundleFetcher.kt), [`BootstrapClient`](../../app/src/main/kotlin/com/automatethethings/xkey/bootstrap/BootstrapClient.kt) |
 | Enterprise policy | Read on the phone from Android managed configuration, a paired computer, a file or a QR code | [`ManagedConfigPolicySource`](../../app/src/main/kotlin/com/automatethethings/xkey/enterprise/ManagedConfigPolicySource.kt) |
@@ -111,22 +95,18 @@ SDK of its own.
 
 | Question | Answer |
 |---|---|
-| Data is encrypted in transit | Open: for the owner to decide. ML Kit sends over HTTPS; the DNS lookup of a CA download is unencrypted by default |
-| Users can request that data be deleted | No: there is no way to request deletion of the diagnostics ML Kit sends to Google. Data in the app's own storage is deleted with the app or by clearing its storage. Signatures written into photos, `.xkeysig` files beside other media, and files the user exported stay on the phone until the user deletes them |
+| Data is encrypted in transit | Open: for the owner to decide. The DNS lookup of a CA download is unencrypted by default |
+| Users can request that data be deleted | No: the publisher holds no data, so there is nothing to delete on request. Data in the app's own storage is deleted with the app or by clearing its storage. Signatures written into photos, `.xkeysig` files beside other media, and files the user exported stay on the phone until the user deletes them |
 | Committed to Play Families Policy | Not applicable (not for children) |
 | Independent security review | No (leave unchecked unless one is done) |
 
 ## Before submitting
 
 - The answers depend on the dependency list: if an SDK that sends data is
-  added (analytics, crash reporting, ads), or ML Kit is removed, update this
-  page and the form.
-- Keeping the QR scanner fully offline is an option: ZXing (already a
-  dependency, used to draw QR codes) can also decode them, which would remove
-  the ML Kit rows. The DNS lookup of a CA download would remain, and its answer
-  is open. The app's own manifest does not declare `INTERNET`; the permission
-  comes with a dependency. Before removing ML Kit, check the merged manifest
-  and that the CA download still works.
+  added (analytics, crash reporting, ads), update this page and the form.
+- The app declares every permission of its merged manifest itself, `INTERNET`
+  among them, which the CA download needs. A unit test fails when a dependency
+  brings another one.
 
 Open: for the owner to decide:
 
@@ -134,7 +114,6 @@ Open: for the owner to decide:
   transit", "collected" and "shared" answers?
 - How does Play classify a sync to the user's own computer, and a download
   from a server the user chose?
-- When does ML Kit send its diagnostics, and can that be turned off?
 - Does Play accept the permissions it may ask about
   ([`AndroidManifest.xml`](../../app/src/main/AndroidManifest.xml)): access to
   all photos and videos, the data-sync foreground service, the full-screen
