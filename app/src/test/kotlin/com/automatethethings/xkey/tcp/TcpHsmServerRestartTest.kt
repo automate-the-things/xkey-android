@@ -201,8 +201,11 @@ class TcpHsmServerRestartTest {
 
         assertEquals("the old run published nothing", emptyList<TcpHsmState>(), published.toList())
         assertEquals(TcpHsmState.Listening(port), server.state.value)
-        // The new run still owns its socket: a stop closes it.
+        // The new run still owns its socket: a stop closes it, which ends its
+        // loop. The port is free once the thread in accept() has let go of it.
+        val new = loops()
         server.stop()
+        awaitEnd(new)
         ServerSocket(port, 1, loopback).close()
     }
 
