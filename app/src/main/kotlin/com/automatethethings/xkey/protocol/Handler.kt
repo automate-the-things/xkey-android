@@ -122,6 +122,12 @@ import com.automatethethings.xkey.ui.SharingPolicyType as SheetPolicy
 /** The whole message a peer gets for an unexpected exception; the exception itself goes to the log only. */
 internal const val INTERNAL_ERROR_TEXT = "Internal error"
 
+/** The answer to a write of a key id whose earlier delete still owes key material. */
+private const val DELETION_PENDING_TEXT = "An earlier delete of this key is not finished; try again"
+
+/** The answer to a delete refused under the key's lock because the id names an internal key. */
+private const val INTERNAL_KEY_TEXT = "This key is not a user key; not deleted"
+
 /**
  * Interface for sending messages to the connected laptop.
  */
@@ -933,6 +939,15 @@ class RequestHandler private constructor(
         } catch (e: KeyPolicyStore.KeyDeletedException) {
             Log.w(TAG, "Deleted key refused: ${e.message}")
             Response.error(request.id, ErrorCodes.KEY_NOT_FOUND, e.message ?: "Key was deleted")
+        } catch (e: KeyPolicyStore.DeletionPendingException) {
+            // A known refusal, not an unexpected failure: the peer is told it can try again.
+            Log.w(TAG, "Refused while an earlier delete is not finished: ${e.message}")
+            Response.error(request.id, ErrorCodes.INTERNAL_ERROR, DELETION_PENDING_TEXT)
+        } catch (e: com.automatethethings.xkey.storage.InternalKeyException) {
+            // The delete's recheck under the key's lock, when the id came to
+            // name an internal key after the handler's own check passed.
+            Log.w(TAG, "Internal key delete refused: ${e.message}")
+            Response.error(request.id, ErrorCodes.OPERATION_DENIED, INTERNAL_KEY_TEXT)
         } catch (e: ProtocolException) {
             Log.e(TAG, "Handler error: ${e.message}")
             Response.error(request.id, e.errorCode, e.message ?: "Handler error")
@@ -6320,6 +6335,9 @@ class RequestHandler private constructor(
             throw e
         } catch (e: com.automatethethings.xkey.crypto.KeyPresenceUnreadableException) {
             // The dispatcher's one mapping: a refusal, never an internal error (#255 verify r2y).
+            throw e
+        } catch (e: KeyPolicyStore.DeletionPendingException) {
+            // The dispatcher's one answer to an unfinished delete.
             throw e
         } catch (e: Exception) {
             Log.e(TAG, "shareSymmetric failed", e)
