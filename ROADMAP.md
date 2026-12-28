@@ -82,11 +82,10 @@ The sections below follow the status of each feature in [docs/SPEC.md](docs/SPEC
 
 ## Next
 
-None.
+- **phone-format-algorithms** — Signatures on photos and files and the phone's certificates become composite, and files for a contact are sealed by HPKE in the hybrid form — [#758](../../issues/758) — in progress: the certificates wait for the composite certificates of go-xkms, [go-xkms issue 3946](https://github.com/automate-the-things/go-xkms/issues/3946)
 
 ## Later
 
-- **phone-format-algorithms** — Signatures on photos and files and the phone's certificates become composite, and files for a contact are sealed by HPKE in the hybrid form — [#758](../../issues/758) — blocked: waits for the composite certificates of go-xkms, [go-xkms issue 3946](https://github.com/automate-the-things/go-xkms/issues/3946)
 - **public-surface-stability** — Every public surface listed with its version and guarded — [#726](../../issues/726) — blocked: waits for go-xkey's row of the same name, [go-xkey issue 315](https://github.com/automate-the-things/go-xkey/issues/315)
 - **phone-vault-read** — A paired desktop reads one named entry of the phone's own vault: the phone asks each time, or not at all for an entry its user marked for that desktop — [#759](../../issues/759) — blocked: builds on password-vault-rpcs; the policy field can be built now ([plan](docs/plans/759.md))
 - **vault-factor-rule** — An organization can require that a vault on the phone opens only with a key used with its PIN — [#760](../../issues/760) — blocked: builds on password-vault-rpcs; the policy fields and the check of the evidence can be built now ([plan](docs/plans/760.md))
