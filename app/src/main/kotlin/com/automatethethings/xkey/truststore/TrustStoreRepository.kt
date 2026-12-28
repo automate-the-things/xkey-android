@@ -22,9 +22,11 @@ import org.json.JSONObject
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.IOException
+import java.security.GeneralSecurityException
 import java.security.KeyStore
 import java.security.MessageDigest
 import java.security.cert.CertPathValidator
+import java.security.cert.CertificateException
 import java.security.cert.CertificateFactory
 import java.security.cert.PKIXParameters
 import java.security.cert.TrustAnchor
@@ -235,10 +237,10 @@ public class TrustStoreRepository(
             val trustAnchors = trustedCAs.mapNotNull { trustedCA ->
                 try {
                     val certFile = getCertificateFile(trustedCA.fingerprint)
-                    val cert = certFactory.generateCertificate(
-                        certFile.inputStream()
-                    ) as X509Certificate
-                    TrustAnchor(cert, null)
+                    val cert = certFile.inputStream().use {
+                        certFactory.generateCertificate(it) as X509Certificate
+                    }
+                    if (canAnchor(cert)) TrustAnchor(cert, null) else null
                 } catch (e: Exception) {
                     null
                 }
@@ -253,13 +255,59 @@ public class TrustStoreRepository(
                     isRevocationEnabled = false
                 }
 
-                val certPath = certFactory.generateCertPath(certs)
+                val anchorCerts = trustAnchors.map { it.trustedCert }
+                val certPath = certFactory.generateCertPath(pathBelowAnchor(certs, anchorCerts))
                 CertPathValidator.getInstance("PKIX").validate(certPath, pkixParams)
 
                 VerificationResult.Valid(determineTrustLevel(certs))
             } catch (e: Exception) {
                 VerificationResult.Invalid(e.message ?: "Certificate chain validation failed")
             }
+        }
+
+    /**
+     * Whether a chain may end at the stored [cert]: it is a CA, may sign
+     * certificates when it carries a KeyUsage extension, and is valid now. The
+     * store decides this because the PKIX validator takes an anchor as given
+     * and does not look at the anchor's own CA flag, KeyUsage or dates.
+     */
+    private fun canAnchor(cert: X509Certificate): Boolean {
+        val keyUsage = cert.keyUsage
+        val maySign = cert.basicConstraints >= 0 &&
+            (keyUsage == null || keyUsage.getOrElse(KEY_CERT_SIGN) { false })
+        return maySign && try {
+            cert.checkValidity()
+            true
+        } catch (e: CertificateException) {
+            false
+        }
+    }
+
+    /**
+     * The part of the sent chain [certs] the PKIX validator checks. It looks
+     * for the anchor that issued the last certificate of a path, so a last
+     * certificate that is itself one of [anchors] is left out. One that an
+     * anchor issued, such as a root that issued itself, stays, so that its
+     * path length and extensions are checked. The path is never empty.
+     */
+    private fun pathBelowAnchor(
+        certs: List<X509Certificate>,
+        anchors: List<X509Certificate>
+    ): List<X509Certificate> {
+        val last = certs.last()
+        val endsAtAnchor = certs.size > 1 &&
+            anchors.any { it.encoded.contentEquals(last.encoded) } &&
+            anchors.none { isIssuedBy(last, it) }
+        return if (endsAtAnchor) certs.dropLast(1) else certs
+    }
+
+    /** Whether [cert] names [issuer] as its issuer and carries its signature. */
+    private fun isIssuedBy(cert: X509Certificate, issuer: X509Certificate): Boolean =
+        cert.issuerX500Principal == issuer.subjectX500Principal && try {
+            cert.verify(issuer.publicKey)
+            true
+        } catch (e: GeneralSecurityException) {
+            false
         }
 
     /**
@@ -841,6 +889,9 @@ public class TrustStoreRepository(
 
         /** Source of a certificate a paired desktop sent through sync; never a trust anchor. */
         const val SOURCE_SYNC = "sync"
+
+        /** The keyCertSign bit in the array of [X509Certificate.getKeyUsage]. */
+        const val KEY_CERT_SIGN = 5
 
         /**
          * Source of an entry rebuilt from its file after its row was lost. It
