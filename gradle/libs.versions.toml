@@ -37,7 +37,7 @@ mlkitBarcode = "17.3.0"
 camerax = "1.7.0"
 
 # Media3
-media3 = "1.11.1"
+media3 = "1.11.2"
 
 # ExifInterface
 exifinterface = "1.4.2"
