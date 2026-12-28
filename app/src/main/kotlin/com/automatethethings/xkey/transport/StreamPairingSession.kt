@@ -101,6 +101,9 @@ import kotlin.coroutines.EmptyCoroutineContext
  * it is running is cancelled, its streams are closed, and its keys are
  * zeroed once no frame is mid-send. Every phone-initiated frame revalidates
  * the peer against the paired-device store first.
+ *
+ * @param keySource the origin stored with a key a request on this transport
+ *   makes. No value is defined for TCP, which keeps the default.
  */
 class StreamPairingSession(
     private val requestHandler: RequestHandler,
@@ -109,6 +112,7 @@ class StreamPairingSession(
     private val pairedDeviceRepository: PairedDeviceRepository?,
     private val transportLabel: String,
     private val transportMethods: List<TransportMethods> = emptyList(),
+    private val keySource: String = RequestHandler.KEY_SOURCE_REMOTE_BLE,
 ) {
 
     companion object {
@@ -989,6 +993,7 @@ class StreamPairingSession(
             SessionBindingProvider { connection.binding?.takeIf { connection.isCurrent }?.copyOf() },
             connection.peerKeyHex,
             connection.id,
+            keySource,
         )
         return withContext(routingContext + caller) {
             if (router != null) router.processMessage(plaintext)

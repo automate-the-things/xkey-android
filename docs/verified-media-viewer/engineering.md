@@ -61,7 +61,7 @@ failure is logged and the image area stays empty.
 | `verificationOverlay` | Panel at the bottom, background `primary` at 80% alpha, set in code. It is as high as its content, up to the height of the screen, and scrolls when the content is higher. While the notice is shown, the panel leaves it the notice's own height, but at most half the screen. While nothing in it scrolls, touches on it go to the video player below |
 | `textVerificationTitle` | "Verified Media", then "Signers (N)" once signatures are found. When a signer could not be checked and none failed: "The signatures could not be checked because the stored contacts or keys could not be read." |
 | `signerListContainer` | One row per signer, built in code |
-| `textNoSignatures` | "No signatures found in this file" |
+| `textNoSignatures` | "No signatures found in this file", or "The signatures of this file could not be checked" when a read failed |
 
 ## Signer rows
 

@@ -1411,7 +1411,9 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
         var peer: String? = null
         var id = ""
         var size = 0
+        var audited = false
         fun audit(error: String?) {
+            audited = true
             if (!AuditLogger.isInitialized()) return
             AuditLogger.logBackupCreated(
                 id, size, peer, null, startedOnPhone = true, success = error == null, errorMessage = error
@@ -1430,19 +1432,21 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
             // The store checks the policy again: one that forbids backups
             // since createBackup's check refuses here and writes that row
             // (createBackup wrote none, it passed).
+            // The entry is written inside the block: a cancel that arrives
+            // once the envelope is stored makes withContext throw.
             val storedId = withContext(Dispatchers.IO) {
                 BackupStore(applicationContext, policy).store(result.backupId, result.backupData).also {
                     id = it
                     size = result.backupData.size
+                    audit(null)
                 }
             }
-            audit(null)
             if (storedId == result.backupId) return result
             return RemoteBackupClient.CreateResult(result.backupData, storedId, result.itemCount)
         } catch (e: com.automatethethings.xkey.enterprise.PolicyLockedException) {
             throw e // the check that refused has written its entry
         } catch (e: Throwable) {
-            audit(auditError(e))
+            if (!audited) audit(auditError(e))
             throw e
         } finally {
             password.fill('\u0000')

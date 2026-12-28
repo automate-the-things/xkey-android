@@ -148,6 +148,13 @@ The [viewer](../verified-media-viewer/architecture.md#finding-the-signature-bloc
 looks for the sidecar itself, which works only for a `file://` URI or a
 document URI. File operations ask the user to pick the `.xkeysig` file.
 
+Both readers return null only when there is no signature. Media that does not
+open, and signature data that is there but cannot be read or parsed, throw. An
+error in one place does not stop the search: a signature in a later place is
+returned, and the first error is thrown only when no place has one. The viewer,
+co-signing and Verify in file operations then say that the signatures could not
+be checked, and Verify still asks for the `.xkeysig` file.
+
 The `XKEY_SIG:` prefix marks the comment as xKey's. A comment without it is
 ignored, and writing a signature replaces whatever comment the photo had.
 

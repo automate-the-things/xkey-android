@@ -109,7 +109,8 @@ and records a pause from there first.
    on again, only items added after it was switched on are listed: what was
    made while it was off stays unsigned, and so does what was missed before.
 2. It skips an item that already has a signature: embedded, in a sidecar, or
-   in the private store. Signature data with an empty list is no signature.
+   in the private store. Signature data with an empty list is no signature,
+   and so is signature data that cannot be read.
 3. Every other item takes the same path as a change event, four at a time.
    The catch-up waits for the results.
 

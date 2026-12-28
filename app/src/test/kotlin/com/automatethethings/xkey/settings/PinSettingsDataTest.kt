@@ -14,11 +14,24 @@
  */
 package com.automatethethings.xkey.settings
 
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.stringPreferencesKey
+import java.io.File
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 
 /**
  * Unit tests for [PinSettingsData].
@@ -30,9 +43,13 @@ import org.junit.Test
  *
  * [PinSettingsRepository] needs Jetpack DataStore; its read/write behaviour is
  * exercised through the mocked repository in `PinManagerTest` and by
- * instrumented tests.
+ * instrumented tests. The storage of the derivation records is tested here, on
+ * a DataStore over a temporary file.
  */
 class PinSettingsDataTest {
+
+    @get:Rule
+    val folder = TemporaryFolder()
 
     @Test
     fun `a fresh install has no PIN configured and no material stored`() {
@@ -44,6 +61,67 @@ class PinSettingsDataTest {
         assertNull(settings.userPinHashBase64)
         assertNull(settings.soPinSaltBase64)
         assertNull(settings.userPinSaltBase64)
+        assertNull(settings.soPinDerivation)
+        assertNull(settings.userPinDerivation)
+    }
+
+    /** [block] on a repository over a settings file of its own. */
+    private fun withRepository(block: suspend (PinSettingsRepository, DataStore<Preferences>) -> Unit) = runBlocking {
+        val job = Job()
+        try {
+            val file = File(folder.newFolder(), "pin_settings.preferences_pb")
+            val store = PreferenceDataStoreFactory.create(scope = CoroutineScope(Dispatchers.IO + job)) { file }
+            block(PinSettingsRepository(store), store)
+        } finally {
+            job.cancelAndJoin()
+        }
+    }
+
+    /** Both PINs with a hash, a salt and a derivation record. */
+    private val stored = PinSettingsData(
+        soPinSet = true,
+        userPinSet = true,
+        soPinHashBase64 = "c28gaGFzaA==",
+        userPinHashBase64 = "dXNlciBoYXNo",
+        soPinSaltBase64 = "c28gc2FsdA==",
+        userPinSaltBase64 = "dXNlciBzYWx0",
+        soPinDerivation = "so record",
+        userPinDerivation = "user record"
+    )
+
+    @Test
+    fun `each PIN's derivation is stored under its own key and read back`() = withRepository { repository, store ->
+        assertNull(repository.getSettings().soPinDerivation)
+        assertNull(repository.getSettings().userPinDerivation)
+
+        repository.updateSettings(stored)
+
+        assertEquals(stored, repository.getSettings())
+        val preferences = store.data.first()
+        assertEquals("so record", preferences[stringPreferencesKey("so_pin_derivation")])
+        assertEquals("user record", preferences[stringPreferencesKey("user_pin_derivation")])
+
+        repository.updateSettings(stored.copy(soPinDerivation = null, userPinDerivation = null))
+
+        assertNull(repository.getSettings().soPinDerivation)
+        assertNull(repository.getSettings().userPinDerivation)
+    }
+
+    @Test
+    fun `a hash or a salt written alone clears that PIN's derivation and no other`() = withRepository { repository, _ ->
+        val soCleared = stored.copy(soPinDerivation = null)
+        val userCleared = stored.copy(userPinDerivation = null)
+        val cases = listOf<Pair<suspend () -> Unit, PinSettingsData>>(
+            suspend { repository.updateSoPinHashBase64("bmV3") } to soCleared.copy(soPinHashBase64 = "bmV3"),
+            suspend { repository.updateSoPinSaltBase64("bmV3") } to soCleared.copy(soPinSaltBase64 = "bmV3"),
+            suspend { repository.updateUserPinHashBase64("bmV3") } to userCleared.copy(userPinHashBase64 = "bmV3"),
+            suspend { repository.updateUserPinSaltBase64("bmV3") } to userCleared.copy(userPinSaltBase64 = "bmV3")
+        )
+        for ((write, expected) in cases) {
+            repository.updateSettings(stored)
+            write()
+            assertEquals(expected, repository.getSettings())
+        }
     }
 
     @Test

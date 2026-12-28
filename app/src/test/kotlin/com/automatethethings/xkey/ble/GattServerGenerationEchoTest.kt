@@ -34,7 +34,7 @@ import io.mockk.mockk
 import io.mockk.mockkObject
 import io.mockk.mockkStatic
 import io.mockk.runs
-import com.automatethethings.xkey.testing.releaseMocks
+import com.automatethethings.xkey.testing.ReleaseMocks
 import java.lang.reflect.InvocationTargetException
 import java.security.SecureRandom
 import java.util.concurrent.ConcurrentHashMap
@@ -46,16 +46,19 @@ import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
 
 /**
- * Every answer [GattServer] writes itself, before the shared handler, carries
- * the request's `generation`: `rejectUnpaired`, `handlePairingConfirmIfNeeded`
- * (approved, known device, rejected, mismatched key, no store) and the
- * already-paired `pairing.confirm`. The desktop drops an answer whose
- * generation does not match its request.
+ * Every answer [GattServer] writes itself carries the request's `generation`:
+ * `rejectUnpaired`, `handlePairingConfirmIfNeeded` (approved, known device,
+ * rejected, mismatched key, no store), the already-paired `pairing.confirm`,
+ * and the internal error for a message that could not be processed, as far as
+ * the message can be read. The desktop drops an answer whose generation does
+ * not match its request.
  *
  * Drives the server's private message path by reflection, as
  * [GattServerReconnectTest] does.
@@ -80,6 +83,9 @@ class GattServerGenerationEchoTest {
         fun rawGeneration(json: String): String? =
             Regex(""""generation":(\d+)[,}]""").find(json)?.groupValues?.get(1)
     }
+
+    @get:Rule
+    val releaseMocks = ReleaseMocks()
 
     private lateinit var context: Context
     private lateinit var repo: PairedDeviceRepository
@@ -126,7 +132,6 @@ class GattServerGenerationEchoTest {
     fun tearDown() {
         server.destroy()
         awaitScopeFinished(server)
-        releaseMocks()
     }
 
     @Test
@@ -252,8 +257,101 @@ class GattServerGenerationEchoTest {
     }
 
     // -----------------------------------------------------------------
+    // The internal error for a message that could not be processed
+    // -----------------------------------------------------------------
+
+    @Test
+    fun aMessageMalformedAfterItsGenerationIsAnsweredWithIt() = runBlocking<Unit> {
+        buildRealErrors()
+        val desktop = connect(paired = true)
+
+        for (generation in listOf("310", UINT64_MAX)) {
+            val answer = ask(
+                desktop,
+                """{"jsonrpc":"2.0","id":31,"generation":$generation,"method":"local.listKeys","params":{""".toByteArray()
+            )
+
+            assertEquals(generation, rawGeneration(answer))
+            assertInternalError(answer, id = 31)
+        }
+    }
+
+    @Test
+    fun aRequestWhoseHandlingThrowsIsAnsweredWithItsGeneration() = runBlocking<Unit> {
+        buildRealErrors()
+        coEvery { requestHandler.handleRawRequest(any()) } throws IllegalStateException("boom")
+        val desktop = connect(paired = true)
+
+        for (generation in listOf("0", "320", UINT64_MAX)) {
+            val answer = ask(
+                desktop,
+                """{"jsonrpc":"2.0","id":32,"generation":$generation,"method":"local.listKeys"}""".toByteArray()
+            )
+
+            assertEquals(generation, rawGeneration(answer))
+            assertInternalError(answer, id = 32)
+            assertEquals("Internal error: boom", errorMessage(answer))
+        }
+    }
+
+    @Test
+    fun aRequestWithoutAGenerationWhoseHandlingThrowsIsAnsweredWithoutOne() = runBlocking<Unit> {
+        buildRealErrors()
+        coEvery { requestHandler.handleRawRequest(any()) } throws IllegalStateException("boom")
+        val desktop = connect(paired = true)
+
+        val answer = ask(desktop, """{"jsonrpc":"2.0","id":33,"method":"local.listKeys"}""".toByteArray())
+
+        assertNoGeneration(answer)
+        assertInternalError(answer, id = 33)
+    }
+
+    @Test
+    fun aMessageMalformedBeforeItsGenerationIsAnsweredWithoutOne() = runBlocking<Unit> {
+        buildRealErrors()
+        val desktop = connect(paired = true)
+
+        val answer = ask(
+            desktop,
+            """{"jsonrpc":"2.0","id":34,"params":{]},"generation":340,"method":"local.listKeys"}""".toByteArray()
+        )
+
+        assertNoGeneration(answer)
+        assertInternalError(answer, id = 34)
+    }
+
+    @Test
+    fun textThatIsNotJsonIsAnsweredWithoutAGeneration() = runBlocking<Unit> {
+        buildRealErrors()
+        val desktop = connect(paired = true)
+
+        val answer = ask(desktop, "not json, generation 350".toByteArray())
+
+        assertNoGeneration(answer)
+        assertInternalError(answer, id = null)
+    }
+
+    // -----------------------------------------------------------------
     // Helpers
     // -----------------------------------------------------------------
+
+    /** Lets the mocked handler build the internal error with its own code. */
+    private fun buildRealErrors() {
+        every { requestHandler.createErrorResponse(any(), any(), any(), any()) } answers { callOriginal() }
+    }
+
+    private fun assertNoGeneration(answer: String) =
+        assertFalse("expected no generation, got $answer", JSONObject(answer).has("generation"))
+
+    /** Asserts [answer] is the internal error for the request [id], a null id when it is null. */
+    private fun assertInternalError(answer: String, id: Int?) {
+        assertEquals(id ?: JSONObject.NULL, JSONObject(answer).get("id"))
+        assertEquals(ErrorCodes.INTERNAL_ERROR, errorCode(answer))
+        assertTrue("message of $answer", errorMessage(answer).startsWith("Internal error: "))
+    }
+
+    private fun errorMessage(answer: String): String =
+        JSONObject(answer).getJSONObject("error").getString("message")
 
     private fun newServer(store: PairedDeviceRepository?): GattServer =
         GattServer(

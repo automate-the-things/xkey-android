@@ -7,8 +7,8 @@
 The phone keeps two PINs on the PKCS#11 model: a Security Officer PIN
 (`PinType.SO_PIN`), set first, and a User PIN (`PinType.USER_PIN`), which only
 the SO PIN can provision. Each PIN is stored as an Argon2id hash with its own
-salt, and each has its own failed-attempt counter and lockout. The SO PIN can
-clear the User PIN's lockout. These PINs do not unlock the app. The desktop
+salt and the [record of its derivation](#derivation-records), and each has its
+own failed-attempt counter and lockout. The SO PIN can clear the User PIN's lockout. These PINs do not unlock the app. The desktop
 drives this through the `local.pin*` methods; on the phone, `PinManagementActivity` uses the same
 `PinManager`.
 
@@ -24,9 +24,10 @@ call with `FEATURE_UNAVAILABLE`.
 |-----------|------|------|
 | `RequestHandler` (`handlePinStatus`, `handlePinVerify`, `handlePinSet`, `handlePinChange`, `handlePinResetLockout`) | `app/src/main/kotlin/com/automatethethings/xkey/protocol/Handler.kt` | Wire handlers; map `PinManager` exceptions to error codes |
 | `PinManager`, `PinType`, `LockoutStatus`, `PinException`, `PinLockedException` | `app/src/main/kotlin/com/automatethethings/xkey/pin/PinManager.kt` | PIN lifecycle and lockout; every read-modify-write runs under one process-wide `pinStateMutex`, shared by all `PinManager` instances |
-| `PinHasher` | `app/src/main/kotlin/com/automatethethings/xkey/pin/PinHasher.kt` | Argon2id v1.3 (Bouncy Castle `Argon2BytesGenerator`, pure Java): 64 MiB, 3 iterations, 4 lanes, 32-byte hash, 16-byte salt; PIN length 6 to 63 UTF-8 bytes (`MIN_PIN_LENGTH`, `MAX_PIN_LENGTH`). `derive` also serves the password vault's passphrase verifier and the passphrase key of `VaultKeyring`. The 64 MiB matrix lives on the managed heap, so derivations run one at a time process-wide, the app asks for `android:largeHeap`, and a heap that still cannot hold the matrix fails the PIN operation or unlock with `Argon2MemoryException` (nothing derived, no attempt counted). `PinManager` runs its derivations on `Dispatchers.Default` |
+| `PinHasher` | `app/src/main/kotlin/com/automatethethings/xkey/pin/PinHasher.kt` | Argon2id v1.3 (Bouncy Castle `Argon2BytesGenerator`, pure Java): 64 MiB, 3 iterations, 4 lanes, 32-byte hash, 32-byte salt for a new record; PIN length 6 to 63 UTF-8 bytes (`MIN_PIN_LENGTH`, `MAX_PIN_LENGTH`). `derive` also serves the password vault's passphrase verifier and the passphrase key of `VaultKeyring`. The 64 MiB matrix lives on the managed heap, so derivations run one at a time process-wide, the app asks for `android:largeHeap`, and a heap that still cannot hold the matrix fails the PIN operation or unlock with `Argon2MemoryException` (nothing derived, no attempt counted). `PinManager` runs its derivations on `Dispatchers.Default` |
+| `PasswordKeyParams`, `UnknownDerivationException` | `app/src/main/kotlin/com/automatethethings/xkey/pin/PasswordDerivation.kt` | The record of how a PIN hash or a passphrase key of `VaultKeyring` was derived; its text, its reading and its one check; see [Derivation records](#derivation-records) |
 | `PinLockout` | `app/src/main/kotlin/com/automatethethings/xkey/pin/PinLockout.kt` | One lockout rule on a monotonic clock, with backoff and a permanent block, also used for the password vault's passphrase (`PasswordVault`, which keeps one counter for each desktop in files of its own through `VaultAttempts`); see [Lockout](#lockout). Only a success or a reset clears the count |
-| `PinSettingsData`, `PinSettingsRepository` | `app/src/main/kotlin/com/automatethethings/xkey/settings/PinSettings.kt` | Jetpack DataStore persistence of the hashes and salts (Base64, `NO_WRAP`), attempt counters and each PIN's lockout state (time left plus a monotonic anchor, so a lockout survives a restart); defaults `maxPinAttempts = 5`, `lockoutDurationSeconds = 300`, `backoffEnabled = true`, which no screen or wire method changes |
+| `PinSettingsData`, `PinSettingsRepository` | `app/src/main/kotlin/com/automatethethings/xkey/settings/PinSettings.kt` | Jetpack DataStore persistence of the hashes and salts (Base64, `NO_WRAP`), the derivation records (`so_pin_derivation`, `user_pin_derivation`, absent when a hash has none), attempt counters and each PIN's lockout state (time left plus a monotonic anchor, so a lockout survives a restart); defaults `maxPinAttempts = 5`, `lockoutDurationSeconds = 300`, `backoffEnabled = true`, which no screen or wire method changes |
 | `PinManagementActivity` | `app/src/main/kotlin/com/automatethethings/xkey/ui/PinManagementActivity.kt` | On-phone PIN screen over its own `PinManager`: set and change either PIN, reset the User PIN lockout |
 | `PinLockoutDisplay` | `app/src/main/kotlin/com/automatethethings/xkey/ui/PinLockoutDisplay.kt` | The lockout state that screen shows, built from `LockoutStatus` |
 | `AuditLogger` (`logPinSet`, `logPinChanged`, `logPinVerificationSuccess`, `logPinVerificationFailed`, `logPinLockoutTriggered`, `logPinLockoutReset`) | `app/src/main/kotlin/com/automatethethings/xkey/audit/AuditLogger.kt` | Audit records for every PIN event |
@@ -53,16 +54,44 @@ warm-up) and reports them as instrumentation status (`pinHashMs`,
 below holds one row for each measured device.
 
 The Argon2 numbers are fixed by constants in `PinHasher`: `MEMORY_COST_KIB`
-(65536), `TIME_COST` (3), `PARALLELISM` (4) and `HASH_LENGTH` (32). The salt
-length is `SALT_LENGTH` (16) in `PinHasher` for a PIN and in `PasswordVault`
-for a vault verifier; a keyring record's salt is `VaultFactorRecord.SALT_SIZE`,
-16 bytes. The timings do not select these numbers: every device
+(65536), `TIME_COST` (3), `PARALLELISM` (4) and `HASH_LENGTH` (32). A new salt
+of a PIN or of a vault passphrase factor is `SALT_LENGTH` in `PinHasher`, 32
+bytes; a stored salt keeps its own length, 16 bytes or more. The salt of a
+vault's key factor and of its recovery factor is
+`VaultFactorRecord.SALT_SIZE`, 16 bytes. The timings do not select these numbers: every device
 uses the same ones, and a stored hash or verifier verifies only under the
 memory, iterations, lanes and hash length it was made with.
 
 | Device | Android API | PIN hash (ms) | Vault verifier (ms) |
 |--------|-------------|---------------|---------------------|
 | none measured | | | |
+
+### Derivation records
+
+Beside each PIN hash the settings hold the record of its derivation, in the
+JSON text go-xkms writes for its `PasswordKeyParams`:
+
+```json
+{"version":1,"algorithm":"Argon2id","salt":"<base64>","time":3,"memory_kib":65536,"threads":4,"key_length":32}
+```
+
+The text has these members in this order and no spaces, and the salt is standard
+base64 with padding. A version stands for one algorithm with one set of costs.
+Version 1, the only one, is Argon2id with the numbers above.
+
+- **A new PIN** stores its hash, its salt and its record in one write.
+- **A check** reads the record first and takes the salt from it. A record of
+  another version or algorithm, with other costs, with a salt under 16 bytes, with
+  a member missing or added, or one that is not JSON is refused with
+  `UnknownDerivationException`: nothing is derived or compared, no attempt is
+  counted, and no setting changes.
+- **A hash without a record** is checked as version 1 with its stored salt. The
+  next correct entry adds the record with that salt, in the write that clears the
+  counter. A wrong entry adds none. A hash whose salt is under 16 bytes is
+  checked too and stays without a record; the app stores no such salt.
+
+A vault's passphrase factor holds the same record; see
+[Password vault](../password-vault/architecture.md#one-vault-for-each-desktop).
 
 ## Wire methods served
 
@@ -87,22 +116,23 @@ sequenceDiagram
     D->>H: local.pinSet {pinType SO_PIN, newPin}
     H->>M: setSOPIN(null, newPin)
     M->>Hs: validatePinLength, generateSalt, hashPin
-    M->>S: updateSettings(soPinSet, hash, salt, counters 0)
+    M->>S: updateSettings(soPinSet, hash, salt, derivation record, counters 0)
     H-->>D: {success: true}
 
     D->>H: local.pinSet {pinType USER_PIN, soPin, newPin}
     H->>M: setUserPIN(soPin, newPin)
     M->>M: verifyPinInternal(SO_PIN)
     M->>Hs: validatePinLength, generateSalt, hashPin
-    M->>S: updateSettings(userPinSet, hash, salt, counters 0)
+    M->>S: updateSettings(userPinSet, hash, salt, derivation record, counters 0)
     H-->>D: {success: true}
 
     D->>H: local.pinVerify {pin}
     H->>M: verifyUserPIN(pin)
     M->>M: PinLockout.isLocked? throw PinLockedException
+    M->>M: read the derivation record, throw UnknownDerivationException if unknown
     M->>Hs: verifyPin(pin, salt, hash)
     alt correct
-        M->>S: reset counter
+        M->>S: reset counter, add the derivation record if there is none
         H-->>D: {verified: true}
     else wrong
         M->>S: counter + 1, lockout state from PinLockout
@@ -169,6 +199,7 @@ clearing the app's storage, which deletes all of the app's data.
 | Locked PIN on verify, set, change or reset lockout | `PIN_LOCKED` with `lockoutUntil` and `failedAttempts` in the error data |
 | Supplied `pin`, `currentPin` or `soPin` outside 6 to 63 UTF-8 bytes (not counted as an attempt) | `INTERNAL_ERROR` |
 | Too little memory to derive the hash (`Argon2MemoryException`; nothing is derived or stored, and no attempt is counted) | `INTERNAL_ERROR`, never `PIN_INCORRECT` |
+| Stored derivation record the app does not know (`UnknownDerivationException`; nothing is derived or stored, and no attempt is counted) | `INTERNAL_ERROR`, never `PIN_INCORRECT` |
 | Any other exception | `INTERNAL_ERROR` |
 
 The request gates that apply to every method run before these handlers: a
@@ -178,7 +209,7 @@ does not refuse the `local.pin*` methods.
 
 ## Tests
 
-- Unit (`app/src/test`): `PinLockoutTest` (wall-clock changes, escalation, permanent block), `PinManagerTest`, `PinHasherTest`, `PinHasherVerifyTest`, `Argon2KnownAnswerTest`, `ExistingInstallUpgradeTest`, `PinSettingsDataTest`, `ProtocolConstantsTest`, `PinOathHandlerErrorsTest` (the handler error codes), `VaultAttemptsTest` (the password vault's counters), `PinLockoutDisplayTest`, `PinManagementActivityErrorTest` (a heap failure is reported), `PinManagementActivitySecureTest` (the screen and its dialogs are `FLAG_SECURE`).
+- Unit (`app/src/test`): `PinLockoutTest` (wall-clock changes, escalation, permanent block), `PinManagerTest`, `PasswordDerivationTest` and `PasswordDerivationAndroidJsonTest` (the derivation record, also with Android's JSON parser), `PinHasherTest`, `PinHasherVerifyTest`, `Argon2KnownAnswerTest`, `ExistingInstallUpgradeTest`, `PinSettingsDataTest`, `ProtocolConstantsTest`, `PinOathHandlerErrorsTest` (the handler error codes), `VaultAttemptsTest` (the password vault's counters), `PinLockoutDisplayTest`, `PinManagementActivityErrorTest` (a heap failure is reported), `PinManagementActivitySecureTest` (the screen and its dialogs are `FLAG_SECURE`).
 - Instrumented (`app/src/androidTest`): `PinLockoutPersistenceTest` (lockout and block survive a restart), `PinHasherInstrumentedTest`, `PinSettingsRepositoryTest`, `RequestHandlerPinAndDataFamilyTest`, `RequestHandlerErrorPathTest`, `ProtocolIntegrationTest`, `PinManagementActivityUiTest`, `PinManagementFlowTest`.
 
 ## Related features

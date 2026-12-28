@@ -298,26 +298,26 @@ class VerifiedMediaViewerActivity : AppCompatActivity() {
     private fun verifyMedia(uri: Uri, mimeType: String) {
         lifecycleScope.launch(Dispatchers.IO) {
             try {
-                // Attempt to read signature directly from stream first (JPEG EXIF)
-                var sigData = XmpMetadataHelper.readSignatureFromUri(contentResolver, uri, mimeType)
-                // Only the sidecar beside the real file counts as a sidecar; the
-                // temp-copy read below keeps the in-band (canonical-only) rule.
-                var source = MediaHasher.SignatureSource.IN_BAND
+                // The signature inside the media (JPEG EXIF) or in the private
+                // store, then a sidecar written beside the real file, then the
+                // in-band read via a temp copy. A place that cannot be read
+                // does not hide a signature in a later one. Only the sidecar
+                // beside the real file counts as a sidecar; the temp-copy read
+                // keeps the in-band (canonical-only) rule.
+                val found = XmpMetadataHelper.firstFound(
+                    {
+                        XmpMetadataHelper.readSignatureFromUri(contentResolver, uri, mimeType)
+                            ?.let { it to MediaHasher.SignatureSource.IN_BAND }
+                    },
+                    { readSidecarBesideMedia(uri)?.let { it to MediaHasher.SignatureSource.SIDECAR } },
+                    { readSignatureViaTempFile(uri, mimeType)?.let { it to MediaHasher.SignatureSource.IN_BAND } }
+                )
 
-                // A sidecar written beside the real file, then the in-band read
-                // via a temp copy for formats that carry the signature inside.
-                if (sigData == null) {
-                    sigData = readSidecarBesideMedia(uri)
-                    if (sigData != null) source = MediaHasher.SignatureSource.SIDECAR
-                }
-                if (sigData == null) {
-                    sigData = readSignatureViaTempFile(uri, mimeType)
-                }
-
-                if (sigData == null || sigData.signatures.isEmpty()) {
+                if (found == null || found.first.signatures.isEmpty()) {
                     withContext(Dispatchers.Main) { showNoSignatures() }
                     return@launch
                 }
+                val (sigData, source) = found
 
                 // The stored content hash must match the file before any
                 // signature over it is checked.
@@ -366,7 +366,8 @@ class VerifiedMediaViewerActivity : AppCompatActivity() {
      */
     private fun readSidecarBesideMedia(uri: Uri): ContentAuthenticityData? {
         val stream = when {
-            uri.scheme == ContentResolver.SCHEME_FILE -> openSidecarFile(File(uri.path + SIDECAR_SUFFIX))
+            uri.scheme == ContentResolver.SCHEME_FILE ->
+                XmpMetadataHelper.openIfPresent(File(uri.path + SIDECAR_SUFFIX))
             DocumentsContract.isDocumentUri(this, uri) -> openSidecarDocument(uri)
             else -> null
         }
@@ -375,31 +376,47 @@ class VerifiedMediaViewerActivity : AppCompatActivity() {
         }
     }
 
-    /** Opens [sidecar], or returns null if it does not exist; an existing one that does not open throws. */
-    private fun openSidecarFile(sidecar: File): InputStream? {
-        if (!sidecar.exists()) return null
-        return contentResolver.openInputStream(Uri.fromFile(sidecar))
-            ?: throw FileNotFoundException("The sidecar did not open")
-    }
-
     /**
-     * Opens the sidecar beside the document [uri], or returns null. A document
-     * outside a tree has no address for it, and a provider answers for a
-     * missing document and for an address it refuses with exceptions of its own
-     * choice, so none of them tells that a sidecar exists.
+     * Opens the sidecar beside the document [uri], or returns null when there
+     * is none. A document outside a tree has no address for it. A provider
+     * answers in the same way for a missing document and for one that does not
+     * open ([isRefusal]), so it is then asked once whether the document is
+     * there. A sidecar that is there and does not open throws, as does every
+     * unexpected answer.
      */
-    private fun openSidecarDocument(uri: Uri): InputStream? = try {
-        contentResolver.openInputStream(
+    private fun openSidecarDocument(uri: Uri): InputStream? {
+        val sidecar = try {
             DocumentsContract.buildDocumentUriUsingTree(
                 uri, DocumentsContract.getDocumentId(uri) + SIDECAR_SUFFIX
             )
-        )
-    } catch (e: CancellationException) {
-        throw e
-    } catch (e: Exception) {
-        Log.d(TAG, "No sidecar document: ${e.javaClass.simpleName}")
-        null
+        } catch (e: IllegalArgumentException) {
+            Log.d(TAG, "No sidecar address: ${e.javaClass.simpleName}")
+            return null
+        }
+        val stream = try {
+            contentResolver.openInputStream(sidecar)
+        } catch (e: Exception) {
+            if (!isRefusal(e) || isListed(sidecar)) throw e
+            Log.d(TAG, "No sidecar document: ${e.javaClass.simpleName}")
+            return null
+        }
+        return stream ?: throw FileNotFoundException("The sidecar did not open")
     }
+
+    /** Whether the provider of [document] has a row for it. */
+    private fun isListed(document: Uri): Boolean = try {
+        contentResolver.query(
+            document, arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID), null, null, null
+        )?.use { it.moveToFirst() } ?: false
+    } catch (e: Exception) {
+        if (!isRefusal(e)) throw e
+        false
+    }
+
+    /** Whether [e] is how a provider answers for a document that is missing or that it does not serve. */
+    private fun isRefusal(e: Exception): Boolean =
+        e is FileNotFoundException || e is SecurityException ||
+            e is IllegalArgumentException || e is UnsupportedOperationException
 
     /**
      * Copy the content URI to a temporary file so that sidecar-based

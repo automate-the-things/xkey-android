@@ -349,6 +349,12 @@ class RequestHandler private constructor(
             2 to "strongbox"
         )
 
+        /** The [KeyEntity.source] of a key made by a request that arrived over Bluetooth. */
+        const val KEY_SOURCE_REMOTE_BLE = "remote_ble"
+
+        /** The [KeyEntity.source] of a key made by a request that arrived over USB. */
+        const val KEY_SOURCE_REMOTE_USB = "remote_usb"
+
         /**
          * The context a transport installs around one request that arrived on a
          * connection it *serves*: that connection's channel binding and
@@ -366,12 +372,16 @@ class RequestHandler private constructor(
          * @param connectionId the id the transport assigned the connection when
          *   it connected, unique to it and never reused; PER_SESSION approval
          *   is checked and recorded against it
+         * @param keySource the [KeyEntity.source] stored with a key the request
+         *   makes. TCP has no value of its own and keeps the default.
          */
         fun servedConnection(
             binding: SessionBindingProvider,
             peerPublicKeyHex: String?,
             connectionId: String,
-        ): CoroutineContext = CallerSession(binding, peerPublicKeyHex, served = true, connectionId = connectionId)
+            keySource: String = KEY_SOURCE_REMOTE_BLE,
+        ): CoroutineContext =
+            CallerSession(binding, peerPublicKeyHex, served = true, connectionId = connectionId, keySource = keySource)
     }
 
     // Unified key storage DAO
@@ -727,15 +737,22 @@ class RequestHandler private constructor(
      *
      * @property served whether this phone serves the session, which is then
      *   the one the installed message sender reaches
+     * @property keySource the origin stored with a key the request makes; a
+     *   session this phone opened is Bluetooth, the default
      */
     private class CallerSession(
         val binding: SessionBindingProvider,
         val peerPublicKeyHex: String?,
         val served: Boolean,
         val connectionId: String? = null,
+        val keySource: String = KEY_SOURCE_REMOTE_BLE,
     ) : AbstractCoroutineContextElement(Key) {
         companion object Key : CoroutineContext.Key<CallerSession>
     }
+
+    /** The origin of a key the running request makes: its session's, or Bluetooth for a request with none. */
+    private suspend fun requestKeySource(): String =
+        currentCoroutineContext()[CallerSession]?.keySource ?: KEY_SOURCE_REMOTE_BLE
 
     /**
      * Handles a raw request (JSON bytes).
@@ -766,10 +783,11 @@ class RequestHandler private constructor(
     }
 
     /**
-     * Creates an error response as JSON bytes.
+     * Creates an error response as JSON bytes, with the request's
+     * [generation] when it carried one that could be read.
      */
-    fun createErrorResponse(id: RpcId, code: Int, message: String): ByteArray {
-        return Response.error(id, code, message).toJson()
+    fun createErrorResponse(id: RpcId, code: Int, message: String, generation: ULong? = null): ByteArray {
+        return Response.error(id, code, message, generation = generation).toJson()
     }
 
     suspend fun handleRequest(request: Request): Response {
@@ -2204,7 +2222,7 @@ class RequestHandler private constructor(
                     } else {
                         SharingPolicyType.PRIVATE
                     },
-                    source = "remote_ble"
+                    source = requestKeySource()
                 )
             )
 
@@ -2271,7 +2289,7 @@ class RequestHandler private constructor(
                 } else {
                     SharingPolicyType.PRIVATE
                 },
-                source = "remote_ble",
+                source = requestKeySource(),
                 rpId = genParams.rpId,
                 rpName = genParams.rpName,
                 userId = genParams.userId,
@@ -2388,7 +2406,7 @@ class RequestHandler private constructor(
                             } else {
                                 SharingPolicyType.PRIVATE
                             },
-                            source = "remote_ble"
+                            source = requestKeySource()
                         )
                     )
                     publicKeyDer to level

@@ -27,7 +27,10 @@ import java.security.SecureRandom
  * - Time cost: 3 iterations
  * - Parallelism: 4 lanes
  * - Hash length: 32 bytes
- * - Salt length: 16 bytes
+ * - Salt length: 32 bytes for a new salt; a stored one of 16 bytes or more is used as it is
+ *
+ * These costs are version 1 of [PasswordKeyParams], the record stored beside
+ * what was derived.
  *
  * Hashing runs Argon2id version 1.3, the recommended variant for password
  * hashing per RFC 9106, through Bouncy Castle's pure-Java
@@ -38,19 +41,19 @@ import java.security.SecureRandom
 object PinHasher {
 
     /** Memory cost in KiB (64 MiB). */
-    private const val MEMORY_COST_KIB = 65536
+    internal const val MEMORY_COST_KIB = 65536
 
     /** Number of iterations (time cost). */
-    private const val TIME_COST = 3
+    internal const val TIME_COST = 3
 
     /** Degree of parallelism (number of lanes). */
-    private const val PARALLELISM = 4
+    internal const val PARALLELISM = 4
 
     /** Output hash length in bytes. */
-    private const val HASH_LENGTH = 32
+    internal const val HASH_LENGTH = 32
 
-    /** Salt length in bytes. */
-    private const val SALT_LENGTH = 16
+    /** Length of a new salt in bytes. */
+    private const val SALT_LENGTH = 32
 
     /** Minimum PIN length in UTF-8 bytes. */
     const val MIN_PIN_LENGTH = 6
@@ -77,7 +80,7 @@ object PinHasher {
      * verification without storing the plaintext PIN.
      *
      * @param pin The plaintext PIN string to hash.
-     * @param salt The salt bytes to use (must be [SALT_LENGTH] bytes).
+     * @param salt The salt bytes to use: a new one from [generateSalt], or the stored one.
      * @return A [HASH_LENGTH]-byte Argon2id hash.
      * @throws IllegalArgumentException if the PIN length is outside the
      *         allowed range of [MIN_PIN_LENGTH]..[MAX_PIN_LENGTH] UTF-8 bytes.
