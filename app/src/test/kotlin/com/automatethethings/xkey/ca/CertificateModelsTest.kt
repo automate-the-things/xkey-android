@@ -14,6 +14,7 @@
  */
 package com.automatethethings.xkey.ca
 
+import com.automatethethings.xkey.crypto.AlgorithmClass
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -207,9 +208,11 @@ class CertificateModelsTest {
             validPrincipals = listOf("root", "deploy"),
             validAfter = 1000L,
             validBefore = 2000L,
-            fingerprint = "cd".repeat(32)
+            fingerprint = "cd".repeat(32),
+            algorithmClass = AlgorithmClass.CLASSICAL
         )
 
+        assertEquals(AlgorithmClass.CLASSICAL, issued.algorithmClass)
         assertEquals("user", issued.certificateType)
         assertEquals(listOf("root", "deploy"), issued.validPrincipals)
         assertEquals(1000L, issued.validAfter)
