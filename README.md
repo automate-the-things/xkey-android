@@ -1,6 +1,6 @@
 # xKey Android
 
-> **Status: REFERENCE** · Scope: what the app does, and how to install, build and test it · Last verified: 2026-12-24
+> **Status: REFERENCE** · Scope: what the app does, and how to install, build and test it · Last verified: 2026-12-27
 
 xKey turns an Android phone into a hardware security module for a desktop. The
 keys live in Android Keystore on the phone, in its StrongBox or TEE. The desktop
@@ -35,7 +35,7 @@ Each feature has a folder under `docs/` with the detail.
 - **Exportable symmetric keys**: software keys whose material can be shared or synced. [docs/exportable-symmetric-keys](docs/exportable-symmetric-keys/architecture.md)
 - **Post-quantum keys**: ML-DSA signing keys, in software or in Android Keystore. [docs/pqc-keys](docs/pqc-keys/architecture.md)
 - **Device attestation**: the phone proves to a desktop which device it is. [docs/device-attestation](docs/device-attestation/architecture.md)
-- **Phone-initiated pairing**: the phone opens the Bluetooth session itself to attest a paired desktop again. [docs/phone-initiated-pairing](docs/phone-initiated-pairing/architecture.md)
+- **Phone-initiated pairing**: the phone opens the Bluetooth session itself to check an enrolled desktop again. [docs/phone-initiated-pairing](docs/phone-initiated-pairing/architecture.md)
 - **Request matching**: a response repeats the `generation` number of its request. [docs/request-generation-echo](docs/request-generation-echo/architecture.md)
 - **Key sharing**: a sharing policy per key and per paired desktop. [docs/key-sharing](docs/key-sharing/architecture.md)
 - **User verification**: a biometric per operation, per time window or per session. [docs/user-verification](docs/user-verification/architecture.md)
@@ -48,14 +48,14 @@ Each feature has a folder under `docs/` with the detail.
 - **PIV**: smart-card slots, each with a key and an optional certificate. [docs/piv](docs/piv/architecture.md)
 - **OATH**: TOTP and HOTP codes the desktop can read. [docs/oath](docs/oath/architecture.md)
 - **Passwords**: an encrypted password store, synced with the desktop. [docs/password-vault](docs/password-vault/architecture.md)
-- **Password store over USB**: the `Password*` and `SealStore*` methods for a paired desktop. [docs/password-vault-rpcs](docs/password-vault-rpcs/engineering.md)
+- **Password store over USB**: the `Password*` and `SealStore*` methods for a paired desktop. Each desktop has its own vault, which locks the password methods. [docs/password-vault-rpcs](docs/password-vault-rpcs/engineering.md)
 - **Sync**: one engine merges the trust store, OATH accounts and passwords with the desktop. [docs/store-sync](docs/store-sync/architecture.md)
 - **Backups**: the phone keeps encrypted backups for a paired desktop. [docs/desktop-backup-store](docs/desktop-backup-store/architecture.md)
 - **Remote backup password**: the phone sends the password the desktop's backup methods require. [docs/remote-backup-password](docs/remote-backup-password/architecture.md)
 - **Desktop keys from the phone**: the phone uses the keys of the paired desktop. [docs/remote-key-access](docs/remote-key-access/architecture.md)
 - **Certificate authority**: a local CA that issues X.509 certificates by profile. [docs/certificate-authority](docs/certificate-authority/architecture.md)
 - **Trust store**: fetches the platform CA bundle and verifies IDevID certificates. [docs/trust-store-bootstrap](docs/trust-store-bootstrap/architecture.md)
-- **Trusted computing enrollment**: the phone enrolls the TPM of a paired desktop; tested against a software TPM only. [docs/trusted-computing-enrollment](docs/trusted-computing-enrollment/architecture.md)
+- **Trusted computing enrollment**: the phone enrolls the TPM of a paired desktop and can check it later by a TPM quote; tested against a software TPM only. [docs/trusted-computing-enrollment](docs/trusted-computing-enrollment/architecture.md)
 - **Contacts**: other people's public keys, to encrypt to them and verify their signatures. [docs/contacts](docs/contacts/architecture.md)
 - **Files**: sign, verify, encrypt or decrypt any file shared to xKey. [docs/file-operations](docs/file-operations/architecture.md)
 - **Media signing**: a background service signs new photos and videos. [docs/media-signing](docs/media-signing/architecture.md)
@@ -79,6 +79,7 @@ Some features need a newer release than the minimum:
 - `local.ecdh` needs Android 12 (API 31), the first release where Keystore EC
   keys can do key agreement. Below that the phone refuses the call and
   `local.getCapabilities` does not list ECDH.
+- Ed25519 keys need Android 13 (API 33). Below that the phone refuses to make one.
 - Keys bound to biometric authentication use `setUserAuthenticationParameters`
   on Android 11 (API 30) and later, and the older validity-duration call below
   that.
@@ -92,19 +93,22 @@ USB accessory support are declared optional.
 **Key storage.** When the phone reports a StrongBox (`FEATURE_STRONGBOX_KEYSTORE`),
 P-256, RSA 2048 and hardware ML-DSA keys are requested in it; other general keys
 do not ask for it. Some phones report StrongBox and then fail to generate a key in
-it. A P-256 or RSA 2048 signing key is then made in the TEE, unless the caller
-asked for StrongBox only. An RSA decryption key or a passkey is made in the TEE
+it. A P-256 or RSA 2048 signing key is then made in the TEE, unless an
+organization policy requires StrongBox, which refuses the key. An RSA decryption key or a passkey is made in the TEE
 only when StrongBox reports itself unavailable; any other failure is an error.
 Each key records where it ended up (`software`, `tee` or `strongbox`, the
 `securityLevel` on the wire), read from the key's own `KeyInfo` rather than from
-what was requested. Two kinds of usable key are kept in software: exportable
+what was requested. A passkey made through the Android credential provider is the
+exception: its record says whether the phone has a StrongBox. Two kinds of usable key are kept in software: exportable
 symmetric keys, and post-quantum (ML-DSA) keys that are not made in Keystore.
 
 **Biometrics.** Requests from the desktop and the keys bound to them accept
 Class 3 (`BIOMETRIC_STRONG`) biometrics only. Class 2 face unlock does not
-qualify. The app unlock prompt, the Audit Log and the passkey screens also accept
-the device PIN, pattern or password (`DEVICE_CREDENTIAL`), and unsealing the app
-accepts only that. A phone with no strong biometric enrolled can still run the
+qualify. The app unlock prompt, the Audit Log and the prompt that creates a passkey
+also accept the device PIN, pattern or password (`DEVICE_CREDENTIAL`), and unsealing
+the app accepts only that. Signing in with a passkey accepts it when the phone has no
+Class 3 biometric enrolled, or when the passkey's key has a time window. On Android 9 and 10 a prompt that accepts the screen lock also
+accepts a Class 2 biometric. A phone with no strong biometric enrolled can still run the
 app with user verification turned off, but it cannot create keys that need a
 Class 3 biometric.
 
@@ -205,10 +209,11 @@ jq -r '.components[] | [.name, .version, (.licenses[] | .expression // .license.
 
 Starting the BLE service asks for the Nearby devices permission (Bluetooth) on
 Android 12 and later. The camera permission is asked for the first time you scan
-a QR code. The app does not ask for the notification permission itself; on
-Android 13 and later, allow notifications for xKey in system settings, or the
-service notification and the prompts that bring up a biometric request while
-the app is in the background will not show.
+a QR code. Turning on media signing asks for access to photos and videos, and on
+Android 13 and later for notifications. Nothing else asks for the notification
+permission: without media signing, on Android 13 and later, allow notifications
+for xKey in system settings, or the service notification and the prompts that
+bring up a biometric request while the app is in the background will not show.
 
 ## Quick start
 
@@ -294,9 +299,10 @@ read out, by the app or anyone else. Only software keys marked `exportable` and
 refuses an exportable asymmetric key.
 
 Every transport carries Noise XX, and the phone answers nothing until you have
-approved the desktop on the phone. The BLE characteristics do not require
-Bluetooth link encryption; the Noise session is what protects the traffic. With
-protocol version 2 the phone proves itself with a Device Attestation Key
+approved the desktop on the phone. The BLE characteristics of the pairing
+service do not require Bluetooth link encryption; the Noise session is what
+protects the traffic. The CTAP2 service requires an encrypted, authenticated
+Bluetooth link. With protocol version 2 the phone proves itself with a Device Attestation Key
 attested to the Android hardware root
 ([docs/device-attestation](docs/device-attestation/architecture.md)).
 
