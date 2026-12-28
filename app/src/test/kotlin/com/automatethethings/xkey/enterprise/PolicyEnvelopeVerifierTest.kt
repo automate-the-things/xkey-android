@@ -26,8 +26,9 @@ class PolicyEnvelopeVerifierTest {
         managedPin: ByteArray? = null,
         offeredKey: ByteArray? = null,
         storedSerial: Long? = null,
+        storedOrgId: String? = null,
         at: Instant = now,
-    ): VerifyResult = PolicyEnvelopeVerifier.verify(bytes, pin, managedPin, offeredKey, storedSerial, at)
+    ): VerifyResult = PolicyEnvelopeVerifier.verify(bytes, pin, managedPin, offeredKey, storedSerial, storedOrgId, at)
 
     private fun refusal(result: VerifyResult): RefusalReason? = (result as? VerifyResult.Refused)?.reason
 
@@ -37,7 +38,7 @@ class PolicyEnvelopeVerifierTest {
     }
 
     @Test
-    fun `a good envelope is accepted and parsed`() {
+    fun `a file signed by the pinned key is accepted`() {
         val bytes = sign(payload(7, extra = "\"phone_allow_tcp_transport\":false"), soKey)
 
         val result = accepted(verify(bytes))
@@ -50,10 +51,103 @@ class PolicyEnvelopeVerifierTest {
     }
 
     @Test
-    fun `a tampered payload is a bad signature`() {
-        val bytes = PolicyTestSigner.tampered(payload(8), signedPayload = payload(7), signer = soKey)
+    fun `a changed payload is refused BAD_SIGNATURE`() {
+        // The same JSON laid out in another way is another file.
+        for (changed in listOf(payload(8), payload(7).replace(",", ", "), payload(7) + "\n")) {
+            val bytes = PolicyTestSigner.tampered(changed, signedPayload = payload(7), signer = soKey)
 
-        assertEquals(RefusalReason.BAD_SIGNATURE, refusal(verify(bytes)))
+            assertEquals(changed, RefusalReason.BAD_SIGNATURE, refusal(verify(bytes)))
+        }
+    }
+
+    @Test
+    fun `a changed header is refused BAD_SIGNATURE`() {
+        val rest = String(sign(payload(7), soKey), Charsets.US_ASCII).substringAfter('.')
+        val signed = """{"alg":"ES256","kid":"${soPin.keyId}","typ":"xkey-policy+jws"}"""
+        fun withHeader(header: String) = "${PolicyTestSigner.b64(header.toByteArray())}.$rest".toByteArray()
+        accepted(verify(withHeader(signed)))
+
+        // Every one says the same; only the bytes are not the signed ones.
+        for (changed in listOf(
+            signed.replace(",", ", "),
+            "$signed ",
+            """{"kid":"${soPin.keyId}","alg":"ES256","typ":"xkey-policy+jws"}""",
+            signed.replace("ES256", "\\u0045S256"),
+        )) {
+            assertEquals(changed, RefusalReason.BAD_SIGNATURE, refusal(verify(withHeader(changed))))
+        }
+    }
+
+    @Test
+    fun `another typ is refused BAD_FORMAT`() {
+        for (typ in listOf("JWT", "application/xkey-policy+jws", "XKEY-POLICY+JWS", "")) {
+            assertEquals(typ, RefusalReason.BAD_FORMAT, refusal(verify(sign(payload(7), soKey, typ = typ))))
+        }
+    }
+
+    @Test
+    fun `an extra header parameter is refused BAD_FORMAT`() {
+        for (extra in listOf("\"crit\":[\"exp\"]", "\"b64\":false", "\"cty\":\"json\"", "\"x\":1")) {
+            assertEquals(
+                extra, RefusalReason.BAD_FORMAT, refusal(verify(sign(payload(7), soKey, extraHeader = extra)))
+            )
+        }
+    }
+
+    @Test
+    fun `the four-member envelope is refused BAD_FORMAT`() {
+        val envelope = PolicyTestSigner.envelope(payload(7), soKey)
+
+        assertEquals(RefusalReason.BAD_FORMAT, refusal(verify(envelope)))
+        assertEquals(RefusalReason.BAD_FORMAT, refusal(verify(envelope, pin = null, offeredKey = spki(soKey))))
+    }
+
+    @Test
+    fun `another typ with another alg is BAD_FORMAT`() {
+        assertEquals(RefusalReason.BAD_FORMAT, refusal(verify(sign(payload(7), soKey, typ = "JWT", alg = "none"))))
+    }
+
+    @Test
+    fun `a file that has not the form is a bad format before a key is chosen`() {
+        assertEquals(RefusalReason.BAD_FORMAT, refusal(verify("a policy".toByteArray(), pin = null)))
+        assertEquals(RefusalReason.BAD_FORMAT, refusal(verify(sign(payload(7), soKey, typ = "JWT"), pin = null)))
+        assertEquals(
+            RefusalReason.BAD_FORMAT,
+            refusal(verify(sign(payload(7), soKey, typ = "JWT"), managedPin = pinOf(otherKey)))
+        )
+    }
+
+    @Test
+    fun `a payload that is not a policy is BAD_SIGNATURE unsigned and BAD_FORMAT signed`() {
+        // Were the payload read before the signature is checked, the first
+        // would be a bad format too.
+        for (text in listOf("not JSON", "{", "[]", "\"text\"", "null", "{}", "[".repeat(5000), payload(7) + "x")) {
+            val unsigned = PolicyTestSigner.tampered(text, signedPayload = payload(7), signer = soKey)
+
+            assertEquals(text.take(40), RefusalReason.BAD_SIGNATURE, refusal(verify(unsigned)))
+            assertEquals(text.take(40), RefusalReason.BAD_FORMAT, refusal(verify(sign(text, soKey))))
+        }
+    }
+
+    @Test
+    fun `a payload that repeats a member is refused BAD_FORMAT`() {
+        val bytes = sign(payload(7, extra = "\"policy_serial\":8"), soKey)
+
+        assertEquals(RefusalReason.BAD_FORMAT, refusal(verify(bytes)))
+    }
+
+    @Test
+    fun `a policy that names a signature class is refused BAD_FORMAT`() {
+        for (value in listOf("\"classical\"", "\"composite\"", "\"\"", "null", "1", "false", "[]")) {
+            val policy = payload(7, extra = "\"policy_signature_class\":$value")
+
+            assertEquals(value, RefusalReason.BAD_FORMAT, refusal(verify(sign(policy, soKey))))
+            assertEquals(
+                value,
+                RefusalReason.BAD_SIGNATURE,
+                refusal(verify(PolicyTestSigner.tampered(policy, signedPayload = payload(7), signer = soKey)))
+            )
+        }
     }
 
     @Test
@@ -69,9 +163,29 @@ class PolicyEnvelopeVerifierTest {
     }
 
     @Test
-    fun `an alg other than ES256 is a bad alg`() {
-        assertEquals(RefusalReason.BAD_ALG, refusal(verify(sign(payload(7), soKey, alg = "ES384"))))
-        assertEquals(RefusalReason.BAD_ALG, refusal(verify(sign(payload(7), soKey, alg = "none"))))
+    fun `a kid that is not exactly the id of the key is the wrong key`() {
+        for (kid in listOf(soPin.keyId.uppercase(), soPin.keyId.dropLast(1), "the key of the security officer")) {
+            assertEquals(kid, RefusalReason.WRONG_KEY, refusal(verify(sign(payload(7), soKey, kid = kid))))
+        }
+    }
+
+    @Test
+    fun `another alg is refused BAD_ALG`() {
+        for (alg in listOf("ES384", "HS256", "none", "es256", "")) {
+            assertEquals(alg, RefusalReason.BAD_ALG, refusal(verify(sign(payload(7), soKey, alg = alg))))
+        }
+        for (json in listOf("256", "null", "[\"ES256\"]")) {
+            assertEquals(json, RefusalReason.BAD_ALG, refusal(verify(sign(payload(7), soKey, algJson = json))))
+        }
+    }
+
+    @Test
+    fun `another alg is refused after the key is chosen and before the kid`() {
+        val es384 = sign(payload(1), soKey, alg = "ES384")
+
+        assertEquals(RefusalReason.NO_KEY, refusal(verify(es384, pin = null)))
+        assertEquals(RefusalReason.PIN_MISMATCH, refusal(verify(es384, managedPin = pinOf(otherKey))))
+        assertEquals(RefusalReason.BAD_ALG, refusal(verify(sign(payload(1), otherKey, alg = "ES384"))))
     }
 
     @Test
@@ -188,6 +302,111 @@ class PolicyEnvelopeVerifierTest {
         assertEquals(RefusalReason.LOW_SERIAL, refusal(verify(sign(payload(4), soKey), storedSerial = 5)))
         assertEquals(4L, (verify(sign(payload(4), soKey), storedSerial = 5) as VerifyResult.Refused).serial)
         accepted(verify(sign(payload(6), soKey), storedSerial = 5))
+    }
+
+    @Test
+    fun `a policy of another organization is refused`() {
+        val other = sign(payload(6, orgId = "example.net"), soKey)
+
+        assertEquals(
+            VerifyResult.Refused(RefusalReason.WRONG_ORG, 6),
+            verify(other, storedSerial = 5, storedOrgId = "example.org"),
+        )
+        accepted(verify(other, storedSerial = 5, storedOrgId = "example.net"))
+    }
+
+    @Test
+    fun `the organization ids are compared as exact characters`() {
+        // Another letter case, surrounding blanks, and the two Unicode forms of one accented letter.
+        val pairs = listOf(
+            "example.org" to "Example.org",
+            "example.org" to "EXAMPLE.ORG",
+            "example.org" to " example.org",
+            "example.org" to "example.org ",
+            "café" to "café",
+        )
+        for ((stored, delivered) in pairs) {
+            val bytes = sign(payload(6, orgId = delivered), soKey)
+
+            assertEquals(delivered, RefusalReason.WRONG_ORG, refusal(verify(bytes, storedSerial = 5, storedOrgId = stored)))
+            accepted(verify(bytes, storedSerial = 5, storedOrgId = delivered))
+        }
+    }
+
+    @Test
+    fun `the organization is checked after the next key and before the serial and the times`() {
+        val p384 = PolicyTestSigner.keyPair("secp384r1")
+        val ended = "2026-05-01T00:00:00Z"
+        val cases = listOf(
+            sign(payload(5, orgId = "example.net"), soKey) to RefusalReason.WRONG_ORG,
+            sign(payload(4, orgId = "example.net"), soKey) to RefusalReason.WRONG_ORG,
+            sign(payload(6, expires = ended, orgId = "example.net"), soKey) to RefusalReason.WRONG_ORG,
+            sign(payload(6, next = spki(p384), orgId = "example.net"), soKey) to RefusalReason.BAD_FORMAT,
+            sign(payload(6, orgId = "example.net"), otherKey, kidKey = soKey) to RefusalReason.BAD_SIGNATURE,
+            sign(payload(6, orgId = "example.net"), otherKey) to RefusalReason.WRONG_KEY,
+        )
+        for ((index, case) in cases.withIndex()) {
+            val (bytes, reason) = case
+
+            assertEquals("case $index", reason, refusal(verify(bytes, storedSerial = 5, storedOrgId = "example.org")))
+        }
+    }
+
+    @Test
+    fun `a first import takes any organization`() {
+        val bytes = sign(payload(1, orgId = "example.net"), soKey)
+
+        assertEquals("example.net", accepted(verify(bytes, pin = null, offeredKey = spki(soKey))).policy.orgId)
+        accepted(verify(bytes, pin = null, managedPin = pinOf(soKey), offeredKey = spki(soKey)))
+    }
+
+    @Test
+    fun `a rotation of the key must carry the stored organization`() {
+        val other = sign(payload(6, next = spki(nextKey), orgId = "example.net"), soKey)
+        val same = sign(payload(6, next = spki(nextKey)), soKey)
+
+        assertEquals(RefusalReason.WRONG_ORG, refusal(verify(other, storedSerial = 5, storedOrgId = "example.org")))
+        val newPin = accepted(verify(same, storedSerial = 5, storedOrgId = "example.org")).rotatedTo
+
+        val after = sign(payload(7, orgId = "example.net"), nextKey)
+        assertEquals(
+            RefusalReason.WRONG_ORG,
+            refusal(verify(after, pin = newPin, storedSerial = 6, storedOrgId = "example.org")),
+        )
+    }
+
+    @Test
+    fun `only a managed pin that replaces the stored key lifts the organization check`() {
+        val replacing = sign(payload(6, orgId = "example.net"), otherKey)
+        val result = accepted(
+            verify(
+                replacing,
+                managedPin = pinOf(otherKey),
+                offeredKey = spki(otherKey),
+                storedSerial = 5,
+                storedOrgId = "example.org",
+            )
+        )
+        assertEquals("example.net", result.policy.orgId)
+        assertEquals(soPin, result.replacedPin)
+
+        // The managed pin names the stored key: whether or not a key is offered, the id is checked.
+        val sameKey = sign(payload(6, orgId = "example.net"), soKey)
+        for (offered in listOf(null, spki(soKey), spki(otherKey))) {
+            val refused = verify(
+                sameKey,
+                managedPin = pinOf(soKey),
+                offeredKey = offered,
+                storedSerial = 5,
+                storedOrgId = "example.org",
+            )
+            assertEquals(RefusalReason.WRONG_ORG, refusal(refused))
+        }
+    }
+
+    @Test
+    fun `a policy of another organization does not pass later`() {
+        assertFalse(RefusalReason.WRONG_ORG.mayPassLater)
     }
 
     @Test

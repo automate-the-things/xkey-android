@@ -1,17 +1,12 @@
 package com.automatethethings.xkey.enterprise
 
-import com.automatethethings.xkey.policy.CanonicalJson
-import com.automatethethings.xkey.policy.JsonObject
-import com.automatethethings.xkey.policy.PolicyFormatException
-import java.nio.ByteBuffer
-import java.nio.charset.CharacterCodingException
-import java.nio.charset.CodingErrorAction
+import com.automatethethings.xkey.policy.PolicyFile
 
 /**
  * The one path from every policy carrier to the policy store. It refuses
- * what is plainly not a policy file before the store sees it (too large, not
- * UTF-8, not a JSON object with the four members of a signed policy) and
- * passes everything else to the store unchanged. It never reads the payload:
+ * what has not the outer form of a policy file before the store sees it
+ * ([PolicyFile.isPolicyFile]) and passes everything else to the store
+ * unchanged. It never reads the payload:
  * verification, pinning, the serial and the audit of an apply are the store's.
  *
  * @param storeImport The store's import call: bytes, source, managed pin,
@@ -72,8 +67,6 @@ class PolicyIntake(
         /** The largest policy file accepted, the store's own limit. */
         const val MAX_ENVELOPE_BYTES = 65536
 
-        private val MEMBERS = setOf("payload", "alg", "kid", "sig")
-
         /** An intake in front of [store]: the only place that names the store's import and preview calls. */
         fun of(
             store: EnterprisePolicyStore,
@@ -86,23 +79,7 @@ class PolicyIntake(
             trustAnchor,
         )
 
-        /** True when [bytes] fit, are strict UTF-8 and hold a JSON object with the signed file's members. */
-        internal fun isPolicyFile(bytes: ByteArray): Boolean {
-            if (bytes.size > MAX_ENVELOPE_BYTES) return false
-            try {
-                Charsets.UTF_8.newDecoder()
-                    .onMalformedInput(CodingErrorAction.REPORT)
-                    .onUnmappableCharacter(CodingErrorAction.REPORT)
-                    .decode(ByteBuffer.wrap(bytes))
-            } catch (e: CharacterCodingException) {
-                return false
-            }
-            val value = try {
-                CanonicalJson.parse(bytes)
-            } catch (e: PolicyFormatException) {
-                return false
-            }
-            return value is JsonObject && value.members.keys.containsAll(MEMBERS)
-        }
+        /** True when [bytes] have the outer form of a policy file. */
+        internal fun isPolicyFile(bytes: ByteArray): Boolean = PolicyFile.isPolicyFile(bytes)
     }
 }

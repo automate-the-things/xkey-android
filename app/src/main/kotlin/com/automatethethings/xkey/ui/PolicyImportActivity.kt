@@ -194,6 +194,7 @@ class PolicyImportActivity : AppCompatActivity() {
             RefusalReason.BAD_SIGNATURE -> R.string.policy_refused_bad_signature
             RefusalReason.WRONG_KEY -> R.string.policy_refused_wrong_key
             RefusalReason.NO_KEY -> R.string.policy_refused_no_key
+            RefusalReason.WRONG_ORG -> R.string.policy_refused_wrong_org
             RefusalReason.LOW_SERIAL -> R.string.policy_refused_low_serial
             RefusalReason.NOT_YET_VALID -> R.string.policy_refused_not_yet_valid
             RefusalReason.EXPIRED -> R.string.policy_refused_expired

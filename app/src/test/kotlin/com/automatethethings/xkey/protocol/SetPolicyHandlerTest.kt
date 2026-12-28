@@ -11,6 +11,7 @@ import com.automatethethings.xkey.enterprise.EffectivePolicy
 import com.automatethethings.xkey.enterprise.EnterprisePolicyStore
 import com.automatethethings.xkey.enterprise.PolicyAuditSink
 import com.automatethethings.xkey.enterprise.PolicySourceKind
+import com.automatethethings.xkey.enterprise.PolicyTestSigner
 import com.automatethethings.xkey.enterprise.PolicyTestSigner.p256
 import com.automatethethings.xkey.enterprise.PolicyTestSigner.payload
 import com.automatethethings.xkey.enterprise.PolicyTestSigner.sign
@@ -201,14 +202,23 @@ class SetPolicyHandlerTest {
 
         val cases = listOf(
             sign(payload(6), otherKey) to RefusalReason.WRONG_KEY,
+            sign(payload(6, orgId = "example.net"), soKey) to RefusalReason.WRONG_ORG,
             sign(payload(4), soKey) to RefusalReason.LOW_SERIAL,
             sign(payload(6, expires = "2026-05-01T00:00:00Z"), soKey) to RefusalReason.EXPIRED,
         )
         for ((envelope, reason) in cases) {
+            audited.clear()
             assertDenied(reason, send(params(envelope)))
+            assertEquals(listOf("refused $reason DESKTOP_PUSH $peer"), audited)
             assertEquals(reason.name, 5L, serialInForce())
             assertArrayEquals(reason.name, before, file.readBytes())
         }
+    }
+
+    @Test
+    fun `a pushed envelope is denied as BAD_FORMAT`() {
+        assertDenied(RefusalReason.BAD_FORMAT, send(params(PolicyTestSigner.envelope(payload(3), soKey))))
+        assertStoreUntouched()
     }
 
     @Test
