@@ -27,9 +27,11 @@ import com.automatethethings.xkey.crypto.AppSealKeyring
  * sealed ([SealReason.FIRST_START]); only [markUnsealed], called once the data
  * key is held again, leaves it.
  *
- * It goes back to sealed on the Seal action ([seal]), after [checkTimeout]
- * finds no user activity for the seal timeout, and at process start after a
- * reboot when seal on reboot is on ([onProcessStart]).
+ * It goes back to sealed on the Seal action ([seal]) and after [checkTimeout]
+ * finds no user activity for the seal timeout. Every process start begins with
+ * a new, sealed state: [onProcessStart] gives it the reason [SealReason.REBOOT]
+ * when the device has rebooted and seal on reboot is on, and
+ * [AppSealKeyring.resumeAtStart] decides whether the app resumes unsealed.
  *
  * @param clock milliseconds since boot; a reading below the last activity seals,
  *   so a clock that moves backwards never extends an unsealed session.
@@ -97,13 +99,16 @@ class AppSealState(
     }
 
     /**
-     * At process start: may the app resume unsealed from the copy it kept when
-     * last unsealed? Not when there is no record ([recordedBootCount] null),
-     * and not after a reboot (a different boot count) with [sealOnReboot] on,
-     * which seals for [SealReason.REBOOT]. The state stays sealed either way;
+     * At process start: sets the reason [SealReason.REBOOT] when
+     * [recordedBootCount] differs from the boot count and [sealOnReboot] is on.
+     * The state stays sealed either way. This does not decide whether the app
+     * resumes unsealed: [AppSealKeyring.resumeAtStart] does, and with
+     * [sealOnReboot] on it does not resume in the same boot either, unless the
+     * credential copy cannot be opened and no new one can be made.
      * [markUnsealed] follows a successful resume.
      *
-     * @return true when the resume is allowed.
+     * @return false when there is no record ([recordedBootCount] null) or the
+     *   app is sealed for the reboot.
      */
     @Synchronized
     fun onProcessStart(sealOnReboot: Boolean, recordedBootCount: Int?): Boolean {
@@ -150,7 +155,7 @@ object AppSeal {
     @Volatile
     var sealTimeoutMs: Long? = null
 
-    /** Start sealed after a reboot. */
+    /** Start sealed at every process start, after a reboot or not. */
     @Volatile
     var sealOnReboot: Boolean = false
 
@@ -229,8 +234,10 @@ object AppSeal {
     /**
      * Process start with [keyring] on disk: installs it before any store is
      * read (its v2 records need it), then resumes unsealed from the copy kept
-     * when last unsealed, unless there is none or the device rebooted with
-     * [sealOnReboot] on ([SealReason.REBOOT]). Runs on the main thread in
+     * when last unsealed, unless there is none or [sealOnReboot] is on. After a
+     * reboot with [sealOnReboot] on the reason is [SealReason.REBOOT]. While
+     * the credential copy cannot be opened and no new one can be made, the app
+     * resumes with either setting. Runs on the main thread in
      * `Application.onCreate`.
      *
      * @return false when there is no keyring on disk: nothing is installed and

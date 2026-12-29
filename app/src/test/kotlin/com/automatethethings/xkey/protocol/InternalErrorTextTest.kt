@@ -20,12 +20,18 @@ import android.app.NotificationManager
 import android.content.Context
 import android.os.Looper
 import android.util.Log
+import com.automatethethings.xkey.crypto.KeystoreManager
 import com.automatethethings.xkey.settings.DeviceLookup
 import com.automatethethings.xkey.settings.PairedDeviceData
 import com.automatethethings.xkey.settings.PairedDeviceRepository
+import com.automatethethings.xkey.storage.FakeKeyPolicyTables
+import com.automatethethings.xkey.storage.KeyMaterial
+import com.automatethethings.xkey.storage.KeyPolicyStore
 import com.automatethethings.xkey.storage.XKeyDatabase
 import com.automatethethings.xkey.storage.dao.KeyDao
 import com.automatethethings.xkey.storage.dao.KeyPolicyDao
+import com.automatethethings.xkey.storage.entity.KeyDeletionEntity
+import com.automatethethings.xkey.storage.keyMaterialDeleter
 import com.automatethethings.xkey.testing.ReleaseMocks
 import io.mockk.coEvery
 import io.mockk.every
@@ -35,6 +41,7 @@ import io.mockk.mockkStatic
 import io.mockk.spyk
 import io.mockk.verify
 import java.io.File
+import java.io.IOException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -50,11 +57,13 @@ import org.junit.Assert.fail
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 
 /**
  * A request that fails with an unexpected exception is answered with the
  * fixed text "Internal error": the peer learns that the phone failed, and
- * the exception goes to the phone's log only.
+ * the exception goes to the phone's log only. A known refusal keeps a fixed
+ * text of its own, which carries nothing of the exception either.
  *
  * This drives the real [RequestHandler] through [RequestHandler.handleRawRequest],
  * the entry every transport uses, with only its Android edges mocked, as in
@@ -67,7 +76,11 @@ class InternalErrorTextTest {
     @get:Rule
     val releaseMocks = ReleaseMocks()
 
+    @get:Rule
+    val files = TemporaryFolder()
+
     private lateinit var keyDao: KeyDao
+    private lateinit var keystore: KeystoreManager
     private lateinit var handler: RequestHandler
 
     @Before
@@ -97,7 +110,9 @@ class InternalErrorTextTest {
 
         Dispatchers.setMain(UnconfinedTestDispatcher())
 
+        keystore = mockk(relaxed = true)
         val context = mockk<Context>(relaxed = true)
+        every { context.filesDir } returns files.root
         every { context.getSystemService(Context.KEYGUARD_SERVICE) } returns
             mockk<KeyguardManager>(relaxed = true)
         every { context.getSystemService(NotificationManager::class.java) } returns
@@ -112,7 +127,7 @@ class InternalErrorTextTest {
         }
         handler = RequestHandler(
             context = context,
-            keystoreManager = mockk(relaxed = true),
+            keystoreManager = keystore,
             biometricLauncher = null,
             sessionAuthManager = null,
             pairedDeviceRepository = pairedDevices
@@ -145,6 +160,53 @@ class InternalErrorTextTest {
     }
 
     @Test
+    fun `a request refused for an unfinished delete is told to try again`() = runTest {
+        coEvery { keyDao.getByKeyId("boom") } throws KeyPolicyStore.DeletionPendingException("boom")
+
+        assertRefused("local.getPublicKey", "\"keyId\":\"boom\"", ErrorCodes.INTERNAL_ERROR, DELETION_PENDING)
+    }
+
+    /** This handler answers its own failures, so the refusal has to get past it. */
+    @Test
+    fun `a shared key under an id whose delete is unfinished is told to try again`() = runTest {
+        val tables = useTables()
+        tables.deletions.value = mapOf("boom" to KeyDeletionEntity("boom", 1L, "android", "old"))
+        mockkStatic("com.automatethethings.xkey.storage.KeyDeletionReplayKt")
+        every { keyMaterialDeleter(any(), any(), any(), any()) } returns object : KeyMaterial {
+            override suspend fun generation(held: KeyPolicyStore.KeyMaterialHeld, source: String?) = "old"
+            override suspend fun delete(held: KeyPolicyStore.KeyMaterialHeld, tombstone: KeyDeletionEntity): Boolean =
+                throw IOException(DETAIL)
+        }
+
+        assertRefused(
+            "local.shareSymmetric",
+            "\"key_id\":\"boom\",\"wrapped_key\":\"AAAA\"",
+            ErrorCodes.INTERNAL_ERROR,
+            DELETION_PENDING
+        )
+        assertTrue("the delete is still owed", "boom" in tables.deletions.value)
+    }
+
+    /** The id names an internal key only by the time the delete holds the key's lock. */
+    @Test
+    fun `a delete refused under the lock for an internal key keeps its own text`() = runTest {
+        val tables = useTables()
+        coEvery { keyDao.getByKeyId("boom") } returns null
+        every { keystore.userKeyGeneration("boom") } returns emptyMap()
+        every { keystore.softwareKeys().generation("boom") } returns null
+        every { keystore.holdsInternalKey("boom") } returnsMany listOf(false, true)
+
+        assertRefused(
+            "local.deleteKey",
+            "\"keyId\":\"boom\"",
+            ErrorCodes.OPERATION_DENIED,
+            "This key is not a user key; not deleted"
+        )
+        verify(exactly = 2) { keystore.holdsInternalKey("boom") }
+        assertTrue("nothing is recorded as deleted", tables.deletions.value.isEmpty())
+    }
+
+    @Test
     fun `no main source appends a detail to the internal error text`() {
         val offenders = mainSources().flatMap { (path, text) ->
             text.lines().mapIndexedNotNull { index, line ->
@@ -173,6 +235,33 @@ class InternalErrorTextTest {
         verify(exactly = 1) { Log.e(any(), any<String>(), thrown) }
     }
 
+    /** Puts the handler's policy store on in-memory tables, and returns them. */
+    private fun useTables(): FakeKeyPolicyTables {
+        val tables = FakeKeyPolicyTables()
+        mockkObject(KeyPolicyStore.Companion)
+        every { KeyPolicyStore.of(any(), any(), any()) } answers { tables.store() }
+        return tables
+    }
+
+    /** Asserts [method] is answered with [code] and exactly [text], which names neither the key nor the exception. */
+    private suspend fun assertRefused(method: String, params: String, code: Int, text: String) {
+        val answer = String(
+            handler.handleRawRequest(
+                """{"id":8,"generation":48,"method":"$method","params":{$params}}""".toByteArray()
+            ),
+            Charsets.UTF_8
+        )
+
+        val json = JSONObject(answer)
+        val error = json.getJSONObject("error")
+        assertEquals(text, error.getString("message"))
+        assertEquals(code, error.getInt("code"))
+        assertFalse("the key id is in $answer", "boom" in answer)
+        assertFalse("the exception's text is in $answer", DETAIL in answer)
+        assertEquals(8, json.getInt("id"))
+        assertEquals(48, json.getInt("generation"))
+    }
+
     /** Each main Kotlin source as (path under the xkey package, text). */
     private fun mainSources(): List<Pair<String, String>> {
         val rel = "src/main/kotlin/com/automatethethings/xkey"
@@ -193,5 +282,6 @@ class InternalErrorTextTest {
     private companion object {
         const val PEER = "aa01"
         const val DETAIL = "database closed"
+        const val DELETION_PENDING = "An earlier delete of this key is not finished; try again"
     }
 }

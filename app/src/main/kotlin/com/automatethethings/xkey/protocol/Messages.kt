@@ -81,7 +81,7 @@ data class Request(
 
                 return Request(id, method, params, readGeneration(json))
             } catch (e: JSONException) {
-                throw ProtocolException("Invalid JSON: ${e.message}", e)
+                throw ProtocolException("Invalid JSON", e)
             }
         }
     }
@@ -363,7 +363,7 @@ data class Response(
 
                 return Response(RpcId.of(id), result, error, readGeneration(json))
             } catch (e: JSONException) {
-                throw ProtocolException("Invalid JSON: ${e.message}", e)
+                throw ProtocolException("Invalid JSON", e)
             }
         }
     }
@@ -407,11 +407,12 @@ data class Response(
 /**
  * The `id` of the parsed answer [obj] as org.json's `optLong(name, -1)`
  * coerces it: a number truncated to a [Long], a string holding a number, or
- * -1. Only [Response.fromJson] reads an id this way: the answers it parses
- * are to the phone's own requests, numbered with [Long]s, and their
- * acceptance rule is unchanged. A request's id is read with [RpcId.read].
+ * -1. Only an answer to one of the phone's own requests has its id read this
+ * way, by [Response.fromJson] and, for an answer that does not parse, by the
+ * router: those requests are numbered with [Long]s, and their acceptance rule
+ * is unchanged. A request's id is read with [RpcId.read].
  */
-private fun legacyLongId(obj: JSONObject): Long = when (val raw = obj.opt("id")) {
+internal fun legacyLongId(obj: JSONObject): Long = when (val raw = obj.opt("id")) {
     is Number -> raw.toLong()
     is String -> raw.trim().toDoubleOrNull()?.takeIf { !it.isNaN() }?.toLong() ?: -1L
     else -> -1L
@@ -901,11 +902,19 @@ data class GetInfoResult(
 /**
  * Exception thrown for protocol errors.
  */
-class ProtocolException(
+open class ProtocolException(
     message: String,
     cause: Throwable? = null,
     val errorCode: Int = ErrorCodes.INTERNAL_ERROR
 ) : Exception(message, cause)
+
+/**
+ * The desktop answered a request of this phone with a `result` that is not an
+ * object, and with no error. It did answer, unlike with every other
+ * [ProtocolException], but with nothing a caller can read.
+ */
+class MalformedResultException(cause: Throwable? = null) :
+    ProtocolException("The desktop's reply has a result that is not an object", cause)
 
 /**
  * COSE algorithm identifiers.

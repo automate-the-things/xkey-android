@@ -171,7 +171,8 @@ class GattServerWireHelpersTest {
             enrolledRepo = mockk(relaxed = true),
             pairedRepo = null,
             idevidVerifier = null,
-            isCurrent = { true }
+            isCurrent = { true },
+            xkmsServerConfigured = { false }
         ).serializePCRValues(pcrValues)
 
     private fun invoke(method: Method, vararg args: Any?): Any? = try {

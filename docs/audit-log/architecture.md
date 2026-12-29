@@ -87,7 +87,9 @@ passes its own device or captures the caller late.
 A transfer that a paired desktop requests through the methods below is audited
 as the table describes. Its entries carry `device_id` (the peer's static key,
 hex) and `device_name` (its pairing name). A key sent from the phone's sharing
-sheet records no entry. No entry carries key material.
+sheet is described under
+[Actions started on the phone](#actions-started-on-the-phone). No entry carries
+key material.
 
 | Method | Operation type | Details |
 |--------|----------------|---------|
@@ -102,6 +104,24 @@ or already cancelled when it reaches it, stores and records nothing. The
 device name comes from `RequestHandler.auditPeerName`: when
 the paired-device store cannot be read the entry still lands, with a null
 `device_name`.
+
+### Actions started on the phone
+
+These entries carry the desktop's `device_id` where one is involved, and no
+`device_name`. An error is a fixed text or an exception's class name, never the
+desktop's text.
+
+| Action | Operation type | When it is written |
+|--------|----------------|--------------------|
+| A key sent from the sharing sheet (`RemoteShareClient`) | `KEY_EXPORTED`, `format`: `pem` | One entry once the transport has admitted the send, and none before that. It is a failed entry when the desktop declines the key, the send fails or it is cancelled. |
+| A backup kept on the phone (`XKeyGattService.createDesktopBackup`) | `BACKUP_CREATED`, `startedOn`: `phone` | One entry as soon as the backup is stored. It is a failed entry when nothing was stored. A cancel after the backup is stored leaves the successful entry. A refusal by the enterprise policy writes only `POLICY_DENIED`. |
+| A stored backup sent back to the desktop (`XKeyGattService.restoreDesktopBackup`) | `BACKUP_RESTORED`, `startedOn`: `phone` | One entry when the desktop has answered. It is a failed entry when the restore does not finish. |
+| A certificate deleted on the certificate list, its detail screen or the trust store screen (`recordCertificateDeletion`) | `CERTIFICATE_DELETED` with `serialNumber` and `subjectDN` | One entry for each `certificates` row removed. It is a failed entry when the row could not be deleted. A certificate without a row writes none. |
+
+A trusted certificate also gets the trust store's own `TRUST_STORE_DELETE`
+entry. When the trust store keeps the certificate, its row stays too: the trust
+store screen then writes only the failed `TRUST_STORE_DELETE` entry, and the
+other two screens a failed `CERTIFICATE_DELETED` entry beside it.
 
 ### Sync events
 

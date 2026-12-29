@@ -21,6 +21,7 @@ import android.graphics.Typeface
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.ViewTreeObserver
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.annotation.StringRes
@@ -72,9 +73,7 @@ class FormatChangeNotice(
         column.addView(createText(R.string.format_change_notice_signed))
         column.addView(createDismissButton { if (dismiss()) remove(card) })
 
-        card.viewTreeObserver.addOnWindowFocusChangeListener { hasFocus ->
-            if (hasFocus && isDismissed()) remove(card)
-        }
+        card.addOnAttachStateChangeListener(DropWhenDismissed(card))
         return card
     }
 
@@ -92,6 +91,30 @@ class FormatChangeNotice(
 
     private fun remove(card: View) {
         (card.parent as? ViewGroup)?.removeView(card)
+    }
+
+    /**
+     * Removes [card] when its window gets the focus after the notice was dismissed on another
+     * screen. It listens to the window only while the card is attached to it, so the window does
+     * not keep a card that has left it.
+     */
+    private inner class DropWhenDismissed(private val card: View) :
+        View.OnAttachStateChangeListener, ViewTreeObserver.OnWindowFocusChangeListener {
+
+        private var observer: ViewTreeObserver? = null
+
+        override fun onViewAttachedToWindow(view: View) {
+            observer = view.viewTreeObserver.also { it.addOnWindowFocusChangeListener(this) }
+        }
+
+        override fun onViewDetachedFromWindow(view: View) {
+            observer?.takeIf { it.isAlive }?.removeOnWindowFocusChangeListener(this)
+            observer = null
+        }
+
+        override fun onWindowFocusChanged(hasFocus: Boolean) {
+            if (hasFocus && isDismissed()) remove(card)
+        }
     }
 
     private fun createTitle(): TextView = TextView(context).apply {
