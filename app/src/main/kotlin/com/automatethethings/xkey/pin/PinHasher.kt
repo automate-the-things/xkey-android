@@ -30,7 +30,8 @@ import java.security.SecureRandom
  * - Salt length: 32 bytes for a new salt; a stored one of 16 bytes or more is used as it is
  *
  * These costs are version 1 of [PasswordKeyParams], the record stored beside
- * what was derived.
+ * what was derived. A PIN whose record is version 2 is hashed by
+ * [ApprovedPbkdf2] instead ([hashPinWith], [verifyPinWith]).
  *
  * Hashing runs Argon2id version 1.3, the recommended variant for password
  * hashing per RFC 9106, through Bouncy Castle's pure-Java
@@ -171,6 +172,36 @@ object PinHasher {
     fun verifyPin(pin: String, salt: ByteArray, expectedHash: ByteArray): Boolean {
         val hash = hashPin(pin, salt)
         return MessageDigest.isEqual(hash, expectedHash)
+    }
+
+    /**
+     * Hash a PIN as [derivation] says: the algorithm of its version, its salt.
+     *
+     * Version 1 is [hashPin]. Every other version goes through
+     * [PasswordKeyParams.derive], and none falls back to another one.
+     *
+     * @throws IllegalArgumentException if the PIN length is outside the allowed range.
+     * @throws UnknownDerivationException if the app does not know the record.
+     * @throws ApprovedDerivationException if version 2 cannot be derived.
+     */
+    internal fun hashPinWith(derivation: PasswordKeyParams, pin: String): ByteArray {
+        if (derivation.version == PasswordKeyParams.ARGON2ID_VERSION) return hashPin(pin, derivation.salt)
+        validatePinLength(pin)
+        return PasswordKeyParams.derive(derivation, pin.toByteArray(Charsets.UTF_8), "PIN hash")
+    }
+
+    /**
+     * Verify a PIN against a hash that was derived as [derivation] says. The
+     * comparison is [verifyPin]'s, in constant time.
+     *
+     * @return `true` if the PIN matches; an algorithm that is refused gives no
+     *         answer but the exception of [hashPinWith].
+     */
+    internal fun verifyPinWith(derivation: PasswordKeyParams, pin: String, expectedHash: ByteArray): Boolean {
+        if (derivation.version == PasswordKeyParams.ARGON2ID_VERSION) {
+            return verifyPin(pin, derivation.salt, expectedHash)
+        }
+        return MessageDigest.isEqual(hashPinWith(derivation, pin), expectedHash)
     }
 
     /**
