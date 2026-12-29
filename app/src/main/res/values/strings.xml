@@ -1424,4 +1424,8 @@
     <string name="format_change_notice_encrypted">Encrypted files: a later version of the app will not open .xkeyenc files made by this version. Decrypt them before you update.</string>
     <string name="format_change_notice_signed">Signed photos and files: a later version of the app will not check photos and .xkeysig files signed by this version. Sign them again after the update.</string>
     <string name="format_change_notice_dismiss">Got it</string>
+
+    <!-- An import that both refused certificates as self-signed and failed for others; the last argument is the first failure. -->
+    <string name="trust_store_import_rejected_and_failed">Rejected %1$d certificate(s) as untrusted, %2$d error(s): %3$s</string>
+    <string name="trust_store_import_partial_rejected_and_failed">Imported %1$d certificate(s), rejected %2$d as untrusted, %3$d error(s): %4$s</string>
 </resources>
