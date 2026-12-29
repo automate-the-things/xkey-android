@@ -384,11 +384,10 @@ public class TrustStoreRepository(
         fun differsFrom(wanted: List<TrustedCA>): Boolean = stored.damaged || stored.rows != wanted
 
         /**
-         * Whether [wanted] changes a row that sound metadata holds. Damaged
-         * metadata and rows it only adds do not count: those are repairs.
+         * Whether [wanted] changes a row that can be read in metadata.json,
+         * damaged or not. Rows it only adds do not count: those are repairs.
          */
-        fun changesSoundRow(wanted: List<TrustedCA>): Boolean =
-            !stored.damaged && !wanted.containsAll(stored.rows)
+        fun changesStoredRow(wanted: List<TrustedCA>): Boolean = !wanted.containsAll(stored.rows)
     }
 
     /** Copies metadata.json to the first free name, unless an earlier copy holds the same bytes. */
@@ -735,8 +734,9 @@ public class TrustStoreRepository(
      * the store stays as it is: showing it must not fail over that, and a
      * later write tries again.
      *
-     * @throws IOException if the metadata is sound and the changed status of a
-     *   certificate it already lists cannot be written
+     * @throws IOException if the status of a certificate that the metadata
+     *   lists has changed and is not saved: the metadata cannot be written, or
+     *   it is damaged and cannot be repaired first
      */
     public suspend fun refreshSystemInstallStatus(): Unit = withContext(Dispatchers.IO) {
         val systemFingerprints = mutableSetOf<String>()
@@ -760,26 +760,23 @@ public class TrustStoreRepository(
             return@withContext
         }
 
+        fun withStatus(rows: List<TrustedCA>): List<TrustedCA> =
+            rows.map { it.copy(systemInstalled = it.fingerprint in systemFingerprints) }
+
         withStoreLock {
             val metadata = try {
                 readMetadataForWrite()
             } catch (e: IOException) {
+                val readable = readMetadataSync()
+                if (withStatus(readable) != readable) throw e
                 return@withContext
             }
-            val certs = metadata.rows
-            val updated = certs.map { cert ->
-                val isInstalled = systemFingerprints.contains(cert.fingerprint)
-                if (cert.systemInstalled != isInstalled) {
-                    cert.copy(systemInstalled = isInstalled)
-                } else {
-                    cert
-                }
-            }
+            val updated = withStatus(metadata.rows)
             if (metadata.differsFrom(updated)) {
                 try {
                     saveMetadataSync(updated)
                 } catch (e: IOException) {
-                    if (metadata.changesSoundRow(updated)) throw e
+                    if (metadata.changesStoredRow(updated)) throw e
                 }
             }
         }

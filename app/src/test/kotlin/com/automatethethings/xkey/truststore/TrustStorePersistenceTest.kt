@@ -958,19 +958,51 @@ class TrustStorePersistenceTest {
         assertFalse(reloaded().getCertificate(leafA)!!.systemInstalled)
     }
 
-    @Test
-    fun `a system status over damaged metadata that cannot be written is not reported`() = runTest {
+    /** Stores leafA as installed in the system, and leafB with a row that cannot be read; returns the metadata. */
+    private suspend fun damageRowOfLeafB(): String {
         importLeaf(TestCertificates.LEAF_A_PEM)
         importLeaf(TestCertificates.LEAF_B_PEM)
         repository.updateSystemInstalled(leafA, true)
-        // The row of leafA can still be read, and its status changes.
-        changeRow(1) { it.remove("fingerprint") }
-        val damaged = metadataFile.readText()
+        return changeRow(1) { it.remove("fingerprint") }
+    }
 
-        withSystemStore { repositoryFailingToWrite().refreshSystemInstallStatus() }
+    @Test
+    fun `a changed system status over damaged metadata that cannot be written is reported`() = runTest {
+        // The row of leafA can still be read, and its status changes.
+        val damaged = damageRowOfLeafB()
+
+        withSystemStore { assertIoFailure { repositoryFailingToWrite().refreshSystemInstallStatus() } }
 
         assertEquals(damaged, metadataFile.readText())
         assertTrue(reloaded().getCertificate(leafA)!!.systemInstalled)
+    }
+
+    @Test
+    fun `a changed system status over damaged metadata that cannot be repaired is reported`() = runTest {
+        val damaged = damageRowOfLeafB()
+
+        withSystemStore {
+            assertIoFailure { repositoryFailingToCopy().refreshSystemInstallStatus() }
+            assertIoFailure { repositoryFailingToList().refreshSystemInstallStatus() }
+        }
+
+        assertEquals(damaged, metadataFile.readText())
+        assertTrue(reloaded().getCertificate(leafA)!!.systemInstalled)
+    }
+
+    @Test
+    fun `damaged metadata in which no readable row changes its status does not fail the refresh`() = runTest {
+        val damaged = damageRowOfLeafB()
+
+        // The status of leafB changes too, but only in the row it would get anew.
+        withSystemStore(TestCertificates.LEAF_A_PEM, TestCertificates.LEAF_B_PEM) {
+            // In this order: the last two keep a copy, and then there is no more to copy.
+            repositoryFailingToCopy().refreshSystemInstallStatus()
+            repositoryFailingToList().refreshSystemInstallStatus()
+            repositoryFailingToWrite().refreshSystemInstallStatus()
+        }
+
+        assertEquals(damaged, metadataFile.readText())
     }
 
     // -------------------------------------------------------------------------
