@@ -666,6 +666,18 @@ class TrustStorePersistenceTest {
         assertEquals("first", reloaded().getCertificate(leafA)!!.label)
     }
 
+    @Test
+    fun `a text that is not a fingerprint has no certificate file`() = runTest {
+        importLeaf(TestCertificates.LEAF_A_PEM)
+        // Each names a file that is there, one of them outside the store.
+        val names = listOf("../outside", leafA.uppercase(), leafA.dropLast(1), "${leafA}0", "./$leafA", "")
+        names.forEach { File(storeDir, "$it.der").writeText("a file") }
+
+        names.forEach { assertFalse(it, repository.hasCertificateFile(it)) }
+        assertTrue(repository.hasCertificateFile(leafA))
+        assertFalse(repository.hasCertificateFile(leafB))
+    }
+
     /** Runs [block] while a directory stands in for the file of [fingerprint], so that reading it fails. */
     private suspend fun whileUnreadable(fingerprint: String, block: suspend () -> Unit) {
         val file = File(storeDir, "$fingerprint.der")

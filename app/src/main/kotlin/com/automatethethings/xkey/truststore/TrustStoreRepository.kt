@@ -663,9 +663,14 @@ public class TrustStoreRepository(
      * Whether the file of the certificate with [fingerprint] is in the store,
      * also when no metadata row names it. Such a certificate is not trusted,
      * so [hasCertificate] reports it absent, but it is not deleted either.
+     *
+     * A text that is not a fingerprint names no certificate: the answer is
+     * false, and no path is made of it.
      */
     public suspend fun hasCertificateFile(fingerprint: String): Boolean =
-        withContext(Dispatchers.IO) { getCertificateFile(fingerprint).exists() }
+        withContext(Dispatchers.IO) {
+            FINGERPRINT.matches(fingerprint) && getCertificateFile(fingerprint).exists()
+        }
 
     /**
      * Search certificates by subject DN pattern.
