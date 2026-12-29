@@ -385,6 +385,7 @@
     <string name="device_require_attest_key_use">Require attestation for key use</string>
     <string name="device_require_attest_key_attest">Require attestation for key attestation</string>
     <string name="device_grace_period_label">Grace Period</string>
+    <string name="device_fresh_check_every_operation">Fresh check at every operation</string>
     <string name="device_unpair_button">Unpair Device</string>
     <string name="device_unpair_title">Unpair Device</string>
     <string name="device_unpair_message">Are you sure you want to unpair \"%1$s\"? This device will need to be re-paired to use.</string>

@@ -114,14 +114,17 @@ class DeviceDetailActivity : AppCompatActivity() {
 
         /** Grace period presets offered by the spinner. */
         private val GRACE_PERIOD_OPTIONS = listOf(
-            "5 minutes" to 5,
-            "15 minutes" to 15,
-            "30 minutes" to 30,
-            "1 hour" to 60,
-            "4 hours" to 240,
-            "24 hours" to 1440
+            GracePeriodOption("5 minutes", 5),
+            GracePeriodOption("15 minutes", 15),
+            GracePeriodOption("30 minutes", 30),
+            GracePeriodOption("1 hour", 60),
+            GracePeriodOption("4 hours", 240),
+            GracePeriodOption("24 hours", 1440)
         )
     }
+
+    /** One entry of the grace-period spinner; no [minutes] means a fresh check at every operation. */
+    private data class GracePeriodOption(val label: String, val minutes: Int?)
 
     private lateinit var repository: PairedDeviceRepository
 
@@ -227,7 +230,7 @@ class DeviceDetailActivity : AppCompatActivity() {
      * stored value is not one of them an "Other" entry is appended so the real
      * value stays visible and survives the next settings change.
      */
-    private var gracePeriodOptions: List<Pair<String, Int>> = GRACE_PERIOD_OPTIONS
+    private var gracePeriodOptions: List<GracePeriodOption> = GRACE_PERIOD_OPTIONS
 
     // While set, no settings change is saved: a load is running, or the last
     // one read no device and the controls hold values that are not its own.
@@ -933,11 +936,12 @@ class DeviceDetailActivity : AppCompatActivity() {
             )
         })
 
+        gracePeriodOptions = GRACE_PERIOD_OPTIONS + freshCheckOption()
         gracePeriodSpinner = Spinner(this).apply {
             adapter = ArrayAdapter(
                 this@DeviceDetailActivity,
                 android.R.layout.simple_spinner_dropdown_item,
-                gracePeriodOptions.map { it.first }
+                gracePeriodOptions.map { it.label }
             )
             onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
                 override fun onItemSelected(
@@ -1149,7 +1153,7 @@ class DeviceDetailActivity : AppCompatActivity() {
         requireKeyUseSwitch.isChecked = d.requireAttestationForKeyUse
         requireKeyAttestSwitch.isChecked = d.requireAttestationForKeyAttestation
 
-        applyGracePeriod(d.attestationGracePeriodMinutes)
+        applyGracePeriod(d.attestationGracePeriodMinutes, d.freshCheckForEveryOperation)
 
         isInitializing = false
     }
@@ -1175,39 +1179,44 @@ class DeviceDetailActivity : AppCompatActivity() {
     }
 
     /**
-     * Points the grace-period spinner at [minutes].
+     * Points the grace-period spinner at [minutes], or at the fresh check when
+     * the device has that choice ([freshCheck]).
      *
      * A stored value outside the presets used to leave the spinner on its first
      * entry, so the very next settings change wrote five minutes over whatever
      * the device actually had. Such a value now gets its own "Other" entry: it
      * is visible, it is selected, and saving preserves it.
      *
-     * A spinner already at [minutes] is left alone: a new adapter posts a
-     * selection event, and this runs on every store change.
+     * A spinner already at the stored choice is left alone: a new adapter posts
+     * a selection event, and this runs on every store change.
      */
-    private fun applyGracePeriod(minutes: Int) {
-        if (gracePeriodSpinner.adapter != null && selectedGracePeriod() == minutes) return
+    private fun applyGracePeriod(minutes: Int, freshCheck: Boolean) {
+        val shown = if (freshCheck) null else minutes
+        val selected = selectedGracePeriod()
+        if (gracePeriodSpinner.adapter != null && selected != null && selected.minutes == shown) return
         gracePeriodOptions = gracePeriodOptionsFor(minutes)
         gracePeriodSpinner.adapter = ArrayAdapter(
             this,
             android.R.layout.simple_spinner_dropdown_item,
-            gracePeriodOptions.map { it.first }
+            gracePeriodOptions.map { it.label }
         )
-        val index = gracePeriodOptions.indexOfFirst { it.second == minutes }
+        val index = gracePeriodOptions.indexOfFirst { it.minutes == shown }
         gracePeriodSpinner.setSelection(if (index >= 0) index else 0)
     }
 
-    /** The minutes of the selected grace-period entry, or null when none is selected. */
-    private fun selectedGracePeriod(): Int? =
-        gracePeriodOptions.getOrNull(gracePeriodSpinner.selectedItemPosition)?.second
+    /** The selected grace-period entry, or null when none is selected. */
+    private fun selectedGracePeriod(): GracePeriodOption? =
+        gracePeriodOptions.getOrNull(gracePeriodSpinner.selectedItemPosition)
 
-    /** The presets, plus an "Other" entry when [minutes] is not one of them. */
-    private fun gracePeriodOptionsFor(minutes: Int): List<Pair<String, Int>> =
-        if (GRACE_PERIOD_OPTIONS.any { it.second == minutes }) {
-            GRACE_PERIOD_OPTIONS
-        } else {
-            GRACE_PERIOD_OPTIONS + (getString(R.string.device_grace_period_other, minutes) to minutes)
-        }
+    /** The presets, an "Other" entry when [minutes] is not one of them, and the fresh check as the last entry. */
+    private fun gracePeriodOptionsFor(minutes: Int): List<GracePeriodOption> {
+        val other = GracePeriodOption(getString(R.string.device_grace_period_other, minutes), minutes)
+            .takeIf { GRACE_PERIOD_OPTIONS.none { it.minutes == minutes } }
+        return GRACE_PERIOD_OPTIONS + listOfNotNull(other) + freshCheckOption()
+    }
+
+    private fun freshCheckOption() =
+        GracePeriodOption(getString(R.string.device_fresh_check_every_operation), minutes = null)
 
     /**
      * Updates the connection status badge in the hero header.
@@ -1366,7 +1375,7 @@ class DeviceDetailActivity : AppCompatActivity() {
                     UIHelpers.dpToPx(this, 12f)
                 )
             }
-            isAttestationExpired(d) -> {
+            !d.hasCheckWithinAcceptedAge() -> {
                 attestationStatusBadge.text = getString(R.string.device_attest_status_expired)
                 attestationStatusBadge.setTextColor(
                     UIHelpers.resolveThemeColor(this, com.google.android.material.R.attr.colorOnErrorContainer)
@@ -1485,7 +1494,7 @@ class DeviceDetailActivity : AppCompatActivity() {
      * read nothing is saved, and the screen says so.
      */
     private fun saveSettings() {
-        val gracePeriod = selectedGracePeriod() ?: return
+        val selected = selectedGracePeriod() ?: return
 
         // The spinner also reports a selection it was given on load. Writing
         // back what is stored would announce a change that did not happen.
@@ -1497,9 +1506,13 @@ class DeviceDetailActivity : AppCompatActivity() {
                 return
             }
         }
+        // The fresh check has no minutes of its own: the stored ones stay.
+        val gracePeriod = selected.minutes ?: stored.attestationGracePeriodMinutes
+        val freshCheck = selected.minutes == null
         if (stored.requireAttestationForKeyUse == requireKeyUseSwitch.isChecked &&
             stored.requireAttestationForKeyAttestation == requireKeyAttestSwitch.isChecked &&
-            stored.attestationGracePeriodMinutes == gracePeriod
+            stored.attestationGracePeriodMinutes == gracePeriod &&
+            stored.freshCheckForEveryOperation == freshCheck
         ) return
 
         try {
@@ -1507,7 +1520,8 @@ class DeviceDetailActivity : AppCompatActivity() {
                 publicKeyHex = publicKeyHex,
                 requireAttestationForKeyUse = requireKeyUseSwitch.isChecked,
                 requireAttestationForKeyAttestation = requireKeyAttestSwitch.isChecked,
-                attestationGracePeriodMinutes = gracePeriod
+                attestationGracePeriodMinutes = gracePeriod,
+                freshCheckForEveryOperation = freshCheck
             )
         } catch (e: Exception) {
             showDeviceUnreadable(e)
@@ -1833,21 +1847,10 @@ class DeviceDetailActivity : AppCompatActivity() {
     // -------------------------------------------------------------------------
 
     /**
-     * Checks if device attestation has expired.
-     */
-    private fun isAttestationExpired(d: PairedDeviceData): Boolean {
-        val lastAttest = d.lastAttestationTime ?: return true
-        val graceMs = d.attestationGracePeriodMinutes * 60 * 1000L
-        return System.currentTimeMillis() - lastAttest > graceMs
-    }
-
-    /**
      * Calculates time remaining until attestation expires.
      */
     private fun calculateTimeRemaining(d: PairedDeviceData): String {
-        val lastAttest = d.lastAttestationTime ?: return getString(R.string.device_na)
-        val graceMs = d.attestationGracePeriodMinutes * 60 * 1000L
-        val remaining = graceMs - (System.currentTimeMillis() - lastAttest)
+        val remaining = d.acceptedAgeLeftMillis() ?: return getString(R.string.device_na)
 
         if (remaining <= 0) return getString(R.string.device_attest_status_expired)
 

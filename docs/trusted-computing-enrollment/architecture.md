@@ -174,6 +174,8 @@ enrolled record holds what the ceremony proved, and a later check writes nothing
 there. The result of a later check counts only when it is on disk. If the write
 of a verified check fails, the record is put back as it was. If the write of a
 rejection fails, the earlier check still does not come back while the app runs.
+A rejection is kept over a restart of the app once its write has reached the
+disk.
 
 Each stored check carries the version of the rule it was recorded under
 (`attestationVersion`). When a record with no version or an older one is loaded,
@@ -183,19 +185,33 @@ kept.
 
 Two settings use the check: `requireAttestationForKeyUse`, off by default, and
 `requireAttestationForKeyAttestation`, on by default. Each is set per desktop,
-on its detail screen, as is the number of minutes a check stays recent
-(`attestationGracePeriodMinutes`, 5 by default). With a setting on, a request it covers from a
-desktop with no recent check is refused with `DEVICE_ATTESTATION_REQUIRED`. The
-ceremony runs once, right after a pairing over BLE. So a desktop with no
-completed ceremony cannot meet a setting that requires a recent check. One with
-a completed ceremony meets it until its minutes have run out, and again after
-each later check that verifies.
+on its detail screen, as is the accepted age of a check: the number of minutes
+it stays recent (`attestationGracePeriodMinutes`, 5 by default).
+`PairedDeviceData.hasCheckWithinAcceptedAge` is the one place that compares a
+check with it; the request gate, the badge in Paired Devices and the remaining
+time on the detail screen all ask it.
+
+The last entry of the accepted-age list, "Fresh check at every operation"
+(`freshCheckForEveryOperation`, off by default), makes no recorded check recent
+enough for an operation. The minutes stay stored under it, and the badge and the
+remaining time still follow them. Choosing a number of minutes turns it off.
+
+With a setting on, a request it covers is served when the recorded check is
+within the accepted age and no fresh check is chosen. Otherwise the phone makes
+a check at that moment, where it can (see
+[A check at an operation](#a-check-at-an-operation)), and refuses the request
+with `DEVICE_ATTESTATION_REQUIRED` unless that check verifies. The ceremony runs
+once, right after a pairing over BLE. A desktop with no completed ceremony
+cannot be checked, so it cannot meet a setting that requires a check.
 
 ## The later check
 
-"Re-attest Now" on a desktop's detail screen checks an enrolled desktop again.
-`AttestationHelper.checkDesktop` (`protocol/AttestationHelper.kt`) is the one
-entry point, for a desktop that is connected and for a session the phone opens
+"Re-attest Now" on a desktop's detail screen checks an enrolled desktop again,
+and so does an operation that needs a newer check than the recorded one (see
+[A check at an operation](#a-check-at-an-operation)). No timer and no new
+connection starts a check. `AttestationHelper.checkDesktop`
+(`protocol/AttestationHelper.kt`) is the one entry point, for a desktop that is
+connected and for a session the phone opens
 (see [phone-initiated-pairing](../phone-initiated-pairing/architecture.md)).
 
 It sends the desktop one request, `remote.getAttestationQuote`, and only when all
@@ -227,7 +243,7 @@ outcomes:
 | Outcome | When | What is stored |
 |---------|------|----------------|
 | `Verified` | The quote passes every check of step 4 under the enrolled IAK. | The time and `tpm` in the paired record, as after a ceremony. An earlier rejection is removed. |
-| `NotVerified` | The answer does not parse, has a `result` that is not an object, echoes another nonce, omits a requested PCR or fails verification; or nothing was asked, for one of the reasons above. | An answer that was received and rejected removes the recorded check, so a request that needs a recent check is refused at once, and stores the time and the reason of the rejection. With nothing asked, nothing changes. |
+| `NotVerified` | The answer does not parse, has a `result` that is not an object, echoes another nonce, omits a requested PCR or fails verification; or nothing was asked, for one of the reasons above. | An answer that was received and rejected removes the recorded check, so no request is served on it any more, and stores the time and the reason of the rejection. With nothing asked, nothing changes. |
 | `Failure` | The desktop answers an error or does not answer, the connection is lost, or a store of this phone cannot be read or written. An answer that names no request counts as no answer. | Nothing changes, except that a rejection whose write failed still ends the earlier check while the app runs. |
 
 A result is stored only for the enrollment it was made under. While the check is
@@ -237,6 +253,32 @@ issues a new certificate, so it is noticed also when the desktop enrolls the
 same key again. If the desktop was unpaired, paired again or
 enrolled again in the meantime, nothing is stored and the outcome is
 `NotVerified`.
+
+### A check at an operation
+
+The request gate in `protocol/Handler.kt` asks for a check when a setting covers
+the request and the recorded check does not serve it: none is recorded for this
+pairing, it is older than the accepted age, or a fresh check is chosen. The
+check comes before the user is asked to approve the request. Each operation
+makes at most one.
+
+The request goes out on the connection the operation came on. `GattServer` gives
+each request it serves a function that makes the check on its own session
+(`RequestHandler.servedConnection`); the gate looks up no session. The operation
+waits for the outcome, up to the 30 seconds of any request to the desktop:
+
+| Outcome | The operation |
+|---------|---------------|
+| `Verified` | is served |
+| `NotVerified` | is refused with `DEVICE_ATTESTATION_REQUIRED` |
+| `Failure` | is refused with `DEVICE_ATTESTATION_REQUIRED` |
+
+What is stored is what the table above says. If the desktop is unpaired or its
+connection ends while the operation waits, the operation ends with no answer.
+
+With a server configured, or for a desktop that did not enroll in this pairing,
+nothing is asked and the operation is refused. A recorded check within the
+accepted age serves a covered operation also with a server configured.
 
 ## The desktop counterpart and interoperability
 
@@ -395,6 +437,13 @@ These are the current behaviour, not plans:
   paired over TCP or USB stays paired, but it is served only the exempt
   methods (the liveness check, capabilities, device attestation and the
   `local.*` TPM family) until it has completed the ceremony.
+- No check is made at an operation over TCP or USB: those connections answer
+  their requests in order, so an operation cannot wait there for the desktop's
+  answer. A covered operation is served there on a recorded check within the
+  accepted age. Anything else is refused, and with a fresh check chosen that is
+  every covered operation.
+- A desktop has to answer `remote.getAttestationQuote` while its own operation
+  waits. If it does not, the operation is refused when the request times out.
 - `trustNewDevices` = false means only desktops already paired may connect.
   There is no way to admit a new desktop with the setting off: the trust
   store holds CA certificates only, and a first-time desktop presents none.
@@ -441,7 +490,14 @@ Unit tests (JVM, `app/src/test`), run in CI:
 - `protocol.KeyUseHandlerTest`: the request gate for `requireTrustedIDevID`
   and `requireFullAttestation`: every method but the exempt ones refused
   before its handler, an unpaired or unauthenticated peer, an unreadable
-  store and unreadable settings.
+  store and unreadable settings. Also the gate for the two settings per desktop:
+  the accepted age, the check at an operation with each outcome, and a
+  connection that can make none.
+- `ble.GattServerDesktopCheckTest`: the check at an operation over a BLE
+  session with a simulated desktop: when the desktop is asked and when not, each
+  outcome, and an unpairing while the check waits.
+- `settings.PairedDeviceDataTest`: the accepted age, and how the choice of a
+  fresh check is stored.
 - `protocol.TcgEnrollmentWireContractTest`: the four requests and results and
   the enrollment error codes against the fixture files in
   `app/src/test/resources/tcg-enrollment/`, and the fixtures' pinned desktop
@@ -458,7 +514,8 @@ Unit tests (JVM, `app/src/test`), run in CI:
 - `ble.DesktopCheckServiceTest`: the later check of a connected desktop, with an
   answer that is not an object.
 - `ui.DesktopTrustLabelTest` and `ui.DesktopTrustScreensTest`: what the screens
-  show for each outcome, also when they are opened again.
+  show for each outcome, also when they are opened again, and what the
+  accepted-age list stores.
 - `protocol.HandlerTpmOnlyRefusalTest`: the five `local.*` methods answer
   `NOT_APPLICABLE`.
 - `ble.GattServerEndorsementVerifierTest`: how the ceremony's

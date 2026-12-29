@@ -83,7 +83,10 @@ class BidirectionalMessageRouter(
         val hasResult = obj.has("result") && !obj.isNull("result")
         val hasError = obj.has("error") && !obj.isNull("error")
 
-        // A null result is no result, unless one of our requests waits for it
+        // A null result is no result, unless one of our requests waits for it.
+        // The id is read on purpose by the rule of Response.fromJson, which
+        // decides what every other answer matches: a stricter rule here would
+        // leave a request waiting for an answer that names it.
         val answersPending = obj.has("result") && !obj.has("method") &&
             pendingResponses.containsKey(legacyLongId(obj))
 
