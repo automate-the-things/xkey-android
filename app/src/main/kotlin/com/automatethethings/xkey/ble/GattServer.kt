@@ -1607,10 +1607,12 @@ class GattServer(
         } catch (e: Exception) {
             Log.e(TAG, "Failed to process application message", e)
             try {
+                val text = String(plaintext, Charsets.UTF_8)
                 requestHandler.createErrorResponse(
-                    id = RpcId.read(String(plaintext, Charsets.UTF_8)) ?: RpcId.NULL,
+                    id = RpcId.read(text) ?: RpcId.NULL,
                     code = -32603,
-                    message = "Internal error: ${e.message}"
+                    message = "Internal error: ${e.message}",
+                    generation = readGeneration(text)
                 )
             } catch (e2: Exception) {
                 Log.e(TAG, "Failed to build the error response", e2)
@@ -2062,6 +2064,9 @@ class GattServer(
             pairedRepo = pairedDeviceRepository,
             idevidVerifier = idevidVerifier,
             isCurrent = { isCurrent(session) },
+            // Read anew at each call: the authority can change while the
+            // ceremony waits for the desktop.
+            xkmsServerConfigured = { settingsRepo.getSettings().xkmsServerConfigured },
             onboardingRequired = onboardingRequired
         ).run(publicKeyHex, deviceName)
     }
