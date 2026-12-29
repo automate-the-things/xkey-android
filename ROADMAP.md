@@ -32,6 +32,7 @@ The sections below follow the status of each feature in [docs/SPEC.md](docs/SPEC
 - **store-sync** — One `SyncEngine` for the trust store, OATH and passwords — [v0.1.12-alpha](../../releases/tag/v0.1.12-alpha) — done
 - **desktop-backup-store** — The phone holds a paired desktop's backups — [v0.1.12-alpha](../../releases/tag/v0.1.12-alpha) — done
 - **remote-key-access** — The phone uses xkmsd keys through the paired desktop with `remote.*` — [#256](../../issues/256) — done
+- **tls13-only** — The app's own TLS clients use TLS 1.3 only, with no fallback — [#663](../../issues/663) — done
 - **certificate-authority** — A local CA that issues X.509 certificates by profile and tracks their lifecycle — [v0.1.12-alpha](../../releases/tag/v0.1.12-alpha) — done
 - **password-vault** — The phone's password store, synced with the desktop — [v0.1.12-alpha](../../releases/tag/v0.1.12-alpha) — done
 - **contacts** — Recipient public keys for encryption and signature verification — [v0.1.12-alpha](../../releases/tag/v0.1.12-alpha) — done
@@ -43,6 +44,7 @@ The sections below follow the status of each feature in [docs/SPEC.md](docs/SPEC
 - **release-signing** — Release builds signed with credentials held outside version control — [v0.1.12-alpha](../../releases/tag/v0.1.12-alpha) — done
 - **remote-backup-password** — The phone sends the password that remote backup create and restore require — [#11](../../issues/11) — done
 - **phone-initiated-pairing** — The phone answers `local.attestDevice` on sessions it opens and shows the pairing SAS — [#14](../../issues/14) — done
+- **request-generation-echo** — Pairing responses echo the generation of their request — [#734](../../issues/734) — done
 - **fido2-built-in-uv** — `local.verifyUser`, a biometric-gated user verification for the desktop authenticator — [#13](../../issues/13) — done
 - **protected-memory** — Noise keys are zeroed after use, as best-effort hygiene on the managed heap — [#6](../../issues/6) — done
 - **key-algorithm-parity** — RSA 3072 and 4096, P-521, AES-192 and HMAC-SHA384 keys, on a par with the desktop — [#333](../../issues/333) — done
@@ -59,13 +61,11 @@ The sections below follow the status of each feature in [docs/SPEC.md](docs/SPEC
 - **desktop-tcp-opt-in** — The phone parses both transport policy fields and keeps its TCP server off when the policy forbids it; the desktop side is [go-xkey issue 39](https://github.com/automate-the-things/go-xkey/issues/39) — [#442](../../issues/442) — done
 - **usb-desktop-scheme** — Tests pin the names and errors of the store methods over USB and the accessory identity the phone accepts; the desktop's `usb://` scheme is [go-xkey issue 123](https://github.com/automate-the-things/go-xkey/issues/123) — [#445](../../issues/445) — done
 - **usb-host-probe** — The `make` targets that set up the phone for the desktop probe's USB mode, whose side is [go-xkey issue 122](https://github.com/automate-the-things/go-xkey/issues/122) — [#443](../../issues/443) — done
-- **usb-desktop-scheme** — Tests pin the store methods' names and errors over USB and the accessory identity the phone accepts; the desktop's `usb://` scheme is [go-xkey issue 123](https://github.com/automate-the-things/go-xkey/issues/123) — [#445](../../issues/445) — done
 - **oidc-dpop-signer** — A test pins the phone's `local.sign` contract that a generic DPoP signer relies on; the desktop side is [go-xkey issue 124](https://github.com/automate-the-things/go-xkey/issues/124) — [#452](../../issues/452) — done
 
 ## Now
 
-- **user-verification** — Biometric authentication mode, user-verification policy and session duration; a setting for the session duration is left — [v0.1.12-alpha](../../releases/tag/v0.1.12-alpha) — open
-- **request-generation-echo** — Pairing responses echo the generation of their request; the reply to a Bluetooth message that could not be processed is left — [#10](../../issues/10) — open
+- **user-verification** — Biometric authentication mode, user-verification policy and session duration; corrections to the session duration are left — [v0.1.12-alpha](../../releases/tag/v0.1.12-alpha), [#732](../../issues/732) — open
 - **signed-policy-envelope** — The policy file becomes a JWS (RFC 7515), signed in the class policy selects (hybrid by default, as one composite signature), which replaces the envelope parser and the canonicalizer; the desktop side is [go-xkey issue 40](https://github.com/automate-the-things/go-xkey/issues/40) — [#695](https://github.com/automate-the-things/xkey-android/issues/695) — open
 - **argon2-bouncycastle** — PIN and password-vault key derivation run Argon2 through Bouncy Castle, with output byte-identical to Signal's Argon2 library; the device timings and the policy that uses PBKDF2 instead are left — [#648](../../issues/648), [#709](../../issues/709) — blocked: device timings are not measured, and the choice of the PBKDF2 implementation waits for the owner; the record that names its derivation can be built now ([plan](docs/plans/709.md))
 - **fido2-phone-backend** — Passkeys on the phone for `xkey fido2 --backend phone`, over the paired session and CTAP2 over BLE — [#733](../../issues/733) — blocked: needs a device check against a CTAP2 BLE client and the desktop command
@@ -75,7 +75,7 @@ The sections below follow the status of each feature in [docs/SPEC.md](docs/SPEC
 - **sbom** — A CycloneDX SBOM and one signed release statement with every release, and a licence check on every pull request; releases carry the SBOM, and `make licence-check` is built; the release statement and the licence check in CI are left — [#650](../../issues/650) — open
 - **play-prerelease** — A signed App Bundle from the release workflow and the store drafts for a Google Play testing track; the Play Console steps and the first upload are left — [#655](../../issues/655) — blocked: the first upload waits for the encrypted name lookup ([#860](../../issues/860)) and the Play Console steps, which only the owner does
 - **docs-match-main** — The SPEC statuses, the feature folders, the README, the API and SDK reference and the operator guides describe what main does — [#666](../../issues/666), [#774](../../issues/774) — open
-- **maintenance** — Dependency updates and CI configuration, as continuous work outside the release milestone — [#317](../../issues/317) — open
+- **maintenance** — Dependency updates and CI configuration, as continuous work outside the release milestone — [#889](../../issues/889) — open
 - **noise-pairing** — The pairing channel becomes TLS 1.3 with pinned keys in place of Noise, with a dedicated hardware TLS key; minimum Android 12, for the TLS exporter — [#706](../../issues/706) — blocked: waits for go-truststrap's Kotlin SDK and merges together with the desktop's change
 - **device-attestation** — The transcript binds to the TLS session and the Device Attestation Key signs it; the phone's ML-DSA key, held in hardware where the chip makes one, is proven on the same connection by an RFC 9261 exported authenticator — [#706](../../issues/706) — blocked: waits for go-truststrap's Kotlin SDK and merges together with the desktop's change
 - **trust-store-bootstrap** — The CA bundle is fetched by go-truststrap's Kotlin client: DANE on validated DNS answers only, SPKI-pinned TLS and HTTPS; the Noise method is removed; names are looked up over DNS over TLS by default ([#860](../../issues/860), which waits for nothing) — [#706](../../issues/706) — blocked: waits for go-truststrap's Kotlin SDK

@@ -225,10 +225,11 @@ usage counts and the sharing policy.
 
 Key types: `fido2`, `tls`, `signing`, `encryption`, `secret`, `hmac`, `ca`, `attestation`.
 
-Sources: `local`, `remote_ble`, `remote_usb`, `xkmsd`. A non-exportable key a
-paired computer makes with `local.generateKey` is stored as `remote_usb` when
-the request arrived over USB and as `remote_ble` when it arrived over Bluetooth
-or TCP, which has no value of its own.
+Sources: `local`, `remote_ble`, `remote_usb`, `xkmsd`. A key a paired
+computer makes with `local.generateKey`, exportable or not, is stored as
+`remote_usb` when the request arrived over USB and as `remote_ble` when it
+arrived over Bluetooth or TCP, which has no value of its own. A row stored
+before this rule keeps `local`.
 
 Sharing policies: `PRIVATE` (default), `ALL_PEERS`, `SELECTED_PEERS`.
 `policy_revision` goes up on every policy change, so an approved policy write

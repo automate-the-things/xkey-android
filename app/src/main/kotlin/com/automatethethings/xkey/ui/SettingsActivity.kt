@@ -73,6 +73,7 @@ import com.automatethethings.xkey.settings.BiometricSettingsRepository
 import com.automatethethings.xkey.settings.BootstrapSettingsData
 import com.automatethethings.xkey.settings.BootstrapSettingsRepository
 import com.automatethethings.xkey.settings.BootstrapTimeout
+import com.automatethethings.xkey.settings.TrustedComputingSettingsData
 import com.automatethethings.xkey.settings.TrustedComputingSettingsRepository
 import com.automatethethings.xkey.settings.UserVerificationPolicy
 import com.automatethethings.xkey.settings.forcesAttestation
@@ -84,6 +85,7 @@ import com.automatethethings.xkey.settings.MediaSigningSettingsData
 import com.automatethethings.xkey.settings.MediaSigningSettingsRepository
 import com.automatethethings.xkey.settings.PinSettingsRepository
 import com.automatethethings.xkey.settings.SessionLength
+import com.automatethethings.xkey.usb.UsbHsmSettingsData
 import com.automatethethings.xkey.usb.UsbHsmSettingsRepository
 import com.google.android.material.card.MaterialCardView
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
@@ -96,6 +98,7 @@ import java.util.Date
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -155,10 +158,11 @@ class SettingsActivity : AppCompatActivity() {
      * Every listener on this screen returns early while this is true, because
      * populating a control programmatically fires its listener and would write
      * back the value that was just read. The flag therefore has to cover the
-     * *whole* of a population pass, and two independent passes populate this
-     * screen: the one-shot repositories read in [loadOneShotSettings], and every
-     * emission of [BiometricSettingsRepository.settingsFlow]. They overlap, so
-     * the flag is driven by [populateUi] rather than assigned at either site.
+     * *whole* of a population pass, and three independent passes populate this
+     * screen: the one-shot repositories read in [loadOneShotSettings], every
+     * emission of [BiometricSettingsRepository.settingsFlow], and every value
+     * [followPolicySwitches] shows. They overlap, so the flag is driven by
+     * [populateUi] rather than assigned at any of these sites.
      *
      * A dropped input must not look accepted, so the [guardedControls] are
      * disabled until the initial load ends.
@@ -185,6 +189,9 @@ class SettingsActivity : AppCompatActivity() {
 
     /** True once the stored values are shown and the [guardedControls] take input. */
     private var initialLoadEnded: Boolean = false
+
+    /** True once [followPolicySwitches] has shown values: the initial load must not put older ones back. */
+    private var policySwitchesFollowed: Boolean = false
 
     /** Cached time window values for spinner selection mapping. */
     private val timeWindowValues: List<AuthTimeWindow> = listOf(
@@ -2859,6 +2866,10 @@ class SettingsActivity : AppCompatActivity() {
      * once. Both passes run under [populateUi], and the listener guard is not
      * released until both have landed. The [guardedControls] are disabled
      * before this is called and enabled when the guard is first released.
+     *
+     * The enterprise policy can change while the screen is open. It locks its
+     * controls, and the switches it decides follow it in
+     * [followPolicySwitches]; neither is part of the initial load.
      */
     private fun loadSettings() {
         lifecycleScope.launch {
@@ -2870,7 +2881,10 @@ class SettingsActivity : AppCompatActivity() {
         lifecycleScope.launch {
             lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
                 com.automatethethings.xkey.enterprise.enterprisePolicyFlow(this@SettingsActivity)
-                    .collect { applyPolicyLocks(it) }
+                    .collectLatest {
+                        applyPolicyLocks(it)
+                        followPolicySwitches()
+                    }
             }
         }
         lifecycleScope.launch {
@@ -3054,13 +3068,11 @@ class SettingsActivity : AppCompatActivity() {
             buttonOpenSystemSettings?.visibility = if (credSettings.isEnabled) View.VISIBLE else View.GONE
         }
 
-        // Load USB settings
+        // Load USB and Trusted Computing settings. What followPolicySwitches
+        // has shown is at least as new as these values.
         val usbHsmSettings = usbHsmSettingsRepository.getSettings()
-        switchUsbNative?.isChecked = usbHsmSettings.nativeUsbEnabled
-        switchTcpHsm?.isChecked = usbHsmSettings.tcpHsmEnabled
-
-        // Load Trusted Computing settings
         val tcSettings = trustedComputingSettingsRepository.getSettings()
+        if (!policySwitchesFollowed) showPolicySwitches(usbHsmSettings, tcSettings)
         switchTrustedComputing?.isChecked = tcSettings.enabled
         trustedComputingConditionalContainer?.visibility = if (tcSettings.enabled) View.VISIBLE else View.GONE
         when (tcSettings.caSource) {
@@ -3070,9 +3082,6 @@ class SettingsActivity : AppCompatActivity() {
         }
         applyCASourceVisibility(tcSettings.caSource)
         editTextCAUrl?.setText(tcSettings.xkmsEndpoint ?: "")
-        switchRequireIDevID?.isChecked = tcSettings.requireTrustedIDevID
-        switchFullAttestation?.isChecked = tcSettings.requireFullAttestation
-        switchTrustNewDevices?.isChecked = tcSettings.trustNewDevices
 
         // Load CA subject fields
         editTextCAOrg?.setText(tcSettings.caSubjectOrganization)
@@ -3133,6 +3142,46 @@ class SettingsActivity : AppCompatActivity() {
         val pinSettings = pinSettingsRepository.getSettings()
         soPinStatusText?.text = "SO PIN: ${if (pinSettings.soPinSet) "Set" else "Not Set"}"
         userPinStatusText?.text = "User PIN: ${if (pinSettings.userPinSet) "Set" else "Not Set"}"
+    }
+
+    /**
+     * Keeps the switches the enterprise policy decides at the value in force
+     * until cancelled.
+     *
+     * It collects the repositories' own flows, which apply the policy, instead
+     * of reading them once per policy: a value read while a write of the user
+     * is still under way is replaced as soon as that write is stored. A failed
+     * read leaves the switches as they are until the next policy, or until the
+     * screen is started again.
+     */
+    private suspend fun followPolicySwitches() {
+        try {
+            combine(
+                usbHsmSettingsRepository.settingsFlow,
+                trustedComputingSettingsRepository.settingsFlow,
+                ::Pair
+            ).collect { (usb, trustedComputing) ->
+                populateUi { showPolicySwitches(usb, trustedComputing) }
+                policySwitchesFollowed = true
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "Settings unreadable; the switches the policy decides stay as shown", e)
+        }
+    }
+
+    /**
+     * Sets the switches the enterprise policy decides, and nothing else,
+     * without suspending; call it inside [populateUi], so their listeners do
+     * not store the value.
+     */
+    private fun showPolicySwitches(usb: UsbHsmSettingsData, trustedComputing: TrustedComputingSettingsData) {
+        switchUsbNative?.isChecked = usb.nativeUsbEnabled
+        switchTcpHsm?.isChecked = usb.tcpHsmEnabled
+        switchRequireIDevID?.isChecked = trustedComputing.requireTrustedIDevID
+        switchFullAttestation?.isChecked = trustedComputing.requireFullAttestation
+        switchTrustNewDevices?.isChecked = trustedComputing.trustNewDevices
     }
 
     /**
@@ -3316,6 +3365,8 @@ internal fun keysUnderGeneralAlias(keys: List<KeyEntity>, aliasOf: (KeyEntity) -
 
 /** The line under a setting the enterprise policy decides. */
 internal const val POLICY_LOCK_SUMMARY = "Set by your organisation"
+
+private const val TAG = "SettingsActivity"
 
 /** The banner shown while the enterprise policy cannot be read. */
 internal const val POLICY_UNREADABLE_MESSAGE =
