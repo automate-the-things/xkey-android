@@ -2039,7 +2039,9 @@ class KeystoreManager(
 
     /**
      * Makes an ML-DSA [set] key for [keyId] under its general alias, held as
-     * [backing] says, replacing any key under that alias, and audits it.
+     * [backing] says, replacing any key under that alias. It writes no audit
+     * entry: [generateMlDsaKeyAndCommit], through which the app makes every
+     * ML-DSA key, audits the key once its row is stored.
      *
      * @return the SubjectPublicKeyInfo DER.
      * @throws UnsupportedAlgorithmException for [PqcBacking.HARDWARE] when

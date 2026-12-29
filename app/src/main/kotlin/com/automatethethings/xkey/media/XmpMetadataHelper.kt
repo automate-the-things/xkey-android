@@ -19,12 +19,19 @@ import android.content.Context
 import android.net.Uri
 import androidx.exifinterface.media.ExifInterface
 import java.io.File
+import java.io.FilterInputStream
 import java.io.IOException
 import java.io.InputStream
+import java.nio.file.Files
+import java.nio.file.NoSuchFileException
+import java.util.concurrent.CancellationException
 
 object XmpMetadataHelper {
 
     private const val XKEY_SIGNATURE_PREFIX = "XKEY_SIG:"
+
+    /** The longest file name, in UTF-8 bytes, on the file systems Android uses. */
+    private const val MAX_FILE_NAME_BYTES = 255
 
     fun writeSignature(filePath: String, data: ContentAuthenticityData) {
         if (MediaHasher.isJpegFile(filePath)) {
@@ -34,11 +41,48 @@ object XmpMetadataHelper {
         }
     }
 
-    fun readSignature(filePath: String): ContentAuthenticityData? {
-        return if (MediaHasher.isJpegFile(filePath)) {
-            readExifSignature(filePath) ?: readSidecarSignature(filePath)
-        } else {
-            readSidecarSignature(filePath)
+    /**
+     * The signature of the file at [filePath], embedded or in its sidecar.
+     * Null means only that it has none: media that cannot be read, and
+     * signature data that is there but cannot be read or parsed, throw.
+     */
+    fun readSignature(filePath: String): ContentAuthenticityData? = firstFound(
+        { readEmbeddedSignature(File(filePath).inputStream(), mimeType = null, name = filePath) },
+        { readSidecarSignature(filePath) }
+    )
+
+    /**
+     * The first value one of [places] has, asked in order. A place that
+     * throws does not stop the search; its error comes out only when no
+     * place has a value, and then the first one does. A cancellation comes
+     * out at once.
+     */
+    internal fun <T : Any> firstFound(vararg places: () -> T?): T? {
+        var firstError: Exception? = null
+        for (place in places) {
+            try {
+                place()?.let { return it }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (firstError == null) firstError = e
+            }
+        }
+        firstError?.let { throw it }
+        return null
+    }
+
+    /**
+     * Opens [file], or returns null when there is no such file. Any other
+     * failure throws: [File.exists] would report a refused access as a
+     * missing file. A name longer than a file system allows cannot exist.
+     */
+    internal fun openIfPresent(file: File): InputStream? {
+        if (file.name.toByteArray().size > MAX_FILE_NAME_BYTES) return null
+        return try {
+            Files.newInputStream(file.toPath())
+        } catch (_: NoSuchFileException) {
+            null
         }
     }
 
@@ -90,30 +134,31 @@ object XmpMetadataHelper {
     }
 
     /**
-     * The signature embedded in the content at [uri]. The content is a JPEG
-     * when [mimeType] or its first bytes say so ([MediaHasher.isJpeg]).
+     * The signature of the content at [uri], embedded or in [privateStore].
+     * The content is a JPEG when [mimeType] or its first bytes say so
+     * ([MediaHasher.isJpeg]). Null means only that it has none, as for
+     * [readSignature].
      */
-    fun readSignatureFromUri(contentResolver: ContentResolver, uri: Uri, mimeType: String?): ContentAuthenticityData? {
-        try {
-            contentResolver.openInputStream(uri)?.buffered()?.use { stream ->
-                stream.mark(MediaHasher.JPEG_HEAD_SIZE)
-                val head = MediaHasher.readFully(stream, MediaHasher.JPEG_HEAD_SIZE)
-                stream.reset()
-                if (MediaHasher.isJpeg(mimeType, head = head)) readExifSignatureFromStream(stream)?.let { return it }
-            }
-        } catch (_: Exception) { }
-        return readPrivateSignature(contentResolver, uri)
-    }
+    fun readSignatureFromUri(contentResolver: ContentResolver, uri: Uri, mimeType: String?): ContentAuthenticityData? =
+        firstFound(
+            {
+                val stream = contentResolver.openInputStream(uri) ?: throw IOException("the media did not open")
+                readEmbeddedSignature(stream, mimeType, name = null)
+            },
+            { readPrivateSignature(contentResolver, uri) }
+        )
 
     /** A signature [persistSignature] kept for the content at [uri], if any. */
     private fun readPrivateSignature(contentResolver: ContentResolver, uri: Uri): ContentAuthenticityData? {
         val store = privateStore ?: return null
         if (store.isEmpty()) return null
-        return try {
-            store.get(AutoSignHash.contentHashUri(contentResolver, uri))
-        } catch (_: Exception) {
-            null
+        val contentHash = try {
+            AutoSignHash.contentHashUri(contentResolver, uri)
+        } catch (_: AutoSignHash.TooLargeException) {
+            // The signer refuses such a JPEG, so the store cannot hold it.
+            return null
         }
+        return store.get(contentHash)
     }
 
     fun appendSignature(filePath: String, entry: SignatureEntry) {
@@ -134,25 +179,44 @@ object XmpMetadataHelper {
         exif.saveAttributes()
     }
 
-    private fun readExifSignature(filePath: String): ContentAuthenticityData? {
-        return try {
-            val exif = ExifInterface(filePath)
-            val comment = exif.getAttribute(ExifInterface.TAG_USER_COMMENT) ?: return null
-            if (!comment.startsWith(XKEY_SIGNATURE_PREFIX)) return null
-            ContentAuthenticityData.fromJsonString(comment.removePrefix(XKEY_SIGNATURE_PREFIX))
-        } catch (_: Exception) {
-            null
+    /**
+     * The signature inside the media [source], which is closed; null when it
+     * has none or is no JPEG by [mimeType], [name] and its first bytes.
+     */
+    private fun readEmbeddedSignature(source: InputStream, mimeType: String?, name: String?): ContentAuthenticityData? =
+        source.buffered().use { stream ->
+            stream.mark(MediaHasher.JPEG_HEAD_SIZE)
+            val head = MediaHasher.readFully(stream, MediaHasher.JPEG_HEAD_SIZE)
+            stream.reset()
+            if (MediaHasher.isJpeg(mimeType, name, head)) readExifSignature(stream) else null
         }
+
+    private fun readExifSignature(source: InputStream): ContentAuthenticityData? {
+        val stream = ErrorKeepingStream(source)
+        val comment = ExifInterface(stream).getAttribute(ExifInterface.TAG_USER_COMMENT)
+        if (comment == null || !comment.startsWith(XKEY_SIGNATURE_PREFIX)) {
+            // A read cut short does not tell that there is no signature.
+            stream.error?.let { throw it }
+            return null
+        }
+        return ContentAuthenticityData.fromJsonString(comment.removePrefix(XKEY_SIGNATURE_PREFIX))
     }
 
-    private fun readExifSignatureFromStream(inputStream: InputStream): ContentAuthenticityData? {
-        return try {
-            val exif = ExifInterface(inputStream)
-            val comment = exif.getAttribute(ExifInterface.TAG_USER_COMMENT) ?: return null
-            if (!comment.startsWith(XKEY_SIGNATURE_PREFIX)) return null
-            ContentAuthenticityData.fromJsonString(comment.removePrefix(XKEY_SIGNATURE_PREFIX))
-        } catch (_: Exception) {
-            null
+    /** Remembers the first read error of [source], because [ExifInterface] swallows it. */
+    private class ErrorKeepingStream(source: InputStream) : FilterInputStream(source) {
+        var error: IOException? = null
+            private set
+
+        override fun read(): Int = keepError { super.read() }
+        override fun read(b: ByteArray, off: Int, len: Int): Int = keepError { super.read(b, off, len) }
+        override fun skip(n: Long): Long = keepError { super.skip(n) }
+        override fun available(): Int = keepError { super.available() }
+
+        private inline fun <T> keepError(read: () -> T): T = try {
+            read()
+        } catch (e: IOException) {
+            if (error == null) error = e
+            throw e
         }
     }
 
@@ -160,15 +224,10 @@ object XmpMetadataHelper {
         File(getSidecarPath(filePath)).writeText(data.toJsonString())
     }
 
-    private fun readSidecarSignature(filePath: String): ContentAuthenticityData? {
-        return try {
-            val sidecarFile = File(getSidecarPath(filePath))
-            if (!sidecarFile.exists()) return null
-            ContentAuthenticityData.fromJsonString(sidecarFile.readText())
-        } catch (_: Exception) {
-            null
+    private fun readSidecarSignature(filePath: String): ContentAuthenticityData? =
+        openIfPresent(File(getSidecarPath(filePath)))?.use {
+            ContentAuthenticityData.fromJsonString(it.reader().readText())
         }
-    }
 }
 
 /**
@@ -192,19 +251,28 @@ class PrivateSignatureStore(private val dir: File) {
         }
     }
 
-    /** The signature stored for [contentHash], or null. */
+    /**
+     * The signature stored for [contentHash], or null when there is none. An
+     * entry that is there but cannot be read or parsed throws.
+     */
     fun get(contentHash: String): ContentAuthenticityData? {
-        val f = file(contentHash) ?: return null
-        if (!f.isFile) return null
-        return try {
-            ContentAuthenticityData.fromJsonString(f.readText())
-        } catch (_: Exception) {
-            null
+        val entry = file(contentHash) ?: return null
+        return XmpMetadataHelper.openIfPresent(entry)?.use {
+            ContentAuthenticityData.fromJsonString(it.reader().readText())
         }
     }
 
-    /** True when nothing is stored, so a reader can skip hashing. */
-    fun isEmpty(): Boolean = dir.list()?.none { it.endsWith(SUFFIX) } ?: true
+    /**
+     * True when nothing is stored, so a reader can skip hashing. Throws when
+     * the directory is there but cannot be listed.
+     */
+    fun isEmpty(): Boolean = try {
+        Files.newDirectoryStream(dir.toPath()).use { entries ->
+            entries.none { it.fileName.toString().endsWith(SUFFIX) }
+        }
+    } catch (_: NoSuchFileException) {
+        true
+    }
 
     private fun file(contentHash: String): File? =
         if (HEX_SHA256.matches(contentHash)) File(dir, contentHash + SUFFIX) else null

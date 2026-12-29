@@ -19,6 +19,7 @@ import com.automatethethings.xkey.audit.AuditLogger
 import com.automatethethings.xkey.policy.PhonePolicy
 import com.automatethethings.xkey.policy.PolicyPayload
 import com.automatethethings.xkey.testing.releaseMocks
+import com.automatethethings.xkey.truststore.TestCertificates
 import io.mockk.Runs
 import io.mockk.every
 import io.mockk.just
@@ -39,8 +40,8 @@ import org.junit.Test
 /**
  * Each lock of [EnterprisePolicyGate]: allowed algorithms, StrongBox,
  * exportable keys, sharing policies, export, store sync and desktop backup,
- * under no policy, an applied one and an unreadable store; and the one
- * POLICY_DENIED row a refusal writes when the gate audits.
+ * under no policy, an applied one and an unreadable store; the vault factor
+ * rule under the same three; and the one POLICY_DENIED row a refusal writes when the gate audits.
  */
 class EnterprisePolicyGateTest {
 
@@ -181,6 +182,43 @@ class EnterprisePolicyGateTest {
         assertEquals(EnterprisePolicyGate.FIELD_EXPORT, EnterprisePolicyGate.exportRefusal(policy)?.field)
         assertEquals(EnterprisePolicyGate.FIELD_STORE_SYNC, EnterprisePolicyGate.storeSyncRefusal(policy)?.field)
         assertEquals(EnterprisePolicyGate.FIELD_DESKTOP_BACKUP, EnterprisePolicyGate.desktopBackupRefusal(policy)?.field)
+    }
+
+    // --- reads without a prompt ---------------------------------------
+
+    @Test
+    fun `unprompted reads are allowed without a policy and by the field true, and refused by an absent field, by false and by an unreadable policy`() {
+        assertTrue(EnterprisePolicyGate.allowsUnpromptedRead(EffectivePolicy.None))
+        assertTrue(EnterprisePolicyGate.allowsUnpromptedRead(applied(PhonePolicy(phoneAllowUnpromptedRead = true))))
+        assertFalse(EnterprisePolicyGate.allowsUnpromptedRead(applied(PhonePolicy())))
+        assertFalse(EnterprisePolicyGate.allowsUnpromptedRead(applied(PhonePolicy(phoneAllowUnpromptedRead = false))))
+        assertFalse(EnterprisePolicyGate.allowsUnpromptedRead(EffectivePolicy.Unreadable))
+    }
+
+    // --- which factors open a desktop's vault ---------------------------
+
+    @Test
+    fun `an unreadable policy is key_with_pin with no roots`() {
+        assertEquals(
+            EnterprisePolicyGate.VaultFactorPolicy(keyWithPin = true, roots = emptyList()),
+            EnterprisePolicyGate.vaultFactorRule(EffectivePolicy.Unreadable),
+        )
+    }
+
+    @Test
+    fun `the vault factor rule is any without a policy or a field, and else the field, with the policy's roots`() {
+        val any = EnterprisePolicyGate.VaultFactorPolicy(keyWithPin = false, roots = emptyList())
+        assertEquals(any, EnterprisePolicyGate.vaultFactorRule(EffectivePolicy.None))
+        assertEquals(any, EnterprisePolicyGate.vaultFactorRule(applied(PhonePolicy())))
+
+        val roots = listOf(TestCertificates.cert(TestCertificates.ROOT_CA_A_PEM))
+        fun rule(value: String?) = EnterprisePolicyGate.vaultFactorRule(
+            applied(PhonePolicy(vaultFactorRule = value, phoneVaultFactorRoots = roots)),
+        )
+        assertEquals(any.copy(roots = roots), rule(null))
+        assertEquals(any.copy(roots = roots), rule("any"))
+        // No policy file can carry this value yet, so the fields are set directly.
+        assertEquals(EnterprisePolicyGate.VaultFactorPolicy(keyWithPin = true, roots = roots), rule("key_with_pin"))
     }
 
     // --- the checks ---------------------------------------------------

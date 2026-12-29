@@ -19,15 +19,20 @@ import android.content.ContentResolver
 import android.net.Uri
 import io.mockk.every
 import io.mockk.mockk
+import io.mockk.mockkObject
+import org.json.JSONException
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.ByteArrayInputStream
+import java.io.File
 import java.io.IOException
 
 /**
@@ -129,6 +134,87 @@ class PrivateSignatureStoreTest {
     @Test
     fun `an unsigned URI reads as no signature`() {
         val uri = mockk<Uri>()
+        assertNull(XmpMetadataHelper.readSignatureFromUri(resolver(uri), uri, "video/mp4"))
+    }
+
+    // --- entries that are there but cannot be read ----------------------
+
+    private val storeDir get() = File(tempFolder.root, "media-signatures")
+
+    @Test
+    fun `a missing entry and a missing directory are no signature`() {
+        assertTrue(XmpMetadataHelper.privateStore!!.isEmpty())
+        assertNull(XmpMetadataHelper.privateStore!!.get(data().contentHash))
+
+        val absent = PrivateSignatureStore(File(tempFolder.root, "absent"))
+        assertTrue(absent.isEmpty())
+        assertNull(absent.get(data().contentHash))
+    }
+
+    @Test
+    fun `a damaged entry is a read error, also from the URI`() {
+        val uri = mockk<Uri>()
+        File(storeDir, "${data().contentHash}.json").writeText("{ damaged")
+
+        assertThrows(JSONException::class.java) { XmpMetadataHelper.privateStore!!.get(data().contentHash) }
+        assertThrows(JSONException::class.java) {
+            XmpMetadataHelper.readSignatureFromUri(resolver(uri), uri, "video/mp4")
+        }
+    }
+
+    @Test
+    fun `an entry that cannot be read is a read error`() {
+        assertTrue("a directory in the entry's place", File(storeDir, "${data().contentHash}.json").mkdir())
+
+        assertThrows(IOException::class.java) { XmpMetadataHelper.privateStore!!.get(data().contentHash) }
+    }
+
+    @Test
+    fun `a store directory that cannot be listed is a read error, also from the URI`() {
+        val uri = mockk<Uri>()
+        XmpMetadataHelper.privateStore = PrivateSignatureStore(tempFolder.newFile("no-directory"))
+
+        assertThrows(IOException::class.java) { XmpMetadataHelper.privateStore!!.isEmpty() }
+        assertThrows(IOException::class.java) { XmpMetadataHelper.privateStore!!.get(data().contentHash) }
+        assertThrows(IOException::class.java) {
+            XmpMetadataHelper.readSignatureFromUri(resolver(uri), uri, "video/mp4")
+        }
+    }
+
+    @Test
+    fun `media that cannot be opened is a read error with an empty store too`() {
+        val uri = mockk<Uri>()
+        val refused = mockk<ContentResolver> { every { openInputStream(uri) } throws SecurityException("refused") }
+        val noStream = mockk<ContentResolver> { every { openInputStream(uri) } returns null }
+
+        assertThrows(SecurityException::class.java) {
+            XmpMetadataHelper.readSignatureFromUri(refused, uri, "video/mp4")
+        }
+        assertThrows(IOException::class.java) { XmpMetadataHelper.readSignatureFromUri(noStream, uri, "video/mp4") }
+    }
+
+    @Test
+    fun `media that cannot be hashed for the store is a read error`() {
+        val uri = mockk<Uri>()
+        XmpMetadataHelper.privateStore!!.put(data().copy(contentHash = "0".repeat(64)))
+        // The first stream shows the head, the second one, for the hash, fails.
+        val resolver = mockk<ContentResolver> {
+            every { getType(uri) } returns "video/mp4"
+            every { openInputStream(uri) } returns ByteArrayInputStream(video) andThen null
+        }
+
+        assertThrows(IllegalArgumentException::class.java) {
+            XmpMetadataHelper.readSignatureFromUri(resolver, uri, "video/mp4")
+        }
+    }
+
+    @Test
+    fun `a JPEG the signer refuses as too large is not looked for in the store`() {
+        val uri = mockk<Uri>()
+        XmpMetadataHelper.privateStore!!.put(data())
+        mockkObject(AutoSignHash)
+        every { AutoSignHash.contentHashUri(any(), any(), any(), any()) } throws AutoSignHash.TooLargeException(1)
+
         assertNull(XmpMetadataHelper.readSignatureFromUri(resolver(uri), uri, "video/mp4"))
     }
 }

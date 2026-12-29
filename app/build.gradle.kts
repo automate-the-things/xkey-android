@@ -243,9 +243,6 @@ dependencies {
     // QR Code (ZXing)
     implementation(libs.zxing.core)
 
-    // ML Kit Barcode Scanning
-    implementation(libs.mlkit.barcode)
-
     // CameraX
     implementation(libs.camerax.core)
     implementation(libs.camerax.camera2)

@@ -20,7 +20,7 @@ sequenceDiagram
     actor Other as Other person
     participant OApp as Other's xKey
     participant CMA as ContactManagementActivity
-    participant Cam as QrCodeScannerHelper (CameraX + ML Kit)
+    participant Cam as QrCodeScannerHelper (CameraX + ZXing)
     participant DB as ContactDao
 
     Other->>OApp: Contacts, menu "Show My Public Key QR"

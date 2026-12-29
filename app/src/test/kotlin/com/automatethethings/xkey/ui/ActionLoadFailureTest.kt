@@ -198,6 +198,9 @@ class ActionLoadFailureTest : LoadFailureTestBase() {
         val controller = open(SettingsActivity::class.java)
         awaitText(controller, loadFailed)
         assertLoggedByClassName(controller)
+        // The switches store nothing until the whole screen has loaded.
+        val initializing = SettingsActivity::class.java.getDeclaredField("isInitializing").apply { isAccessible = true }
+        await("the settings have finished loading") { !initializing.getBoolean(controller.get()) }
 
         fun switch(label: Int) = views(controller.get().window.decorView).filterIsInstance<CompoundButton>()
             .single { it.text.toString() == text(label) }

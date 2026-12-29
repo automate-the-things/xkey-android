@@ -83,6 +83,16 @@ All paths are under `app/src/main/kotlin/com/automatethethings/xkey/`.
 Otherwise it logs and returns: nothing is asked, refused or recorded, unless
 the policy below requires onboarding, in which case the desktop is refused.
 
+The authority can change while the ceremony runs. So the ceremony reads the
+settings again at two points and asks whether an xkms server is configured
+(`xkmsServerConfigured`): before it issues the first certificate (step 6) and
+before it records the desktop (step 7). If one is configured, the ceremony ends
+with `XkmsServerConfiguredException`: neither the enrollment list nor the paired
+record gets an entry, and at the first point nothing has been issued. Settings
+that cannot be read end the ceremony too. Each of these is a failure of the ceremony: when the
+policy below requires onboarding, the desktop is refused, with a reason that
+names the configured server, and unpaired.
+
 ## Policy
 
 Three settings of `TrustedComputingSettingsData` are enforced while `enabled`
@@ -115,8 +125,8 @@ names the enrollee, so the requests are `remote.*`: the desktop is enrolled.
 | 3 | Credential activation: a random secret is wrapped to the endorsement key and bound to the IAK's Name with `TpmMakeCredential.make`, under the profile `TpmMakeCredential.ekProfile` takes from the EK certificate's key (RSA 2048 and ECC P-256: SHA-256, AES-128; RSA 3072 and ECC P-384: SHA-384, AES-256; ECC P-521: SHA-512, AES-256), with RSA-OAEP for an RSA EK and ECDH plus KDFe for an ECC EK; the desktop must return exactly that secret. | `remote.activateCredential` |
 | 4 | Quote: a fresh 32-byte random nonce, PCRs 0 to 7, in the PCR bank of the IAK's name algorithm. The quote must echo the nonce, carry every requested PCR, name the IAK as its signer and verify under the IAK (`TpmQuoteVerifier`; see [The signer's name](#the-signers-name)). | `remote.getAttestationQuote` |
 | 5 | The IDevID must be certified by the IAK: the certify structure in the CSR is checked with `TpmCertifyVerifier`. It must name the IAK as its signer, as in step 4, and the IDevID as the certified object. | none |
-| 6 | If the desktop is still paired on its session, issue the IAK certificate and the IDevID certificate with the IDevID profile. | none |
-| 7 | Hand both certificates and the CA bundle back. Then, if the desktop is still paired, record it with `enroll` (EK fingerprint and certificate, both issued certificates, the IAK's public area, the number of the pairing the ceremony ran in, the quote, its signature and PCR values) and update the paired device with `updateDeviceIDevID`: its IDevID certificate and, in the same write, the check of the quote (see [The recorded check](#the-recorded-check)). | `remote.storeEnrollmentCerts` |
+| 6 | If no xkms server is configured by now (see [The settings gate](#the-settings-gate)) and the desktop is still paired on its session, issue the IAK certificate and the IDevID certificate with the IDevID profile. | none |
+| 7 | Hand both certificates and the CA bundle back. Then, if there is still no xkms server configured and the desktop is still paired, record it with `enroll` (EK fingerprint and certificate, both issued certificates, the IAK's public area, the number of the pairing the ceremony ran in, the quote, its signature and PCR values) and update the paired device with `updateDeviceIDevID`: its IDevID certificate and, in the same write, the check of the quote (see [The recorded check](#the-recorded-check)). | `remote.storeEnrollmentCerts` |
 
 Activation (step 3) is what gives the EK certificate meaning: everything else
 in the package is public. The quote (step 4) shows the IAK signs this TPM's
@@ -409,8 +419,9 @@ Unit tests (JVM, `app/src/test`), run in CI:
 - `ble.TcgEnrollmentCeremonyTest`: the whole ceremony against `SoftwareTpm`,
   at least one refusal of every case except `UntrustedEndorsement` (see
   `ble.GattServerEndorsementVerifierTest`), desktop error answers and missing
-  replies, the step 7 cases, unpairing during the ceremony, a failed
-  ceremony with onboarding required, and an enrolled record, a refusal or an
+  replies, the step 7 cases, unpairing during the ceremony, an xkms server
+  configured before issuing and between issuing and recording, settings that
+  cannot be read, a failed ceremony with onboarding required, and an enrolled record, a refusal or an
   unpairing that cannot be written.
 - `settings.TrustedComputingPolicyTest`: what each policy setting refuses and
   allows, and that trusted computing off ignores them.
@@ -422,8 +433,9 @@ Unit tests (JVM, `app/src/test`), run in CI:
 - `ble.GattServerReconnectTest`: the BLE first-time pairing refusal and the
   refusal and unpairing of a desktop that cannot be onboarded.
 - `ble.GattServerTrustedComputingTest`: the gate on a first-time BLE
-  `pairing.confirm`, and a desktop that cannot be onboarded under a
-  requirement refused and unpaired.
+  `pairing.confirm`, a desktop that cannot be onboarded under a
+  requirement refused and unpaired, and nothing issued with an xkms server
+  selected before the ceremony or configured while it runs.
 - `transport.StreamPairingConfirmTest`: the gate in front of the TCP and USB
   pairing prompt; a desktop already paired is never put to it.
 - `protocol.KeyUseHandlerTest`: the request gate for `requireTrustedIDevID`
