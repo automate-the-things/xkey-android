@@ -456,10 +456,12 @@ public class TrustStoreRepository(
      * Get the raw DER-encoded certificate bytes by fingerprint.
      *
      * @param fingerprint The SHA-256 fingerprint of the certificate
-     * @return The DER-encoded certificate bytes, null if not found
+     * @return The DER-encoded certificate bytes, null if not found or if
+     *   [fingerprint] is not a fingerprint
      */
     public suspend fun getCertificateDER(fingerprint: String): ByteArray? =
         withContext(Dispatchers.IO) {
+            if (!FINGERPRINT.matches(fingerprint)) return@withContext null
             val certFile = getCertificateFile(fingerprint)
             if (certFile.exists()) {
                 certFile.readBytes()
@@ -476,12 +478,14 @@ public class TrustStoreRepository(
      * failure and leaves the certificate trusted.
      *
      * @param fingerprint The SHA-256 fingerprint of the certificate to delete
-     * @return true if deleted, false if not found or it could not be removed
+     * @return true if deleted, false if not found, if [fingerprint] is not a
+     *   fingerprint, or if it could not be removed
      */
     public suspend fun deleteCertificate(fingerprint: String): Boolean =
         withContext(Dispatchers.IO) { withStoreLock { deleteCertificateLocked(fingerprint) } }
 
     private fun deleteCertificateLocked(fingerprint: String): Boolean {
+        if (!FINGERPRINT.matches(fingerprint)) return false
         val certFile = getCertificateFile(fingerprint)
         val fileExisted = certFile.exists()
 
@@ -642,10 +646,12 @@ public class TrustStoreRepository(
      * does not take the whole store for missing.
      *
      * @param fingerprint The SHA-256 fingerprint to check
-     * @return true if the certificate is stored
+     * @return true if the certificate is stored, false also if [fingerprint]
+     *   is not a fingerprint
      */
     public suspend fun hasCertificate(fingerprint: String): Boolean =
         withContext(Dispatchers.IO) {
+            if (!FINGERPRINT.matches(fingerprint)) return@withContext false
             val metadata = try {
                 readStoredMetadata()
             } catch (e: IOException) {
@@ -827,7 +833,14 @@ public class TrustStoreRepository(
         return hash.joinToString("") { "%02x".format(it) }
     }
 
+    /**
+     * The file of the certificate with [fingerprint]. No path is made of a
+     * text that is not a fingerprint; the public functions answer before that.
+     *
+     * @throws IllegalArgumentException if [fingerprint] is not one; the text is not repeated
+     */
     private fun getCertificateFile(fingerprint: String): File {
+        require(FINGERPRINT.matches(fingerprint)) { "not a certificate fingerprint" }
         return File(trustStoreDir, "$fingerprint.der")
     }
 
