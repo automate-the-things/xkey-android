@@ -63,11 +63,11 @@ import com.automatethethings.xkey.storage.XKeyDatabase
 import com.automatethethings.xkey.storage.dao.KeySharingPolicyDao
 import com.automatethethings.xkey.storage.entity.KeyEntity
 import com.automatethethings.xkey.storage.entity.SharingPolicyType
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.security.KeyStoreException
 import java.security.SecureRandom
 import java.security.cert.X509Certificate
 import java.text.SimpleDateFormat
@@ -89,7 +89,8 @@ internal fun showsTeeIndicator(key: KeyEntity, heldInSoftware: Boolean): Boolean
  * Whether [key], made on the phone, is a software key such as an ML-DSA key
  * kept in app storage. Reads the key stores, so never on the main thread.
  * False when only the level of a Keystore key is unknown or no key is found;
- * true when a store cannot be read, as nothing then shows where the key is.
+ * true when a store cannot be read, as nothing then shows where the key is,
+ * whatever exception the store fails with.
  */
 internal fun KeystoreManager.isHeldInSoftware(key: KeyEntity): Boolean {
     // A passkey lives in the Keystore only; a general key may share its id.
@@ -98,7 +99,10 @@ internal fun KeystoreManager.isHeldInSoftware(key: KeyEntity): Boolean {
         generalKeySecurityLevel(key.keyId) == KeySecurityLevel.SOFTWARE
     } catch (e: KeyInfoUnavailableException) {
         false
-    } catch (e: KeyStoreException) {
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        logUnread("KeyDetailActivity", e)
         true
     }
 }
