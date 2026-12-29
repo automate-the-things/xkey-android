@@ -22,8 +22,10 @@ import com.automatethethings.xkey.testing.ReleaseMocks
 import java.io.File
 import java.io.IOException
 import java.security.KeyStore
+import java.security.KeyStoreSpi
 import java.security.Provider
 import java.security.Security
+import java.util.Collections
 import kotlinx.coroutines.test.runTest
 import org.json.JSONArray
 import org.json.JSONObject
@@ -796,11 +798,17 @@ class TrustStorePersistenceTest {
         assertEquals(listOf("damaged"), keptCopies())
     }
 
-    /** Runs [block] with an empty system certificate store, which a JVM does not have. */
-    private suspend fun withSystemStore(block: suspend () -> Unit) {
-        val provider = object : Provider("EmptySystemStore", 1.0,"empty AndroidCAStore") {
+    /** Runs [block] with a system certificate store of the [installed] certificates; a JVM has none. */
+    private suspend fun withSystemStore(vararg installed: String, block: suspend () -> Unit) {
+        val certificates = installed.associate { TestCertificates.fingerprint(it) to TestCertificates.cert(it) }
+        val store = mockk<KeyStoreSpi>(relaxed = true)
+        every { store.engineAliases() } answers { Collections.enumeration(certificates.keys) }
+        every { store.engineGetCertificate(any()) } answers { certificates[firstArg()] }
+        val provider = object : Provider("TestSystemStore", 1.0, "AndroidCAStore of a test") {
             init {
-                put("KeyStore.AndroidCAStore", "sun.security.pkcs12.PKCS12KeyStore")
+                putService(object : Service(this, "KeyStore", "AndroidCAStore", "TestSystemStore", null, null) {
+                    override fun newInstance(constructorParameter: Any?): Any = store
+                })
             }
         }
         Security.addProvider(provider)
@@ -838,6 +846,65 @@ class TrustStorePersistenceTest {
 
         assertTrue(metadataFile.isDirectory)
         assertTrue(File(storeDir, "$leafA.der").exists())
+    }
+
+    private fun repositoryFailingToWrite() =
+        TrustStoreRepository(context, caFetcher, fileWriter = { _, _ -> throw IOException("disk full") })
+
+    @Test
+    fun `a changed system status that cannot be saved is reported`() = runTest {
+        importLeaf(TestCertificates.LEAF_A_PEM)
+        repository.updateSystemInstalled(leafA, true)
+        val before = snapshot()
+
+        withSystemStore { assertIoFailure { repositoryFailingToWrite().refreshSystemInstallStatus() } }
+
+        assertEquals(before, snapshot())
+    }
+
+    @Test
+    fun `a changed system status that cannot be saved is reported also next to a file without a row`() = runTest {
+        importLeaf(TestCertificates.LEAF_A_PEM)
+        repository.updateSystemInstalled(leafA, true)
+        leaveFileBehind(TestCertificates.LEAF_B_PEM)
+        val before = snapshot()
+
+        withSystemStore { assertIoFailure { repositoryFailingToWrite().refreshSystemInstallStatus() } }
+
+        assertEquals(before, snapshot())
+    }
+
+    @Test
+    fun `a file without a row that cannot be listed does not fail the system status`() = runTest {
+        importLeaf(TestCertificates.LEAF_A_PEM)
+        leaveFileBehind(TestCertificates.LEAF_B_PEM)
+        val before = snapshot()
+
+        withSystemStore { repositoryFailingToWrite().refreshSystemInstallStatus() }
+        // Also when the system has that certificate, so that its new row would say so.
+        withSystemStore(TestCertificates.LEAF_B_PEM) {
+            repositoryFailingToWrite().refreshSystemInstallStatus()
+            assertEquals(before, snapshot())
+            repository.refreshSystemInstallStatus()
+        }
+
+        assertTrue(reloaded().getCertificate(leafB)!!.systemInstalled)
+        assertFalse(reloaded().getCertificate(leafA)!!.systemInstalled)
+    }
+
+    @Test
+    fun `a system status over damaged metadata that cannot be written is not reported`() = runTest {
+        importLeaf(TestCertificates.LEAF_A_PEM)
+        importLeaf(TestCertificates.LEAF_B_PEM)
+        repository.updateSystemInstalled(leafA, true)
+        // The row of leafA can still be read, and its status changes.
+        changeRow(1) { it.remove("fingerprint") }
+        val damaged = metadataFile.readText()
+
+        withSystemStore { repositoryFailingToWrite().refreshSystemInstallStatus() }
+
+        assertEquals(damaged, metadataFile.readText())
+        assertTrue(reloaded().getCertificate(leafA)!!.systemInstalled)
     }
 
     // -------------------------------------------------------------------------
