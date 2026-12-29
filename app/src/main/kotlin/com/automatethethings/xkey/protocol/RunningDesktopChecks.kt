@@ -69,7 +69,7 @@ internal class RunningDesktopChecks(private val scope: CoroutineScope) {
         val joined = synchronized(running) {
             val current = running[key]?.takeIf { it.pairing == pairing && it.canBeJoined }
                 // Started by the first wait below, outside the lock.
-                ?: Running(pairing, scope.async(start = CoroutineStart.LAZY) { check() }).also { running[key] = it }
+                ?: Running(pairing, scope.async(start = CoroutineStart.LAZY) { outcomeOf(check) }).also { running[key] = it }
             current.waiters++
             current
         }
