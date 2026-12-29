@@ -62,6 +62,7 @@ import com.automatethethings.xkey.protocol.Response as ProtocolResponse
 import com.automatethethings.xkey.protocol.RpcId
 import com.automatethethings.xkey.protocol.readGeneration
 import com.automatethethings.xkey.protocol.SessionBindingProvider
+import com.automatethethings.xkey.transport.MessageTooLargeException
 import com.automatethethings.xkey.transport.confirmAlreadyPaired
 import com.automatethethings.xkey.transport.phoneModelName
 import com.automatethethings.xkey.transport.refuseConfirmWhileSealed
@@ -1633,7 +1634,15 @@ class GattServer(
 
         try {
             try {
-                sendOnSession(session, device, response, revalidatePeer = false, check = reply::requireUnchanged)
+                try {
+                    sendOnSession(session, device, response, revalidatePeer = false, check = reply::requireUnchanged)
+                } catch (e: MessageTooLargeException) {
+                    // Nothing was encrypted, so the connection goes on: the
+                    // peer gets an error for its request at once.
+                    Log.w(TAG, "Response too large to send: ${e.message}")
+                    val error = oversizedReply(plaintext, response.size)
+                    sendOnSession(session, device, error, revalidatePeer = false, check = reply::requireUnchanged)
+                }
             } catch (e: SharePermissionRevokedException) {
                 // A key's sharing permission was revoked after the handler
                 // decided it: the reply is refused and the peer is told so,
@@ -1646,6 +1655,17 @@ class GattServer(
         } catch (e: java.io.IOException) {
             Log.w(TAG, "Response not sent: ${e.message}")
         }
+    }
+
+    /** The INTERNAL_ERROR reply to [request], sent in place of a reply of [size] bytes, too large for the link. */
+    private fun oversizedReply(request: ByteArray, size: Int): ByteArray {
+        val requestText = String(request, Charsets.UTF_8)
+        return ProtocolResponse.error(
+            RpcId.read(requestText) ?: RpcId.NULL,
+            ErrorCodes.INTERNAL_ERROR,
+            "Response of $size bytes does not fit one frame",
+            generation = readGeneration(requestText)
+        ).toJson()
     }
 
     /** The OPERATION_DENIED reply to [request], sent in place of a reply admission refused. */
@@ -2233,6 +2253,8 @@ class GattServer(
      * channel and [sendMutex] waits, just before the nonce is consumed;
      * whatever it throws refuses the send.
      *
+     * @throws MessageTooLargeException if the peer could not put [plaintext]
+     *   together; nothing is encrypted and the session goes on
      * @throws PeerNotPairedException if the session was revoked or its peer is no longer paired
      * @throws java.io.IOException if the session is gone, its connection is
      *   draining after a disconnect, or the frame could not be delivered
@@ -2247,6 +2269,7 @@ class GattServer(
     ) {
         val channel = openChannel(device)
             ?: throw java.io.IOException("No notification channel to ${device.address}")
+        channel.fragmenter.requireSendable(plaintext.size)
 
         sendMutex.withLock {
             currentCoroutineContext().ensureActive()

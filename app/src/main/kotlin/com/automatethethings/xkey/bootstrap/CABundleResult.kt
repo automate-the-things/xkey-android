@@ -27,12 +27,14 @@ import com.automatethethings.xkey.settings.BootstrapMethod
  * @property certificates List of individual DER-encoded certificate bytes.
  * @property method The bootstrap method that successfully retrieved the bundle.
  * @property fetchedAt Unix timestamp (milliseconds) when the bundle was fetched.
+ * @property malformed Number of certificates in the bundle that could not be read.
  */
 data class CABundleResult(
     val bundlePEM: ByteArray,
     val certificates: List<ByteArray>,
     val method: BootstrapMethod,
-    val fetchedAt: Long = System.currentTimeMillis()
+    val fetchedAt: Long = System.currentTimeMillis(),
+    val malformed: Int = 0
 ) {
     /**
      * Returns the number of certificates in the bundle.
@@ -57,6 +59,7 @@ data class CABundleResult(
         }
         if (method != other.method) return false
         if (fetchedAt != other.fetchedAt) return false
+        if (malformed != other.malformed) return false
 
         return true
     }
@@ -66,6 +69,7 @@ data class CABundleResult(
         result = 31 * result + certificates.fold(0) { acc, cert -> 31 * acc + cert.contentHashCode() }
         result = 31 * result + method.hashCode()
         result = 31 * result + fetchedAt.hashCode()
+        result = 31 * result + malformed
         return result
     }
 
