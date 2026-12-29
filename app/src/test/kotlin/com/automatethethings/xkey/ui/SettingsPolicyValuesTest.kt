@@ -136,20 +136,26 @@ class SettingsPolicyValuesTest {
             awaitLoad()
         } finally {
             runCatching { controller.pause().stop().destroy() }
-            auditHolder<AuditLogDao>("daoRef").set(null)
-            auditHolder<CoroutineScope>("scopeRef").set(null)
-            EnterprisePolicyStoreHolder.resetForTest()
-            FakeAndroidKeyStore.clear()
-            app.filesDir.resolve(EnterprisePolicyStore.FILE_NAME).delete()
             try {
+                // Before the clearing: the work of the screen still uses what that takes away.
                 ScreenWork.awaitEnd(activity)
+                clearSharedState()
                 storeUserValues(attestation = false, others = false)
             } finally {
-                EnterprisePolicyStoreHolder.resetForTest()
+                // Again: the wait may have failed, and storing opens the policy store anew.
+                clearSharedState()
                 XKeyDatabase.closeAndClear()
-                FakeAndroidKeyStore.clear()
             }
         }
+    }
+
+    /** Takes back what [setUp] and the tests put where a later test class would find it. */
+    private fun clearSharedState() {
+        auditHolder<AuditLogDao>("daoRef").set(null)
+        auditHolder<CoroutineScope>("scopeRef").set(null)
+        EnterprisePolicyStoreHolder.resetForTest()
+        FakeAndroidKeyStore.clear()
+        app.filesDir.resolve(EnterprisePolicyStore.FILE_NAME).delete()
     }
 
     @Test
