@@ -1,6 +1,6 @@
 # Password vault architecture
 
-> **Status: REFERENCE** · Scope: the phone's password store, its vault lock and its sync · Last verified: 2026-12-27
+> **Status: REFERENCE** · Scope: the phone's password store, its vault lock and its sync · Last verified: 2026-12-28
 > As-built description of the phone's password store, the vault lock in front of it, the phone's own vault key, and the store's sync with the desktop.
 
 ## Summary
@@ -103,9 +103,16 @@ listed root does not verify.
   `always`.
 - `webauthn`: the registration of a passkey, with a `packed` attestation signed
   by a certificate in `x5c`. The signed relying party and credential id must be
-  the passkey's. The key needs its PIN when the signed user verification flag is
-  set. Self-attestation and `none` do not verify. The registration shows what
+  the passkey's. The answer says that the key needs its PIN when the signed user
+  verification flag is set. Self-attestation and `none` do not verify. The registration shows what
   the key is, not that it is fresh: the challenge and the origin are not compared.
+  The passkey is recognized by its relying party and credential id; the public
+  key in the registration is not compared with one.
+
+  The flag shows that the user was verified when the passkey was made. It does
+  not show that every later use asks for the PIN: a security key holds to that
+  only for a credential made with `credProtect` level 3
+  (`userVerificationRequired`), and the level is not read here.
 
 Any other format does not verify.
 
@@ -375,6 +382,7 @@ the store open.
 | `StreamPairingSessionSealedTest` (`app/src/test/.../transport/`) | A confirmed desktop's key names the session's vault |
 | `VaultKeySealTest` (`app/src/test/.../password/`) | Sealing a key factor's secret, against the shared vectors in `app/src/test/resources/usb-vault/usb_vault_vectors.json` |
 | `KeyUseEvidenceTest` (`app/src/test/.../password/`) | The chain to a listed root, unknown formats, random, cut, changed and deeply nested evidence |
+| `KeyUseEvidenceInstrumentedTest` (`app/src/androidTest/.../password/`) | The chain to a listed root with Android's own certificate reader and path validator |
 | `PivKeyEvidenceTest` (`app/src/test/.../password/`) | Each PIN policy and an attestation of another key |
 | `WebAuthnKeyEvidenceTest` (`app/src/test/.../password/`) | A registration with each part changed: signed data, signature, ids, certificate, algorithm and document |
 | `VaultRecoveryCodeTest` (`app/src/test/.../password/`) | Size, alphabet, grouping and normal form of a recovery code |
