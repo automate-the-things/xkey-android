@@ -15,6 +15,7 @@
 package com.automatethethings.xkey.truststore
 
 import android.content.Context
+import android.util.Log
 import com.automatethethings.xkey.audit.AuditLogger
 import org.json.JSONArray
 import org.json.JSONException
@@ -625,11 +626,12 @@ public class TrustStoreRepository(
      * [rebuiltRows] without the files that cannot be read, or none when the
      * store cannot be listed. For callers that lose no row by it:
      * [readMetadataForWrite] over sound metadata, and [clearAllLocked], which
-     * reports both itself.
+     * reports both itself. The log says when the store cannot be listed.
      */
     private fun rebuiltRowsOrNone(rows: List<TrustedCA>): List<TrustedCA> = try {
         rebuiltRows(rows, ::readOrNull)
     } catch (e: IOException) {
+        Log.w(TAG, "The trust store cannot be listed: certificate files without a row stay unlisted")
         emptyList()
     }
 
@@ -971,6 +973,8 @@ public class TrustStoreRepository(
     }
 
     private companion object {
+        const val TAG = "TrustStoreRepository"
+
         const val FILE_NOT_DELETED = "could not delete the certificate file"
         const val METADATA_NOT_UPDATED = "could not update the trust store metadata"
         const val METADATA_ROW_LEFT = "certificate file removed, its metadata row left"

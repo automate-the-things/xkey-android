@@ -15,9 +15,11 @@
 package com.automatethethings.xkey.truststore
 
 import android.content.Context
+import android.util.Log
 import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
+import io.mockk.mockkStatic
 import com.automatethethings.xkey.testing.ReleaseMocks
 import java.io.File
 import java.io.IOException
@@ -838,9 +840,17 @@ class TrustStorePersistenceTest {
         val rowA = repository.getCertificate(leafA)!!
         val rowB = repository.getCertificate(leafB)!!
         val unlisted = repositoryFailingToList()
+        mockkStatic(Log::class)
+        val warnings = mutableListOf<String>()
+        every { Log.w(any(), capture(warnings)) } returns 0
 
         val rowC = importLeaf(TestCertificates.LEAF_C_PEM, "third", store = unlisted)!!
         assertEquals(listOf(rowA, rowB, rowC), reloaded().getAllCertificates())
+        // One warning for the write, with neither the path nor the text of the exception.
+        assertEquals(
+            listOf("The trust store cannot be listed: certificate files without a row stay unlisted"),
+            warnings
+        )
 
         unlisted.updateSystemInstalled(leafA, true)
         assertEquals(listOf(rowA.copy(systemInstalled = true), rowB, rowC), reloaded().getAllCertificates())
