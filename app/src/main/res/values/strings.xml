@@ -524,6 +524,7 @@
     <string name="cert_install_success">Certificate installed to system trust store</string>
     <string name="cert_install_failed">Certificate installation was cancelled or failed</string>
     <string name="cert_already_system">Already in system trust store</string>
+    <string name="cert_system_status_not_saved">Which certificates are installed in the system trust store could not be saved. The list may show an old status.</string>
     <string name="syncing_ca_certs">Syncing CA certificates…</string>
 
     <!-- Biometric Notification Channel -->
