@@ -507,9 +507,10 @@ Unit tests (JVM, `app/src/test`), run in CI:
 - `ble.GattServerDesktopCheckTest`: the check at an operation over a BLE
   session with a simulated desktop: when the desktop is asked and when not, each
   outcome, and an unpairing while the check waits.
-- `transport.StreamDesktopCheckTest`: the same over the session TCP and USB
-  share, with no answer in time, two connections that share one check, and the
-  end of the connection a check runs on.
+- `transport.StreamDesktopCheckTest`: the check at an operation over the kind of
+  session TCP and USB both use: when the desktop is asked and when not, each
+  outcome, no answer in time, two connections that share one check, and the end
+  of the connection a check runs on.
 - `settings.PairedDeviceDataTest`: the accepted age, and how the choice of a
   fresh check is stored.
 - `protocol.TcgEnrollmentWireContractTest`: the four requests and results and
