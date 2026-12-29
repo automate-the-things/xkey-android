@@ -22,8 +22,10 @@ import com.automatethethings.xkey.testing.ReleaseMocks
 import java.io.File
 import java.io.IOException
 import java.security.KeyStore
+import java.security.KeyStoreSpi
 import java.security.Provider
 import java.security.Security
+import java.util.Collections
 import kotlinx.coroutines.test.runTest
 import org.json.JSONArray
 import org.json.JSONObject
@@ -664,6 +666,18 @@ class TrustStorePersistenceTest {
         assertEquals("first", reloaded().getCertificate(leafA)!!.label)
     }
 
+    @Test
+    fun `a text that is not a fingerprint has no certificate file`() = runTest {
+        importLeaf(TestCertificates.LEAF_A_PEM)
+        // Each names a file that is there, one of them outside the store.
+        val names = listOf("../outside", leafA.uppercase(), leafA.dropLast(1), "${leafA}0", "./$leafA", "")
+        names.forEach { File(storeDir, "$it.der").writeText("a file") }
+
+        names.forEach { assertFalse(it, repository.hasCertificateFile(it)) }
+        assertTrue(repository.hasCertificateFile(leafA))
+        assertFalse(repository.hasCertificateFile(leafB))
+    }
+
     /** Runs [block] while a directory stands in for the file of [fingerprint], so that reading it fails. */
     private suspend fun whileUnreadable(fingerprint: String, block: suspend () -> Unit) {
         val file = File(storeDir, "$fingerprint.der")
@@ -796,11 +810,71 @@ class TrustStorePersistenceTest {
         assertEquals(listOf("damaged"), keptCopies())
     }
 
-    /** Runs [block] with an empty system certificate store, which a JVM does not have. */
-    private suspend fun withSystemStore(block: suspend () -> Unit) {
-        val provider = object : Provider("EmptySystemStore", 1.0,"empty AndroidCAStore") {
+    /** A repository over the same store, whose folder cannot be listed. */
+    private fun repositoryFailingToList(): TrustStoreRepository {
+        val unlistable = object : File(storeDir.path) {
+            override fun listFiles(): Array<File>? = null
+        }
+        val unlistableContext = mockk<Context>()
+        every { unlistableContext.getDir("trust_store", Context.MODE_PRIVATE) } returns unlistable
+        return TrustStoreRepository(unlistableContext, caFetcher)
+    }
+
+    @Test
+    fun `writes over sound metadata succeed and keep every row when the store cannot be listed`() = runTest {
+        importLeaf(TestCertificates.LEAF_A_PEM, "first")
+        importLeaf(TestCertificates.LEAF_B_PEM, "second")
+        leaveFileBehind(TestCertificates.LEAF_D_PEM)
+        val rowA = repository.getCertificate(leafA)!!
+        val rowB = repository.getCertificate(leafB)!!
+        val unlisted = repositoryFailingToList()
+
+        val rowC = importLeaf(TestCertificates.LEAF_C_PEM, "third", store = unlisted)!!
+        assertEquals(listOf(rowA, rowB, rowC), reloaded().getAllCertificates())
+
+        unlisted.updateSystemInstalled(leafA, true)
+        assertEquals(listOf(rowA.copy(systemInstalled = true), rowB, rowC), reloaded().getAllCertificates())
+
+        assertTrue(unlisted.deleteCertificate(leafB))
+        assertFalse(File(storeDir, "$leafB.der").exists())
+        withSystemStore { unlisted.refreshSystemInstallStatus() }
+        assertEquals(listOf(rowA, rowC), reloaded().getAllCertificates())
+
+        // The file without a row is listed by the next write that can see it.
+        repository.updateSystemInstalled(leafA, false)
+        assertEquals(setOf(leafA, leafC, TestCertificates.fingerprint(TestCertificates.LEAF_D_PEM)), listed())
+    }
+
+    @Test
+    fun `writes over damaged metadata fail and change nothing when the store cannot be listed`() = runTest {
+        importLeaf(TestCertificates.LEAF_A_PEM)
+        importLeaf(TestCertificates.LEAF_B_PEM)
+        changeRow(1) { it.remove("fingerprint") }
+        val damaged = metadataFile.readText()
+        val files = snapshot()
+        val unlisted = repositoryFailingToList()
+
+        assertIoFailure { importLeaf(TestCertificates.LEAF_C_PEM, store = unlisted) }
+        assertIoFailure { unlisted.updateSystemInstalled(leafA, true) }
+        assertFalse(unlisted.deleteCertificate(leafA))
+
+        // Only the copy of the damaged metadata was added.
+        assertEquals(listOf(damaged), keptCopies())
+        assertEquals(files, snapshot().filterKeys { it in files })
+        assertFalse(File(storeDir, "$leafC.der").exists())
+    }
+
+    /** Runs [block] with a system certificate store of the [installed] certificates; a JVM has none. */
+    private suspend fun withSystemStore(vararg installed: String, block: suspend () -> Unit) {
+        val certificates = installed.associate { TestCertificates.fingerprint(it) to TestCertificates.cert(it) }
+        val store = mockk<KeyStoreSpi>(relaxed = true)
+        every { store.engineAliases() } answers { Collections.enumeration(certificates.keys) }
+        every { store.engineGetCertificate(any()) } answers { certificates[firstArg()] }
+        val provider = object : Provider("TestSystemStore", 1.0, "AndroidCAStore of a test") {
             init {
-                put("KeyStore.AndroidCAStore", "sun.security.pkcs12.PKCS12KeyStore")
+                putService(object : Service(this, "KeyStore", "AndroidCAStore", "TestSystemStore", null, null) {
+                    override fun newInstance(constructorParameter: Any?): Any = store
+                })
             }
         }
         Security.addProvider(provider)
@@ -838,6 +912,65 @@ class TrustStorePersistenceTest {
 
         assertTrue(metadataFile.isDirectory)
         assertTrue(File(storeDir, "$leafA.der").exists())
+    }
+
+    private fun repositoryFailingToWrite() =
+        TrustStoreRepository(context, caFetcher, fileWriter = { _, _ -> throw IOException("disk full") })
+
+    @Test
+    fun `a changed system status that cannot be saved is reported`() = runTest {
+        importLeaf(TestCertificates.LEAF_A_PEM)
+        repository.updateSystemInstalled(leafA, true)
+        val before = snapshot()
+
+        withSystemStore { assertIoFailure { repositoryFailingToWrite().refreshSystemInstallStatus() } }
+
+        assertEquals(before, snapshot())
+    }
+
+    @Test
+    fun `a changed system status that cannot be saved is reported also next to a file without a row`() = runTest {
+        importLeaf(TestCertificates.LEAF_A_PEM)
+        repository.updateSystemInstalled(leafA, true)
+        leaveFileBehind(TestCertificates.LEAF_B_PEM)
+        val before = snapshot()
+
+        withSystemStore { assertIoFailure { repositoryFailingToWrite().refreshSystemInstallStatus() } }
+
+        assertEquals(before, snapshot())
+    }
+
+    @Test
+    fun `a file without a row that cannot be listed does not fail the system status`() = runTest {
+        importLeaf(TestCertificates.LEAF_A_PEM)
+        leaveFileBehind(TestCertificates.LEAF_B_PEM)
+        val before = snapshot()
+
+        withSystemStore { repositoryFailingToWrite().refreshSystemInstallStatus() }
+        // Also when the system has that certificate, so that its new row would say so.
+        withSystemStore(TestCertificates.LEAF_B_PEM) {
+            repositoryFailingToWrite().refreshSystemInstallStatus()
+            assertEquals(before, snapshot())
+            repository.refreshSystemInstallStatus()
+        }
+
+        assertTrue(reloaded().getCertificate(leafB)!!.systemInstalled)
+        assertFalse(reloaded().getCertificate(leafA)!!.systemInstalled)
+    }
+
+    @Test
+    fun `a system status over damaged metadata that cannot be written is not reported`() = runTest {
+        importLeaf(TestCertificates.LEAF_A_PEM)
+        importLeaf(TestCertificates.LEAF_B_PEM)
+        repository.updateSystemInstalled(leafA, true)
+        // The row of leafA can still be read, and its status changes.
+        changeRow(1) { it.remove("fingerprint") }
+        val damaged = metadataFile.readText()
+
+        withSystemStore { repositoryFailingToWrite().refreshSystemInstallStatus() }
+
+        assertEquals(damaged, metadataFile.readText())
+        assertTrue(reloaded().getCertificate(leafA)!!.systemInstalled)
     }
 
     // -------------------------------------------------------------------------

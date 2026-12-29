@@ -163,7 +163,7 @@ class TrustStoreActivity : AppCompatActivity() {
     private val systemCertInstallLauncher: ActivityResultLauncher<Intent> =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { _ ->
             lifecycleScope.launch {
-                trustStoreRepository.refreshSystemInstallStatus()
+                refreshInstallStatus()
                 loadCertificates()
             }
         }
@@ -866,7 +866,30 @@ class TrustStoreActivity : AppCompatActivity() {
         } catch (_: Exception) {
             // AndroidCA certs not available yet
         }
-        trustStoreRepository.refreshSystemInstallStatus()
+        refreshInstallStatus()
+    }
+
+    /** The newest message of [refreshInstallStatus]. */
+    private var statusNotSaved: Snackbar? = null
+
+    /**
+     * Refreshes the system install status. A status that cannot be saved is
+     * told to the user and does not keep the certificates from being listed.
+     *
+     * The list is loaded again after most actions, so the message is not
+     * repeated while it is still there, and it does not replace the result of
+     * an action that waits for its turn. The next load tells it again.
+     */
+    private suspend fun refreshInstallStatus() {
+        try {
+            trustStoreRepository.refreshSystemInstallStatus()
+        } catch (e: IOException) {
+            Log.w("TrustStoreActivity", "System install status not saved: ${e.javaClass.simpleName}")
+            val otherWaits = messages.held?.let { it.isShownOrQueued && !it.isShown } == true
+            if (otherWaits || statusNotSaved?.isShownOrQueued == true) return
+            statusNotSaved = Snackbar.make(rootLayout, R.string.cert_system_status_not_saved, Snackbar.LENGTH_LONG)
+                .also { messages.show(it) }
+        }
     }
 
     /**
