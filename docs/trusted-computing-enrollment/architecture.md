@@ -55,7 +55,9 @@ All paths are under `app/src/main/kotlin/com/automatethethings/xkey/`.
   and `getCABundle` for the chain.
 - `truststore/IDevIDVerifier.kt`: checks the EK certificate against the trust
   store's TPM vendor roots (see
-  [trust-store-bootstrap](../trust-store-bootstrap/architecture.md)).
+  [trust-store-bootstrap](../trust-store-bootstrap/architecture.md)). A stored
+  certificate counts only when it is a CA that may sign certificates and is
+  valid at the time of the check.
 - `crypto/TcgCsrIDevID.kt`, `crypto/TpmMakeCredential.kt`,
   `crypto/TpmAttest.kt` (`TpmQuoteVerifier`, `TpmCertifyVerifier`),
   `crypto/TpmPublicArea.kt`: the TPM2 structures and checks.

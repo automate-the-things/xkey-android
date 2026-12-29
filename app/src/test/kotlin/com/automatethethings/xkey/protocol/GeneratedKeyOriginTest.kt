@@ -25,6 +25,7 @@ import com.automatethethings.xkey.ble.NoiseSession
 import com.automatethethings.xkey.ble.NoiseTestKeyStore
 import com.automatethethings.xkey.crypto.KeySecurityLevel
 import com.automatethethings.xkey.crypto.KeystoreManager
+import com.automatethethings.xkey.crypto.SoftwareKeyStore
 import com.automatethethings.xkey.remote.BidirectionalMessageRouter
 import com.automatethethings.xkey.settings.BiometricAuthMode
 import com.automatethethings.xkey.settings.BiometricSettingsData
@@ -45,9 +46,12 @@ import com.automatethethings.xkey.transport.StreamPairingSession
 import com.automatethethings.xkey.usb.UsbAccessoryServer
 import io.mockk.coEvery
 import io.mockk.every
+import io.mockk.just
 import io.mockk.mockk
+import io.mockk.mockkConstructor
 import io.mockk.mockkObject
 import io.mockk.mockkStatic
+import io.mockk.runs
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
@@ -139,6 +143,12 @@ class GeneratedKeyOriginTest {
         mockkStatic(KeyStore::class)
         every { KeyStore.getInstance("AndroidKeyStore") } returns mockk(relaxed = true)
 
+        // An exportable key is held here, not in the Keystore.
+        mockkConstructor(SoftwareKeyStore::class)
+        every { anyConstructed<SoftwareKeyStore>().get(any()) } returns null
+        every { anyConstructed<SoftwareKeyStore>().contains(any()) } returns false
+        every { anyConstructed<SoftwareKeyStore>().put(any()) } just runs
+
         val keystore = mockk<KeystoreManager>(relaxed = true)
         coEvery { keystore.generateKeyForAlgorithm(any(), any(), any(), any(), any()) } returns EC_SPKI
         every { keystore.generateMlDsaKey(any(), any(), any(), any(), any()) } returns ByteArray(32) { 7 }
@@ -198,6 +208,22 @@ class GeneratedKeyOriginTest {
         assertStored("ML-DSA-65", "remote_ble", DEFAULT)
 
     @Test
+    fun `an exportable AES key made over USB is stored as remote_usb`() =
+        assertStored("AES-256", "remote_usb", USB, exportable = true)
+
+    @Test
+    fun `an exportable HMAC key made over USB is stored as remote_usb`() =
+        assertStored("HMAC-SHA256", "remote_usb", USB, exportable = true)
+
+    @Test
+    fun `an exportable AES key made on a default session is stored as remote_ble`() =
+        assertStored("AES-256", "remote_ble", DEFAULT, exportable = true)
+
+    @Test
+    fun `an exportable HMAC key made on a default session is stored as remote_ble`() =
+        assertStored("HMAC-SHA256", "remote_ble", DEFAULT, exportable = true)
+
+    @Test
     fun `a key made by a request with no session is stored as remote_ble`() =
         assertStored("ES256", "remote_ble", EmptyCoroutineContext)
 
@@ -235,12 +261,17 @@ class GeneratedKeyOriginTest {
         assertStoredThrough(pairingSessionOf(server), repo, "remote_ble")
     }
 
-    private fun assertStored(algorithm: String, source: String, session: CoroutineContext) = runTest {
+    private fun assertStored(
+        algorithm: String,
+        source: String,
+        session: CoroutineContext,
+        exportable: Boolean = false
+    ) = runTest {
         val request = JSONObject()
             .put("jsonrpc", "2.0")
             .put("id", 1)
             .put("method", MethodNames.LOCAL_GENERATE_KEY)
-            .put("params", params(algorithm))
+            .put("params", params(algorithm).put("exportable", exportable))
         assertMade(withContext(session) { JSONObject(String(handler.handleRawRequest(request.toString().toByteArray()))) })
         assertEquals(source, sources[KEY_ID])
     }

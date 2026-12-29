@@ -119,6 +119,15 @@ import com.automatethethings.xkey.settings.PinSettingsRepository
 import com.automatethethings.xkey.ui.KeySharingPeers
 import com.automatethethings.xkey.ui.SharingPolicyType as SheetPolicy
 
+/** The whole message a peer gets for an unexpected exception; the exception itself goes to the log only. */
+internal const val INTERNAL_ERROR_TEXT = "Internal error"
+
+/** The answer to a write of a key id whose earlier delete still owes key material. */
+private const val DELETION_PENDING_TEXT = "An earlier delete of this key is not finished; try again"
+
+/** The answer to a delete refused under the key's lock because the id names an internal key. */
+private const val INTERNAL_KEY_TEXT = "This key is not a user key; not deleted"
+
 /**
  * Interface for sending messages to the connected laptop.
  */
@@ -777,7 +786,7 @@ class RequestHandler private constructor(
         } catch (e: Exception) {
             Log.e(TAG, "Unexpected error", e)
             Response.error(
-                RpcId.read(json) ?: RpcId.NULL, ErrorCodes.INTERNAL_ERROR, "Internal error: ${e.message}", generation = readGeneration(json)
+                RpcId.read(json) ?: RpcId.NULL, ErrorCodes.INTERNAL_ERROR, INTERNAL_ERROR_TEXT, generation = readGeneration(json)
             ).toJson()
         }
     }
@@ -930,6 +939,15 @@ class RequestHandler private constructor(
         } catch (e: KeyPolicyStore.KeyDeletedException) {
             Log.w(TAG, "Deleted key refused: ${e.message}")
             Response.error(request.id, ErrorCodes.KEY_NOT_FOUND, e.message ?: "Key was deleted")
+        } catch (e: KeyPolicyStore.DeletionPendingException) {
+            // A known refusal, not an unexpected failure: the peer is told it can try again.
+            Log.w(TAG, "Refused while an earlier delete is not finished: ${e.message}")
+            Response.error(request.id, ErrorCodes.INTERNAL_ERROR, DELETION_PENDING_TEXT)
+        } catch (e: com.automatethethings.xkey.storage.InternalKeyException) {
+            // The delete's recheck under the key's lock, when the id came to
+            // name an internal key after the handler's own check passed.
+            Log.w(TAG, "Internal key delete refused: ${e.message}")
+            Response.error(request.id, ErrorCodes.OPERATION_DENIED, INTERNAL_KEY_TEXT)
         } catch (e: ProtocolException) {
             Log.e(TAG, "Handler error: ${e.message}")
             Response.error(request.id, e.errorCode, e.message ?: "Handler error")
@@ -1002,7 +1020,7 @@ class RequestHandler private constructor(
             Response.error(request.id, ErrorCodes.OPERATION_DENIED, "Key store unavailable: cannot read whether the key exists")
         } catch (e: Exception) {
             Log.e(TAG, "Unexpected handler error", e)
-            Response.error(request.id, ErrorCodes.INTERNAL_ERROR, "Internal error: ${e.message}")
+            Response.error(request.id, ErrorCodes.INTERNAL_ERROR, INTERNAL_ERROR_TEXT)
         }
 
         // A refusal is audited from the response, so one a handler returns
@@ -2551,7 +2569,7 @@ class RequestHandler private constructor(
                 } else {
                     SharingPolicyType.PRIVATE
                 },
-                source = "local"
+                source = requestKeySource()
             )
         ) },
             audit = { auditKeyCreated(genParams, algorithmName, strongBox = false) }
@@ -6323,6 +6341,9 @@ class RequestHandler private constructor(
             throw e
         } catch (e: com.automatethethings.xkey.crypto.KeyPresenceUnreadableException) {
             // The dispatcher's one mapping: a refusal, never an internal error (#255 verify r2y).
+            throw e
+        } catch (e: KeyPolicyStore.DeletionPendingException) {
+            // The dispatcher's one answer to an unfinished delete.
             throw e
         } catch (e: ProtocolException) {
             Response.error(request.id, e.errorCode, e.message ?: "Invalid wrapped_key")

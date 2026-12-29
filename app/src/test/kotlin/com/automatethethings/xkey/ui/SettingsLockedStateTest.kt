@@ -29,6 +29,7 @@ import com.automatethethings.xkey.policy.PolicyPayload
 import com.automatethethings.xkey.settings.forcesAttestation
 import com.automatethethings.xkey.storage.XKeyDatabase
 import com.automatethethings.xkey.testing.MainLooperWait
+import com.automatethethings.xkey.testing.ScreenWork
 import com.google.android.material.materialswitch.MaterialSwitch
 import java.time.Instant
 import org.junit.After
@@ -73,9 +74,13 @@ class SettingsLockedStateTest {
 
     @After
     fun tearDown() {
-        controller?.let { runCatching { it.pause().stop().destroy() } }
-        XKeyDatabase.closeAndClear()
-        FakeAndroidKeyStore.clear()
+        try {
+            controller?.let { runCatching { it.pause().stop().destroy() } }
+            controller?.let { ScreenWork.awaitEnd(it.get()) }
+        } finally {
+            XKeyDatabase.closeAndClear()
+            FakeAndroidKeyStore.clear()
+        }
     }
 
     // --- which controls a policy locks -------------------------------
