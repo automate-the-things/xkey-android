@@ -1449,7 +1449,7 @@ class DeviceDetailActivity : AppCompatActivity() {
         dialog
             .setPositiveButton(android.R.string.ok, null)
             .setOnDismissListener { finish() }
-            .show()
+            .showCounted()
     }
 
     /** The stored refusals; a failed read is logged, and is the caller's to show. */
@@ -1750,7 +1750,7 @@ class DeviceDetailActivity : AppCompatActivity() {
             .setNeutralButton(getString(R.string.device_reattest_wait)) { _, _ ->
                 waitForConnectionAndAttest(service)
             }
-            .show()
+            .showCounted()
     }
 
     /**
@@ -1761,7 +1761,7 @@ class DeviceDetailActivity : AppCompatActivity() {
             .setTitle(getString(R.string.device_reattest_title))
             .setMessage(getString(R.string.device_reattest_service_unavailable))
             .setPositiveButton(getString(R.string.button_ok), null)
-            .show()
+            .showCounted()
     }
 
     /**
@@ -1825,7 +1825,7 @@ class DeviceDetailActivity : AppCompatActivity() {
                 ).show()
             }
             .setNegativeButton(getString(R.string.button_cancel), null)
-            .show()
+            .showCounted()
     }
 
     // -------------------------------------------------------------------------

@@ -82,7 +82,7 @@ internal suspend fun awaitHostedAnswer(
             .setOnCancelListener { settle(false) }
 
         host.lifecycle.addObserver(observer)
-        dialog = builder.show()
+        dialog = builder.showCounted()
         continuation.invokeOnCancellation { host.runOnUiThread { settle(false) } }
     }
 }

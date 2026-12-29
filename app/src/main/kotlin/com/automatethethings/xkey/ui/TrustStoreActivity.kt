@@ -1137,7 +1137,7 @@ class TrustStoreActivity : AppCompatActivity() {
                 }
             }
             .setNegativeButton(android.R.string.cancel, null)
-            .show()
+            .showCounted()
     }
 
     /**
@@ -1190,7 +1190,7 @@ class TrustStoreActivity : AppCompatActivity() {
                 }
             }
             .setNegativeButton(android.R.string.cancel, null)
-            .show()
+            .showCounted()
     }
 
     /**
@@ -1581,7 +1581,7 @@ class TrustStoreActivity : AppCompatActivity() {
         content.addView(deleteButton)
 
         bottomSheet.setContentView(NestedScrollView(this).apply { addView(content) })
-        bottomSheet.show()
+        CountedDialogs.show(bottomSheet)
     }
 
     /**
@@ -1663,7 +1663,7 @@ class TrustStoreActivity : AppCompatActivity() {
                 }
             }
             .setNegativeButton(android.R.string.cancel, null)
-            .show()
+            .showCounted()
     }
 
     /**
@@ -1696,7 +1696,7 @@ class TrustStoreActivity : AppCompatActivity() {
                 }
             }
             .setNegativeButton(android.R.string.cancel, null)
-            .show()
+            .showCounted()
     }
 
     /**
