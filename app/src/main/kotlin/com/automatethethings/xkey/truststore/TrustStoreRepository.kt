@@ -361,17 +361,18 @@ public class TrustStoreRepository(
      *
      * Over sound metadata, a certificate file that no row names was left by an
      * import that failed and could not remove it again: it gets a row too, so
-     * that it can be seen and deleted. One that cannot be read waits for a
-     * later write, since the rows that are there lose nothing by it.
+     * that it can be seen and deleted. One that cannot be read, or all of them
+     * when the store cannot be listed, wait for a later write, since the rows
+     * that are there lose nothing by it.
      *
-     * @throws IOException if the metadata or the store cannot be read, the
-     *   bytes cannot be kept, or a certificate file cannot be read while the
-     *   metadata is damaged; the caller must then change nothing
+     * @throws IOException if the metadata cannot be read, or if it is damaged
+     *   and its bytes cannot be kept, the store cannot be listed or a
+     *   certificate file cannot be read; the caller must then change nothing
      */
     private fun readMetadataForWrite(): MetadataForWrite {
         val stored = readStoredMetadata()
         if (!stored.damaged) {
-            return MetadataForWrite(stored.rows + rebuiltRows(stored.rows, ::readOrNull), stored)
+            return MetadataForWrite(stored.rows + rebuiltRowsOrNone(stored.rows), stored)
         }
         keepDamagedMetadata()
         return MetadataForWrite(stored.rows + rebuiltRows(stored.rows), stored)
@@ -619,7 +620,9 @@ public class TrustStoreRepository(
 
     /**
      * [rebuiltRows] without the files that cannot be read, or none when the
-     * store cannot be listed. [clearAllLocked] reports both itself.
+     * store cannot be listed. For callers that lose no row by it:
+     * [readMetadataForWrite] over sound metadata, and [clearAllLocked], which
+     * reports both itself.
      */
     private fun rebuiltRowsOrNone(rows: List<TrustedCA>): List<TrustedCA> = try {
         rebuiltRows(rows, ::readOrNull)
