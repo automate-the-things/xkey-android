@@ -126,15 +126,18 @@ class PinLockedException(val lockoutStatus: LockoutStatus) :
  * the record of its derivation ([PasswordKeyParams]). A hash without a record
  * is version 1 with its stored salt, and gets its record at the next correct
  * entry. A PIN whose record this app does not know is refused with an
- * [UnknownDerivationException], and no attempt is counted.
+ * [UnknownDerivationException], and no attempt is counted. The same holds for
+ * a version 2 PIN whose PBKDF2 the platform cannot compute
+ * ([ApprovedDerivationException]): no PIN was compared, so none was wrong.
  *
  * Every operation that mutates PIN state is serialized process-wide so that
  * concurrent attempts cannot interleave their read-modify-write of the
  * lockout counters (see [pinStateMutex]).
  *
- * Every Argon2id derivation (hash or verify) runs on [Dispatchers.Default]:
- * it waits on the process-wide derivation lock in [PinHasher.derive], which a
- * vault unlock may hold, so a caller on the main thread never blocks there.
+ * Every derivation (hash or verify), with either algorithm, runs on
+ * [Dispatchers.Default]. PBKDF2 takes long, and Argon2id waits on the
+ * process-wide derivation lock in [PinHasher.derive], which a vault unlock may
+ * hold, so a caller on the main thread never blocks there.
  *
  * A verification, once its derivation starts, cannot be cancelled by its
  * caller: the comparison and its attempt accounting (failure count, audit
@@ -212,7 +215,7 @@ class PinManager(
 
         PinHasher.validatePinLength(newSOPIN)
         val derivation = PasswordKeyParams.create()
-        val hash = withContext(Dispatchers.Default) { PinHasher.hashPin(newSOPIN, derivation.salt) }
+        val hash = withContext(Dispatchers.Default) { PinHasher.hashPinWith(derivation, newSOPIN) }
 
         val wasAlreadySet = settings.soPinSet
         pinSettingsRepository.updateSettings(
@@ -295,7 +298,7 @@ class PinManager(
 
         PinHasher.validatePinLength(newUserPIN)
         val derivation = PasswordKeyParams.create()
-        val hash = withContext(Dispatchers.Default) { PinHasher.hashPin(newUserPIN, derivation.salt) }
+        val hash = withContext(Dispatchers.Default) { PinHasher.hashPinWith(derivation, newUserPIN) }
 
         // Re-read settings after SO PIN verification (it may have updated attempt counters)
         val currentSettings = pinSettingsRepository.getSettings()
@@ -332,7 +335,7 @@ class PinManager(
 
         PinHasher.validatePinLength(newUserPIN)
         val derivation = PasswordKeyParams.create()
-        val hash = withContext(Dispatchers.Default) { PinHasher.hashPin(newUserPIN, derivation.salt) }
+        val hash = withContext(Dispatchers.Default) { PinHasher.hashPinWith(derivation, newUserPIN) }
 
         // Re-read settings after User PIN verification (it may have updated attempt counters)
         val currentSettings = pinSettingsRepository.getSettings()
@@ -546,8 +549,9 @@ class PinManager(
         derivation: PasswordKeyParams,
         expectedHash: ByteArray
     ): Boolean {
-        // Step 3: Hash and compare, off the caller's thread (see the class doc)
-        val isValid = withContext(Dispatchers.Default) { PinHasher.verifyPin(pin, derivation.salt, expectedHash) }
+        // Step 3: Hash and compare as the record says, off the caller's thread (see the class doc).
+        // A derivation that is refused leaves here, before anything is counted or written.
+        val isValid = withContext(Dispatchers.Default) { PinHasher.verifyPinWith(derivation, pin, expectedHash) }
 
         if (isValid) {
             // Step 5: Reset failed attempts on success
