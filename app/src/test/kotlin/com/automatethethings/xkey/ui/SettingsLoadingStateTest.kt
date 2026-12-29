@@ -27,6 +27,7 @@ import com.automatethethings.xkey.policy.PhonePolicy
 import com.automatethethings.xkey.policy.PolicyPayload
 import com.automatethethings.xkey.storage.XKeyDatabase
 import com.automatethethings.xkey.testing.MainLooperWait
+import com.automatethethings.xkey.testing.ScreenWork
 import java.time.Instant
 import org.junit.After
 import org.junit.Assert.assertFalse
@@ -77,8 +78,12 @@ class SettingsLoadingStateTest {
             awaitLoad()
         } finally {
             runCatching { controller.pause().stop().destroy() }
-            XKeyDatabase.closeAndClear()
-            forgetPolicy()
+            try {
+                ScreenWork.awaitEnd(activity)
+            } finally {
+                XKeyDatabase.closeAndClear()
+                forgetPolicy()
+            }
         }
     }
 
