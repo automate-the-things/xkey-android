@@ -52,6 +52,7 @@ import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import com.automatethethings.xkey.protocol.AttestationHelper
 import com.automatethethings.xkey.protocol.ErrorCodes
+import com.automatethethings.xkey.protocol.INTERNAL_ERROR_TEXT
 import com.automatethethings.xkey.protocol.MalformedResultException
 import com.automatethethings.xkey.protocol.MethodNames
 import com.automatethethings.xkey.protocol.ProtocolException
@@ -1613,7 +1614,7 @@ class GattServer(
                 requestHandler.createErrorResponse(
                     id = RpcId.read(text) ?: RpcId.NULL,
                     code = -32603,
-                    message = "Internal error: ${e.message}",
+                    message = INTERNAL_ERROR_TEXT,
                     generation = readGeneration(text)
                 )
             } catch (e2: Exception) {

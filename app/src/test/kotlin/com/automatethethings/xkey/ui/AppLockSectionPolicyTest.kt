@@ -5,7 +5,6 @@ import android.content.Context
 import android.view.View
 import android.view.ViewGroup
 import android.widget.TextView
-import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import com.automatethethings.xkey.R
 import com.automatethethings.xkey.enterprise.ApplyResult
@@ -16,6 +15,7 @@ import com.automatethethings.xkey.enterprise.PolicyTestSigner
 import com.automatethethings.xkey.settings.AppLockSettingsRepository
 import com.automatethethings.xkey.storage.XKeyDatabase
 import com.automatethethings.xkey.testing.MainLooperWait
+import com.automatethethings.xkey.testing.ScreenWork
 import com.google.android.material.materialswitch.MaterialSwitch
 import java.time.Clock
 import java.time.Instant
@@ -115,7 +115,7 @@ class AppLockSectionPolicyTest {
 
     /** Runs [check] on the screen once its App lock section shows the stored values. */
     private fun onSettings(check: (SettingsActivity) -> Unit) {
-        ActivityScenario.launch(SettingsActivity::class.java).use { scenario ->
+        ScreenWork.onScreen<SettingsActivity> { scenario ->
             scenario.onActivity { activity ->
                 val hours = context.resources.getQuantityString(R.plurals.app_seal_timeout_hours, 3, 3)
                 MainLooperWait.until("the app lock settings never loaded") { hours in shownTexts(activity) }

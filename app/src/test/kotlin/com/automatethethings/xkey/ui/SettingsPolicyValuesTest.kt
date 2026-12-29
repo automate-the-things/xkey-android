@@ -39,6 +39,7 @@ import com.automatethethings.xkey.settings.TrustedComputingSettingsRepository
 import com.automatethethings.xkey.storage.XKeyDatabase
 import com.automatethethings.xkey.testing.MainLooperWait
 import com.automatethethings.xkey.testing.ReleaseMocks
+import com.automatethethings.xkey.testing.ScreenWork
 import com.automatethethings.xkey.usb.UsbHsmSettingsRepository
 import com.google.android.material.materialswitch.MaterialSwitch
 import io.mockk.coEvery
@@ -141,6 +142,7 @@ class SettingsPolicyValuesTest {
             FakeAndroidKeyStore.clear()
             app.filesDir.resolve(EnterprisePolicyStore.FILE_NAME).delete()
             try {
+                ScreenWork.awaitEnd(activity)
                 storeUserValues(attestation = false, others = false)
             } finally {
                 EnterprisePolicyStoreHolder.resetForTest()

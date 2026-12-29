@@ -290,7 +290,7 @@ class GattServerGenerationEchoTest {
 
             assertEquals(generation, rawGeneration(answer))
             assertInternalError(answer, id = 32)
-            assertEquals("Internal error: boom", errorMessage(answer))
+            assertEquals("Internal error", errorMessage(answer))
         }
     }
 
@@ -347,7 +347,7 @@ class GattServerGenerationEchoTest {
     private fun assertInternalError(answer: String, id: Int?) {
         assertEquals(id ?: JSONObject.NULL, JSONObject(answer).get("id"))
         assertEquals(ErrorCodes.INTERNAL_ERROR, errorCode(answer))
-        assertTrue("message of $answer", errorMessage(answer).startsWith("Internal error: "))
+        assertEquals("message of $answer", "Internal error", errorMessage(answer))
     }
 
     private fun errorMessage(answer: String): String =
