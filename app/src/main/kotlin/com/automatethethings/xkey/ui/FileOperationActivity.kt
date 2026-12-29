@@ -513,7 +513,7 @@ class FileOperationActivity : AppCompatActivity() {
         }
         cardContent.addView(keySelectorLabel)
 
-        keySpinner = Spinner(this).apply {
+        keySpinner = CountedSpinner(this).apply {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
@@ -569,7 +569,7 @@ class FileOperationActivity : AppCompatActivity() {
         }
         cardContent.addView(recipientSelectorLabel)
 
-        recipientSpinner = Spinner(this).apply {
+        recipientSpinner = CountedSpinner(this).apply {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT

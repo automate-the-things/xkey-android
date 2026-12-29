@@ -529,7 +529,7 @@ class SettingsActivity : AppCompatActivity() {
             setTextColor(UIHelpers.resolveThemeColor(this@SettingsActivity, com.google.android.material.R.attr.colorOnSurfaceVariant))
         })
 
-        val timeSpinner = Spinner(this).apply {
+        val timeSpinner = CountedSpinner(this).apply {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
@@ -1145,7 +1145,7 @@ class SettingsActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         })
 
-        val timeoutSpinner = Spinner(this).apply {
+        val timeoutSpinner = CountedSpinner(this).apply {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
@@ -1581,7 +1581,7 @@ class SettingsActivity : AppCompatActivity() {
             }
         }
 
-        val keySpinner = Spinner(this).apply {
+        val keySpinner = CountedSpinner(this).apply {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
@@ -3212,7 +3212,7 @@ class SettingsActivity : AppCompatActivity() {
             setTextColor(UIHelpers.resolveThemeColor(this@SettingsActivity, com.google.android.material.R.attr.colorOnSurfaceVariant))
         })
 
-        val spinner = Spinner(this).apply {
+        val spinner = CountedSpinner(this).apply {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT

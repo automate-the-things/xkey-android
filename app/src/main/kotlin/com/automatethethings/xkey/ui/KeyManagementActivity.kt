@@ -38,8 +38,6 @@ import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
-import android.widget.PopupMenu
-import android.widget.Spinner
 import android.widget.TextView
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
@@ -1034,7 +1032,7 @@ class KeyManagementActivity : AppCompatActivity() {
             return
         }
 
-        val purposeSpinner = Spinner(this)
+        val purposeSpinner = CountedSpinner(this)
         val purposeAdapter = ArrayAdapter(
             this,
             android.R.layout.simple_spinner_item,
@@ -1056,7 +1054,7 @@ class KeyManagementActivity : AppCompatActivity() {
         }
         dialogLayout.addView(algorithmLabel)
 
-        val algorithmSpinner = Spinner(this)
+        val algorithmSpinner = CountedSpinner(this)
         dialogLayout.addView(algorithmSpinner)
 
         // ML-DSA only: hardware is listed only for the sets the device makes there.
@@ -1072,7 +1070,7 @@ class KeyManagementActivity : AppCompatActivity() {
             visibility = View.GONE
         }
         dialogLayout.addView(storageLabel)
-        val storageSpinner = Spinner(this).apply { visibility = View.GONE }
+        val storageSpinner = CountedSpinner(this).apply { visibility = View.GONE }
         dialogLayout.addView(storageSpinner)
         var storageOptions: List<PqcBacking> = emptyList()
 
@@ -1345,7 +1343,7 @@ class KeyManagementActivity : AppCompatActivity() {
      * Shows context menu for a key.
      */
     private fun showKeyContextMenu(key: KeyEntity, anchorView: View) {
-        PopupMenu(this, anchorView, Gravity.END).apply {
+        CountedPopups.menu(this, anchorView, Gravity.END).apply {
             if (!key.isSystemKey) {
                 menu.add(Menu.NONE, MENU_SHARE_SETTINGS, 0, R.string.key_menu_share_settings)
             }
