@@ -43,6 +43,8 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import java.security.NoSuchAlgorithmException
+import java.security.ProviderException
 import java.util.Collections
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
@@ -127,8 +129,11 @@ class PinManagerTest {
     /** The lockout's clocks, the only clocks these tests read: the epoch-field deadlines come from [FakeLockoutClock.wall]. */
     private val clock = FakeLockoutClock(wall = 1_700_000_000_000L)
 
+    private val platform = ApprovedPbkdf2.platform
+
     @After
     fun tearDown() {
+        ApprovedPbkdf2.platform = platform
         releaseMocks()
     }
 
@@ -831,6 +836,82 @@ class PinManagerTest {
         assertEquals(before, currentSettings)
     }
 
+    /** The settings of [userPinProvisioned] with both PINs [VERSION_2_PIN] under a version 2 record. */
+    private fun version2Provisioned() = userPinProvisioned(backoffEnabled = true).copy(
+        soPinHashBase64 = VERSION_2_HASH,
+        soPinDerivation = VERSION_2_RECORD,
+        userPinHashBase64 = VERSION_2_HASH,
+        userPinDerivation = VERSION_2_RECORD
+    )
+
+    @Test
+    fun `a PIN with a version 2 record is checked with PBKDF2`() = runTest {
+        val derivedOn = Collections.synchronizedList(mutableListOf<Thread>())
+        ApprovedPbkdf2.platform = {
+            derivedOn += Thread.currentThread()
+            platform()
+        }
+        val pins = listOf<Pair<PinType, suspend (String) -> Boolean>>(
+            PinType.SO_PIN to { pinManager.verifySOPIN(it) },
+            PinType.USER_PIN to { pinManager.verifyUserPIN(it) }
+        )
+        val before = version2Provisioned()
+        for ((type, check) in pins) {
+            derivedOn.clear()
+            currentSettings = before
+
+            assertTrue(runCatching { check("123457") }.exceptionOrNull() is PinIncorrectException)
+            assertEquals(1, pinManager.getLockoutStatus(type).failedAttempts)
+            assertTrue(check(VERSION_2_PIN))
+
+            // The count is cleared, and the hash keeps its record.
+            assertEquals(before, currentSettings)
+            assertEquals("each check derives once", 2, derivedOn.size)
+            assertFalse("a check ran on the caller's thread", Thread.currentThread() in derivedOn)
+        }
+        verify(exactly = 0) { PinHasher.verifyPin(any(), any(), any()) }
+        verify(exactly = 0) { PinHasher.hashPin(any(), any()) }
+
+        // A new PIN gets a version 1 record, also in the place of a version 2 one.
+        pinManager.changeUserPIN(VERSION_2_PIN, "correct-user-pin")
+        assertEquals(
+            Triple(encodedHash(), encodedSalt(), record(encodedSalt())),
+            storedPin(currentSettings, PinType.USER_PIN)
+        )
+    }
+
+    @Test
+    fun `a refused derivation counts no attempt`() = runTest {
+        val before = version2Provisioned().copy(failedSoPinAttempts = 1, failedUserPinAttempts = 2)
+        currentSettings = before
+        val failures = listOf(NoSuchAlgorithmException("none"), ProviderException("failed"))
+        for (failure in failures) {
+            ApprovedPbkdf2.platform = { throw failure }
+            val refusals = listOf(
+                runCatching { pinManager.verifySOPIN(VERSION_2_PIN) },
+                runCatching { pinManager.verifyUserPIN(VERSION_2_PIN) },
+                runCatching { pinManager.verifyUserPIN("123457") },
+                runCatching { pinManager.changeSOPIN(VERSION_2_PIN, "correct-so-pin") },
+                runCatching { pinManager.setUserPIN(VERSION_2_PIN, "correct-user-pin") },
+                runCatching { pinManager.changeUserPIN(VERSION_2_PIN, "correct-user-pin") },
+                runCatching { pinManager.resetLockout(VERSION_2_PIN) }
+            )
+            for (refusal in refusals) {
+                assertTrue("$failure: $refusal", refusal.exceptionOrNull() is ApprovedDerivationException)
+            }
+            assertEquals(before, currentSettings)
+        }
+        coVerify(exactly = 0) { pinSettingsRepo.updateSettings(any()) }
+        // Argon2id does not take PBKDF2's place.
+        verify(exactly = 0) { PinHasher.verifyPin(any(), any(), any()) }
+        verify(exactly = 0) { PinHasher.hashPin(any(), any()) }
+
+        // With the algorithm back, the same PIN is right again.
+        ApprovedPbkdf2.platform = platform
+        assertTrue(pinManager.verifyUserPIN(VERSION_2_PIN))
+        assertEquals(0, currentSettings.failedUserPinAttempts)
+    }
+
     // -------------------------------------------------------------------------
     // Helper methods
     // -------------------------------------------------------------------------
@@ -871,6 +952,17 @@ class PinManagerTest {
 
     private companion object {
         const val YEAR_MS = 365L * 24 * 60 * 60 * 1000
+
+        const val VERSION_2_PIN = "123456"
+
+        /**
+         * [VERSION_2_PIN]'s key under [VERSION_2_RECORD], computed with
+         * Python's hashlib.pbkdf2_hmac; ApprovedPbkdf2Test has it in hex.
+         */
+        val VERSION_2_HASH: String = java.util.Base64.getEncoder().encodeToString(
+            "986a4569fac76c81c60fc7358defd6c97c6aa42a07290058445f44314d1df5b1"
+                .chunked(2).map { it.toInt(16).toByte() }.toByteArray()
+        )
     }
 
     /** Returns a Base64-encoded version of [fixedHash] using java.util.Base64. */
