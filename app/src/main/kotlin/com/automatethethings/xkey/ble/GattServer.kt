@@ -51,6 +51,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import com.automatethethings.xkey.protocol.ErrorCodes
+import com.automatethethings.xkey.protocol.INTERNAL_ERROR_TEXT
 import com.automatethethings.xkey.protocol.MethodNames
 import com.automatethethings.xkey.protocol.ProtocolException
 import com.automatethethings.xkey.protocol.PairingConfirmParams
@@ -350,6 +351,10 @@ class GattServer(
     @Volatile
     private var serviceAddedLatch: CountDownLatch? = null
 
+    // What the stack answered to the service; written before the latch opens
+    @Volatile
+    private var serviceAddedStatus = BluetoothGatt.GATT_SUCCESS
+
     /**
      * Starts the GATT server and begins accepting connections.
      *
@@ -443,6 +448,12 @@ class GattServer(
                 stop()
                 return false
             }
+            if (serviceAddedStatus != BluetoothGatt.GATT_SUCCESS) {
+                Log.e(TAG, "The stack did not add the service: status=$serviceAddedStatus")
+                isStarting = false
+                stop()
+                return false
+            }
             Log.d(TAG, "Service added successfully")
             // Small delay to ensure service is fully registered in BLE stack
             Thread.sleep(100)
@@ -491,8 +502,14 @@ class GattServer(
         authenticatedPeerKeyHex = null
         messageRouter?.cancelAllPending()
 
-        gattServer?.clearServices()
-        gattServer?.close()
+        // The stack throws once Bluetooth is off or the permission is gone;
+        // neither call may keep the rest of this cleanup from running.
+        gattServer?.let { server ->
+            runCatching { server.clearServices() }
+                .onFailure { Log.w(TAG, "clearServices failed while stopping", it) }
+            runCatching { server.close() }
+                .onFailure { Log.w(TAG, "close failed while stopping", it) }
+        }
         gattServer = null
 
         fragmentBuffer.clear()
@@ -835,7 +852,8 @@ class GattServer(
                 Log.i(TAG, "  Characteristic: ${char.uuid}")
             }
             if (service.uuid == XKEY_SERVICE_UUID) {
-                Log.i(TAG, "xKey service added successfully, counting down latch")
+                Log.i(TAG, "xKey service answered, counting down latch")
+                serviceAddedStatus = status
                 serviceAddedLatch?.countDown()
             } else {
                 Log.w(TAG, "Service UUID mismatch! Expected $XKEY_SERVICE_UUID but got ${service.uuid}")
@@ -1590,10 +1608,12 @@ class GattServer(
         } catch (e: Exception) {
             Log.e(TAG, "Failed to process application message", e)
             try {
+                val text = String(plaintext, Charsets.UTF_8)
                 requestHandler.createErrorResponse(
-                    id = RpcId.read(String(plaintext, Charsets.UTF_8)) ?: RpcId.NULL,
+                    id = RpcId.read(text) ?: RpcId.NULL,
                     code = -32603,
-                    message = "Internal error: ${e.message}"
+                    message = INTERNAL_ERROR_TEXT,
+                    generation = readGeneration(text)
                 )
             } catch (e2: Exception) {
                 Log.e(TAG, "Failed to build the error response", e2)
@@ -2045,6 +2065,9 @@ class GattServer(
             pairedRepo = pairedDeviceRepository,
             idevidVerifier = idevidVerifier,
             isCurrent = { isCurrent(session) },
+            // Read anew at each call: the authority can change while the
+            // ceremony waits for the desktop.
+            xkmsServerConfigured = { settingsRepo.getSettings().xkmsServerConfigured },
             onboardingRequired = onboardingRequired
         ).run(publicKeyHex, deviceName)
     }

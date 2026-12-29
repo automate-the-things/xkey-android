@@ -28,6 +28,8 @@ import com.automatethethings.xkey.policy.PhonePolicy
 import com.automatethethings.xkey.policy.PolicyPayload
 import com.automatethethings.xkey.settings.forcesAttestation
 import com.automatethethings.xkey.storage.XKeyDatabase
+import com.automatethethings.xkey.testing.MainLooperWait
+import com.automatethethings.xkey.testing.ScreenWork
 import com.google.android.material.materialswitch.MaterialSwitch
 import java.time.Instant
 import org.junit.After
@@ -72,9 +74,13 @@ class SettingsLockedStateTest {
 
     @After
     fun tearDown() {
-        controller?.let { runCatching { it.pause().stop().destroy() } }
-        XKeyDatabase.closeAndClear()
-        FakeAndroidKeyStore.clear()
+        try {
+            controller?.let { runCatching { it.pause().stop().destroy() } }
+            controller?.let { ScreenWork.awaitEnd(it.get()) }
+        } finally {
+            XKeyDatabase.closeAndClear()
+            FakeAndroidKeyStore.clear()
+        }
     }
 
     // --- which controls a policy locks -------------------------------
@@ -192,6 +198,8 @@ class SettingsLockedStateTest {
         val activity = Robolectric.buildActivity(SettingsActivity::class.java).setup()
             .also { controller = it }
             .get()
+        val initializing = SettingsActivity::class.java.getDeclaredField("isInitializing").apply { isAccessible = true }
+        MainLooperWait.until("the settings never loaded") { !initializing.getBoolean(activity) }
         idle()
         return activity
     }

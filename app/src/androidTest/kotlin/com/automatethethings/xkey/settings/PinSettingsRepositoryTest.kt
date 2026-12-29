@@ -79,7 +79,9 @@ class PinSettingsRepositoryTest {
             lockoutDurationSeconds = 45,
             backoffEnabled = false,
             soPinLockedUntil = 1_700_000_000_000L,
-            userPinLockedUntil = 1_700_000_999_000L
+            userPinLockedUntil = 1_700_000_999_000L,
+            soPinDerivation = """{"version":1,"salt":"c29TYWx0"}""",
+            userPinDerivation = """{"version":1,"salt":"dXNlclNhbHQ="}"""
         )
 
         repository.updateSettings(written)

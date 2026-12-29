@@ -16,6 +16,7 @@ package com.automatethethings.xkey.password
 
 import com.automatethethings.xkey.pin.Argon2KatVectors
 import com.automatethethings.xkey.pin.Argon2MemoryException
+import com.automatethethings.xkey.pin.PasswordKeyParams
 import com.automatethethings.xkey.pin.PinHasher
 import java.io.File
 import java.io.IOException
@@ -131,8 +132,13 @@ class VaultKeyringTest {
         }
     }
 
-    private fun VaultFactorRecord.with(id: String = this.id, wrappedDek: ByteArray = this.wrappedDek) =
-        VaultFactorRecord(id, type, label, createdAt, key, salt, wrappedDek)
+    private fun VaultFactorRecord.with(
+        id: String = this.id,
+        wrappedDek: ByteArray = this.wrappedDek,
+        derivation: PasswordKeyParams? = this.derivation
+    ) = VaultFactorRecord(id, type, label, createdAt, key, salt.takeIf { derivation == null }, wrappedDek, derivation)
+
+    private fun JSONObject.members(): Map<String, Any?> = keys().asSequence().associateWith { opt(it) }
 
     private fun recordFile(id: String) = File(directory, "$id.json")
 
@@ -179,10 +185,13 @@ class VaultKeyringTest {
     fun `the passphrase known answer is reproduced`() = runBlocking {
         val vector = Argon2KatVectors.named("vault-passphrase")
 
-        val wrapped = keyring().seal(vector.tag, dek, FACTOR_ID, NONCE)
+        val derivation = PasswordKeyParams.version1(vector.salt)
+
+        assertEquals(PASSPHRASE_RECORD, derivation.text())
+        val wrapped = keyring().seal(vector.tag, dek, FACTOR_ID, NONCE, derivation)
 
         assertEquals(PASSPHRASE_WRAP, Hex.toHexString(wrapped))
-        val record = VaultFactorRecord(FACTOR_ID, "passphrase", null, NOW, null, vector.salt, wrapped)
+        val record = VaultFactorRecord(FACTOR_ID, "passphrase", null, NOW, null, null, wrapped, derivation)
         val credential = PasswordVaultCredential.Passphrase(vector.password)
         assertArrayEquals(dek, keyring().unwrap(record, credential))
     }
@@ -200,12 +209,70 @@ class VaultKeyringTest {
         assertNull(record.key)
         assertArrayEquals(dek, keyring().unwrap(record, passphrase(1)))
         refused<VaultCredentialRejectedException> { keyring().unwrap(record, passphrase(2)) }
-        val stored = JSONObject(recordFile(record.id).readText())
-        assertEquals(
-            listOf(3, 65536, 4),
-            listOf("argon_time", "argon_memory_kib", "argon_threads").map(stored::getInt)
-        )
+        val stored = JSONObject(recordFile(record.id).readText()).getJSONObject("derivation")
+        assertEquals(listOf(3, 65536, 4), listOf("time", "memory_kib", "threads").map(stored::getInt))
         assertStoredWithout(record.id, enrolled.passphraseBytes, dek)
+    }
+
+    @Test
+    fun `a passphrase factor stores its derivation`() = runBlocking {
+        val records = List(2) { keyring().run { wrap(dek, passphrase(1)).also { put(it) } } }
+
+        val salts = records.map { record ->
+            val stored = JSONObject(recordFile(record.id).readText())
+            assertEquals(setOf("id", "type", "created_at", "derivation", "wrapped_dek"), stored.members().keys)
+            val derivation = stored.getJSONObject("derivation")
+            val salt = derivation.getString("salt")
+            assertEquals(32, Base64.getDecoder().decode(salt).size)
+            val expected = mapOf(
+                "version" to 1,
+                "algorithm" to "Argon2id",
+                "salt" to salt,
+                "time" to 3,
+                "memory_kib" to 65536,
+                "threads" to 4,
+                "key_length" to 32
+            )
+            assertEquals(expected, derivation.members())
+            salt
+        }
+        assertNotEquals("each factor has a salt of its own", salts[0], salts[1])
+
+        // The other factors keep their salt and have no derivation.
+        val others = listOf(
+            keyring().wrap(dek, enrollment("piv", publicKey = EC.public.encoded)),
+            keyring().wrapRecovery(dek, ByteArray(32))
+        )
+        for (record in others) {
+            keyring().put(record)
+            val stored = JSONObject(recordFile(record.id).readText())
+            assertEquals(16, Base64.getDecoder().decode(stored.getString("salt")).size)
+            assertFalse(record.type, stored.has("derivation"))
+        }
+    }
+
+    @Test
+    fun `a wrap whose derivation is changed does not open`() = runBlocking {
+        val vector = Argon2KatVectors.named("vault-passphrase")
+        val credential = PasswordVaultCredential.Passphrase(vector.password)
+        val derivation = PasswordKeyParams.version1(vector.salt)
+        val other = PasswordKeyParams.version1(ByteArray(32) { 7 })
+        fun sealed(over: PasswordKeyParams?) = keyring().seal(vector.tag, dek, FACTOR_ID, NONCE, over)
+        val record = VaultFactorRecord(FACTOR_ID, "passphrase", null, NOW, null, null, sealed(derivation), derivation)
+        assertArrayEquals(dek, keyring().unwrap(record, credential))
+
+        // The key is the right one each time: only the additional data differs.
+        for (over in listOf(null, other)) {
+            refused<VaultCredentialRejectedException>("sealed over ${over?.text()}") {
+                keyring().unwrap(record.with(wrappedDek = sealed(over)), credential)
+            }
+        }
+        refused<VaultCredentialRejectedException>("another salt") {
+            keyring().unwrap(record.with(derivation = other), credential)
+        }
+
+        fun changed(name: String, value: Any) = "derivation" to JSONObject(derivation.text()).put(name, value)
+        assertUnreadable(record, listOf(changed("time", 2), changed("memory_kib", 1024), changed("threads", 1)))
     }
 
     @Test
@@ -461,20 +528,26 @@ class VaultKeyringTest {
     @Test
     fun `an incomplete or malformed record is unreadable, never no factor`() = runBlocking {
         val short = Base64.getEncoder().encodeToString(ByteArray(15))
-        val common = listOf("id", "type", "created_at", "salt", "wrapped_dek")
-            .flatMap { listOf(it to null, it to "", it to "?", it to 7, it to JSONObject.NULL) } +
-            listOf("salt" to short, "wrapped_dek" to short, "id" to FACTOR_ID, "label" to 7, "type" to "passkey")
+        fun malformed(name: String) = listOf(name to null, name to "", name to "?", name to 7, name to JSONObject.NULL)
+        val common = listOf("id", "type", "created_at", "wrapped_dek").flatMap(::malformed) +
+            listOf("wrapped_dek" to short, "id" to FACTOR_ID, "label" to 7, "type" to "passkey")
+        val salt = malformed("salt") + ("salt" to short)
 
-        val costs = listOf("argon_time" to 3, "argon_memory_kib" to 65536, "argon_threads" to 4)
+        val record = keyring().wrap(dek, passphrase(1))
+        val costs = listOf("version" to 1, "time" to 3, "memory_kib" to 65536, "threads" to 4, "key_length" to 32)
             .flatMap { (name, cost) -> listOf(name to null, name to cost + 1, name to cost.toString()) }
-        assertUnreadable(keyring().wrap(dek, passphrase(1)), common + costs)
+        val derivations = (salt + malformed("algorithm") + costs + ("argon_time" to 3)).map { (name, value) ->
+            val derivation = JSONObject(checkNotNull(record.derivation).text())
+            "derivation" to derivation.apply { if (value == null) remove(name) else put(name, value) }
+        }
+        assertUnreadable(record, common + malformed("derivation") + ("derivation" to JSONObject()) + derivations)
 
         val key = listOf("key_fingerprint", "key_algorithm", "key_challenge", "key_check")
             .flatMap { listOf(it to null, it to "?", it to 7) } +
             listOf("key_check" to short, "key_ref" to "slot", "certificate_subject" to 7)
-        assertUnreadable(keyring().wrap(dek, enrollment("piv", publicKey = EC.public.encoded)), common + key)
+        assertUnreadable(keyring().wrap(dek, enrollment("piv", publicKey = EC.public.encoded)), common + salt + key)
 
-        assertUnreadable(keyring().wrapRecovery(dek, ByteArray(32)), common)
+        assertUnreadable(keyring().wrapRecovery(dek, ByteArray(32)), common + salt)
     }
 
     @Test
@@ -672,8 +745,10 @@ class VaultKeyringTest {
         const val RECOVERY_KEK = "2bc42c22 6b3f634b 1f9f331c 977fdf24 a1c749ed 44fa8d5c f316ce21 e51eda1a"
         const val RECOVERY_WRAP =
             "a0a1a2a3a4a5a6a7a8a9aaab741e4c0de286202ac2565726a8799ef44eaf9ed1ceeff71661cdcf17030f8869cd518c30436826e2f799d9198b6363e8"
+        const val PASSPHRASE_RECORD =
+            """{"version":1,"algorithm":"Argon2id","salt":"paWlpaWlpaVaWlpaWlpaWg==","time":3,"memory_kib":65536,"threads":4,"key_length":32}"""
         const val PASSPHRASE_WRAP =
-            "a0a1a2a3a4a5a6a7a8a9aaab859b4d16ca84c04f9848a737ba9f2296419f7d19a200a5ce7092c5b12a54ee91473f781c5d3292753e1499a7a646e035"
+            "a0a1a2a3a4a5a6a7a8a9aaab859b4d16ca84c04f9848a737ba9f2296419f7d19a200a5ce7092c5b12a54ee91434ff7078531a8cf195282487c6aaab3"
 
         val EC: KeyPair by lazy {
             KeyPairGenerator.getInstance("EC").apply { initialize(ECGenParameterSpec("secp256r1")) }.generateKeyPair()

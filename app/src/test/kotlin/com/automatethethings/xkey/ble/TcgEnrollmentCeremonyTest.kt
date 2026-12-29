@@ -164,6 +164,7 @@ class TcgEnrollmentCeremonyTest {
         tpm: SoftwareTpm,
         stored: Boolean = true,
         isCurrent: () -> Boolean = { true },
+        xkmsServerConfigured: suspend () -> Boolean = { false },
         // A request whose method is a key here throws that instead of answering.
         failOn: Map<String, Throwable> = emptyMap(),
         // A request whose method is a key here is answered with that reply.
@@ -198,6 +199,7 @@ class TcgEnrollmentCeremonyTest {
         pairedRepo = paired,
         idevidVerifier = verifier,
         isCurrent = isCurrent,
+        xkmsServerConfigured = xkmsServerConfigured,
         onboardingRequired = onboardingRequired
     )
 
@@ -734,6 +736,118 @@ class TcgEnrollmentCeremonyTest {
             )
         }
         verify(exactly = 1) { enrolledRepo.recordRefusal(match { it.deviceId == DEVICE_KEY }) }
+    }
+
+    // ---------------------------------------------------------------
+    // An xkms server configured during the ceremony
+    // ---------------------------------------------------------------
+
+    /** The full ceremony of a paired desktop, with a server configured once [method] was asked. */
+    private fun runWithServerConfiguredAt(
+        method: String,
+        paired: PairedDeviceRepository,
+        onboardingRequired: Boolean = false
+    ) {
+        try {
+            runBlocking {
+                ceremony(
+                    SoftwareTpm(),
+                    xkmsServerConfigured = { method in methods },
+                    onboardingRequired = onboardingRequired,
+                    paired = paired
+                ).run(DEVICE_KEY, DEVICE_NAME)
+            }
+            fail("with an xkms server configured the ceremony must not complete")
+        } catch (e: XkmsServerConfiguredException) {
+            assertTrue("${e.message}", e.message!!.contains("xkms server is configured"))
+        }
+        assertEquals("the server is configured at the last request", method, methods.last())
+    }
+
+    /** Neither the enrollment list nor the paired record holds anything of the ceremony. */
+    private fun assertNothingRecorded(paired: PairedDeviceRepository) {
+        verify(exactly = 0) { enrolledRepo.enroll(any()) }
+        verify(exactly = 0) { AuditLogger.logDeviceAttested(any(), any(), any(), any()) }
+        val device = requireNotNull(paired.getDevice(DEVICE_KEY)) { "the desktop stays paired" }
+        assertNull(device.idevidCertificateDER)
+        assertNull(device.idevidTrustLevel)
+        assertNull(device.lastAttestationTime)
+    }
+
+    @Test
+    fun `with a server configured before the issuing step nothing is issued or recorded`() {
+        val paired = pairedStore()
+
+        runWithServerConfiguredAt(MethodNames.REMOTE_GET_ATTESTATION_QUOTE, paired)
+
+        assertEquals(0, issued.size)
+        assertNull("no certificate reaches the desktop", storeParams)
+        assertNothingRecorded(paired)
+    }
+
+    @Test
+    fun `with a server configured between issuing and recording nothing is recorded`() {
+        val paired = pairedStore()
+
+        runWithServerConfiguredAt(MethodNames.REMOTE_STORE_ENROLLMENT_CERTS, paired)
+
+        assertEquals(2, issued.size)
+        assertNothingRecorded(paired)
+    }
+
+    @Test
+    fun `with onboarding required a server configured before the issuing step refuses and unpairs the desktop`() {
+        runWithServerConfiguredAt(MethodNames.REMOTE_GET_ATTESTATION_QUOTE, pairedRepo, onboardingRequired = true)
+
+        assertEquals(0, issued.size)
+        assertRefusedForTheServerAndUnpaired()
+    }
+
+    @Test
+    fun `with onboarding required a server configured before recording refuses and unpairs the desktop`() {
+        runWithServerConfiguredAt(MethodNames.REMOTE_STORE_ENROLLMENT_CERTS, pairedRepo, onboardingRequired = true)
+
+        assertRefusedForTheServerAndUnpaired()
+    }
+
+    private fun assertRefusedForTheServerAndUnpaired() {
+        verify(exactly = 0) { enrolledRepo.enroll(any()) }
+        verify(exactly = 0) { pairedRepo.updateDeviceIDevID(any(), any(), any(), any(), any(), any(), any()) }
+        verify(exactly = 1) { pairedRepo.removeDevice(DEVICE_KEY) }
+        verify(exactly = 1) {
+            AuditLogger.logDeviceEnrollmentRefused(
+                deviceId = DEVICE_KEY,
+                deviceName = DEVICE_NAME,
+                refusalCase = any(),
+                detail = match { it.contains("xkms server is configured") }
+            )
+        }
+        verify(exactly = 1) {
+            enrolledRepo.recordRefusal(
+                match { it.deviceId == DEVICE_KEY && it.refusal.detail.contains("xkms server is configured") }
+            )
+        }
+    }
+
+    @Test
+    fun `a ceremony that cannot read whether a server is configured issues and records nothing`() {
+        val paired = pairedStore()
+        try {
+            runBlocking {
+                ceremony(
+                    SoftwareTpm(),
+                    xkmsServerConfigured = { throw java.io.IOException("settings unreadable") },
+                    paired = paired
+                ).run(DEVICE_KEY, DEVICE_NAME)
+            }
+            fail("unreadable settings must end the ceremony")
+        } catch (e: java.io.IOException) {
+            assertEquals("settings unreadable", e.message)
+        }
+
+        assertEquals(0, issued.size)
+        assertNull(storeParams)
+        assertNothingRecorded(paired)
     }
 
     // ---------------------------------------------------------------

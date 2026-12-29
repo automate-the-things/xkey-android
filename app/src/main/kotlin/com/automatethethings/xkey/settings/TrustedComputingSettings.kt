@@ -116,9 +116,14 @@ data class TrustedComputingSettingsData(
      * source is not usable, which is why the endpoint is part of the test.
      */
     val useXkmsCA: Boolean
-        get() = enabled &&
-            caSource == CertificateAuthoritySource.XKMS &&
-            !xkmsEndpoint.isNullOrBlank()
+        get() = enabled && xkmsServerConfigured
+
+    /**
+     * Indicates whether an xkms server is configured as the authority, also
+     * while trusted computing is switched off.
+     */
+    val xkmsServerConfigured: Boolean
+        get() = caSource == CertificateAuthoritySource.XKMS && !xkmsEndpoint.isNullOrBlank()
 
     /**
      * Indicates whether this phone's own CA should sign.
