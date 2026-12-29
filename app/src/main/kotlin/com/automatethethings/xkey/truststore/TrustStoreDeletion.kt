@@ -113,4 +113,4 @@ public suspend fun clearTrustStore(
 }
 
 private suspend fun isStillStored(repository: TrustStoreRepository, fingerprint: String): Boolean =
-    repository.hasCertificate(fingerprint) || repository.getCertificate(fingerprint) != null
+    repository.hasCertificateFile(fingerprint) || repository.getCertificate(fingerprint) != null

@@ -87,7 +87,9 @@ The steps start from an existing Play Console account.
   questionnaire and data-safety form.** The drafts are in this folder; the
   content rating questionnaire is answered in the console (xKey has no
   user-generated content shared with others, no ads, no purchases and no
-  location sharing).
+  location sharing). The data-safety answers hold from the first release that
+  carries [#860](https://github.com/automate-the-things/xkey-android/issues/860):
+  upload no earlier bundle.
 - [ ] **Choose the testing track (internal or closed) and its testers, upload
   the first `.aab` and roll out.** The `.aab` is attached to each GitHub
   pre-release. Internal testing reaches up to 100 testers named by email,

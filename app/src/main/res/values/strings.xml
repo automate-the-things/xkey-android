@@ -848,6 +848,11 @@
     <string name="cert_detail_validity">Validity</string>
     <string name="cert_detail_security">Security</string>
     <string name="cert_detail_signature_algorithm">Signature Algorithm</string>
+    <string name="cert_detail_class">Signature class</string>
+    <string name="cert_ca_class">Authority class: %1$s</string>
+    <string name="algorithm_class_hybrid">Hybrid</string>
+    <string name="algorithm_class_classical">Classical</string>
+    <string name="algorithm_class_unknown">Unknown</string>
     <string name="cert_detail_basic_constraints">Basic Constraints</string>
     <string name="cert_detail_is_ca">Certificate Authority</string>
     <string name="cert_detail_path_length">Path Length Constraint</string>
@@ -1161,6 +1166,7 @@
     <!-- Verified Media Viewer -->
     <string name="verified_viewer_title">Verified Media</string>
     <string name="verified_viewer_no_signatures">No signatures found in this file</string>
+    <string name="verified_viewer_check_failed">The signatures of this file could not be checked</string>
     <string name="verified_viewer_verification_title">Signature Verification</string>
     <string name="verified_viewer_signers">Signers (%1$d)</string>
     <string name="verified_viewer_claims">Claims: %1$s</string>
@@ -1418,4 +1424,8 @@
     <string name="format_change_notice_encrypted">Encrypted files: a later version of the app will not open .xkeyenc files made by this version. Decrypt them before you update.</string>
     <string name="format_change_notice_signed">Signed photos and files: a later version of the app will not check photos and .xkeysig files signed by this version. Sign them again after the update.</string>
     <string name="format_change_notice_dismiss">Got it</string>
+
+    <!-- An import that both refused certificates as self-signed and failed for others; the last argument is the first failure. -->
+    <string name="trust_store_import_rejected_and_failed">Rejected %1$d certificate(s) as untrusted, %2$d error(s): %3$s</string>
+    <string name="trust_store_import_partial_rejected_and_failed">Imported %1$d certificate(s), rejected %2$d as untrusted, %3$d error(s): %4$s</string>
 </resources>

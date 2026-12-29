@@ -78,10 +78,21 @@ class SyncEngine(
         return out
     }
 
-    /** Imports incoming certificates, skipping ones already present. Every skip is logged with its reason. */
-
+    /**
+     * Imports incoming certificates, skipping ones already present. Every skip is logged with its reason.
+     *
+     * Damaged metadata is repaired first: when every certificate is on disk
+     * the merge skips them all and writes nothing that would repair it.
+     */
     suspend fun mergeCertificates(incoming: JSONArray): CertCounts {
         val repo = TrustStoreRepository(context)
+        try {
+            repo.repairDamagedMetadata()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            logWarning("The trust store metadata could not be repaired: ${e.javaClass.simpleName}: ${e.message}")
+        }
         var added = 0
         var skipped = 0
         for (i in 0 until incoming.length()) {
@@ -314,12 +325,16 @@ class SyncEngine(
     private fun logSkip(store: String, itemId: String?, index: Int, reason: SkipReason, detail: String? = null) {
         val item = if (itemId.isNullOrEmpty()) "#$index" else "'$itemId'"
         val suffix = if (detail.isNullOrEmpty()) "" else ": $detail"
+        logWarning("Skipped incoming $store item $item: ${reason.text}$suffix")
+    }
+
+    private fun logWarning(text: String) {
         try {
-            Log.w(TAG, "Skipped incoming $store item $item: ${reason.text}$suffix")
+            Log.w(TAG, text)
         } catch (_: RuntimeException) {
             // Plain JVM unit tests run against the android.jar stubs, whose
-            // Log methods throw "not mocked". A skip log must never abort the
-            // merge, so the skip is still counted and the merge carries on.
+            // Log methods throw "not mocked". A log must never abort the
+            // merge, so a skip is still counted and the merge carries on.
         }
     }
 

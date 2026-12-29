@@ -177,7 +177,8 @@ class GattServerEndorsementVerifierTest {
         enrolledRepo = mockk(relaxed = true),
         pairedRepo = null,
         idevidVerifier = store?.let { IDevIDVerifier(it) },
-        isCurrent = { true }
+        isCurrent = { true },
+        xkmsServerConfigured = { false }
     )
 
     private fun enrollmentPackage(): Pair<TcgCsrIDevID, RemoteGetTCGCSRIDevIDResult> {

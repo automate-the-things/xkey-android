@@ -438,7 +438,7 @@ class DaneVerifierTest {
     @Test
     fun bundleWithinTheCapParsesEveryCertificate() {
         val bundle = (1..4).joinToString("\n") { certPem }.toByteArray()
-        assertEquals(4, BootstrapClient.parsePemBundle(bundle, maxCertificates = 4).size)
+        assertEquals(4, BootstrapClient.parsePemBundle(bundle, maxCertificates = 4).certificates.size)
     }
 
     @Test

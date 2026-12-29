@@ -24,10 +24,10 @@ sequenceDiagram
 
     VMA->>XMP: readSignatureFromUri(uri, mimeType)
     Note over XMP: JPEG: EXIF UserComment block (in-band)<br/>Otherwise the app's private signature store
-    alt No block
+    alt No block, or the read failed
         VMA->>VMA: readSidecarBesideMedia(uri): "<name>.xkeysig" next to the file
     end
-    alt Still nothing
+    alt Still nothing, or the read failed
         VMA->>XMP: readSignature(temp copy in cacheDir)
     end
 
@@ -69,9 +69,17 @@ finds. `XmpMetadataHelper.readSignatureFromUri` covers the first two.
    EXIF block of a JPEG by path. It cannot find a real sidecar, because it
    looks next to the temp copy.
 
-With no block, or a block with no signatures, the overlay shows "No
-signatures found in this file". An exception while finding the block or
-hashing the file shows the same text.
+A place that cannot be read does not end the search. That is media that does
+not open, a damaged block, a stored signature that cannot be read, or a sidecar
+that is there but does not open or parse. The viewer goes on to the next place
+and uses the first block it finds. A sidecar document that does not open counts
+as there when its provider returns a row for it, or when the provider answers
+with no stream or an unexpected exception.
+
+With no block and no such error, or a block with no signatures, the overlay
+shows "No signatures found in this file". When no place had a block and at
+least one could not be read, or when hashing the file fails, it shows "The
+signatures of this file could not be checked".
 
 ## When a signer shows as verified
 

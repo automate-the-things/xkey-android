@@ -150,7 +150,7 @@ Every activity below is in `ui/` unless a package is given, and is declared in
 | `XmpMetadataHelper` | Reads and writes `ContentAuthenticityData` in the EXIF user comment of a JPEG, a `.xkeysig` sidecar file for other files, or app-private storage when the media cannot be written |
 | `SignatureFormat` | `ContentAuthenticityData` and `SignatureEntry` data model with JSON serialization |
 | `QrCodeGenerator` | QR code bitmap generation via ZXing |
-| `QrCodeScannerHelper` | QR scanning via ML Kit + CameraX |
+| `QrCodeScannerHelper` | QR scanning: camera frames from CameraX, decoded with ZXing |
 
 ## Packages
 

@@ -204,8 +204,6 @@ class KeyDetailActivityVariantsTest {
     /**
      * A local key without StrongBox falls back to the TEE badge, and a key that
      * requires user verification also gets the biometric badge.
-     *
-     * `exportable` is the only "Yes" here, which pins the exportable row.
      */
     @Test
     fun localTeeKey_showsTeeAndBiometricBadges() {
@@ -215,7 +213,7 @@ class KeyDetailActivityVariantsTest {
                 strongBoxBacked = false,
                 biometricRequired = true,
                 authDurationSeconds = 30,
-                exportable = true
+                exportable = false
             )
         )
         val scenario = launchKeyDetail(keyId)
@@ -224,7 +222,28 @@ class KeyDetailActivityVariantsTest {
         assertShownTextInTree(scenario, context.getString(R.string.key_detail_biometric))
         assertExactTextShown(scenario, context.getString(R.string.key_detail_required))
         assertExactTextShown(scenario, "30s")
+    }
+
+    /**
+     * An exportable key is held in software, so it never claims the TEE.
+     *
+     * `exportable` is the only "Yes" here, which pins the exportable row.
+     */
+    @Test
+    fun localExportableKey_claimsNoTee() {
+        val keyId = seed(
+            key(
+                keyId = "variant-exportable",
+                strongBoxBacked = false,
+                biometricRequired = false,
+                exportable = true
+            )
+        )
+        val scenario = launchKeyDetail(keyId)
+
+        awaitText(scenario, context.getString(R.string.key_detail_exportable))
         assertExactTextShown(scenario, context.getString(R.string.key_detail_yes))
+        assertTextNotInTree(scenario, TEE_BADGE)
     }
 
     /**

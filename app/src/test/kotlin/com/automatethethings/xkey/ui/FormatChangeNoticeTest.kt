@@ -21,7 +21,9 @@ import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
 import android.graphics.Bitmap
+import android.graphics.Rect
 import android.net.Uri
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
@@ -31,6 +33,7 @@ import androidx.room.Room
 import com.automatethethings.xkey.R
 import com.automatethethings.xkey.storage.XKeyDatabase
 import com.automatethethings.xkey.testing.MainLooperWait
+import com.automatethethings.xkey.testing.ScreenWork
 import java.io.File
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -72,8 +75,13 @@ class FormatChangeNoticeTest {
     @After
     fun tearDown() {
         controllers.forEach { runCatching { it.pause().stop().destroy() } }
-        XKeyDatabase.closeAndClear()
-        FakeAndroidKeyStore.clear()
+        try {
+            // Settings stores its bootstrap timeout once it has loaded.
+            controllers.forEach { ScreenWork.awaitEnd(it.get()) }
+        } finally {
+            XKeyDatabase.closeAndClear()
+            FakeAndroidKeyStore.clear()
+        }
     }
 
     // --- the texts -----------------------------------------------------------
@@ -141,6 +149,32 @@ class FormatChangeNoticeTest {
     }
 
     @Test
+    fun aCardThatLeftItsWindowNoLongerListensToIt() {
+        val preferences = CountingPreferences(
+            app.getSharedPreferences(FormatChangeNotice.PREFS_NAME, Context.MODE_PRIVATE)
+        )
+        val content = FrameLayout(themed())
+        val window = Robolectric.buildActivity(Activity::class.java).also { controllers += it }.setup()
+        window.get().setContentView(content)
+        FormatChangeNotice(themed(), preferences).showIn(content)
+        MainLooperWait.until("the card is attached") { content.getChildAt(0)?.isAttachedToWindow == true }
+        val card = content.getChildAt(0)
+        fun readsOnFocus(): Int {
+            val before = preferences.reads
+            window.windowFocusChanged(false)
+            window.windowFocusChanged(true)
+            return preferences.reads - before
+        }
+        assertEquals("reads while the card is shown", 1, readsOnFocus())
+
+        content.removeView(card)
+        assertEquals("reads after the card left", 0, readsOnFocus())
+
+        content.addView(card)
+        assertEquals("reads after the card came back", 1, readsOnFocus())
+    }
+
+    @Test
     @Config(qualifiers = "w320dp-h240dp-land")
     fun thePhotoViewerKeepsItsResultFreeOnASmallScreen() {
         val viewer = openViewer()
@@ -154,7 +188,112 @@ class FormatChangeNoticeTest {
             area.height > 0 && area.bottom <= overlay.top
         }
         assertTrue("the notice scrolls to its button", area.canScrollVertically(1))
+        assertEquals("the panel is at the bottom", viewer.layoutRoot().height, overlay.bottom)
+        assertFalse("the panel is as high as its content", overlay.scrolls())
     }
+
+    @Test
+    @Config(qualifiers = "w320dp-h240dp-land")
+    fun aLongSignerListLeavesTheNoticeAUsableHeight() {
+        val viewer = openViewer()
+        awaitNotice(viewer)
+        val area = viewer.get().findViewById<ViewGroup>(R.id.formatChangeNoticeArea)
+        val overlay = viewer.get().findViewById<View>(R.id.verificationOverlay)
+        val rows = listManySigners(viewer)
+
+        awaitHalfForTheNotice(viewer)
+        val button = dismissButton(area)!!
+        area.scrollTo(0, area.getChildAt(0).height)
+        assertTrue("the whole button is in view", button.isWhollyVisible())
+        assertEveryRowIsReached(overlay, rows)
+
+        // A resized window: the notice's part follows the height.
+        val root = viewer.layoutRoot()
+        root.layoutParams = root.layoutParams.apply { height = root.height * 3 / 4 }
+        awaitHalfForTheNotice(viewer)
+        root.layoutParams = root.layoutParams.apply { height = ViewGroup.LayoutParams.MATCH_PARENT }
+        awaitHalfForTheNotice(viewer)
+
+        button.performClick()
+
+        MainLooperWait.until("the panel has the whole height") { overlay.height == root.height }
+        assertEveryRowIsReached(overlay, rows)
+    }
+
+    @Test
+    @Config(qualifiers = "w320dp-h240dp-land")
+    fun aLongSignerListHasTheWholeHeightWhenTheNoticeWasDismissedBefore() {
+        app.getSharedPreferences(FormatChangeNotice.PREFS_NAME, Context.MODE_PRIVATE)
+            .edit().putBoolean(FormatChangeNotice.KEY_DISMISSED, true).commit()
+        val viewer = openViewer()
+        val rows = listManySigners(viewer)
+        val overlay = viewer.get().findViewById<View>(R.id.verificationOverlay)
+
+        MainLooperWait.until("the panel has the whole height") { overlay.height == viewer.layoutRoot().height }
+
+        assertEveryRowIsReached(overlay, rows)
+    }
+
+    @Test
+    fun aTouchOnAShortResultReachesThePlayerBelow() {
+        val viewer = openViewer()
+        awaitNotice(viewer)
+        val overlay = viewer.get().findViewById<View>(R.id.verificationOverlay)
+        val touches = mutableListOf<Pair<Int, Float>>()
+        viewer.get().findViewById<View>(R.id.playerView).apply {
+            visibility = View.VISIBLE
+            setOnTouchListener { _, event -> touches.add(event.action to event.y) }
+        }
+        MainLooperWait.until("the result is laid out") { overlay.height > 0 && !overlay.isLayoutRequested }
+        val y = overlay.top + 1f
+
+        for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
+            val event = MotionEvent.obtain(0, 0, action, 1f, y, 0)
+            viewer.layoutRoot().dispatchTouchEvent(event)
+            event.recycle()
+        }
+
+        assertEquals(listOf(MotionEvent.ACTION_DOWN to y, MotionEvent.ACTION_UP to y), touches)
+    }
+
+    private fun ActivityController<out Activity>.layoutRoot(): View =
+        get().findViewById<ViewGroup>(android.R.id.content).getChildAt(0)
+
+    /** Waits for the result of the unsigned photo, then puts more plain rows in the signer list than fit. */
+    private fun listManySigners(viewer: ActivityController<out Activity>): List<View> {
+        val none = viewer.get().findViewById<View>(R.id.textNoSignatures)
+        val list = viewer.get().findViewById<ViewGroup>(R.id.signerListContainer)
+        MainLooperWait.until("the result is shown") { none.isShown }
+        none.visibility = View.GONE
+        list.visibility = View.VISIBLE
+        return (1..40).map { number ->
+            TextView(viewer.get()).apply { text = "Signer $number" }.also { list.addView(it) }
+        }
+    }
+
+    private fun awaitHalfForTheNotice(viewer: ActivityController<out Activity>) {
+        val root = viewer.layoutRoot()
+        val area = root.findViewById<View>(R.id.formatChangeNoticeArea)
+        val overlay = root.findViewById<View>(R.id.verificationOverlay)
+        MainLooperWait.until("the notice has the upper half, the results the lower one") {
+            !root.isLayoutRequested && area.height == root.height / 2 &&
+                area.bottom <= overlay.top && overlay.bottom == root.height
+        }
+    }
+
+    private fun assertEveryRowIsReached(panel: View, rows: List<View>) = rows.forEach { row ->
+        val place = Rect(0, 0, row.width, row.height)
+        (panel as ViewGroup).offsetDescendantRectToMyCoords(row, place)
+        panel.scrollTo(0, place.top)
+        assertTrue("${(row as TextView).text} is in view", row.isWhollyVisible())
+    }
+
+    private fun View.isWhollyVisible(): Boolean {
+        val visible = Rect()
+        return height > 0 && getGlobalVisibleRect(visible) && visible.height() == height
+    }
+
+    private fun View.scrolls(): Boolean = canScrollVertically(1) || canScrollVertically(-1)
 
     /** Shown at the top of the screen; dismissed there, it is gone from all three, also when opened anew. */
     private fun shownUntilDismissed(open: () -> ActivityController<out Activity>) {
@@ -223,6 +362,17 @@ class FormatChangeNoticeTest {
         is TextView -> listOf(view)
         is ViewGroup -> (0 until view.childCount).flatMap { textViews(view.getChildAt(it)) }
         else -> emptyList()
+    }
+
+    /** Preferences that count how often the notice reads its flag. */
+    private class CountingPreferences(private val real: SharedPreferences) : SharedPreferences by real {
+        var reads = 0
+            private set
+
+        override fun getBoolean(key: String?, defValue: Boolean): Boolean {
+            reads++
+            return real.getBoolean(key, defValue)
+        }
     }
 
     /** Preferences whose write to disk fails after the value reached the memory, as Android's does. */

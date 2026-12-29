@@ -69,6 +69,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.security.cert.X509Certificate
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -165,6 +166,7 @@ class CertificateManagementActivity : AppCompatActivity() {
     // Summary card views
     private lateinit var totalCountText: TextView
     private lateinit var totalLabelText: TextView
+    private lateinit var authorityClassText: TextView
     private lateinit var badgeContainer: LinearLayout
 
     // Filter chip tracking
@@ -188,6 +190,7 @@ class CertificateManagementActivity : AppCompatActivity() {
         setContentView(rootLayout)
         androidCA.certificateDao = certificateDao
         observeCertificates()
+        observeAuthorityClass()
     }
 
     override fun onOptionsItemSelected(item: MenuItem): Boolean {
@@ -339,6 +342,16 @@ class CertificateManagementActivity : AppCompatActivity() {
 
         textSection.addView(totalCountText)
         textSection.addView(totalLabelText)
+
+        authorityClassText = TextView(this).apply {
+            textSize = 12f
+            setTextColor(ContextCompat.getColor(
+                this@CertificateManagementActivity,
+                R.color.on_primary
+            ).let { UIHelpers.applyAlpha(it, 0.9f) })
+            visibility = View.GONE
+        }
+        textSection.addView(authorityClassText)
         countSection.addView(certIcon)
         countSection.addView(textSection)
 
@@ -735,6 +748,37 @@ class CertificateManagementActivity : AppCompatActivity() {
     }
 
     /**
+     * Shows the root's class on the summary card, read again each time the
+     * screen starts: the authority is created on another screen.
+     */
+    private fun observeAuthorityClass() {
+        lifecycleScope.launch {
+            lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                showAuthorityClass(authorityClassText) {
+                    if (androidCA.isRootCAGenerated()) androidCA.getRootCertificate() else null
+                }
+            }
+        }
+    }
+
+    /**
+     * Writes the class of the authority's certificate that [read] returns into [view],
+     * and hides [view] when [read] returns none or fails. [read] runs off the main thread.
+     */
+    private suspend fun showAuthorityClass(view: TextView, read: () -> X509Certificate?) {
+        val label = withContext(Dispatchers.IO) {
+            try {
+                read()?.let { certificateClassLabel(it) }
+            } catch (e: Exception) {
+                android.util.Log.w("CertManagement", "The authority's certificate cannot be read", e)
+                null
+            }
+        }
+        view.visibility = if (label == null) View.GONE else View.VISIBLE
+        view.text = label?.let { getString(R.string.cert_ca_class, getString(it)) }
+    }
+
+    /**
      * Applies the current filter and updates the adapter.
      */
     private fun applyFilter() {
@@ -1014,6 +1058,18 @@ class CertificateManagementActivity : AppCompatActivity() {
                 UIHelpers.dpToPxInt(this@CertificateManagementActivity, 24),
                 UIHelpers.dpToPxInt(this@CertificateManagementActivity, 8)
             )
+        }
+
+        // Class of the intermediate, which signs the certificate
+        val authorityClassLabel = TextView(this).apply {
+            setTextAppearance(com.google.android.material.R.style.TextAppearance_Material3_LabelMedium)
+            visibility = View.GONE
+        }
+        dialogLayout.addView(authorityClassLabel)
+        lifecycleScope.launch {
+            showAuthorityClass(authorityClassLabel) {
+                if (androidCA.isIntermediateCAGenerated()) androidCA.getIntermediateCertificate() else null
+            }
         }
 
         // Profile spinner
