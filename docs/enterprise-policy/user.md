@@ -1,6 +1,6 @@
 # Administrator guide
 
-> **Status: REFERENCE** · Scope: deploying the app in an organization with a signed policy · Last verified: 2026-12-27
+> **Status: REFERENCE** · Scope: deploying the app in an organization with a signed policy · Last verified: 2026-12-28
 > How to deploy the app in an organization: managed configuration, the signed policy, the settings to know, backup and upgrades.
 
 The app takes its rules from one policy file signed by a security officer (SO).
@@ -66,7 +66,9 @@ force after `expires`.
 
 ### Payload fields that set rules
 
-Every field below is optional. A field that is absent or `null` sets no rule.
+Every field below is optional. A field that is absent or `null` sets no rule,
+except `phone_allow_unprompted_read`: a policy without it does not allow what
+the field is about.
 Durations are strings of hours, minutes and seconds in that order, such as
 `1h`, `5m`, `30s` or `1h30m`, and must be longer than zero.
 
@@ -91,12 +93,18 @@ Durations are strings of hours, minutes and seconds in that order, such as
 | `phone_lock_on_screen_off` | boolean | `true` makes the app lock when the screen turns off. `false` does not turn the user's setting off |
 | `phone_seal_timeout` | duration or `on_reboot` | Longest time without use before the app seals. Any value also makes the app start sealed every time it starts, not only after a reboot; `on_reboot` sets only that. Must not be shorter than `phone_max_idle_timeout` |
 | `phone_allow_requests_while_locked` | boolean | `true` lets a paired desktop read stored secrets while the app is locked: one-time passwords, one-time-password and password sync, and reads of the password and seal stores over USB. These requests show no prompt on the phone, locked or unlocked. Key operations ask when the key requires it. Passwords also need an unlocked vault: an app lock locks a USB session's vault that has a factor, until the desktop unlocks it again. Over any other link password sync is refused as soon as one desktop's vault has a factor. Backups stay refused while locked |
+| `phone_allow_unprompted_read` | boolean | Only `true` allows the phone to give a paired desktop an entry of the phone's own password vault without a prompt. Absent, `null` and `false` do not allow it. Without a policy the user decides. The app has no such read yet, so the field has no effect today. It does not change how a desktop reads its own password store over USB |
+| `vault_factor_rule` | string, `any` or `key_with_pin` | Which factors may open a paired desktop's vault on the phone. `any`, like an absent field or `null`, allows every kind. `key_with_pin` is to allow only a key that is used with its PIN; the app does not enforce it yet, so for now it refuses a policy with this value. Any other value is refused too |
+| `phone_vault_factor_roots` | list of at most 16 strings | Root certificates of the makers whose keys count for `key_with_pin`. Each entry is one X.509 CA certificate in DER form, as unpadded base64url; PEM text is refused. The app reads and checks the list and does not use it yet |
 | `user_can_view_audit_log` | boolean | `false` hides the audit log screen |
 
 These fields are read and checked for their type, but the app does not act on
 them: `min_pin_length` (positive integer), `pin_max_attempts` (positive
 integer), `phone_sync_allow_secret_export` (boolean) and every field that starts
-with `lock_` (boolean).
+with `lock_` (boolean). `phone_allow_unprompted_read` is one of them until the
+app has a read without a prompt. `phone_vault_factor_roots` is read and checked,
+and not used until the app enforces `key_with_pin`; until then a policy with
+`vault_factor_rule` `key_with_pin` is refused.
 
 A known field with the wrong type, or a `phone_` field the app does not know,
 makes the app refuse the whole policy. Other unknown fields are ignored. A number
@@ -185,12 +193,13 @@ Applied and refused policies are recorded in the
 
 The app has no function to remove a policy. Clearing the managed configuration
 keys leaves the policy in force. To relax a rule, deliver a policy with a higher
-serial that leaves the field out. To remove the policy, clear the app's storage
-or uninstall the app. Both also delete everything else the app stores on the
+serial that leaves the field out; for `phone_allow_unprompted_read`, set it to
+`true`. To remove the policy, clear the app's storage or uninstall the app. Both also delete everything else the app stores on the
 phone.
 
-If the stored policy cannot be read, the app applies its strictest rules and
-refuses every new policy. Settings then says that the policy cannot be read and
+If the stored policy cannot be read, the app applies its strictest rules, under
+which a read without a prompt is not allowed either, and refuses every new
+policy. Settings then says that the policy cannot be read and
 is treated as in force. If this stays so, only clearing the app's storage or
 uninstalling the app ends it.
 

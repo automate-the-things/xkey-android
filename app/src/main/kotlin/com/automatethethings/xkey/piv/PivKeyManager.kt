@@ -353,7 +353,7 @@ class PivKeyManager(
                     if (algorithm.isCurve25519 && (e is GeneralSecurityException || e is ProviderException ||
                             e is UnsupportedOperationException || e is IllegalArgumentException)
                     ) {
-                        throw PivAlgorithmUnavailableException(algorithm, "the Keystore cannot create it (${e.message})", e)
+                        throw PivAlgorithmUnavailableException(algorithm, "the Keystore cannot create it", e)
                     }
                     throw e
                 }
@@ -575,16 +575,16 @@ class PivKeyManager(
             CertificateFactory.getInstance("X.509")
                 .generateCertificate(ByteArrayInputStream(certDer)) as? X509Certificate
         } catch (e: CertificateException) {
-            throw PivCertificateNotParseableException("Not an X.509 certificate: ${e.message}", e)
+            throw PivCertificateNotParseableException("Not an X.509 certificate", e)
         } catch (e: IllegalArgumentException) {
             // Some providers throw this on malformed ASN.1 rather than a CertificateException.
-            throw PivCertificateNotParseableException("Not an X.509 certificate: ${e.message}", e)
+            throw PivCertificateNotParseableException("Not an X.509 certificate", e)
         } ?: throw PivCertificateNotParseableException("Not an X.509 certificate")
 
         val reencoded = try {
             certificate.encoded
         } catch (e: CertificateException) {
-            throw PivCertificateNotParseableException("Not an X.509 certificate: ${e.message}", e)
+            throw PivCertificateNotParseableException("Not an X.509 certificate", e)
         }
         if (!java.util.Arrays.equals(reencoded, certDer)) {
             throw PivCertificateNotParseableException("Certificate is not a single DER-encoded X.509 certificate")

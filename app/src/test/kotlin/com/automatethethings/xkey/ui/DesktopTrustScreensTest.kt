@@ -44,6 +44,7 @@ import com.automatethethings.xkey.settings.TrustedComputingSettingsRepository
 import com.automatethethings.xkey.storage.XKeyDatabase
 import com.automatethethings.xkey.testing.MainLooperWait
 import com.automatethethings.xkey.testing.ReleaseMocks
+import com.google.android.material.snackbar.Snackbar
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
@@ -73,6 +74,7 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowDialog
+import java.lang.ref.WeakReference
 import java.text.DateFormat
 import java.util.Date
 
@@ -111,6 +113,9 @@ class DesktopTrustScreensTest {
 
     @Before
     fun setUp() {
+        // The SnackbarManager outlives each test: forget a Snackbar an earlier
+        // one left behind, or the outcome would queue behind it, unseen.
+        DesktopKeysTestService.resetSnackbars()
         FakeAndroidKeyStore.install()
         mockkObject(AuditLogger)
         every { AuditLogger.logDeviceUnpaired(any(), any()) } just runs
@@ -159,18 +164,25 @@ class DesktopTrustScreensTest {
         texts.any { Regex("\\battested\\b|full-attestation", RegexOption.IGNORE_CASE).containsMatchIn(it) }
     )
 
-    private fun onDetail(block: (List<String>) -> Unit) {
+    /** Opens the detail screen and runs [block] on it once it shows the loaded desktop. */
+    private fun onLoadedDetail(block: (DeviceDetailActivity) -> Unit) {
         val intent = Intent(context, DeviceDetailActivity::class.java)
             .putExtra(DeviceDetailActivity.EXTRA_PUBLIC_KEY_HEX, DEVICE_KEY)
         ActivityScenario.launch<DeviceDetailActivity>(intent).use { scenario ->
-            shadowOf(Looper.getMainLooper()).idle()
             scenario.onActivity { activity ->
-                val texts = shownLabels(activity.window.decorView).texts()
-                assertTrue("the desktop is shown; shown: $texts", DEVICE_NAME in texts)
-                assertNothingSaysAttested(texts)
-                block(texts)
+                val root = activity.window.decorView
+                if (!MainLooperWait.holds { DEVICE_NAME in shownLabels(root).texts() }) {
+                    fail("the desktop is not shown; shown: ${shownLabels(root).texts()}")
+                }
+                block(activity)
             }
         }
+    }
+
+    private fun onDetail(block: (List<String>) -> Unit) = onLoadedDetail { activity ->
+        val texts = shownLabels(activity.window.decorView).texts()
+        assertNothingSaysAttested(texts)
+        block(texts)
     }
 
     private fun onList(block: (RecyclerView) -> Unit) {
@@ -316,28 +328,23 @@ class DesktopTrustScreensTest {
 
     /** Presses the re-attest button and returns what the screen says then. */
     private fun textsAfterReattest(service: XKeyGattService?): List<String> {
-        val intent = Intent(context, DeviceDetailActivity::class.java)
-            .putExtra(DeviceDetailActivity.EXTRA_PUBLIC_KEY_HEX, DEVICE_KEY)
         var texts = emptyList<String>()
-        ActivityScenario.launch<DeviceDetailActivity>(intent).use { scenario ->
-            shadowOf(Looper.getMainLooper()).idle()
-            scenario.onActivity { activity ->
-                DeviceDetailActivity::class.java.getDeclaredField("gattService")
-                    .apply { isAccessible = true }
-                    .set(activity, service)
-                val root = activity.window.decorView
-                views(root).filterIsInstance<TextView>()
-                    .single { it.text.toString() == context.getString(R.string.device_reattest_button) }
-                    .performClick()
-                // The trust level row can show an earlier rejection already.
-                val told = MainLooperWait.holds {
-                    views(root).filterIsInstance<TextView>().any {
-                        it.id == com.google.android.material.R.id.snackbar_text && isOutcome(it.text.toString())
-                    }
+        onLoadedDetail { activity ->
+            DeviceDetailActivity::class.java.getDeclaredField("gattService")
+                .apply { isAccessible = true }
+                .set(activity, service)
+            val root = activity.window.decorView
+            views(root).filterIsInstance<TextView>()
+                .single { it.text.toString() == context.getString(R.string.device_reattest_button) }
+                .performClick()
+            // The trust level row can show an earlier rejection already.
+            val told = MainLooperWait.holds {
+                views(root).filterIsInstance<TextView>().any {
+                    it.id == com.google.android.material.R.id.snackbar_text && isOutcome(it.text.toString())
                 }
-                texts = shownLabels(root).texts()
-                assertTrue("the outcome is shown; shown: $texts", told)
             }
+            texts = shownLabels(root).texts()
+            assertTrue("the outcome is shown; shown: $texts", told)
         }
         return texts
     }
@@ -405,23 +412,59 @@ class DesktopTrustScreensTest {
         )
     }
 
+    /** Asks for garbage collections until one has cleared a weak reference, 20 times at most. */
+    private fun collectGarbage() {
+        val collected = WeakReference(Any())
+        repeat(20) {
+            System.gc()
+            if (collected.get() == null) return
+            Thread.sleep(50)
+        }
+        fail("no garbage collection cleared a weak reference")
+    }
+
+    /** The SnackbarManager holds a waiting Snackbar only weakly. */
+    @Test
+    fun `an outcome that waits behind another message is shown after a garbage collection`() {
+        onLoadedDetail { activity ->
+            val root = activity.window.decorView
+            val inProgress = Snackbar.make(
+                activity.findViewById(android.R.id.content),
+                R.string.device_reattest_in_progress,
+                Snackbar.LENGTH_INDEFINITE
+            )
+            inProgress.show()
+            assertTrue("a message is on the screen", MainLooperWait.holds { inProgress.view.isShown })
+
+            inProgress.dismiss()
+            activity.showDesktopCheckResult(AttestationHelper.AttestationResult.Failure("no answer"))
+            assertTrue("the outcome waits behind the message", inProgress.isShown)
+            // Work posted while the outcome was built still reaches it; one
+            // looper step at a time gets past that, before the message is gone.
+            var steps = 0
+            while (inProgress.isShown && steps++ < 100) {
+                collectGarbage()
+                shadowOf(Looper.getMainLooper()).runOneTask()
+            }
+            assertFalse("the message has left the screen", inProgress.isShown)
+
+            val told = MainLooperWait.holds { "${failed}no answer" in shownLabels(root).texts() }
+            assertTrue("the outcome is shown; shown: ${shownLabels(root).texts()}", told)
+        }
+    }
+
     /** A result that comes back while the screen is closing. */
     @Test
     fun `a screen that is closing or closed shows no outcome`() {
-        val intent = Intent(context, DeviceDetailActivity::class.java)
-            .putExtra(DeviceDetailActivity.EXTRA_PUBLIC_KEY_HEX, DEVICE_KEY)
         val result = AttestationHelper.AttestationResult.Verified(1_700_000_000_000L)
         lateinit var screen: DeviceDetailActivity
-        ActivityScenario.launch<DeviceDetailActivity>(intent).use { scenario ->
+        onLoadedDetail { activity ->
+            screen = activity
+            activity.finish()
+            activity.showDesktopCheckResult(result)
             shadowOf(Looper.getMainLooper()).idle()
-            scenario.onActivity { activity ->
-                screen = activity
-                activity.finish()
-                activity.showDesktopCheckResult(result)
-                shadowOf(Looper.getMainLooper()).idle()
-                val texts = shownLabels(activity.window.decorView).texts()
-                assertTrue("shown: $texts", texts.none(::isOutcome))
-            }
+            val texts = shownLabels(activity.window.decorView).texts()
+            assertTrue("shown: $texts", texts.none(::isOutcome))
         }
 
         assertTrue(screen.isDestroyed)
@@ -621,17 +664,12 @@ class DesktopTrustScreensTest {
             awaitCancellation()
         }
         val before = paired.getDevice(DEVICE_KEY)
-        val intent = Intent(context, DeviceDetailActivity::class.java)
-            .putExtra(DeviceDetailActivity.EXTRA_PUBLIC_KEY_HEX, DEVICE_KEY)
 
-        ActivityScenario.launch<DeviceDetailActivity>(intent).use { scenario ->
-            shadowOf(Looper.getMainLooper()).idle()
-            scenario.onActivity { activity ->
-                views(activity.window.decorView).filterIsInstance<TextView>()
-                    .single { it.text.toString() == context.getString(R.string.device_reattest_button) }
-                    .performClick()
-                assertTrue("the desktop is asked", MainLooperWait.holds { asked.isCompleted })
-            }
+        onLoadedDetail { activity ->
+            views(activity.window.decorView).filterIsInstance<TextView>()
+                .single { it.text.toString() == context.getString(R.string.device_reattest_button) }
+                .performClick()
+            assertTrue("the desktop is asked", MainLooperWait.holds { asked.isCompleted })
         }
         shadowOf(Looper.getMainLooper()).idle()
 
