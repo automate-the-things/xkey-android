@@ -35,6 +35,7 @@ import com.automatethethings.xkey.settings.TrustedComputingSettingsRepository
 import com.automatethethings.xkey.storage.XKeyDatabase
 import com.automatethethings.xkey.testing.MainLooperWait
 import com.automatethethings.xkey.testing.ReleaseMocks
+import com.automatethethings.xkey.testing.ScreenWork
 import com.automatethethings.xkey.truststore.TestCertificates
 import com.automatethethings.xkey.truststore.TrustStoreRepository
 import io.mockk.coEvery
@@ -137,7 +138,7 @@ class SettingsActivityBootstrapRefusalTest {
     @Test
     fun `a refused SPKI pin shows a message and stores nothing`() {
         val message = context.getString(R.string.bootstrap_spki_pin_refused)
-        ActivityScenario.launch(SettingsActivity::class.java).use { scenario ->
+        ScreenWork.onScreen<SettingsActivity> { scenario ->
             val shown = enter(scenario, context.getString(R.string.bootstrap_spki_pin_label), "xyz", message) { false }
             assertTrue("no refusal message shown", shown)
             assertEquals("", runBlocking { repository.getSettings() }.spkiPinSha256)
@@ -147,7 +148,7 @@ class SettingsActivityBootstrapRefusalTest {
     @Test
     fun `a refused Noise static key shows a message and stores nothing`() {
         val message = context.getString(R.string.bootstrap_noise_key_refused)
-        ActivityScenario.launch(SettingsActivity::class.java).use { scenario ->
+        ScreenWork.onScreen<SettingsActivity> { scenario ->
             val shown = enter(scenario, context.getString(R.string.bootstrap_noise_static_key), "xyz", message) { false }
             assertTrue("no refusal message shown", shown)
             assertEquals("", runBlocking { repository.getSettings() }.noiseServerStaticKey)
@@ -175,7 +176,7 @@ class SettingsActivityBootstrapRefusalTest {
         val message = context.getString(R.string.bootstrap_ca_url_refused)
         val trusted = TrustedComputingSettingsRepository(context)
         val endpointBefore = runBlocking { trusted.getSettings() }.xkmsEndpoint
-        ActivityScenario.launch(SettingsActivity::class.java).use { scenario ->
+        ScreenWork.onScreen<SettingsActivity> { scenario ->
             scenario.onActivity { activity ->
                 assertTrue("settings never finished loading", waitUntil { !isInitializing(activity) })
                 field<EditText>(activity, "editTextCAUrl").setText("ftp://new.example.com")
@@ -198,7 +199,7 @@ class SettingsActivityBootstrapRefusalTest {
         coEvery { anyConstructed<BootstrapClient>().fetchCABundle() } returns
             CABundleResult(ByteArray(0), pems.map { TestCertificates.der(it) }, BootstrapMethod.DIRECT)
         runBlocking { repository.updateDirectSettings(enabled = true, serverUrl = "https://kms.example.com") }
-        ActivityScenario.launch(SettingsActivity::class.java).use { scenario ->
+        ScreenWork.onScreen<SettingsActivity> { scenario ->
             scenario.onActivity { activity ->
                 assertTrue("settings never finished loading", waitUntil { !isInitializing(activity) })
                 field<EditText>(activity, "editTextCAUrl").setText("https://kms.example.com")
@@ -280,7 +281,7 @@ class SettingsActivityBootstrapRefusalTest {
     fun `a valid SPKI pin is saved and shows no message`() {
         val pin = "ab".repeat(32)
         val message = context.getString(R.string.bootstrap_spki_pin_refused)
-        ActivityScenario.launch(SettingsActivity::class.java).use { scenario ->
+        ScreenWork.onScreen<SettingsActivity> { scenario ->
             val shown = enter(scenario, context.getString(R.string.bootstrap_spki_pin_label), pin, message) {
                 it.spkiPinSha256 == pin
             }

@@ -51,6 +51,7 @@ import com.automatethethings.xkey.storage.dao.KeySharingPolicyDao
 import com.automatethethings.xkey.storage.entity.ContactEntity
 import com.automatethethings.xkey.storage.entity.KeyEntity
 import com.automatethethings.xkey.testing.MainLooperWait
+import com.automatethethings.xkey.testing.ScreenWork
 import com.automatethethings.xkey.testing.releaseMocks
 import com.google.android.material.floatingactionbutton.ExtendedFloatingActionButton
 import io.mockk.coEvery
@@ -142,11 +143,15 @@ abstract class LoadFailureTestBase {
     @After
     fun tearDownDatabase() {
         controllers.forEach { if (!it.get().isDestroyed) it.pause().stop().destroy() }
-        XKeyDatabase.closeAndClear()
-        real.close()
-        releaseMocks()
-        FakeAndroidKeyStore.clear()
-        Thread.setDefaultUncaughtExceptionHandler(previousHandler)
+        try {
+            controllers.forEach { ScreenWork.awaitEnd(it.get()) }
+        } finally {
+            XKeyDatabase.closeAndClear()
+            real.close()
+            releaseMocks()
+            FakeAndroidKeyStore.clear()
+            Thread.setDefaultUncaughtExceptionHandler(previousHandler)
+        }
     }
 
     private fun begin(name: String) {
