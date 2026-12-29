@@ -1,7 +1,6 @@
 package com.automatethethings.xkey.policy
 
 import java.io.ByteArrayInputStream
-import java.security.cert.CertificateException
 import java.security.cert.CertificateFactory
 import java.security.cert.X509Certificate
 import java.time.Duration
@@ -344,7 +343,8 @@ internal class PayloadFields(private val members: Map<String, JsonValue>) {
 
     /**
      * A list of at most [max] certificates of authorities, each the DER of one
-     * X.509 certificate as unpadded base64url. The dates are not checked: a
+     * X.509 certificate as unpadded base64url. One with a key usage must allow
+     * signing certificates. The dates are not checked: a
      * payload is read without a clock.
      */
     fun authorityCertificates(key: String, max: Int): List<X509Certificate>? {
@@ -361,17 +361,29 @@ internal class PayloadFields(private val members: Map<String, JsonValue>) {
         } catch (e: PolicyFormatException) {
             throw PolicyFormatException("$key entry is not unpadded base64url", e)
         }
-        val certificate = try {
-            factory.generateCertificate(ByteArrayInputStream(der)) as? X509Certificate
-        } catch (e: CertificateException) {
+        return try {
+            readAuthority(key, der, factory)
+        } catch (e: PolicyFormatException) {
+            throw e
+        } catch (e: Exception) {
+            // A provider may throw more than CertificateException on bytes it cannot read.
             throw PolicyFormatException("$key entry is not an X.509 certificate", e)
         }
+    }
+
+    private fun readAuthority(key: String, der: ByteArray, factory: CertificateFactory): X509Certificate {
+        val certificate = factory.generateCertificate(ByteArrayInputStream(der)) as? X509Certificate
         // The factory also takes PEM text, and leaves bytes after the certificate unread.
         if (certificate == null || !certificate.encoded.contentEquals(der)) {
             throw PolicyFormatException("$key entry is not the DER of one X.509 certificate")
         }
         if (certificate.basicConstraints == NOT_AN_AUTHORITY) {
             throw PolicyFormatException("$key entry is not the certificate of an authority")
+        }
+        // A certificate without the extension may be used for anything.
+        val usage = certificate.keyUsage
+        if (usage != null && !usage[KEY_CERT_SIGN]) {
+            throw PolicyFormatException("$key entry may not sign certificates")
         }
         return certificate
     }
@@ -400,6 +412,9 @@ internal class PayloadFields(private val members: Map<String, JsonValue>) {
     private companion object {
         /** What [X509Certificate.getBasicConstraints] answers for a certificate that is no CA. */
         const val NOT_AN_AUTHORITY = -1
+
+        /** The place of `keyCertSign` in what [X509Certificate.getKeyUsage] answers. */
+        const val KEY_CERT_SIGN = 5
         val RFC3339_UTC = Regex("[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\\.[0-9]{1,9})?Z")
     }
 }
