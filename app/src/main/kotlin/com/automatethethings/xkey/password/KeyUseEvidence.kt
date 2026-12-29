@@ -63,9 +63,10 @@ object KeyUseEvidence {
     sealed interface Answer
 
     /**
-     * The evidence is genuine and names the enrolled key. It proves the use of a
-     * PIN only when [needsPin] is true. [rootSha256] is the hex SHA-256 of the
-     * root's DER.
+     * The evidence is genuine and names the enrolled key. It speaks for the use
+     * of a PIN only when [needsPin] is true. For [FORMAT_WEBAUTHN] that means the
+     * user was verified when the passkey was made, not that each later use asks
+     * for it. [rootSha256] is the hex SHA-256 of the root's DER.
      */
     data class Verified(val format: String, val needsPin: Boolean, val rootSha256: String) : Answer
 

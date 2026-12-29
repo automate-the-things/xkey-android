@@ -21,6 +21,8 @@ import android.view.ViewGroup
 import androidx.lifecycle.Lifecycle
 import androidx.room.Room
 import com.automatethethings.xkey.enterprise.EffectivePolicy
+import com.automatethethings.xkey.enterprise.EnterprisePolicyStore
+import com.automatethethings.xkey.enterprise.EnterprisePolicyStoreHolder
 import com.automatethethings.xkey.policy.PhonePolicy
 import com.automatethethings.xkey.policy.PolicyPayload
 import com.automatethethings.xkey.storage.XKeyDatabase
@@ -58,6 +60,7 @@ class SettingsLoadingStateTest {
     fun setUp() {
         val app = RuntimeEnvironment.getApplication()
         FakeAndroidKeyStore.install()
+        forgetPolicy()
         XKeyDatabase.installForTest(
             Room.inMemoryDatabaseBuilder(app, XKeyDatabase::class.java)
                 .allowMainThreadQueries()
@@ -79,9 +82,21 @@ class SettingsLoadingStateTest {
                 ScreenWork.awaitEnd(activity)
             } finally {
                 XKeyDatabase.closeAndClear()
-                FakeAndroidKeyStore.clear()
+                forgetPolicy()
             }
         }
+    }
+
+    /**
+     * The policy store is one for the process, so a screen would show the
+     * policy an earlier test left in it. The key and the file go first: a
+     * store built while only one of them is left reads as unreadable, which
+     * locks the controls.
+     */
+    private fun forgetPolicy() {
+        FakeAndroidKeyStore.clear()
+        RuntimeEnvironment.getApplication().filesDir.resolve(EnterprisePolicyStore.FILE_NAME).delete()
+        EnterprisePolicyStoreHolder.resetForTest()
     }
 
     @Test

@@ -15,6 +15,7 @@
 
 package com.automatethethings.xkey.ble
 
+import android.app.Application
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothGatt
 import android.bluetooth.BluetoothGattServer
@@ -22,6 +23,7 @@ import android.bluetooth.BluetoothGattServerCallback
 import android.bluetooth.BluetoothGattService
 import android.bluetooth.BluetoothManager
 import android.content.Context
+import com.automatethethings.xkey.enterprise.EnterprisePolicyStoreHolder
 import com.automatethethings.xkey.testing.ReleaseMocks
 import io.mockk.every
 import io.mockk.mockk
@@ -35,13 +37,19 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
 /**
  * The xkey [GattServer] when the Bluetooth stack fails: a service the stack
  * did not register is not a running server, and a stack that throws while the
  * server stops does not keep the rest of the stop from running.
+ *
+ * The application is a plain one: the app's own reads the enterprise policy
+ * in the background, and without an Android Keystore here the store it builds
+ * reads as unreadable and stays in the process for the tests that follow.
  */
 @RunWith(RobolectricTestRunner::class)
+@Config(application = Application::class)
 class GattServerStackFailureTest {
 
     @get:Rule
@@ -73,7 +81,13 @@ class GattServerStackFailureTest {
     }
 
     @After
-    fun tearDown() = server.destroy()
+    fun tearDown() {
+        try {
+            server.destroy()
+        } finally {
+            EnterprisePolicyStoreHolder.resetForTest()
+        }
+    }
 
     @Test
     fun `a service the stack refused is not a running server`() {
