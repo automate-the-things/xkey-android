@@ -61,6 +61,7 @@ import com.automatethethings.xkey.password.PasswordVault
 import com.automatethethings.xkey.password.PasswordVaultException
 import com.automatethethings.xkey.usb.UsbHsmSettingsData
 import com.automatethethings.xkey.usb.UsbHsmSettingsRepository
+import com.automatethethings.xkey.settings.DeviceLookup
 import com.automatethethings.xkey.settings.PairedDeviceRepository
 import com.automatethethings.xkey.pin.PinManager
 import com.automatethethings.xkey.settings.PinSettingsRepository
@@ -1580,7 +1581,10 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
                     JSONObject()
                 }
             }
-            handler.checkDesktopNow(publicKeyHex) { desktopCheck.checkDesktop(publicKeyHex, requester) }
+            val check = suspend { desktopCheck.checkDesktop(publicKeyHex, requester) }
+            // With no record to share a check under, the check says itself what is wrong.
+            val device = (pairedDeviceRepository?.lookupDevice(publicKeyHex) as? DeviceLookup.Paired)?.device
+            if (device == null) check() else handler.checkDesktopNow(device, check)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

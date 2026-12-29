@@ -1809,7 +1809,7 @@ class RequestHandler private constructor(
         runningDesktopChecks.waitersForTest(publicKeyHex)
 
     /**
-     * Checks the desktop paired as [publicKeyHex] with [check], as an
+     * Checks [device], the desktop's current record, with [check], as an
      * operation does: a check of that desktop that already runs, for an
      * operation on any transport, is waited for and [check] is not called,
      * and operations wait for [check] in turn. A desktop for which the user
@@ -1819,12 +1819,10 @@ class RequestHandler private constructor(
      *   [check] ran for it and threw one
      */
     suspend fun checkDesktopNow(
-        publicKeyHex: String,
+        device: PairedDeviceData,
         check: suspend () -> AttestationHelper.AttestationResult
     ): AttestationHelper.AttestationResult {
         val repo = pairedDeviceRepository ?: return check()
-        // With no record to share a check under, [check] says itself what is wrong.
-        val device = (repo.lookupDevice(publicKeyHex) as? DeviceLookup.Paired)?.device ?: return check()
         // Those who share a check are not cancelled with it; the one it was made for is told.
         var cancelled: CancellationException? = null
         val result = checkDesktopOnce(repo, device) {

@@ -791,7 +791,7 @@ class KeyUseHandlerTest {
             async { until { first.runs == 1 }; askOn("tcp", joined::run) },
             async { until { first.runs == 1 }; askOn("usb", joined::run) }
         )
-        val button = async { until { first.runs == 1 }; handler.checkDesktopNow(PEER_STORED, joined::run) }
+        val button = async { until { first.runs == 1 }; checkAgain(joined) }
         until { handler.desktopCheckWaitersForTest(PEER_STORED) == 4 }
         first.outcome.complete(AttestationHelper.AttestationResult.Verified(1L))
 
@@ -884,9 +884,7 @@ class KeyUseHandlerTest {
         until { operationCheck.runs == 1 }
 
         val buttonCheck = HeldCheck().apply { outcome.complete(AttestationHelper.AttestationResult.NotVerified(2)) }
-        assertEquals(
-            AttestationHelper.AttestationResult.NotVerified(2), handler.checkDesktopNow(PEER_STORED, buttonCheck::run)
-        )
+        assertEquals(AttestationHelper.AttestationResult.NotVerified(2), checkAgain(buttonCheck))
         assertEquals(1, buttonCheck.runs)
 
         operationCheck.outcome.complete(AttestationHelper.AttestationResult.Verified(1L))
@@ -897,7 +895,7 @@ class KeyUseHandlerTest {
     fun `a cancelled check is passed on to the button it was made for and refuses the operation that joined`() = runTest {
         storedDesktop(checkedMinutesAgo = 6)
         val check = HeldCheck()
-        val button = async { runCatching { handler.checkDesktopNow(PEER_STORED, check::run) } }
+        val button = async { runCatching { checkAgain(check) } }
         until { check.runs == 1 }
         val joined = HeldCheck()
         val operation = async { askOn("usb", joined::run) }
@@ -910,6 +908,10 @@ class KeyUseHandlerTest {
         assertEquals(0, joined.runs)
         assertNoKeyOperation()
     }
+
+    /** What the button that checks the desktop again gets, with [check] for its own. */
+    private suspend fun checkAgain(check: HeldCheck): AttestationHelper.AttestationResult =
+        handler.checkDesktopNow((pairedDevices.lookupDevice(PEER_STORED) as DeviceLookup.Paired).device, check::run)
 
     /** A check that counts its runs and ends when the test completes [outcome]. */
     private class HeldCheck {
