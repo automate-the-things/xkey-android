@@ -361,17 +361,18 @@ public class TrustStoreRepository(
      *
      * Over sound metadata, a certificate file that no row names was left by an
      * import that failed and could not remove it again: it gets a row too, so
-     * that it can be seen and deleted. One that cannot be read waits for a
-     * later write, since the rows that are there lose nothing by it.
+     * that it can be seen and deleted. One that cannot be read, or all of them
+     * when the store cannot be listed, wait for a later write, since the rows
+     * that are there lose nothing by it.
      *
-     * @throws IOException if the metadata or the store cannot be read, the
-     *   bytes cannot be kept, or a certificate file cannot be read while the
-     *   metadata is damaged; the caller must then change nothing
+     * @throws IOException if the metadata cannot be read, or if it is damaged
+     *   and its bytes cannot be kept, the store cannot be listed or a
+     *   certificate file cannot be read; the caller must then change nothing
      */
     private fun readMetadataForWrite(): MetadataForWrite {
         val stored = readStoredMetadata()
         if (!stored.damaged) {
-            return MetadataForWrite(stored.rows + rebuiltRows(stored.rows, ::readOrNull), stored)
+            return MetadataForWrite(stored.rows + rebuiltRowsOrNone(stored.rows), stored)
         }
         keepDamagedMetadata()
         return MetadataForWrite(stored.rows + rebuiltRows(stored.rows), stored)
@@ -381,6 +382,13 @@ public class TrustStoreRepository(
     private class MetadataForWrite(val rows: List<TrustedCA>, private val stored: StoredMetadata) {
         /** Whether metadata.json must be written for it to hold [wanted]. */
         fun differsFrom(wanted: List<TrustedCA>): Boolean = stored.damaged || stored.rows != wanted
+
+        /**
+         * Whether [wanted] changes a row that sound metadata holds. Damaged
+         * metadata and rows it only adds do not count: those are repairs.
+         */
+        fun changesSoundRow(wanted: List<TrustedCA>): Boolean =
+            !stored.damaged && !wanted.containsAll(stored.rows)
     }
 
     /** Copies metadata.json to the first free name, unless an earlier copy holds the same bytes. */
@@ -612,7 +620,9 @@ public class TrustStoreRepository(
 
     /**
      * [rebuiltRows] without the files that cannot be read, or none when the
-     * store cannot be listed. [clearAllLocked] reports both itself.
+     * store cannot be listed. For callers that lose no row by it:
+     * [readMetadataForWrite] over sound metadata, and [clearAllLocked], which
+     * reports both itself.
      */
     private fun rebuiltRowsOrNone(rows: List<TrustedCA>): List<TrustedCA> = try {
         rebuiltRows(rows, ::readOrNull)
@@ -653,9 +663,14 @@ public class TrustStoreRepository(
      * Whether the file of the certificate with [fingerprint] is in the store,
      * also when no metadata row names it. Such a certificate is not trusted,
      * so [hasCertificate] reports it absent, but it is not deleted either.
+     *
+     * A text that is not a fingerprint names no certificate: the answer is
+     * false, and no path is made of it.
      */
     public suspend fun hasCertificateFile(fingerprint: String): Boolean =
-        withContext(Dispatchers.IO) { getCertificateFile(fingerprint).exists() }
+        withContext(Dispatchers.IO) {
+            FINGERPRINT.matches(fingerprint) && getCertificateFile(fingerprint).exists()
+        }
 
     /**
      * Search certificates by subject DN pattern.
@@ -715,8 +730,13 @@ public class TrustStoreRepository(
      * SHA-256 fingerprints against our trust store entries, updating the
      * [TrustedCA.systemInstalled] field accordingly.
      *
-     * Damaged metadata is rebuilt on the way. When that is not possible the
-     * status stays as it is: showing the store must not fail over it.
+     * Damaged metadata is rebuilt on the way, and a certificate file without a
+     * row gets one, whatever its status is. When such a repair is not possible
+     * the store stays as it is: showing it must not fail over that, and a
+     * later write tries again.
+     *
+     * @throws IOException if the metadata is sound and the changed status of a
+     *   certificate it already lists cannot be written
      */
     public suspend fun refreshSystemInstallStatus(): Unit = withContext(Dispatchers.IO) {
         val systemFingerprints = mutableSetOf<String>()
@@ -759,7 +779,7 @@ public class TrustStoreRepository(
                 try {
                     saveMetadataSync(updated)
                 } catch (e: IOException) {
-                    if (!metadata.differsFrom(certs)) throw e
+                    if (metadata.changesSoundRow(updated)) throw e
                 }
             }
         }
