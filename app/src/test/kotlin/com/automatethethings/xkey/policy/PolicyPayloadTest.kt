@@ -1,6 +1,7 @@
 package com.automatethethings.xkey.policy
 
 import com.automatethethings.xkey.password.MakerCertificates
+import com.automatethethings.xkey.testing.ReleaseMocks
 import com.automatethethings.xkey.truststore.TestCertificates
 import io.mockk.every
 import io.mockk.mockk
@@ -19,9 +20,13 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
 
 class PolicyPayloadTest {
+
+    @get:Rule
+    val releaseMocks = ReleaseMocks()
 
     private val notBefore = "2026-01-01T00:00:00Z"
     private val expires = "2027-01-01T00:00:00Z"
