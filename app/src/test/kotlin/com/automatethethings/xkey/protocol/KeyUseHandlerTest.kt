@@ -1207,7 +1207,7 @@ class KeyUseHandlerTest {
         check: (suspend () -> AttestationHelper.AttestationResult)? = null,
         block: suspend () -> T
     ): T =
-        withContext(RequestHandler.servedConnection(binding, peer, "test:connection", check)) {
+        withContext(RequestHandler.servedConnection(binding, peer, "test:connection", checkDesktop = check)) {
             val outer = served
             served = true
             try {

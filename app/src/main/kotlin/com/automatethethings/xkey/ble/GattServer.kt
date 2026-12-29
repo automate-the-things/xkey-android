@@ -1721,7 +1721,7 @@ class GattServer(
             binding?.initiatorStaticPublicKey?.toHexString(),
             // A session with no id shares no approval with anything.
             session?.let { connectionIds[it] } ?: "ble:${UUID.randomUUID()}",
-            desktopCheck(session, binding?.initiatorStaticPublicKey?.toHexString()),
+            checkDesktop = desktopCheck(session, binding?.initiatorStaticPublicKey?.toHexString()),
         )
         val router = messageRouter
         return withContext(caller) {
