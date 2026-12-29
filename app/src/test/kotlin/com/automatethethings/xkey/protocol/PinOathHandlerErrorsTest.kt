@@ -25,6 +25,7 @@ import com.automatethethings.xkey.audit.AuditLogger
 import com.automatethethings.xkey.crypto.KeystoreManager
 import com.automatethethings.xkey.oath.OathCredentialDao
 import com.automatethethings.xkey.oath.OathSecretManager
+import com.automatethethings.xkey.pin.ApprovedPbkdf2
 import com.automatethethings.xkey.pin.LockoutStatus
 import com.automatethethings.xkey.pin.PinHasher
 import com.automatethethings.xkey.pin.PinLockedException
@@ -52,6 +53,7 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withContext
 import java.security.KeyStore
+import java.security.NoSuchAlgorithmException
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -163,8 +165,11 @@ class PinOathHandlerErrorsTest {
         handler = handlerWith(PinManager(repository))
     }
 
+    private val platform = ApprovedPbkdf2.platform
+
     @After
     fun tearDown() {
+        ApprovedPbkdf2.platform = platform
         Dispatchers.resetMain()
         releaseMocks()
     }
@@ -374,6 +379,35 @@ class PinOathHandlerErrorsTest {
 
         assertEquals(ErrorCodes.PIN_INCORRECT, errorCode(response))
         assertEquals(1, pinSettings.failedUserPinAttempts)
+    }
+
+    // -----------------------------------------------------------------
+    // A PIN that could not be checked is not a wrong PIN
+    // -----------------------------------------------------------------
+
+    @Test
+    fun `a PIN whose PBKDF2 the platform cannot compute returns INTERNAL_ERROR and counts nothing`() = runTest {
+        val record = """{"version":2,"algorithm":"PBKDF2","salt":"4OHi4+Tl5ufo6err7O3u7/Dx8vP09fb3+Pn6+/z9/v8=",""" +
+            """"iterations":600000,"hash":"SHA-256","key_length":32}"""
+        val before = PinSettingsData(
+            soPinSet = true, soPinHashBase64 = HASH, soPinSaltBase64 = SALT, soPinDerivation = record,
+            userPinSet = true, userPinHashBase64 = HASH, userPinSaltBase64 = SALT, userPinDerivation = record,
+            failedSoPinAttempts = 1, failedUserPinAttempts = 2
+        )
+        useRealPinManager(before)
+        ApprovedPbkdf2.platform = { throw NoSuchAlgorithmException("none") }
+
+        val responses = listOf(
+            call(MethodNames.LOCAL_PIN_VERIFY, """{"pin":"correct-pin","pinType":"USER_PIN"}"""),
+            call(MethodNames.LOCAL_PIN_VERIFY, """{"pin":"correct-pin","pinType":"SO_PIN"}"""),
+            call(MethodNames.LOCAL_PIN_CHANGE, """{"pinType":"USER_PIN","currentPin":"correct-pin","newPin":"654321"}"""),
+            call(MethodNames.LOCAL_PIN_SET, """{"pinType":"SO_PIN","currentPin":"correct-pin","newPin":"654321"}"""),
+            call(MethodNames.LOCAL_PIN_RESET_LOCKOUT, """{"soPin":"correct-pin"}""")
+        )
+
+        for (response in responses) assertEquals(ErrorCodes.INTERNAL_ERROR, errorCode(response))
+        assertEquals(before, pinSettings)
+        verify(exactly = 0) { PinHasher.verifyPin(any(), any(), any()) }
     }
 
     // -----------------------------------------------------------------
