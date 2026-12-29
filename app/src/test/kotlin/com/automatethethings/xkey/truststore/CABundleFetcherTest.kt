@@ -17,7 +17,7 @@ package com.automatethethings.xkey.truststore
 import android.util.Log
 import io.mockk.every
 import io.mockk.mockkStatic
-import com.automatethethings.xkey.testing.releaseMocks
+import com.automatethethings.xkey.testing.ReleaseMocks
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.util.zip.GZIPOutputStream
@@ -34,11 +34,11 @@ import okhttp3.ResponseBody.Companion.toResponseBody
 import okio.Buffer
 import okio.GzipSource
 import okio.buffer
-import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
 
 /**
@@ -55,6 +55,9 @@ import org.junit.Test
  */
 class CABundleFetcherTest {
 
+    @get:Rule
+    val releaseMocks = ReleaseMocks()
+
     private val capturedRequests = mutableListOf<Request>()
 
     @Before
@@ -65,11 +68,6 @@ class CABundleFetcherTest {
         every { Log.d(any(), any()) } returns 0
         every { Log.w(any(), any<String>()) } returns 0
         every { Log.e(any(), any<String>()) } returns 0
-    }
-
-    @After
-    fun tearDown() {
-        releaseMocks()
     }
 
     // -------------------------------------------------------------------------
@@ -190,6 +188,17 @@ class CABundleFetcherTest {
             result.certificates[0].subjectX500Principal.name
                 .startsWith(TestCertificates.ROOT_A_CN)
         )
+        assertEquals(1, result.malformed)
+    }
+
+    @Test
+    fun `fetchBundle counts a PEM block that is cut off`() = runTest {
+        val body = TestCertificates.LEAF_A_PEM + TestCertificates.LEAF_B_PEM.take(200)
+
+        val result = fetcherReturning(body = body).fetchBundle("https://ca.example.com")
+
+        assertEquals(listOf(TestCertificates.cert(TestCertificates.LEAF_A_PEM)), result.certificates)
+        assertEquals(1, result.malformed)
     }
 
     // -------------------------------------------------------------------------
@@ -271,6 +280,7 @@ class CABundleFetcherTest {
         assertEquals(a, b)
         assertEquals(a.hashCode(), b.hashCode())
         assertTrue(a != different)
+        assertTrue(a != CABundleResult("pem".toByteArray(), certs, "max-age=60", malformed = 1))
         assertTrue(a != Any())
     }
 

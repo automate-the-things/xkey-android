@@ -385,6 +385,7 @@
     <string name="device_require_attest_key_use">Require attestation for key use</string>
     <string name="device_require_attest_key_attest">Require attestation for key attestation</string>
     <string name="device_grace_period_label">Grace Period</string>
+    <string name="device_fresh_check_every_operation">Fresh check at every operation</string>
     <string name="device_unpair_button">Unpair Device</string>
     <string name="device_unpair_title">Unpair Device</string>
     <string name="device_unpair_message">Are you sure you want to unpair \"%1$s\"? This device will need to be re-paired to use.</string>
@@ -524,6 +525,7 @@
     <string name="cert_install_success">Certificate installed to system trust store</string>
     <string name="cert_install_failed">Certificate installation was cancelled or failed</string>
     <string name="cert_already_system">Already in system trust store</string>
+    <string name="cert_system_status_not_saved">Which certificates are installed in the system trust store could not be saved. The list may show an old status.</string>
     <string name="syncing_ca_certs">Syncing CA certificates…</string>
 
     <!-- Biometric Notification Channel -->
@@ -1424,4 +1426,8 @@
     <string name="format_change_notice_encrypted">Encrypted files: a later version of the app will not open .xkeyenc files made by this version. Decrypt them before you update.</string>
     <string name="format_change_notice_signed">Signed photos and files: a later version of the app will not check photos and .xkeysig files signed by this version. Sign them again after the update.</string>
     <string name="format_change_notice_dismiss">Got it</string>
+
+    <!-- An import that both refused certificates as self-signed and failed for others; the last argument is the first failure. -->
+    <string name="trust_store_import_rejected_and_failed">Rejected %1$d certificate(s) as untrusted, %2$d error(s): %3$s</string>
+    <string name="trust_store_import_partial_rejected_and_failed">Imported %1$d certificate(s), rejected %2$d as untrusted, %3$d error(s): %4$s</string>
 </resources>

@@ -383,14 +383,22 @@ class RequestHandler private constructor(
          *   is checked and recorded against it
          * @param keySource the [KeyEntity.source] stored with a key the request
          *   makes. TCP has no value of its own and keeps the default.
+         * @param checkDesktop makes [AttestationHelper]'s later check of that
+         *   peer on that same connection, for an operation its recorded check
+         *   does not cover; null when the transport cannot send the desktop a
+         *   request while one of its own is answered, and such an operation is
+         *   then refused
          */
         fun servedConnection(
             binding: SessionBindingProvider,
             peerPublicKeyHex: String?,
             connectionId: String,
             keySource: String = KEY_SOURCE_REMOTE_BLE,
-        ): CoroutineContext =
-            CallerSession(binding, peerPublicKeyHex, served = true, connectionId = connectionId, keySource = keySource)
+            checkDesktop: (suspend () -> AttestationHelper.AttestationResult)? = null,
+        ): CoroutineContext = CallerSession(
+            binding, peerPublicKeyHex, served = true, connectionId = connectionId,
+            keySource = keySource, checkDesktop = checkDesktop
+        )
     }
 
     // Unified key storage DAO
@@ -748,6 +756,8 @@ class RequestHandler private constructor(
      *   the one the installed message sender reaches
      * @property keySource the origin stored with a key the request makes; a
      *   session this phone opened is Bluetooth, the default
+     * @property checkDesktop makes a new check of the peer on this session,
+     *   see [servedConnection]; null when none can be made on it
      */
     private class CallerSession(
         val binding: SessionBindingProvider,
@@ -755,6 +765,7 @@ class RequestHandler private constructor(
         val served: Boolean,
         val connectionId: String? = null,
         val keySource: String = KEY_SOURCE_REMOTE_BLE,
+        val checkDesktop: (suspend () -> AttestationHelper.AttestationResult)? = null,
     ) : AbstractCoroutineContextElement(Key) {
         companion object Key : CoroutineContext.Key<CallerSession>
     }
@@ -1737,8 +1748,18 @@ class RequestHandler private constructor(
      * requireFullAttestation) is not checked here: [requireOnboarded] checks
      * it in [dispatch], before any handler runs.
      *
-     * @return True if attestation is current or not required, false if attestation is required but expired,
-     *   the peer's record cannot be read, or (for key use) the peer is unknown or not paired.
+     * With attestation required, a recorded check within the desktop's
+     * accepted age is enough, unless the user chose a fresh check for every
+     * operation. Otherwise the desktop is checked now, on the connection the
+     * request arrived on, and only a check that verifies is enough. A handler
+     * calls this once for each request, so one operation makes at most one
+     * check. A connection that cannot make one is refused. The check waits for
+     * the desktop off the caller's dispatcher, which can be the main one, and
+     * a request cancelled meanwhile goes no further.
+     *
+     * @return True if attestation is current or not required; false if it is required and there is neither
+     *   a recent check nor a new one that verifies, if the peer's record cannot be read, or (for key use)
+     *   if the peer is unknown or not paired.
      */
     private suspend fun isDeviceAttestationCurrent(forKeyUse: Boolean): Boolean {
         val publicKeyHex = attestingPeerPublicKeyHex() ?: run {
@@ -1767,9 +1788,10 @@ class RequestHandler private constructor(
 
         if (!requiresAttestation) return true  // Not required
 
-        val lastAttest = device.lastAttestationTime ?: return false  // Never attested
-        val graceMs = device.attestationGracePeriodMinutes * 60 * 1000L
-        return System.currentTimeMillis() - lastAttest <= graceMs
+        if (!device.freshCheckForEveryOperation && device.hasCheckWithinAcceptedAge()) return true
+
+        val checkDesktop = currentCoroutineContext()[CallerSession]?.checkDesktop ?: return false
+        return withContext(Dispatchers.IO) { checkDesktop() } is AttestationHelper.AttestationResult.Verified
     }
 
     /** A request refused by [requireOnboarded]. */

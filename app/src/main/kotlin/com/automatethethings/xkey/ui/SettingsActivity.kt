@@ -1226,7 +1226,8 @@ class SettingsActivity : AppCompatActivity() {
 
                         val outcome = trustStoreRepository.importAll(
                             result.certificates,
-                            "Bootstrap (${result.method.displayName})"
+                            "Bootstrap (${result.method.displayName})",
+                            result.malformed
                         )
                         val message = importOutcomeMessage(
                             outcome,
@@ -1451,7 +1452,8 @@ class SettingsActivity : AppCompatActivity() {
 
                     val outcome = trustStoreRepository.importAll(
                         result.certificates,
-                        "Bootstrap (${result.method.displayName})"
+                        "Bootstrap (${result.method.displayName})",
+                        result.malformed
                     )
                     val message = importOutcomeMessage(
                         outcome,

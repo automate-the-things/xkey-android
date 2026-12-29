@@ -36,6 +36,7 @@ import com.automatethethings.xkey.storage.XKeyDatabase
 import com.automatethethings.xkey.testing.MainLooperWait
 import com.automatethethings.xkey.testing.ReleaseMocks
 import com.automatethethings.xkey.testing.ScreenWork
+import com.automatethethings.xkey.truststore.MALFORMED_CERTIFICATE
 import com.automatethethings.xkey.truststore.TestCertificates
 import com.automatethethings.xkey.truststore.TrustStoreRepository
 import io.mockk.coEvery
@@ -191,13 +192,24 @@ class SettingsActivityBootstrapRefusalTest {
     }
 
     /**
-     * Serves [pems] as the fetched CA bundle, imports it with the button
-     * [button] finds, and checks that the screen shows [message].
+     * Serves [pems] and [malformed] blocks that do not parse as the fetched CA
+     * bundle, imports it with the button [button] finds, and checks that the
+     * screen shows [message].
      */
-    private fun assertImportShows(message: String, button: (SettingsActivity) -> Button, vararg pems: String) {
+    private fun assertImportShows(
+        message: String,
+        button: (SettingsActivity) -> Button,
+        vararg pems: String,
+        malformed: Int = 0
+    ) {
         mockkConstructor(BootstrapClient::class)
         coEvery { anyConstructed<BootstrapClient>().fetchCABundle() } returns
-            CABundleResult(ByteArray(0), pems.map { TestCertificates.der(it) }, BootstrapMethod.DIRECT)
+            CABundleResult(
+                ByteArray(0),
+                pems.map { TestCertificates.der(it) },
+                BootstrapMethod.DIRECT,
+                malformed = malformed
+            )
         runBlocking { repository.updateDirectSettings(enabled = true, serverUrl = "https://kms.example.com") }
         ScreenWork.onScreen<SettingsActivity> { scenario ->
             scenario.onActivity { activity ->
@@ -274,6 +286,28 @@ class SettingsActivityBootstrapRefusalTest {
             context.getString(R.string.trust_store_import_all_exist),
             fetchCaBundle,
             TestCertificates.LEAF_A_PEM
+        )
+    }
+
+    @Test
+    fun `Run Bootstrap Now reports a malformed block beside a duplicate`() {
+        storeAlready(TestCertificates.LEAF_A_PEM)
+        assertImportShows(
+            context.getString(R.string.trust_store_import_failed, MALFORMED_CERTIFICATE),
+            runBootstrapNow,
+            TestCertificates.LEAF_A_PEM,
+            malformed = 1
+        )
+    }
+
+    @Test
+    fun `Fetch CA Bundle reports a malformed block beside a duplicate`() {
+        storeAlready(TestCertificates.LEAF_A_PEM)
+        assertImportShows(
+            context.getString(R.string.trust_store_import_failed, MALFORMED_CERTIFICATE),
+            fetchCaBundle,
+            TestCertificates.LEAF_A_PEM,
+            malformed = 1
         )
     }
 

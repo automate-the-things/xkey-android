@@ -18,15 +18,17 @@ import android.content.Context
 import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
-import com.automatethethings.xkey.testing.releaseMocks
+import com.automatethethings.xkey.testing.ReleaseMocks
 import java.io.File
 import java.io.IOException
 import java.security.KeyStore
+import java.security.KeyStoreSpi
 import java.security.Provider
 import java.security.Security
+import java.util.Collections
 import kotlinx.coroutines.test.runTest
 import org.json.JSONArray
-import org.junit.After
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -56,6 +58,9 @@ class TrustStorePersistenceTest {
     @get:Rule
     val tempFolder = TemporaryFolder()
 
+    @get:Rule
+    val releaseMocks = ReleaseMocks()
+
     private lateinit var context: Context
     private lateinit var caFetcher: CABundleFetcher
     private lateinit var repository: TrustStoreRepository
@@ -68,11 +73,6 @@ class TrustStorePersistenceTest {
         every { context.getDir("trust_store", Context.MODE_PRIVATE) } returns storeDir
         caFetcher = mockk()
         repository = TrustStoreRepository(context, caFetcher)
-    }
-
-    @After
-    fun tearDown() {
-        releaseMocks()
     }
 
     /** A second repository over the same directory: proves the data is on disk. */
@@ -214,7 +214,7 @@ class TrustStorePersistenceTest {
         assertEquals(0L, entry.notBefore)
         assertEquals(0L, entry.notAfter)
         assertEquals(0L, entry.importedAt)
-        assertEquals("unknown", entry.source)
+        assertEquals("sync:recovered", entry.source)
         assertNull(entry.label)
         assertFalse(entry.systemInstalled)
     }
@@ -612,11 +612,269 @@ class TrustStorePersistenceTest {
         assertEquals(listOf("damaged"), keptCopies())
     }
 
-    /** Runs [block] with an empty system certificate store, which a JVM does not have. */
-    private suspend fun withSystemStore(block: suspend () -> Unit) {
-        val provider = object : Provider("EmptySystemStore", 1.0,"empty AndroidCAStore") {
+    /** Replaces metadata.json with its rows after [change] was applied to the row at [index]. */
+    private fun changeRow(index: Int, change: (JSONObject) -> Unit): String {
+        val rows = JSONArray(metadataFile.readText())
+        change(rows.getJSONObject(index))
+        return rows.toString().also { metadataFile.writeText(it) }
+    }
+
+    @Test
+    fun `a synced certificate whose row names no source anchors no chain`() = runTest {
+        val intermediate = TestCertificates.der(TestCertificates.INTERMEDIATE_A_PEM)
+        val fingerprint = TestCertificates.fingerprint(TestCertificates.INTERMEDIATE_A_PEM)
+        val chain = listOf(TestCertificates.der(TestCertificates.LEAF_VIA_INTERMEDIATE_PEM))
+        assertNotNull(repository.importSyncedCertificate(intermediate))
+        // The last value is what earlier versions wrote for a row without a source.
+        val sources = listOf<(JSONObject) -> Unit>(
+            { it.remove("source") },
+            { it.put("source", "") },
+            { it.put("source", JSONObject.NULL) },
+            { it.put("source", 7) },
+            { it.put("source", "unknown") }
+        )
+
+        sources.forEach { change ->
+            val written = changeRow(0, change)
+
+            assertEquals(written, VerificationResult.NoTrustAnchors, reloaded().verifyIDevIDChain(chain))
+            assertEquals(written, "sync:recovered", reloaded().getCertificate(fingerprint)!!.source)
+        }
+
+        assertNotNull(repository.importCertificate(intermediate))
+        assertTrue(repository.verifyIDevIDChain(chain) is VerificationResult.Valid)
+    }
+
+    @Test
+    fun `a row whose fingerprint is not one counts as damaged`() = runTest {
+        importLeaf(TestCertificates.LEAF_A_PEM, "first")
+        importLeaf(TestCertificates.LEAF_B_PEM, "second")
+        val sound = metadataFile.readText()
+        val malformed = listOf(leafB.uppercase(), leafB.dropLast(1), "${leafB}0", "../$leafB", leafB.dropLast(1) + "g")
+
+        malformed.forEach { fingerprint ->
+            metadataFile.writeText(sound)
+            val damaged = changeRow(1) { it.put("fingerprint", fingerprint) }
+
+            assertEquals(fingerprint, setOf(leafA), listed())
+            repository.updateSystemInstalled(leafA, false)
+
+            assertEquals(fingerprint, setOf(leafA, leafB), listed())
+            assertEquals("sync:recovered", reloaded().getCertificate(leafB)!!.source)
+            assertTrue(fingerprint, damaged in keptCopies())
+        }
+        assertEquals("first", reloaded().getCertificate(leafA)!!.label)
+    }
+
+    @Test
+    fun `a text that is not a fingerprint has no certificate file`() = runTest {
+        importLeaf(TestCertificates.LEAF_A_PEM)
+        // Each names a file that is there, one of them outside the store.
+        val names = listOf("../outside", leafA.uppercase(), leafA.dropLast(1), "${leafA}0", "./$leafA", "")
+        names.forEach { File(storeDir, "$it.der").writeText("a file") }
+
+        names.forEach { assertFalse(it, repository.hasCertificateFile(it)) }
+        assertTrue(repository.hasCertificateFile(leafA))
+        assertFalse(repository.hasCertificateFile(leafB))
+    }
+
+    /** Runs [block] while a directory stands in for the file of [fingerprint], so that reading it fails. */
+    private suspend fun whileUnreadable(fingerprint: String, block: suspend () -> Unit) {
+        val file = File(storeDir, "$fingerprint.der")
+        val aside = File(tempFolder.root, file.name)
+        assertTrue(file.renameTo(aside))
+        assertTrue(file.mkdir())
+        block()
+        assertTrue(file.delete())
+        assertTrue(aside.renameTo(file))
+    }
+
+    @Test
+    fun `a certificate file that cannot be read fails the recovery until it can be read`() = runTest {
+        importLeaf(TestCertificates.LEAF_A_PEM)
+        importLeaf(TestCertificates.LEAF_B_PEM)
+        metadataFile.writeText("damaged")
+
+        whileUnreadable(leafB) {
+            assertIoFailure { importLeaf(TestCertificates.LEAF_C_PEM) }
+            assertIoFailure { repository.updateSystemInstalled(leafA, true) }
+            assertFalse(repository.deleteCertificate(leafA))
+
+            assertEquals("damaged", metadataFile.readText())
+            assertFalse(File(storeDir, "$leafC.der").exists())
+            assertTrue(File(storeDir, "$leafA.der").exists())
+        }
+        importLeaf(TestCertificates.LEAF_C_PEM)
+
+        assertEquals(setOf(leafA, leafB, leafC), listed())
+        assertEquals(listOf("damaged"), keptCopies())
+    }
+
+    @Test
+    fun `clearAll lists a certificate it cannot remove also when another file cannot be read`() = runTest {
+        importLeaf(TestCertificates.LEAF_A_PEM)
+        importLeaf(TestCertificates.LEAF_B_PEM)
+        metadataFile.writeText("damaged")
+        val stubborn = TrustStoreRepository(context, caFetcher, fileDeleter = { file ->
+            if (file.name.endsWith(".der")) false else file.delete()
+        })
+
+        whileUnreadable(leafA) {
+            val result = stubborn.clearAll()
+
+            assertEquals(emptyList<String>(), result.removed)
+            assertEquals(setOf(leafA, leafB), result.failed.toSet())
+            assertEquals(setOf(leafB), listed())
+        }
+    }
+
+    /** Imports [pem] while neither the metadata can be written nor the certificate's new file removed. */
+    private suspend fun leaveFileBehind(pem: String) {
+        val stuck = TrustStoreRepository(
+            context,
+            caFetcher,
+            fileDeleter = { false },
+            fileWriter = { _, _ -> throw IOException("disk full") }
+        )
+        val error = runCatching { importLeaf(pem, store = stuck) }.exceptionOrNull()
+        assertTrue("expected an IOException but was $error", error is IOException)
+        assertEquals("the certificate could not be stored, nor its file removed", error!!.message)
+        // Coroutines rethrow a copy whose cause is the original, so look at the innermost cause.
+        assertEquals("disk full", generateSequence(error) { it.cause }.last().message)
+        assertTrue(File(storeDir, "${TestCertificates.fingerprint(pem)}.der").exists())
+    }
+
+    @Test
+    fun `a file an import could not remove is listed by the next write and never anchors`() = runTest {
+        val intermediate = TestCertificates.fingerprint(TestCertificates.INTERMEDIATE_A_PEM)
+        val chain = listOf(TestCertificates.der(TestCertificates.LEAF_VIA_INTERMEDIATE_PEM))
+        importLeaf(TestCertificates.EXPIRED_LEAF_A_PEM)
+
+        leaveFileBehind(TestCertificates.INTERMEDIATE_A_PEM)
+        assertFalse(repository.hasCertificate(intermediate))
+        assertNull(repository.getCertificate(intermediate))
+        assertFalse(repository.verifyIDevIDChain(chain) is VerificationResult.Valid)
+
+        importLeaf(TestCertificates.LEAF_A_PEM)
+        assertEquals("sync:recovered", reloaded().getCertificate(intermediate)!!.source)
+        assertFalse(repository.verifyIDevIDChain(chain) is VerificationResult.Valid)
+        assertEquals(emptyList<String>(), keptCopies())
+
+        assertNotNull(importLeaf(TestCertificates.INTERMEDIATE_A_PEM))
+        assertTrue(repository.verifyIDevIDChain(chain) is VerificationResult.Valid)
+    }
+
+    @Test
+    fun `a file an import could not remove is listed when sync sends the certificate`() = runTest {
+        leaveFileBehind(TestCertificates.LEAF_A_PEM)
+
+        repository.importSyncedCertificate(TestCertificates.der(TestCertificates.LEAF_A_PEM))
+
+        assertEquals("sync:recovered", reloaded().getCertificate(leafA)!!.source)
+    }
+
+    @Test
+    fun `a file an import could not remove can be deleted`() = runTest {
+        importLeaf(TestCertificates.LEAF_B_PEM)
+        leaveFileBehind(TestCertificates.LEAF_A_PEM)
+
+        assertTrue(repository.deleteCertificate(leafA))
+
+        assertFalse(File(storeDir, "$leafA.der").exists())
+        assertEquals(setOf(leafB), listed())
+    }
+
+    @Test
+    fun `a file left behind that cannot be read stops no import`() = runTest {
+        leaveFileBehind(TestCertificates.LEAF_A_PEM)
+
+        whileUnreadable(leafA) { assertNotNull(importLeaf(TestCertificates.LEAF_B_PEM)) }
+        importLeaf(TestCertificates.LEAF_C_PEM)
+
+        assertEquals(setOf(leafA, leafB, leafC), listed())
+    }
+
+    @Test
+    fun `repairing damaged metadata lists every certificate and leaves sound metadata alone`() = runTest {
+        importLeaf(TestCertificates.LEAF_A_PEM)
+        importLeaf(TestCertificates.LEAF_B_PEM)
+        val sound = metadataFile.readText()
+        TrustStoreRepository(context, caFetcher, fileWriter = { _, _ -> throw IOException("must not write") })
+            .repairDamagedMetadata()
+        assertEquals(sound, metadataFile.readText())
+        metadataFile.writeText("damaged")
+
+        repository.repairDamagedMetadata()
+
+        assertEquals(setOf(leafA, leafB), listed())
+        assertEquals(listOf("damaged"), keptCopies())
+    }
+
+    /** A repository over the same store, whose folder cannot be listed. */
+    private fun repositoryFailingToList(): TrustStoreRepository {
+        val unlistable = object : File(storeDir.path) {
+            override fun listFiles(): Array<File>? = null
+        }
+        val unlistableContext = mockk<Context>()
+        every { unlistableContext.getDir("trust_store", Context.MODE_PRIVATE) } returns unlistable
+        return TrustStoreRepository(unlistableContext, caFetcher)
+    }
+
+    @Test
+    fun `writes over sound metadata succeed and keep every row when the store cannot be listed`() = runTest {
+        importLeaf(TestCertificates.LEAF_A_PEM, "first")
+        importLeaf(TestCertificates.LEAF_B_PEM, "second")
+        leaveFileBehind(TestCertificates.LEAF_D_PEM)
+        val rowA = repository.getCertificate(leafA)!!
+        val rowB = repository.getCertificate(leafB)!!
+        val unlisted = repositoryFailingToList()
+
+        val rowC = importLeaf(TestCertificates.LEAF_C_PEM, "third", store = unlisted)!!
+        assertEquals(listOf(rowA, rowB, rowC), reloaded().getAllCertificates())
+
+        unlisted.updateSystemInstalled(leafA, true)
+        assertEquals(listOf(rowA.copy(systemInstalled = true), rowB, rowC), reloaded().getAllCertificates())
+
+        assertTrue(unlisted.deleteCertificate(leafB))
+        assertFalse(File(storeDir, "$leafB.der").exists())
+        withSystemStore { unlisted.refreshSystemInstallStatus() }
+        assertEquals(listOf(rowA, rowC), reloaded().getAllCertificates())
+
+        // The file without a row is listed by the next write that can see it.
+        repository.updateSystemInstalled(leafA, false)
+        assertEquals(setOf(leafA, leafC, TestCertificates.fingerprint(TestCertificates.LEAF_D_PEM)), listed())
+    }
+
+    @Test
+    fun `writes over damaged metadata fail and change nothing when the store cannot be listed`() = runTest {
+        importLeaf(TestCertificates.LEAF_A_PEM)
+        importLeaf(TestCertificates.LEAF_B_PEM)
+        changeRow(1) { it.remove("fingerprint") }
+        val damaged = metadataFile.readText()
+        val files = snapshot()
+        val unlisted = repositoryFailingToList()
+
+        assertIoFailure { importLeaf(TestCertificates.LEAF_C_PEM, store = unlisted) }
+        assertIoFailure { unlisted.updateSystemInstalled(leafA, true) }
+        assertFalse(unlisted.deleteCertificate(leafA))
+
+        // Only the copy of the damaged metadata was added.
+        assertEquals(listOf(damaged), keptCopies())
+        assertEquals(files, snapshot().filterKeys { it in files })
+        assertFalse(File(storeDir, "$leafC.der").exists())
+    }
+
+    /** Runs [block] with a system certificate store of the [installed] certificates; a JVM has none. */
+    private suspend fun withSystemStore(vararg installed: String, block: suspend () -> Unit) {
+        val certificates = installed.associate { TestCertificates.fingerprint(it) to TestCertificates.cert(it) }
+        val store = mockk<KeyStoreSpi>(relaxed = true)
+        every { store.engineAliases() } answers { Collections.enumeration(certificates.keys) }
+        every { store.engineGetCertificate(any()) } answers { certificates[firstArg()] }
+        val provider = object : Provider("TestSystemStore", 1.0, "AndroidCAStore of a test") {
             init {
-                put("KeyStore.AndroidCAStore", "sun.security.pkcs12.PKCS12KeyStore")
+                putService(object : Service(this, "KeyStore", "AndroidCAStore", "TestSystemStore", null, null) {
+                    override fun newInstance(constructorParameter: Any?): Any = store
+                })
             }
         }
         Security.addProvider(provider)
@@ -654,6 +912,65 @@ class TrustStorePersistenceTest {
 
         assertTrue(metadataFile.isDirectory)
         assertTrue(File(storeDir, "$leafA.der").exists())
+    }
+
+    private fun repositoryFailingToWrite() =
+        TrustStoreRepository(context, caFetcher, fileWriter = { _, _ -> throw IOException("disk full") })
+
+    @Test
+    fun `a changed system status that cannot be saved is reported`() = runTest {
+        importLeaf(TestCertificates.LEAF_A_PEM)
+        repository.updateSystemInstalled(leafA, true)
+        val before = snapshot()
+
+        withSystemStore { assertIoFailure { repositoryFailingToWrite().refreshSystemInstallStatus() } }
+
+        assertEquals(before, snapshot())
+    }
+
+    @Test
+    fun `a changed system status that cannot be saved is reported also next to a file without a row`() = runTest {
+        importLeaf(TestCertificates.LEAF_A_PEM)
+        repository.updateSystemInstalled(leafA, true)
+        leaveFileBehind(TestCertificates.LEAF_B_PEM)
+        val before = snapshot()
+
+        withSystemStore { assertIoFailure { repositoryFailingToWrite().refreshSystemInstallStatus() } }
+
+        assertEquals(before, snapshot())
+    }
+
+    @Test
+    fun `a file without a row that cannot be listed does not fail the system status`() = runTest {
+        importLeaf(TestCertificates.LEAF_A_PEM)
+        leaveFileBehind(TestCertificates.LEAF_B_PEM)
+        val before = snapshot()
+
+        withSystemStore { repositoryFailingToWrite().refreshSystemInstallStatus() }
+        // Also when the system has that certificate, so that its new row would say so.
+        withSystemStore(TestCertificates.LEAF_B_PEM) {
+            repositoryFailingToWrite().refreshSystemInstallStatus()
+            assertEquals(before, snapshot())
+            repository.refreshSystemInstallStatus()
+        }
+
+        assertTrue(reloaded().getCertificate(leafB)!!.systemInstalled)
+        assertFalse(reloaded().getCertificate(leafA)!!.systemInstalled)
+    }
+
+    @Test
+    fun `a system status over damaged metadata that cannot be written is not reported`() = runTest {
+        importLeaf(TestCertificates.LEAF_A_PEM)
+        importLeaf(TestCertificates.LEAF_B_PEM)
+        repository.updateSystemInstalled(leafA, true)
+        // The row of leafA can still be read, and its status changes.
+        changeRow(1) { it.remove("fingerprint") }
+        val damaged = metadataFile.readText()
+
+        withSystemStore { repositoryFailingToWrite().refreshSystemInstallStatus() }
+
+        assertEquals(damaged, metadataFile.readText())
+        assertTrue(reloaded().getCertificate(leafA)!!.systemInstalled)
     }
 
     // -------------------------------------------------------------------------
