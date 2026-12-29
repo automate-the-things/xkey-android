@@ -18,7 +18,9 @@ import android.content.Context
 import android.hardware.usb.UsbAccessory
 import android.util.Log
 import androidx.annotation.VisibleForTesting
+import com.automatethethings.xkey.ble.EnrollmentRequester
 import com.automatethethings.xkey.ble.PairingConfirmationCallback
+import com.automatethethings.xkey.protocol.AttestationHelper
 import com.automatethethings.xkey.protocol.RequestHandler
 import com.automatethethings.xkey.protocol.TransportMethods
 import com.automatethethings.xkey.remote.BidirectionalMessageRouter
@@ -116,6 +118,8 @@ class UsbAccessoryServerSlot(
      * accessory (gone, replaced or not permitted), or the new one left the slot
      * (cleared or closed) before the connect returned. A connect that throws, a
      * failure after the accessory opened, leaves the slot empty and rethrows.
+     *
+     * [checkDesktop] is the new server's, as [UsbAccessoryServer] describes it.
      */
     suspend fun open(
         context: Context,
@@ -125,6 +129,7 @@ class UsbAccessoryServerSlot(
         pairingCallback: PairingConfirmationCallback? = null,
         pairedDeviceRepository: PairedDeviceRepository? = null,
         storeMethods: List<TransportMethods> = emptyList(),
+        checkDesktop: (suspend (String, EnrollmentRequester) -> AttestationHelper.AttestationResult)? = null,
     ): UsbAccessoryServer? {
         // Read before the wait for an older attach, so a clear() during that
         // wait refuses this open too.
@@ -132,7 +137,7 @@ class UsbAccessoryServerSlot(
         return opening.withLock {
             openInTurn(
                 openedIn, context, accessory, requestHandler, router,
-                pairingCallback, pairedDeviceRepository, storeMethods,
+                pairingCallback, pairedDeviceRepository, storeMethods, checkDesktop,
             )
         }
     }
@@ -147,6 +152,7 @@ class UsbAccessoryServerSlot(
         pairingCallback: PairingConfirmationCallback?,
         pairedDeviceRepository: PairedDeviceRepository?,
         storeMethods: List<TransportMethods>,
+        checkDesktop: (suspend (String, EnrollmentRequester) -> AttestationHelper.AttestationResult)?,
     ): UsbAccessoryServer? {
         val previous = synchronized(lock) {
             if (this.server != null) return null
@@ -164,6 +170,7 @@ class UsbAccessoryServerSlot(
             storeMethods,
             detachWatcher = newDetachWatcher(),
             onClosed = { published?.let { closed(it) } },
+            checkDesktop = checkDesktop,
         )
         published = server
         synchronized(lock) {

@@ -189,7 +189,8 @@ on its detail screen, as is the accepted age of a check: the number of minutes
 it stays recent (`attestationGracePeriodMinutes`, 5 by default).
 `PairedDeviceData.hasCheckWithinAcceptedAge` is the one place that compares a
 check with it; the request gate, the badge in Paired Devices and the remaining
-time on the detail screen all ask it.
+time on the detail screen all ask it. A check dated later than now, as after the
+phone's clock was set back, is not within any accepted age.
 
 The last entry of the accepted-age list, "Fresh check at every operation"
 (`freshCheckForEveryOperation`, off by default), makes no recorded check recent
@@ -258,14 +259,16 @@ enrolled again in the meantime, nothing is stored and the outcome is
 
 The request gate in `protocol/Handler.kt` asks for a check when a setting covers
 the request and the recorded check does not serve it: none is recorded for this
-pairing, it is older than the accepted age, or a fresh check is chosen. The
-check comes before the user is asked to approve the request. Each operation
-makes at most one.
+pairing, it is older than the accepted age, it is dated later than now, or a
+fresh check is chosen. The check comes before the user is asked to approve the
+request. Each operation makes at most one.
 
-The request goes out on the connection the operation came on. `GattServer` gives
-each request it serves a function that makes the check on its own session
-(`RequestHandler.servedConnection`); the gate looks up no session. The operation
-waits for the outcome, up to the 30 seconds of any request to the desktop:
+The check works the same over Bluetooth, TCP and USB. Its request goes out on
+the connection the operation came on. `GattServer`, and `StreamPairingSession`
+for TCP and USB, give each request they serve a function that makes the check on
+their own session (`RequestHandler.servedConnection`); the gate looks up no
+session. The operation waits for the outcome, up to the 30 seconds of any
+request to the desktop:
 
 | Outcome | The operation |
 |---------|---------------|
@@ -274,7 +277,18 @@ waits for the outcome, up to the 30 seconds of any request to the desktop:
 | `Failure` | is refused with `DEVICE_ATTESTATION_REQUIRED` |
 
 What is stored is what the table above says. If the desktop is unpaired or its
-connection ends while the operation waits, the operation ends with no answer.
+connection ends while the operation waits, the operation ends with no answer and
+uses no key.
+
+Operations of one desktop that need a check at the same time share one
+(`protocol/RunningDesktopChecks.kt`). The first starts it, on its own
+connection, and those that come while it runs wait for its outcome, whichever
+connection they came on. "Re-attest Now" on the desktop's session shares it
+too. One that stops waiting does not end the check for the others; it ends when
+nobody waits for it any more. A check whose connection ends has failed for all
+who wait, and the next operation starts its own. With a fresh check chosen,
+nothing is shared: every operation makes its own check and so does
+"Re-attest Now".
 
 With a server configured, or for a desktop that did not enroll in this pairing,
 nothing is asked and the operation is refused. A recorded check within the
@@ -437,11 +451,6 @@ These are the current behaviour, not plans:
   paired over TCP or USB stays paired, but it is served only the exempt
   methods (the liveness check, capabilities, device attestation and the
   `local.*` TPM family) until it has completed the ceremony.
-- No check is made at an operation over TCP or USB: those connections answer
-  their requests in order, so an operation cannot wait there for the desktop's
-  answer. A covered operation is served there on a recorded check within the
-  accepted age. Anything else is refused, and with a fresh check chosen that is
-  every covered operation.
 - A desktop has to answer `remote.getAttestationQuote` while its own operation
   waits. If it does not, the operation is refused when the request times out.
 - `trustNewDevices` = false means only desktops already paired may connect.
@@ -491,11 +500,16 @@ Unit tests (JVM, `app/src/test`), run in CI:
   and `requireFullAttestation`: every method but the exempt ones refused
   before its handler, an unpaired or unauthenticated peer, an unreadable
   store and unreadable settings. Also the gate for the two settings per desktop:
-  the accepted age, the check at an operation with each outcome, and a
-  connection that can make none.
+  the accepted age, the check at an operation with each outcome, operations
+  that share a check or make their own, and a connection that can make none.
+- `protocol.RunningDesktopChecksTest`: who shares a running check, and when it
+  ends.
 - `ble.GattServerDesktopCheckTest`: the check at an operation over a BLE
   session with a simulated desktop: when the desktop is asked and when not, each
   outcome, and an unpairing while the check waits.
+- `transport.StreamDesktopCheckTest`: the same over the session TCP and USB
+  share, with no answer in time, two connections that share one check, and the
+  end of the connection a check runs on.
 - `settings.PairedDeviceDataTest`: the accepted age, and how the choice of a
   fresh check is stored.
 - `protocol.TcgEnrollmentWireContractTest`: the four requests and results and
@@ -512,7 +526,8 @@ Unit tests (JVM, `app/src/test`), run in CI:
   each outcome, the refusals from the phone's own records, stores that cannot be
   read or written, and a new pairing or enrollment during the check.
 - `ble.DesktopCheckServiceTest`: the later check of a connected desktop, with an
-  answer that is not an object.
+  answer that is not an object, and "Re-attest Now" sharing a check with an
+  operation.
 - `ui.DesktopTrustLabelTest` and `ui.DesktopTrustScreensTest`: what the screens
   show for each outcome, also when they are opened again, and what the
   accepted-age list stores.
