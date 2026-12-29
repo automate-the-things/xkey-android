@@ -26,6 +26,7 @@ import com.automatethethings.xkey.enterprise.EffectivePolicy
 import com.automatethethings.xkey.policy.PhonePolicy
 import com.automatethethings.xkey.policy.PolicyPayload
 import com.automatethethings.xkey.testing.ReleaseMocks
+import com.automatethethings.xkey.testing.runEach
 import io.mockk.every
 import io.mockk.verify
 import java.time.Instant
@@ -93,18 +94,26 @@ class BluetoothToggleServiceTest {
 
     @After
     fun tearDown() {
-        watchers.cancel()
-        fixture.close()
-        heldSteps?.let { steps ->
-            // A cancelled coroutine ends only by running. One left queued in
-            // the middle of a settings store's first read holds that store's
-            // lock for as long as the process lives, and the store outlives
-            // the test: every later test that reads it would wait forever.
-            fixture.await("the held watchers ended") {
-                steps.runAll()
-                fixture.serviceScope().coroutineContext.job.children.none()
-            }
-        }
+        runEach(
+            listOf(
+                { watchers.cancel() },
+                { fixture.close() },
+                {
+                    // Also cancelled by close(), which may have failed before it got there.
+                    fixture.serviceScope().cancel()
+                    heldSteps?.let { steps ->
+                        // A cancelled coroutine ends only by running. One left queued in
+                        // the middle of a settings store's first read holds that store's
+                        // lock for as long as the process lives, and the store outlives
+                        // the test: every later test that reads it would wait forever.
+                        fixture.await("the held watchers ended") {
+                            steps.runAll()
+                            fixture.serviceScope().coroutineContext.job.children.none()
+                        }
+                    }
+                },
+            )
+        )
     }
 
     // --- Off and on -------------------------------------------------------------
