@@ -215,7 +215,7 @@ object AppLockGate : Application.ActivityLifecycleCallbacks {
         val callback = window?.callback ?: return
         if (callback is TouchForwardingCallback) return
         val activity = activityUnder(window.context) ?: return
-        if (isGated(activity)) window.callback = TouchForwardingCallback(callback)
+        if (isGated(activity)) window.callback = TouchForwardingCallback(window, callback)
     }
 
     /**
@@ -249,6 +249,20 @@ object AppLockGate : Application.ActivityLifecycleCallbacks {
         AppLock.machine.touch()
         AppSeal.touch()
         return true
+    }
+
+    /**
+     * Hands [use] a copy of [event] that is a cancel, for a touch that may not
+     * go on. The copy is recycled after [use]; [event] is not changed.
+     */
+    internal fun withCancelOf(event: MotionEvent, use: (MotionEvent) -> Unit) {
+        val cancel = MotionEvent.obtain(event)
+        try {
+            cancel.action = MotionEvent.ACTION_CANCEL
+            use(cancel)
+        } finally {
+            cancel.recycle()
+        }
     }
 
     /** The activity under [context]'s wrappers. */
@@ -364,30 +378,37 @@ object AppLockGate : Application.ActivityLifecycleCallbacks {
     }
 
     /**
-     * Forwards every window event to the activity's or dialog's own callback,
-     * after counting a touch or key as user activity ([countUse]). One that
-     * finds the app locked or sealed, also by coming too late itself, is
-     * consumed: a touch arrives only as a cancel, which ends a gesture that
-     * began in time, and a key does not arrive, because some views act on a
-     * key up even when it is marked as cancelled.
+     * The callback of [window], an activity's or a dialog's. It counts a touch
+     * event or key event as user activity ([countUse]) and forwards it to
+     * [delegate], the window's own callback; all other events are forwarded as
+     * they are. A touch event or key event that finds the app locked or
+     * sealed, also by coming too late itself, is consumed:
+     *
+     * - A touch arrives only as a cancel, which ends a gesture that began in
+     *   time.
+     * - A key does not arrive, because some views act on a key up even when it
+     *   is marked as cancelled. The view with the focus is released instead: it
+     *   is no longer pressed and no longer waits for a long press, which a key
+     *   down in time may have started.
      */
     private class TouchForwardingCallback(
+        private val window: Window,
         private val delegate: Window.Callback
     ) : Window.Callback by delegate {
         override fun dispatchTouchEvent(event: MotionEvent): Boolean {
             if (countUse()) return delegate.dispatchTouchEvent(event)
-            val cancel = MotionEvent.obtain(event)
-            try {
-                cancel.action = MotionEvent.ACTION_CANCEL
-                delegate.dispatchTouchEvent(cancel)
-            } finally {
-                cancel.recycle()
-            }
+            withCancelOf(event) { delegate.dispatchTouchEvent(it) }
             return true
         }
 
-        override fun dispatchKeyEvent(event: KeyEvent): Boolean =
-            if (countUse()) delegate.dispatchKeyEvent(event) else true
+        override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+            if (countUse()) return delegate.dispatchKeyEvent(event)
+            window.currentFocus?.run {
+                cancelLongPress()
+                isPressed = false
+            }
+            return true
+        }
 
         // Default methods of Window.Callback, which delegation does not forward.
         override fun onProvideKeyboardShortcuts(
