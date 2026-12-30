@@ -75,6 +75,7 @@ import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -694,6 +695,124 @@ class HandlerErrorTextTest {
         )
     }
 
+    @Test
+    fun `the scan finds a general catch in any spelling and says when braces do not balance`() {
+        val function = """
+            fun sample() {
+                try { work() } catch (a: Exception) { log(a) }
+                try { work() } catch (b: java.lang.Exception) { answer(b.message) }
+                try { work() } catch (c: kotlin.Exception) { log(c) }
+                try { work() } catch(d:Throwable){ if (x) { log(d) } }
+                try { work() } catch  ( e  :  kotlin.Throwable )
+                { log(e) }
+                try { work() } catch (f: java.io.IOException) { log(f) }
+            }
+        """
+
+        val found = generalCatches(function)
+
+        assertEquals(
+            listOf(
+                "a" to "log(a)",
+                "b" to "answer(b.message)",
+                "c" to "log(c)",
+                "d" to "if (x) { log(d) }",
+                "e" to "log(e)"
+            ),
+            found.map { (caught, block) -> caught to block.trim() }
+        )
+        assertEquals(
+            listOf("b"),
+            found.filter { (caught, block) -> readsTextOf(caught).containsMatchIn(block) }.map { it.first }
+        )
+
+        val openCatch = assertThrows(AssertionError::class.java) {
+            generalCatches("try { work() } catch (e: Exception) { if (x) { log(e) }")
+        }
+        assertTrue("unclear message: ${openCatch.message}", "do not balance" in openCatch.message.orEmpty())
+
+        // The next member starts before this one is closed, or this one closes too much.
+        listOf(
+            "\n    private fun cut() {\n        work {\n    }\n\n    private fun next() {}\n",
+            "\n    private fun cut() {\n    }\n    }\n\n    private fun next() {}\n"
+        ).forEach { source ->
+            val wrongCut = assertThrows(AssertionError::class.java) { functionSource(source, "cut") }
+            assertTrue(
+                "unclear message: ${wrongCut.message}",
+                wrongCut.message.orEmpty().let { "cut" in it && "do not balance" in it }
+            )
+        }
+    }
+
+    /**
+     * The co-sign answer contains the message of a [CosignNotApprovedException],
+     * so that message has to be this project's own words. The exception of the
+     * prompt is passed as the cause, for the log.
+     */
+    @Test
+    fun `no co-sign refusal is built from the text of an exception`() {
+        val throws = mainSources().flatMap { (path, text) -> cosignRefusals(text).map { path to it } }
+        assertTrue("only ${throws.size} co-sign refusals found; is the scan stale?", throws.size >= 2)
+
+        val offenders = throws.filter { (_, refusal) -> passesExceptionText(refusal) }
+            .map { (path, refusal) -> "$path: ${refusal.arguments}" }
+        assertTrue(
+            "these co-sign refusals pass an exception's text to the peer: $offenders. Use a fixed " +
+                "sentence, and pass the exception itself as the cause.",
+            offenders.isEmpty()
+        )
+    }
+
+    @Test
+    fun `the co-sign scan finds the text of an exception in any form`() {
+        fun offends(arguments: String): Boolean {
+            val source = "try { ask() } catch (e: Exception) { throw CosignNotApprovedException($arguments) }"
+            return passesExceptionText(cosignRefusals(source).single())
+        }
+        val withText = listOf(
+            "e.message ?: \"not approved\", e",
+            "e.localizedMessage.orEmpty()",
+            "e.toString()",
+            "e.stackTraceToString()",
+            "\"not approved: \$e\"",
+            "\"not approved: \${e}\", e",
+            "\"not approved: \${e.cause}\", e",
+            "\"not approved: \" + e"
+        )
+        val ownWords = listOf("\"not approved\", e", "\"no answer within \${timeoutMs / 1000} s\"")
+
+        assertEquals("refusals with an exception's text", withText, withText.filter(::offends))
+        assertEquals("refusals in own words", emptyList<String>(), ownWords.filter(::offends))
+    }
+
+    /** One `throw CosignNotApprovedException(...)`: its arguments, and the names its file gives to caught exceptions. */
+    private class CosignRefusal(val arguments: String, val caughtNames: Set<String>)
+
+    private fun cosignRefusals(source: String): List<CosignRefusal> {
+        val caughtNames = CAUGHT_NAME.findAll(source).map { it.groupValues[1] }.toSet()
+        return COSIGN_REFUSAL.findAll(source).map { match ->
+            val start = match.range.last + 1
+            CosignRefusal(source.substring(start, closingIndex(source, start, '(', ')')), caughtNames)
+        }.toList()
+    }
+
+    private fun passesExceptionText(refusal: CosignRefusal): Boolean =
+        EXCEPTION_TEXT.containsMatchIn(refusal.arguments) || refusal.caughtNames.any { caught ->
+            // The exception in a template, or appended to a text.
+            Regex("""[$]$caught\b|[$]\{[^}]*\b$caught\b|\+\s*$caught\b""").containsMatchIn(refusal.arguments)
+        }
+
+    /** Each main Kotlin source as (path under the xkey package, text). */
+    private fun mainSources(): List<Pair<String, String>> {
+        val path = "src/main/kotlin/com/automatethethings/xkey"
+        val root = listOf(File(path), File("app/$path")).firstOrNull { it.isDirectory }
+            ?: error("$path not found from ${File(".").absolutePath}")
+        return root.walkTopDown()
+            .filter { it.isFile && it.extension == "kt" }
+            .map { it.relativeTo(root).invariantSeparatorsPath to it.readText() }
+            .toList()
+    }
+
     private fun handlerSource(): String {
         val path = "src/main/kotlin/com/automatethethings/xkey/protocol/Handler.kt"
         val file = listOf(File(path), File("app/$path")).firstOrNull { it.isFile }
@@ -706,22 +825,34 @@ class HandlerErrorTextTest {
         val start = source.indexOf(" fun $name(")
         assertTrue("$name is gone; is the scan stale?", start >= 0)
         val end = NEXT_MEMBER.find(source, start)?.range?.first ?: source.length
-        return source.substring(start, end)
+        val piece = source.substring(start, end)
+        assertEquals(
+            "the braces of $name do not balance: the scan cut it at the wrong place",
+            piece.count { it == '{' },
+            piece.count { it == '}' }
+        )
+        return piece
     }
 
     /** Each `catch` of [Exception] or [Throwable] in [function]: the caught name and the block. */
     private fun generalCatches(function: String): List<Pair<String, String>> =
         GENERAL_CATCH.findAll(function).map { match ->
-            var depth = 1
-            var end = match.range.last + 1
-            while (depth > 0) {
-                when (function[end++]) {
-                    '{' -> depth++
-                    '}' -> depth--
-                }
-            }
-            match.groupValues[1] to function.substring(match.range.last + 1, end - 1)
+            val start = match.range.last + 1
+            match.groupValues[1] to function.substring(start, closingIndex(function, start, '{', '}'))
         }.toList()
+
+    /** Where the [close] is that ends what an [open] just before [start] began. */
+    private fun closingIndex(text: String, start: Int, open: Char, close: Char): Int {
+        var depth = 1
+        for (index in start until text.length) {
+            when (text[index]) {
+                open -> depth++
+                close -> depth--
+            }
+            if (depth == 0) return index
+        }
+        throw AssertionError("the '$open' and '$close' do not balance after: ${text.substring(start).take(80)}")
+    }
 
     /** `e.message`, `e.localizedMessage`, `e.toString()`, `$e` and the like, for a caught `e`. */
     private fun readsTextOf(caught: String) =
@@ -765,10 +896,18 @@ class HandlerErrorTextTest {
         /** The base64 form of "not a certificate". */
         const val NO_CERTIFICATE = "bm90IGEgY2VydGlmaWNhdGU="
 
-        val GENERAL_CATCH = Regex("""catch \((\w+): (?:Exception|Throwable)\) \{""")
+        val GENERAL_CATCH =
+            Regex("""catch\s*\(\s*(\w+)\s*:\s*(?:java\.lang\.|kotlin\.)?(?:Exception|Throwable)\s*\)\s*\{""")
+        val CAUGHT_NAME = Regex("""catch\s*\(\s*(\w+)\s*:""")
+        val COSIGN_REFUSAL = Regex("""throw\s+(?:\w+\.)*CosignNotApprovedException\(""")
+        val EXCEPTION_TEXT = Regex("""\.(?:message|localizedMessage)\b|\b(?:toString|stackTraceToString)\(\)""")
         val NEXT_MEMBER = Regex("""\n    (?:/\*\*|//|private |internal |suspend |fun |class |val )""")
 
-        /** The handlers that answer a fixed sentence for an exception they do not know. */
+        /**
+         * The handlers that answer a fixed sentence for an exception they do
+         * not know. The scan covers only the functions named here: add a new
+         * handler with a general catch to this list.
+         */
         val FIXED_TEXT_HANDLERS = listOf(
             "handleSyncTrustStore",
             "auditedInboundSync",
