@@ -75,18 +75,15 @@ class FormatChangeNoticeTest {
 
     @After
     fun tearDown() {
-        try {
-            runEach(
-                buildList {
-                    controllers.forEach { screen -> add { screen.pause().stop().destroy() } }
-                    // Settings stores its bootstrap timeout once it has loaded.
-                    controllers.forEach { screen -> add { ScreenWork.awaitEnd(screen.get()) } }
-                }
-            )
-        } finally {
-            XKeyDatabase.closeAndClear()
-            FakeAndroidKeyStore.clear()
-        }
+        runEach(
+            buildList<() -> Unit> {
+                controllers.forEach { screen -> add { screen.pause().stop().destroy() } }
+                // Settings stores its bootstrap timeout once it has loaded.
+                controllers.forEach { screen -> add { ScreenWork.awaitEnd(screen.get()) } }
+                add { XKeyDatabase.closeAndClear() }
+                add { FakeAndroidKeyStore.clear() }
+            }
+        )
     }
 
     // --- the texts -----------------------------------------------------------

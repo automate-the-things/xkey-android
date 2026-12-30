@@ -301,8 +301,9 @@ public class TrustStoreRepository(
         anchors: List<X509Certificate>
     ): List<X509Certificate> {
         val last = certs.last()
+        val lastEncoded = last.encoded
         val endsAtAnchor = certs.size > 1 &&
-            anchors.any { it.encoded.contentEquals(last.encoded) } &&
+            anchors.any { it.encoded.contentEquals(lastEncoded) } &&
             anchors.none { isIssuedBy(last, it) }
         return if (endsAtAnchor) certs.dropLast(1) else certs
     }

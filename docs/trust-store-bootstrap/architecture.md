@@ -187,9 +187,11 @@ Trust store:
   `Invalid(error)`, `SelfSigned` or `NoTrustAnchors`. A stored certificate
   anchors a chain when it is a CA, has keyCertSign if it carries a KeyUsage
   extension, is valid at the time of the check, and did not come by sync. A
-  store without such a certificate answers `NoTrustAnchors`; the others stay
-  stored and shown. A stored intermediate CA anchors a chain whether the
-  chain ends with that intermediate or with the certificate it issued.
+  version 1 certificate does not anchor, because a CA here means an X.509 v3
+  certificate with BasicConstraints cA=true. A store without such a
+  certificate answers `NoTrustAnchors`; the others stay stored and shown. A
+  stored intermediate CA anchors a chain whether the chain ends with that
+  intermediate or with the certificate it issued.
 
 The trust store keeps no trust it cannot account for:
 
@@ -229,7 +231,8 @@ builds over the `TrustStoreRepository` and `GattServer` passes on. Only
 verifier, refuses with `EnrollmentRefusal.UntrustedEndorsement` and the
 reason, never the certificate bytes. TPM enrollment is therefore refused until
 the store holds a CA certificate that the EK certificate chains to, that may
-sign certificates and is valid now, added on the phone and not by sync. The other refusals are in
+sign certificates and is valid now, added on the phone and not by sync. The
+other refusals are in
 [trusted-computing-enrollment](../trusted-computing-enrollment/architecture.md).
 
 ## Tests

@@ -62,6 +62,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -700,16 +701,26 @@ class TrustStoreRepositoryTest {
         assertEquals(emptyList<String>(), openStoreFiles())
     }
 
-    /** The files of the store this process holds open; an entry that closes meanwhile is skipped. */
-    private fun openStoreFiles(): List<String> = checkNotNull(File("/proc/self/fd").list())
-        .mapNotNull { fd ->
-            try {
-                Files.readSymbolicLink(Paths.get("/proc/self/fd", fd)).toString()
-            } catch (e: IOException) {
-                null
+    /**
+     * The files of the store this process holds open; an entry that closes meanwhile is left out.
+     * A host that is not Linux and has no /proc/self/fd skips the test here. Linux never skips.
+     */
+    private fun openStoreFiles(): List<String> {
+        val openFiles = File("/proc/self/fd")
+        assumeTrue(
+            "this host does not list its open files",
+            System.getProperty("os.name") == "Linux" || openFiles.isDirectory
+        )
+        return checkNotNull(openFiles.list())
+            .mapNotNull { fd ->
+                try {
+                    Files.readSymbolicLink(Paths.get("/proc/self/fd", fd)).toString()
+                } catch (e: IOException) {
+                    null
+                }
             }
-        }
-        .filter { it.startsWith(storeDir.canonicalPath + File.separator) }
+            .filter { it.startsWith(storeDir.canonicalPath + File.separator) }
+    }
 
     @Test
     fun `a chain below a trusted intermediate is accepted with the intermediate sent last or not sent`() = runTest {
