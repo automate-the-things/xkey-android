@@ -29,6 +29,8 @@ import java.security.Signature
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -37,7 +39,9 @@ import org.junit.Test
 /**
  * What [KeystoreManager.signWithAlgorithm] signs with an RSA key,
  * [SignatureVerifier.verify] accepts under the same algorithm name and under no
- * other. The key and the signatures are real; only the key store is not.
+ * other, and not for changed data. A name that is not RSA's or not known is
+ * refused for signing and for verifying. The key and the signatures are real;
+ * only the key store is not.
  */
 class KeystoreManagerRsaSignatureTest {
 
@@ -48,6 +52,12 @@ class KeystoreManagerRsaSignatureTest {
             "RS384" to "SHA384withRSA",
             "RS512" to "SHA512withRSA",
         )
+
+        /**
+         * Names no RSA key signs under here: another key type's, a padding the
+         * app does not offer, and an unknown one that starts like RSA's.
+         */
+        val REFUSED_NAMES = listOf("ES256", "PS256", "RS999")
 
         val DATA = "the signed data".toByteArray()
 
@@ -94,8 +104,46 @@ class KeystoreManagerRsaSignatureTest {
     @Test
     fun `an RS512 signature is accepted as RS512 only`() = assertAcceptedOnlyAs("RS512")
 
+    @Test
+    fun `a signature is refused for data with one byte changed`() {
+        val changed = DATA.copyOf().also { it[0] = (it[0].toInt() xor 1).toByte() }
+        for (algorithm in JCA_NAMES.keys) {
+            val signature = sign(algorithm)
+            assertTrue(
+                "$algorithm, the signed data",
+                SignatureVerifier.verify(KEYS.public.encoded, DATA, signature, algorithm)
+            )
+            assertFalse(
+                "$algorithm, one byte changed",
+                SignatureVerifier.verify(KEYS.public.encoded, changed, signature, algorithm)
+            )
+        }
+    }
+
+    @Test
+    fun `the RSA key does not sign under a name that is not RSA's or not known`() {
+        for (algorithm in REFUSED_NAMES) {
+            assertThrows("signing as $algorithm", SigningException::class.java) { sign(algorithm) }
+        }
+    }
+
+    @Test
+    fun `a genuine signature is refused under a name that is not RSA's or not known`() {
+        val signature = sign("RS256")
+        assertTrue("RS256", SignatureVerifier.verify(KEYS.public.encoded, DATA, signature, "RS256"))
+        for (algorithm in REFUSED_NAMES) {
+            assertFalse(
+                "verified as $algorithm",
+                SignatureVerifier.verify(KEYS.public.encoded, DATA, signature, algorithm)
+            )
+        }
+    }
+
+    private fun sign(algorithm: String): ByteArray =
+        runBlocking { keystoreManager.signWithAlgorithm("k", DATA, algorithm) }
+
     private fun assertAcceptedOnlyAs(algorithm: String) {
-        val signature = runBlocking { keystoreManager.signWithAlgorithm("k", DATA, algorithm) }
+        val signature = sign(algorithm)
 
         // Independent of the app: the signer and the verifier could share one wrong hash.
         val genuine = Signature.getInstance(JCA_NAMES.getValue(algorithm)).run {
