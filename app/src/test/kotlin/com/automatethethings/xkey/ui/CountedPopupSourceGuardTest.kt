@@ -52,12 +52,51 @@ class CountedPopupSourceGuardTest {
     @Test
     fun everyPopupIsBuiltThroughTheHelpers() {
         val found = files("src/main/kotlin/com/automatethethings/xkey", "kt").flatMap { (name, source) ->
-            built.findAll(withoutComments(source)).map { it.value }
-                .filterNot { it.startsWith("CountedSpinner") }
-                .map { "$name: $it" }
+            uncounted(source).map { "$name: $it" }
         }
         assertEquals("popups built past CountedPopups.kt", exemptBuilt, found)
     }
+
+    @Test
+    fun onlyTheCountedSpinnerItselfIsLetThrough() {
+        val source = """
+            val a = CountedSpinner(context)
+            val b = CountedSpinnerPopupWindow(context)
+            val c = CountedSpinnerSpinner(context)
+            val d = Spinner(context)
+        """
+        assertEquals(listOf("CountedSpinnerPopupWindow(", "CountedSpinnerSpinner(", "Spinner("), uncounted(source))
+    }
+
+    @Test
+    fun aCommentMarkInAStringHidesNoCode() {
+        val source = """
+            val a = "see // there"; Spinner(context)
+            val b = "/* "; PopupMenu(context, anchor); val c = " */"
+            val d = '"'; PopupWindow(context) // Spinner(context)
+            /* Spinner(context) */ val e = "\" // "; AutoCompleteTextView(context)
+            /** Isn't a "Spinner(context) */
+            // "Spinner(context)
+        """
+        assertEquals(
+            listOf("Spinner(", "PopupMenu(", "PopupWindow(", "AutoCompleteTextView("),
+            uncounted(source)
+        )
+    }
+
+    @Test
+    fun removingCommentsLeavesLiteralsWhole() {
+        val raw = "\"\"\"a \"quoted\" // b /* c */ \"\"\"\""
+        val long = "\"" + "x\\n // ".repeat(50_000) + "\""
+        for (literal in listOf("\"https://host/a /* b\"", "\"\"", "\"\\\\\"", "'\\''", "'\\u0022'", raw, long)) {
+            assertEquals("val a = $literal ", withoutComments("val a = $literal // it's \"gone\""))
+        }
+        assertEquals("a  b\n", withoutComments("a /** one\n * \"two\n */ b\n"))
+    }
+
+    /** What [source] builds past the helpers. */
+    private fun uncounted(source: String): List<String> =
+        built.findAll(withoutComments(source)).map { it.value }.filterNot { it == "CountedSpinner(" }.toList()
 
     @Test
     fun noLayoutHoldsAnUncountedDropDown() {
@@ -75,8 +114,4 @@ class CountedPopupSourceGuardTest {
             .sortedBy { it.first }
             .toList()
     }
-
-    private fun withoutComments(source: String): String = source
-        .replace(Regex("(?s)/\\*\\*?\\s.*?\\*/"), "")
-        .replace(Regex("(?m)(?:^|\\s)//.*$"), "")
 }
