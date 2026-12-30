@@ -138,7 +138,7 @@ class SettingsPolicyValuesTest {
                     if (!activity.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) controller.start()
                     awaitLoad()
                 }
-                add { runCatching { controller.pause().stop().destroy() } }
+                add { controller.pause().stop().destroy() }
                 // One step: the values are stored only after the wait and the clearing succeeded.
                 add {
                     // Before the clearing: the work of the screen still uses what that takes away.
