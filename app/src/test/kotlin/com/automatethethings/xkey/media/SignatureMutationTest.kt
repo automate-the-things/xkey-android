@@ -152,7 +152,7 @@ class SignatureMutationTest {
     private fun printable(text: String): String =
         text.map { if (it in ' '..'~') it.toString() else "\\u%04x".format(it.code) }.joinToString("")
 
-    /** [block] with one to four characters changed, inserted or removed, or its end cut; no bracket is added or taken out singly. */
+    /** [block] with one to four characters changed, inserted or removed, brackets like any other, or its end cut. */
     private fun broken(block: String): String {
         while (true) {
             val text = StringBuilder(block)
@@ -160,11 +160,10 @@ class SignatureMutationTest {
                 if (text.isEmpty()) return@repeat
                 val at = random.nextInt(text.length)
                 val character = ALPHABET[random.nextInt(ALPHABET.length)]
-                val bracket = text[at] in BRACKETS
                 when (random.nextInt(10)) {
-                    in 0..3 -> if (!bracket) text.setCharAt(at, character)
+                    in 0..3 -> text.setCharAt(at, character)
                     in 4..6 -> text.insert(at, character)
-                    in 7..8 -> if (!bracket) text.deleteCharAt(at)
+                    in 7..8 -> text.deleteCharAt(at)
                     else -> text.setLength(at)
                 }
             }
@@ -205,7 +204,6 @@ class SignatureMutationTest {
         const val SEED = 20261227L
         const val CHANGES_PER_FIELD = 500
         const val BROKEN_BLOCKS = 2000
-        const val BRACKETS = "[]{}"
-        const val ALPHABET = "\"\\:,'/#=; \n\t\u0000\u00e9\ud83d-+.eEuxntfalsr0123456789ABCDEF"
+        const val ALPHABET = "[]{}\"\\:,'/#=; \n\t\u0000\u00e9\ud83d-+.eEuxntfalsr0123456789ABCDEF"
     }
 }
