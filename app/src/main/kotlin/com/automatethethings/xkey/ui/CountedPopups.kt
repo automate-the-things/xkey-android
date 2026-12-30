@@ -52,9 +52,10 @@ internal object CountedPopups {
     /**
      * A popup menu that counts when the person closes it, by choosing an item,
      * touching outside or going back. The app's own closing ([PopupMenu.dismiss])
-     * does not count. A lock closes the menu ([LockWipeRegistry]); its anchor
-     * going away does not. The platform gives no way to see a touch that
-     * leaves the menu open.
+     * does not count. An item chosen after the idle time has passed locks the
+     * app and does not reach the item listener. A lock closes the menu
+     * ([LockWipeRegistry]); its anchor going away does not. The platform gives
+     * no way to see a touch that leaves the menu open.
      */
     fun menu(context: Context, anchor: View, gravity: Int): PopupMenu = CountedMenu(context, anchor, gravity)
 
@@ -92,6 +93,17 @@ internal object CountedPopups {
 
         override fun setOnDismissListener(listener: OnDismissListener?) {
             this.listener = listener
+        }
+
+        // The platform calls it before it closes the menu, so the choice is counted here first.
+        override fun setOnMenuItemClickListener(listener: OnMenuItemClickListener?) {
+            super.setOnMenuItemClickListener(
+                listener?.let { given ->
+                    OnMenuItemClickListener { item ->
+                        if (AppLockGate.countPopupUse(context)) given.onMenuItemClick(item) else true
+                    }
+                }
+            )
         }
 
         override fun show() {
@@ -173,8 +185,9 @@ internal class CountedDropDownField(context: Context) : AutoCompleteTextView(con
 }
 
 /**
- * Counts the use of the drop-down list of [field]. The list is only within
- * reach as the parent its rows are made for.
+ * Counts the use of the drop-down list of [field], and keeps from the list a
+ * touch or key that finds the app locked or sealed, so that it chooses
+ * nothing. The list is only within reach as the parent its rows are made for.
  *
  * @param closedByPerson whether the person, not the app, closes the list now
  */
@@ -183,12 +196,13 @@ private class DropDownUse(private val field: View, private val closedByPerson: (
     private var watched: WeakReference<ViewGroup>? = null
 
     /** Watch [parent] if it is a list that opened since the last call. */
-    @SuppressLint("ClickableViewAccessibility") // The listener only looks on.
+    // The listener makes no click of its own: it only stops a touch that may not go on.
+    @SuppressLint("ClickableViewAccessibility")
     fun watch(parent: ViewGroup?) {
         if (parent !is ListView || watched?.get() === parent) return
         watched = WeakReference(parent)
-        parent.setOnTouchListener { _, _ -> count(); false }
-        parent.setOnKeyListener { _, _, _ -> count(); false }
+        parent.setOnTouchListener { _, _ -> !count() }
+        parent.setOnKeyListener { _, _, _ -> !count() }
         parent.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
             override fun onViewAttachedToWindow(v: View) = Unit
 
@@ -198,7 +212,8 @@ private class DropDownUse(private val field: View, private val closedByPerson: (
         })
     }
 
-    private fun count() = AppLockGate.countPopupUse(field.context)
+    /** Counts one use; returns whether it may go on. */
+    private fun count(): Boolean = AppLockGate.countPopupUse(field.context)
 }
 
 /** [adapter] unchanged, with the list that shows its rows watched. */

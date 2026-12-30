@@ -223,10 +223,14 @@ object AppLockGate : Application.ActivityLifecycleCallbacks {
      * user activity. Such a popup has no [Window] for [countUserActivity].
      * Does nothing over no activity or an [EXEMPT] one, nor while the app is
      * locked or sealed: a lock closes an open list, which is not a use of it.
+     *
+     * @return whether the use may go on: false if the app is locked or sealed,
+     *   also by this use coming too late; always true over no activity or an
+     *   [EXEMPT] one
      */
-    internal fun countPopupUse(context: Context) {
-        val activity = activityUnder(context) ?: return
-        if (isGated(activity)) countUse()
+    internal fun countPopupUse(context: Context): Boolean {
+        val activity = activityUnder(context) ?: return true
+        return !isGated(activity) || countUse()
     }
 
     /**
