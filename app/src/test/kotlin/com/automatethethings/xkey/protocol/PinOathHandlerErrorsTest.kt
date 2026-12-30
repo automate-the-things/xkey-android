@@ -162,7 +162,7 @@ class PinOathHandlerErrorsTest {
         coEvery { repository.getSettings() } answers { pinSettings }
         val written = slot<PinSettingsData>()
         coEvery { repository.updateSettings(capture(written)) } answers { pinSettings = written.captured }
-        handler = handlerWith(PinManager(repository))
+        handler = handlerWith(PinManager(repository, { false }))
     }
 
     private val platform = ApprovedPbkdf2.platform

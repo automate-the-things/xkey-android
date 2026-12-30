@@ -138,8 +138,13 @@ internal class PasswordKeyParams(
         /** PBKDF2 with [ApprovedPbkdf2]'s hash, iteration count and key length. */
         const val PBKDF2_VERSION = 2
 
-        /** The version a new record gets. */
-        private const val CURRENT_VERSION = ARGON2ID_VERSION
+        /**
+         * The version a new record gets: PBKDF2 when [approvedRequired], the
+         * organization's policy asks for approved algorithms, and Argon2id
+         * otherwise.
+         */
+        fun newRecordVersion(approvedRequired: Boolean): Int =
+            if (approvedRequired) PBKDF2_VERSION else ARGON2ID_VERSION
 
         /** Every version the app knows. */
         private val VERSIONS = mapOf(
@@ -162,8 +167,11 @@ internal class PasswordKeyParams(
             )
         )
 
-        /** A record for a new PIN or passphrase, with a new random salt of [PinHasher.generateSalt]. */
-        fun create(): PasswordKeyParams = ofVersion(CURRENT_VERSION, PinHasher.generateSalt())
+        /**
+         * A record of [version] for a new PIN or passphrase, or for one whose
+         * record is replaced, with a new random salt of [PinHasher.generateSalt].
+         */
+        fun create(version: Int): PasswordKeyParams = ofVersion(version, PinHasher.generateSalt())
 
         /** The version 1 record with [salt]: the derivation of a PIN hash stored without a record. */
         fun version1(salt: ByteArray): PasswordKeyParams = ofVersion(ARGON2ID_VERSION, salt)

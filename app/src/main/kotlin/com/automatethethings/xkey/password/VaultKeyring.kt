@@ -391,17 +391,23 @@ class VaultKeyring internal constructor(
      * record is not stored: that is [put]. [dek] and [credential] stay the
      * caller's to zero.
      *
+     * @param version the version of the [PasswordKeyParams] a passphrase is
+     *   derived by; a key factor has none.
      * @throws VaultCredentialInvalidException if the credential cannot be
      *   enrolled: a passkey, an unlock body, a passphrase under
      *   [PasswordVaultCredential.MIN_PASSPHRASE_BYTES], a `certificate` factor
      *   without a certificate, or a key [VaultKeySeal.parsePublicKey] refuses.
      */
-    suspend fun wrap(dek: ByteArray, credential: PasswordVaultCredential): VaultFactorRecord =
+    suspend fun wrap(
+        dek: ByteArray,
+        credential: PasswordVaultCredential,
+        version: Int = PasswordKeyParams.ARGON2ID_VERSION
+    ): VaultFactorRecord =
         withContext(derivation) {
             when (credential) {
                 is PasswordVaultCredential.Passphrase -> {
                     PasswordVaultCredential.requirePassphraseLength(credential.passphraseBytes)
-                    val params = PasswordKeyParams.create()
+                    val params = PasswordKeyParams.create(version)
                     val kek = PasswordKeyParams.derive(params, credential.passphraseBytes, PASSPHRASE_DERIVATION)
                     sealRecord(kek, dek, credential.factor, credential.label, derivation = params)
                 }
@@ -409,6 +415,34 @@ class VaultKeyring internal constructor(
                 is PasswordVaultCredential.Passkey -> throw passkeyRefused()
             }
         }
+
+    /**
+     * [record], a passphrase factor, with [dek] wrapped again under a new
+     * derivation of its [credential] by a record of [version]. The factor
+     * keeps its id, label and creation time, so that [put] replaces the old
+     * record. The caller has opened [record] with [credential]; both, and
+     * [dek], stay its to zero.
+     */
+    suspend fun wrapAgain(
+        record: VaultFactorRecord,
+        dek: ByteArray,
+        credential: PasswordVaultCredential.Passphrase,
+        version: Int
+    ): VaultFactorRecord {
+        require(record.derivation != null) { "not a passphrase factor" }
+        return withContext(derivation) {
+            val params = PasswordKeyParams.create(version)
+            val kek = PasswordKeyParams.derive(params, credential.passphraseBytes, PASSPHRASE_DERIVATION)
+            try {
+                val wrappedDek = seal(kek, dek, record.id, randomBytes(NONCE_SIZE), params)
+                VaultFactorRecord(
+                    record.id, record.type, record.label, record.createdAt, record.key, record.salt, wrappedDek, params
+                )
+            } finally {
+                kek.fill(0)
+            }
+        }
+    }
 
     /**
      * Wraps [dek] for a new recovery factor. [secret] is what

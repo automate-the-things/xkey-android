@@ -469,7 +469,12 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
             biometricLauncher = biometricLauncher,
             sessionAuthManager = sessionAuthManager,
             pairedDeviceRepository = pairedDeviceRepository,
-            pinManager = PinManager(PinSettingsRepository(this)),
+            pinManager = PinManager(
+                PinSettingsRepository(this),
+                com.automatethethings.xkey.enterprise.EnterprisePolicyGate(
+                    com.automatethethings.xkey.enterprise.enterprisePolicyFlow(applicationContext)
+                )::requiresApprovedAlgorithms
+            ),
             pivKeyManager = PivKeyManager(XKeyDatabase.getInstance(this).pivSlotDao()),
             desktopPushPolicySource = com.automatethethings.xkey.enterprise.DesktopPushPolicySource(
                 com.automatethethings.xkey.enterprise.EnterprisePolicyStoreHolder.get(this)

@@ -111,7 +111,10 @@ class PinManagementActivity : AppCompatActivity() {
         SecureScreens.protect(window)
 
         pinSettingsRepository = PinSettingsRepository(this)
-        pinManager = PinManager(pinSettingsRepository)
+        val policyGate = com.automatethethings.xkey.enterprise.EnterprisePolicyGate(
+            com.automatethethings.xkey.enterprise.enterprisePolicyFlow(applicationContext)
+        )
+        pinManager = PinManager(pinSettingsRepository, policyGate::requiresApprovedAlgorithms)
 
         buildUI()
         setContentView(rootLayout)
