@@ -92,7 +92,8 @@ class XkmsServerConfiguredException : IllegalStateException(
  *
  * A failure acts only on the pairing the ceremony ran in: when the desktop was
  * unpaired and paired again meanwhile, a refusal is audited but not recorded,
- * and the later pairing and any enrolled record stay. A ceremony runs once.
+ * and the later pairing and an enrolled record of it stay; the record this
+ * ceremony wrote is removed all the same. A ceremony runs once.
  */
 class TcgEnrollmentCeremony(
     private val requester: EnrollmentRequester,
@@ -503,18 +504,18 @@ class TcgEnrollmentCeremony(
             // the desktop all the same. The original exception is rethrown.
             Log.e(TAG, "Enrollment failed for $deviceName", e)
             if (onboardingRequired) {
-                // Removing the enrolled record clears the device's refusal, so
-                // it goes first; the unpairing goes last, so a screen that
-                // follows the paired devices finds the reason. Each step fails
-                // on its own: neither a lost refusal nor a desktop left paired
-                // may follow from another step's failure.
+                // The enrolled record goes first, so a refusal is never stored
+                // beside the enrollment it ends; the unpairing goes last, so a
+                // screen that follows the paired devices finds the reason. Each
+                // step fails on its own: neither a lost refusal nor a desktop
+                // left paired may follow from another step's failure.
                 //
-                // In a later pairing of the desktop the enrolled record may be
-                // that pairing's, so it stays, and no refusal is stored. One
-                // this ceremony wrote names its own, ended pairing.
+                // The record this ceremony wrote names the pairing it ran in
+                // and goes in every case. One of a later pairing names that
+                // pairing, so the store keeps it, and no refusal is stored.
                 val pairedAgain = isPairedAgain(publicKeyHex)
                 try {
-                    if (enrolled && !pairedAgain) enrolledRepo.removeDevice(publicKeyHex)
+                    if (enrolled) enrolledRepo.removeDevice(publicKeyHex, pairingAtStart)
                 } catch (storeFailure: Exception) {
                     Log.e(TAG, "The enrolled record of $deviceName could not be removed", storeFailure)
                 }
