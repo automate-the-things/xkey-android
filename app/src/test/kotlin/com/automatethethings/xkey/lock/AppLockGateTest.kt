@@ -21,6 +21,7 @@ import android.app.KeyguardManager
 import android.content.Intent
 import android.os.Looper
 import android.os.SystemClock
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import androidx.lifecycle.Lifecycle
@@ -87,6 +88,7 @@ class AppLockGateTest {
         app.unregisterActivityLifecycleCallbacks(AppLockGate)
         AppLockGate.unregisterScreenOffReceiver(app)
         AppLock.resetForTest()
+        AppSeal.resetForTest()
         XKeyDatabase.closeAndClear()
         FakeAndroidKeyStore.clear()
     }
@@ -215,6 +217,74 @@ class AppLockGateTest {
         now = minutes(9)
         AppLock.machine.checkIdle()
         assertEquals(AppLockState.LOCKED, AppLock.machine.state.value)
+    }
+
+    /** The timer that locks in front can be late; the touch or key comes first. */
+    @Test
+    fun aTouchOrKeyFromTheIdleDeadlineOnLocksAndStartsNoTimer() {
+        for (use in listOf(::touch, ::key)) {
+            for (late in listOf(minutes(5), minutes(6))) {
+                val activity = recordingActivity()
+
+                now += late
+                use(activity)
+
+                assertEquals(AppLockState.LOCKED, AppLock.machine.state.value)
+                assertEquals(LockReason.IDLE, AppLock.machine.lockReason)
+                assertEquals("the event still arrives", 1, activity.events)
+                assertTrue("the seal timer runs on", AppSeal.state.checkTimeout(late))
+            }
+        }
+    }
+
+    @Test
+    fun aTouchOrKeyBeforeTheIdleDeadlineStartsBothTimers() {
+        for (use in listOf(::touch, ::key)) {
+            val activity = recordingActivity()
+
+            now += minutes(5) - 1
+            use(activity)
+
+            assertEquals(now + minutes(5), AppLock.machine.idleDeadline())
+            assertEquals("the event arrives", 1, activity.events)
+            now += minutes(5) - 1
+            assertFalse("the seal timer started again", AppSeal.state.checkTimeout(minutes(5)))
+        }
+    }
+
+    /** Counts the touches and keys that reach it. */
+    class RecordingActivity : Activity() {
+        var events = 0
+
+        override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+            events++
+            return super.dispatchTouchEvent(ev)
+        }
+
+        override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+            events++
+            return super.dispatchKeyEvent(event)
+        }
+    }
+
+    /** In front, with the lock and the seal both open and timed from [now]. */
+    private fun recordingActivity(): RecordingActivity {
+        AppLock.resetForTest { now }
+        AppLock.machine.unlocked()
+        AppSeal.start(AppSealState(clock = { now }, bootCount = { 0 }))
+        AppSeal.state.markUnsealed()
+        return launch(RecordingActivity::class.java).get()
+    }
+
+    private fun touch(activity: Activity) {
+        val at = SystemClock.uptimeMillis()
+        val down = MotionEvent.obtain(at, at, MotionEvent.ACTION_DOWN, 1f, 1f, 0)
+        activity.window.callback.dispatchTouchEvent(down)
+        down.recycle()
+    }
+
+    private fun key(activity: Activity) {
+        activity.window.callback.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_TAB))
     }
 
     @Test

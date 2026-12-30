@@ -25,10 +25,14 @@ import java.io.File
  * One shown past them lets the app lock as idle while the user works in it.
  *
  * The guard reads all main sources, comments left out. In each file the
- * number of dialogs built equals the number of counted shows, no dialog
- * variable is shown directly, and a fragment is shown only at the places
- * listed. The exempt lists name exact places; an entry that no longer matches
- * anything fails too.
+ * number of dialogs built equals the number of counted shows, no dialog is
+ * shown by a `show()` in its own chain of calls, no dialog variable is shown
+ * directly, and a fragment is shown only at the places listed. The exempt
+ * lists name exact places; an entry that no longer matches anything fails too.
+ *
+ * It cannot see a dialog that is kept in a variable with another name, or
+ * shown inside a block such as `apply`, in a file where another dialog is
+ * counted twice.
  */
 class CountedDialogSourceGuardTest {
 
@@ -41,6 +45,11 @@ class CountedDialogSourceGuardTest {
 
     /** A dialog, sheet or builder variable shown by its own `show()`. */
     private val directShow = Regex("\\b\\w*(?:[dD]ialog|[sS]heet|[bB]uilder)\\??\\.show\\(\\)")
+
+    /** `.name(` or `.name {` right after another call. */
+    private val chainedCall = Regex("\\s*(?:\\?|!!)?\\.\\s*(\\w+)\\s*(?:<[^<>(){}]*>)?\\s*[({]")
+
+    private val lambda = Regex("[ \\t]*\\{")
 
     /** A fragment shown through a fragment manager or transaction. */
     private val fragmentShow = Regex("\\b\\w+\\??\\.show(?:Now)?\\(\\s*\\w*(?:[fF]ragmentManager|[tT]ransaction)\\b")
@@ -80,6 +89,43 @@ class CountedDialogSourceGuardTest {
     }
 
     @Test
+    fun noDialogIsShownByItsOwnChain() {
+        val found = sources().flatMap { (name, source) -> shownByTheirChain(source).map { "$name: $it" } }
+        assertEquals("dialogs shown by a chained show()", emptyList<String>(), found)
+    }
+
+    /** One dialog counted twice and one not at all: the numbers agree, the chain tells. */
+    @Test
+    fun aChainThatEndsInShowIsReported() {
+        val source = withoutComments(
+            """
+            val first = AlertDialog.Builder(this).setTitle("one").create()
+            SecureScreens.show(first)
+            SecureScreens.show(first)
+            MaterialAlertDialogBuilder(this, style(R.style.Theme))
+                .setTitle("a ) in // a string")
+                .setPositiveButton(R.string.ok) { d, _ -> d.dismiss() } // then
+                .apply { setMessage("}") }
+                .create()
+                ?.show()
+            """
+        )
+        assertEquals(built.findAll(source).count(), countedShow.findAll(source).count())
+        assertEquals(listOf("MaterialAlertDialogBuilder("), shownByTheirChain(source))
+    }
+
+    @Test
+    fun aChainThatIsShownCountedIsNotReported() {
+        val source = """
+            MaterialAlertDialogBuilder(this).setItems(names) { _, i -> menu.show() }.showCounted()
+            CountedDialogs.show(BottomSheetDialog(this).apply { setContentView(view) })
+            val dialog = Dialog(this)
+            popup.show()
+        """
+        assertEquals(emptyList<String>(), shownByTheirChain(source))
+    }
+
+    @Test
     fun noDialogIsShownDirectly() {
         assertEquals(exemptDirectShows, matches(directShow))
     }
@@ -103,7 +149,34 @@ class CountedDialogSourceGuardTest {
             .toList()
     }
 
-    private fun withoutComments(source: String): String = source
-        .replace(Regex("(?s)/\\*\\*?\\s.*?\\*/"), "")
-        .replace(Regex("(?m)(?:^|\\s)//.*$"), "")
+    /** The dialogs in [source] whose own chain of calls has a `show`. */
+    private fun shownByTheirChain(source: String): List<String> {
+        val text = withoutLiteralContents(source)
+        return built.findAll(text).filter { "show" in callsAfter(text, it.range.last) }.map { it.value }.toList()
+    }
+
+    /** The names of the calls chained to the one whose argument list opens at [open]. */
+    private fun callsAfter(text: String, open: Int): List<String> {
+        val names = mutableListOf<String>()
+        var at = afterBracket(text, open)
+        while (true) {
+            val call = chainedCall.matchAt(text, at) ?: return names
+            names += call.groupValues[1]
+            at = afterBracket(text, call.range.last)
+            // A lambda after the arguments.
+            lambda.matchAt(text, at)?.let { at = afterBracket(text, it.range.last) }
+        }
+    }
+
+    /** The place after the bracket that closes the one at [open]. */
+    private fun afterBracket(text: String, open: Int): Int {
+        var depth = 0
+        for (at in open until text.length) {
+            when (text[at]) {
+                '(', '[', '{' -> depth++
+                ')', ']', '}' -> if (--depth == 0) return at + 1
+            }
+        }
+        return text.length
+    }
 }

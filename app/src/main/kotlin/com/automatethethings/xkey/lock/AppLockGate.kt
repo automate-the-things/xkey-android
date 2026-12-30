@@ -64,10 +64,12 @@ import kotlin.reflect.KClass
  *   main-thread turn. So no key, code, entry or contact is drawn before or
  *   behind the lock screen. The content comes back when it resumes unlocked
  *   or the app unlocks.
- * - Only the content view is hidden here. A dialog is a window of its own:
- *   every dialog a secret screen opens goes through
- *   [com.automatethethings.xkey.ui.SecureScreens.show], which dismisses it on
- *   the lock ([com.automatethethings.xkey.applock.LockWipeRegistry]).
+ * - Only the content view is hidden here, which closes an open drop-down list
+ *   with it. A dialog and a popup menu are windows of their own, which the
+ *   lock closes through [com.automatethethings.xkey.applock.LockWipeRegistry]:
+ *   every dialog a secret screen opens, shown by
+ *   [com.automatethethings.xkey.ui.SecureScreens.show], and every menu of
+ *   [com.automatethethings.xkey.ui.CountedPopups].
  * - A touch or key counts as user activity ([AppLockMachine.touch],
  *   [AppSeal.touch]) on a gated activity's window and on the window of every
  *   dialog and bottom sheet over it ([countUserActivity]). The gate wraps the
@@ -76,6 +78,8 @@ import kotlin.reflect.KClass
  *   [com.automatethethings.xkey.ui.CountedDialogs.show] wrap the dialogs they
  *   show. Popup menus and drop-down lists, which have no such window, report
  *   their use ([countPopupUse], [com.automatethethings.xkey.ui.CountedPopups]).
+ *   One that comes after a timeout has passed seals or locks the app instead
+ *   of starting the timers again ([countUse]).
  * - Every activity start runs [AppLockMachine.checkIdle], so a timeout that
  *   passed in the background locks on return; while a gated activity is in
  *   front, a main-looper timer checks again at the idle deadline, and a lock
@@ -206,7 +210,7 @@ object AppLockGate : Application.ActivityLifecycleCallbacks {
      * [EXEMPT] one. Call it for a dialog once it is shown: AppCompat sets a
      * callback of its own before that.
      */
-    fun countUserActivity(window: Window?) {
+    internal fun countUserActivity(window: Window?) {
         val callback = window?.callback ?: return
         if (callback is TouchForwardingCallback) return
         val activity = activityUnder(window.context) ?: return
@@ -219,9 +223,21 @@ object AppLockGate : Application.ActivityLifecycleCallbacks {
      * Does nothing over no activity or an [EXEMPT] one, nor while the app is
      * locked or sealed: a lock closes an open list, which is not a use of it.
      */
-    fun countPopupUse(context: Context) {
+    internal fun countPopupUse(context: Context) {
         val activity = activityUnder(context) ?: return
-        if (!isGated(activity) || AppLock.machine.isLocked || AppSeal.isSealed) return
+        if (isGated(activity)) countUse()
+    }
+
+    /**
+     * Counts one use of the app: starts the idle timers of the lock and the
+     * seal again. The timer that locks in front can run late, for example
+     * after the phone slept, so a timeout that has passed is applied first; a
+     * use of an app that is then sealed or locked starts neither timer.
+     */
+    private fun countUse() {
+        AppSeal.checkTimeout()
+        AppLock.machine.checkIdle()
+        if (AppLock.machine.isLocked || AppSeal.isSealed) return
         AppLock.machine.touch()
         AppSeal.touch()
     }
@@ -340,20 +356,19 @@ object AppLockGate : Application.ActivityLifecycleCallbacks {
 
     /**
      * Forwards every window event to the activity's or dialog's own callback,
-     * after counting a touch or key as user activity.
+     * after counting a touch or key as user activity ([countUse]). The event
+     * is forwarded also when it came too late and locked the app.
      */
     private class TouchForwardingCallback(
         private val delegate: Window.Callback
     ) : Window.Callback by delegate {
         override fun dispatchTouchEvent(event: MotionEvent): Boolean {
-            AppLock.machine.touch()
-            AppSeal.touch()
+            countUse()
             return delegate.dispatchTouchEvent(event)
         }
 
         override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-            AppLock.machine.touch()
-            AppSeal.touch()
+            countUse()
             return delegate.dispatchKeyEvent(event)
         }
 
