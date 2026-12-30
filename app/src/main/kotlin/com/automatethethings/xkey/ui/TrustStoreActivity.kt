@@ -158,15 +158,11 @@ class TrustStoreActivity : AppCompatActivity() {
     /**
      * Activity result launcher for system certificate installation.
      *
-     * After the system cert install flow completes, refreshes the install status.
+     * After the system cert install flow completes, loads the certificates,
+     * which refreshes the install status.
      */
     private val systemCertInstallLauncher: ActivityResultLauncher<Intent> =
-        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { _ ->
-            lifecycleScope.launch {
-                refreshInstallStatus()
-                loadCertificates()
-            }
-        }
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { _ -> loadCertificates() }
 
     private lateinit var androidCA: AndroidCA
 

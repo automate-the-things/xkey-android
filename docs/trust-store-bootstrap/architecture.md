@@ -193,9 +193,11 @@ Trust store:
 
 The trust store keeps no trust it cannot account for:
 
-- A metadata row whose source is missing, empty or not a text is read as
-  recovered (`sync:recovered`). Like a synced certificate it is stored and
-  shown, but anchors no chain until it is imported again on the phone.
+- A metadata row whose source is missing, not a text, empty, blank or
+  `unknown` is read as recovered (`sync:recovered`). Like a synced certificate
+  it is stored and shown, but anchors no chain until it is imported again on
+  the phone. That includes a certificate whose row an earlier version wrote
+  with `unknown`: it must be imported again to anchor a chain.
 - `metadata.json` counts as damaged when it does not parse or when a
   fingerprint in it is not 64 characters 0-9 or a-f. The list is then rebuilt
   from the certificate files, each as recovered, by the next write or by the

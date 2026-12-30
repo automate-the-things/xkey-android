@@ -25,6 +25,7 @@ import android.view.ViewGroup
 import android.widget.EditText
 import android.widget.TextView
 import androidx.appcompat.app.AlertDialog
+import androidx.lifecycle.Lifecycle
 import androidx.room.Room
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
@@ -44,6 +45,7 @@ import io.mockk.coEvery
 import io.mockk.mockkConstructor
 import kotlinx.coroutines.runBlocking
 import org.junit.After
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -102,17 +104,25 @@ class TrustStoreScreenImportTest {
             .map { it.text.toString() }
             .toList()
 
+    /** Presses the import option [title]. */
+    private fun pressImport(activity: Activity, title: Int) {
+        val label = views(activity.window.decorView)
+            .first { it is TextView && it.text.toString() == context.getString(title) }
+        generateSequence(label) { it.parent as? View }.first { it.hasOnClickListeners() }.performClick()
+    }
+
+    private fun assertComesUp(activity: Activity, message: String) {
+        val shown = MainLooperWait.holds { message in shownTexts(activity) }
+        assertTrue("\"$message\" is not shown, but ${shownTexts(activity)}", shown)
+    }
+
     /** Presses the import option [title], completes it with [import] and waits for [message]. */
     private fun assertImportShows(message: String, title: Int, import: (TrustStoreActivity) -> Unit) {
         ActivityScenario.launch(TrustStoreActivity::class.java).use { scenario ->
             scenario.onActivity { activity ->
-                val label = views(activity.window.decorView)
-                    .first { it is TextView && it.text.toString() == context.getString(title) }
-                generateSequence(label) { it.parent as? View }.first { it.hasOnClickListeners() }.performClick()
+                pressImport(activity, title)
                 import(activity)
-
-                val shown = MainLooperWait.holds { message in shownTexts(activity) }
-                assertTrue("\"$message\" is not shown, but ${shownTexts(activity)}", shown)
+                assertComesUp(activity, message)
             }
         }
     }
@@ -124,13 +134,16 @@ class TrustStoreScreenImportTest {
         dialog.getButton(DialogInterface.BUTTON_POSITIVE).performClick()
     }
 
+    /** Answers the open file picker with a file of [content]. */
+    private fun pickFile(activity: Activity, content: String) {
+        val uri = Uri.parse("content://com.example.files/bundle.pem")
+        shadowOf(context.contentResolver).registerInputStream(uri, content.byteInputStream())
+        val picker = shadowOf(activity).nextStartedActivityForResult.intent
+        shadowOf(activity).receiveResult(picker, Activity.RESULT_OK, Intent().setData(uri))
+    }
+
     private fun assertFileImportShows(message: String, content: String) =
-        assertImportShows(message, R.string.trust_store_import_file_title) { activity ->
-            val uri = Uri.parse("content://com.example.files/bundle.pem")
-            shadowOf(context.contentResolver).registerInputStream(uri, content.byteInputStream())
-            val picker = shadowOf(activity).nextStartedActivityForResult.intent
-            shadowOf(activity).receiveResult(picker, Activity.RESULT_OK, Intent().setData(uri))
-        }
+        assertImportShows(message, R.string.trust_store_import_file_title) { pickFile(it, content) }
 
     @Test
     fun `a file with a stored certificate and a malformed block reports the block`() =
@@ -204,6 +217,7 @@ class TrustStoreScreenImportTest {
 
     @Test
     fun `a status that cannot be saved after the system installer is told`() {
+        val certificates = runBlocking { TrustStoreRepository(context).getAllCertificates() }
         mockkConstructor(TrustStoreRepository::class)
         coEvery { anyConstructed<TrustStoreRepository>().refreshSystemInstallStatus() } returns Unit
 
@@ -224,14 +238,57 @@ class TrustStoreScreenImportTest {
                         installer != null
                     }
                 )
-                // Only the refresh that follows the installer fails, not the one of the load after it.
-                coEvery { anyConstructed<TrustStoreRepository>().refreshSystemInstallStatus() } throws
-                    IOException("disk full") andThen Unit
+                // The load that follows the installer refreshes the status once, and that fails.
+                val calls = mutableListOf<String>()
+                coEvery { anyConstructed<TrustStoreRepository>().refreshSystemInstallStatus() } coAnswers {
+                    calls += "refresh"
+                    throw IOException("disk full")
+                }
+                coEvery { anyConstructed<TrustStoreRepository>().getAllCertificates() } coAnswers {
+                    calls += "list"
+                    certificates
+                }
 
                 shadowOf(activity).receiveResult(installer, Activity.RESULT_OK, null)
 
+                assertTrue("the certificates were not loaded", MainLooperWait.holds { "list" in calls })
+                assertEquals(listOf("refresh", "list"), calls)
                 assertListed(activity, told = true)
             }
+        }
+    }
+
+    @Test
+    fun `a status that cannot be saved does not replace an import result that waits`() {
+        mockkConstructor(TrustStoreRepository::class)
+        coEvery { anyConstructed<TrustStoreRepository>().refreshSystemInstallStatus() } returns Unit
+        val firstResult = context.getString(R.string.trust_store_import_all_exist)
+
+        ActivityScenario.launch(TrustStoreActivity::class.java).use { scenario ->
+            scenario.onActivity { activity ->
+                pressImport(activity, R.string.trust_store_import_file_title)
+                pickFile(activity, stored)
+                assertComesUp(activity, firstResult)
+
+                var shownAtFailure: List<String>? = null
+                coEvery { anyConstructed<TrustStoreRepository>().refreshSystemInstallStatus() } coAnswers {
+                    shownAtFailure = shownAtFailure ?: shownTexts(activity)
+                    throw IOException("disk full")
+                }
+                pressImport(activity, R.string.trust_store_import_file_title)
+                pickFile(activity, stored + MALFORMED_CERTIFICATE_PEM)
+
+                assertComesUp(activity, malformedMessage)
+                assertFalse(statusNotSaved in shownTexts(activity))
+                // The status failed while the second result waited behind the first.
+                val texts = shownAtFailure.orEmpty()
+                assertTrue("$texts", firstResult in texts && malformedMessage !in texts)
+            }
+
+            // The next load tells it.
+            scenario.moveToState(Lifecycle.State.STARTED)
+            scenario.moveToState(Lifecycle.State.RESUMED)
+            scenario.onActivity { assertListed(it, told = true) }
         }
     }
 }

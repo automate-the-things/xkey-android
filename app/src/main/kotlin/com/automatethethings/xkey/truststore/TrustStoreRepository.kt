@@ -15,6 +15,7 @@
 package com.automatethethings.xkey.truststore
 
 import android.content.Context
+import android.util.Log
 import com.automatethethings.xkey.audit.AuditLogger
 import org.json.JSONArray
 import org.json.JSONException
@@ -384,11 +385,10 @@ public class TrustStoreRepository(
         fun differsFrom(wanted: List<TrustedCA>): Boolean = stored.damaged || stored.rows != wanted
 
         /**
-         * Whether [wanted] changes a row that sound metadata holds. Damaged
-         * metadata and rows it only adds do not count: those are repairs.
+         * Whether [wanted] changes a row that can be read in metadata.json,
+         * damaged or not. Rows it only adds do not count: those are repairs.
          */
-        fun changesSoundRow(wanted: List<TrustedCA>): Boolean =
-            !stored.damaged && !wanted.containsAll(stored.rows)
+        fun changesStoredRow(wanted: List<TrustedCA>): Boolean = !wanted.containsAll(stored.rows)
     }
 
     /** Copies metadata.json to the first free name, unless an earlier copy holds the same bytes. */
@@ -457,10 +457,12 @@ public class TrustStoreRepository(
      * Get the raw DER-encoded certificate bytes by fingerprint.
      *
      * @param fingerprint The SHA-256 fingerprint of the certificate
-     * @return The DER-encoded certificate bytes, null if not found
+     * @return The DER-encoded certificate bytes, null if not found or if
+     *   [fingerprint] is not a fingerprint
      */
     public suspend fun getCertificateDER(fingerprint: String): ByteArray? =
         withContext(Dispatchers.IO) {
+            if (!FINGERPRINT.matches(fingerprint)) return@withContext null
             val certFile = getCertificateFile(fingerprint)
             if (certFile.exists()) {
                 certFile.readBytes()
@@ -477,12 +479,14 @@ public class TrustStoreRepository(
      * failure and leaves the certificate trusted.
      *
      * @param fingerprint The SHA-256 fingerprint of the certificate to delete
-     * @return true if deleted, false if not found or it could not be removed
+     * @return true if deleted, false if not found, if [fingerprint] is not a
+     *   fingerprint, or if it could not be removed
      */
     public suspend fun deleteCertificate(fingerprint: String): Boolean =
         withContext(Dispatchers.IO) { withStoreLock { deleteCertificateLocked(fingerprint) } }
 
     private fun deleteCertificateLocked(fingerprint: String): Boolean {
+        if (!FINGERPRINT.matches(fingerprint)) return false
         val certFile = getCertificateFile(fingerprint)
         val fileExisted = certFile.exists()
 
@@ -622,11 +626,12 @@ public class TrustStoreRepository(
      * [rebuiltRows] without the files that cannot be read, or none when the
      * store cannot be listed. For callers that lose no row by it:
      * [readMetadataForWrite] over sound metadata, and [clearAllLocked], which
-     * reports both itself.
+     * reports both itself. The log says when the store cannot be listed.
      */
     private fun rebuiltRowsOrNone(rows: List<TrustedCA>): List<TrustedCA> = try {
         rebuiltRows(rows, ::readOrNull)
     } catch (e: IOException) {
+        Log.w(TAG, "The trust store cannot be listed: certificate files without a row stay unlisted")
         emptyList()
     }
 
@@ -643,10 +648,12 @@ public class TrustStoreRepository(
      * does not take the whole store for missing.
      *
      * @param fingerprint The SHA-256 fingerprint to check
-     * @return true if the certificate is stored
+     * @return true if the certificate is stored, false also if [fingerprint]
+     *   is not a fingerprint
      */
     public suspend fun hasCertificate(fingerprint: String): Boolean =
         withContext(Dispatchers.IO) {
+            if (!FINGERPRINT.matches(fingerprint)) return@withContext false
             val metadata = try {
                 readStoredMetadata()
             } catch (e: IOException) {
@@ -735,8 +742,9 @@ public class TrustStoreRepository(
      * the store stays as it is: showing it must not fail over that, and a
      * later write tries again.
      *
-     * @throws IOException if the metadata is sound and the changed status of a
-     *   certificate it already lists cannot be written
+     * @throws IOException if the status of a certificate that the metadata
+     *   lists has changed and is not saved: the metadata cannot be written, or
+     *   it is damaged and cannot be repaired first
      */
     public suspend fun refreshSystemInstallStatus(): Unit = withContext(Dispatchers.IO) {
         val systemFingerprints = mutableSetOf<String>()
@@ -760,26 +768,23 @@ public class TrustStoreRepository(
             return@withContext
         }
 
+        fun withStatus(rows: List<TrustedCA>): List<TrustedCA> =
+            rows.map { it.copy(systemInstalled = it.fingerprint in systemFingerprints) }
+
         withStoreLock {
             val metadata = try {
                 readMetadataForWrite()
             } catch (e: IOException) {
+                val readable = readMetadataSync()
+                if (withStatus(readable) != readable) throw e
                 return@withContext
             }
-            val certs = metadata.rows
-            val updated = certs.map { cert ->
-                val isInstalled = systemFingerprints.contains(cert.fingerprint)
-                if (cert.systemInstalled != isInstalled) {
-                    cert.copy(systemInstalled = isInstalled)
-                } else {
-                    cert
-                }
-            }
+            val updated = withStatus(metadata.rows)
             if (metadata.differsFrom(updated)) {
                 try {
                     saveMetadataSync(updated)
                 } catch (e: IOException) {
-                    if (metadata.changesSoundRow(updated)) throw e
+                    if (metadata.changesStoredRow(updated)) throw e
                 }
             }
         }
@@ -830,7 +835,14 @@ public class TrustStoreRepository(
         return hash.joinToString("") { "%02x".format(it) }
     }
 
+    /**
+     * The file of the certificate with [fingerprint]. No path is made of a
+     * text that is not a fingerprint; the public functions answer before that.
+     *
+     * @throws IllegalArgumentException if [fingerprint] is not one; the text is not repeated
+     */
     private fun getCertificateFile(fingerprint: String): File {
+        require(FINGERPRINT.matches(fingerprint)) { "not a certificate fingerprint" }
         return File(trustStoreDir, "$fingerprint.der")
     }
 
@@ -961,6 +973,8 @@ public class TrustStoreRepository(
     }
 
     private companion object {
+        const val TAG = "TrustStoreRepository"
+
         const val FILE_NOT_DELETED = "could not delete the certificate file"
         const val METADATA_NOT_UPDATED = "could not update the trust store metadata"
         const val METADATA_ROW_LEFT = "certificate file removed, its metadata row left"
