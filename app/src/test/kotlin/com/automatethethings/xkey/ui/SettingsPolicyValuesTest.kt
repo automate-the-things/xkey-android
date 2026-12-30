@@ -40,6 +40,7 @@ import com.automatethethings.xkey.storage.XKeyDatabase
 import com.automatethethings.xkey.testing.MainLooperWait
 import com.automatethethings.xkey.testing.ReleaseMocks
 import com.automatethethings.xkey.testing.ScreenWork
+import com.automatethethings.xkey.testing.runEach
 import com.automatethethings.xkey.usb.UsbHsmSettingsRepository
 import com.google.android.material.materialswitch.MaterialSwitch
 import io.mockk.coEvery
@@ -129,34 +130,40 @@ class SettingsPolicyValuesTest {
         // First: a test that failed half way has not released the read, and
         // the waits below would wait for it.
         firstRead.complete(Unit)
-        try {
-            // The settings stores outlive a test: a read cut off here never
-            // ends, and the next screen would wait for it.
-            if (!activity.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) controller.start()
-            awaitLoad()
-        } finally {
-            runCatching { controller.pause().stop().destroy() }
-            try {
-                // Before the clearing: the work of the screen still uses what that takes away.
-                ScreenWork.awaitEnd(activity)
-                clearSharedState()
-                storeUserValues(attestation = false, others = false)
-            } finally {
+        runEach(
+            buildList<() -> Unit> {
+                add {
+                    // The settings stores outlive a test: a read cut off here never
+                    // ends, and the next screen would wait for it.
+                    if (!activity.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) controller.start()
+                    awaitLoad()
+                }
+                add { runCatching { controller.pause().stop().destroy() } }
+                // One step: the values are stored only after the wait and the clearing succeeded.
+                add {
+                    // Before the clearing: the work of the screen still uses what that takes away.
+                    ScreenWork.awaitEnd(activity)
+                    runEach(clearSharedState())
+                    storeUserValues(attestation = false, others = false)
+                }
                 // Again: the wait may have failed, and storing opens the policy store anew.
-                clearSharedState()
-                XKeyDatabase.closeAndClear()
+                addAll(clearSharedState())
+                add { XKeyDatabase.closeAndClear() }
             }
-        }
+        )
     }
 
-    /** Takes back what [setUp] and the tests put where a later test class would find it. */
-    private fun clearSharedState() {
-        auditHolder<AuditLogDao>("daoRef").set(null)
-        auditHolder<CoroutineScope>("scopeRef").set(null)
-        EnterprisePolicyStoreHolder.resetForTest()
-        FakeAndroidKeyStore.clear()
-        app.filesDir.resolve(EnterprisePolicyStore.FILE_NAME).delete()
-    }
+    /**
+     * The steps that take back what [setUp] and the tests put where a later
+     * test class would find it.
+     */
+    private fun clearSharedState(): List<() -> Unit> = listOf<() -> Unit>(
+        { auditHolder<AuditLogDao>("daoRef").set(null) },
+        { auditHolder<CoroutineScope>("scopeRef").set(null) },
+        { EnterprisePolicyStoreHolder.resetForTest() },
+        { FakeAndroidKeyStore.clear() },
+        { app.filesDir.resolve(EnterprisePolicyStore.FILE_NAME).delete() },
+    )
 
     @Test
     fun everySwitchFollowsAnArrivingPolicy() {
