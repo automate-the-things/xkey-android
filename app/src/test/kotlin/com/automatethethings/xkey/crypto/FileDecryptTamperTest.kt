@@ -125,13 +125,26 @@ class FileDecryptTamperTest {
         assertEquals("$what: nothing is left staged", emptyList<String>(), stagedNames())
     }
 
-    /** The parts of the format behind the public key, as offsets into a file of [fileSize] bytes. */
+    /**
+     * The parts of the format, all but the public key, as offsets into a file
+     * of [fileSize] bytes. Another public key length moves every part behind
+     * the key, or runs past the end of the file.
+     */
     private fun parts(fileSize: Int): Map<String, IntRange> {
+        val version = 0..0
+        val keyLength = 1..2
         val salt = HEADER_SIZE until HEADER_SIZE + SALT_SIZE
         val iv = salt.last + 1..salt.last + IV_SIZE
         val tag = fileSize - TAG_SIZE until fileSize
         val ciphertext = iv.last + 1 until tag.first
-        return linkedMapOf("salt" to salt, "IV" to iv, "ciphertext" to ciphertext, "tag" to tag)
+        return linkedMapOf(
+            "version" to version,
+            "public key length" to keyLength,
+            "salt" to salt,
+            "IV" to iv,
+            "ciphertext" to ciphertext,
+            "tag" to tag
+        )
     }
 
     private fun IntRange.middle(): Int = (first + last) / 2
@@ -157,7 +170,7 @@ class FileDecryptTamperTest {
         for (size in SIZES) {
             val file = encrypt(plaintext(size))
             for ((part, range) in parts(file.size)) {
-                for (offset in listOf(range.first, range.middle(), range.last)) {
+                for (offset in setOf(range.first, range.middle(), range.last)) {
                     for (mask in MASKS) {
                         val changed = file.copyOf()
                         changed[offset] = (changed[offset].toInt() xor mask).toByte()
