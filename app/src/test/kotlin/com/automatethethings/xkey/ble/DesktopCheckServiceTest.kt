@@ -16,6 +16,7 @@ package com.automatethethings.xkey.ble
 
 import android.app.Application
 import com.automatethethings.xkey.R
+import com.automatethethings.xkey.auth.BiometricActivityLauncher
 import com.automatethethings.xkey.enterprise.enterprisePolicyFlow
 import com.automatethethings.xkey.enterprise.noEnterprisePolicy
 import com.automatethethings.xkey.protocol.AttestationHelper.AttestationResult
@@ -40,6 +41,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
@@ -48,6 +51,7 @@ import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -63,7 +67,8 @@ import org.robolectric.annotation.Config
  * [XKeyGattService.requestDeviceAttestation], the check of a desktop that is
  * already connected: only a quote that verifies under the key its enrollment
  * proved is recorded, and the setting that asks for a recent check follows it.
- * It and the operations of that desktop wait for one check.
+ * It and the operations of that desktop wait for one check. Also
+ * [XKeyGattService.observeDesktopConnections], the check when a desktop connects.
  *
  * The service is built without `create()`. The connected desktop is a
  * [ScriptedMessageSender] on a mocked [TcpHsmServer]; the stores are real ones.
@@ -315,6 +320,70 @@ class DesktopCheckServiceTest {
 
         outcome.complete(AttestationResult.NotVerified(1))
         assertEquals(ErrorCodes.DEVICE_ATTESTATION_REQUIRED, operation.await())
+    }
+
+    private fun refreshDesktopSession(of: XKeyGattService) {
+        XKeyGattService::class.java.getDeclaredMethod("refreshDesktopSession").apply { isAccessible = true }.invoke(of)
+    }
+
+    @Test(timeout = 20_000)
+    fun `a published session with a stale check is asked once by the service's observer`() = runBlocking {
+        desktop.enroll()
+        desktop.recordCheck()
+        answerWith { desktop.quoteFor(it) }
+        // The desktop asked is the session's own, not the one the request handler names.
+        handler.setConnectedDevicePublicKeyHex("ab".repeat(32))
+        val observer = service.observeDesktopConnections(this)
+
+        refreshDesktopSession(service)
+        until { desktop.stored.hasCheckWithinAcceptedAge() }
+        refreshDesktopSession(service)
+        until { handler.desktopCheckWaitersForTest(TEST_PEER_KEY_HEX) == 0 }
+
+        assertEquals(MethodNames.REMOTE_GET_ATTESTATION_QUOTE, sender.sent.single().method)
+        assertTrue("the observer goes on", observer.isActive)
+        observer.cancelAndJoin()
+    }
+
+    /** The service's own start and stop, on a phone whose Bluetooth side is mocked. */
+    @Test(timeout = 60_000)
+    fun `the service observes the sessions from its start to its clean-up`() {
+        desktop.enroll()
+        desktop.recordCheck()
+        answerWith { desktop.quoteFor(it) }
+        val fixture = AdvertisingServiceFixture()
+        try {
+            fixture.prepareComponents()
+            fixture.call("initializeComponents")
+            fun connect() {
+                sender.connection = Any()
+                fixture.setField("requestHandler", handler)
+                fixture.setField("pairedDeviceRepository", desktop.paired)
+                fixture.setField("enrolledDeviceRepository", desktop.enrolled)
+                // Last, since any connection state publishes the session from here on.
+                fixture.setField("gattServer", fixture.gatt)
+                refreshDesktopSession(fixture.service)
+            }
+            every { fixture.gatt.connectionState } returns MutableStateFlow(ConnectionState.Disconnected)
+            every { fixture.gatt.confirmedPeerKeyHex() } answers { sender.confirmedPeer }
+            every { fixture.gatt.connectedDesktop(any()) } returns ConnectedDesktop(TEST_PEER_KEY_HEX, sender, router)
+
+            connect()
+            fixture.await("the desktop was checked") { desktop.stored.hasCheckWithinAcceptedAge() }
+            assertEquals(1, sender.sent.size)
+
+            fixture.call("cleanupComponents")
+            fixture.settle()
+            desktop.recordCheck()
+            connect()
+            fixture.settle()
+
+            assertNotNull("a session is published", fixture.service.desktopSession.value)
+            assertEquals("and nobody follows it", 1, sender.sent.size)
+        } finally {
+            fixture.getField<BiometricActivityLauncher?>("biometricLauncher")?.unregister()
+            fixture.close()
+        }
     }
 
     @Test

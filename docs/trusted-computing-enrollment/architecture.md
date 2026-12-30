@@ -33,6 +33,9 @@ All paths are under `app/src/main/kotlin/com/automatethethings/xkey/`.
 - `ble/DesktopQuoteCheck.kt`: the request for a quote and the checks of the
   answer, used by the ceremony and by the later check.
 - `protocol/AttestationHelper.kt`: `checkDesktop`, the later check.
+- `ble/DesktopConnectionCheck.kt`: starts the later check when a desktop
+  connects. `ble/XKeyGattService.kt` runs it while the service has its
+  components.
 - `ble/GattServer.kt`: `performPostPairingEnrollment` holds the settings gate
   and is the only production caller. It builds the ceremony with
   `sendRequestAndWaitForResponse(session, …)` as the requester and
@@ -215,8 +218,10 @@ cannot be checked, so it cannot meet a setting that requires a check.
 
 "Re-attest Now" on a desktop's detail screen checks an enrolled desktop again,
 and so does an operation that needs a newer check than the recorded one (see
-[A check at an operation](#a-check-at-an-operation)). No timer and no new
-connection starts a check. `AttestationHelper.checkDesktop`
+[A check at an operation](#a-check-at-an-operation)). A new connection of a
+desktop whose recorded check is too old starts one too (see
+[A check when a desktop connects](#a-check-when-a-desktop-connects)); a timer
+never does. `AttestationHelper.checkDesktop`
 (`protocol/AttestationHelper.kt`) is the one entry point, for a desktop that is
 connected and for a session the phone opens
 (see [phone-initiated-pairing](../phone-initiated-pairing/architecture.md)).
@@ -290,15 +295,50 @@ Operations of one desktop that need a check at the same time share one
 (`protocol/RunningDesktopChecks.kt`). The first starts it, on its own
 connection, and those that come while it runs wait for its outcome, whichever
 connection they came on. "Re-attest Now" on the desktop's session shares it
-too. One that stops waiting does not end the check for the others; it ends when
+too, and so does the check made when the desktop connects. One that stops
+waiting does not end the check for the others; it ends when
 nobody waits for it any more. A check whose connection ends has failed for all
 who wait, and the next operation starts its own. With a fresh check chosen,
-nothing is shared: every operation makes its own check and so does
-"Re-attest Now".
+nothing is shared: every operation makes its own check, and so do
+"Re-attest Now" and the check made when the desktop connects.
 
 With a server configured, or for a desktop that did not enroll in this pairing,
 nothing is asked and the operation is refused. A recorded check within the
 accepted age serves a covered operation also with a server configured.
+
+### A check when a desktop connects
+
+When the session of a paired desktop becomes the active one, over Bluetooth, TCP
+or USB, `ble/DesktopConnectionCheck.kt` checks it in the background if its
+recorded check is not within the accepted age, or if none is recorded. Its first
+operation then usually finds a recent check. The desktop asked is the peer
+confirmed on that session's own connection. What `checkDesktop` requires holds
+here too: with no completed ceremony in this pairing, or with a server
+configured, the desktop is asked nothing. The two settings that require a check
+play no part: the check is made with both off as well.
+
+The check does not hold up the connection, and no outcome ends it. An operation
+that needs a check while this one runs waits for it, and the desktop gets one
+request for both.
+
+Each connection is checked at most once to an outcome, and a connection for
+which no check was due is not looked at again. A desktop that stays connected is
+asked again only by an operation or by "Re-attest Now". There is no retry. The
+wait for the check is cancelled when the connection ends, when another transport
+becomes the active one, and when the service stops. The check then ends too,
+unless an operation waits for it as well. A check that was cancelled has no
+outcome, so its connection is checked when it becomes the active one again.
+
+What is stored is what the table under [The later check](#the-later-check) says,
+and the screens show what is stored, whatever started the check (see
+[Refusals](#refusals) for the labels):
+
+| Outcome | What the screens show |
+|---------|-----------------------|
+| `Verified` | A check within the accepted age. An earlier rejection is no longer shown. |
+| `NotVerified`, the quote was rejected | The detail screen says "NOT VERIFIED" in the certificate badge and "Not verified:" with the stored reason in the trust level row. Paired Devices no longer shows "Verified by this phone". The recorded check is gone, so both screens show the age of the check as never. An operation that needs a check asks for a new one and is refused unless that verifies. |
+| `NotVerified`, nothing was asked | What they showed before. |
+| `Failure` | What they showed before: the earlier check as expired, or that there is none, and an earlier rejection with its reason. The failure itself is only in the log. If the failure is that a rejection could not be written, the rejection is shown as in the row above while the app runs. |
 
 ## The desktop counterpart and interoperability
 
@@ -459,6 +499,11 @@ These are the current behaviour, not plans:
   `local.*` TPM family) until it has completed the ceremony.
 - A desktop has to answer `remote.getAttestationQuote` while its own operation
   waits. If it does not, the operation is refused when the request times out.
+- The phone follows one desktop session at a time, in the order Bluetooth, TCP,
+  USB. A desktop that connects while a session on an earlier transport is active
+  is checked only when its own session becomes the active one. A check made at a
+  connection is given up when another transport takes over, unless an operation
+  waits for it. The operations of such a desktop still ask for their own check.
 - `trustNewDevices` = false means only desktops already paired may connect.
   There is no way to admit a new desktop with the setting off: the trust
   store holds CA certificates only, and a first-time desktop presents none.
@@ -518,6 +563,9 @@ Unit tests (JVM, `app/src/test`), run in CI:
   session TCP and USB both use: when the desktop is asked and when not, each
   outcome, no answer in time, two connections that share one check, and the end
   of the connection a check runs on.
+- `ble.DesktopConnectionCheckTest`: the check when a desktop connects: when the
+  desktop is asked and when not, once for each connection, what cancels it, an
+  operation that waits for it, and that no failure ends the observer.
 - `settings.PairedDeviceDataTest`: the accepted age, and how the choice of a
   fresh check is stored.
 - `protocol.TcgEnrollmentWireContractTest`: the four requests and results and
@@ -534,8 +582,8 @@ Unit tests (JVM, `app/src/test`), run in CI:
   each outcome, the refusals from the phone's own records, stores that cannot be
   read or written, and a new pairing or enrollment during the check.
 - `ble.DesktopCheckServiceTest`: the later check of a connected desktop, with an
-  answer that is not an object, and "Re-attest Now" sharing a check with an
-  operation.
+  answer that is not an object, "Re-attest Now" sharing a check with an
+  operation, and the service running the check when a desktop connects.
 - `ui.DesktopTrustLabelTest` and `ui.DesktopTrustScreensTest`: what the screens
   show for each outcome, also when they are opened again, and what the
   accepted-age list stores.
