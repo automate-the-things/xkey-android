@@ -55,6 +55,10 @@ class KeyDetailTeeIndicatorTest : LoadFailureTestBase() {
     @After
     fun clearSharedStore() = PqcSoftwareKeyStore.clearSharedForTest()
 
+    /** The provider [withoutKeyStore] puts back is shared by the whole JVM. */
+    @After
+    fun clearKeystore() = FakeAndroidKeyStore.clear()
+
     private fun row(algorithm: String, keyType: String = "signing", exportable: Boolean = false, source: String = "local") =
         KeyEntity(
             keyId = KEY_ID, keyType = keyType, algorithm = algorithm, label = ROW, keySizeBits = 256,
