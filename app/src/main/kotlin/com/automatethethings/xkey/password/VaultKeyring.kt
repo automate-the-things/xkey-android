@@ -436,7 +436,7 @@ class VaultKeyring internal constructor(
             try {
                 val wrappedDek = seal(kek, dek, record.id, randomBytes(NONCE_SIZE), params)
                 VaultFactorRecord(
-                    record.id, record.type, record.label, record.createdAt, record.key, record.salt, wrappedDek, params
+                    record.id, record.type, record.label, record.createdAt, record.key, salt = null, wrappedDek, params
                 )
             } finally {
                 kek.fill(0)
