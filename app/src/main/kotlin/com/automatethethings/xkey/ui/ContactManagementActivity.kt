@@ -488,7 +488,7 @@ class ContactManagementActivity : AppCompatActivity() {
         }
 
         val importButton = com.google.android.material.button.MaterialButton(this).apply {
-            text = getString(R.string.contact_import_file)
+            text = getString(R.string.contact_import)
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
@@ -520,7 +520,7 @@ class ContactManagementActivity : AppCompatActivity() {
                     UIHelpers.dpToPxInt(this@ContactManagementActivity, 16)
                 )
             }
-            text = getString(R.string.contact_import_file)
+            text = getString(R.string.contact_import)
             setIconResource(android.R.drawable.ic_input_add)
             backgroundTintList = ColorStateList.valueOf(
                 ContextCompat.getColor(this@ContactManagementActivity, R.color.secondary)

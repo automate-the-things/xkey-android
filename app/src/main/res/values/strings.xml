@@ -1049,6 +1049,7 @@
     <string name="contact_management_card_desc">Manage recipient public keys</string>
     <string name="contact_empty_title">No Contacts</string>
     <string name="contact_empty_description">Import recipient public keys to encrypt files for them</string>
+    <string name="contact_import">Import Contact</string>
     <string name="contact_import_file">Import from File</string>
     <string name="contact_import_qr">Scan QR Code</string>
     <string name="contact_import_paste">Paste Public Key</string>

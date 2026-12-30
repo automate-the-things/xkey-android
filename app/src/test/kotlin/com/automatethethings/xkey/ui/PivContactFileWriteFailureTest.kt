@@ -20,6 +20,7 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Looper
+import android.widget.TextView
 import androidx.room.withTransaction
 import com.automatethethings.xkey.R
 import com.automatethethings.xkey.audit.AuditLogger
@@ -39,6 +40,8 @@ import com.automatethethings.xkey.storage.dao.ContactDao
 import com.automatethethings.xkey.storage.dao.KeyDao
 import com.automatethethings.xkey.storage.entity.KeyEntity
 import com.automatethethings.xkey.testing.ReleaseMocks
+import com.google.android.material.button.MaterialButton
+import com.google.android.material.floatingactionbutton.ExtendedFloatingActionButton
 import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockkConstructor
@@ -59,6 +62,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.android.controller.ActivityController
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowDialog
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.OutputStream
@@ -240,6 +244,37 @@ class PivContactFileWriteFailureTest : WriteFailureTestBase() {
 
         assertTrue("the message stands alone", text(R.string.contact_export_qr_failed) in shownTexts(controller))
         assertNotShown(controller, context.getString(R.string.contact_import_error, "").trim())
+    }
+
+    private fun buttons(controller: ActivityController<*>) =
+        views(controller.get().window.decorView).filterIsInstance<MaterialButton>()
+
+    /** Presses [button], which names importing in general, and finds the file row in the sheet it opens. */
+    private fun assertOpensTheImportSheet(button: MaterialButton) {
+        assertEquals(text(R.string.contact_import), button.text.toString())
+        button.performClick()
+        await("the import sheet") { ShadowDialog.getLatestDialog() != null }
+        val rows = views(ShadowDialog.getLatestDialog().window!!.decorView).filterIsInstance<TextView>()
+            .map { it.text.toString() }
+        assertTrue("the file row keeps its name: $rows", text(R.string.contact_import_file) in rows)
+        assertFalse("no row has the button's name: $rows", text(R.string.contact_import) in rows)
+    }
+
+    @Test
+    fun `the button of the empty contact list names importing in general`() {
+        val controller = open(ContactManagementActivity::class.java)
+        awaitText(controller, text(R.string.contact_empty_title))
+
+        assertOpensTheImportSheet(buttons(controller).single { it.isShown && it !is ExtendedFloatingActionButton })
+    }
+
+    @Test
+    fun `the floating button of the contact list names importing in general`() {
+        store()
+        val controller = open(ContactManagementActivity::class.java)
+        awaitText(controller, ROW)
+
+        assertOpensTheImportSheet(buttons(controller).single { it is ExtendedFloatingActionButton })
     }
 
     // --- Files ---
