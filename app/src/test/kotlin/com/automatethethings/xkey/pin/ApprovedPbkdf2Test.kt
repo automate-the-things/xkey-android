@@ -169,6 +169,51 @@ class ApprovedPbkdf2Test {
     }
 
     @Test
+    fun `a key that clears the array it gave out when it is destroyed still gives its bytes`() {
+        val encoded = ByteArray(32) { (it + 1).toByte() }
+        ApprovedPbkdf2.platform = { FactoryGiving(encoded) { own -> own!!.fill(0) } }
+        assertArrayEquals(encoded, version2Key(bytes("313233343536")))
+    }
+
+    @Test
+    fun `the array a key gave is cleared after the key is destroyed, also when that fails`() {
+        val encoded = ByteArray(32) { (it + 1).toByte() }
+        for (failure in listOf(null, DestroyFailedException("example"), ProviderException("failed"))) {
+            var given: ByteArray? = null
+            var atDestroy: ByteArray? = null
+            ApprovedPbkdf2.platform = {
+                FactoryGiving(encoded) { own ->
+                    given = own
+                    atDestroy = own?.copyOf()
+                    failure?.let { throw it }
+                }
+            }
+            assertArrayEquals("$failure: the right bytes", encoded, version2Key(bytes("313233343536")))
+            assertArrayEquals("$failure: not cleared before the key is destroyed", encoded, atDestroy)
+            assertArrayEquals("$failure: cleared afterwards", ByteArray(32), given)
+        }
+    }
+
+    @Test
+    fun `a key whose bytes cannot be read is refused with that failure, also when it cannot be destroyed`() {
+        for (destroyFailure in listOf(null, DestroyFailedException("example"), IllegalStateException("failed"))) {
+            val readFailure = ProviderException("no bytes")
+            var destroyed = 0
+            ApprovedPbkdf2.platform = {
+                FactoryGiving(ByteArray(32), read = { throw readFailure }) {
+                    destroyed++
+                    destroyFailure?.let { throw it }
+                }
+            }
+            val refusal = assertThrows("$destroyFailure", ApprovedDerivationException::class.java) {
+                version2Key(bytes("313233343536"))
+            }
+            assertSame("$destroyFailure", readFailure, refusal.cause)
+            assertEquals("$destroyFailure: the key is destroyed", 1, destroyed)
+        }
+    }
+
+    @Test
     fun `the bytes of a PIN are cleared after its hash, also when that fails`() {
         lateinit var given: ByteArray
         PinHasher.generator = { _, input, _ -> given = input }
@@ -183,18 +228,23 @@ class ApprovedPbkdf2Test {
         assertArrayEquals(ByteArray(6), given)
     }
 
-    /** A platform's factory whose keys all have the bytes [encoded], and tell when they are [read] and [destroyed]. */
+    /**
+     * A platform's factory whose keys all have the bytes [encoded], and tell
+     * when they are [read] and [destroyed]. Each key holds its own copy of the
+     * bytes and gives out that array itself; [destroyed] is handed it too.
+     */
     private class FactoryGiving(
         encoded: ByteArray?,
         read: () -> Unit = {},
-        destroyed: () -> Unit = {}
+        destroyed: (ByteArray?) -> Unit = {}
     ) : SecretKeyFactory(
         object : SecretKeyFactorySpi() {
             override fun engineGenerateSecret(keySpec: KeySpec?): SecretKey = object : SecretKey {
+                private val own = encoded?.copyOf()
                 override fun getAlgorithm() = "test"
                 override fun getFormat() = "RAW"
-                override fun getEncoded(): ByteArray? = encoded.also { read() }
-                override fun destroy() = destroyed()
+                override fun getEncoded(): ByteArray? = own.also { read() }
+                override fun destroy() = destroyed(own)
             }
 
             override fun engineGetKeySpec(key: SecretKey?, keySpec: Class<*>?): KeySpec =
