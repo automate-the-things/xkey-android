@@ -1732,7 +1732,10 @@ class TrustStoreActivity : AppCompatActivity() {
             if (!deletedRecord { deleteRowAudited(certDao, fingerprint) }) recordsLeft = true
         }
         return buildList {
-            if (!result.complete) add(getString(R.string.trust_store_partly_cleared, result.failed.size))
+            if (!result.complete) {
+                val left = result.failed.size
+                add(resources.getQuantityString(R.plurals.trust_store_partly_cleared, left, left))
+            }
             if (recordsLeft) add(getString(R.string.trust_records_not_deleted))
         }
     }
