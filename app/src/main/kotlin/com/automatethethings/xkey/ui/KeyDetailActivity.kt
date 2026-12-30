@@ -205,7 +205,8 @@ class KeyDetailActivity : AppCompatActivity() {
                         finish()
                         return@collectLatest
                     }
-                    // The key store may not open: nothing then shows where the key is.
+                    // A key store that does not open counts the key as held in software,
+                    // so the screen shows no "TEE".
                     val heldInSoftware = withContext(Dispatchers.IO) {
                         readStoredData("KeyDetailActivity", { keystoreManager }) { null }?.isHeldInSoftware(key) ?: true
                     }
