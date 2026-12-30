@@ -71,6 +71,8 @@ import com.google.android.material.floatingactionbutton.ExtendedFloatingActionBu
 import com.google.android.material.snackbar.Snackbar
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -666,7 +668,9 @@ class KeyManagementActivity : AppCompatActivity() {
                 com.automatethethings.xkey.storage.replayKeyDeletions(this@KeyManagementActivity, keyPolicyStore)
                 syncManager.syncAll()
             } catch (e: CancellationException) {
-                throw e
+                // Ends here only if the screen is closed: a timeout inside the sync is a failed sync.
+                currentCoroutineContext().ensureActive()
+                android.util.Log.w("KeyManagementActivity", "Key sync failed: ${e.javaClass.simpleName}")
             } catch (e: Exception) {
                 android.util.Log.w("KeyManagementActivity", "Key sync failed: ${e.javaClass.simpleName}")
             }
