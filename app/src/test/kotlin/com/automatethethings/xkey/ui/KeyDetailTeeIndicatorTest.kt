@@ -27,8 +27,6 @@ import com.automatethethings.xkey.testing.ReleaseMocks
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkConstructor
-import java.security.KeyPairGenerator
-import java.security.KeyStoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -40,6 +38,10 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.android.controller.ActivityController
+import java.security.KeyPairGenerator
+import java.security.KeyStoreException
+import java.security.Security
 
 /** The key screen says "TEE" of a key the Android Keystore holds, and never of one the app holds in software. */
 @RunWith(RobolectricTestRunner::class)
@@ -53,22 +55,29 @@ class KeyDetailTeeIndicatorTest : LoadFailureTestBase() {
     @After
     fun clearSharedStore() = PqcSoftwareKeyStore.clearSharedForTest()
 
+    /** The provider [withoutKeyStore] puts back is shared by the whole JVM. */
+    @After
+    fun clearKeystore() = FakeAndroidKeyStore.clear()
+
     private fun row(algorithm: String, keyType: String = "signing", exportable: Boolean = false, source: String = "local") =
         KeyEntity(
             keyId = KEY_ID, keyType = keyType, algorithm = algorithm, label = ROW, keySizeBits = 256,
             exportable = exportable, source = source
         )
 
-    /** Whether the screen opened for [key] shows the indicator, once its security card is there. */
-    private fun showsTee(key: KeyEntity): Boolean {
+    /** The screen opened for [key], once its security card is there. */
+    private fun openScreen(key: KeyEntity): ActivityController<KeyDetailActivity> {
         runBlocking { real.keyDao().insert(key) }
         val screen = open(
             KeyDetailActivity::class.java,
             Intent(context, KeyDetailActivity::class.java).putExtra(KeyDetailActivity.EXTRA_KEY_ID, KEY_ID)
         )
         awaitText(screen, text(R.string.key_detail_exportable))
-        return shownTexts(screen).any { it == "TEE" }
+        return screen
     }
+
+    /** Whether the screen opened for [key] shows the indicator. */
+    private fun showsTee(key: KeyEntity): Boolean = shownTexts(openScreen(key)).any { it == "TEE" }
 
     /** Puts a key under [KEY_ID] in the Keystore; its level cannot be read on the JVM. */
     private fun storeInKeystore() {
@@ -137,6 +146,39 @@ class KeyDetailTeeIndicatorTest : LoadFailureTestBase() {
         every { anyConstructed<KeystoreManager>().generalKeySecurityLevel(any()) } throws IllegalStateException(SECRET)
 
         assertEquals(false, showsTee(row("ES256")))
+        assertNothingEscaped()
+    }
+
+    /** Runs [block] while no [KeystoreManager] can be constructed, as the key store does not open. */
+    private fun withoutKeyStore(block: () -> Unit) {
+        Security.removeProvider("AndroidKeyStore")
+        try {
+            assertThrows(KeyStoreException::class.java) { KeystoreManager(context) }
+            block()
+        } finally {
+            FakeAndroidKeyStore.install()
+        }
+    }
+
+    @Test
+    fun `a key is shown without TEE when the key store does not open`() = withoutKeyStore {
+        assertEquals(false, showsTee(row("ES256")))
+        assertNothingEscaped()
+    }
+
+    @Test
+    fun `a delete when the key store does not open says so and keeps the key`() = withoutKeyStore {
+        val key = row("ES256")
+        val screen = openScreen(key)
+        val stored = checkNotNull(runBlocking { real.keyDao().getByKeyId(KEY_ID) })
+
+        KeyDetailActivity::class.java.getDeclaredMethod("deleteKey", KeyEntity::class.java)
+            .apply { isAccessible = true }
+            .invoke(screen.get(), stored)
+        awaitText(screen, text(R.string.key_delete_failed))
+
+        assertEquals(stored, runBlocking { real.keyDao().getByKeyId(KEY_ID) })
+        assertEquals("the screen stays open", false, screen.get().isFinishing)
         assertNothingEscaped()
     }
 
