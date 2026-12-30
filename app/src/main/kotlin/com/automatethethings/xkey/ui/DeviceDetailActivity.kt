@@ -143,6 +143,10 @@ class DeviceDetailActivity : AppCompatActivity() {
     // Coroutine scope for async operations
     private val activityScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
+    // The step of a re-attestation that runs now, or the last one that ran. Each
+    // step stores the next one's job before it ends itself. Main thread only.
+    private var reattestJob: Job? = null
+
     // Service binding
     private var gattService: XKeyGattService? = null
     private var serviceBound = false
@@ -1187,14 +1191,19 @@ class DeviceDetailActivity : AppCompatActivity() {
      * the device actually had. Such a value now gets its own "Other" entry: it
      * is visible, it is selected, and saving preserves it.
      *
-     * A spinner already at the stored choice is left alone: a new adapter posts
-     * a selection event, and this runs on every store change.
+     * A spinner already at the stored choice, with the entries that belong to
+     * [minutes], is left alone: a new adapter posts a selection event, and this
+     * runs on every store change. The choice alone is not enough: the fresh
+     * check stays selected while the minutes stored beside it change.
      */
     private fun applyGracePeriod(minutes: Int, freshCheck: Boolean) {
         val shown = if (freshCheck) null else minutes
+        val options = gracePeriodOptionsFor(minutes)
         val selected = selectedGracePeriod()
-        if (gracePeriodSpinner.adapter != null && selected != null && selected.minutes == shown) return
-        gracePeriodOptions = gracePeriodOptionsFor(minutes)
+        if (gracePeriodSpinner.adapter != null && gracePeriodOptions == options &&
+            selected != null && selected.minutes == shown
+        ) return
+        gracePeriodOptions = options
         gracePeriodSpinner.adapter = ArrayAdapter(
             this,
             android.R.layout.simple_spinner_dropdown_item,
@@ -1531,9 +1540,11 @@ class DeviceDetailActivity : AppCompatActivity() {
     /**
      * Requests device re-attestation. What this phone's own records already
      * refuse is shown at once: it needs no session, and no instructions for one.
+     * While an earlier request still runs, another one starts nothing.
      */
     private fun requestReattest() {
-        activityScope.launch {
+        if (reattestJob?.isActive == true) return
+        reattestJob = activityScope.launch {
             val refusal = withContext(Dispatchers.IO) {
                 AttestationHelper(this@DeviceDetailActivity).refusalFor(publicKeyHex)
             }
@@ -1580,7 +1591,7 @@ class DeviceDetailActivity : AppCompatActivity() {
         )
         snackbar.show()
 
-        launchPhoneInitiatedReattest(snackbar) step@{
+        reattestJob = launchPhoneInitiatedReattest(snackbar) step@{
                 // A corrupt or unreadable key store is logged as such and gets
                 // the same re-pair instruction as a missing key.
                 val keyPair = try {
@@ -1742,7 +1753,7 @@ class DeviceDetailActivity : AppCompatActivity() {
         )
         snackbar.show()
 
-        activityScope.launch {
+        reattestJob = activityScope.launch {
             val result = service.requestDeviceAttestation(publicKeyHex)
             snackbar.dismiss()
             showDesktopCheckResult(result)

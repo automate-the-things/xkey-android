@@ -36,6 +36,7 @@ import com.automatethethings.xkey.protocol.ErrorCodes
 import com.automatethethings.xkey.protocol.MethodNames
 import com.automatethethings.xkey.protocol.RequestHandler
 import com.automatethethings.xkey.remote.BidirectionalMessageRouter
+import com.automatethethings.xkey.settings.DeviceLookup
 import com.automatethethings.xkey.settings.TrustedComputingSettingsData
 import com.automatethethings.xkey.storage.XKeyDatabase
 import com.automatethethings.xkey.storage.dao.KeyDao
@@ -50,6 +51,7 @@ import io.mockk.mockkConstructor
 import io.mockk.mockkObject
 import io.mockk.mockkStatic
 import io.mockk.verify
+import java.io.IOException
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
@@ -59,6 +61,7 @@ import java.security.Security
 import java.util.UUID
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -332,6 +335,121 @@ class StreamDesktopCheckTest {
     }
 
     // ---------------------------------------------------------------------
+    // A check that ends between the first look at the record and the new check
+    // ---------------------------------------------------------------------
+
+    @Test
+    fun `an operation is served by a check that ended after it first looked and sends nothing`() {
+        desktop.enroll()
+        desktop.recordCheck(recordedCheckDate(ACCEPTED_MINUTES + 1))
+        val peer = connect()
+        val between = onceAfterFirstLook { desktop.recordCheck(recordedCheckDate(1)) }
+
+        assertServed(peer.operation())
+
+        assertTrue("the check ended in between", between.get())
+        assertEquals("nothing is asked", 0, peer.asked.size)
+        assertKeyUses(1)
+    }
+
+    @Test
+    fun `a fresh check at every operation asks also when a check ended after the first look`() {
+        desktop.enroll()
+        desktop.recordCheck(recordedCheckDate(ACCEPTED_MINUTES + 1))
+        setRequirements(forKeyUse = true, freshCheck = true)
+        val peer = connect()
+        val between = onceAfterFirstLook { desktop.recordCheck(recordedCheckDate(1)) }
+
+        assertServed(peer.operation())
+
+        assertTrue("the check ended in between", between.get())
+        assertEquals("one request", 1, peer.asked.size)
+    }
+
+    @Test
+    fun `an operation asks when the fresh check was chosen after the first look`() {
+        desktop.enroll()
+        desktop.recordCheck(recordedCheckDate(ACCEPTED_MINUTES + 1))
+        val peer = connect()
+        val between = onceAfterFirstLook {
+            desktop.recordCheck(recordedCheckDate(1))
+            setRequirements(forKeyUse = true, freshCheck = true)
+        }
+
+        assertServed(peer.operation())
+
+        assertTrue("the choice was made in between", between.get())
+        assertEquals("one request", 1, peer.asked.size)
+    }
+
+    @Test
+    fun `an operation asks when only the accepted age grew after the first look`() {
+        desktop.enroll()
+        desktop.recordCheck(recordedCheckDate(ACCEPTED_MINUTES + 1))
+        val peer = connect()
+        val between = onceAfterFirstLook { setRequirements(forKeyUse = true, minutes = ACCEPTED_MINUTES * 4) }
+
+        assertServed(peer.operation())
+
+        assertTrue("the age grew in between", between.get())
+        assertEquals("one request", 1, peer.asked.size)
+    }
+
+    @Test
+    fun `an operation asks when the record cannot be read a second time`() {
+        desktop.enroll()
+        desktop.recordCheck(recordedCheckDate(ACCEPTED_MINUTES + 1))
+        val peer = connect()
+        val unreadable = AtomicBoolean(false)
+        val between = onceAfterFirstLook {
+            desktop.recordCheck(recordedCheckDate(1))
+            unreadable.set(true)
+        }
+        every { desktop.paired.lookupDevice(any()) } answers {
+            if (unreadable.getAndSet(false)) DeviceLookup.Unreadable(IOException("unreadable")) else callOriginal()
+        }
+
+        assertServed(peer.operation())
+
+        assertTrue("the check ended in between", between.get())
+        assertFalse("the second read failed", unreadable.get())
+        assertEquals("one request", 1, peer.asked.size)
+    }
+
+    @Test
+    fun `a check the user asks for runs also when another one ended just before it`() {
+        desktop.enroll()
+        desktop.recordCheck(recordedCheckDate(ACCEPTED_MINUTES + 1))
+        val between = onceAfterFirstLook { desktop.recordCheck(recordedCheckDate(1)) }
+        val outcome = AttestationHelper.AttestationResult.Verified(recordedCheckDate(0))
+        var runs = 0
+        val check: suspend () -> AttestationHelper.AttestationResult = { runs++; outcome }
+
+        assertEquals(outcome, runBlocking { handler.checkDesktopNow(desktop.stored, check) })
+        assertTrue("the other check ended in between", between.get())
+        assertEquals("the check ran", 1, runs)
+
+        assertEquals(outcome, runBlocking { handler.checkDesktopNow(desktop.stored, check) })
+        assertEquals("it runs again with a recent check recorded", 2, runs)
+    }
+
+    /**
+     * Runs [change] once, when the next check looks up the desktop's pairing:
+     * the record was read by then and the new check is not registered yet.
+     * Returns whether it ran.
+     */
+    private fun onceAfterFirstLook(change: () -> Unit): AtomicBoolean {
+        val ran = AtomicBoolean(false)
+        mockkObject(desktop.paired)
+        every { desktop.paired.pairingGeneration(any()) } answers {
+            // Set first: the change can ask for the pairing itself.
+            if (ran.compareAndSet(false, true)) change()
+            callOriginal()
+        }
+        return ran
+    }
+
+    // ---------------------------------------------------------------------
     // A fresh check at every operation
     // ---------------------------------------------------------------------
 
@@ -508,12 +626,12 @@ class StreamDesktopCheckTest {
     // ---------------------------------------------------------------------
 
     /** Stores the desktop's settings: whether key use needs a check, and which. */
-    private fun setRequirements(forKeyUse: Boolean, freshCheck: Boolean = false) {
+    private fun setRequirements(forKeyUse: Boolean, freshCheck: Boolean = false, minutes: Int = ACCEPTED_MINUTES) {
         desktop.paired.updateDeviceSettings(
             keyHex,
             requireAttestationForKeyUse = forKeyUse,
             requireAttestationForKeyAttestation = true,
-            attestationGracePeriodMinutes = ACCEPTED_MINUTES,
+            attestationGracePeriodMinutes = minutes,
             freshCheckForEveryOperation = freshCheck
         )
     }

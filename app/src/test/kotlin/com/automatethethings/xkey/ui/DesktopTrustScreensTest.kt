@@ -77,6 +77,7 @@ import org.robolectric.shadows.ShadowDialog
 import java.lang.ref.WeakReference
 import java.text.DateFormat
 import java.util.Date
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * The detail screen and the paired list say "Verified by this phone" only for
@@ -262,6 +263,28 @@ class DesktopTrustScreensTest {
 
         assertFalse(storedDevice().freshCheckForEveryOperation)
         assertEquals(30, storedDevice().attestationGracePeriodMinutes)
+    }
+
+    @Test
+    fun `with the fresh check stored an open screen offers the minutes stored now`() {
+        fun other(minutes: Int) = context.getString(R.string.device_grace_period_other, minutes)
+        paired.updateDeviceSettings(DEVICE_KEY, true, true, 45, freshCheckForEveryOperation = true)
+
+        onAcceptedAge { control ->
+            assertTrue("shown: ${control.entries()}", other(45) in control.entries())
+
+            paired.updateDeviceSettings(DEVICE_KEY, true, true, 20, freshCheckForEveryOperation = true)
+            val stored = storedDevice()
+            val changes = PairedDeviceRepository.storeChanges.value
+
+            val offered = MainLooperWait.holds { other(20) in control.entries() }
+            assertTrue("the stored minutes are offered; shown: ${control.entries()}", offered)
+            assertFalse("shown: ${control.entries()}", other(45) in control.entries())
+            assertEquals("the fresh check stays selected", freshCheck, control.selectedItem)
+            shadowOf(Looper.getMainLooper()).idle()
+            assertEquals("the screen writes nothing", changes, PairedDeviceRepository.storeChanges.value)
+            assertEquals(stored, storedDevice())
+        }
     }
 
     @Test
@@ -675,6 +698,79 @@ class DesktopTrustScreensTest {
 
         verify(exactly = 1) { anyConstructed<BleClient>().disconnect() }
         assertEquals(before, paired.getDevice(DEVICE_KEY))
+    }
+
+    // --- Re-attest: one press at a time ----------------------------------------
+
+    /**
+     * Presses the button twice while the phone's records are looked at and once
+     * more while the desktop is waited for, lets the desktop answer with
+     * [answer], and presses once more after the outcome.
+     *
+     * @param started how many checks were started so far
+     */
+    private fun assertOneCheckAtATime(service: XKeyGattService?, started: AtomicInteger, answer: () -> Unit) {
+        onLoadedDetail { activity ->
+            DeviceDetailActivity::class.java.getDeclaredField("gattService")
+                .apply { isAccessible = true }
+                .set(activity, service)
+            val root = activity.window.decorView
+            val button = views(root).filterIsInstance<TextView>()
+                .single { it.text.toString() == context.getString(R.string.device_reattest_button) }
+
+            button.performClick()
+            button.performClick()
+            MainLooperWait.until("the desktop is asked") { started.get() > 0 }
+            button.performClick()
+            shadowOf(Looper.getMainLooper()).idle()
+            assertTrue("the button stays enabled", button.isEnabled)
+            assertEquals("one check while the desktop is waited for", 1, started.get())
+
+            answer()
+            MainLooperWait.until("the outcome is shown") {
+                views(root).filterIsInstance<TextView>().any {
+                    it.id == com.google.android.material.R.id.snackbar_text && isOutcome(it.text.toString())
+                }
+            }
+            assertEquals("one check for the three presses", 1, started.get())
+
+            button.performClick()
+            MainLooperWait.until("a press after the outcome starts a check") { started.get() > 1 }
+            shadowOf(Looper.getMainLooper()).idle()
+            assertEquals("one check for the last press", 2, started.get())
+        }
+    }
+
+    @Test
+    fun `a second press while a connected desktop is checked starts nothing`() {
+        enrolledDesktop()
+        val started = AtomicInteger()
+        val result = CompletableDeferred<AttestationHelper.AttestationResult>()
+        val service = mockk<XKeyGattService>(relaxed = true) {
+            every { getConnectedDevicePublicKeyHex() } returns DEVICE_KEY
+            coEvery { requestDeviceAttestation(DEVICE_KEY) } coAnswers {
+                started.incrementAndGet()
+                result.await()
+            }
+        }
+
+        assertOneCheckAtATime(service, started) {
+            result.complete(AttestationHelper.AttestationResult.Failure("no answer"))
+        }
+    }
+
+    @Test
+    fun `a second press while the phone dials the desktop opens no second session`() {
+        val desktop = enrolledDesktop()
+        openedSession { request -> jsonResult(desktop.quoteFor(request.getJSONObject("params"))) }
+        val started = AtomicInteger()
+        val connected = CompletableDeferred<Boolean>()
+        coEvery { anyConstructed<BleClient>().connect(any(), any(), any()) } coAnswers {
+            started.incrementAndGet()
+            connected.await()
+        }
+
+        assertOneCheckAtATime(service = null, started) { connected.complete(true) }
     }
 
     @Test
