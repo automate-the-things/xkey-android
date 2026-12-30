@@ -385,7 +385,7 @@ class TcgEnrollmentCeremonyTest {
         // Nothing was enrolled, so there is no enrolled record to remove.
         verify(exactly = 0) { enrolledRepo.enroll(any()) }
         verify(exactly = 0) { enrolledRepo.removeDevice(any()) }
-        verify(exactly = 0) { enrolledRepo.removeDevice(any(), any()) }
+        verify(exactly = 0) { enrolledRepo.removeRecordOfPairing(any(), any()) }
         verify(exactly = 1) {
             AuditLogger.logDeviceEnrollmentRefused(
                 deviceId = DEVICE_KEY, deviceName = DEVICE_NAME, refusalCase = any(), detail = any()
@@ -407,7 +407,7 @@ class TcgEnrollmentCeremonyTest {
         }
 
         verify(exactly = 1) { enrolledRepo.enroll(any()) }
-        verify(exactly = 1) { enrolledRepo.removeDevice(DEVICE_KEY, any()) }
+        verify(exactly = 1) { enrolledRepo.removeRecordOfPairing(DEVICE_KEY, any()) }
         verify(exactly = 1) { pairedRepo.removeDevice(DEVICE_KEY, any()) }
         verify(exactly = 0) { AuditLogger.logDeviceAttested(any(), any(), any(), any()) }
         verify(exactly = 1) {
@@ -435,7 +435,7 @@ class TcgEnrollmentCeremonyTest {
 
         // A refusal is never stored beside the enrolled record it ends.
         verifyOrder {
-            enrolledRepo.removeDevice(DEVICE_KEY, any())
+            enrolledRepo.removeRecordOfPairing(DEVICE_KEY, any())
             enrolledRepo.recordRefusal(match { it.deviceId == DEVICE_KEY })
             pairedRepo.removeDevice(DEVICE_KEY, any())
         }
@@ -471,7 +471,7 @@ class TcgEnrollmentCeremonyTest {
         }
 
         verify(exactly = 0) { enrolledRepo.removeDevice(any()) }
-        verify(exactly = 0) { enrolledRepo.removeDevice(any(), any()) }
+        verify(exactly = 0) { enrolledRepo.removeRecordOfPairing(any(), any()) }
         verify(exactly = 0) { pairedRepo.removeDevice(any()) }
         verify(exactly = 0) { pairedRepo.removeDevice(any(), any()) }
         verify(exactly = 0) {
@@ -505,7 +505,7 @@ class TcgEnrollmentCeremonyTest {
         every {
             pairedRepo.updateDeviceIDevID(any(), any(), any(), any(), any(), any(), any())
         } throws IllegalStateException("store unavailable")
-        every { enrolledRepo.removeDevice(any(), any()) } throws SecurityException("devices unreadable")
+        every { enrolledRepo.removeRecordOfPairing(any(), any()) } throws SecurityException("devices unreadable")
 
         val failure = failureOf(ceremony(SoftwareTpm(), onboardingRequired = true))
 
@@ -524,7 +524,7 @@ class TcgEnrollmentCeremonyTest {
         assertRefusedOnce("devices unreadable")
         // enroll stored nothing, so there is no record to remove.
         verify(exactly = 0) { enrolledRepo.removeDevice(any()) }
-        verify(exactly = 0) { enrolledRepo.removeDevice(any(), any()) }
+        verify(exactly = 0) { enrolledRepo.removeRecordOfPairing(any(), any()) }
         verify(exactly = 1) { pairedRepo.removeDevice(DEVICE_KEY, any()) }
     }
 
@@ -586,7 +586,7 @@ class TcgEnrollmentCeremonyTest {
         assertEquals("no further request", asked, methods)
         verify(exactly = 1) { enrolledRepo.enroll(any()) }
         verify(exactly = 0) { enrolledRepo.removeDevice(any()) }
-        verify(exactly = 0) { enrolledRepo.removeDevice(any(), any()) }
+        verify(exactly = 0) { enrolledRepo.removeRecordOfPairing(any(), any()) }
         verify(exactly = 0) { enrolledRepo.recordRefusal(any()) }
         verify(exactly = 0) { pairedRepo.removeDevice(any()) }
         verify(exactly = 0) { pairedRepo.removeDevice(any(), any()) }
@@ -639,7 +639,7 @@ class TcgEnrollmentCeremonyTest {
 
         assertTrue(refused.refusal.detail, refused.refusal.detail.contains("did not store"))
         assertLaterPairingUntouched(store, first, "did not store")
-        verify(exactly = 0) { enrolledRepo.removeDevice(any(), any()) }
+        verify(exactly = 0) { enrolledRepo.removeRecordOfPairing(any(), any()) }
     }
 
     @Test
@@ -661,7 +661,7 @@ class TcgEnrollmentCeremonyTest {
         }
 
         assertLaterPairingUntouched(store, first, "did not complete")
-        verify(exactly = 0) { enrolledRepo.removeDevice(any(), any()) }
+        verify(exactly = 0) { enrolledRepo.removeRecordOfPairing(any(), any()) }
     }
 
     /**
@@ -912,7 +912,7 @@ class TcgEnrollmentCeremonyTest {
         assertEquals(0, issued.size)
         verify(exactly = 0) { enrolledRepo.enroll(any()) }
         verify(exactly = 0) { enrolledRepo.removeDevice(any()) }
-        verify(exactly = 0) { enrolledRepo.removeDevice(any(), any()) }
+        verify(exactly = 0) { enrolledRepo.removeRecordOfPairing(any(), any()) }
         verify(exactly = 1) { pairedRepo.removeDevice(DEVICE_KEY, any()) }
         verify(exactly = 1) {
             AuditLogger.logDeviceEnrollmentRefused(
@@ -940,7 +940,7 @@ class TcgEnrollmentCeremonyTest {
         assertNull(storeParams)
         verify(exactly = 0) { enrolledRepo.enroll(any()) }
         verify(exactly = 0) { enrolledRepo.removeDevice(any()) }
-        verify(exactly = 0) { enrolledRepo.removeDevice(any(), any()) }
+        verify(exactly = 0) { enrolledRepo.removeRecordOfPairing(any(), any()) }
         verify(exactly = 1) { pairedRepo.removeDevice(DEVICE_KEY, any()) }
         verify(exactly = 1) {
             AuditLogger.logDeviceEnrollmentRefused(

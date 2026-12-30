@@ -469,6 +469,9 @@ class EnrolledDeviceRepository internal constructor(private val prefs: SharedPre
 
     /**
      * Remove an enrolled device, and its refusal with it.
+     *
+     * Only this function clears the stored refusal: [removeRecordOfPairing]
+     * removes the record of one pairing and keeps it.
      */
     fun removeDevice(deviceId: String): Unit = synchronized(storeLock) {
         store(
@@ -483,12 +486,13 @@ class EnrolledDeviceRepository internal constructor(private val prefs: SharedPre
      * comparison and the removal are one step under the store lock, so the
      * record of a later pairing is never removed.
      *
-     * A stored refusal stays: [enroll] cleared the device's refusal, so one
-     * stored since is newer than the record and may be a later pairing's.
+     * A stored refusal stays; only [removeDevice] clears it. [enroll] cleared
+     * the device's refusal, so one stored since is newer than the record and
+     * may be a later pairing's.
      *
      * @return whether the record was removed; when false, nothing was written
      */
-    fun removeDevice(deviceId: String, pairing: Long?): Boolean = synchronized(storeLock) {
+    fun removeRecordOfPairing(deviceId: String, pairing: Long?): Boolean = synchronized(storeLock) {
         val devices = getAllDevices()
         val device = devices.find { sameKey(it.deviceId, deviceId) }
         if (device == null || device.enrolledInPairing != pairing) return@synchronized false
