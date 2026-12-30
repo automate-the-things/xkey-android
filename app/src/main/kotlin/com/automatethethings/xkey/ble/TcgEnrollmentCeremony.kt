@@ -523,7 +523,7 @@ class TcgEnrollmentCeremony(
                 // pairing, so the store keeps it, and no refusal is stored.
                 val pairedAgain = isPairedAgain(publicKeyHex)
                 try {
-                    if (enrolled) enrolledRepo.removeDevice(publicKeyHex, pairingAtStart)
+                    if (enrolled) enrolledRepo.removeRecordOfPairing(publicKeyHex, pairingAtStart)
                 } catch (storeFailure: Exception) {
                     Log.e(TAG, "The enrolled record of $deviceName could not be removed", storeFailure)
                 }

@@ -196,7 +196,7 @@ class EnrolledDeviceRepositoryRefusalTest {
         val before = prefs.getString(DEVICES, null)
         hooked.writes = 0
 
-        assertFalse(screen.removeDevice(DESK_X, pairing))
+        assertFalse(screen.removeRecordOfPairing(DESK_X, pairing))
 
         assertEquals("no write", 0, hooked.writes)
         assertEquals("the stored devices", before, prefs.getString(DEVICES, null))
@@ -211,7 +211,7 @@ class EnrolledDeviceRepositoryRefusalTest {
         assertNotRemoved(pairing = 2L)
         assertNotRemoved(pairing = null)
 
-        assertTrue("in any case of the key", screen.removeDevice(DESK_X.uppercase(), 3L))
+        assertTrue("in any case of the key", screen.removeRecordOfPairing(DESK_X.uppercase(), 3L))
 
         assertEquals("one write removes", 1, hooked.writes)
         assertEquals("the other desktop stays", listOf(DESK_Y), service.getAllDevices().map { it.deviceId })
@@ -222,7 +222,7 @@ class EnrolledDeviceRepositoryRefusalTest {
         service.enroll(device(DESK_X))
         assertNotRemoved(pairing = 3L)
 
-        assertTrue(screen.removeDevice(DESK_X, null))
+        assertTrue(screen.removeRecordOfPairing(DESK_X, null))
 
         assertEquals(0, service.getDeviceCount())
     }
@@ -235,7 +235,7 @@ class EnrolledDeviceRepositoryRefusalTest {
         val changes = EnrolledDeviceRepository.refusalChanges.value
 
         assertNotRemoved(pairing = 4L)
-        assertTrue(screen.removeDevice(DESK_X, 3L))
+        assertTrue(screen.removeRecordOfPairing(DESK_X, 3L))
 
         assertEquals(0, service.getDeviceCount())
         assertEquals(newer, service.lastRefusal(DESK_X))
@@ -247,7 +247,7 @@ class EnrolledDeviceRepositoryRefusalTest {
         service.enroll(device(DESK_X).copy(enrolledInPairing = 3L))
 
         interleave(
-            paused = { assertTrue(screen.removeDevice(DESK_X, 3L)) },
+            paused = { assertTrue(screen.removeRecordOfPairing(DESK_X, 3L)) },
             other = { service.enroll(device(DESK_X).copy(enrolledInPairing = 4L)) }
         )
 

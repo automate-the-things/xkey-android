@@ -1757,13 +1757,17 @@ class RequestHandler private constructor(
      * accepted age is enough, unless the user chose a fresh check for every
      * operation. Otherwise the desktop is checked now, on the connection the
      * request arrived on, and only a check that verifies is enough. When a
-     * check of that desktop already runs, for an operation on any transport,
-     * this one waits for it instead ([checkDesktopOnce]). A check that ended
-     * after the record was first read is recorded by then, and serves the
-     * operation without another one. A handler calls this once for each request, so one operation makes at most one
-     * check. A connection that cannot make one is refused. The check waits for
-     * the desktop off the caller's dispatcher, which can be the main one, and
-     * a request cancelled meanwhile goes no further.
+     * check of that desktop already runs, this one waits for it instead
+     * ([checkDesktopOnce]). A check that ended after the record was first read
+     * is recorded by then, and serves the operation without another one. In
+     * both cases, and for the recorded check above, the check may have been
+     * started from another connection of that desktop, on any transport. With
+     * a fresh check chosen for every operation, none is shared.
+     *
+     * A handler calls this once for each request, so one operation makes at
+     * most one check. A connection that cannot make one is refused. The check
+     * waits for the desktop off the caller's dispatcher, which can be the main
+     * one, and a request cancelled meanwhile goes no further.
      *
      * @return True if attestation is current or not required; false if it is required and there is neither
      *   a recent check nor a new one that verifies, if the peer's record cannot be read, or (for key use)
@@ -7233,19 +7237,16 @@ class RequestHandler private constructor(
     }
 
     /**
-     * Decodes [hex] into bytes, rejecting anything that is not valid hex.
-     *
-     * `Character.digit` returns -1 for a non-hex character rather than failing,
-     * so without these checks a malformed digest decoded to garbage and was
-     * signed as though it were the caller's hash.
-     */
-    /**
      * Decodes a base64 field from the wire, refusing anything malformed.
      *
      * `android.util.Base64` SKIPS characters outside the alphabet, so a corrupt
      * payload decodes to something shorter and is accepted; the corruption then
      * surfaces at restore or import time with nothing to point at. Every other
      * protocol field uses the strict JDK decoder, and so must these.
+     *
+     * @throws ProtocolException if [value] is not valid base64: invalid
+     *   params, in a fixed sentence that names [field] and leaves out the
+     *   decoder's own text
      */
     private fun decodeBase64Strict(field: String, value: String): ByteArray =
         try {
@@ -7257,6 +7258,13 @@ class RequestHandler private constructor(
             )
         }
 
+    /**
+     * Decodes [hex] into bytes, rejecting anything that is not valid hex.
+     *
+     * `Character.digit` returns -1 for a non-hex character rather than failing,
+     * so without these checks a malformed digest decoded to garbage and was
+     * signed as though it were the caller's hash.
+     */
     private fun hexToBytes(hex: String): ByteArray {
         if (hex.length % 2 != 0) {
             throw ProtocolException(
