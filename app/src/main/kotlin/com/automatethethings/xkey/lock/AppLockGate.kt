@@ -70,17 +70,19 @@ import kotlin.reflect.KClass
  *   every dialog a secret screen opens, shown by
  *   [com.automatethethings.xkey.ui.SecureScreens.show], and every menu of
  *   [com.automatethethings.xkey.ui.CountedPopups].
- * - A touch or key counts as user activity ([AppLockMachine.touch],
- *   [AppSeal.touch]) on a gated activity's window and on the window of every
- *   dialog and bottom sheet over it ([countUserActivity]). The gate wraps the
- *   activity's window when it is created and a DialogFragment's when it
- *   starts; [com.automatethethings.xkey.ui.SecureScreens.show] and
+ * - A touch event or key event counts as user activity
+ *   ([AppLockMachine.touch], [AppSeal.touch]) on a gated activity's window and
+ *   on the window of every dialog and bottom sheet over it
+ *   ([countUserActivity]). The gate wraps the activity's window when it is
+ *   created and a DialogFragment's when it starts; [com.automatethethings.xkey.ui.SecureScreens.show] and
  *   [com.automatethethings.xkey.ui.CountedDialogs.show] wrap the dialogs they
  *   show. Popup menus and drop-down lists, which have no such window, report
  *   their use ([countPopupUse], [com.automatethethings.xkey.ui.CountedPopups]).
- *   One that comes after a timeout has passed seals or locks the app instead
- *   of starting the timers again ([countUse]), and does nothing else: at
- *   most a cancel of the touch reaches the views.
+ *   The check for a timeout that has passed ([countUse]) covers the touch
+ *   events and key events of these windows, the choice of a menu item, and
+ *   the touch events and key events in a drop-down list. One of these that
+ *   comes after a timeout seals or locks the app, reaches no view but as the
+ *   cancel of a touch, and starts no timer.
  * - Every activity start runs [AppLockMachine.checkIdle], so a timeout that
  *   passed in the background locks on return; while a gated activity is in
  *   front, a main-looper timer checks again at the idle deadline, and a lock

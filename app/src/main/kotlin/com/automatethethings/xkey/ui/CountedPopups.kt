@@ -96,6 +96,7 @@ internal object CountedPopups {
         }
 
         // The platform calls it before it closes the menu, so the choice is counted here first.
+        // In time, it counts again when the menu closes: that only starts the same timers again.
         override fun setOnMenuItemClickListener(listener: OnMenuItemClickListener?) {
             super.setOnMenuItemClickListener(
                 listener?.let { given ->
