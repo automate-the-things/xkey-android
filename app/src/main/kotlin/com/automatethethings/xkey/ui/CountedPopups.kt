@@ -28,8 +28,11 @@ import android.widget.PopupMenu
 import android.widget.Spinner
 import android.widget.SpinnerAdapter
 import android.widget.ThemedSpinnerAdapter
+import com.automatethethings.xkey.applock.LockWipeRegistry
 import com.automatethethings.xkey.lock.AppLockGate
 import java.lang.ref.WeakReference
+import java.util.Collections
+import java.util.WeakHashMap
 
 /**
  * Builds popup menus whose use counts as using the app.
@@ -41,18 +44,67 @@ import java.lang.ref.WeakReference
  */
 internal object CountedPopups {
 
+    private const val WIPE_NAME = "CountedPopups.menus"
+
+    /** The menus that are open. Used on the main thread only. */
+    private val open: MutableSet<PopupMenu> = Collections.newSetFromMap(WeakHashMap())
+
     /**
-     * A popup menu that counts when it closes. Only the person closes one, by
-     * choosing an item, touching outside or going back: it stays open when its
-     * anchor goes. The platform gives no way to see a touch that leaves the
-     * menu open.
-     *
-     * This uses the menu's one dismiss listener: do not set another.
+     * A popup menu that counts when the person closes it, by choosing an item,
+     * touching outside or going back. The app's own closing ([PopupMenu.dismiss])
+     * does not count. A lock closes the menu ([LockWipeRegistry]); its anchor
+     * going away does not. The platform gives no way to see a touch that
+     * leaves the menu open.
      */
-    fun menu(context: Context, anchor: View, gravity: Int): PopupMenu =
-        PopupMenu(context, anchor, gravity).apply {
-            setOnDismissListener { AppLockGate.countPopupUse(context) }
+    fun menu(context: Context, anchor: View, gravity: Int): PopupMenu = CountedMenu(context, anchor, gravity)
+
+    private fun opened(menu: PopupMenu) {
+        open += menu
+        LockWipeRegistry.register(WIPE_NAME) {
+            // A copy: each dismiss takes its menu out of the set.
+            open.toList().forEach { it.dismiss() }
         }
+    }
+
+    private fun closed(menu: PopupMenu) {
+        open -= menu
+        if (open.isEmpty()) LockWipeRegistry.unregister(WIPE_NAME)
+    }
+
+    private class CountedMenu(
+        private val context: Context,
+        anchor: View,
+        gravity: Int
+    ) : PopupMenu(context, anchor, gravity) {
+
+        /** Set by [dismiss], which the platform's own closing does not call. */
+        private var closedByApp = false
+
+        private var listener: OnDismissListener? = null
+
+        init {
+            super.setOnDismissListener {
+                closed(this)
+                if (!closedByApp) AppLockGate.countPopupUse(context)
+                listener?.onDismiss(this)
+            }
+        }
+
+        override fun setOnDismissListener(listener: OnDismissListener?) {
+            this.listener = listener
+        }
+
+        override fun show() {
+            closedByApp = false
+            super.show()
+            opened(this)
+        }
+
+        override fun dismiss() {
+            closedByApp = true
+            super.dismiss()
+        }
+    }
 }
 
 /**

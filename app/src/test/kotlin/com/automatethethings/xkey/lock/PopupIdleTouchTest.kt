@@ -150,6 +150,69 @@ class PopupIdleTouchTest {
         assertEquals(listOf(1), chosen)
     }
 
+    @Test
+    fun aMenuClosedByTheAppDoesNotCount() {
+        val menu = menu(host()) {}
+        val popup = open(menu)
+
+        assertNotCounted {
+            menu.dismiss()
+            idle()
+        }
+        assertFalse(popup.isShowing)
+
+        // Shown again, the person's closing counts again.
+        val again = open(menu)
+        assertCounted { back(again) }
+        assertFalse(again.isShowing)
+    }
+
+    @Test
+    fun theLockWipeClosesEveryOpenMenu() {
+        val host = host()
+        val closed = mutableListOf<String>()
+        val popups = listOf("first", "second").map { name ->
+            open(menu(host) {}.apply { setOnDismissListener { closed += name } })
+        }
+
+        assertNotCounted {
+            assertEquals(emptyList<LockWipeRegistry.Failure>(), LockWipeRegistry.wipeAll())
+            idle()
+        }
+
+        assertEquals(listOf(false, false), popups.map { it.isShowing })
+        assertEquals(setOf("first", "second"), closed.toSet())
+        assertEquals("each closed once", 2, closed.size)
+    }
+
+    @Test
+    fun theLockWipeLeavesAMenuThatIsClosedAlone() {
+        val host = host()
+        val closed = mutableListOf<String>()
+        fun named(name: String) = menu(host) {}.apply { setOnDismissListener { closed += name } }
+        back(open(named("closed")))
+        assertEquals("no wipe without an open menu", emptySet<String>(), LockWipeRegistry.registeredNames())
+        val popup = open(named("open"))
+
+        LockWipeRegistry.wipeAll()
+        idle()
+
+        assertFalse(popup.isShowing)
+        assertEquals(listOf("closed", "open"), closed)
+        assertEquals(emptySet<String>(), LockWipeRegistry.registeredNames())
+    }
+
+    @Test
+    fun aDismissListenerRunsAndTheClosingStillCounts() {
+        val heard = mutableListOf<PopupMenu>()
+        val menu = menu(host()) {}.apply { setOnDismissListener { heard += it } }
+        val popup = open(menu)
+
+        assertCounted { back(popup) }
+
+        assertEquals(listOf(menu), heard)
+    }
+
     // -----------------------------------------------------------------
     // Drop-down list of a Spinner
     // -----------------------------------------------------------------

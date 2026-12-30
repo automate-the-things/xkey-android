@@ -64,10 +64,12 @@ import kotlin.reflect.KClass
  *   main-thread turn. So no key, code, entry or contact is drawn before or
  *   behind the lock screen. The content comes back when it resumes unlocked
  *   or the app unlocks.
- * - Only the content view is hidden here. A dialog is a window of its own:
- *   every dialog a secret screen opens goes through
- *   [com.automatethethings.xkey.ui.SecureScreens.show], which dismisses it on
- *   the lock ([com.automatethethings.xkey.applock.LockWipeRegistry]).
+ * - Only the content view is hidden here, which closes an open drop-down list
+ *   with it. A dialog and a popup menu are windows of their own, which the
+ *   lock closes through [com.automatethethings.xkey.applock.LockWipeRegistry]:
+ *   every dialog a secret screen opens, shown by
+ *   [com.automatethethings.xkey.ui.SecureScreens.show], and every menu of
+ *   [com.automatethethings.xkey.ui.CountedPopups].
  * - A touch or key counts as user activity ([AppLockMachine.touch],
  *   [AppSeal.touch]) on a gated activity's window and on the window of every
  *   dialog and bottom sheet over it ([countUserActivity]). The gate wraps the
