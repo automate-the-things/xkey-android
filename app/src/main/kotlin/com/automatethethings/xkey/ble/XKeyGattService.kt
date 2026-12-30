@@ -218,7 +218,7 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
     /** The watcher from [observeBluetoothAdapter]. */
     private var bluetoothAdapterJob: Job? = null
 
-    /** The watchers of the settings, the connection and the advertising. */
+    /** The watchers of the settings, the connection, the advertising and the desktop sessions. */
     private var componentJobs: List<Job> = emptyList()
     private var pairedDeviceRepository: PairedDeviceRepository? = null
     private var enrolledDeviceRepository: EnrolledDeviceRepository? = null
@@ -283,7 +283,8 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
      * desktop session is ready on any transport (BLE, TCP, USB), null once it
      * is lost. A USB accessory counts only once its session is Connected, and
      * stops counting when that session ends, detached or not. Screens that
-     * show desktop data follow this to load on connect and clear on disconnect.
+     * show desktop data follow this to load on connect and clear on disconnect,
+     * and [observeDesktopConnections] follows it to check the desktop.
      */
     val desktopSession: StateFlow<RemoteKeyClient?> = desktopSessionTracker.session
 
@@ -553,7 +554,7 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
                 handleAdvertisingStateChange(state)
             }
         }
-        componentJobs = listOf(settingsJob, connectionJob, advertisingJob)
+        componentJobs = listOf(settingsJob, connectionJob, advertisingJob, observeDesktopConnections())
 
         // Initialize USB HSM settings
         usbHsmSettingsRepository = UsbHsmSettingsRepository(this)
@@ -1553,7 +1554,8 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
     /**
      * Checks the connected desktop [publicKeyHex] over its own session, as
      * [AttestationHelper.checkDesktop] describes. When a check of that desktop
-     * already runs for an operation, on any transport, this waits for it
+     * already runs, for an operation on any transport or because the desktop
+     * connected ([observeDesktopConnections]), this waits for it
      * instead ([RequestHandler.checkDesktopNow]). A desktop that is not
      * connected is a [AttestationHelper.AttestationResult.Failure];
      * cancellation is passed on.
@@ -1573,15 +1575,7 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
                 Log.e(TAG, "No single confirmed session with $publicKeyHex for device attestation")
                 return AttestationHelper.AttestationResult.Failure("No confirmed session with the desktop")
             }
-            val requester = EnrollmentRequester { method, params ->
-                try {
-                    session.client.requestResult(method, params)
-                } catch (_: MalformedResultException) {
-                    // An answer with nothing in it: the check says what is missing.
-                    JSONObject()
-                }
-            }
-            val check = suspend { desktopCheck.checkDesktop(publicKeyHex, requester) }
+            val check = suspend { checkDesktopOn(session) }
             // With no record to share a check under, the check says itself what is wrong.
             val device = (pairedDeviceRepository?.lookupDevice(publicKeyHex) as? DeviceLookup.Paired)?.device
             if (device == null) check() else handler.checkDesktopNow(device, check)
@@ -1593,6 +1587,37 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
             Log.e(TAG, "Device attestation failed", e)
             AttestationHelper.AttestationResult.Failure(e.message ?: "Unknown error")
         }
+    }
+
+    /** Asks [session]'s own desktop for a quote, on that session, and records what comes of it. */
+    private suspend fun checkDesktopOn(session: DesktopPeerSession): AttestationHelper.AttestationResult =
+        desktopCheck.checkDesktop(session.peerPublicKeyHex, EnrollmentRequester { method, params ->
+            try {
+                session.client.requestResult(method, params)
+            } catch (_: MalformedResultException) {
+                // An answer with nothing in it: the check says what is missing.
+                JSONObject()
+            }
+        })
+
+    /**
+     * Follows [desktopSession] and checks a paired desktop once when its
+     * session becomes the active one and its recorded check is too old, as
+     * [DesktopConnectionCheck] describes. An operation or a
+     * [requestDeviceAttestation] that comes meanwhile waits for that check.
+     */
+    @VisibleForTesting
+    internal fun observeDesktopConnections(scope: CoroutineScope = serviceScope): Job = scope.launch {
+        DesktopConnectionCheck(
+            published = desktopSession,
+            currentSession = { desktopSessions.session() },
+            lookup = { peer -> pairedDeviceRepository?.lookupDevice(peer) ?: DeviceLookup.NotPaired },
+            checkNow = { device, check ->
+                requestHandler?.checkDesktopNow(device, check)
+                    ?: AttestationHelper.AttestationResult.Failure("The service has stopped")
+            },
+            ask = { session -> checkDesktopOn(session) }
+        ).run()
     }
 
     /**
