@@ -26,8 +26,9 @@ import org.json.JSONObject
  * Noise encrypts it, still fits one [StreamMessageFraming] frame, and the
  * go-xkms `PageRequest`/`PageResponse` paging the stores answer within it.
  *
- * A response over the frame is not an error the peer sees: `writeMessage`
- * throws and the session ends without answering, so every result is sized here.
+ * A response over the frame is replaced by an INTERNAL_ERROR and the connection
+ * goes on. That error has none of the result, so every result is sized here, to
+ * be answered or refused with a reason of its own.
  */
 internal object FrameBudget {
 

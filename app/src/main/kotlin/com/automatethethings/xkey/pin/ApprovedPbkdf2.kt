@@ -89,16 +89,31 @@ internal object ApprovedPbkdf2 {
     }
 
     /**
-     * The bytes of [key], which is asked to destroy its own copy. Many keys of
-     * a platform cannot, and say so; the bytes are the caller's either way.
+     * A copy of the bytes of [key], which is then asked to destroy its own.
+     * Many keys of a platform cannot, and say so; the bytes are the caller's
+     * either way.
+     *
+     * The interface does not say whether the array a key gives is its internal
+     * one, which it may clear when it is destroyed, so the bytes are copied
+     * first. The array it gave is cleared last: [key] was made for this one
+     * call and nobody else holds it.
      */
-    private fun encodedOf(key: SecretKey): ByteArray? = try {
-        key.encoded
-    } finally {
+    private fun encodedOf(key: SecretKey): ByteArray? {
+        var given: ByteArray? = null
         try {
-            key.destroy()
-        } catch (e: DestroyFailedException) {
-            Unit
+            given = key.encoded
+            return given?.copyOf()
+        } finally {
+            try {
+                key.destroy()
+            } catch (e: DestroyFailedException) {
+                Unit
+            } catch (e: RuntimeException) {
+                // A provider also fails with exceptions it does not declare.
+                Unit
+            } finally {
+                given?.fill(0)
+            }
         }
     }
 

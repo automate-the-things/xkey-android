@@ -200,18 +200,20 @@ class FileDecryptTamperTest {
         val plaintext = plaintext(8192)
         val refusal = IOException("the tag does not match")
         var written: File? = null
+        var stagedBytes: ByteArray? = null
 
         val outcome = save { staged ->
             written = staged
             // The stream is still open when the write fails, as in a refused decrypt.
             staged.outputStream().use { output ->
                 output.write(plaintext)
-                assertArrayEquals("the staged file holds the plaintext", plaintext, staged.readBytes())
+                stagedBytes = staged.readBytes()
                 throw refusal
             }
         }
 
         assertSame("the write's own exception", refusal, outcome.failure)
+        assertArrayEquals("the staged file held the plaintext", plaintext, stagedBytes)
         assertEquals("neither prepare nor handOff ran", emptyList<String>(), outcome.steps)
         assertFalse("the staged file is gone", checkNotNull(written).exists())
         assertTrue("the staging directory is still there", staging.directory.isDirectory)
