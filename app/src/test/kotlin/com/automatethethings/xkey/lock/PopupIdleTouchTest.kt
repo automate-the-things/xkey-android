@@ -17,6 +17,7 @@ package com.automatethethings.xkey.lock
 
 import android.app.Activity
 import android.app.Application
+import android.content.Context
 import android.os.Bundle
 import android.os.Looper
 import android.os.SystemClock
@@ -26,6 +27,7 @@ import android.view.KeyEvent
 import android.view.Menu
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.widget.AdapterView
 import android.widget.ArrayAdapter
@@ -527,6 +529,65 @@ class PopupIdleTouchTest {
                 if (late) assertEquals(LockReason.IDLE, AppLock.machine.lockReason)
             }
         }
+    }
+
+    @Test
+    fun aTouchHeldInAListPastTheIdleDeadlineArrivesAsACancel() {
+        val host = host()
+        val lists = listOf<(Activity) -> PopupWindow>({ open(spinner(it)) }, { open(field(it)) })
+        for ((kind, open) in lists.withIndex()) {
+            for (held in listOf(minutes(TIMEOUT) - 1, minutes(TIMEOUT), minutes(TIMEOUT + 1))) {
+                AppLock.machine.unlocked()
+                AppSeal.state.markUnsealed()
+                val popup = open(host)
+                val watching = list(popup.contentView.rootView)!!.adapter
+                popup.dismiss()
+                idle()
+                val list = attach(host, RecordingList(host).apply { adapter = watching })
+                val late = held >= minutes(TIMEOUT)
+                val case = "list $kind after $held ms"
+
+                touchFirstRow(list, MotionEvent.ACTION_DOWN)
+                shadowOf(Looper.getMainLooper())
+                    .idleFor(Duration.ofMillis(ViewConfiguration.getTapTimeout() + 20L))
+                assertTrue("$case: the list is pressed", list.isPressed)
+                assertTrue("$case: the row is pressed", list.getChildAt(0).isPressed)
+                now += held
+                touchFirstRow(list, MotionEvent.ACTION_UP)
+
+                val end = if (late) MotionEvent.ACTION_CANCEL else MotionEvent.ACTION_UP
+                assertEquals("$case: what arrives", listOf(MotionEvent.ACTION_DOWN, end), list.actions)
+                if (!late) idle()
+                assertFalse("$case: the list is no longer pressed", list.isPressed)
+                assertFalse("$case: the row is no longer pressed", list.getChildAt(0).isPressed)
+                assertEquals("$case: locked", late, AppLock.machine.isLocked)
+                (list.parent as ViewGroup).removeView(list)
+            }
+        }
+    }
+
+    /**
+     * A list that keeps what its [onTouchEvent] gets. With the adapter of an
+     * open list it is watched as that list is, and a lock does not take it
+     * out of its window.
+     */
+    private class RecordingList(context: Context) : ListView(context) {
+        val actions = mutableListOf<Int>()
+
+        override fun onTouchEvent(ev: MotionEvent): Boolean {
+            actions += ev.actionMasked
+            return super.onTouchEvent(ev)
+        }
+    }
+
+    /** Hands [list] a touch on its first row, which it takes and does not change. */
+    private fun touchFirstRow(list: ListView, action: Int) {
+        val row = list.getChildAt(0)
+        val at = SystemClock.uptimeMillis()
+        val event = MotionEvent.obtain(at, at, action, row.left + row.width / 2f, row.top + row.height / 2f, 0)
+        assertTrue("the list takes the touch", list.dispatchTouchEvent(event))
+        assertEquals("the event is unchanged", action, event.action)
+        event.recycle()
     }
 
     @Test

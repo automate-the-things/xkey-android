@@ -187,7 +187,9 @@ internal class CountedDropDownField(context: Context) : AutoCompleteTextView(con
 /**
  * Counts the use of the drop-down list of [field], and keeps from the list a
  * touch or key that finds the app locked or sealed, so that it chooses
- * nothing. The list is only within reach as the parent its rows are made for.
+ * nothing: a touch arrives only as a cancel, which ends a press that began in
+ * time, and a key does not arrive. The list is only within reach as the parent
+ * its rows are made for.
  *
  * @param closedByPerson whether the person, not the app, closes the list now
  */
@@ -196,12 +198,17 @@ private class DropDownUse(private val field: View, private val closedByPerson: (
     private var watched: WeakReference<ViewGroup>? = null
 
     /** Watch [parent] if it is a list that opened since the last call. */
-    // The listener makes no click of its own: it only stops a touch that may not go on.
+    // The listener makes no click of its own: it only turns a touch that may not go on into a
+    // cancel. The list gets that directly, as dispatching it would call the listener again.
     @SuppressLint("ClickableViewAccessibility")
     fun watch(parent: ViewGroup?) {
         if (parent !is ListView || watched?.get() === parent) return
         watched = WeakReference(parent)
-        parent.setOnTouchListener { _, _ -> !count() }
+        parent.setOnTouchListener { list, event ->
+            val late = !count()
+            if (late) AppLockGate.withCancelOf(event) { list.onTouchEvent(it) }
+            late
+        }
         parent.setOnKeyListener { _, _, _ -> !count() }
         parent.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
             override fun onViewAttachedToWindow(v: View) = Unit
