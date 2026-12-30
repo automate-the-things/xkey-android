@@ -19,6 +19,7 @@ import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -46,9 +47,16 @@ class KeystoreAeadCipherTest {
 
     private lateinit var cipher: KeystoreAeadCipher
 
-    /** Layout: [IV: 12][ciphertext][GCM tag: 16]. */
+    /**
+     * Layout with a keyring installed, as in the running app: the Keystore layer
+     * `[IV: 12][encrypted inner record][GCM tag: 16]` around the inner record
+     * `[magic 'XKS2': 4][IV: 12][ciphertext][GCM tag: 16]`.
+     */
     private val ivSize = 12
     private val tagSize = 16
+    private val innerMagicSize = 4
+    private val innerIvSize = 12
+    private val innerTagSize = 16
 
     @Before
     fun setUp() {
@@ -65,6 +73,10 @@ class KeystoreAeadCipherTest {
 
     private fun randomBytes(size: Int) = ByteArray(size).also { SecureRandom().nextBytes(it) }
 
+    /** Without a keyring the cipher writes the older format, which has no inner record. */
+    private fun assertKeyringInstalled() =
+        assertNotNull("the app must have installed its keyring", AppSealKeyring.installed())
+
     @Test
     fun encryptDecryptRoundTripsArbitraryBytes() {
         val plaintext = randomBytes(1024)
@@ -75,20 +87,26 @@ class KeystoreAeadCipherTest {
     }
 
     @Test
-    fun emptyPlaintextRoundTripsToTheIvPlusTagOnly() {
+    fun emptyPlaintextRoundTripsToTheTwoLayersOverheadOnly() {
+        assertKeyringInstalled()
+
         val encrypted = cipher.encrypt(ByteArray(0))
 
-        assertEquals(ivSize + tagSize, encrypted.size)
+        assertEquals(ivSize + innerMagicSize + innerIvSize + innerTagSize + tagSize, encrypted.size)
         assertEquals(0, cipher.decrypt(encrypted).size)
     }
 
     @Test
     fun ciphertextLayoutIsIvPlusPlaintextPlusTag() {
+        assertKeyringInstalled()
         val plaintext = randomBytes(37)
 
         val encrypted = cipher.encrypt(plaintext)
 
-        assertEquals(ivSize + plaintext.size + tagSize, encrypted.size)
+        assertEquals(
+            ivSize + innerMagicSize + innerIvSize + plaintext.size + innerTagSize + tagSize,
+            encrypted.size
+        )
         assertFalse(
             "plaintext must not appear verbatim in the output",
             encrypted.toList().windowed(plaintext.size).contains(plaintext.toList())
