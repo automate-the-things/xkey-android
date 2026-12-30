@@ -265,6 +265,28 @@ class DesktopTrustScreensTest {
     }
 
     @Test
+    fun `with the fresh check stored an open screen offers the minutes stored now`() {
+        fun other(minutes: Int) = context.getString(R.string.device_grace_period_other, minutes)
+        paired.updateDeviceSettings(DEVICE_KEY, true, true, 45, freshCheckForEveryOperation = true)
+
+        onAcceptedAge { control ->
+            assertTrue("shown: ${control.entries()}", other(45) in control.entries())
+
+            paired.updateDeviceSettings(DEVICE_KEY, true, true, 20, freshCheckForEveryOperation = true)
+            val stored = storedDevice()
+            val changes = PairedDeviceRepository.storeChanges.value
+
+            val offered = MainLooperWait.holds { other(20) in control.entries() }
+            assertTrue("the stored minutes are offered; shown: ${control.entries()}", offered)
+            assertFalse("shown: ${control.entries()}", other(45) in control.entries())
+            assertEquals("the fresh check stays selected", freshCheck, control.selectedItem)
+            shadowOf(Looper.getMainLooper()).idle()
+            assertEquals("the screen writes nothing", changes, PairedDeviceRepository.storeChanges.value)
+            assertEquals(stored, storedDevice())
+        }
+    }
+
+    @Test
     fun `the detail screen says a desktop is verified by this phone`() {
         storeCertificate()
 

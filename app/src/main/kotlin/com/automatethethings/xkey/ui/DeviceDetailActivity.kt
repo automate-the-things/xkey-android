@@ -1187,14 +1187,19 @@ class DeviceDetailActivity : AppCompatActivity() {
      * the device actually had. Such a value now gets its own "Other" entry: it
      * is visible, it is selected, and saving preserves it.
      *
-     * A spinner already at the stored choice is left alone: a new adapter posts
-     * a selection event, and this runs on every store change.
+     * A spinner already at the stored choice, with the entries that belong to
+     * [minutes], is left alone: a new adapter posts a selection event, and this
+     * runs on every store change. The choice alone is not enough: the fresh
+     * check stays selected while the minutes stored beside it change.
      */
     private fun applyGracePeriod(minutes: Int, freshCheck: Boolean) {
         val shown = if (freshCheck) null else minutes
+        val options = gracePeriodOptionsFor(minutes)
         val selected = selectedGracePeriod()
-        if (gracePeriodSpinner.adapter != null && selected != null && selected.minutes == shown) return
-        gracePeriodOptions = gracePeriodOptionsFor(minutes)
+        if (gracePeriodSpinner.adapter != null && gracePeriodOptions == options &&
+            selected != null && selected.minutes == shown
+        ) return
+        gracePeriodOptions = options
         gracePeriodSpinner.adapter = ArrayAdapter(
             this,
             android.R.layout.simple_spinner_dropdown_item,
