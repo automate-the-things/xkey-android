@@ -2,7 +2,6 @@ package com.automatethethings.xkey.ble
 
 import android.util.Log
 import com.automatethethings.xkey.transport.MessageTooLargeException
-import com.automatethethings.xkey.usb.FrameBudget
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.ConcurrentHashMap
@@ -274,7 +273,7 @@ class Fragmenter(
         const val MIN_PAYLOAD_SIZE = 20
 
         /** The bytes encryption adds to a message before it is fragmented. */
-        internal const val ENCRYPTION_OVERHEAD = FrameBudget.NOISE_TAG_SIZE
+        internal const val ENCRYPTION_OVERHEAD = NoiseSession.TAG_SIZE
     }
 
     init {

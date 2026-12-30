@@ -165,7 +165,7 @@ class GattServerOversizedReplyTest {
         assertEquals(410, answer.getInt("generation"))
         val error = answer.getJSONObject("error")
         assertEquals(ErrorCodes.INTERNAL_ERROR, error.getInt("code"))
-        assertEquals("Response of ${LARGEST_PLAINTEXT + 1} bytes does not fit one frame", error.getString("message"))
+        assertEquals("Response does not fit one frame", error.getString("message"))
 
         ask(desktop, request(id = 2, generation = 20))
         assertEquals(String(PONG), takeMessages(desktop).single())

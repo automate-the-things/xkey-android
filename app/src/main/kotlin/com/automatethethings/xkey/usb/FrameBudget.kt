@@ -32,7 +32,7 @@ internal object FrameBudget {
 
     /**
      * The Poly1305 tag Noise `ChaChaPoly` appends to every transport message
-     * (`NoiseSession.TAG_SIZE`, which is private to the BLE package).
+     * (the same size as `NoiseSession.TAG_SIZE` in the BLE package).
      */
     const val NOISE_TAG_SIZE = 16
 

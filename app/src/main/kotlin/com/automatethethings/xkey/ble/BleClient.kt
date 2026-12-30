@@ -1558,7 +1558,7 @@ class BleClient(
                     val error = ProtocolResponse.error(
                         id,
                         ErrorCodes.INTERNAL_ERROR,
-                        "Response of ${response.size} bytes does not fit one frame",
+                        "Response does not fit one frame",
                         generation = generation
                     ).toJson()
                     sendEncrypted(session, error)

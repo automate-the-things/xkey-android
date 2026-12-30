@@ -1640,7 +1640,7 @@ class GattServer(
                     // Nothing was encrypted, so the connection goes on: the
                     // peer gets an error for its request at once.
                     Log.w(TAG, "Response too large to send: ${e.message}")
-                    val error = oversizedReply(plaintext, response.size)
+                    val error = oversizedReply(plaintext)
                     sendOnSession(session, device, error, revalidatePeer = false, check = reply::requireUnchanged)
                 }
             } catch (e: SharePermissionRevokedException) {
@@ -1657,13 +1657,13 @@ class GattServer(
         }
     }
 
-    /** The INTERNAL_ERROR reply to [request], sent in place of a reply of [size] bytes, too large for the link. */
-    private fun oversizedReply(request: ByteArray, size: Int): ByteArray {
+    /** The INTERNAL_ERROR reply to [request], sent in place of a reply too large for the link. */
+    private fun oversizedReply(request: ByteArray): ByteArray {
         val requestText = String(request, Charsets.UTF_8)
         return ProtocolResponse.error(
             RpcId.read(requestText) ?: RpcId.NULL,
             ErrorCodes.INTERNAL_ERROR,
-            "Response of $size bytes does not fit one frame",
+            "Response does not fit one frame",
             generation = readGeneration(requestText)
         ).toJson()
     }
