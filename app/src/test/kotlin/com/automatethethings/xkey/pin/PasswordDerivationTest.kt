@@ -129,10 +129,22 @@ class PasswordDerivationTest {
 
     @Test
     fun `a new record is version 1 with a new salt of 32 bytes`() {
-        val first = PasswordKeyParams.create().requireKnown()
-        val second = PasswordKeyParams.create().requireKnown()
+        val version = PasswordKeyParams.newRecordVersion(approvedRequired = false)
+        val first = PasswordKeyParams.create(version).requireKnown()
+        val second = PasswordKeyParams.create(version).requireKnown()
 
         assertEquals(1, first.version)
+        assertEquals(32, first.salt.size)
+        assertFalse(first.salt.contentEquals(second.salt))
+    }
+
+    @Test
+    fun `where approved algorithms are asked for, a new record is version 2 with a new salt of 32 bytes`() {
+        val version = PasswordKeyParams.newRecordVersion(approvedRequired = true)
+        val first = PasswordKeyParams.create(version).requireKnown()
+        val second = PasswordKeyParams.create(version).requireKnown()
+
+        assertEquals(2, first.version)
         assertEquals(32, first.salt.size)
         assertFalse(first.salt.contentEquals(second.salt))
     }

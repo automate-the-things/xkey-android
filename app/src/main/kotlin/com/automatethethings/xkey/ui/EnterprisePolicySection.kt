@@ -9,11 +9,13 @@ import android.view.ViewGroup
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.view.isVisible
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import com.automatethethings.xkey.R
 import com.automatethethings.xkey.enterprise.EffectivePolicy
+import com.automatethethings.xkey.enterprise.EnterprisePolicyGate
 import com.automatethethings.xkey.enterprise.EnterprisePolicyStoreHolder
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.snackbar.Snackbar
@@ -33,6 +35,16 @@ internal fun enterprisePolicyStatus(policy: EffectivePolicy, res: Resources): St
         policy.policy.orgId,
         policy.policy.policySerial,
     )
+}
+
+/**
+ * How PINs and vault passphrases are derived under [policy], or null for a
+ * policy that cannot be read: its status says nothing of the derivation.
+ */
+internal fun policyDerivationStatus(policy: EffectivePolicy, res: Resources): String? = when {
+    policy == EffectivePolicy.Unreadable -> null
+    EnterprisePolicyGate.requiresApprovedAlgorithms(policy) -> res.getString(R.string.enterprise_policy_derivation_pbkdf2)
+    else -> res.getString(R.string.enterprise_policy_derivation_argon2id)
 }
 
 /** Starts [QrScannerActivity] for a signed policy envelope. */
@@ -60,7 +72,8 @@ internal fun policyQrImportIntent(context: Context, envelope: String): Intent =
         .putExtra(Intent.EXTRA_TEXT, envelope)
 
 /**
- * Adds the organization policy card to [parent]: the policy in force, an
+ * Adds the organization policy card to [parent]: the policy in force, how
+ * PINs and vault passphrases are derived under it, an
  * "Import policy file" button that picks a file and a "Scan policy QR"
  * button that scans one, each handing it to [PolicyImportActivity]. Must be called from `onCreate`, since it registers
  * an activity result. When the store cannot be built the card shows the
@@ -95,6 +108,12 @@ internal fun SettingsActivity.buildEnterprisePolicySection(parent: LinearLayout)
         setPadding(0, dp(4), 0, dp(8))
     }
     content.addView(status)
+    val derivation = TextView(this).apply {
+        setTextAppearance(com.google.android.material.R.style.TextAppearance_Material3_BodyMedium)
+        setPadding(0, 0, 0, dp(8))
+        isVisible = false
+    }
+    content.addView(derivation)
 
     val picker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
@@ -136,7 +155,11 @@ internal fun SettingsActivity.buildEnterprisePolicySection(parent: LinearLayout)
             return@launch
         }
         repeatOnLifecycle(Lifecycle.State.STARTED) {
-            store.effectivePolicy.collect { status.text = enterprisePolicyStatus(it, resources) }
+            store.effectivePolicy.collect {
+                status.text = enterprisePolicyStatus(it, resources)
+                derivation.text = policyDerivationStatus(it, resources)
+                derivation.isVisible = derivation.text.isNotEmpty()
+            }
         }
     }
 }

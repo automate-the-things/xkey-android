@@ -116,6 +116,7 @@ class PolicyPayloadTest {
             "phone_allow_ble" to "false",
             "phone_allowed_key_algorithms" to "[\"ES256\",\"Ed25519\"]",
             "phone_require_strongbox" to "true",
+            "phone_require_approved_algorithms" to "true",
             "attestation_mode" to "\"strict\"",
             "pairing_allow_unattestable_devices" to "false",
             "fido2_always_uv" to "true",
@@ -147,6 +148,7 @@ class PolicyPayloadTest {
                 phoneAllowBle = false,
                 phoneAllowedKeyAlgorithms = listOf("ES256", "Ed25519"),
                 phoneRequireStrongbox = true,
+                phoneRequireApprovedAlgorithms = true,
                 attestationMode = "strict",
                 pairingAllowUnattestableDevices = false,
                 fido2AlwaysUv = true,
@@ -210,6 +212,19 @@ class PolicyPayloadTest {
         assertNull(read(base).phone.phoneAllowUnpromptedRead)
         assertNull(readWith(key to "null").phone.phoneAllowUnpromptedRead)
         for (bad in listOf("\"true\"", "1")) {
+            val refused = assertThrows(bad, PolicyFormatException::class.java) { readWith(key to bad) }
+            assertEquals("$key is not a boolean", refused.message)
+        }
+    }
+
+    @Test
+    fun `phone_require_approved_algorithms is read, and a value that is not a boolean is refused`() {
+        val key = "phone_require_approved_algorithms"
+        assertEquals(true, readWith(key to "true").phone.phoneRequireApprovedAlgorithms)
+        assertEquals(false, readWith(key to "false").phone.phoneRequireApprovedAlgorithms)
+        assertNull(read(base).phone.phoneRequireApprovedAlgorithms)
+        assertNull(readWith(key to "null").phone.phoneRequireApprovedAlgorithms)
+        for (bad in listOf("\"true\"", "1", "0", "[]", "{}")) {
             val refused = assertThrows(bad, PolicyFormatException::class.java) { readWith(key to bad) }
             assertEquals("$key is not a boolean", refused.message)
         }
@@ -362,6 +377,7 @@ class PolicyPayloadTest {
     fun wrongTypeForKnownFieldRefused() {
         val booleans = listOf(
             "phone_allow_tcp_transport", "phone_allow_native_usb", "phone_allow_ble", "phone_require_strongbox",
+            "phone_require_approved_algorithms",
             "pairing_allow_unattestable_devices", "fido2_always_uv", "phone_allow_desktop_backup",
             "phone_allow_key_export", "phone_sync_allow_secret_export", "phone_allow_store_sync",
             "user_can_view_audit_log", "phone_lock_on_screen_off", "phone_allow_requests_while_locked",

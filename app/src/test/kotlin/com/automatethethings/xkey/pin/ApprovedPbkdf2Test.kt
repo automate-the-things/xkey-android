@@ -30,6 +30,7 @@ import java.security.spec.KeySpec
 import javax.crypto.SecretKey
 import javax.crypto.SecretKeyFactory
 import javax.crypto.SecretKeyFactorySpi
+import javax.security.auth.DestroyFailedException
 
 /**
  * [ApprovedPbkdf2] with the PBKDF2 of the machine the tests run on. Android's
@@ -151,13 +152,49 @@ class ApprovedPbkdf2Test {
         }
     }
 
-    /** A platform's factory whose keys all have the bytes [encoded]. */
-    private class FactoryGiving(encoded: ByteArray?) : SecretKeyFactory(
+    @Test
+    fun `the platform's key is destroyed once its bytes are read, whether it can be or not`() {
+        val encoded = ByteArray(32) { it.toByte() }
+        for (cannot in listOf(null, DestroyFailedException("example"))) {
+            val calls = mutableListOf<String>()
+            ApprovedPbkdf2.platform = {
+                FactoryGiving(encoded, read = { calls += "read" }) {
+                    calls += "destroyed"
+                    cannot?.let { throw it }
+                }
+            }
+            assertArrayEquals("$cannot", encoded, version2Key(bytes("313233343536")))
+            assertEquals("$cannot", listOf("read", "destroyed"), calls)
+        }
+    }
+
+    @Test
+    fun `the bytes of a PIN are cleared after its hash, also when that fails`() {
+        lateinit var given: ByteArray
+        PinHasher.generator = { _, input, _ -> given = input }
+        PinHasher.hashPin("123456", ByteArray(32))
+        assertArrayEquals(ByteArray(6), given)
+
+        PinHasher.generator = { _, input, _ ->
+            given = input
+            throw OutOfMemoryError("test heap")
+        }
+        assertThrows(Argon2MemoryException::class.java) { PinHasher.hashPin("123456", ByteArray(32)) }
+        assertArrayEquals(ByteArray(6), given)
+    }
+
+    /** A platform's factory whose keys all have the bytes [encoded], and tell when they are [read] and [destroyed]. */
+    private class FactoryGiving(
+        encoded: ByteArray?,
+        read: () -> Unit = {},
+        destroyed: () -> Unit = {}
+    ) : SecretKeyFactory(
         object : SecretKeyFactorySpi() {
             override fun engineGenerateSecret(keySpec: KeySpec?): SecretKey = object : SecretKey {
                 override fun getAlgorithm() = "test"
                 override fun getFormat() = "RAW"
-                override fun getEncoded(): ByteArray? = encoded
+                override fun getEncoded(): ByteArray? = encoded.also { read() }
+                override fun destroy() = destroyed()
             }
 
             override fun engineGetKeySpec(key: SecretKey?, keySpec: Class<*>?): KeySpec =

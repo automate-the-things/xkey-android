@@ -88,7 +88,20 @@ object PinHasher {
      */
     fun hashPin(pin: String, salt: ByteArray): ByteArray {
         validatePinLength(pin)
-        return derive(pin.toByteArray(Charsets.UTF_8), salt, "PIN hash")
+        return withPinBytes(pin) { derive(it, salt, "PIN hash") }
+    }
+
+    /**
+     * Runs [block] on the UTF-8 bytes of [pin] and clears them afterwards. The
+     * [pin] itself is a string and cannot be cleared.
+     */
+    private inline fun <T> withPinBytes(pin: String, block: (ByteArray) -> T): T {
+        val bytes = pin.toByteArray(Charsets.UTF_8)
+        try {
+            return block(bytes)
+        } finally {
+            bytes.fill(0)
+        }
     }
 
     /** Serialises derivations: each one holds a [MEMORY_COST_KIB] matrix on the heap. */
@@ -187,7 +200,7 @@ object PinHasher {
     internal fun hashPinWith(derivation: PasswordKeyParams, pin: String): ByteArray {
         if (derivation.version == PasswordKeyParams.ARGON2ID_VERSION) return hashPin(pin, derivation.salt)
         validatePinLength(pin)
-        return PasswordKeyParams.derive(derivation, pin.toByteArray(Charsets.UTF_8), "PIN hash")
+        return withPinBytes(pin) { PasswordKeyParams.derive(derivation, it, "PIN hash") }
     }
 
     /**
@@ -212,7 +225,7 @@ object PinHasher {
      *         [MIN_PIN_LENGTH]..[MAX_PIN_LENGTH] UTF-8 bytes.
      */
     fun validatePinLength(pin: String) {
-        val byteLength = pin.toByteArray(Charsets.UTF_8).size
+        val byteLength = withPinBytes(pin) { it.size }
         require(byteLength in MIN_PIN_LENGTH..MAX_PIN_LENGTH) {
             "PIN must be $MIN_PIN_LENGTH-$MAX_PIN_LENGTH UTF-8 bytes, got $byteLength"
         }

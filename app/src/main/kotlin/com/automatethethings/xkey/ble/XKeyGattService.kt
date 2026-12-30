@@ -470,7 +470,12 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
             biometricLauncher = biometricLauncher,
             sessionAuthManager = sessionAuthManager,
             pairedDeviceRepository = pairedDeviceRepository,
-            pinManager = PinManager(PinSettingsRepository(this)),
+            pinManager = PinManager(
+                PinSettingsRepository(this),
+                com.automatethethings.xkey.enterprise.EnterprisePolicyGate(
+                    com.automatethethings.xkey.enterprise.enterprisePolicyFlow(applicationContext)
+                )::requiresApprovedAlgorithms
+            ),
             pivKeyManager = PivKeyManager(XKeyDatabase.getInstance(this).pivSlotDao()),
             desktopPushPolicySource = com.automatethethings.xkey.enterprise.DesktopPushPolicySource(
                 com.automatethethings.xkey.enterprise.EnterprisePolicyStoreHolder.get(this)
@@ -1056,7 +1061,13 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
             // and starts locked, while its failed-unlock counter persists.
             // It is built once the files of an earlier release's vault are gone.
             (application as? XKeyApplication)?.retiredVaultRemoval?.join()
-            val passwordVault = PasswordVault(filesDir, PinSettingsRepository(this@XKeyGattService))
+            val passwordVault = PasswordVault(
+                filesDir,
+                PinSettingsRepository(this@XKeyGattService),
+                com.automatethethings.xkey.enterprise.EnterprisePolicyGate(
+                    com.automatethethings.xkey.enterprise.enterprisePolicyFlow(applicationContext)
+                )::requiresApprovedAlgorithms
+            )
             val storeMethods = listOf(
                 PasswordStoreMethods(
                     PasswordRepository(XKeyDatabase.getInstance(this@XKeyGattService).passwordDao()),

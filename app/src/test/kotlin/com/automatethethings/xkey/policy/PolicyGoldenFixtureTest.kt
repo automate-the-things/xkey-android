@@ -56,6 +56,7 @@ class PolicyGoldenFixtureTest {
             phoneAllowBle = false,
             phoneAllowedKeyAlgorithms = listOf("ES256", "Ed25519"),
             phoneRequireStrongbox = true,
+            phoneRequireApprovedAlgorithms = true,
             attestationMode = "strict",
             pairingAllowUnattestableDevices = false,
             fido2AlwaysUv = true,

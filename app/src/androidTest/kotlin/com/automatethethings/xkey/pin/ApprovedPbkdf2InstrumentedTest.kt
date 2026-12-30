@@ -47,7 +47,7 @@ class ApprovedPbkdf2InstrumentedTest {
      * with go-xkms itself.
      */
     @Test
-    fun androidsOwnPbkdf2MatchesAKeyMadeByGoXkms() {
+    fun androidsOwnPbkdf2MatchesPythonsHashlibForVersion2() {
         val salt = ByteArray(32) { (0xe0 + it).toByte() }
         for ((inputHex, keyHex) in listOf(
             "7061737377643136" to "a69075c41efeb78a7a02ae8820bcd47710fd12fb88d7fb5732aa8ce6f77861e0",

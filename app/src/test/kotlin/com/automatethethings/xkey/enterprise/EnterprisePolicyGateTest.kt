@@ -107,6 +107,28 @@ class EnterprisePolicyGateTest {
         assertFalse(EnterprisePolicyGate.requiresStrongBox(policy))
     }
 
+    // --- approved algorithms ------------------------------------------
+
+    @Test
+    fun `approved algorithms are required by the field and by an unreadable policy, and by nothing else`() = runTest {
+        val required = listOf(
+            applied(PhonePolicy(phoneRequireApprovedAlgorithms = true)),
+            EffectivePolicy.Unreadable
+        )
+        val notRequired = listOf(
+            EffectivePolicy.None,
+            applied(PhonePolicy()),
+            applied(PhonePolicy(phoneRequireApprovedAlgorithms = false)),
+            applied(PhonePolicy(phoneRequireStrongbox = true, minPinLength = 8))
+        )
+        for ((policies, expected) in listOf(required to true, notRequired to false)) {
+            for (policy in policies) {
+                assertEquals("$policy", expected, EnterprisePolicyGate.requiresApprovedAlgorithms(policy))
+                assertEquals("$policy", expected, EnterprisePolicyGate(flowOf(policy)).requiresApprovedAlgorithms())
+            }
+        }
+    }
+
     // --- export -------------------------------------------------------
 
     @Test
