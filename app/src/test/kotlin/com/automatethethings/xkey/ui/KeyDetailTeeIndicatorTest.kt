@@ -27,9 +27,6 @@ import com.automatethethings.xkey.testing.ReleaseMocks
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkConstructor
-import java.security.KeyPairGenerator
-import java.security.KeyStoreException
-import java.security.Security
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -42,6 +39,9 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.android.controller.ActivityController
+import java.security.KeyPairGenerator
+import java.security.KeyStoreException
+import java.security.Security
 
 /** The key screen says "TEE" of a key the Android Keystore holds, and never of one the app holds in software. */
 @RunWith(RobolectricTestRunner::class)
