@@ -205,7 +205,10 @@ class KeyDetailActivity : AppCompatActivity() {
                         finish()
                         return@collectLatest
                     }
-                    val heldInSoftware = withContext(Dispatchers.IO) { keystoreManager.isHeldInSoftware(key) }
+                    // The key store may not open: nothing then shows where the key is.
+                    val heldInSoftware = withContext(Dispatchers.IO) {
+                        readStoredData("KeyDetailActivity", { keystoreManager }) { null }?.isHeldInSoftware(key) ?: true
+                    }
                     updateHeroSection(key)
                     contentLayout.removeAllViews()
                     displayKeyDetails(key, heldInSoftware)
@@ -2095,10 +2098,16 @@ class KeyDetailActivity : AppCompatActivity() {
      */
     private fun deleteKey(key: KeyEntity) {
         lifecycleScope.launch {
+            // It needs the key store, which may not open: then nothing is deleted.
+            val store = readStoredData("KeyDetailActivity", { keyPolicyStore }) { null }
+            if (store == null) {
+                Snackbar.make(coordinatorLayout, getString(R.string.key_delete_failed), Snackbar.LENGTH_LONG).show()
+                return@launch
+            }
             // With its policy row and grant rows, in one transaction (#193);
             // the material only once the rows of this key row are deleted,
             // in the store's serialisation of its material (#193 r8).
-            val outcome = deleteUserKey(key, keyPolicyStore,
+            val outcome = deleteUserKey(key, store,
                 com.automatethethings.xkey.storage.keyMaterialDeleter(this@KeyDetailActivity, row = key))
             outcome.refusal?.let { refusal ->
                 Snackbar.make(coordinatorLayout, getString(refusal), Snackbar.LENGTH_LONG).show()
