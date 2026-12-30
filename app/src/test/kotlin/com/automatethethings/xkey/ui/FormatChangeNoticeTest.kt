@@ -78,7 +78,7 @@ class FormatChangeNoticeTest {
         try {
             runEach(
                 buildList {
-                    controllers.forEach { screen -> add { runCatching { screen.pause().stop().destroy() } } }
+                    controllers.forEach { screen -> add { screen.pause().stop().destroy() } }
                     // Settings stores its bootstrap timeout once it has loaded.
                     controllers.forEach { screen -> add { ScreenWork.awaitEnd(screen.get()) } }
                 }

@@ -60,6 +60,10 @@ object ScreenWork {
  * Runs every one of [steps] in order, also after one has failed, then throws
  * the first failure with the later ones suppressed in it. For a tear-down whose
  * later steps have to run whatever happens to the earlier ones.
+ *
+ * Not for use inside a coroutine: it holds back every failure, also the
+ * CancellationException that ends a cancelled coroutine, so the later steps
+ * would still run in a coroutine that should have stopped.
  */
 fun runEach(steps: List<() -> Unit>) {
     val failures = steps.mapNotNull { step -> runCatching { step() }.exceptionOrNull() }

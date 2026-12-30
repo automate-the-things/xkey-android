@@ -101,6 +101,8 @@ class BluetoothToggleServiceTest {
                 {
                     // Also cancelled by close(), which may have failed before it got there.
                     fixture.serviceScope().cancel()
+                },
+                {
                     heldSteps?.let { steps ->
                         // A cancelled coroutine ends only by running. One left queued in
                         // the middle of a settings store's first read holds that store's
