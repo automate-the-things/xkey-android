@@ -1017,7 +1017,7 @@ class CertificateManagementActivity : AppCompatActivity() {
                     Snackbar.make(rootLayout, R.string.cert_delete_success, Snackbar.LENGTH_SHORT)
                 else -> Snackbar.make(
                     rootLayout,
-                    "Certificate could not be removed; it is still trusted",
+                    R.string.trust_cert_still_trusted,
                     Snackbar.LENGTH_SHORT
                 )
             }.show()

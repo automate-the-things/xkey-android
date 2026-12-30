@@ -514,6 +514,9 @@
     <string name="trust_store_clear_message">Remove all trusted CA certificates? This will prevent verification of all device IDevID certificates.</string>
     <string name="trust_store_clear_all">Clear All</string>
     <string name="trust_store_cleared">Trust store cleared</string>
+    <string name="trust_store_clear_failed">The trust store could not be cleared. The list shows what is still trusted.</string>
+    <string name="trust_store_partly_cleared">Trust store only partly cleared: %1$d certificate(s) could not be removed and are still trusted</string>
+    <string name="trust_cert_still_trusted">Certificate could not be removed; it is still trusted</string>
     <string name="trust_record_not_deleted">The certificate is no longer trusted, but its record could not be deleted. Delete it again on the Certificates screen.</string>
     <string name="trust_records_not_deleted">The removed certificates are no longer trusted, but some records could not be deleted. Delete them on the Certificates screen.</string>
     <string name="trust_store_item_expires">Expires %1$s</string>

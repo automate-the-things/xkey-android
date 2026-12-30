@@ -997,8 +997,7 @@ class CertificateDetailActivity : AppCompatActivity() {
             if (outcome != TrustedCertificateDelete.DELETED) {
                 Snackbar.make(
                     coordinatorLayout,
-                    outcome.failure?.let { getString(it) }
-                        ?: "Certificate could not be removed; it is still trusted",
+                    outcome.failure ?: R.string.trust_cert_still_trusted,
                     Snackbar.LENGTH_LONG
                 ).show()
                 return@launch
