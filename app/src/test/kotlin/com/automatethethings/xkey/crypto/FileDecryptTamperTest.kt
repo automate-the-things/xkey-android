@@ -25,7 +25,9 @@ import io.mockk.mockk
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -33,13 +35,20 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.IOException
 import java.util.Random
 
 /**
  * An encrypted file with one changed byte, or cut short, is refused and
- * nothing of it is saved. The decrypt streams, so plaintext may reach the
- * staged file before the tag is checked: the staged file is deleted and the
- * save steps never run.
+ * nothing of it is saved: the staged file is deleted and the save steps never
+ * run.
+ *
+ * The decrypt streams, and whether plaintext reaches the staged file before
+ * the tag is checked depends on the cipher provider. The JVM's own gives out
+ * none, so the changed files here show only that an empty staged file is
+ * deleted. [aWriteThatFailsAfterWritingLeavesNothingStaged] shows it for a
+ * file that already holds plaintext.
  *
  * The key agreement is mocked to one fixed secret, so the public key in the
  * header is left as it is: changing it would not change the secret here.
@@ -80,18 +89,21 @@ class FileDecryptTamperTest {
     }
 
     /** Decrypt [file] into the staging directory and hand it off, as the file screen does. */
-    private suspend fun save(file: ByteArray): Outcome {
+    private suspend fun save(file: ByteArray): Outcome = save { staged ->
+        staged.outputStream().use { output ->
+            FileEncryptor(keystore, store).decryptWithKey(KEY_ID, ByteArrayInputStream(file), output)
+        }
+    }
+
+    /** Stage what [write] writes and hand it off, recording the save steps that ran. */
+    private suspend fun save(write: suspend (File) -> Unit): Outcome {
         val steps = mutableListOf<String>()
         var saved: ByteArray? = null
         val failure = runCatching {
             stageForSave(
                 staging,
                 "document.pdf",
-                write = { staged ->
-                    staged.outputStream().use { output ->
-                        FileEncryptor(keystore, store).decryptWithKey(KEY_ID, ByteArrayInputStream(file), output)
-                    }
-                },
+                write = write,
                 prepare = { steps.add("prepare") },
                 handOff = {
                     steps.add("handOff")
@@ -168,6 +180,29 @@ class FileDecryptTamperTest {
                 }
             }
         }
+    }
+
+    @Test
+    fun aWriteThatFailsAfterWritingLeavesNothingStaged() = runTest {
+        val plaintext = plaintext(8192)
+        val refusal = IOException("the tag does not match")
+        var written: File? = null
+
+        val outcome = save { staged ->
+            written = staged
+            // The stream is still open when the write fails, as in a refused decrypt.
+            staged.outputStream().use { output ->
+                output.write(plaintext)
+                assertArrayEquals("the staged file holds the plaintext", plaintext, staged.readBytes())
+                throw refusal
+            }
+        }
+
+        assertSame("the write's own exception", refusal, outcome.failure)
+        assertEquals("neither prepare nor handOff ran", emptyList<String>(), outcome.steps)
+        assertFalse("the staged file is gone", checkNotNull(written).exists())
+        assertTrue("the staging directory is still there", staging.directory.isDirectory)
+        assertEquals("nothing is left staged", emptyList<String>(), stagedNames())
     }
 
     private companion object {
