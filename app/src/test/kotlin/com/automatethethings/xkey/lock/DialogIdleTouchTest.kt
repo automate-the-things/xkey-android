@@ -367,6 +367,59 @@ class DialogIdleTouchTest {
         return clicks
     }
 
+    /**
+     * An ordinary dialog stays open on a lock. A button in it that took a key
+     * in time does not wait on for its long press when the key comes up late.
+     */
+    @Test
+    fun aKeyHeldPastTheIdleDeadlineLeavesNoButtonPressed() {
+        val timely = minutes(TIMEOUT) - 1
+        for (paused in listOf(false, true)) {
+            assertEquals("a key held in time", listOf("long click"), answersToAKey(paused, timely, longPress = true))
+            assertEquals("a key released in time", listOf("click"), answersToAKey(paused, timely))
+            assertEquals(AppLockState.UNLOCKED, AppLock.machine.state.value)
+
+            for (late in listOf(minutes(TIMEOUT), minutes(TIMEOUT + 1))) {
+                assertEquals("a key released late", emptyList<String>(), answersToAKey(paused, late))
+                assertEquals(AppLockState.LOCKED, AppLock.machine.state.value)
+                assertEquals(LockReason.IDLE, AppLock.machine.lockReason)
+            }
+        }
+    }
+
+    /**
+     * What the button of a new dialog answers to a key that goes down now and
+     * comes up [held] ms later on the clock of the lock. The long press runs
+     * on the looper, which only runs in between for a [longPress].
+     */
+    private fun answersToAKey(paused: Boolean, held: Long, longPress: Boolean = false): List<String> {
+        AppLock.machine.unlocked()
+        AppSeal.state.markUnsealed()
+        val answers = mutableListOf<String>()
+        val dialog = builder(host()).setPositiveButton("Yes", null).showCounted()
+        idle()
+        if (paused) controllers.last().pause()
+        val button = dialog.getButton(DialogInterface.BUTTON_POSITIVE)
+        button.setOnClickListener { answers += "click" }
+        button.setOnLongClickListener { answers.add("long click") }
+        button.isFocusableInTouchMode = true
+        assertTrue("the button has the focus", button.requestFocus())
+
+        callback(dialog).dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_CENTER))
+        assertTrue("the button took the key", button.isPressed)
+        if (longPress) idleForASecond()
+        now += held
+        callback(dialog).dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DPAD_CENTER))
+        assertFalse("the button is no longer pressed", button.isPressed)
+        idleForASecond()
+
+        assertFalse("the button stays released", button.isPressed)
+        assertTrue("the dialog stays open", dialog.isShowing)
+        dialog.dismiss()
+        if (paused) controllers.last().resume()
+        return answers
+    }
+
     // -----------------------------------------------------------------
     // FLAG_SECURE and the dismiss on lock stay where they were
     // -----------------------------------------------------------------
@@ -482,6 +535,9 @@ class DialogIdleTouchTest {
         dialog.window!!.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0
 
     private fun idle() = shadowOf(Looper.getMainLooper()).idle()
+
+    /** Longer than a long press takes. */
+    private fun idleForASecond() = shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(1))
 
     private fun idleFor(minutes: Long) =
         shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMinutes(minutes))
