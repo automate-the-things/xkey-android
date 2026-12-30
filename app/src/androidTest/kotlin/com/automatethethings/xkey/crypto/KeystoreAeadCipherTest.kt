@@ -97,7 +97,7 @@ class KeystoreAeadCipherTest {
     }
 
     @Test
-    fun ciphertextLayoutIsIvPlusPlaintextPlusTag() {
+    fun ciphertextLayoutIsTheInnerRecordInsideTheKeystoreLayer() {
         assertKeyringInstalled()
         val plaintext = randomBytes(37)
 
