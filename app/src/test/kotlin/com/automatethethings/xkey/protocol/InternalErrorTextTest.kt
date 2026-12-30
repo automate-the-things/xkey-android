@@ -206,15 +206,52 @@ class InternalErrorTextTest {
         assertTrue("nothing is recorded as deleted", tables.deletions.value.isEmpty())
     }
 
+    /**
+     * The scan reads single lines and knows the usual ways to write a longer
+     * text. It does not prove that no detail is ever added by other means,
+     * for example through a variable or on the next line.
+     */
     @Test
     fun `no main source appends a detail to the internal error text`() {
         val offenders = mainSources().flatMap { (path, text) ->
             text.lines().mapIndexedNotNull { index, line ->
-                "$path line ${index + 1}".takeIf { "Internal error: " in line }
+                "$path line ${index + 1}".takeIf { addsDetailToInternalError(line) }
             }
         }
         if (offenders.isNotEmpty()) fail("internal errors sent with a detail:\n" + offenders.joinToString("\n"))
     }
+
+    @Test
+    fun `the scan for the internal error text finds a detail in any form`() {
+        val withDetail = listOf(
+            "message = \"Internal error: \${e.message}\"",
+            "message = \"Internal error - \${e.message}\"",
+            "message = \"Internal error (\$code)\"",
+            "message = \"Internal error\$detail\"",
+            "message = \"Internal error \" + e.message",
+            "message = \"Internal error\" + e.message",
+            "message = \"\$INTERNAL_ERROR_TEXT: \${e.message}\"",
+            "message = \"\${INTERNAL_ERROR_TEXT}: \${e.message}\"",
+            "message = \"Failed, \$INTERNAL_ERROR_TEXT\"",
+            "message = INTERNAL_ERROR_TEXT + e.message",
+            "message = INTERNAL_ERROR_TEXT+e.message"
+        )
+        val plain = listOf(
+            "internal const val INTERNAL_ERROR_TEXT = \"Internal error\"",
+            "import com.automatethethings.xkey.protocol.INTERNAL_ERROR_TEXT",
+            "message = INTERNAL_ERROR_TEXT,",
+            "Response.error(request.id, ErrorCodes.INTERNAL_ERROR, INTERNAL_ERROR_TEXT)",
+            "SCAN_FAILED_INTERNAL_ERROR -> \"Internal error\"",
+            "AdvertiseError.INTERNAL_ERROR to \"Internal error\""
+        )
+
+        assertEquals("lines with a detail", withDetail, withDetail.filter(::addsDetailToInternalError))
+        assertEquals("plain lines", emptyList<String>(), plain.filter(::addsDetailToInternalError))
+    }
+
+    /** Whether [line] writes the internal error text, as a literal or by its constant, with something added. */
+    private fun addsDetailToInternalError(line: String): Boolean =
+        "Internal error: " in line || INTERNAL_ERROR_WITH_DETAIL.any { it.containsMatchIn(line) }
 
     /** Asserts [target] answers with the internal error alone, and logs [thrown] itself. */
     private suspend fun assertFixedInternalError(target: RequestHandler, thrown: Exception) {
@@ -283,5 +320,14 @@ class InternalErrorTextTest {
         const val PEER = "aa01"
         const val DETAIL = "database closed"
         const val DELETION_PENDING = "An earlier delete of this key is not finished; try again"
+
+        val INTERNAL_ERROR_WITH_DETAIL = listOf(
+            // A literal that goes on after the text, or has something appended.
+            Regex(""""Internal error(?!")"""),
+            Regex(""""Internal error"\s*\+"""),
+            // The constant in a template, or with something appended.
+            Regex("""[$](?:\{[^}]*)?\bINTERNAL_ERROR_TEXT\b"""),
+            Regex("""\bINTERNAL_ERROR_TEXT\s*\+""")
+        )
     }
 }
