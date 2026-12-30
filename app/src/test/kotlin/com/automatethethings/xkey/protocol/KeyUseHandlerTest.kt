@@ -46,9 +46,11 @@ import io.mockk.mockkConstructor
 import io.mockk.mockkObject
 import io.mockk.mockkStatic
 import com.automatethethings.xkey.testing.ReleaseMocks
+import com.automatethethings.xkey.testing.ThreadWait
 import com.automatethethings.xkey.testing.unlockAppLockForTest
 import java.security.KeyStore
 import java.util.Base64
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import javax.crypto.Cipher
@@ -788,11 +790,11 @@ class KeyUseHandlerTest {
 
         val operations = listOf(
             async { askOn("ble", first::run) },
-            async { until { first.runs == 1 }; askOn("tcp", joined::run) },
-            async { until { first.runs == 1 }; askOn("usb", joined::run) }
+            async { until("the first check runs, before tcp") { first.runs == 1 }; askOn("tcp", joined::run) },
+            async { until("the first check runs, before usb") { first.runs == 1 }; askOn("usb", joined::run) }
         )
-        val button = async { until { first.runs == 1 }; checkAgain(joined) }
-        until { handler.desktopCheckWaitersForTest(PEER_STORED) == 4 }
+        val button = async { until("the first check runs, before the button") { first.runs == 1 }; checkAgain(joined) }
+        until("all four wait for the first check") { handler.desktopCheckWaitersForTest(PEER_STORED) == 4 }
         first.outcome.complete(AttestationHelper.AttestationResult.Verified(1L))
 
         operations.awaitAll().forEach { result(it) }
@@ -812,7 +814,7 @@ class KeyUseHandlerTest {
         val check = HeldCheck()
 
         val operations = List(2) { async { askOn("test:$it", check::run) } }
-        until { handler.desktopCheckWaitersForTest(PEER_STORED) == 2 }
+        until("both operations wait for the check") { handler.desktopCheckWaitersForTest(PEER_STORED) == 2 }
         check.outcome.complete(AttestationHelper.AttestationResult.NotVerified(1))
 
         operations.awaitAll().forEach { assertCleanError("both", ErrorCodes.DEVICE_ATTESTATION_REQUIRED, it) }
@@ -825,12 +827,12 @@ class KeyUseHandlerTest {
         val store = storedDesktop(checkedMinutesAgo = 6)
         val shared = HeldCheck()
         val sharing = async { askOn("ble", shared::run) }
-        until { shared.runs == 1 }
+        until("the shared check runs") { shared.runs == 1 }
 
         store.setRequirements(freshCheck = true)
         val own = listOf(HeldCheck(), HeldCheck())
         val owning = own.map { check -> async { askOn("tcp", check::run) } }
-        until { own.all { it.runs == 1 } }
+        until("both operations run their own check") { own.all { it.runs == 1 } }
         assertEquals("only the first waits for the shared check", 1, handler.desktopCheckWaitersForTest(PEER_STORED))
         shared.outcome.complete(AttestationHelper.AttestationResult.Verified(1L))
         result(sharing.await())
@@ -864,7 +866,7 @@ class KeyUseHandlerTest {
                 store.setRequirements(freshCheck = fresh)
                 val check = HeldCheck()
                 val operation = async { askOn("ble", check::run) }
-                until { check.runs == 1 }
+                until("the check runs, $what, fresh $fresh") { check.runs == 1 }
 
                 change(store)
                 check.outcome.complete(AttestationHelper.AttestationResult.Verified(1L))
@@ -881,7 +883,7 @@ class KeyUseHandlerTest {
         store.setRequirements(freshCheck = true)
         val operationCheck = HeldCheck()
         val operation = async { askOn("tcp", operationCheck::run) }
-        until { operationCheck.runs == 1 }
+        until("the operation's check runs") { operationCheck.runs == 1 }
 
         val buttonCheck = HeldCheck().apply { outcome.complete(AttestationHelper.AttestationResult.NotVerified(2)) }
         assertEquals(AttestationHelper.AttestationResult.NotVerified(2), checkAgain(buttonCheck))
@@ -896,10 +898,10 @@ class KeyUseHandlerTest {
         storedDesktop(checkedMinutesAgo = 6)
         val check = HeldCheck()
         val button = async { runCatching { checkAgain(check) } }
-        until { check.runs == 1 }
+        until("the button's check runs") { check.runs == 1 }
         val joined = HeldCheck()
         val operation = async { askOn("usb", joined::run) }
-        until { handler.desktopCheckWaitersForTest(PEER_STORED) == 2 }
+        until("the operation joins the button's check") { handler.desktopCheckWaitersForTest(PEER_STORED) == 2 }
 
         check.outcome.completeExceptionally(CancellationException("the screen was left"))
 
@@ -925,9 +927,18 @@ class KeyUseHandlerTest {
         }
     }
 
-    /** Lets the others run until [condition] holds; the test's own time limit ends one that never does. */
-    private suspend fun until(condition: () -> Boolean) {
-        while (!condition()) yield()
+    /**
+     * Lets the others run until [condition] holds; fails with [what] if it never did within
+     * [ThreadWait.HANG_GUARD_MILLIS] of real time. [ThreadWait.until] would park the thread the others run on.
+     */
+    private suspend fun until(what: String, condition: () -> Boolean) {
+        val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(ThreadWait.HANG_GUARD_MILLIS)
+        while (!condition()) {
+            if (System.nanoTime() - deadline > 0) {
+                throw AssertionError("$what: not within ${ThreadWait.HANG_GUARD_MILLIS} ms")
+            }
+            yield()
+        }
     }
 
     /** One local.getPublicKey of [PEER_STORED] on [connection], which can make [check]. Safe to run beside another. */
