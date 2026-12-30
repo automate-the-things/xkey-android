@@ -5088,7 +5088,14 @@ data class RemoteGetAttestationQuoteResult(
             val valuesObj = obj.optJSONObject("pcrValues")
             val values = mutableMapOf<Int, ByteArray>()
             valuesObj?.keys()?.forEach { key ->
-                values[key.toInt()] =
+                // Only the plain decimal form: "7" and "07" are two members but
+                // one register, and one value would replace the other.
+                val index = key.toIntOrNull()?.takeIf { it >= 0 && it.toString() == key }
+                    ?: throw ProtocolException(
+                        "Malformed register name in 'pcrValues' in result",
+                        errorCode = ErrorCodes.INVALID_PARAMS
+                    )
+                values[index] =
                     android.util.Base64.decode(valuesObj.getString(key), android.util.Base64.NO_WRAP)
             }
             return RemoteGetAttestationQuoteResult(

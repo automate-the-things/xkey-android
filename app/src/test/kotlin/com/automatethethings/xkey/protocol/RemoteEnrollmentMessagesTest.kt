@@ -23,6 +23,7 @@ import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
@@ -280,6 +281,89 @@ class RemoteEnrollmentMessagesTest {
             nonce = "n".toByteArray()
         )
         assertEquals(original, RemoteGetAttestationQuoteResult.fromJson(original.toJson()))
+    }
+
+    private fun quoteResultNaming(vararg registers: String): JSONObject {
+        val values = JSONObject()
+        registers.forEach { values.put(it, b64("value of $it")) }
+        return JSONObject()
+            .put("quoted", b64("q"))
+            .put("signature", b64("s"))
+            .put("pcrValues", values)
+            .put("pcrBank", "sha256")
+            .put("nonce", b64("n"))
+    }
+
+    private fun assertRegisterNameRefused(name: String, result: JSONObject) {
+        val e = try {
+            RemoteGetAttestationQuoteResult.fromJson(result)
+            null
+        } catch (e: ProtocolException) {
+            e
+        }
+        assertNotNull("the register name \"$name\" must not parse", e)
+        assertEquals(ErrorCodes.INVALID_PARAMS, e!!.errorCode)
+        assertTrue(e.message!!.contains("pcrValues"))
+        if (name.isNotEmpty()) {
+            assertFalse("the message quotes the name", e.message!!.contains(name))
+        }
+    }
+
+    @Test
+    fun `getAttestationQuote result refuses two names for one register`() {
+        assertRegisterNameRefused("07", quoteResultNaming("7", "07"))
+    }
+
+    @Test
+    fun `getAttestationQuote result refuses a register name with a leading zero`() {
+        assertRegisterNameRefused("07", quoteResultNaming("07"))
+    }
+
+    @Test
+    fun `getAttestationQuote result refuses a register name with a plus sign`() {
+        assertRegisterNameRefused("+7", quoteResultNaming("+7"))
+    }
+
+    @Test
+    fun `getAttestationQuote result refuses a negative register name`() {
+        assertRegisterNameRefused("-1", quoteResultNaming("-1"))
+    }
+
+    @Test
+    fun `getAttestationQuote result refuses a negative zero register name`() {
+        assertRegisterNameRefused("-0", quoteResultNaming("-0"))
+    }
+
+    @Test
+    fun `getAttestationQuote result refuses a register name with a space`() {
+        assertRegisterNameRefused(" 7", quoteResultNaming(" 7"))
+    }
+
+    @Test
+    fun `getAttestationQuote result refuses an empty register name`() {
+        assertRegisterNameRefused("", quoteResultNaming(""))
+    }
+
+    @Test
+    fun `getAttestationQuote result refuses a register name that is no number`() {
+        assertRegisterNameRefused("x7y", quoteResultNaming("x7y"))
+    }
+
+    @Test
+    fun `getAttestationQuote result refuses a register name past the integer range`() {
+        assertRegisterNameRefused("2147483648", quoteResultNaming("2147483648"))
+    }
+
+    @Test
+    fun `getAttestationQuote result reads plain decimal register names`() {
+        val values = RemoteGetAttestationQuoteResult
+            .fromJson(quoteResultNaming("0", "7", "10", "23"))
+            .pcrValues
+
+        assertEquals(setOf(0, 7, 10, 23), values.keys)
+        values.forEach { (index, value) ->
+            assertArrayEquals("value of $index".toByteArray(), value)
+        }
     }
 
     // -------------------------------------------------------------------------
