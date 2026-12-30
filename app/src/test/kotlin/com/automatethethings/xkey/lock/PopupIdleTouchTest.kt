@@ -45,6 +45,8 @@ import com.automatethethings.xkey.ui.TransparentBiometricActivity
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -342,6 +344,31 @@ class PopupIdleTouchTest {
         assertCounted { AppLockGate.countPopupUse(ContextThemeWrapper(host, 0)) }
     }
 
+    /** The timer that locks in front can be late; the use of the popup comes first. */
+    @Test
+    fun aUseFromTheIdleDeadlineOnLocksAndStartsNoTimer() {
+        val host = host()
+        val uses = listOf<() -> () -> Unit>(
+            { open(menu(host) {}).let { { back(it) } } },
+            { open(spinner(host)).let { { send(it, MotionEvent.ACTION_DOWN, 20f, 20f) } } },
+            { open(field(host)).let { { send(it, MotionEvent.ACTION_DOWN, 20f, 20f) } } },
+        )
+        for (late in listOf(minutes(TIMEOUT), minutes(TIMEOUT + 1))) {
+            for (openPopup in uses) {
+                AppLock.machine.unlocked()
+                AppSeal.state.markUnsealed()
+                val use = openPopup()
+
+                now += late
+                use()
+
+                assertEquals(AppLockState.LOCKED, AppLock.machine.state.value)
+                assertEquals(LockReason.IDLE, AppLock.machine.lockReason)
+                assertTrue("the seal timer runs on", AppSeal.state.checkTimeout(late))
+            }
+        }
+    }
+
     @Test
     fun anOpenPopupNobodyTouchesLocksAtTheTimeout() {
         // SystemClock, which the paused looper advances with the gate's timer.
@@ -387,6 +414,38 @@ class PopupIdleTouchTest {
 
         tapRow(popup, 2)
         assertEquals(2, spinner.selectedItemPosition)
+    }
+
+    @Test
+    fun aSpinnerReturnsTheAdapterItWasGiven() {
+        val host = host()
+        val spinner = attach(host, CountedSpinner(host))
+        assertNull(spinner.adapter)
+
+        for (given in listOf(entries(host), entries(host))) {
+            spinner.adapter = given
+            idle()
+            assertSame(given, spinner.adapter)
+        }
+
+        spinner.adapter = null
+        idle()
+        assertNull(spinner.adapter)
+    }
+
+    @Test
+    fun aFieldReturnsTheAdapterItWasGiven() {
+        val host = host()
+        val field = attach(host, CountedDropDownField(host))
+        assertNull(field.adapter)
+
+        for (given in listOf(entries(host), entries(host))) {
+            field.setAdapter(given)
+            assertSame(given, field.adapter)
+        }
+
+        field.setAdapter(null as ArrayAdapter<String>?)
+        assertNull(field.adapter)
     }
 
     // -----------------------------------------------------------------

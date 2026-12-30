@@ -71,8 +71,16 @@ internal class CountedSpinner(context: Context) : Spinner(context) {
         !detaching && isAttachedToWindow && isShown && windowVisibility == View.VISIBLE
     }
 
-    override fun setAdapter(adapter: SpinnerAdapter?) =
+    private var given: SpinnerAdapter? = null
+
+    // Kept first: the platform asks for the adapter while it sets one.
+    override fun setAdapter(adapter: SpinnerAdapter?) {
+        given = adapter
         super.setAdapter(adapter?.let { CountedSpinnerAdapter(it, listUse) })
+    }
+
+    /** The adapter that was set, not the one that watches the list. */
+    override fun getAdapter(): SpinnerAdapter? = given
 
     override fun onDetachedFromWindow() {
         detaching = true
@@ -95,8 +103,15 @@ internal class CountedDropDownField(context: Context) : AutoCompleteTextView(con
     // itself when another window takes the focus.
     private val listUse = DropDownUse(this) { !detaching && hasWindowFocus() }
 
-    override fun <T> setAdapter(adapter: T?) where T : ListAdapter?, T : Filterable? =
+    private var given: ListAdapter? = null
+
+    override fun <T> setAdapter(adapter: T?) where T : ListAdapter?, T : Filterable? {
+        given = adapter
         super.setAdapter(adapter?.let { CountedListAdapter(it, it, listUse) })
+    }
+
+    /** The adapter that was set, not the one that watches the list. */
+    override fun getAdapter(): ListAdapter? = given
 
     override fun onDetachedFromWindow() {
         detaching = true
