@@ -38,8 +38,15 @@ class DesktopTransport(
     val router: BidirectionalMessageRouter get() = desktop.router
 }
 
-/** The desktop the phone serves now: its confirmed peer key and the key client on its own transport. */
-class DesktopPeerSession(val peerPublicKeyHex: String, val client: RemoteKeyClient)
+/**
+ * The desktop the phone serves now: its confirmed peer key and the key client on its own transport.
+ *
+ * @property connection the live connection [client] is bound to, compared by
+ *   identity ([ConfirmedConnection.connection]). It tells a new connection
+ *   from one that is served again: the same connection can get a new [client]
+ *   when another transport was served in between.
+ */
+class DesktopPeerSession(val peerPublicKeyHex: String, val client: RemoteKeyClient, val connection: Any = client)
 
 /**
  * The phone's outbound `remote.*` key clients and the desktop each one reaches.
@@ -111,7 +118,7 @@ class DesktopSessions(
         val active = transports().firstOrNull { it.established } ?: return null
         val peer = active.confirmedPeer ?: return null
         val connection = confirmed(active, peer) ?: return null
-        return DesktopPeerSession(peer, clientFor(active, connection))
+        return DesktopPeerSession(peer, clientFor(active, connection), connection.connection)
     }
 
     /** [transport]'s live connection when it is confirmed for [peer], else null. */
