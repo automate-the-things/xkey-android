@@ -227,6 +227,21 @@ class PivContactFileWriteFailureTest : WriteFailureTestBase() {
         assertNotShown(controller, text(R.string.contact_deleted), text(R.string.contact_delete_failed))
     }
 
+    @Test
+    fun `a QR code that cannot be made is not reported as a failed import`() {
+        val controller = open(ContactManagementActivity::class.java)
+        // More text than the largest QR code holds.
+        val key = Class.forName("${ContactManagementActivity::class.java.name}\$OwnPublicKey")
+            .getDeclaredConstructor(*Array(4) { String::class.java }).apply { isAccessible = true }
+            .newInstance("key-1", "x".repeat(5000), "ES256", "pem")
+
+        call(controller.get(), "showPublicKeyQrDialog", key)
+        awaitText(controller, text(R.string.contact_export_qr_failed))
+
+        assertTrue("the message stands alone", text(R.string.contact_export_qr_failed) in shownTexts(controller))
+        assertNotShown(controller, context.getString(R.string.contact_import_error, "").trim())
+    }
+
     // --- Files ---
 
     private val file = Uri.parse("content://com.example.files/file")

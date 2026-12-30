@@ -1030,7 +1030,8 @@ class ContactManagementActivity : AppCompatActivity() {
             encodeQrBitmap(payload, sizePx)
         } catch (e: Exception) {
             android.util.Log.e("ContactManagement", "QR encoding failed", e)
-            showError(getString(R.string.contact_export_qr_failed))
+            // Not showError: its text is about an import.
+            Snackbar.make(rootLayout, R.string.contact_export_qr_failed, Snackbar.LENGTH_SHORT).show()
             return
         }
 
