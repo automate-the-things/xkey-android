@@ -324,14 +324,15 @@ unless an operation waits for it as well. A check that was cancelled has no
 outcome, so its connection is checked when it becomes the active one again.
 
 What is stored is what the table under [The later check](#the-later-check) says,
-and the screens show what is stored:
+and the screens show what is stored, whatever started the check (see
+[Refusals](#refusals) for the labels):
 
 | Outcome | What the screens show |
 |---------|-----------------------|
-| `Verified` | A check within the accepted age. |
-| `NotVerified`, the quote was rejected | That there is no check, as for a desktop that was never checked. That it was rejected is only in the log; "Re-attest Now" makes a new check and shows the reason. The recorded check is gone, so an operation that needs one asks for a new one and is refused unless that verifies. |
+| `Verified` | A check within the accepted age. An earlier rejection is no longer shown. |
+| `NotVerified`, the quote was rejected | The detail screen says "NOT VERIFIED" in the certificate badge and "Not verified:" with the stored reason in the trust level row. Paired Devices no longer shows "Verified by this phone". The recorded check is gone, so both screens show the age of the check as never. An operation that needs a check asks for a new one and is refused unless that verifies. |
 | `NotVerified`, nothing was asked | What they showed before. |
-| `Failure` | What they showed before: the earlier check as expired, or that there was never one. The failure itself is only in the log. |
+| `Failure` | What they showed before: the earlier check as expired, or that there is none, and an earlier rejection with its reason. The failure itself is only in the log. If the failure is that a rejection could not be written, the rejection is shown as in the row above while the app runs. |
 
 ## The desktop counterpart and interoperability
 
