@@ -143,6 +143,10 @@ class DeviceDetailActivity : AppCompatActivity() {
     // Coroutine scope for async operations
     private val activityScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
+    // The step of a re-attestation that runs now, or the last one that ran. Each
+    // step stores the next one's job before it ends itself. Main thread only.
+    private var reattestJob: Job? = null
+
     // Service binding
     private var gattService: XKeyGattService? = null
     private var serviceBound = false
@@ -1536,9 +1540,11 @@ class DeviceDetailActivity : AppCompatActivity() {
     /**
      * Requests device re-attestation. What this phone's own records already
      * refuse is shown at once: it needs no session, and no instructions for one.
+     * While an earlier request still runs, another one starts nothing.
      */
     private fun requestReattest() {
-        activityScope.launch {
+        if (reattestJob?.isActive == true) return
+        reattestJob = activityScope.launch {
             val refusal = withContext(Dispatchers.IO) {
                 AttestationHelper(this@DeviceDetailActivity).refusalFor(publicKeyHex)
             }
@@ -1585,7 +1591,7 @@ class DeviceDetailActivity : AppCompatActivity() {
         )
         snackbar.show()
 
-        launchPhoneInitiatedReattest(snackbar) step@{
+        reattestJob = launchPhoneInitiatedReattest(snackbar) step@{
                 // A corrupt or unreadable key store is logged as such and gets
                 // the same re-pair instruction as a missing key.
                 val keyPair = try {
@@ -1747,7 +1753,7 @@ class DeviceDetailActivity : AppCompatActivity() {
         )
         snackbar.show()
 
-        activityScope.launch {
+        reattestJob = activityScope.launch {
             val result = service.requestDeviceAttestation(publicKeyHex)
             snackbar.dismiss()
             showDesktopCheckResult(result)
