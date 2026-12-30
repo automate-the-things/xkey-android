@@ -1671,7 +1671,7 @@ class TrustStoreActivity : AppCompatActivity() {
                             } else {
                                 messages.show(Snackbar.make(
                                     rootLayout,
-                                    "Certificate could not be removed; it is still trusted",
+                                    R.string.trust_cert_still_trusted,
                                     Snackbar.LENGTH_LONG
                                 ))
                             }
@@ -1700,7 +1700,7 @@ class TrustStoreActivity : AppCompatActivity() {
                         throw e
                     } catch (e: Exception) {
                         Log.w("TrustStoreActivity", "Trust store clear failed: ${e.javaClass.simpleName}")
-                        listOf(getString(R.string.cert_delete_failed))
+                        listOf(getString(R.string.trust_store_clear_failed))
                     }
                     if (problems.isEmpty()) {
                         messages.show(Snackbar.make(rootLayout, R.string.trust_store_cleared, Snackbar.LENGTH_SHORT))
@@ -1732,12 +1732,7 @@ class TrustStoreActivity : AppCompatActivity() {
             if (!deletedRecord { deleteRowAudited(certDao, fingerprint) }) recordsLeft = true
         }
         return buildList {
-            if (!result.complete) {
-                add(
-                    "Trust store only partly cleared: ${result.failed.size} " +
-                        "certificate(s) could not be removed and are still trusted"
-                )
-            }
+            if (!result.complete) add(getString(R.string.trust_store_partly_cleared, result.failed.size))
             if (recordsLeft) add(getString(R.string.trust_records_not_deleted))
         }
     }
@@ -2012,7 +2007,7 @@ internal suspend fun deleteFromTrustStoreScreen(
     deleteRow: suspend () -> Unit,
     showResult: (removed: Boolean) -> Unit,
     refresh: () -> Unit,
-    showFailure: (message: Int) -> Unit = {}
+    showFailure: (message: Int) -> Unit
 ) {
     // The row goes only once the trust store has removed the certificate;
     // one that stays trusted stays listed, and the list shows either state.

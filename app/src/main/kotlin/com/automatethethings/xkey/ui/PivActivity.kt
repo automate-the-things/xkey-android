@@ -1066,7 +1066,8 @@ class PivActivity : AppCompatActivity() {
                 // The enterprise policy decides before the slot is touched; slot
                 // keys are TEE keys, so a StrongBox requirement refuses them.
                 policyGate.checkKeyCreation(algorithm.name, strongBox = false, exportable = false)
-                pivKeyManager.generateKey(slot, algorithm, backing)
+                // Off the main thread: a large RSA key can take many seconds.
+                withContext(Dispatchers.IO) { pivKeyManager.generateKey(slot, algorithm, backing) }
                 Snackbar.make(
                     rootLayout,
                     getString(R.string.piv_generate_success, slot.hexId),

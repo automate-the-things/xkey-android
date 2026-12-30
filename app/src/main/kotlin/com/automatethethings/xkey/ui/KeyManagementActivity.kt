@@ -71,6 +71,9 @@ import com.google.android.material.floatingactionbutton.ExtendedFloatingActionBu
 import com.google.android.material.snackbar.Snackbar
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -665,7 +668,12 @@ class KeyManagementActivity : AppCompatActivity() {
                 // Owed material deletes first: a tombstoned key is never rediscovered (#193 r9).
                 com.automatethethings.xkey.storage.replayKeyDeletions(this@KeyManagementActivity, keyPolicyStore)
                 syncManager.syncAll()
+            } catch (e: TimeoutCancellationException) {
+                // A timeout inside the sync is a failed sync, unless the screen is closed.
+                currentCoroutineContext().ensureActive()
+                android.util.Log.w("KeyManagementActivity", "Key sync failed: ${e.javaClass.simpleName}")
             } catch (e: CancellationException) {
+                // Any other cancellation is not a failure: it ends the load.
                 throw e
             } catch (e: Exception) {
                 android.util.Log.w("KeyManagementActivity", "Key sync failed: ${e.javaClass.simpleName}")

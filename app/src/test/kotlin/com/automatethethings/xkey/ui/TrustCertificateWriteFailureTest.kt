@@ -30,6 +30,7 @@ import com.automatethethings.xkey.truststore.TrustStoreRepository
 import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
+import java.io.IOException
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CoroutineScope
@@ -304,6 +305,18 @@ class TrustCertificateWriteFailureTest : WriteFailureTestBase() {
         awaitText(controller, text(R.string.trust_store_cleared))
         assertLeft(trusted = emptySet(), records = emptySet())
         assertDeletionsLogged("a" to null, "b" to null, trustStore = 3)
+    }
+
+    @Test
+    fun `a clear that throws names the trust store and not one certificate`() {
+        val controller = openTrustStore { throw IOException(SECRET) }
+
+        call(controller.get(), "confirmClearAll")
+        confirm()
+
+        awaitText(controller, text(R.string.trust_store_clear_failed))
+        assertLeft(trusted = setOf("a", "b"), records = setOf("a", "b"))
+        assertNotShown(controller, text(R.string.cert_delete_failed), text(R.string.trust_store_cleared))
     }
 
     @Test

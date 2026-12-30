@@ -19,6 +19,8 @@ import android.app.Activity
 import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
+import android.os.Looper
+import android.widget.TextView
 import androidx.room.withTransaction
 import com.automatethethings.xkey.R
 import com.automatethethings.xkey.audit.AuditLogger
@@ -38,6 +40,8 @@ import com.automatethethings.xkey.storage.dao.ContactDao
 import com.automatethethings.xkey.storage.dao.KeyDao
 import com.automatethethings.xkey.storage.entity.KeyEntity
 import com.automatethethings.xkey.testing.ReleaseMocks
+import com.google.android.material.button.MaterialButton
+import com.google.android.material.floatingactionbutton.ExtendedFloatingActionButton
 import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockkConstructor
@@ -58,10 +62,12 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.android.controller.ActivityController
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowDialog
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.OutputStream
 import java.security.KeyPairGenerator
+import java.util.concurrent.CopyOnWriteArrayList
 
 /** The PIV, contact and file screens when the database write of an action fails. */
 @RunWith(RobolectricTestRunner::class)
@@ -98,9 +104,13 @@ class PivContactFileWriteFailureTest : WriteFailureTestBase() {
 
     private fun row(slot: PivSlot) = runBlocking { real.pivSlotDao().getBySlotId(slot.hexId) }
 
-    private fun manager(): PivKeyManager = testPivKeyManager(
+    /** [onGenerate] runs just before a key pair is made, on the same thread. */
+    private fun manager(onGenerate: () -> Unit = {}): PivKeyManager = testPivKeyManager(
         database.pivSlotDao(),
-        generateKeyPair = { _, _ -> KeyPairGenerator.getInstance("EC").apply { initialize(256) }.generateKeyPair() }
+        generateKeyPair = { _, _ ->
+            onGenerate()
+            KeyPairGenerator.getInstance("EC").apply { initialize(256) }.generateKeyPair()
+        }
     )
 
     private fun setField(screen: Activity, name: String, value: Any) {
@@ -129,9 +139,9 @@ class PivContactFileWriteFailureTest : WriteFailureTestBase() {
         assertNull("the row is gone", row(slot))
     }
 
-    private fun openPiv(policy: EffectivePolicy): ActivityController<PivActivity> {
+    private fun openPiv(policy: EffectivePolicy, onGenerate: () -> Unit = {}): ActivityController<PivActivity> {
         val controller = open(PivActivity::class.java)
-        setField(controller.get(), "pivKeyManager", manager())
+        setField(controller.get(), "pivKeyManager", manager(onGenerate))
         setField(controller.get(), "policyGate\$delegate", lazyOf(EnterprisePolicyGate(flowOf(policy))))
         return controller
     }
@@ -169,13 +179,26 @@ class PivContactFileWriteFailureTest : WriteFailureTestBase() {
         assertNotShown(controller, text(R.string.piv_generate_incomplete))
     }
 
+    @Test
+    fun `a slot key is generated off the main thread`() {
+        val onMain = CopyOnWriteArrayList<Boolean>()
+        val controller = openPiv(EffectivePolicy.None) { onMain += Looper.myLooper() == Looper.getMainLooper() }
+
+        generate(controller)
+        awaitText(controller, context.getString(R.string.piv_generate_success, emptySlot.hexId))
+
+        assertEquals("one key, not made on the main thread", listOf(false), onMain.toList())
+        assertNotNull("the key is listed", row(emptySlot))
+    }
+
     // --- Contacts ---
 
-    private fun openAndDeleteContact(): ActivityController<*> {
+    private fun openAndDeleteContact(beforeDelete: () -> Unit = {}): ActivityController<*> {
         store()
         val contact = runBlocking { real.contactDao().getByFingerprint("ab")!! }
         val controller = open(ContactManagementActivity::class.java)
         awaitText(controller, ROW)
+        beforeDelete()
         call(controller.get(), "deleteContact", contact)
         return controller
     }
@@ -193,6 +216,65 @@ class PivContactFileWriteFailureTest : WriteFailureTestBase() {
             controller, text(R.string.contact_deleted), context.getString(R.string.contact_import_error, "")
         )
         assertLoggedByClassName(controller)
+    }
+
+    @Test
+    fun `a contact that is already gone is not reported as deleted now`() {
+        val controller = openAndDeleteContact {
+            runBlocking { assertEquals(1, real.contactDao().deleteByFingerprint("ab")) }
+        }
+        await("the delete is reported") {
+            shownTexts(controller).any { it == text(R.string.contact_deleted) || it == text(R.string.contact_already_deleted) }
+        }
+
+        assertTrue(text(R.string.contact_already_deleted) in shownTexts(controller))
+        assertNotShown(controller, text(R.string.contact_deleted), text(R.string.contact_delete_failed))
+    }
+
+    @Test
+    fun `a QR code that cannot be made is not reported as a failed import`() {
+        val controller = open(ContactManagementActivity::class.java)
+        // More text than the largest QR code holds.
+        val key = Class.forName("${ContactManagementActivity::class.java.name}\$OwnPublicKey")
+            .getDeclaredConstructor(*Array(4) { String::class.java }).apply { isAccessible = true }
+            .newInstance("key-1", "x".repeat(5000), "ES256", "pem")
+
+        call(controller.get(), "showPublicKeyQrDialog", key)
+        awaitText(controller, text(R.string.contact_export_qr_failed))
+
+        assertTrue("the message stands alone", text(R.string.contact_export_qr_failed) in shownTexts(controller))
+        assertNotShown(controller, context.getString(R.string.contact_import_error, "").trim())
+    }
+
+    private fun buttons(controller: ActivityController<*>) =
+        views(controller.get().window.decorView).filterIsInstance<MaterialButton>()
+
+    /** Presses [button], which names importing in general, and finds the file row in the sheet it opens. */
+    private fun assertOpensTheImportSheet(button: MaterialButton) {
+        assertEquals(text(R.string.contact_import), button.text.toString())
+        button.performClick()
+        await("the import sheet") { ShadowDialog.getLatestDialog() != null }
+        val rows = views(ShadowDialog.getLatestDialog().window!!.decorView).filterIsInstance<TextView>()
+            .map { it.text.toString() }
+        assertTrue("the file row keeps its name: $rows", text(R.string.contact_import_file) in rows)
+        assertFalse("no row has the button's name: $rows", text(R.string.contact_import) in rows)
+    }
+
+    @Test
+    fun `the button of the empty contact list names importing in general`() {
+        val controller = open(ContactManagementActivity::class.java)
+        awaitText(controller, text(R.string.contact_empty_title))
+
+        assertOpensTheImportSheet(buttons(controller).single { it.isShown && it !is ExtendedFloatingActionButton })
+    }
+
+    @Test
+    fun `the floating button of the contact list names importing in general`() {
+        store()
+        val controller = open(ContactManagementActivity::class.java)
+        awaitText(controller, ROW)
+
+        assertOpensTheImportSheet(buttons(controller).single { it is ExtendedFloatingActionButton })
     }
 
     // --- Files ---

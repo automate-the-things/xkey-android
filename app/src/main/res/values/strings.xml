@@ -514,6 +514,9 @@
     <string name="trust_store_clear_message">Remove all trusted CA certificates? This will prevent verification of all device IDevID certificates.</string>
     <string name="trust_store_clear_all">Clear All</string>
     <string name="trust_store_cleared">Trust store cleared</string>
+    <string name="trust_store_clear_failed">The trust store could not be cleared. The list shows what is still trusted.</string>
+    <string name="trust_store_partly_cleared">Trust store only partly cleared: %1$d certificate(s) could not be removed and are still trusted</string>
+    <string name="trust_cert_still_trusted">Certificate could not be removed; it is still trusted</string>
     <string name="trust_record_not_deleted">The certificate is no longer trusted, but its record could not be deleted. Delete it again on the Certificates screen.</string>
     <string name="trust_records_not_deleted">The removed certificates are no longer trusted, but some records could not be deleted. Delete them on the Certificates screen.</string>
     <string name="trust_store_item_expires">Expires %1$s</string>
@@ -1046,6 +1049,7 @@
     <string name="contact_management_card_desc">Manage recipient public keys</string>
     <string name="contact_empty_title">No Contacts</string>
     <string name="contact_empty_description">Import recipient public keys to encrypt files for them</string>
+    <string name="contact_import">Import Contact</string>
     <string name="contact_import_file">Import from File</string>
     <string name="contact_import_qr">Scan QR Code</string>
     <string name="contact_import_paste">Paste Public Key</string>
@@ -1056,6 +1060,7 @@
     <string name="contact_import_error">Failed to import contact: %1$s</string>
     <string name="contact_import_duplicate">Contact with this key already exists</string>
     <string name="contact_deleted">Contact deleted</string>
+    <string name="contact_already_deleted">This contact was already deleted.</string>
     <string name="contact_delete_failed">The contact could not be deleted. It is still in your list.</string>
     <string name="contact_delete_title">Delete Contact</string>
     <string name="contact_delete_message">Remove \"%1$s\" from your contacts?</string>
