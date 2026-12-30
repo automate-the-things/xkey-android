@@ -189,11 +189,12 @@ class PivContactFileWriteFailureTest : WriteFailureTestBase() {
 
     // --- Contacts ---
 
-    private fun openAndDeleteContact(): ActivityController<*> {
+    private fun openAndDeleteContact(beforeDelete: () -> Unit = {}): ActivityController<*> {
         store()
         val contact = runBlocking { real.contactDao().getByFingerprint("ab")!! }
         val controller = open(ContactManagementActivity::class.java)
         awaitText(controller, ROW)
+        beforeDelete()
         call(controller.get(), "deleteContact", contact)
         return controller
     }
@@ -211,6 +212,19 @@ class PivContactFileWriteFailureTest : WriteFailureTestBase() {
             controller, text(R.string.contact_deleted), context.getString(R.string.contact_import_error, "")
         )
         assertLoggedByClassName(controller)
+    }
+
+    @Test
+    fun `a contact that is already gone is not reported as deleted now`() {
+        val controller = openAndDeleteContact {
+            runBlocking { assertEquals(1, real.contactDao().deleteByFingerprint("ab")) }
+        }
+        await("the delete is reported") {
+            shownTexts(controller).any { it == text(R.string.contact_deleted) || it == text(R.string.contact_already_deleted) }
+        }
+
+        assertTrue(text(R.string.contact_already_deleted) in shownTexts(controller))
+        assertNotShown(controller, text(R.string.contact_deleted), text(R.string.contact_delete_failed))
     }
 
     // --- Files ---

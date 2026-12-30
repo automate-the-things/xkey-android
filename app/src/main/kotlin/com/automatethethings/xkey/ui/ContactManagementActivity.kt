@@ -1465,11 +1465,11 @@ class ContactManagementActivity : AppCompatActivity() {
     private fun deleteContact(contact: ContactEntity) {
         lifecycleScope.launch {
             try {
-                deleteContactAudited(contactDao, contact)
+                val removed = deleteContactAudited(contactDao, contact)
 
                 Snackbar.make(
                     rootLayout,
-                    getString(R.string.contact_deleted),
+                    getString(if (removed) R.string.contact_deleted else R.string.contact_already_deleted),
                     Snackbar.LENGTH_SHORT
                 ).show()
             } catch (e: CancellationException) {

@@ -1056,6 +1056,7 @@
     <string name="contact_import_error">Failed to import contact: %1$s</string>
     <string name="contact_import_duplicate">Contact with this key already exists</string>
     <string name="contact_deleted">Contact deleted</string>
+    <string name="contact_already_deleted">This contact was already deleted.</string>
     <string name="contact_delete_failed">The contact could not be deleted. It is still in your list.</string>
     <string name="contact_delete_title">Delete Contact</string>
     <string name="contact_delete_message">Remove \"%1$s\" from your contacts?</string>
