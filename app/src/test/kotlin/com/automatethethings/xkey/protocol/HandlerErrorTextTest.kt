@@ -295,6 +295,18 @@ class HandlerErrorTextTest {
         assertCauseLogged()
     }
 
+    /** Only the decoding of `wrapped_key` may answer with a [ProtocolException]'s own text. */
+    @Test
+    fun `a shareSymmetric whose key store throws a ProtocolException answers a fixed sentence`() = runTest {
+        emptySoftwareStore()
+        every { anyConstructed<SoftwareKeyStore>().put(any()) } throws ProtocolException(MARKER, FAULT)
+
+        val answer = shareSymmetric(wrappedKey = Base64.getEncoder().encodeToString(ByteArray(16) { it.toByte() }))
+
+        assertFixedAnswer(ErrorCodes.INTERNAL_ERROR, "shareSymmetric failed", answer)
+        assertCauseLogged()
+    }
+
     @Test
     fun `shareSymmetric names a wrapped_key that is not base64 and stores nothing`() = runTest {
         emptySoftwareStore()

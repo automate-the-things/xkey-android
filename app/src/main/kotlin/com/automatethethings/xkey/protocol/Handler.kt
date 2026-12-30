@@ -6382,8 +6382,10 @@ class RequestHandler private constructor(
             return Response.error(request.id, ErrorCodes.INVALID_PARAMS, "Missing wrapped_key")
         }
         val peerPublicKeyHex = requireConfirmedPeer("shareSymmetric")
+        // Outside the try: the dispatcher answers a text that is not base64,
+        // and nothing below may answer with an exception's own text.
+        val material = decodeBase64Strict("wrapped_key", wrappedB64)
         return try {
-            val material = decodeBase64Strict("wrapped_key", wrappedB64)
             val keyId = params.getStringOrNull("label").orEmpty().ifBlank {
                 params.getStringOrNull("key_id").orEmpty().ifBlank { "shared-sym-${System.currentTimeMillis()}" }
             }
@@ -6436,8 +6438,6 @@ class RequestHandler private constructor(
         } catch (e: KeyPolicyStore.DeletionPendingException) {
             // The dispatcher's one answer to an unfinished delete.
             throw e
-        } catch (e: ProtocolException) {
-            Response.error(request.id, e.errorCode, e.message ?: "Invalid wrapped_key")
         } catch (e: Exception) {
             Log.e(TAG, "shareSymmetric failed", e)
             Response.error(request.id, ErrorCodes.INTERNAL_ERROR, "shareSymmetric failed")
