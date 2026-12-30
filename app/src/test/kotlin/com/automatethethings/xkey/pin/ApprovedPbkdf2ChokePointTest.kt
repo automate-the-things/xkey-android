@@ -25,7 +25,8 @@ import java.io.File
  * provider put into the process's list could take the platform's place there.
  *
  * A source scan of the app's Kotlin and Java, so a second call fails here on
- * the JVM.
+ * the JVM. The scan reads the app's own sources; the libraries the app depends
+ * on are outside it.
  */
 class ApprovedPbkdf2ChokePointTest {
 

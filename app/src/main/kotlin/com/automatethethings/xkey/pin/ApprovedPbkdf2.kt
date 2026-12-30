@@ -18,8 +18,10 @@ import java.nio.ByteBuffer
 import java.nio.CharBuffer
 import java.nio.charset.CodingErrorAction
 import java.security.GeneralSecurityException
+import javax.crypto.SecretKey
 import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.PBEKeySpec
+import javax.security.auth.DestroyFailedException
 
 /**
  * PBKDF2-HMAC-SHA-256 (NIST SP 800-132, RFC 8018) as Android computes it: the
@@ -70,7 +72,7 @@ internal object ApprovedPbkdf2 {
         var spec: PBEKeySpec? = null
         val key: ByteArray? = try {
             spec = PBEKeySpec(characters, salt, iterations, keyLength * Byte.SIZE_BITS)
-            platform().generateSecret(spec).encoded
+            encodedOf(platform().generateSecret(spec))
         } catch (e: GeneralSecurityException) {
             throw failed(what, e)
         } catch (e: RuntimeException) {
@@ -84,6 +86,20 @@ internal object ApprovedPbkdf2 {
             throw ApprovedDerivationException("PBKDF2 $what: the platform gave no key of $keyLength bytes")
         }
         return key
+    }
+
+    /**
+     * The bytes of [key], which is asked to destroy its own copy. Many keys of
+     * a platform cannot, and say so; the bytes are the caller's either way.
+     */
+    private fun encodedOf(key: SecretKey): ByteArray? = try {
+        key.encoded
+    } finally {
+        try {
+            key.destroy()
+        } catch (e: DestroyFailedException) {
+            Unit
+        }
     }
 
     /** The characters of [input]; the caller clears them. */
