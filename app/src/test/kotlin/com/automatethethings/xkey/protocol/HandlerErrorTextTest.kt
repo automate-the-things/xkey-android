@@ -771,6 +771,39 @@ class HandlerErrorTextTest {
         }
     }
 
+    /** A line of a raw string can look like the next member of the class; only one in the code is. */
+    @Test
+    fun `a line of a raw string that looks like a member does not end the function`() {
+        val function = " fun sample() {\n" +
+            "        val text = \"\"\"\n" +
+            "    private fun other() {}\n" +
+            "    \"\"\"\n" +
+            "        try { work(text) } catch (e: Exception) { answer(e.message) }\n" +
+            "    }\n"
+        val source = "\n    private$function\n    private fun next() {}\n"
+
+        val piece = functionSource(source, "sample")
+
+        assertEquals("the function as written", function, piece)
+        val (caught, block) = generalCatches(piece).single()
+        assertTrue("not reported: $block", readsTextOf(caught).containsMatchIn(block))
+    }
+
+    /** The comment of the next member is no code, so it still belongs to the piece. */
+    @Test
+    fun `a function ends at the next member, whatever that starts with`() {
+        val function = " fun sample() {\n        work()\n    }\n"
+        listOf(
+            "@Synchronized\n    fun next() { try { work() } catch (e: Exception) { log(e) } }",
+            "override fun next() {}",
+            "var next = 1"
+        ).forEach { next ->
+            val piece = functionSource("\n    private$function\n    /** Next. */\n    $next\n", "sample")
+
+            assertEquals("before: $next", "$function\n    /** Next. */", piece)
+        }
+    }
+
     /**
      * The co-sign answer contains the message of a [CosignNotApprovedException],
      * so that message has to be this project's own words. The exception of the
@@ -901,11 +934,15 @@ class HandlerErrorTextTest {
         return file.readText()
     }
 
-    /** The member function [name], up to the next member of the class or its comment. */
+    /**
+     * The member function [name] as written, up to the next member of the class.
+     * That member is looked for in the code only, so its comment is still part
+     * of the piece, and a line of a string is never taken for a member.
+     */
     private fun functionSource(source: String, name: String): String {
         val start = source.indexOf(" fun $name(")
         assertTrue("$name is gone; is the scan stale?", start >= 0)
-        val end = NEXT_MEMBER.find(source, start)?.range?.first ?: source.length
+        val end = NEXT_MEMBER.find(GateScopeScanner.codeOf(source), start)?.range?.first ?: source.length
         val piece = source.substring(start, end)
         val code = GateScopeScanner.codeOf(piece)
         assertEquals(
@@ -988,7 +1025,9 @@ class HandlerErrorTextTest {
         /** The constructor call, thrown or not; the declaration of the class is none. */
         val COSIGN_REFUSAL = Regex("""(?<!\bclass\s{1,9})\b$COSIGN_EXCEPTION\s*\(""")
         val EXCEPTION_TEXT = Regex("""\.(?:message|localizedMessage)\b|\b(?:toString|stackTraceToString)\(\)""")
-        val NEXT_MEMBER = Regex("""\n    (?:/\*\*|//|private |internal |suspend |fun |class |val )""")
+
+        /** The line that starts a member of the class, in code whose strings and comments are blank. */
+        val NEXT_MEMBER = Regex("""\n    [A-Za-z@]""")
 
         /**
          * The handlers that answer a fixed sentence for an exception they do
