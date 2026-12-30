@@ -48,6 +48,7 @@ import com.automatethethings.xkey.storage.dao.KeyDao
 import com.automatethethings.xkey.storage.dao.KeyPolicyDao
 import com.automatethethings.xkey.storage.entity.KeyEntity
 import com.automatethethings.xkey.sync.SyncEngine
+import com.automatethethings.xkey.testing.GateScopeScanner
 import com.automatethethings.xkey.testing.ReleaseMocks
 import com.automatethethings.xkey.testing.unlockAppLockForTest
 import io.mockk.coEvery
@@ -565,7 +566,11 @@ class HandlerErrorTextTest {
         )
     }
 
-    /** [PivKeyManager] logs this refusal itself, so the handler does not log it again. */
+    /**
+     * [PivKeyManager] logs this refusal itself, so the handler does not log it
+     * again. PivKeyManagerTest shows that log line, in `importCertificate
+     * refused for its key logs one warning that names the slot`.
+     */
     @Test
     fun `pivImportCert of another key's certificate says so and is not logged twice`() = runTest {
         val piv = mockk<PivKeyManager>()
@@ -744,6 +749,28 @@ class HandlerErrorTextTest {
         }
     }
 
+    /** The braces of the code count, not those of a text; the block is judged as written, strings included. */
+    @Test
+    fun `a brace in a string, a character or a comment does not end the block of a catch`() {
+        val blocks = listOf(
+            "log(\"done }\"); answer(e.message); log(\"{ next\")",
+            "log(\"done }\"); answer(\"failed: \$e\"); log(\"{ next\")",
+            "log(\"\"\"done }\"\"\"); answer(e.message); log(\"\"\"{ next\"\"\")",
+            "log('}'); answer(e.message); log('{')",
+            "/* } */ answer(e.message) /* { */",
+            "log(\"only one }\"); answer(e.message)"
+        )
+
+        blocks.forEach { block ->
+            val source = "\n    private fun sample() {\n        try { work() } catch (e: Exception) { $block }\n    }\n"
+
+            val (caught, found) = generalCatches(functionSource(source, "sample")).single()
+
+            assertEquals("the block", block, found.trim())
+            assertTrue("not reported: $block", readsTextOf(caught).containsMatchIn(found))
+        }
+    }
+
     /**
      * The co-sign answer contains the message of a [CosignNotApprovedException],
      * so that message has to be this project's own words. The exception of the
@@ -785,14 +812,68 @@ class HandlerErrorTextTest {
         assertEquals("refusals in own words", emptyList<String>(), ownWords.filter(::offends))
     }
 
-    /** One `throw CosignNotApprovedException(...)`: its arguments, and the names its file gives to caught exceptions. */
+    @Test
+    fun `a parenthesis in a string, a character or a comment does not end the arguments of a co-sign refusal`() {
+        val withText = listOf(
+            "\"not approved :)\" + e.message",
+            "\"\"\"not approved :)\"\"\" + e.message, e",
+            "\"not approved :)\" + \" (\$e\"",
+            "')' + e.message.orEmpty()",
+            "/* :) */ e.message.orEmpty()"
+        )
+
+        val found = withText.map { arguments ->
+            cosignRefusals("try { ask() } catch (e: Exception) { throw CosignNotApprovedException($arguments) }").single()
+        }
+
+        assertEquals("the arguments", withText, found.map { it.arguments })
+        assertEquals("reported", withText, found.filter(::passesExceptionText).map { it.arguments })
+    }
+
+    @Test
+    fun `the co-sign scan finds a refusal that is not thrown where it is built`() {
+        val withText = listOf(
+            "val refusal = CosignNotApprovedException(e.message.orEmpty()); throw refusal",
+            "waiting.resumeWithException(CosignNotApprovedException(\"not approved: \$e\", e))",
+            "return Result.failure(CosignNotApprovedException(\"not approved: \" + e))",
+            "return Result.failure(com.automatethethings.xkey.protocol.CosignNotApprovedException(e.toString()))",
+            "throw CosignNotApprovedException (e.message.orEmpty())"
+        )
+        val noRefusal = listOf(
+            "class CosignNotApprovedException(message: String) : Exception(message)",
+            "// throw CosignNotApprovedException(e.message)",
+            "/** Answers CosignNotApprovedException(e.message). */",
+            "log(\"throw CosignNotApprovedException(e.message)\")",
+            "try { ask() } catch (e: CosignNotApprovedException) { log(e) }"
+        )
+
+        assertEquals(
+            "refusals with an exception's text",
+            withText,
+            withText.filter { statement ->
+                val refusals = cosignRefusals("try { ask() } catch (e: Exception) { $statement }")
+                refusals.size == 1 && refusals.all(::passesExceptionText)
+            }
+        )
+        assertEquals("no refusal is built", emptyList<String>(), noRefusal.filter { cosignRefusals(it).isNotEmpty() })
+    }
+
+    /**
+     * One construction of a [CosignNotApprovedException], thrown there or not:
+     * its arguments, and the names its file gives to caught exceptions. Only
+     * what stands inside the parentheses is judged: a text put together before
+     * the call and passed by name is not seen.
+     */
     private class CosignRefusal(val arguments: String, val caughtNames: Set<String>)
 
+    /** The refusals built in the code of [source], with their arguments as written. */
     private fun cosignRefusals(source: String): List<CosignRefusal> {
+        if (COSIGN_EXCEPTION !in source) return emptyList()
+        val code = GateScopeScanner.codeOf(source)
         val caughtNames = CAUGHT_NAME.findAll(source).map { it.groupValues[1] }.toSet()
-        return COSIGN_REFUSAL.findAll(source).map { match ->
+        return COSIGN_REFUSAL.findAll(code).map { match ->
             val start = match.range.last + 1
-            CosignRefusal(source.substring(start, closingIndex(source, start, '(', ')')), caughtNames)
+            CosignRefusal(source.substring(start, closingIndex(code, start, '(', ')')), caughtNames)
         }.toList()
     }
 
@@ -826,22 +907,25 @@ class HandlerErrorTextTest {
         assertTrue("$name is gone; is the scan stale?", start >= 0)
         val end = NEXT_MEMBER.find(source, start)?.range?.first ?: source.length
         val piece = source.substring(start, end)
+        val code = GateScopeScanner.codeOf(piece)
         assertEquals(
             "the braces of $name do not balance: the scan cut it at the wrong place",
-            piece.count { it == '{' },
-            piece.count { it == '}' }
+            code.count { it == '{' },
+            code.count { it == '}' }
         )
         return piece
     }
 
-    /** Each `catch` of [Exception] or [Throwable] in [function]: the caught name and the block. */
-    private fun generalCatches(function: String): List<Pair<String, String>> =
-        GENERAL_CATCH.findAll(function).map { match ->
+    /** Each `catch` of [Exception] or [Throwable] in the code of [function]: the caught name and the block as written. */
+    private fun generalCatches(function: String): List<Pair<String, String>> {
+        val code = GateScopeScanner.codeOf(function)
+        return GENERAL_CATCH.findAll(code).map { match ->
             val start = match.range.last + 1
-            match.groupValues[1] to function.substring(start, closingIndex(function, start, '{', '}'))
+            match.groupValues[1] to function.substring(start, closingIndex(code, start, '{', '}'))
         }.toList()
+    }
 
-    /** Where the [close] is that ends what an [open] just before [start] began. */
+    /** Where the [close] is that ends what an [open] just before [start] began, in a [text] of code only. */
     private fun closingIndex(text: String, start: Int, open: Char, close: Char): Int {
         var depth = 1
         for (index in start until text.length) {
@@ -899,7 +983,10 @@ class HandlerErrorTextTest {
         val GENERAL_CATCH =
             Regex("""catch\s*\(\s*(\w+)\s*:\s*(?:java\.lang\.|kotlin\.)?(?:Exception|Throwable)\s*\)\s*\{""")
         val CAUGHT_NAME = Regex("""catch\s*\(\s*(\w+)\s*:""")
-        val COSIGN_REFUSAL = Regex("""throw\s+(?:\w+\.)*CosignNotApprovedException\(""")
+        const val COSIGN_EXCEPTION = "CosignNotApprovedException"
+
+        /** The constructor call, thrown or not; the declaration of the class is none. */
+        val COSIGN_REFUSAL = Regex("""(?<!\bclass\s{1,9})\b$COSIGN_EXCEPTION\s*\(""")
         val EXCEPTION_TEXT = Regex("""\.(?:message|localizedMessage)\b|\b(?:toString|stackTraceToString)\(\)""")
         val NEXT_MEMBER = Regex("""\n    (?:/\*\*|//|private |internal |suspend |fun |class |val )""")
 
