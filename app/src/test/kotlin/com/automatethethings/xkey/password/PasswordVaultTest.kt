@@ -1405,14 +1405,14 @@ class PasswordVaultTest {
         val first = vault()
         first.enroll(passphrase(1, "example label"))
         val key = checkNotNull(dekOf(first)).copyOf()
-        val old = records().single { it.unlocks }
+        val old = records().single { it.type != PasswordVaultCredential.FACTOR_RECOVERY }
         failTimes(vault(), 1)
         approvedRequired = true
 
         val vault = vault()
         vault.unlock(passphrase(1))
 
-        val new = records().single { it.unlocks }
+        val new = records().single { it.type != PasswordVaultCredential.FACTOR_RECOVERY }
         assertEquals(1, old.derivation?.version)
         assertEquals(2, new.derivation?.version)
         assertEquals(old.id, new.id)
