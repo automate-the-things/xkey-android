@@ -318,6 +318,56 @@ class DialogIdleTouchTest {
     }
 
     // -----------------------------------------------------------------
+    // A use that comes too late
+    // -----------------------------------------------------------------
+
+    /** The timer that locks in front can be late; the touch or key comes first. */
+    @Test
+    fun aTapOrKeyOnAButtonFromTheIdleDeadlineOnLocksAndDoesNotClick() {
+        val tap = { dialog: Dialog, button: View ->
+            val at = IntArray(2).also(button::getLocationInWindow)
+            tap(dialog, at[0] + button.width / 2f, at[1] + button.height / 2f)
+        }
+        val key = { dialog: Dialog, button: View ->
+            button.isFocusableInTouchMode = true
+            assertTrue("the button has the focus", button.requestFocus())
+            key(dialog, KeyEvent.KEYCODE_DPAD_CENTER)
+        }
+        for (use in listOf(tap, key)) {
+            assertEquals("a timely use clicks", 1, clicksAfter(minutes(TIMEOUT) - 1, use))
+            assertEquals(AppLockState.UNLOCKED, AppLock.machine.state.value)
+
+            for (late in listOf(minutes(TIMEOUT), minutes(TIMEOUT + 1))) {
+                assertEquals("a late use does not click", 0, clicksAfter(late, use))
+                assertEquals(AppLockState.LOCKED, AppLock.machine.state.value)
+                assertEquals(LockReason.IDLE, AppLock.machine.lockReason)
+                assertTrue("the seal timer runs on", AppSeal.state.checkTimeout(late))
+            }
+        }
+    }
+
+    /** The clicks on a new dialog's button when [use] comes [idle] ms into the idle period. */
+    private fun clicksAfter(idle: Long, use: (Dialog, View) -> Unit): Int {
+        AppLock.machine.unlocked()
+        AppSeal.state.markUnsealed()
+        var clicks = 0
+        val dialog = MaterialAlertDialogBuilder(host())
+            .setMessage("Delete?")
+            .setPositiveButton("Yes") { _, _ -> clicks++ }
+            .showCounted()
+        idle()
+        val button = dialog.getButton(DialogInterface.BUTTON_POSITIVE)
+        assertTrue("the button is laid out", button.width > 0 && button.height > 0)
+
+        now += idle
+        use(dialog, button)
+
+        assertEquals("only a click closes the dialog", clicks == 0, dialog.isShowing)
+        dialog.dismiss()
+        return clicks
+    }
+
+    // -----------------------------------------------------------------
     // FLAG_SECURE and the dismiss on lock stay where they were
     // -----------------------------------------------------------------
 
