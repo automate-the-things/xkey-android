@@ -1060,7 +1060,13 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
             // and starts locked, while its failed-unlock counter persists.
             // It is built once the files of an earlier release's vault are gone.
             (application as? XKeyApplication)?.retiredVaultRemoval?.join()
-            val passwordVault = PasswordVault(filesDir, PinSettingsRepository(this@XKeyGattService))
+            val passwordVault = PasswordVault(
+                filesDir,
+                PinSettingsRepository(this@XKeyGattService),
+                com.automatethethings.xkey.enterprise.EnterprisePolicyGate(
+                    com.automatethethings.xkey.enterprise.enterprisePolicyFlow(applicationContext)
+                )::requiresApprovedAlgorithms
+            )
             val storeMethods = listOf(
                 PasswordStoreMethods(
                     PasswordRepository(XKeyDatabase.getInstance(this@XKeyGattService).passwordDao()),
