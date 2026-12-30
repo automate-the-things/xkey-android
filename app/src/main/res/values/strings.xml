@@ -1243,6 +1243,7 @@
     <string name="piv_generate_success">Key generated in slot %s</string>
     <string name="piv_generate_error">Key generation failed: %s</string>
     <string name="piv_generate_incomplete">The key was not created. The slot may now be empty.</string>
+    <string name="piv_generate_running">A key is already being made in slot %s. Wait until it is finished.</string>
     <string name="piv_section_retired">Retired Key History Slots</string>
     <string name="piv_cert_subject">Subject</string>
     <string name="piv_cert_issuer">Issuer</string>

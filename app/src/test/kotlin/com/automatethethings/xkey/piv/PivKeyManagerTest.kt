@@ -194,6 +194,8 @@ class PivKeyManagerTest {
         assertTrue("got $error", error is PivCertificateKeyMismatchException)
         verify(exactly = 1) { Log.w(any(), any<String>()) }
         verify(exactly = 1) { Log.w(any(), match<String> { "Refused" in it && "9A" in it }) }
+        verify(exactly = 0) { Log.w(any(), any<Throwable>()) }
+        verify(exactly = 0) { Log.w(any(), any<String>(), any()) }
     }
 
     @Test

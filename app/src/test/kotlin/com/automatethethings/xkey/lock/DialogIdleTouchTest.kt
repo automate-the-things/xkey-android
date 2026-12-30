@@ -396,9 +396,10 @@ class DialogIdleTouchTest {
         AppLock.machine.unlocked()
         AppSeal.state.markUnsealed()
         val answers = mutableListOf<String>()
-        val dialog = builder(host()).setPositiveButton("Yes", null).showCounted()
+        val controller = hostController()
+        val dialog = builder(controller.get()).setPositiveButton("Yes", null).showCounted()
         idle()
-        if (paused) controllers.last().pause()
+        if (paused) controller.pause()
         val button = dialog.getButton(DialogInterface.BUTTON_POSITIVE)
         button.setOnClickListener { answers += "click" }
         button.setOnLongClickListener { answers.add("long click") }
@@ -416,7 +417,7 @@ class DialogIdleTouchTest {
         assertFalse("the button stays released", button.isPressed)
         assertTrue("the dialog stays open", dialog.isShowing)
         dialog.dismiss()
-        if (paused) controllers.last().resume()
+        if (paused) controller.resume()
         return answers
     }
 
@@ -448,8 +449,11 @@ class DialogIdleTouchTest {
 
     // -----------------------------------------------------------------
 
-    private fun host(): HostActivity =
-        Robolectric.buildActivity(HostActivity::class.java).setup().also { controllers += it }.get()
+    private fun host(): HostActivity = hostController().get()
+
+    /** A new host on the screen; the tear-down destroys it. */
+    private fun hostController(): ActivityController<HostActivity> =
+        Robolectric.buildActivity(HostActivity::class.java).setup().also { controllers += it }
 
     private fun builder(host: Activity): MaterialAlertDialogBuilder =
         MaterialAlertDialogBuilder(host).setTitle("Title").setMessage("Message")

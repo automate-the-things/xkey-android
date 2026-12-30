@@ -213,6 +213,11 @@ class PivContactFileWriteFailureTest : WriteFailureTestBase() {
         fun release() = gate.countDown()
     }
 
+    /**
+     * Asks for a key and returns the screen's most recent generation. When the
+     * start is dropped, that is the job of an earlier start on this screen, not
+     * a new one; a screen that has started none has no job, and this fails.
+     */
     private fun start(controller: ActivityController<PivActivity>, slot: PivSlot, algorithm: PivAlgorithm): Job {
         call(controller.get(), "generateKey", slot, algorithm, PqcBacking.SOFTWARE)
         return controller.get().generateJob!!
@@ -234,6 +239,7 @@ class PivContactFileWriteFailureTest : WriteFailureTestBase() {
     @Test
     fun `a second start for a slot makes no key while the first one runs`() = whileHeld { controller, held, _ ->
         start(controller, emptySlot, PivAlgorithm.ES384)
+        awaitText(controller, context.getString(R.string.piv_generate_running, emptySlot.hexId))
         held.release()
         // Without the check this is the second generation, so both have ended.
         await("the generation ends") { controller.get().generateJob!!.isCompleted }
@@ -301,6 +307,25 @@ class PivContactFileWriteFailureTest : WriteFailureTestBase() {
 
         assertStartsAgain(controller) { held.started }
     }
+
+    @Test
+    fun `a new screen starts no key while one that a destroyed screen started is made`() =
+        whileHeld { controller, held, first ->
+            controller.pause().stop().destroy()
+            assertTrue("the generation is cancelled with its screen", first.isCancelled)
+            assertFalse("its key is still being made", first.isCompleted)
+
+            val second = openPiv(EffectivePolicy.None, held::onGenerate)
+            call(second.get(), "generateKey", emptySlot, PivAlgorithm.ES384, PqcBacking.SOFTWARE)
+            assertNull("the new screen starts nothing", second.get().generateJob)
+            assertEquals("one key pair was started", 1, held.started)
+            awaitText(second, context.getString(R.string.piv_generate_running, emptySlot.hexId))
+
+            held.release()
+            await("the first generation ends") { first.isCompleted }
+
+            assertStartsAgain(second) { held.started }
+        }
 
     // --- Contacts ---
 
