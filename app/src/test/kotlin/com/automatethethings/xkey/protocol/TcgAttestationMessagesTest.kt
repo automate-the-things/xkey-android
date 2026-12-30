@@ -440,6 +440,27 @@ class TcgAttestationMessagesTest {
         assertEquals(original.hashCode(), parsed.hashCode())
     }
 
+    @Test
+    fun `LocalGetAttestationQuoteResult fromJson reads every field of a whole result`() {
+        val text = quoteResultNaming("7").toString()
+
+        val result = LocalGetAttestationQuoteResult.fromJson(JSONObject(text))
+
+        assertArrayEquals("q".toByteArray(), result.quoted)
+        assertArrayEquals("s".toByteArray(), result.signature)
+        assertEquals(setOf(7), result.pcrValues.keys)
+        assertArrayEquals("value of 7".toByteArray(), result.pcrValues[7])
+        assertArrayEquals("log".toByteArray(), result.eventLog)
+        assertEquals("sha256", result.pcrBank)
+    }
+
+    @Test
+    fun `LocalGetAttestationQuoteResult fromJson takes a JSON null eventLog as absent`() {
+        val text = quoteResultNaming("7").put("eventLog", JSONObject.NULL).toString()
+
+        assertNull(LocalGetAttestationQuoteResult.fromJson(JSONObject(text)).eventLog)
+    }
+
     // -------------------------------------------------------------------------
     // LocalGetIAKPublicKeyResult
     // -------------------------------------------------------------------------
