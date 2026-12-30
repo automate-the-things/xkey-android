@@ -50,6 +50,7 @@ import org.json.JSONObject
 import java.security.MessageDigest
 import java.security.interfaces.ECPublicKey
 import java.security.interfaces.RSAPublicKey
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Sends one enrollment request to the desktop being enrolled and returns the
@@ -107,6 +108,9 @@ class TcgEnrollmentCeremony(
 ) {
     /** The pairing [run] started in, or null while it is not known. */
     private var pairingAtStart: Long? = null
+
+    /** Set by the first [run]: [pairingAtStart] is that run's and no other's. */
+    private val started = AtomicBoolean(false)
 
     private fun ByteArray.toHexString(): String = joinToString("") { "%02x".format(it) }
 
@@ -208,8 +212,12 @@ class TcgEnrollmentCeremony(
      * @throws XkmsServerConfiguredException when an xkms server is configured
      *   before the certificates are issued, before they are sent or before they
      *   are recorded
+     * @throws IllegalStateException when this ceremony has been run before
      */
     suspend fun run(publicKeyHex: String, deviceName: String) {
+        // Outside the try: a second call is a caller's error, not a failed
+        // ceremony, so it refuses and removes nothing.
+        check(started.compareAndSet(false, true)) { "an enrollment ceremony runs only once" }
         var enrolled = false
         try {
             // The pairing this ceremony runs in, read before anything is asked:

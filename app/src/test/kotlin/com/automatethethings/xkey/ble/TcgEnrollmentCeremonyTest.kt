@@ -573,6 +573,28 @@ class TcgEnrollmentCeremonyTest {
         assertEquals(listOf<Throwable>(unpairing), failure.suppressed.toList())
     }
 
+    @Test
+    fun `a ceremony runs once, and a second run changes nothing`() {
+        val ceremony = ceremony(SoftwareTpm(), onboardingRequired = true)
+        runBlocking { ceremony.run(DEVICE_KEY, DEVICE_NAME) }
+        val asked = methods.toList()
+
+        failureOf(ceremony)
+
+        assertEquals("no further request", asked, methods)
+        verify(exactly = 1) { enrolledRepo.enroll(any()) }
+        verify(exactly = 0) { enrolledRepo.removeDevice(any()) }
+        verify(exactly = 0) { enrolledRepo.removeDevice(any(), any()) }
+        verify(exactly = 0) { enrolledRepo.recordRefusal(any()) }
+        verify(exactly = 0) { pairedRepo.removeDevice(any()) }
+        verify(exactly = 0) { pairedRepo.removeDevice(any(), any()) }
+        verify(exactly = 0) {
+            AuditLogger.logDeviceEnrollmentRefused(
+                deviceId = any(), deviceName = any(), refusalCase = any(), detail = any()
+            )
+        }
+    }
+
     // ---------------------------------------------------------------
     // A failure and the pairing it belongs to
     // ---------------------------------------------------------------
