@@ -19,6 +19,7 @@ import android.app.Activity
 import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
+import android.os.Looper
 import androidx.room.withTransaction
 import com.automatethethings.xkey.R
 import com.automatethethings.xkey.audit.AuditLogger
@@ -62,6 +63,7 @@ import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.OutputStream
 import java.security.KeyPairGenerator
+import java.util.concurrent.CopyOnWriteArrayList
 
 /** The PIV, contact and file screens when the database write of an action fails. */
 @RunWith(RobolectricTestRunner::class)
@@ -98,9 +100,13 @@ class PivContactFileWriteFailureTest : WriteFailureTestBase() {
 
     private fun row(slot: PivSlot) = runBlocking { real.pivSlotDao().getBySlotId(slot.hexId) }
 
-    private fun manager(): PivKeyManager = testPivKeyManager(
+    /** [onGenerate] runs just before a key pair is made, on the same thread. */
+    private fun manager(onGenerate: () -> Unit = {}): PivKeyManager = testPivKeyManager(
         database.pivSlotDao(),
-        generateKeyPair = { _, _ -> KeyPairGenerator.getInstance("EC").apply { initialize(256) }.generateKeyPair() }
+        generateKeyPair = { _, _ ->
+            onGenerate()
+            KeyPairGenerator.getInstance("EC").apply { initialize(256) }.generateKeyPair()
+        }
     )
 
     private fun setField(screen: Activity, name: String, value: Any) {
@@ -129,9 +135,9 @@ class PivContactFileWriteFailureTest : WriteFailureTestBase() {
         assertNull("the row is gone", row(slot))
     }
 
-    private fun openPiv(policy: EffectivePolicy): ActivityController<PivActivity> {
+    private fun openPiv(policy: EffectivePolicy, onGenerate: () -> Unit = {}): ActivityController<PivActivity> {
         val controller = open(PivActivity::class.java)
-        setField(controller.get(), "pivKeyManager", manager())
+        setField(controller.get(), "pivKeyManager", manager(onGenerate))
         setField(controller.get(), "policyGate\$delegate", lazyOf(EnterprisePolicyGate(flowOf(policy))))
         return controller
     }
@@ -167,6 +173,18 @@ class PivContactFileWriteFailureTest : WriteFailureTestBase() {
 
         assertEquals("nothing is written", 0, callsOf("upsertSlot"))
         assertNotShown(controller, text(R.string.piv_generate_incomplete))
+    }
+
+    @Test
+    fun `a slot key is generated off the main thread`() {
+        val onMain = CopyOnWriteArrayList<Boolean>()
+        val controller = openPiv(EffectivePolicy.None) { onMain += Looper.myLooper() == Looper.getMainLooper() }
+
+        generate(controller)
+        awaitText(controller, context.getString(R.string.piv_generate_success, emptySlot.hexId))
+
+        assertEquals("one key, not made on the main thread", listOf(false), onMain.toList())
+        assertNotNull("the key is listed", row(emptySlot))
     }
 
     // --- Contacts ---
