@@ -62,6 +62,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowLog
 
 /**
  * [DesktopConnectionCheck]: a paired desktop whose recorded check is too old is
@@ -192,6 +193,9 @@ class DesktopConnectionCheckTest {
 
     private fun methodsSent(link: Link) = link.sender.sent.map { it.method }
 
+    /** What the observer logged; a check's line is written before its connection is finished with. */
+    private fun logged() = ShadowLog.getLogsForTag("DesktopConnectionCheck").map { it.msg }
+
     private fun enrolledWithStaleCheck() {
         desktop.enroll()
         desktop.recordCheck()
@@ -209,6 +213,7 @@ class DesktopConnectionCheckTest {
         assertEquals(listOf(MethodNames.REMOTE_GET_ATTESTATION_QUOTE), methodsSent(tcp))
         assertTrue("the verified answer is recorded", desktop.stored.hasCheckWithinAcceptedAge())
         assertEquals("tpm", desktop.stored.securityLevel)
+        assertEquals(listOf("The check of the connected desktop: verified"), logged())
     }
 
     @Test(timeout = 20_000)
@@ -481,6 +486,10 @@ class DesktopConnectionCheckTest {
 
         assertEquals(1, checks)
         assertTrue(tcp.sender.sent.isEmpty())
+        assertEquals(
+            listOf("The check of the connected desktop: not needed, a recent one is recorded"),
+            logged()
+        )
     }
 
     @Test(timeout = 20_000)

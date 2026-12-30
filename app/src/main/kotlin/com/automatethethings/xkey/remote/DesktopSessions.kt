@@ -46,7 +46,7 @@ class DesktopTransport(
  *   from one that is served again: the same connection can get a new [client]
  *   when another transport was served in between.
  */
-class DesktopPeerSession(val peerPublicKeyHex: String, val client: RemoteKeyClient, val connection: Any = client)
+class DesktopPeerSession(val peerPublicKeyHex: String, val client: RemoteKeyClient, val connection: Any)
 
 /**
  * The phone's outbound `remote.*` key clients and the desktop each one reaches.
