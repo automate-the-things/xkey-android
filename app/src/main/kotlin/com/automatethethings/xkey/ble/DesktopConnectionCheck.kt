@@ -100,9 +100,11 @@ internal class DesktopConnectionCheck(
      * end as a failed one does; only this coroutine's cancellation is passed on.
      */
     private suspend fun check(session: DesktopPeerSession, device: PairedDeviceData) {
+        var foundRecent = false
         val outcome = try {
-            when (checkNow(device) { recentCheck(session) ?: ask(session) }) {
-                is AttestationResult.Verified -> "verified"
+            when (checkNow(device) { recentCheck(session)?.also { foundRecent = true } ?: ask(session) }) {
+                is AttestationResult.Verified ->
+                    if (foundRecent) "not needed, a recent one is recorded" else "verified"
                 is AttestationResult.NotVerified -> "not verified"
                 is AttestationResult.Failure -> "not answered with a quote"
             }
