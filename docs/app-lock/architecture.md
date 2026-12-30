@@ -52,7 +52,8 @@ Work items, each a shipped [SPEC.md](../SPEC.md) row:
 - **Idle timeout:** default 5 minutes, range 1 to 60 minutes, set by the user
   in Settings. The enterprise policy can cap it (L4). A touch or a key press in
   the app, its dialogs and its drop-down lists starts it again, and so does
-  closing a popup menu; a paired-desktop request does not.
+  closing a popup menu; a paired-desktop request does not. A touch after the
+  timeout has passed locks the app and does not start the time again.
 - **Screen-off:** the app locks when the screen turns off (on by default; the
   user may turn it off unless the policy forces it on).
 - **On demand:** a Lock action in the main screen's app bar and a
@@ -78,8 +79,8 @@ settings in the DataStore `app_lock_settings`. A change applies at once.
 - In-memory secrets are wiped on lock: `LockWipeRegistry` runs every registered
   wipe each time the app goes from unlocked to locked. The OATH list stops
   computing codes and drops those it shows, the OATH credential detail screen
-  closes, dialogs shown through `SecureScreens` close, and the password vault
-  of each USB session locks. On the managed heap this is best-effort, as
+  closes, dialogs shown through `SecureScreens` and an open popup menu close,
+  and the password vault of each USB session locks. On the managed heap this is best-effort, as
   described in [protected-memory](../protected-memory/architecture.md).
 - Recents shows a blank screen for each screen that shows a secret:
   `SecureScreens.protect` (`ui/SecureScreens.kt`) sets `FLAG_SECURE` on the
