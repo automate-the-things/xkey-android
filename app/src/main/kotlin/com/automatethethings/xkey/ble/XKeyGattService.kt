@@ -1586,6 +1586,7 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
                 Log.e(TAG, "No single confirmed session with $publicKeyHex for device attestation")
                 return AttestationHelper.AttestationResult.Failure("No confirmed session with the desktop")
             }
+            check(session.peerPublicKeyHex == publicKeyHex)
             val check = suspend { checkDesktopOn(session) }
             // With no record to share a check under, the check says itself what is wrong.
             val device = (pairedDeviceRepository?.lookupDevice(publicKeyHex) as? DeviceLookup.Paired)?.device
