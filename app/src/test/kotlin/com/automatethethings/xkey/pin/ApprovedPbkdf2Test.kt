@@ -76,7 +76,7 @@ class ApprovedPbkdf2Test {
     // the next two were computed with Python's hashlib.pbkdf2_hmac and
     // go-xkms's version 2 parameters, not with go-xkms itself.
     @Test
-    fun `a version 2 key made by go-xkms is reproduced`() {
+    fun `a version 2 key computed with Python's hashlib is reproduced`() {
         val input = bytes("7061737377643136")
         assertArrayEquals(
             bytes("a69075c41efeb78a7a02ae8820bcd47710fd12fb88d7fb5732aa8ce6f77861e0"),
@@ -95,7 +95,7 @@ class ApprovedPbkdf2Test {
 
     /** Characters of two, three and four bytes in UTF-8. */
     @Test
-    fun `a passphrase that is not ASCII gives go-xkms's key`() {
+    fun `a passphrase that is not ASCII gives the key of Python's hashlib`() {
         assertArrayEquals(
             bytes("783183df5c8ee4381f2a7671254b913091056ba9ca01b348af3944f412557bf7"),
             version2Key(bytes("4772c3bcc39f652de282ac2df09f9880"))
