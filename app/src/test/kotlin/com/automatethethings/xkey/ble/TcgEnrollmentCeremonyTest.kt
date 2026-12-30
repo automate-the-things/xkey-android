@@ -367,6 +367,7 @@ class TcgEnrollmentCeremonyTest {
         }
         verify(exactly = 1) { enrolledRepo.recordRefusal(match { it.deviceId == DEVICE_KEY }) }
         // Without a trusted computing requirement the pairing itself stands.
+        verify(exactly = 0) { pairedRepo.removeDevice(any()) }
         verify(exactly = 0) { pairedRepo.removeDevice(any(), any()) }
     }
 
@@ -471,6 +472,7 @@ class TcgEnrollmentCeremonyTest {
 
         verify(exactly = 0) { enrolledRepo.removeDevice(any()) }
         verify(exactly = 0) { enrolledRepo.removeDevice(any(), any()) }
+        verify(exactly = 0) { pairedRepo.removeDevice(any()) }
         verify(exactly = 0) { pairedRepo.removeDevice(any(), any()) }
         verify(exactly = 0) {
             AuditLogger.logDeviceEnrollmentRefused(
