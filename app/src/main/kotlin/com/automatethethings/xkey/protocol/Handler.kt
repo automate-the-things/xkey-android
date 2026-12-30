@@ -82,13 +82,16 @@ import com.automatethethings.xkey.settings.BiometricSettingsData
 import com.automatethethings.xkey.settings.DeviceLookup
 import com.automatethethings.xkey.settings.TrustedComputingPolicy
 import com.automatethethings.xkey.settings.TrustedComputingSettingsData
+import com.automatethethings.xkey.settings.PairedDeviceData
 import com.automatethethings.xkey.settings.PairedDeviceRepository
 import com.automatethethings.xkey.storage.dao.KeySharingPolicyDao
 import com.automatethethings.xkey.storage.entity.SharingPolicyType
 import com.automatethethings.xkey.settings.UserVerificationPolicy
 import com.automatethethings.xkey.util.getStringOrNull
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
@@ -385,9 +388,11 @@ class RequestHandler private constructor(
          *   makes. TCP has no value of its own and keeps the default.
          * @param checkDesktop makes [AttestationHelper]'s later check of that
          *   peer on that same connection, for an operation its recorded check
-         *   does not cover; null when the transport cannot send the desktop a
-         *   request while one of its own is answered, and such an operation is
-         *   then refused
+         *   does not cover; null when the connection has no authenticated peer or
+         *   its transport was given nothing to check one with, and such an
+         *   operation is then refused. It is not called while another check of
+         *   that peer runs, whose result is then used, and it can outlive the
+         *   request: other operations may still wait for it
          */
         fun servedConnection(
             binding: SessionBindingProvider,
@@ -1751,7 +1756,9 @@ class RequestHandler private constructor(
      * With attestation required, a recorded check within the desktop's
      * accepted age is enough, unless the user chose a fresh check for every
      * operation. Otherwise the desktop is checked now, on the connection the
-     * request arrived on, and only a check that verifies is enough. A handler
+     * request arrived on, and only a check that verifies is enough. When a
+     * check of that desktop already runs, for an operation on any transport,
+     * this one waits for it instead ([checkDesktopOnce]). A handler
      * calls this once for each request, so one operation makes at most one
      * check. A connection that cannot make one is refused. The check waits for
      * the desktop off the caller's dispatcher, which can be the main one, and
@@ -1791,7 +1798,69 @@ class RequestHandler private constructor(
         if (!device.freshCheckForEveryOperation && device.hasCheckWithinAcceptedAge()) return true
 
         val checkDesktop = currentCoroutineContext()[CallerSession]?.checkDesktop ?: return false
-        return withContext(Dispatchers.IO) { checkDesktop() } is AttestationHelper.AttestationResult.Verified
+        return checkDesktopOnce(repo, device, checkDesktop) is AttestationHelper.AttestationResult.Verified
+    }
+
+    /** The desktop checks that run now, for every transport this handler serves. */
+    private val runningDesktopChecks = RunningDesktopChecks(CoroutineScope(SupervisorJob() + Dispatchers.IO))
+
+    /** Test seam: how many wait for the check of [publicKeyHex] that runs now. */
+    internal fun desktopCheckWaitersForTest(publicKeyHex: String): Int =
+        runningDesktopChecks.waitersForTest(publicKeyHex)
+
+    /**
+     * Checks [device], the desktop's current record, with [check], as an
+     * operation does: a check of that desktop that already runs, for an
+     * operation on any transport, is waited for and [check] is not called,
+     * and operations wait for [check] in turn. A desktop for which the user
+     * chose a fresh check at every operation shares none.
+     *
+     * @throws CancellationException when the caller is cancelled, or when
+     *   [check] ran for it and threw one
+     */
+    suspend fun checkDesktopNow(
+        device: PairedDeviceData,
+        check: suspend () -> AttestationHelper.AttestationResult
+    ): AttestationHelper.AttestationResult {
+        val repo = pairedDeviceRepository ?: return check()
+        // Those who share a check are not cancelled with it; the one it was made for is told.
+        var cancelled: CancellationException? = null
+        val result = checkDesktopOnce(repo, device) {
+            try {
+                check()
+            } catch (e: CancellationException) {
+                cancelled = e
+                throw e
+            }
+        }
+        cancelled?.let { throw it }
+        return result
+    }
+
+    /**
+     * What a check of [device] comes to: the one that runs, or else [check].
+     * [PairedDeviceData.freshCheckForEveryOperation] runs [check] itself and
+     * lets nobody join it. The result counts only for the pairing it was
+     * waited for in: a desktop removed or paired again meanwhile is not
+     * verified by it.
+     */
+    private suspend fun checkDesktopOnce(
+        repo: PairedDeviceRepository,
+        device: PairedDeviceData,
+        check: suspend () -> AttestationHelper.AttestationResult
+    ): AttestationHelper.AttestationResult {
+        val key = device.publicKeyHex
+        val pairing = repo.pairingGeneration(key)
+            ?: return AttestationHelper.AttestationResult.NotVerified(R.string.desktop_check_not_paired)
+        val result = if (device.freshCheckForEveryOperation) {
+            withContext(Dispatchers.IO) { check() }
+        } else {
+            runningDesktopChecks.joinOrRun(key, pairing, check)
+        }
+        if (result is AttestationHelper.AttestationResult.Verified && repo.pairingGeneration(key) != pairing) {
+            return AttestationHelper.AttestationResult.NotVerified(R.string.desktop_check_enrollment_changed)
+        }
+        return result
     }
 
     /** A request refused by [requireOnboarded]. */

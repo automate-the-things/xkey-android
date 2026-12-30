@@ -16,7 +16,9 @@ package com.automatethethings.xkey.tcp
 
 import android.content.Context
 import android.util.Log
+import com.automatethethings.xkey.ble.EnrollmentRequester
 import com.automatethethings.xkey.ble.NoiseSession
+import com.automatethethings.xkey.protocol.AttestationHelper
 import com.automatethethings.xkey.protocol.RequestHandler
 import com.automatethethings.xkey.remote.BidirectionalMessageRouter
 import com.automatethethings.xkey.remote.ConnectedDesktop
@@ -58,12 +60,15 @@ import java.util.concurrent.ConcurrentLinkedQueue
  * @param messageRouter Optional bidirectional message router for remote.* requests.
  * @param pairingCallback Optional callback for pairing confirmation UI.
  * @param pairedDeviceRepository Optional repository for paired device management.
+ * @param checkDesktop Checks a desktop at an operation that needs it, as
+ *   [StreamPairingSession] describes; null refuses such an operation.
  */
 class TcpHsmServer(
     requestHandler: RequestHandler,
     messageRouter: BidirectionalMessageRouter? = null,
     pairingCallback: com.automatethethings.xkey.ble.PairingConfirmationCallback? = null,
-    pairedDeviceRepository: com.automatethethings.xkey.settings.PairedDeviceRepository? = null
+    pairedDeviceRepository: com.automatethethings.xkey.settings.PairedDeviceRepository? = null,
+    checkDesktop: (suspend (String, EnrollmentRequester) -> AttestationHelper.AttestationResult)? = null,
 ) {
     companion object {
         private const val TAG = "TcpHsmServer"
@@ -78,6 +83,7 @@ class TcpHsmServer(
         pairingCallback = pairingCallback,
         pairedDeviceRepository = pairedDeviceRepository,
         transportLabel = "TCP",
+        checkDesktop = checkDesktop,
     )
 
     /** Test seam: the pairing session's handshake deadline. */

@@ -61,6 +61,7 @@ import com.automatethethings.xkey.password.PasswordVault
 import com.automatethethings.xkey.password.PasswordVaultException
 import com.automatethethings.xkey.usb.UsbHsmSettingsData
 import com.automatethethings.xkey.usb.UsbHsmSettingsRepository
+import com.automatethethings.xkey.settings.DeviceLookup
 import com.automatethethings.xkey.settings.PairedDeviceRepository
 import com.automatethethings.xkey.pin.PinManager
 import com.automatethethings.xkey.settings.PinSettingsRepository
@@ -1078,6 +1079,7 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
                         pairingCallback = newDevicePairingGate.guarding(this@XKeyGattService),
                         pairedDeviceRepository = pairedDeviceRepository,
                         storeMethods = storeMethods,
+                        checkDesktop = desktopCheck::checkDesktop,
                     )
                 }
             } ?: run {
@@ -1127,7 +1129,7 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
         val tcpRouter = BidirectionalMessageRouter(handler)
         tcpMessageRouter = tcpRouter
         tcpHsmServer = TcpHsmServer(
-            handler, tcpRouter, newDevicePairingGate.guarding(this), pairedDeviceRepository
+            handler, tcpRouter, newDevicePairingGate.guarding(this), pairedDeviceRepository, desktopCheck::checkDesktop
         ).also { server ->
             server.start(this)
             // A TCP desktop connecting or dropping changes the desktop session.
@@ -1550,13 +1552,16 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
 
     /**
      * Checks the connected desktop [publicKeyHex] over its own session, as
-     * [AttestationHelper.checkDesktop] describes. A desktop that is not
+     * [AttestationHelper.checkDesktop] describes. When a check of that desktop
+     * already runs for an operation, on any transport, this waits for it
+     * instead ([RequestHandler.checkDesktopNow]). A desktop that is not
      * connected is a [AttestationHelper.AttestationResult.Failure];
      * cancellation is passed on.
      */
     suspend fun requestDeviceAttestation(publicKeyHex: String): AttestationHelper.AttestationResult {
-        val connectedKey = requestHandler?.getConnectedDevicePublicKeyHex()
-        if (connectedKey != publicKeyHex) {
+        val handler = requestHandler
+        val connectedKey = handler?.getConnectedDevicePublicKeyHex()
+        if (handler == null || connectedKey != publicKeyHex) {
             Log.w(TAG, "Cannot attest device $publicKeyHex - not connected (connected: $connectedKey)")
             return AttestationHelper.AttestationResult.Failure("The desktop is not connected")
         }
@@ -1576,7 +1581,10 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
                     JSONObject()
                 }
             }
-            desktopCheck.checkDesktop(publicKeyHex, requester)
+            val check = suspend { desktopCheck.checkDesktop(publicKeyHex, requester) }
+            // With no record to share a check under, the check says itself what is wrong.
+            val device = (pairedDeviceRepository?.lookupDevice(publicKeyHex) as? DeviceLookup.Paired)?.device
+            if (device == null) check() else handler.checkDesktopNow(device, check)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

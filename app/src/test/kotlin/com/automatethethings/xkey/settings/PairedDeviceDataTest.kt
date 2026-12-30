@@ -182,6 +182,22 @@ class PairedDeviceDataTest {
     }
 
     @Test
+    fun `a check dated later than now does not count`() {
+        val now = 1_700_000_000_000L
+        val checkedNow = minimal().copy(lastAttestationTime = now)
+
+        assertTrue(checkedNow.hasCheckWithinAcceptedAge(now))
+        assertEquals(5 * 60_000L, checkedNow.acceptedAgeLeftMillis(now))
+        // One millisecond later, a day later, and as far as the record can say.
+        for (later in listOf(now + 1, now + 24 * 60 * 60_000L, Long.MAX_VALUE)) {
+            val device = checkedNow.copy(lastAttestationTime = later)
+            assertFalse(device.hasCheckWithinAcceptedAge(now))
+            assertEquals(-1L, device.acceptedAgeLeftMillis(now))
+            assertFalse(device.copy(freshCheckForEveryOperation = true).hasCheckWithinAcceptedAge(now))
+        }
+    }
+
+    @Test
     fun `the accepted age is the stored number of minutes, also with the fresh choice`() {
         val checkedAt = 1_700_000_000_000L
         val device = minimal().copy(lastAttestationTime = checkedAt, attestationGracePeriodMinutes = 60)

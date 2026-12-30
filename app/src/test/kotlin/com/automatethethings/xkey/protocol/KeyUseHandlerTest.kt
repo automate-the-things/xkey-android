@@ -49,20 +49,26 @@ import com.automatethethings.xkey.testing.ReleaseMocks
 import com.automatethethings.xkey.testing.unlockAppLockForTest
 import java.security.KeyStore
 import java.util.Base64
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import javax.crypto.Cipher
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
 import kotlin.coroutines.ContinuationInterceptor
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.yield
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
@@ -755,6 +761,184 @@ class KeyUseHandlerTest {
         }
     }
 
+    @Test
+    fun `a check dated later than now does not count`() = runTest {
+        storedDesktop(checkedMinutesAgo = -2)
+        allRequests().forEach { (method, params) ->
+            assertCleanError(method, ErrorCodes.DEVICE_ATTESTATION_REQUIRED, servedBy(PEER_STORED) { call(method, params) })
+        }
+        assertNoKeyOperation()
+
+        // It needs a check of its own, like one that is too old.
+        var checks = 0
+        result(
+            askOn("test:first") {
+                checks++
+                AttestationHelper.AttestationResult.Verified(1L)
+            }
+        )
+        assertEquals(1, checks)
+    }
+
+    @Test
+    fun `operations that wait together share one check`() = runTest {
+        storedDesktop(checkedMinutesAgo = 6)
+        val first = HeldCheck()
+        val joined = HeldCheck()
+
+        val operations = listOf(
+            async { askOn("ble", first::run) },
+            async { until { first.runs == 1 }; askOn("tcp", joined::run) },
+            async { until { first.runs == 1 }; askOn("usb", joined::run) }
+        )
+        val button = async { until { first.runs == 1 }; checkAgain(joined) }
+        until { handler.desktopCheckWaitersForTest(PEER_STORED) == 4 }
+        first.outcome.complete(AttestationHelper.AttestationResult.Verified(1L))
+
+        operations.awaitAll().forEach { result(it) }
+        assertEquals(AttestationHelper.AttestationResult.Verified(1L), button.await())
+        assertEquals("the check that ran", 1, first.runs)
+        assertEquals("the checks of those that waited for it", 0, joined.runs)
+
+        // The check that ended is not used again.
+        joined.outcome.complete(AttestationHelper.AttestationResult.NotVerified(1))
+        assertCleanError("after it", ErrorCodes.DEVICE_ATTESTATION_REQUIRED, askOn("tcp", joined::run))
+        assertEquals(1, joined.runs)
+    }
+
+    @Test
+    fun `operations that wait together are all refused when their check does not verify`() = runTest {
+        storedDesktop(checkedMinutesAgo = 6)
+        val check = HeldCheck()
+
+        val operations = List(2) { async { askOn("test:$it", check::run) } }
+        until { handler.desktopCheckWaitersForTest(PEER_STORED) == 2 }
+        check.outcome.complete(AttestationHelper.AttestationResult.NotVerified(1))
+
+        operations.awaitAll().forEach { assertCleanError("both", ErrorCodes.DEVICE_ATTESTATION_REQUIRED, it) }
+        assertEquals(1, check.runs)
+        assertNoKeyOperation()
+    }
+
+    @Test
+    fun `an operation that needs its own check joins none and lets none join`() = runTest {
+        val store = storedDesktop(checkedMinutesAgo = 6)
+        val shared = HeldCheck()
+        val sharing = async { askOn("ble", shared::run) }
+        until { shared.runs == 1 }
+
+        store.setRequirements(freshCheck = true)
+        val own = listOf(HeldCheck(), HeldCheck())
+        val owning = own.map { check -> async { askOn("tcp", check::run) } }
+        until { own.all { it.runs == 1 } }
+        assertEquals("only the first waits for the shared check", 1, handler.desktopCheckWaitersForTest(PEER_STORED))
+        shared.outcome.complete(AttestationHelper.AttestationResult.Verified(1L))
+        result(sharing.await())
+
+        // Their checks still run: an operation that may share finds none to join.
+        store.setRequirements(freshCheck = false)
+        val later = HeldCheck().apply { outcome.complete(AttestationHelper.AttestationResult.Verified(1L)) }
+        result(askOn("usb", later::run))
+        assertEquals(1, later.runs)
+
+        // Each of the two gets what its own check came to.
+        own[0].outcome.complete(AttestationHelper.AttestationResult.NotVerified(1))
+        assertCleanError("refused by its own check", ErrorCodes.DEVICE_ATTESTATION_REQUIRED, owning[0].await())
+        own[1].outcome.complete(AttestationHelper.AttestationResult.Verified(1L))
+        result(owning[1].await())
+    }
+
+    @Test
+    fun `a desktop removed or paired again while its check runs is not served on it`() = runTest {
+        val changes = mapOf<String, (PairedDeviceRepository) -> Unit>(
+            "removed" to { it.removeDevice(PEER_STORED) },
+            "paired again" to {
+                it.removeDevice(PEER_STORED)
+                it.addDevice(publicKeyHex = PEER_STORED, deviceName = "Desktop C")
+                it.setRequirements()
+            }
+        )
+        listOf(false, true).forEach { fresh ->
+            changes.forEach { (what, change) ->
+                val store = storedDesktop(checkedMinutesAgo = 6)
+                store.setRequirements(freshCheck = fresh)
+                val check = HeldCheck()
+                val operation = async { askOn("ble", check::run) }
+                until { check.runs == 1 }
+
+                change(store)
+                check.outcome.complete(AttestationHelper.AttestationResult.Verified(1L))
+
+                assertCleanError("$what, fresh $fresh", ErrorCodes.DEVICE_ATTESTATION_REQUIRED, operation.await())
+            }
+        }
+        assertNoKeyOperation()
+    }
+
+    @Test
+    fun `the check again button makes its own check of a desktop that needs one for each operation`() = runTest {
+        val store = storedDesktop(checkedMinutesAgo = 6)
+        store.setRequirements(freshCheck = true)
+        val operationCheck = HeldCheck()
+        val operation = async { askOn("tcp", operationCheck::run) }
+        until { operationCheck.runs == 1 }
+
+        val buttonCheck = HeldCheck().apply { outcome.complete(AttestationHelper.AttestationResult.NotVerified(2)) }
+        assertEquals(AttestationHelper.AttestationResult.NotVerified(2), checkAgain(buttonCheck))
+        assertEquals(1, buttonCheck.runs)
+
+        operationCheck.outcome.complete(AttestationHelper.AttestationResult.Verified(1L))
+        result(operation.await())
+    }
+
+    @Test
+    fun `a cancelled check is passed on to the button it was made for and refuses the operation that joined`() = runTest {
+        storedDesktop(checkedMinutesAgo = 6)
+        val check = HeldCheck()
+        val button = async { runCatching { checkAgain(check) } }
+        until { check.runs == 1 }
+        val joined = HeldCheck()
+        val operation = async { askOn("usb", joined::run) }
+        until { handler.desktopCheckWaitersForTest(PEER_STORED) == 2 }
+
+        check.outcome.completeExceptionally(CancellationException("the screen was left"))
+
+        assertTrue(button.await().exceptionOrNull() is CancellationException)
+        assertCleanError("the operation", ErrorCodes.DEVICE_ATTESTATION_REQUIRED, operation.await())
+        assertEquals(0, joined.runs)
+        assertNoKeyOperation()
+    }
+
+    /** What the button that checks the desktop again gets, with [check] for its own. */
+    private suspend fun checkAgain(check: HeldCheck): AttestationHelper.AttestationResult =
+        handler.checkDesktopNow((pairedDevices.lookupDevice(PEER_STORED) as DeviceLookup.Paired).device, check::run)
+
+    /** A check that counts its runs and ends when the test completes [outcome]. */
+    private class HeldCheck {
+        val outcome = CompletableDeferred<AttestationHelper.AttestationResult>()
+        private val started = AtomicInteger()
+        val runs: Int get() = started.get()
+
+        suspend fun run(): AttestationHelper.AttestationResult {
+            started.incrementAndGet()
+            return outcome.await()
+        }
+    }
+
+    /** Lets the others run until [condition] holds; the test's own time limit ends one that never does. */
+    private suspend fun until(condition: () -> Boolean) {
+        while (!condition()) yield()
+    }
+
+    /** One local.getPublicKey of [PEER_STORED] on [connection], which can make [check]. Safe to run beside another. */
+    private suspend fun askOn(
+        connection: String,
+        check: suspend () -> AttestationHelper.AttestationResult
+    ): JSONObject =
+        withContext(RequestHandler.servedConnection(binding, PEER_STORED, connection, checkDesktop = check)) {
+            rawCall(MethodNames.LOCAL_GET_PUBLIC_KEY, GET_PUBLIC_KEY_PARAMS)
+        }
+
     /** Pairs [PEER_STORED] in a real store, checked so long ago, with both requirements on and 5 minutes accepted. */
     private fun storedDesktop(checkedMinutesAgo: Int): PairedDeviceRepository {
         mockkStatic(android.util.Base64::class)
@@ -766,6 +950,7 @@ class KeyUseHandlerTest {
         val checkedAt = System.currentTimeMillis() - checkedMinutesAgo * 60_000L
         assertTrue(store.updateDeviceAttestation(PEER_STORED, store.pairingGeneration(PEER_STORED)!!, checkedAt))
         every { pairedDevices.lookupDevice(PEER_STORED) } answers { store.lookupDevice(PEER_STORED) }
+        every { pairedDevices.pairingGeneration(PEER_STORED) } answers { store.pairingGeneration(PEER_STORED) }
         return store
     }
 

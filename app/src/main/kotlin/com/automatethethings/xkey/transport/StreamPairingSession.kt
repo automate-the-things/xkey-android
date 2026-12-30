@@ -18,12 +18,15 @@ import android.util.Log
 import com.automatethethings.xkey.applock.AppLockState
 import com.automatethethings.xkey.audit.AuditLogger
 import com.automatethethings.xkey.lock.appSealed
+import com.automatethethings.xkey.ble.EnrollmentRequester
 import com.automatethethings.xkey.ble.NoiseSession
 import com.automatethethings.xkey.ble.PairingConfirmationCallback
 import com.automatethethings.xkey.ble.copyOf
 import com.automatethethings.xkey.ble.sessionBinding
 import com.automatethethings.xkey.protocol.AttestTranscript
+import com.automatethethings.xkey.protocol.AttestationHelper
 import com.automatethethings.xkey.protocol.ErrorCodes
+import com.automatethethings.xkey.protocol.MalformedResultException
 import com.automatethethings.xkey.protocol.MethodNames
 import com.automatethethings.xkey.protocol.PairingConfirmParams
 import com.automatethethings.xkey.protocol.PairingConfirmResult
@@ -38,8 +41,10 @@ import com.automatethethings.xkey.protocol.SessionBindingProvider
 import com.automatethethings.xkey.protocol.readGeneration
 import com.automatethethings.xkey.remote.BidirectionalMessageRouter
 import com.automatethethings.xkey.remote.ConfirmedConnection
+import com.automatethethings.xkey.remote.ConnectedDesktop
 import com.automatethethings.xkey.remote.ConnectionChangedException
 import com.automatethethings.xkey.remote.ConnectionSenders
+import com.automatethethings.xkey.remote.RemoteKeyClient
 import com.automatethethings.xkey.remote.SessionSender
 import com.automatethethings.xkey.remote.SharePermissionLedger
 import com.automatethethings.xkey.remote.SharePermissionRevokedException
@@ -104,6 +109,10 @@ import kotlin.coroutines.EmptyCoroutineContext
  *
  * @param keySource the origin stored with a key a request on this transport
  *   makes. No value is defined for TCP, which keeps the default.
+ * @param checkDesktop checks the desktop with the key given, asking it with
+ *   the requester given, which asks over the connection the operation came on
+ *   and no other. With null here, or with no [messageRouter] to bring the
+ *   answer, an operation that needs a check now is refused.
  */
 class StreamPairingSession(
     private val requestHandler: RequestHandler,
@@ -113,6 +122,7 @@ class StreamPairingSession(
     private val transportLabel: String,
     private val transportMethods: List<TransportMethods> = emptyList(),
     private val keySource: String = RequestHandler.KEY_SOURCE_REMOTE_BLE,
+    private val checkDesktop: (suspend (String, EnrollmentRequester) -> AttestationHelper.AttestationResult)? = null,
 ) {
 
     companion object {
@@ -183,6 +193,9 @@ class StreamPairingSession(
          * follows has no timeout of its own and is not bounded by this.
          */
         const val CONFIRM_TIMEOUT_MS = 60_000L
+
+        /** How long a desktop has to answer the request a check at an operation sends it. */
+        private const val CHECK_REQUEST_TIMEOUT_MS = 30_000L
     }
 
     /** Test seam: the handshake deadline, [HANDSHAKE_TIMEOUT_MS] outside tests. */
@@ -190,6 +203,9 @@ class StreamPairingSession(
 
     /** Test seam: the confirm deadline, [CONFIRM_TIMEOUT_MS] outside tests. */
     @Volatile internal var confirmTimeoutMs: Long = CONFIRM_TIMEOUT_MS
+
+    /** Test seam: the wait for a check's answer, [CHECK_REQUEST_TIMEOUT_MS] outside tests. */
+    @Volatile internal var checkRequestTimeoutMs: Long = CHECK_REQUEST_TIMEOUT_MS
 
     /** What [transportMethods] add to each request routed to the shared handler. */
     private val routingContext: CoroutineContext =
@@ -994,10 +1010,48 @@ class StreamPairingSession(
             connection.peerKeyHex,
             connection.id,
             keySource,
+            checkDesktop = desktopCheck(connection),
         )
         return withContext(routingContext + caller) {
             if (router != null) router.processMessage(plaintext)
             else requestHandler.handleRawRequest(plaintext)
+        }
+    }
+
+    /**
+     * The check of [connection]'s authenticated peer for an operation that
+     * came on it, asked over that connection, or null when it cannot make one.
+     */
+    private fun desktopCheck(connection: Connection): (suspend () -> AttestationHelper.AttestationResult)? {
+        val check = checkDesktop ?: return null
+        val router = messageRouter ?: return null
+        val peerKeyHex = connection.peerKeyHex ?: return null
+        val requester = EnrollmentRequester { method, params ->
+            try {
+                requestOn(connection, ConnectedDesktop(peerKeyHex, newBoundSender(connection), router), method, params)
+            } catch (_: MalformedResultException) {
+                // An answer with nothing in it: the check says what is missing.
+                JSONObject()
+            }
+        }
+        return { check(peerKeyHex, requester) }
+    }
+
+    /**
+     * Sends [desktop], the peer of [connection], one request and returns its
+     * result. The wait ends with [connection], whoever waits: an operation on
+     * another transport can share the check this belongs to.
+     */
+    private suspend fun requestOn(
+        connection: Connection,
+        desktop: ConnectedDesktop,
+        method: String,
+        params: JSONObject,
+    ): JSONObject = coroutineScope {
+        val answer = async { RemoteKeyClient(desktop, checkRequestTimeoutMs).requestResult(method, params) }
+        select {
+            answer.onAwait { it }
+            connection.over.onAwait { throw IOException("Connection has ended") }
         }
     }
 
