@@ -1060,8 +1060,17 @@ class PivActivity : AppCompatActivity() {
     internal var generateJob: Job? = null
         private set
 
+    /** The most recent key generation of each slot. Main thread only. */
+    private val slotGenerations = mutableMapOf<PivSlot, Job>()
+
+    /**
+     * Makes a key in [slot]. A second start for a slot starts nothing while one
+     * runs, because it would replace the new key; other slots are not held back.
+     * A cancelled generation counts as running until it has ended.
+     */
     private fun generateKey(slot: PivSlot, algorithm: PivAlgorithm, backing: PqcBacking = PqcBacking.SOFTWARE) {
-        generateJob = lifecycleScope.launch {
+        if (slotGenerations[slot]?.isCompleted == false) return
+        val job = lifecycleScope.launch {
             try {
                 // The enterprise policy decides before the slot is touched; slot
                 // keys are TEE keys, so a StrongBox requirement refuses them.
@@ -1086,6 +1095,8 @@ class PivActivity : AppCompatActivity() {
                 Snackbar.make(rootLayout, R.string.piv_generate_incomplete, Snackbar.LENGTH_LONG).show()
             }
         }
+        slotGenerations[slot] = job
+        generateJob = job
     }
 
     private fun navigateToDetail(slot: PivSlot) {

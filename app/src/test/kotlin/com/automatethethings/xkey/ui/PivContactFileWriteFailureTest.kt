@@ -39,6 +39,7 @@ import com.automatethethings.xkey.storage.KeyPolicyStore
 import com.automatethethings.xkey.storage.dao.ContactDao
 import com.automatethethings.xkey.storage.dao.KeyDao
 import com.automatethethings.xkey.storage.entity.KeyEntity
+import com.automatethethings.xkey.testing.MainLooperWait
 import com.automatethethings.xkey.testing.ReleaseMocks
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.floatingactionbutton.ExtendedFloatingActionButton
@@ -47,12 +48,14 @@ import io.mockk.every
 import io.mockk.mockkConstructor
 import io.mockk.mockkObject
 import io.mockk.verify
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -68,6 +71,9 @@ import java.io.ByteArrayOutputStream
 import java.io.OutputStream
 import java.security.KeyPairGenerator
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 /** The PIV, contact and file screens when the database write of an action fails. */
 @RunWith(RobolectricTestRunner::class)
@@ -189,6 +195,111 @@ class PivContactFileWriteFailureTest : WriteFailureTestBase() {
 
         assertEquals("one key, not made on the main thread", listOf(false), onMain.toList())
         assertNotNull("the key is listed", row(emptySlot))
+    }
+
+    /** Counts the key pairs made; the first one is held until [release]. */
+    private class HeldGeneration {
+        private val gate = CountDownLatch(1)
+        private val calls = AtomicInteger()
+
+        val started: Int get() = calls.get()
+
+        fun onGenerate() {
+            if (calls.incrementAndGet() == 1) {
+                check(gate.await(2 * MainLooperWait.DEADLINE_MS, TimeUnit.MILLISECONDS)) { "never released" }
+            }
+        }
+
+        fun release() = gate.countDown()
+    }
+
+    private fun start(controller: ActivityController<PivActivity>, slot: PivSlot, algorithm: PivAlgorithm): Job {
+        call(controller.get(), "generateKey", slot, algorithm, PqcBacking.SOFTWARE)
+        return controller.get().generateJob!!
+    }
+
+    /** Starts an ES256 key in [emptySlot] and runs [block] with its job while that key is being made. */
+    private fun whileHeld(block: (ActivityController<PivActivity>, HeldGeneration, Job) -> Unit) {
+        val held = HeldGeneration()
+        val controller = openPiv(EffectivePolicy.None, held::onGenerate)
+        try {
+            val first = start(controller, emptySlot, PivAlgorithm.ES256)
+            await("the first key is being made") { held.started == 1 }
+            block(controller, held, first)
+        } finally {
+            held.release()
+        }
+    }
+
+    @Test
+    fun `a second start for a slot makes no key while the first one runs`() = whileHeld { controller, held, _ ->
+        start(controller, emptySlot, PivAlgorithm.ES384)
+        held.release()
+        // Without the check this is the second generation, so both have ended.
+        await("the generation ends") { controller.get().generateJob!!.isCompleted }
+
+        assertEquals("one key is made", 1, held.started)
+        assertEquals("one row is written", 1, callsOf("upsertSlot"))
+        assertEquals("the first key is kept", PivAlgorithm.ES256.name, row(emptySlot)?.algorithm)
+    }
+
+    @Test
+    fun `a key for another slot is made while the first slot's is held`() = whileHeld { controller, held, first ->
+        val other = start(controller, slot, PivAlgorithm.ES384)
+        await("the other slot's generation ends") { other.isCompleted }
+
+        assertFalse("the first one still runs", first.isCompleted)
+        assertEquals("the other slot has its key", PivAlgorithm.ES384.name, row(slot)?.algorithm)
+        assertNull("the first slot has none yet", row(emptySlot))
+
+        held.release()
+        await("the first generation ends") { first.isCompleted }
+        assertEquals("the first slot has its key", PivAlgorithm.ES256.name, row(emptySlot)?.algorithm)
+    }
+
+    /** A start after the first generation has ended makes a second key, ES384. */
+    private fun assertStartsAgain(controller: ActivityController<PivActivity>, keysMade: () -> Int) {
+        assertEquals("one key was made before", 1, keysMade())
+        val again = start(controller, emptySlot, PivAlgorithm.ES384)
+        await("the new generation ends") { again.isCompleted }
+        assertEquals("a new key is made", 2, keysMade())
+        assertEquals("the new key is listed", PivAlgorithm.ES384.name, row(emptySlot)?.algorithm)
+    }
+
+    @Test
+    fun `a slot takes a new key after a generation that succeeded`() {
+        val made = AtomicInteger()
+        val controller = openPiv(EffectivePolicy.None) { made.incrementAndGet() }
+
+        generate(controller)
+        assertEquals("the first key is listed", PivAlgorithm.ES256.name, row(emptySlot)?.algorithm)
+
+        assertStartsAgain(controller, made::get)
+    }
+
+    @Test
+    fun `a slot takes a new key after a generation that failed`() {
+        val made = AtomicInteger()
+        val controller = openPiv(EffectivePolicy.None) { made.incrementAndGet() }
+        failingWrites = setOf("upsertSlot#1")
+
+        generate(controller)
+        assertNull("the first key is not listed", row(emptySlot))
+
+        assertStartsAgain(controller, made::get)
+    }
+
+    @Test
+    fun `a slot takes a new key once a cancelled generation has ended`() = whileHeld { controller, held, first ->
+        first.cancel()
+        start(controller, emptySlot, PivAlgorithm.ES384)
+        assertSame("nothing starts before it has ended", first, controller.get().generateJob)
+
+        held.release()
+        await("the cancelled generation ends") { first.isCompleted }
+        assertTrue("it was cancelled", first.isCancelled)
+
+        assertStartsAgain(controller) { held.started }
     }
 
     // --- Contacts ---
