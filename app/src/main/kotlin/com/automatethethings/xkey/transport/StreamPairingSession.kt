@@ -860,7 +860,7 @@ class StreamPairingSession(
         return ProtocolResponse.error(
             RpcId.read(requestText) ?: RpcId.NULL,
             ErrorCodes.INTERNAL_ERROR,
-            "Response of ${reply.size} bytes does not fit one frame",
+            "Response does not fit one frame",
             generation = readGeneration(requestText)
         ).toJson()
     }
