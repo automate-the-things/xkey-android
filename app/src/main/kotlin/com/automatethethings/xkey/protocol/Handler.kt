@@ -1758,8 +1758,9 @@ class RequestHandler private constructor(
      * operation. Otherwise the desktop is checked now, on the connection the
      * request arrived on, and only a check that verifies is enough. When a
      * check of that desktop already runs, for an operation on any transport,
-     * this one waits for it instead ([checkDesktopOnce]). A handler
-     * calls this once for each request, so one operation makes at most one
+     * this one waits for it instead ([checkDesktopOnce]). A check that ended
+     * after the record was first read is recorded by then, and serves the
+     * operation without another one. A handler calls this once for each request, so one operation makes at most one
      * check. A connection that cannot make one is refused. The check waits for
      * the desktop off the caller's dispatcher, which can be the main one, and
      * a request cancelled meanwhile goes no further.
@@ -1798,7 +1799,15 @@ class RequestHandler private constructor(
         if (!device.freshCheckForEveryOperation && device.hasCheckWithinAcceptedAge()) return true
 
         val checkDesktop = currentCoroutineContext()[CallerSession]?.checkDesktop ?: return false
-        return checkDesktopOnce(repo, device, checkDesktop) is AttestationHelper.AttestationResult.Verified
+        return checkDesktopOnce(repo, device) {
+            // Runs once this check is the registered one: a check that ended before has stored its result.
+            val now = (repo.lookupDevice(publicKeyHex) as? DeviceLookup.Paired)?.device
+            val endedMeanwhile = now?.lastAttestationTime?.takeIf {
+                !device.freshCheckForEveryOperation && !now.freshCheckForEveryOperation &&
+                    it != device.lastAttestationTime && now.hasCheckWithinAcceptedAge()
+            }
+            endedMeanwhile?.let { AttestationHelper.AttestationResult.Verified(it) } ?: checkDesktop()
+        } is AttestationHelper.AttestationResult.Verified
     }
 
     /** The desktop checks that run now, for every transport this handler serves. */
