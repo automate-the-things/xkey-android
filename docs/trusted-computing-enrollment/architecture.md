@@ -84,14 +84,20 @@ Otherwise it logs and returns: nothing is asked, refused or recorded, unless
 the policy below requires onboarding, in which case the desktop is refused.
 
 The authority can change while the ceremony runs. So the ceremony reads the
-settings again at two points and asks whether an xkms server is configured
-(`xkmsServerConfigured`): before it issues the first certificate (step 6) and
-before it records the desktop (step 7). If one is configured, the ceremony ends
-with `XkmsServerConfiguredException`: neither the enrollment list nor the paired
-record gets an entry, and at the first point nothing has been issued. Settings
-that cannot be read end the ceremony too. Each of these is a failure of the ceremony: when the
-policy below requires onboarding, the desktop is refused, with a reason that
-names the configured server, and unpaired.
+settings again at three points and asks whether an xkms server is configured
+(`xkmsServerConfigured`): before it issues the first certificate (step 6),
+before it sends the two certificates to the desktop and before it records the
+desktop (both step 7). If one is configured, the ceremony ends with
+`XkmsServerConfiguredException`: neither the enrollment list nor the paired
+record gets an entry. At the first point nothing has been issued; at the second
+the certificates are issued but not sent. Settings that cannot be read end the
+ceremony too. Each of these is a failure of the ceremony: when the policy below
+requires onboarding, the desktop is refused, with a reason that names the
+configured server, and unpaired.
+
+A failure acts only on the pairing the ceremony ran in. When the desktop was
+unpaired and paired again in the meantime, the later pairing keeps its record
+and gets no refusal; a refusal is then only written to the audit log.
 
 ## Policy
 
@@ -126,7 +132,7 @@ names the enrollee, so the requests are `remote.*`: the desktop is enrolled.
 | 4 | Quote: a fresh 32-byte random nonce, PCRs 0 to 7, in the PCR bank of the IAK's name algorithm. The quote must echo the nonce, carry every requested PCR, name the IAK as its signer and verify under the IAK (`TpmQuoteVerifier`; see [The signer's name](#the-signers-name)). | `remote.getAttestationQuote` |
 | 5 | The IDevID must be certified by the IAK: the certify structure in the CSR is checked with `TpmCertifyVerifier`. It must name the IAK as its signer, as in step 4, and the IDevID as the certified object. | none |
 | 6 | If no xkms server is configured by now (see [The settings gate](#the-settings-gate)) and the desktop is still paired on its session, issue the IAK certificate and the IDevID certificate with the IDevID profile. | none |
-| 7 | Hand both certificates and the CA bundle back. Then, if there is still no xkms server configured and the desktop is still paired, record it with `enroll` (EK fingerprint and certificate, both issued certificates, the IAK's public area, the number of the pairing the ceremony ran in, the quote, its signature and PCR values) and update the paired device with `updateDeviceIDevID`: its IDevID certificate and, in the same write, the check of the quote (see [The recorded check](#the-recorded-check)). | `remote.storeEnrollmentCerts` |
+| 7 | If there is still no xkms server configured, hand both certificates and the CA bundle back. Then, if there is still no xkms server configured and the desktop is still paired, record it with `enroll` (EK fingerprint and certificate, both issued certificates, the IAK's public area, the number of the pairing the ceremony ran in, the quote, its signature and PCR values) and update the paired device with `updateDeviceIDevID`: its IDevID certificate and, in the same write, the check of the quote (see [The recorded check](#the-recorded-check)). | `remote.storeEnrollmentCerts` |
 
 Activation (step 3) is what gives the EK certificate meaning: everything else
 in the package is public. The quote (step 4) shows the IAK signs this TPM's
@@ -478,9 +484,10 @@ Unit tests (JVM, `app/src/test`), run in CI:
   at least one refusal of every case except `UntrustedEndorsement` (see
   `ble.GattServerEndorsementVerifierTest`), desktop error answers and missing
   replies, the step 7 cases, unpairing during the ceremony, an xkms server
-  configured before issuing and between issuing and recording, settings that
-  cannot be read, a failed ceremony with onboarding required, and an enrolled record, a refusal or an
-  unpairing that cannot be written.
+  configured before issuing, before sending and before recording, settings that
+  cannot be read, a failed ceremony with onboarding required, a failure after
+  the desktop was unpaired or paired again, and an enrolled record, a refusal
+  or an unpairing that cannot be written.
 - `settings.TrustedComputingPolicyTest`: what each policy setting refuses and
   allows, and that trusted computing off ignores them.
 - `ble.NewDevicePairingGateTest`: `trustNewDevices` before the pairing prompt.

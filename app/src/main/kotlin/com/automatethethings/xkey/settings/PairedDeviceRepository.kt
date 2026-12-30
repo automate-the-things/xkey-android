@@ -400,7 +400,25 @@ class PairedDeviceRepository internal constructor(private val prefs: SharedPrefe
      * They are told after the record is gone and outside the store's lock.
      */
     fun removeDevice(publicKeyHex: String) {
+        removeUnless(publicKeyHex) { false }
+    }
+
+    /**
+     * [removeDevice] for the pairing generation [pairing], read by
+     * [pairingGeneration]. When the key is now paired under another one,
+     * nothing is removed, no listener is told and the answer is false: what
+     * ended the earlier pairing says nothing about the later one. Otherwise
+     * true, also when the key is not paired.
+     */
+    fun removeDevice(publicKeyHex: String, pairing: Long): Boolean = removeUnless(publicKeyHex) {
+        val current = currentPairing(publicKeyHex)
+        current != null && current != pairing
+    }
+
+    /** The removal of [removeDevice], unless [keep], asked under [storeLock], answers true. */
+    private fun removeUnless(publicKeyHex: String, keep: () -> Boolean): Boolean {
         synchronized(storeLock) {
+            if (keep()) return false
             val devices = storedDevices().toMutableList()
             val deviceToRemove = devices.find { it.publicKeyHex == publicKeyHex }
             devices.removeAll { it.publicKeyHex == publicKeyHex }
@@ -415,6 +433,7 @@ class PairedDeviceRepository internal constructor(private val prefs: SharedPrefe
             }
         }
         notifyRemoved(listOf(publicKeyHex))
+        return true
     }
 
     /**
