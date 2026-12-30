@@ -168,14 +168,11 @@ class StreamPairingSession(
         /** How long the frames read before the end of a stream have to be delivered. */
         private const val DRAIN_TIMEOUT_MS = 5_000L
 
-        /** The Noise AEAD tag each encrypted frame carries after its plaintext. */
-        private const val NOISE_TAG_SIZE = 16
-
         /**
          * The largest plaintext one frame carries: the 65535-byte frame less
          * the Noise tag. A reply over it is answered with an error instead.
          */
-        const val MAX_PLAINTEXT_SIZE = StreamMessageFraming.MAX_MESSAGE_SIZE - NOISE_TAG_SIZE
+        const val MAX_PLAINTEXT_SIZE = StreamMessageFraming.MAX_MESSAGE_SIZE - NoiseSession.TAG_SIZE
 
         /**
          * How long a peer has, from the start of [serve], to finish the

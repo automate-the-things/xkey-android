@@ -14,6 +14,7 @@
  */
 package com.automatethethings.xkey.usb
 
+import com.automatethethings.xkey.ble.NoiseSession
 import com.automatethethings.xkey.protocol.Response
 import com.automatethethings.xkey.protocol.RpcId
 import com.automatethethings.xkey.transport.StreamMessageFraming
@@ -30,11 +31,8 @@ import org.json.JSONObject
  */
 internal object FrameBudget {
 
-    /**
-     * The Poly1305 tag Noise `ChaChaPoly` appends to every transport message
-     * (the same size as `NoiseSession.TAG_SIZE` in the BLE package).
-     */
-    const val NOISE_TAG_SIZE = 16
+    /** The Poly1305 tag Noise `ChaChaPoly` appends to every transport message. */
+    const val NOISE_TAG_SIZE = NoiseSession.TAG_SIZE
 
     /**
      * What the JSON-RPC envelope adds around a result,
