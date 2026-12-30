@@ -32,7 +32,10 @@ import com.automatethethings.xkey.crypto.UserKeyKind
 import com.automatethethings.xkey.enterprise.withNoEnterprisePolicy
 import com.automatethethings.xkey.pin.PinManager
 import com.automatethethings.xkey.piv.FakePivKeystore
+import com.automatethethings.xkey.piv.PivCertificateKeyMismatchException
+import com.automatethethings.xkey.piv.PivCertificateNotParseableException
 import com.automatethethings.xkey.piv.PivKeyManager
+import com.automatethethings.xkey.piv.PivSlot
 import com.automatethethings.xkey.piv.PivSlotDao
 import com.automatethethings.xkey.piv.PivTestCertificates
 import com.automatethethings.xkey.piv.testPivKeyManager
@@ -555,6 +558,31 @@ class HandlerErrorTextTest {
         val answer = importCertificate()
 
         assertFixedAnswer(ErrorCodes.INVALID_PARAMS, "Not an X.509 certificate", answer)
+        assertTrue(
+            "the exception was not logged: $loggedTexts",
+            loggedCauses.any { it is PivCertificateNotParseableException }
+        )
+    }
+
+    /** [PivKeyManager] logs this refusal itself, so the handler does not log it again. */
+    @Test
+    fun `pivImportCert of another key's certificate says so and is not logged twice`() = runTest {
+        val piv = mockk<PivKeyManager>()
+        coEvery { piv.importCertificate(any(), any()) } throws
+            PivCertificateKeyMismatchException(PivSlot.AUTHENTICATION)
+        handler = handler(pivKeyManager = piv)
+
+        val answer = importCertificate()
+
+        assertFixedAnswer(
+            ErrorCodes.INVALID_PARAMS,
+            "Certificate public key does not match the key in PIV slot 9A (${PivSlot.AUTHENTICATION.label})",
+            answer
+        )
+        assertFalse(
+            "the refusal was logged by the handler too: $loggedTexts",
+            loggedCauses.any { it is PivCertificateKeyMismatchException }
+        )
     }
 
     @Test

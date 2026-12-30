@@ -7157,6 +7157,11 @@ class RequestHandler private constructor(
             pkm.importCertificate(slot, certDer)
             Response.success(request.id, JSONObject().apply { put("success", true) })
         } catch (e: com.automatethethings.xkey.piv.PivCertificateRejectedException) {
+            // The parser's own exception is its cause and is recorded nowhere
+            // else. PivKeyManager logs a certificate for another key itself.
+            if (e is com.automatethethings.xkey.piv.PivCertificateNotParseableException) {
+                Log.w(TAG, "pivImportCert refused: the certificate cannot be parsed", e)
+            }
             Response.error(request.id, ErrorCodes.INVALID_PARAMS, e.message ?: "Certificate refused")
         } catch (e: com.automatethethings.xkey.piv.PivSlotEmptyException) {
             Response.error(request.id, ErrorCodes.PIV_SLOT_NOT_FOUND, e.message ?: "No key in slot $slotId")
