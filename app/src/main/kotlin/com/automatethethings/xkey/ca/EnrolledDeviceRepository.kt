@@ -477,6 +477,25 @@ class EnrolledDeviceRepository internal constructor(private val prefs: SharedPre
         )
     }
 
+    /**
+     * Removes the enrolled record of [deviceId] only if it was written in
+     * [pairing]; null matches only a record that names no pairing. The
+     * comparison and the removal are one step under the store lock, so the
+     * record of a later pairing is never removed.
+     *
+     * A stored refusal stays: [enroll] cleared the device's refusal, so one
+     * stored since is newer than the record and may be a later pairing's.
+     *
+     * @return whether the record was removed; when false, nothing was written
+     */
+    fun removeDevice(deviceId: String, pairing: Long?): Boolean = synchronized(storeLock) {
+        val devices = getAllDevices()
+        val device = devices.find { sameKey(it.deviceId, deviceId) }
+        if (device == null || device.enrolledInPairing != pairing) return@synchronized false
+        store(devices = devices - device)
+        true
+    }
+
     // -------------------------------------------------------------------------
     // Enrollment refusals
     // -------------------------------------------------------------------------
@@ -580,8 +599,10 @@ class EnrolledDeviceRepository internal constructor(private val prefs: SharedPre
 
     /**
      * The one write of either list; null leaves that list as it is. Both go
-     * through one editor, so a device is never enrolled with a stale refusal
-     * or removed without it. Call under [storeLock], with every read done.
+     * through one editor, so a device is never enrolled with a stale refusal,
+     * and a change of both lists is stored whole. Only the removal of one
+     * pairing's record leaves the device's refusal in place. Call under
+     * [storeLock], with every read done.
      */
     private fun store(
         devices: List<EnrolledDevice>? = null,
