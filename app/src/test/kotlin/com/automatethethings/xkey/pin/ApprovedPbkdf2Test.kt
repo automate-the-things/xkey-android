@@ -14,12 +14,20 @@
  */
 package com.automatethethings.xkey.pin
 
+import android.util.Log
+import com.automatethethings.xkey.testing.ReleaseMocks
+import io.mockk.every
+import io.mockk.mockkStatic
+import io.mockk.verify
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
 import java.security.InvalidKeyException
 import java.security.NoSuchAlgorithmException
@@ -38,8 +46,23 @@ import javax.security.auth.DestroyFailedException
  */
 class ApprovedPbkdf2Test {
 
+    @get:Rule
+    val releaseMocks = ReleaseMocks()
+
     private val platform = ApprovedPbkdf2.platform
     private val generator = PinHasher.generator
+
+    /** The debug lines written, message only. */
+    private val debugLines = mutableListOf<String>()
+
+    @Before
+    fun setUp() {
+        mockkStatic(Log::class)
+        every { Log.d(any(), any<String>()) } answers {
+            debugLines += secondArg<String>()
+            0
+        }
+    }
 
     @After
     fun tearDown() {
@@ -192,6 +215,29 @@ class ApprovedPbkdf2Test {
             assertArrayEquals("$failure: not cleared before the key is destroyed", encoded, atDestroy)
             assertArrayEquals("$failure: cleared afterwards", ByteArray(32), given)
         }
+    }
+
+    /** Many keys of a platform cannot be destroyed and say so; only an undeclared failure is worth a line. */
+    @Test
+    fun `an undeclared failure to destroy a key is one debug line with its class name only`() {
+        val encoded = ByteArray(32) { (it + 1).toByte() }
+        for ((failure, lines) in listOf(
+            null to 0,
+            DestroyFailedException("example text") to 0,
+            ProviderException("example text") to 1
+        )) {
+            debugLines.clear()
+            ApprovedPbkdf2.platform = { FactoryGiving(encoded) { failure?.let { throw it } } }
+
+            assertArrayEquals("$failure: the right bytes", encoded, version2Key(bytes("313233343536")))
+
+            assertEquals("$failure: $debugLines", lines, debugLines.size)
+            debugLines.forEach { line ->
+                assertTrue("no class name: $line", "ProviderException" in line)
+                assertFalse("the text of the exception: $line", "example text" in line)
+            }
+        }
+        verify(exactly = 0) { Log.d(any(), any<String>(), any()) }
     }
 
     @Test

@@ -14,6 +14,7 @@
  */
 package com.automatethethings.xkey.pin
 
+import android.util.Log
 import java.nio.ByteBuffer
 import java.nio.CharBuffer
 import java.nio.charset.CodingErrorAction
@@ -47,6 +48,8 @@ internal object ApprovedPbkdf2 {
     const val KEY_LENGTH = 32
 
     private const val ALGORITHM = "PBKDF2WithHmacSHA256"
+
+    private const val TAG = "ApprovedPbkdf2"
 
     /**
      * Gives the platform's PBKDF2 to every [derive]. Tests swap it for a
@@ -91,7 +94,8 @@ internal object ApprovedPbkdf2 {
     /**
      * A copy of the bytes of [key], which is then asked to destroy its own.
      * Many keys of a platform cannot, and say so; the bytes are the caller's
-     * either way.
+     * either way. Any other failure to destroy it is a fault of the platform's
+     * code: the log names its class, and the bytes are still the caller's.
      *
      * The interface does not say whether the array a key gives is its internal
      * one, which it may clear when it is destroyed, so the bytes are copied
@@ -110,7 +114,7 @@ internal object ApprovedPbkdf2 {
                 Unit
             } catch (e: RuntimeException) {
                 // A provider also fails with exceptions it does not declare.
-                Unit
+                Log.d(TAG, "A derived key was not destroyed: ${e.javaClass.simpleName}")
             } finally {
                 given?.fill(0)
             }
