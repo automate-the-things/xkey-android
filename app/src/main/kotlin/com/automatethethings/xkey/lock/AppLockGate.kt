@@ -74,7 +74,8 @@ import kotlin.reflect.KClass
  *   ([AppLockMachine.touch], [AppSeal.touch]) on a gated activity's window and
  *   on the window of every dialog and bottom sheet over it
  *   ([countUserActivity]). The gate wraps the activity's window when it is
- *   created and a DialogFragment's when it starts; [com.automatethethings.xkey.ui.SecureScreens.show] and
+ *   created and a DialogFragment's when it starts;
+ *   [com.automatethethings.xkey.ui.SecureScreens.show] and
  *   [com.automatethethings.xkey.ui.CountedDialogs.show] wrap the dialogs they
  *   show. Popup menus and drop-down lists, which have no such window, report
  *   their use ([countPopupUse], [com.automatethethings.xkey.ui.CountedPopups]).

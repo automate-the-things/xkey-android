@@ -53,10 +53,10 @@ Work items, each a shipped [SPEC.md](../SPEC.md) row:
   in Settings. The enterprise policy can cap it (L4). A touch or a key press in
   the app, its dialogs and its drop-down lists starts it again, and so does
   closing a popup menu; a paired-desktop request does not. A touch or key
-  event in the app's windows, its dialogs or its drop-down lists, or a choice
-  in a popup menu, that comes after the timeout has passed locks the app and
-  does not start the time again. It does not reach what is on the screen,
-  except that a touch under way is cancelled.
+  event in one of these places, or a choice in a popup menu, that comes after
+  the timeout has passed locks the app and does not start the time again. It
+  does not reach what is on the screen, except that a touch under way is
+  cancelled.
 - **Screen-off:** the app locks when the screen turns off (on by default; the
   user may turn it off unless the policy forces it on).
 - **On demand:** a Lock action in the main screen's app bar and a
