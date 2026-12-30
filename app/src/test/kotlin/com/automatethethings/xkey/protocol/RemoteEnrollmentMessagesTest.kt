@@ -45,6 +45,10 @@ import org.junit.Test
  */
 class RemoteEnrollmentMessagesTest {
 
+    private companion object {
+        const val BAD_BASE64 = "!not*base64!"
+    }
+
     private fun JSONObject.keySet(): Set<String> = keys().asSequence().toSet()
 
     private fun b64(text: String): String =
@@ -353,6 +357,40 @@ class RemoteEnrollmentMessagesTest {
     fun `getAttestationQuote result refuses a register name past the integer range`() {
         assertRegisterNameRefused("2147483648", quoteResultNaming("2147483648"))
     }
+
+    /** [result] holds [BAD_BASE64] in [field]; the refusal names the field and quotes neither text nor register. */
+    private fun assertBadBase64Refused(field: String, result: JSONObject) {
+        // As on a device: Android's decoder skips characters outside the alphabet.
+        every { Base64.decode(any<String>(), any()) } returns ByteArray(0)
+        val e = try {
+            RemoteGetAttestationQuoteResult.fromJson(result)
+            null
+        } catch (e: ProtocolException) {
+            e
+        }
+        assertNotNull("bad base64 in '$field' must not parse", e)
+        assertEquals(ErrorCodes.INVALID_PARAMS, e!!.errorCode)
+        assertEquals("'$field' is not valid base64", e.message)
+    }
+
+    @Test
+    fun `getAttestationQuote result refuses bad base64 in quoted`() =
+        assertBadBase64Refused("quoted", quoteResultNaming("7").put("quoted", BAD_BASE64))
+
+    @Test
+    fun `getAttestationQuote result refuses bad base64 in signature`() =
+        assertBadBase64Refused("signature", quoteResultNaming("7").put("signature", BAD_BASE64))
+
+    @Test
+    fun `getAttestationQuote result refuses bad base64 in nonce`() =
+        assertBadBase64Refused("nonce", quoteResultNaming("7").put("nonce", BAD_BASE64))
+
+    @Test
+    fun `getAttestationQuote result refuses bad base64 in a register's value`() =
+        assertBadBase64Refused(
+            "pcrValues",
+            quoteResultNaming("7").apply { getJSONObject("pcrValues").put("23", BAD_BASE64) }
+        )
 
     @Test
     fun `getAttestationQuote result reads plain decimal register names`() {

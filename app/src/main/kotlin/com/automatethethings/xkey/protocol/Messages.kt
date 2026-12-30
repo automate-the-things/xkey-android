@@ -4501,6 +4501,35 @@ data class LocalGetAttestationQuoteParams(
 }
 
 /**
+ * Decodes [encoded], the base64 text of [field] in a quote result. The JDK
+ * decoder refuses characters outside the alphabet, which `android.util.Base64`
+ * skips. The refusal names the field only, never the text.
+ */
+private fun decodeQuoteBase64(field: String, encoded: String): ByteArray =
+    try {
+        Base64.getDecoder().decode(encoded)
+    } catch (e: IllegalArgumentException) {
+        throw ProtocolException("'$field' is not valid base64", errorCode = ErrorCodes.INVALID_PARAMS)
+    }
+
+/** The digests in `pcrValues` of the quote result [obj] by register; empty when the member is absent. */
+private fun readQuotePcrValues(obj: JSONObject): Map<Int, ByteArray> {
+    val valuesObj = obj.optJSONObject("pcrValues")
+    val values = mutableMapOf<Int, ByteArray>()
+    valuesObj?.keys()?.forEach { key ->
+        // Only the plain decimal form: "7" and "07" are two members but
+        // one register, and one value would replace the other.
+        val index = key.toIntOrNull()?.takeIf { it >= 0 && it.toString() == key }
+            ?: throw ProtocolException(
+                "Malformed register name in 'pcrValues' in result",
+                errorCode = ErrorCodes.INVALID_PARAMS
+            )
+        values[index] = decodeQuoteBase64("pcrValues", valuesObj.getString(key))
+    }
+    return values
+}
+
+/**
  * Result of local.getAttestationQuote method.
  *
  * Contains the TPM2 attestation quote providing cryptographic evidence of the
@@ -4539,20 +4568,12 @@ data class LocalGetAttestationQuoteResult(
 
     companion object {
         fun fromJson(obj: JSONObject): LocalGetAttestationQuoteResult {
-            val pcrValuesObj = obj.optJSONObject("pcrValues")
-            val pcrValues = mutableMapOf<Int, ByteArray>()
-            pcrValuesObj?.keys()?.forEach { key ->
-                pcrValues[key.toInt()] = android.util.Base64.decode(
-                    pcrValuesObj.getString(key),
-                    android.util.Base64.NO_WRAP
-                )
-            }
             return LocalGetAttestationQuoteResult(
-                quoted = android.util.Base64.decode(obj.getString("quoted"), android.util.Base64.NO_WRAP),
-                signature = android.util.Base64.decode(obj.getString("signature"), android.util.Base64.NO_WRAP),
-                pcrValues = pcrValues,
+                quoted = decodeQuoteBase64("quoted", obj.getString("quoted")),
+                signature = decodeQuoteBase64("signature", obj.getString("signature")),
+                pcrValues = readQuotePcrValues(obj),
                 eventLog = if (obj.has("eventLog") && !obj.isNull("eventLog")) {
-                    android.util.Base64.decode(obj.getString("eventLog"), android.util.Base64.NO_WRAP)
+                    decodeQuoteBase64("eventLog", obj.getString("eventLog"))
                 } else null,
                 pcrBank = obj.getString("pcrBank")
             )
@@ -5085,25 +5106,12 @@ data class RemoteGetAttestationQuoteResult(
                 ?: throw ProtocolException("Missing 'signature' in result", errorCode = ErrorCodes.INVALID_PARAMS)
             val nonceB64 = obj.getStringOrNull("nonce")
                 ?: throw ProtocolException("Missing 'nonce' in result", errorCode = ErrorCodes.INVALID_PARAMS)
-            val valuesObj = obj.optJSONObject("pcrValues")
-            val values = mutableMapOf<Int, ByteArray>()
-            valuesObj?.keys()?.forEach { key ->
-                // Only the plain decimal form: "7" and "07" are two members but
-                // one register, and one value would replace the other.
-                val index = key.toIntOrNull()?.takeIf { it >= 0 && it.toString() == key }
-                    ?: throw ProtocolException(
-                        "Malformed register name in 'pcrValues' in result",
-                        errorCode = ErrorCodes.INVALID_PARAMS
-                    )
-                values[index] =
-                    android.util.Base64.decode(valuesObj.getString(key), android.util.Base64.NO_WRAP)
-            }
             return RemoteGetAttestationQuoteResult(
-                quoted = android.util.Base64.decode(quotedB64, android.util.Base64.NO_WRAP),
-                signature = android.util.Base64.decode(signatureB64, android.util.Base64.NO_WRAP),
-                pcrValues = values,
+                quoted = decodeQuoteBase64("quoted", quotedB64),
+                signature = decodeQuoteBase64("signature", signatureB64),
+                pcrValues = readQuotePcrValues(obj),
                 pcrBank = obj.getStringOrNull("pcrBank") ?: "",
-                nonce = android.util.Base64.decode(nonceB64, android.util.Base64.NO_WRAP)
+                nonce = decodeQuoteBase64("nonce", nonceB64)
             )
         }
     }
