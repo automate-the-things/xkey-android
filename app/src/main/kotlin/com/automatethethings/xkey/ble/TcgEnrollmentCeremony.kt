@@ -79,10 +79,10 @@ class XkmsServerConfiguredException : IllegalStateException(
  * nothing is issued or recorded once it answers false.
  *
  * [xkmsServerConfigured] answers whether an xkms server is configured as the
- * certificate authority. It is asked before anything is issued and again
- * before anything is recorded; once it answers true the ceremony ends with
- * [XkmsServerConfiguredException]. A settings read that fails ends the
- * ceremony with its own cause.
+ * certificate authority. It is asked before anything is issued, again before
+ * the certificates are sent and again before anything is recorded; once it
+ * answers true the ceremony ends with [XkmsServerConfiguredException]. A
+ * settings read that fails ends the ceremony with its own cause.
  *
  * [onboardingRequired] is set when trusted computing requires a trusted IDevID
  * or full attestation: the desktop is then trusted only once the ceremony has
@@ -205,7 +205,8 @@ class TcgEnrollmentCeremony(
      * @throws EnrollmentRefusedException when a verification step refuses
      * @throws PeerNotPairedException when the desktop is unpaired before issue
      * @throws XkmsServerConfiguredException when an xkms server is configured
-     *   before the certificates are issued or before they are recorded
+     *   before the certificates are issued, before they are sent or before they
+     *   are recorded
      */
     suspend fun run(publicKeyHex: String, deviceName: String) {
         var enrolled = false
@@ -421,7 +422,9 @@ class TcgEnrollmentCeremony(
             // refused and recorded like a fault at steps 1, 3 and 4, and
             // nothing is enrolled. A well-formed reply carrying stored = false
             // is refused the same way: a desktop that has not provisioned its
-            // certificates is not enrolled.
+            // certificates is not enrolled. With an xkms server configured by
+            // now the desktop is sent nothing.
+            if (xkmsServerConfigured()) throw XkmsServerConfiguredException()
             val stored = requester.ask(
                 MethodNames.REMOTE_STORE_ENROLLMENT_CERTS,
                 RemoteStoreEnrollmentCertsParams(

@@ -936,6 +936,21 @@ class TcgEnrollmentCeremonyTest {
     }
 
     @Test
+    fun `with a server configured while the certificates are issued the desktop is sent nothing`() {
+        val paired = pairedStore()
+        val ceremony = ceremony(SoftwareTpm(), xkmsServerConfigured = { issued.size == 2 }, paired = paired)
+
+        assertThrows(XkmsServerConfiguredException::class.java) {
+            runBlocking { ceremony.run(DEVICE_KEY, DEVICE_NAME) }
+        }
+
+        assertEquals(2, issued.size)
+        assertNull("no certificate reaches the desktop", storeParams)
+        assertFalse(MethodNames.REMOTE_STORE_ENROLLMENT_CERTS in methods)
+        assertNothingRecorded(paired)
+    }
+
+    @Test
     fun `with a server configured between issuing and recording nothing is recorded`() {
         val paired = pairedStore()
 
