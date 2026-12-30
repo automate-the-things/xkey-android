@@ -20,7 +20,13 @@ import kotlinx.coroutines.job
  */
 object ScreenWork {
 
-    /** Runs the main looper until nothing the closed [activity] started in its lifecycle scope is left. */
+    /**
+     * Runs the main looper until nothing the closed [activity] started in its lifecycle scope is left.
+     *
+     * It waits for the job of that scope only. An edit that a store queues on
+     * the main looper after the job has ended is not waited for, and can still
+     * be dropped when the test ends.
+     */
     fun awaitEnd(activity: Activity) {
         val scope = (activity as? LifecycleOwner ?: return).lifecycleScope
         scope.cancel()
@@ -29,16 +35,36 @@ object ScreenWork {
         }
     }
 
-    /** Launches the screen [A], runs [block] on it, closes it and waits for its work. */
-    inline fun <reified A : ComponentActivity> onScreen(block: (ActivityScenario<A>) -> Unit) {
+    /**
+     * Launches the screen [A], runs [block] on it, closes it and waits for its
+     * work. A failure of [block] is the one the test reports, also when the
+     * wait fails after it.
+     */
+    inline fun <reified A : ComponentActivity> onScreen(crossinline block: (ActivityScenario<A>) -> Unit) {
         var opened: A? = null
-        try {
-            ActivityScenario.launch(A::class.java).use { scenario ->
-                scenario.onActivity { opened = it }
-                block(scenario)
-            }
-        } finally {
-            opened?.let { awaitEnd(it) }
-        }
+        runEach(
+            listOf(
+                {
+                    ActivityScenario.launch(A::class.java).use { scenario ->
+                        scenario.onActivity { opened = it }
+                        block(scenario)
+                    }
+                },
+                { opened?.let { awaitEnd(it) } },
+            )
+        )
     }
+}
+
+/**
+ * Runs every one of [steps] in order, also after one has failed, then throws
+ * the first failure with the later ones suppressed in it. For a tear-down whose
+ * later steps have to run whatever happens to the earlier ones.
+ */
+fun runEach(steps: List<() -> Unit>) {
+    val failures = steps.mapNotNull { step -> runCatching { step() }.exceptionOrNull() }
+    val first = failures.firstOrNull() ?: return
+    // A failure cannot suppress itself: two steps may throw the same one.
+    failures.filter { it !== first }.forEach { first.addSuppressed(it) }
+    throw first
 }
