@@ -52,8 +52,9 @@ Work items, each a shipped [SPEC.md](../SPEC.md) row:
 - **Idle timeout:** default 5 minutes, range 1 to 60 minutes, set by the user
   in Settings. The enterprise policy can cap it (L4). A touch or a key press in
   the app, its dialogs and its drop-down lists starts it again, and so does
-  closing a popup menu; a paired-desktop request does not. A touch after the
-  timeout has passed locks the app and does not start the time again.
+  closing a popup menu; a paired-desktop request does not. A touch, key,
+  menu choice or list choice after the timeout has passed locks the app, does
+  nothing else and does not start the time again.
 - **Screen-off:** the app locks when the screen turns off (on by default; the
   user may turn it off unless the policy forces it on).
 - **On demand:** a Lock action in the main screen's app bar and a

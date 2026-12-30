@@ -79,7 +79,8 @@ import kotlin.reflect.KClass
  *   show. Popup menus and drop-down lists, which have no such window, report
  *   their use ([countPopupUse], [com.automatethethings.xkey.ui.CountedPopups]).
  *   One that comes after a timeout has passed seals or locks the app instead
- *   of starting the timers again ([countUse]).
+ *   of starting the timers again ([countUse]), and does nothing else: at
+ *   most a cancel of the touch reaches the views.
  * - Every activity start runs [AppLockMachine.checkIdle], so a timeout that
  *   passed in the background locks on return; while a gated activity is in
  *   front, a main-looper timer checks again at the idle deadline, and a lock
@@ -222,10 +223,14 @@ object AppLockGate : Application.ActivityLifecycleCallbacks {
      * user activity. Such a popup has no [Window] for [countUserActivity].
      * Does nothing over no activity or an [EXEMPT] one, nor while the app is
      * locked or sealed: a lock closes an open list, which is not a use of it.
+     *
+     * @return whether the use may go on: false if the app is locked or sealed,
+     *   also by this use coming too late; always true over no activity or an
+     *   [EXEMPT] one
      */
-    internal fun countPopupUse(context: Context) {
-        val activity = activityUnder(context) ?: return
-        if (isGated(activity)) countUse()
+    internal fun countPopupUse(context: Context): Boolean {
+        val activity = activityUnder(context) ?: return true
+        return !isGated(activity) || countUse()
     }
 
     /**
@@ -233,13 +238,17 @@ object AppLockGate : Application.ActivityLifecycleCallbacks {
      * seal again. The timer that locks in front can run late, for example
      * after the phone slept, so a timeout that has passed is applied first; a
      * use of an app that is then sealed or locked starts neither timer.
+     *
+     * @return whether the app is open, neither locked nor sealed; if not, the
+     *   caller stops the use
      */
-    private fun countUse() {
+    private fun countUse(): Boolean {
         AppSeal.checkTimeout()
         AppLock.machine.checkIdle()
-        if (AppLock.machine.isLocked || AppSeal.isSealed) return
+        if (AppLock.machine.isLocked || AppSeal.isSealed) return false
         AppLock.machine.touch()
         AppSeal.touch()
+        return true
     }
 
     /** The activity under [context]'s wrappers. */
@@ -356,21 +365,29 @@ object AppLockGate : Application.ActivityLifecycleCallbacks {
 
     /**
      * Forwards every window event to the activity's or dialog's own callback,
-     * after counting a touch or key as user activity ([countUse]). The event
-     * is forwarded also when it came too late and locked the app.
+     * after counting a touch or key as user activity ([countUse]). One that
+     * finds the app locked or sealed, also by coming too late itself, is
+     * consumed: a touch arrives only as a cancel, which ends a gesture that
+     * began in time, and a key does not arrive, because some views act on a
+     * key up even when it is marked as cancelled.
      */
     private class TouchForwardingCallback(
         private val delegate: Window.Callback
     ) : Window.Callback by delegate {
         override fun dispatchTouchEvent(event: MotionEvent): Boolean {
-            countUse()
-            return delegate.dispatchTouchEvent(event)
+            if (countUse()) return delegate.dispatchTouchEvent(event)
+            val cancel = MotionEvent.obtain(event)
+            try {
+                cancel.action = MotionEvent.ACTION_CANCEL
+                delegate.dispatchTouchEvent(cancel)
+            } finally {
+                cancel.recycle()
+            }
+            return true
         }
 
-        override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-            countUse()
-            return delegate.dispatchKeyEvent(event)
-        }
+        override fun dispatchKeyEvent(event: KeyEvent): Boolean =
+            if (countUse()) delegate.dispatchKeyEvent(event) else true
 
         // Default methods of Window.Callback, which delegation does not forward.
         override fun onProvideKeyboardShortcuts(

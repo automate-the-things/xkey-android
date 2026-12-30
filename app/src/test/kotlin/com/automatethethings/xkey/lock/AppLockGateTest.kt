@@ -24,6 +24,7 @@ import android.os.SystemClock
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
+import android.widget.Button
 import androidx.lifecycle.Lifecycle
 import androidx.room.Room
 import com.automatethethings.xkey.credential.ui.CredentialSelectorActivity
@@ -222,7 +223,7 @@ class AppLockGateTest {
     /** The timer that locks in front can be late; the touch or key comes first. */
     @Test
     fun aTouchOrKeyFromTheIdleDeadlineOnLocksAndStartsNoTimer() {
-        for (use in listOf(::touch, ::key)) {
+        for ((use, arrives) in listOf(::touch to listOf(MotionEvent.ACTION_CANCEL), ::key to emptyList())) {
             for (late in listOf(minutes(5), minutes(6))) {
                 val activity = recordingActivity()
 
@@ -231,9 +232,46 @@ class AppLockGateTest {
 
                 assertEquals(AppLockState.LOCKED, AppLock.machine.state.value)
                 assertEquals(LockReason.IDLE, AppLock.machine.lockReason)
-                assertEquals("the event still arrives", 1, activity.events)
+                assertEquals("a touch arrives as a cancel only", arrives, activity.touchActions)
+                assertEquals("a key does not arrive", arrives.size, activity.events)
                 assertTrue("the seal timer runs on", AppSeal.state.checkTimeout(late))
             }
+        }
+    }
+
+    /** A button that took the touch in time does not click when the finger lifts too late. */
+    @Test
+    fun aTouchHeldPastTheIdleDeadlineLocksAndDoesNotClick() = assertOnlyATimelyLiftClicks(paused = false)
+
+    /** Paused but on screen, no lock screen starts over it, which would drop a click under way. */
+    @Test
+    fun aTouchHeldPastTheIdleDeadlineDoesNotClickInAPausedActivity() = assertOnlyATimelyLiftClicks(paused = true)
+
+    private fun assertOnlyATimelyLiftClicks(paused: Boolean) {
+        for ((held, clicks) in listOf(minutes(5) - 1 to 1, minutes(5) to 0, minutes(6) to 0)) {
+            val activity = recordingActivity()
+            if (paused) controllers.last().pause()
+            var clicked = 0
+            val button = Button(activity).apply { setOnClickListener { clicked++ } }
+            activity.setContentView(button)
+            shadowOf(Looper.getMainLooper()).idle()
+            assertTrue("the button is laid out", button.width > 0 && button.height > 0)
+            val at = IntArray(2).also(button::getLocationInWindow)
+            val x = at[0] + button.width / 2f
+            val y = at[1] + button.height / 2f
+
+            touchAt(activity, MotionEvent.ACTION_DOWN, x, y)
+            assertTrue("the button took the touch", button.isPressed)
+            now += held
+            touchAt(activity, MotionEvent.ACTION_UP, x, y)
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(1))
+
+            assertEquals("clicks after $held ms", clicks, clicked)
+            assertFalse("the button is no longer pressed", button.isPressed)
+            assertEquals("locked after $held ms", clicks == 0, AppLock.machine.isLocked)
+            val end = if (clicks == 0) MotionEvent.ACTION_CANCEL else MotionEvent.ACTION_UP
+            assertEquals("what arrives", listOf(MotionEvent.ACTION_DOWN, end), activity.touchActions)
+            if (paused) controllers.last().resume()
         }
     }
 
@@ -252,12 +290,14 @@ class AppLockGateTest {
         }
     }
 
-    /** Counts the touches and keys that reach it. */
+    /** Counts the touches and keys that reach it, and keeps the action of each touch. */
     class RecordingActivity : Activity() {
         var events = 0
+        val touchActions = mutableListOf<Int>()
 
         override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
             events++
+            touchActions += ev.actionMasked
             return super.dispatchTouchEvent(ev)
         }
 
@@ -276,11 +316,14 @@ class AppLockGateTest {
         return launch(RecordingActivity::class.java).get()
     }
 
-    private fun touch(activity: Activity) {
+    private fun touch(activity: Activity) = touchAt(activity, MotionEvent.ACTION_DOWN, 1f, 1f)
+
+    private fun touchAt(activity: Activity, action: Int, x: Float, y: Float) {
         val at = SystemClock.uptimeMillis()
-        val down = MotionEvent.obtain(at, at, MotionEvent.ACTION_DOWN, 1f, 1f, 0)
-        activity.window.callback.dispatchTouchEvent(down)
-        down.recycle()
+        val event = MotionEvent.obtain(at, at, action, x, y, 0)
+        activity.window.callback.dispatchTouchEvent(event)
+        assertEquals("the caller's event is unchanged", action, event.action)
+        event.recycle()
     }
 
     private fun key(activity: Activity) {

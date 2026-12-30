@@ -433,6 +433,103 @@ class PopupIdleTouchTest {
     }
 
     @Test
+    fun choosingAMenuItemFromTheIdleDeadlineOnLocksAndDoesNotRunItsAction() {
+        val host = host()
+        for (late in listOf(minutes(TIMEOUT), minutes(TIMEOUT + 1))) {
+            AppLock.machine.unlocked()
+            AppSeal.state.markUnsealed()
+            val chosen = mutableListOf<Int>()
+            val popup = open(menu(host) { chosen += it })
+
+            now += late
+            tapRow(popup, 1)
+
+            assertEquals(emptyList<Int>(), chosen)
+            assertFalse("the menu is closed", popup.isShowing)
+            assertEquals(AppLockState.LOCKED, AppLock.machine.state.value)
+            assertEquals(LockReason.IDLE, AppLock.machine.lockReason)
+            assertTrue("the seal timer runs on", AppSeal.state.checkTimeout(late))
+        }
+    }
+
+    @Test
+    fun aMenuItemListenerCanBeCleared() {
+        val chosen = mutableListOf<Int>()
+        val popup = open(menu(host()) { chosen += it }.apply { setOnMenuItemClickListener(null) })
+
+        assertCounted { tapRow(popup, 1) }
+
+        assertEquals(emptyList<Int>(), chosen)
+        assertFalse(popup.isShowing)
+    }
+
+    @Test
+    fun aTapInASpinnerListFromTheIdleDeadlineOnLocksAndChoosesNothing() {
+        val host = host()
+        assertOnlyATimelyTapChooses(0, 2) {
+            val spinner = spinner(host)
+            open(spinner) to { spinner.selectedItemPosition }
+        }
+    }
+
+    @Test
+    fun aTapInAFieldListFromTheIdleDeadlineOnLocksAndChoosesNothing() {
+        val host = host()
+        assertOnlyATimelyTapChooses("", "Entry 2") {
+            val field = field(host)
+            open(field) to { field.text.toString() }
+        }
+    }
+
+    @Test
+    fun aKeyInASpinnerListFromTheIdleDeadlineOnLocksAndChoosesNothing() {
+        val host = host()
+        for ((idle, choice) in listOf(minutes(TIMEOUT) - 1 to 1, minutes(TIMEOUT) to 0, minutes(TIMEOUT + 1) to 0)) {
+            AppLock.machine.unlocked()
+            AppSeal.state.markUnsealed()
+            val spinner = spinner(host)
+            val popup = open(spinner)
+            key(popup, KeyEvent.KEYCODE_DPAD_DOWN)
+            assertEquals("the second row is selected", 1, list(popup.contentView.rootView)!!.selectedItemPosition)
+
+            now += idle
+            key(popup, KeyEvent.KEYCODE_DPAD_CENTER)
+
+            assertEquals("the choice after $idle ms", choice, spinner.selectedItemPosition)
+            assertEquals("locked after $idle ms", choice == 0, AppLock.machine.isLocked)
+        }
+    }
+
+    /**
+     * A tap on the third row of the list [open] opens turns its choice from
+     * [before] to [after] only before the deadline. From the deadline on it
+     * locks the app instead, also when only the finger's lifting is late.
+     */
+    private fun <T> assertOnlyATimelyTapChooses(before: T, after: T, open: () -> Pair<PopupWindow, () -> T>) {
+        for (idle in listOf(minutes(TIMEOUT) - 1, minutes(TIMEOUT), minutes(TIMEOUT + 1))) {
+            for (held in listOf(false, true)) {
+                AppLock.machine.unlocked()
+                AppSeal.state.markUnsealed()
+                val (popup, choice) = open()
+                val root = popup.contentView.rootView
+                val (x, y) = rowCentre(popup, 2)
+                assertEquals(before, choice())
+
+                if (held) dispatch(root, MotionEvent.ACTION_DOWN, x, y)
+                now += idle
+                if (!held) dispatch(root, MotionEvent.ACTION_DOWN, x, y)
+                dispatch(root, MotionEvent.ACTION_UP, x, y)
+                idle()
+
+                val late = idle >= minutes(TIMEOUT)
+                assertEquals("the choice after $idle ms, held $held", if (late) before else after, choice())
+                assertEquals("locked after $idle ms, held $held", late, AppLock.machine.isLocked)
+                if (late) assertEquals(LockReason.IDLE, AppLock.machine.lockReason)
+            }
+        }
+    }
+
+    @Test
     fun anOpenPopupNobodyTouchesLocksAtTheTimeout() {
         // SystemClock, which the paused looper advances with the gate's timer.
         AppLock.resetForTest()
@@ -597,11 +694,15 @@ class PopupIdleTouchTest {
     }
 
     private fun tapRow(popup: PopupWindow, row: Int) {
-        val list = list(popup.contentView.rootView)!!
-        val view = list.getChildAt(row)
+        val (x, y) = rowCentre(popup, row)
+        tap(popup, x, y)
+    }
+
+    private fun rowCentre(popup: PopupWindow, row: Int): Pair<Float, Float> {
+        val view = list(popup.contentView.rootView)!!.getChildAt(row)
         val at = IntArray(2).also(view::getLocationInWindow)
         assertTrue("the row is laid out", view.width > 0 && view.height > 0)
-        tap(popup, at[0] + view.width / 2f, at[1] + view.height / 2f)
+        return at[0] + view.width / 2f to at[1] + view.height / 2f
     }
 
     private fun tapOutside(popup: PopupWindow) = tap(popup, -500f, -500f)
@@ -613,13 +714,17 @@ class PopupIdleTouchTest {
         send(popup, MotionEvent.ACTION_UP, x, y)
     }
 
-    /** Hands a touch to the popup's window, as the system does. */
     private fun send(popup: PopupWindow, action: Int, x: Float, y: Float) {
+        dispatch(popup.contentView.rootView, action, x, y)
+        idle()
+    }
+
+    /** Hands a touch to [root], a popup's window, as the system does. */
+    private fun dispatch(root: View, action: Int, x: Float, y: Float) {
         val at = SystemClock.uptimeMillis()
         val event = MotionEvent.obtain(at, at, action, x, y, 0)
-        popup.contentView.rootView.dispatchTouchEvent(event)
+        root.dispatchTouchEvent(event)
         event.recycle()
-        idle()
     }
 
     private fun key(popup: PopupWindow, code: Int) {
