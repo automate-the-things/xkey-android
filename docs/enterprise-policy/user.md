@@ -79,6 +79,7 @@ Durations are strings of hours, minutes and seconds in that order, such as
 | `phone_allow_ble` | boolean | `false` stops Bluetooth LE advertising and the Bluetooth LE server |
 | `phone_allowed_key_algorithms` | list of strings | New keys may use only these algorithms. Case, `-` and `_` are ignored, and `EdDSA` and `Ed25519` are the same. An empty list allows none |
 | `phone_require_strongbox` | boolean | `true` refuses to create a key outside StrongBox |
+| `phone_require_approved_algorithms` | boolean | `true` makes the app derive PINs and vault passphrases with PBKDF2 (HMAC-SHA-256, 600000 iterations) in place of Argon2id. PBKDF2 is an approved algorithm; the code that computes it is Android's own and is not a validated module. The SHA-256 it uses runs in the platform's validated module where the phone's Android version has a certificate. A new PIN or passphrase uses it at once; an existing one is changed over at its next correct entry, which takes longer that one time. Until then its Argon2id hash stays. If the phone cannot compute PBKDF2, the entry fails and is not counted as a wrong one. Without the field, or with `false`, new ones use Argon2id, and those already changed over stay as they are |
 | `phone_allow_key_export` | boolean | `false` refuses to export a key and to create an exportable key |
 | `phone_allowed_sharing_policies` | list of strings | A key may be given only these sharing policies. `PRIVATE` is always allowed |
 | `phone_allow_store_sync` | boolean | `false` refuses store sync |
@@ -114,6 +115,14 @@ the app refuse the file wherever it stands.
 A policy covers the user's choice and does not overwrite it. In Settings,
 a control for user verification, attestation, new devices, native USB or the TCP
 server that the policy decides is disabled and shows "Set by your organisation".
+
+The "Organization policy" card in Settings, and the confirmation of an import,
+say how PINs and vault passphrases are derived:
+
+- with `phone_require_approved_algorithms` `true`: "PINs and vault passphrases:
+  PBKDF2, required by your organization. Approved algorithm; the code that
+  computes it is not a validated module";
+- otherwise: "PINs and vault passphrases: Argon2id".
 
 ## Deliver a policy
 
@@ -154,8 +163,9 @@ and managed configuration cannot deliver a policy signed with the new key.
 
 The user can import a policy file in Settings under "Organization policy" with
 "Import policy file" or "Scan policy QR", or by opening or sharing the file to
-the app. The app shows the organization, the organization ID, the serial and the
-signing key, and applies the policy after the user confirms.
+the app. The app shows the organization, the organization ID, the serial, the
+signing key and how PINs and vault passphrases are derived, and applies the
+policy after the user confirms.
 
 This works only on a phone that already has an SO key. The first policy must
 come through managed configuration or from a paired desktop.
@@ -198,7 +208,8 @@ serial that leaves the field out; for `phone_allow_unprompted_read`, set it to
 phone.
 
 If the stored policy cannot be read, the app applies its strictest rules, under
-which a read without a prompt is not allowed either, and refuses every new
+which a read without a prompt is not allowed either and PINs and vault
+passphrases are derived with the approved algorithm, and refuses every new
 policy. Settings then says that the policy cannot be read and
 is treated as in force. If this stays so, only clearing the app's storage or
 uninstalling the app ends it.

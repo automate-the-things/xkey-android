@@ -6,14 +6,16 @@
 
 The phone keeps two PINs on the PKCS#11 model: a Security Officer PIN
 (`PinType.SO_PIN`), set first, and a User PIN (`PinType.USER_PIN`), which only
-the SO PIN can provision. Each new PIN is stored as an Argon2id hash with its own
+the SO PIN can provision. Each new PIN is stored as an Argon2id hash, or as a
+PBKDF2 hash when the organization's policy asks for approved algorithms, with its own
 salt and the [record of its derivation](#derivation-records), and each has its
 own failed-attempt counter and lockout. The SO PIN can clear the User PIN's lockout. These PINs do not unlock the app. The desktop
 drives this through the `local.pin*` methods; on the phone, `PinManagementActivity` uses the same
 `PinManager`.
 
 All transports share one `RequestHandler`, built in `XKeyGattService` with a
-`PinManager(PinSettingsRepository(this))`, and handed to the BLE
+`PinManager` over `PinSettingsRepository(this)` and
+`EnterprisePolicyGate.requiresApprovedAlgorithms`, and handed to the BLE
 (`GattServer`), TCP (`TcpHsmServer`) and USB (`UsbAccessoryServer`) servers.
 A `RequestHandler` built without a `PinManager` answers every `local.pin*`
 call with `FEATURE_UNAVAILABLE`.
@@ -24,9 +26,9 @@ call with `FEATURE_UNAVAILABLE`.
 |-----------|------|------|
 | `RequestHandler` (`handlePinStatus`, `handlePinVerify`, `handlePinSet`, `handlePinChange`, `handlePinResetLockout`) | `app/src/main/kotlin/com/automatethethings/xkey/protocol/Handler.kt` | Wire handlers; map `PinManager` exceptions to error codes |
 | `PinManager`, `PinType`, `LockoutStatus`, `PinException`, `PinLockedException` | `app/src/main/kotlin/com/automatethethings/xkey/pin/PinManager.kt` | PIN lifecycle and lockout; every read-modify-write runs under one process-wide `pinStateMutex`, shared by all `PinManager` instances |
-| `PinHasher` | `app/src/main/kotlin/com/automatethethings/xkey/pin/PinHasher.kt` | Argon2id v1.3 (Bouncy Castle `Argon2BytesGenerator`, pure Java): 64 MiB, 3 iterations, 4 lanes, 32-byte hash, 32-byte salt for a new record; PIN length 6 to 63 UTF-8 bytes (`MIN_PIN_LENGTH`, `MAX_PIN_LENGTH`). `derive` also serves the password vault's passphrase verifier and the passphrase key of `VaultKeyring`. The 64 MiB matrix lives on the managed heap, so derivations run one at a time process-wide, the app asks for `android:largeHeap`, and a heap that still cannot hold the matrix fails the PIN operation or unlock with `Argon2MemoryException` (nothing derived, no attempt counted). `PinManager` runs its derivations on `Dispatchers.Default` |
+| `PinHasher` | `app/src/main/kotlin/com/automatethethings/xkey/pin/PinHasher.kt` | Argon2id v1.3 (Bouncy Castle `Argon2BytesGenerator`, pure Java): 64 MiB, 3 iterations, 4 lanes, 32-byte hash, 32-byte salt for a new record; a version 2 record goes to `ApprovedPbkdf2` instead; PIN length 6 to 63 UTF-8 bytes (`MIN_PIN_LENGTH`, `MAX_PIN_LENGTH`). The bytes of an entered PIN are cleared after each use. `derive` also serves the password vault's passphrase verifier and the passphrase key of `VaultKeyring`. The 64 MiB matrix lives on the managed heap, so derivations run one at a time process-wide, the app asks for `android:largeHeap`, and a heap that still cannot hold the matrix fails the PIN operation or unlock with `Argon2MemoryException` (nothing derived, no attempt counted). `PinManager` runs its derivations on `Dispatchers.Default` |
 | `PasswordKeyParams`, `UnknownDerivationException` | `app/src/main/kotlin/com/automatethethings/xkey/pin/PasswordDerivation.kt` | The record of how a PIN hash or a passphrase key of `VaultKeyring` was derived; its text, its reading and its one check; see [Derivation records](#derivation-records) |
-| `ApprovedPbkdf2`, `ApprovedDerivationException` | `app/src/main/kotlin/com/automatethethings/xkey/pin/ApprovedPbkdf2.kt` | The app's only call of Android's PBKDF2-HMAC-SHA-256, for a version 2 record. It refuses input that is not UTF-8, and a platform that cannot compute it, and derives nothing then |
+| `ApprovedPbkdf2`, `ApprovedDerivationException` | `app/src/main/kotlin/com/automatethethings/xkey/pin/ApprovedPbkdf2.kt` | The app's only call of Android's PBKDF2-HMAC-SHA-256, for a version 2 record. It destroys the platform's key object, where that can be done, once its bytes are read. It refuses input that is not UTF-8, and a platform that cannot compute it, and derives nothing then |
 | `PinLockout` | `app/src/main/kotlin/com/automatethethings/xkey/pin/PinLockout.kt` | One lockout rule on a monotonic clock, with backoff and a permanent block, also used for the password vault's passphrase (`PasswordVault`, which keeps one counter for each desktop in files of its own through `VaultAttempts`); see [Lockout](#lockout). Only a success or a reset clears the count |
 | `PinSettingsData`, `PinSettingsRepository` | `app/src/main/kotlin/com/automatethethings/xkey/settings/PinSettings.kt` | Jetpack DataStore persistence of the hashes and salts (Base64, `NO_WRAP`), the derivation records (`so_pin_derivation`, `user_pin_derivation`, absent when a hash has none), attempt counters and each PIN's lockout state (time left plus a monotonic anchor, so a lockout survives a restart); defaults `maxPinAttempts = 5`, `lockoutDurationSeconds = 300`, `backoffEnabled = true`, which no screen or wire method changes |
 | `PinManagementActivity` | `app/src/main/kotlin/com/automatethethings/xkey/ui/PinManagementActivity.kt` | On-phone PIN screen over its own `PinManager`: set and change either PIN, reset the User PIN lockout |
@@ -79,10 +81,12 @@ JSON text go-xkms writes for its `PasswordKeyParams`:
 The text has these members in this order and no spaces, and the salt is standard
 base64 with padding. A version stands for one algorithm with one set of costs:
 
-- **Version 1** is Argon2id with the numbers above. Every new record is version 1.
+- **Version 1** is Argon2id with the numbers above. Every new record is version 1
+  unless the policy asks for version 2.
 - **Version 2** is PBKDF2-HMAC-SHA-256 with 600000 iterations and a 32-byte
-  result. The app reads, writes and checks such a record, but nothing in it
-  selects version 2 for a new PIN or passphrase yet.
+  result. Every new record is version 2 while the organization's policy has
+  `phone_require_approved_algorithms` `true`, or cannot be read
+  (`EnterprisePolicyGate.requiresApprovedAlgorithms`, asked at each derivation).
 
 ```json
 {"version":2,"algorithm":"PBKDF2","salt":"<base64>","iterations":600000,"hash":"SHA-256","key_length":32}
@@ -107,6 +111,19 @@ it has not been run on a phone.
   next correct entry adds the record with that salt, in the write that clears the
   counter. A wrong entry adds none. A hash whose salt is under 16 bytes is
   checked too and stays without a record; the app stores no such salt.
+- **A correct entry against a version 1 record while the policy asks for version
+  2**, or against a hash without a record, replaces the hash, the salt and the
+  record by those of version 2, in the write that clears the counter and before
+  the entry is answered. After that no check of this PIN runs Argon2id. If PBKDF2
+  or the write fails, the entry fails, the old record stays and no attempt is
+  counted. A wrong entry converts nothing. A PIN that the same call replaces is
+  not converted first.
+- **A PIN nobody enters** keeps its version 1 record until its own correct entry.
+- **Nothing converts back.** Without the policy a version 2 record still
+  verifies, and new records are version 1.
+
+An entry that converts runs Argon2id for the check and then PBKDF2 for the new
+record, so it takes longer that one time. How long has not been measured.
 
 A vault's passphrase factor holds the same record; see
 [Password vault](../password-vault/architecture.md#one-vault-for-each-desktop).
@@ -150,7 +167,10 @@ sequenceDiagram
     M->>M: read the derivation record, throw UnknownDerivationException if unknown
     M->>Hs: verifyPinWith(record, pin, hash), throw ApprovedDerivationException if PBKDF2 is refused
     alt correct
-        M->>S: reset counter, add the derivation record if there is none
+        opt the policy asks for approved algorithms and the record is not version 2
+            M->>Hs: generateSalt, hashPinWith(version 2)
+        end
+        M->>S: reset counter, with the new hash, salt and record, or add the derivation record if there is none
         H-->>D: {verified: true}
     else wrong
         M->>S: counter + 1, lockout state from PinLockout
@@ -218,7 +238,7 @@ clearing the app's storage, which deletes all of the app's data.
 | Supplied `pin`, `currentPin` or `soPin` outside 6 to 63 UTF-8 bytes (not counted as an attempt) | `INTERNAL_ERROR` |
 | Too little memory to derive the hash (`Argon2MemoryException`; nothing is derived or stored, and no attempt is counted) | `INTERNAL_ERROR`, never `PIN_INCORRECT` |
 | Stored derivation record the app does not know (`UnknownDerivationException`; nothing is derived or stored, and no attempt is counted) | `INTERNAL_ERROR`, never `PIN_INCORRECT` |
-| A version 2 record whose PBKDF2 the phone cannot compute (`ApprovedDerivationException`; nothing is derived or stored, and no attempt is counted) | `INTERNAL_ERROR`, never `PIN_INCORRECT` |
+| PBKDF2 the phone cannot compute, for the check of a version 2 record, for a new one or for the conversion of a version 1 record (`ApprovedDerivationException`; nothing is derived or stored, and no attempt is counted) | `INTERNAL_ERROR`, never `PIN_INCORRECT` |
 | Any other exception | `INTERNAL_ERROR` |
 
 The request gates that apply to every method run before these handlers: a
@@ -228,7 +248,7 @@ does not refuse the `local.pin*` methods.
 
 ## Tests
 
-- Unit (`app/src/test`): `PinLockoutTest` (wall-clock changes, escalation, permanent block), `PinManagerTest`, `PasswordDerivationTest` and `PasswordDerivationAndroidJsonTest` (the derivation record, also with Android's JSON parser), `ApprovedPbkdf2Test` (known answers and refusals of PBKDF2), `ApprovedPbkdf2ChokePointTest` (one call of PBKDF2, no security provider registered), `PinHasherTest`, `PinHasherVerifyTest`, `Argon2KnownAnswerTest`, `ExistingInstallUpgradeTest`, `PinSettingsDataTest`, `ProtocolConstantsTest`, `PinOathHandlerErrorsTest` (the handler error codes), `VaultAttemptsTest` (the password vault's counters), `PinLockoutDisplayTest`, `PinManagementActivityErrorTest` (a heap failure is reported), `PinManagementActivitySecureTest` (the screen and its dialogs are `FLAG_SECURE`).
+- Unit (`app/src/test`): `PinLockoutTest` (wall-clock changes, escalation, permanent block), `PinManagerTest` (also version 2 under the policy and the conversion), `PasswordDerivationTest` and `PasswordDerivationAndroidJsonTest` (the derivation record, also with Android's JSON parser), `ApprovedPbkdf2Test` (known answers and refusals of PBKDF2), `ApprovedPbkdf2ChokePointTest` (one call of PBKDF2, no security provider registered), `PinHasherTest`, `PinHasherVerifyTest`, `Argon2KnownAnswerTest`, `ExistingInstallUpgradeTest`, `PinSettingsDataTest`, `ProtocolConstantsTest`, `PinOathHandlerErrorsTest` (the handler error codes), `VaultAttemptsTest` (the password vault's counters), `PinLockoutDisplayTest`, `PinManagementActivityErrorTest` (a heap failure and a failure of PBKDF2 are reported), `PinManagementActivitySecureTest` (the screen and its dialogs are `FLAG_SECURE`).
 - Instrumented (`app/src/androidTest`): `PinLockoutPersistenceTest` (lockout and block survive a restart), `PinHasherInstrumentedTest`, `ApprovedPbkdf2InstrumentedTest` (Android's PBKDF2 against known answers; not run on a phone yet), `PinSettingsRepositoryTest`, `RequestHandlerPinAndDataFamilyTest`, `RequestHandlerErrorPathTest`, `ProtocolIntegrationTest`, `PinManagementActivityUiTest`, `PinManagementFlowTest`.
 
 ## Related features
