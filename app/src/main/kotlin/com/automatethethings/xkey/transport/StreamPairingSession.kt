@@ -21,6 +21,7 @@ import com.automatethethings.xkey.lock.appSealed
 import com.automatethethings.xkey.ble.EnrollmentRequester
 import com.automatethethings.xkey.ble.NoiseSession
 import com.automatethethings.xkey.ble.PairingConfirmationCallback
+import com.automatethethings.xkey.ble.PairingPromptUnavailableException
 import com.automatethethings.xkey.ble.copyOf
 import com.automatethethings.xkey.ble.sessionBinding
 import com.automatethethings.xkey.protocol.AttestTranscript
@@ -1258,6 +1259,7 @@ class StreamPairingSession(
             ).toJson()
         }
 
+        var unasked = false
         val confirmed = if (repo.isDeviceKnown(peerKeyHex)) {
             true
         } else {
@@ -1270,11 +1272,16 @@ class StreamPairingSession(
                 false
             } else {
                 // No approval UI available means nothing can grant trust.
-                callback?.onPairingConfirmationRequired(
-                    pairingParams.deviceName,
-                    peerKeyHex.take(16),
-                    sas,
-                ) ?: false
+                try {
+                    callback?.onPairingConfirmationRequired(
+                        pairingParams.deviceName,
+                        peerKeyHex.take(16),
+                        sas,
+                    ) ?: false
+                } catch (_: PairingPromptUnavailableException) {
+                    unasked = true
+                    false
+                }
             }
         }
 
@@ -1306,9 +1313,16 @@ class StreamPairingSession(
             val result = PairingConfirmResult(confirmed = true, deviceName = phoneModelName())
             ProtocolResponse.success(id, result.toJson(), generation = generation).toJson()
         } else {
-            Log.w(TAG, "[$transportLabel] user rejected pairing from \"${pairingParams.deviceName}\"")
+            if (unasked) {
+                Log.w(TAG, "[$transportLabel] no screen to ask about pairing from \"${pairingParams.deviceName}\"; refusing")
+            } else {
+                Log.w(TAG, "[$transportLabel] user rejected pairing from \"${pairingParams.deviceName}\"")
+            }
             ProtocolResponse.error(
-                id, ErrorCodes.PAIRING_REJECTED, "Pairing rejected by user", generation = generation
+                id,
+                ErrorCodes.PAIRING_REJECTED,
+                if (unasked) PairingPromptUnavailableException.MESSAGE else "Pairing rejected by user",
+                generation = generation
             ).toJson()
         }
     }

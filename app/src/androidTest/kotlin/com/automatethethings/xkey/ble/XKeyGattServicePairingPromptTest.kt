@@ -120,7 +120,7 @@ class XKeyGattServicePairingPromptTest {
     /** Nothing may be approved while there is no one to ask. */
     @Test
     fun aPromptWithoutAnActivityIsRefused(): Unit = runBlocking {
-        assertFalse(probe.service.onPairingConfirmationRequired("Headless Laptop", "abcd1234"))
+        assertNobodyIsAsked("Headless Laptop")
     }
 
     /** Approving the prompt is what grants the desktop its pairing. */
@@ -155,7 +155,7 @@ class XKeyGattServicePairingPromptTest {
         bindActivity()
         probe.service.setActivity(null)
 
-        assertFalse(probe.service.onPairingConfirmationRequired("Orphaned Laptop", "abcd1234"))
+        assertNobodyIsAsked("Orphaned Laptop")
     }
 
     // -----------------------------------------------------------------
@@ -198,7 +198,13 @@ class XKeyGattServicePairingPromptTest {
     fun aClosedScreenLeavesThePromptRefused(): Unit = runBlocking {
         ActivityScenario.launch(MainActivity::class.java).close()
 
-        assertFalse(probe.service.onPairingConfirmationRequired("Late Laptop", "abcd1234"))
+        assertNobodyIsAsked("Late Laptop")
+    }
+
+    /** The question about [laptop] finds no screen: it says so, and gives no answer a caller could take for a yes. */
+    private suspend fun assertNobodyIsAsked(laptop: String) {
+        val outcome = runCatching { probe.service.onPairingConfirmationRequired(laptop, "abcd1234") }
+        assertTrue("got $outcome", outcome.exceptionOrNull() is PairingPromptUnavailableException)
     }
 
     // -----------------------------------------------------------------

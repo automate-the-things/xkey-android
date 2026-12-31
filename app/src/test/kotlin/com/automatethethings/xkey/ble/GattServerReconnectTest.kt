@@ -388,11 +388,43 @@ class GattServerReconnectTest {
         coVerify(exactly = 1) { callback.onPairingConfirmationRequired("desktop", any(), any()) }
         val answer = JSONObject(String(desktop.decrypt(reassemble(fragments).single())))
         assertEquals(ErrorCodes.PAIRING_REJECTED, answer.getJSONObject("error").getInt("code"))
+        assertEquals("Pairing rejected by user", answer.getJSONObject("error").getString("message"))
+        verify(exactly = 1) { AuditLogger.logPairingDenied(keyHex, "desktop", "user_rejected") }
         assertEquals(false, getField<Boolean>("pairingConfirmed"))
         assertFalse(repo.isDeviceKnown(keyHex))
         coVerify(exactly = 0) { requestHandler.handleRawRequest(any<ByteArray>()) }
         // The declined prompt schedules a disconnect; let it run while Log is still mocked.
         eventually("the declined desktop is disconnected") { getField<BluetoothDevice?>("connectedDevice") == null }
+    }
+
+    /**
+     * No screen can show the question: the desktop is told that nobody was
+     * asked and what to do, the one audit row says `no_screen`, nothing is
+     * stored and the session stays unconfirmed.
+     */
+    @Test
+    fun aPairingNobodyCouldBeAskedAboutSaysSo() = runBlocking<Unit> {
+        every { AuditLogger.logPairingDenied(any(), any(), any()) } just runs
+        coEvery { callback.onPairingConfirmationRequired(any(), any(), any()) } throws PairingPromptUnavailableException()
+        val desktop = NoiseInitiatorSession(randomKey())
+        val keyHex = desktop.getLocalStaticPublicKey().hex()
+        reconnect(desktop, claimedPeerKeyHex = keyHex)
+        val fragments = captureFragments()
+
+        call("handleApplicationMessage", device, desktop.encrypt(pairingConfirm(keyHex)))
+
+        val error = JSONObject(String(desktop.decrypt(reassemble(fragments).single()))).getJSONObject("error")
+        assertEquals(ErrorCodes.PAIRING_REJECTED, error.getInt("code"))
+        assertEquals(
+            "Nobody could be asked about this pairing: unlock the phone and open xKey, then try again",
+            error.getString("message")
+        )
+        verify(exactly = 1) { AuditLogger.logPairingDenied(any(), any(), any()) }
+        verify(exactly = 1) { AuditLogger.logPairingDenied(keyHex, "desktop", "no_screen") }
+        assertEquals(false, getField<Boolean>("pairingConfirmed"))
+        assertFalse(repo.isDeviceKnown(keyHex))
+        // The refusal schedules a disconnect; let it run while Log is still mocked.
+        eventually("the refused desktop is disconnected") { getField<BluetoothDevice?>("connectedDevice") == null }
     }
 
     /**

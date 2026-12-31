@@ -15,10 +15,23 @@
 package com.automatethethings.xkey.ble
 
 /**
+ * No screen could show the pairing question, so nobody was asked. Whoever
+ * asked refuses the pairing; [MESSAGE] is what the desktop is told.
+ */
+class PairingPromptUnavailableException : Exception(MESSAGE) {
+    companion object {
+        const val MESSAGE = "Nobody could be asked about this pairing: unlock the phone and open xKey, then try again"
+    }
+}
+
+/**
  * Callback interface for handling pairing confirmation requests.
  *
  * When a new device attempts to pair, this callback is invoked to allow
  * the user to confirm or reject the pairing request.
+ *
+ * Both forms throw [PairingPromptUnavailableException] when no screen can
+ * show the question. A caller refuses the pairing then, as after a no.
  */
 interface PairingConfirmationCallback {
     /**
@@ -27,6 +40,7 @@ interface PairingConfirmationCallback {
      * @param deviceName The name of the device requesting pairing
      * @param publicKeyFingerprint A short fingerprint of the device's public key for verification
      * @return true if the user confirms the pairing, false if rejected
+     * @throws PairingPromptUnavailableException if no screen can show the question
      */
     suspend fun onPairingConfirmationRequired(
         deviceName: String,
@@ -43,6 +57,7 @@ interface PairingConfirmationCallback {
      * the code still decides; the UI overrides this one.
      *
      * @param shortAuthString The SAS derived from this session's channel binding
+     * @throws PairingPromptUnavailableException if no screen can show the question
      */
     suspend fun onPairingConfirmationRequired(
         deviceName: String,
