@@ -1330,13 +1330,14 @@ class StreamPairingSession(
                 Log.e(TAG, "[$transportLabel] no completed Noise session to derive the SAS; refusing pairing")
                 false
             } else {
-                // No approval UI available means nothing can grant trust.
+                // No approval UI available means nothing can grant trust, and
+                // nobody was asked.
                 try {
-                    callback?.onPairingConfirmationRequired(
+                    (callback ?: throw PairingPromptUnavailableException()).onPairingConfirmationRequired(
                         pairingParams.deviceName,
                         peerKeyHex.take(16),
                         sas,
-                    ) ?: false
+                    )
                 } catch (_: PairingPromptUnavailableException) {
                     unasked = true
                     false

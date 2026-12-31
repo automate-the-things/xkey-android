@@ -169,7 +169,7 @@ class BleClientPhoneInitiatedSasTest {
             h.client.connect(h.address, randomKey())
             fail("a SAS nobody could be shown must abort the connection")
         } catch (e: BleClientException) {
-            assertEquals("Short authentication string not confirmed", e.message)
+            assertEquals("Connection failed: Short authentication string not confirmed", e.message)
         }
 
         clientWork.awaitIdle("the refused session's work ends")
