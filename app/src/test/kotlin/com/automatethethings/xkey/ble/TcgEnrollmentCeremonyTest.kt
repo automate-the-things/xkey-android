@@ -88,6 +88,9 @@ class TcgEnrollmentCeremonyTest {
         const val DEVICE_KEY = "a1b2c3d4"
         const val DEVICE_NAME = "desk"
         const val FINGERPRINT = "f1f2"
+
+        /** The pairing a ceremony runs in when the store names none. */
+        const val APPROVED_PAIRING = 7L
         val CA_BUNDLE = listOf(byteArrayOf(1, 2, 3))
     }
 
@@ -200,6 +203,8 @@ class TcgEnrollmentCeremonyTest {
         ca = ca,
         enrolledRepo = enrolled,
         pairedRepo = paired,
+        // The pairing the desktop has as the ceremony is made, as its approval wrote it.
+        pairing = paired.pairingGeneration(DEVICE_KEY) ?: APPROVED_PAIRING,
         idevidVerifier = verifier,
         isCurrent = isCurrent,
         xkmsServerConfigured = xkmsServerConfigured,
@@ -749,9 +754,11 @@ class TcgEnrollmentCeremonyTest {
     }
 
     @Test
-    fun `a desktop whose pairing was not known at the start is unpaired by its key`() {
+    fun `a desktop whose pairing was not known at the start is unpaired by the pairing its approval wrote`() {
         // Known only once the desktop has been asked for something.
-        every { pairedRepo.pairingGeneration(DEVICE_KEY) } answers { if (methods.isEmpty()) null else 8L }
+        every { pairedRepo.pairingGeneration(DEVICE_KEY) } answers {
+            if (methods.isEmpty()) null else APPROVED_PAIRING
+        }
 
         assertThrows(EnrollmentRefusedException::class.java) {
             runBlocking {
@@ -760,8 +767,22 @@ class TcgEnrollmentCeremonyTest {
         }
 
         assertRefusedOnce("did not store")
-        verify(exactly = 1) { pairedRepo.removeDevice(DEVICE_KEY) }
-        verify(exactly = 0) { pairedRepo.removeDevice(any(), any()) }
+        verify(exactly = 1) { pairedRepo.removeDevice(DEVICE_KEY, APPROVED_PAIRING) }
+        verify(exactly = 0) { pairedRepo.removeDevice(any()) }
+    }
+
+    @Test
+    fun `a desktop paired again before its ceremony starts keeps the later pairing`() {
+        val store = pairedStore()
+        val first = store.pairingGeneration(DEVICE_KEY)!!
+        val ceremony = ceremony(SoftwareTpm(), stored = false, onboardingRequired = true, paired = store)
+        pairAgain(store)
+
+        assertThrows(EnrollmentRefusedException::class.java) {
+            runBlocking { ceremony.run(DEVICE_KEY, DEVICE_NAME) }
+        }
+
+        assertLaterPairingUntouched(store, first, "did not store")
     }
 
     @Test

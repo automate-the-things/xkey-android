@@ -176,6 +176,7 @@ class GattServerEndorsementVerifierTest {
         ca = mockk(relaxed = true),
         enrolledRepo = mockk(relaxed = true),
         pairedRepo = null,
+        pairing = 1L,
         idevidVerifier = store?.let { IDevIDVerifier(it) },
         isCurrent = { true },
         xkmsServerConfigured = { false }

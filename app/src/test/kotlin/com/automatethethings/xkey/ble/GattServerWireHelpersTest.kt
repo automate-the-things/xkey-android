@@ -170,6 +170,7 @@ class GattServerWireHelpersTest {
             ca = mockk(relaxed = true),
             enrolledRepo = mockk(relaxed = true),
             pairedRepo = null,
+            pairing = 1L,
             idevidVerifier = null,
             isCurrent = { true },
             xkmsServerConfigured = { false }
