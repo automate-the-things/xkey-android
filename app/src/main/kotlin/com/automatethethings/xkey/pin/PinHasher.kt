@@ -34,10 +34,10 @@ import java.security.SecureRandom
  * [ApprovedPbkdf2] instead ([hashPinWith], [verifyPinWith]).
  *
  * Hashing runs Argon2id version 1.3, the recommended variant for password
- * hashing per RFC 9106, through Bouncy Castle's pure-Java
- * [Argon2BytesGenerator]. Its output is byte-identical to the Argon2 reference
- * implementation for the same inputs, so hashes stored by earlier releases
- * verify unchanged.
+ * hashing per RFC 9106, through the Argon2 reference implementation that the
+ * app's build compiles ([NativeArgon2]). On a phone where that does not work,
+ * Bouncy Castle's pure-Java [Argon2BytesGenerator] computes the same bytes, only
+ * slower, so a stored hash verifies with either.
  */
 object PinHasher {
 
@@ -104,18 +104,20 @@ object PinHasher {
         }
     }
 
-    /** Serialises derivations: each one holds a [MEMORY_COST_KIB] matrix on the heap. */
+    /** Serialises derivations: each one holds a [MEMORY_COST_KIB] matrix. */
     private val deriveLock = Any()
 
     /**
      * Argon2id version 1.3 of [input] under [salt] with the parameters above,
-     * through Bouncy Castle's [Argon2BytesGenerator].
+     * computed by [generator].
      *
-     * The generator keeps its whole [MEMORY_COST_KIB] matrix on the managed
-     * heap, so derivations run one at a time, process-wide: a PIN check and a
-     * vault unlock never need two matrices at once. If the heap still cannot
-     * hold one, the [OutOfMemoryError] is wrapped in an
-     * [Argon2MemoryException] naming [what], and nothing is derived.
+     * Each derivation needs a matrix of [MEMORY_COST_KIB], in the system's
+     * memory for the compiled library and on the managed heap for Bouncy
+     * Castle. So derivations run one at a time, process-wide: a PIN check and a
+     * vault unlock never need two matrices at once. The first derivation of a
+     * process also computes the library's known answer, inside the same lock.
+     * If the memory still cannot be had, this throws an [Argon2MemoryException]
+     * and nothing is derived; a full heap is its cause, and it names [what].
      *
      * Callers block on the lock while another derivation runs, so they call
      * this off the main thread: [PinManager] moves PIN derivations to a
@@ -128,11 +130,23 @@ object PinHasher {
 
     /**
      * The generator every [derive] without an explicit one calls, inside the
-     * lock: the PIN hash and the vault passphrase verifier alike. Tests swap
-     * it to hold a derivation open and restore it afterwards.
+     * lock: the PIN hash and the vault passphrase verifier alike. It is the
+     * compiled library with Bouncy Castle behind it. Tests swap it to hold a
+     * derivation open and restore it afterwards.
      */
     @Volatile
     internal var generator: (Argon2Parameters, ByteArray, ByteArray) -> Unit = ::generate
+
+    /**
+     * Hears after each derivation which code computed it, [COMPILED] or
+     * [BOUNCY_CASTLE], and nothing else. Only a test sets it.
+     */
+    @Volatile
+    internal var observer: ((String) -> Unit)? = null
+
+    /** The names [observer] gets. */
+    internal const val COMPILED = "compiled"
+    internal const val BOUNCY_CASTLE = "Bouncy Castle"
 
     /** [derive] with the generator call injectable, for tests. */
     internal fun derive(
@@ -163,9 +177,19 @@ object PinHasher {
     }
 
     private fun generate(params: Argon2Parameters, input: ByteArray, out: ByteArray) {
+        if (NativeArgon2.compute(params, input, out)) {
+            observer?.invoke(COMPILED)
+        } else {
+            generateWithBouncyCastle(params, input, out)
+        }
+    }
+
+    /** What [generate] does without the library. A test makes it the [generator] to leave the library out. */
+    internal fun generateWithBouncyCastle(params: Argon2Parameters, input: ByteArray, out: ByteArray) {
         val generator = Argon2BytesGenerator()
         generator.init(params)
         generator.generateBytes(input, out)
+        observer?.invoke(BOUNCY_CASTLE)
     }
 
     /**
@@ -233,7 +257,8 @@ object PinHasher {
 }
 
 /**
- * An Argon2id derivation could not get its memory matrix from the heap.
- * Nothing was derived; [cause] is the [OutOfMemoryError].
+ * An Argon2id derivation could not get its memory matrix. Nothing was derived.
+ * [cause] is the [OutOfMemoryError] when the heap could not hold it, and `null`
+ * when the system did not give the compiled library its memory.
  */
-internal class Argon2MemoryException(message: String, cause: Throwable) : IllegalStateException(message, cause)
+internal class Argon2MemoryException(message: String, cause: Throwable? = null) : IllegalStateException(message, cause)
