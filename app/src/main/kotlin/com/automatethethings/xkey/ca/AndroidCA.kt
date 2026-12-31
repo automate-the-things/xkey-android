@@ -136,17 +136,31 @@ data class CACertificateInfo(
  * - Root CA (10 year validity, StrongBox-backed)
  *   - Intermediate CA (5 year validity, StrongBox-backed)
  *     - IDevID certificates (1 year validity)
+ *
+ * The names under which the authority keeps what it has are parameters of the internal
+ * constructor. The app always uses the defaults; a test that works on a phone's own
+ * Keystore passes names of its own, so it does not touch the app's keys.
  */
 class AndroidCA internal constructor(
     private val context: Context,
+    /** The Keystore alias of the root key. */
+    private val rootAlias: String = ROOT_CA_ALIAS,
+    /** The Keystore alias of the intermediate key, which signs unless another alias is asked for. */
+    private val intermediateAlias: String = INTERMEDIATE_CA_ALIAS,
+    /** The preferences file with the two certificates. */
+    private val prefsName: String = PREFS_NAME,
+    /** The Keystore alias of the key that signs SSH certificates, which [reset] removes too. */
+    private val sshAlias: String = SSHCertificateAuthority.SSH_CA_ALIAS,
+    /** The name of that key's record. */
+    private val sshRecordName: String = SSHCertificateAuthority.OWN_KEY_RECORD,
     /**
      * Opens the KeyStore holding the CA keys. Production always uses the
      * Android Keystore (the public constructor); JVM tests pass an in-memory
      * store so issuance can run without StrongBox/TEE.
      */
-    private val openKeyStore: () -> KeyStore
+    private val openKeyStore: () -> KeyStore = ::openAndroidKeyStore
 ) {
-    constructor(context: Context) : this(context, ::openAndroidKeyStore)
+    constructor(context: Context) : this(context, openKeyStore = ::openAndroidKeyStore)
 
     companion object {
         private const val TAG = "AndroidCA"
@@ -220,14 +234,14 @@ class AndroidCA internal constructor(
      * Check if the Root CA has been generated.
      */
     fun isRootCAGenerated(): Boolean {
-        return keyStore.containsAlias(ROOT_CA_ALIAS) && hasStoredCert(PREF_ROOT_CERT_DER)
+        return keyStore.containsAlias(rootAlias) &&hasStoredCert(PREF_ROOT_CERT_DER)
     }
 
     /**
      * Check if the Intermediate CA has been generated.
      */
     fun isIntermediateCAGenerated(): Boolean {
-        return keyStore.containsAlias(INTERMEDIATE_CA_ALIAS) && hasStoredCert(PREF_INTERMEDIATE_CERT_DER)
+        return keyStore.containsAlias(intermediateAlias) &&hasStoredCert(PREF_INTERMEDIATE_CERT_DER)
     }
 
     /**
@@ -258,7 +272,7 @@ class AndroidCA internal constructor(
 
             Log.i(TAG, "Generating Root CA with StrongBox/TEE backing")
 
-            generateCAKey(ROOT_CA_ALIAS, isStrongBox = true)
+            generateCAKey(rootAlias,isStrongBox = true)
 
             val rootSubject = subject.toX500Name("xKey Root CA")
             val rootCert = generateRootCACertificate(rootSubject)
@@ -274,7 +288,7 @@ class AndroidCA internal constructor(
         } catch (e: Exception) {
             Log.e(TAG, "Root CA generation failed", e)
             // Clean up partial state
-            try { if (keyStore.containsAlias(ROOT_CA_ALIAS)) keyStore.deleteEntry(ROOT_CA_ALIAS) } catch (_: Exception) {}
+            try { if (keyStore.containsAlias(rootAlias)) keyStore.deleteEntry(rootAlias) } catch (_: Exception) {}
             CAInitResult.Error(e.message ?: "Unknown error")
         }
     }
@@ -302,10 +316,10 @@ class AndroidCA internal constructor(
 
             Log.i(TAG, "Generating Intermediate CA with StrongBox/TEE backing")
 
-            generateCAKey(INTERMEDIATE_CA_ALIAS, isStrongBox = true)
+            generateCAKey(intermediateAlias,isStrongBox = true)
 
             val rootCert = getStoredCertificate(PREF_ROOT_CERT_DER)!!
-            val rootKey = keyStore.getKey(ROOT_CA_ALIAS, null) as PrivateKey
+            val rootKey = keyStore.getKey(rootAlias, null) as PrivateKey
             val intermediateSubject = subject.toX500Name("xKey Intermediate CA")
             val intermediateCert = generateIntermediateCertificate(rootCert, rootKey, intermediateSubject)
             storeCertificate(PREF_INTERMEDIATE_CERT_DER, intermediateCert)
@@ -319,7 +333,7 @@ class AndroidCA internal constructor(
             )
         } catch (e: Exception) {
             Log.e(TAG, "Intermediate CA generation failed", e)
-            try { if (keyStore.containsAlias(INTERMEDIATE_CA_ALIAS)) keyStore.deleteEntry(INTERMEDIATE_CA_ALIAS) } catch (_: Exception) {}
+            try { if (keyStore.containsAlias(intermediateAlias)) keyStore.deleteEntry(intermediateAlias) } catch (_: Exception) {}
             CAInitResult.Error(e.message ?: "Unknown error")
         }
     }
@@ -349,7 +363,7 @@ class AndroidCA internal constructor(
     suspend fun issueIDevIDCertificate(
         csrDER: ByteArray,
         deviceId: String,
-        signingAlias: String = INTERMEDIATE_CA_ALIAS
+        signingAlias: String = intermediateAlias
     ): IssuedCertificate {
         val subjectDN = X500NameBuilder(BCStyle.INSTANCE).apply {
             addRDN(BCStyle.CN, deviceId)
@@ -382,7 +396,7 @@ class AndroidCA internal constructor(
         csrDER: ByteArray,
         profile: CertificateProfile,
         subjectDN: X500Name? = null,
-        signingAlias: String = INTERMEDIATE_CA_ALIAS
+        signingAlias: String = intermediateAlias
     ): IssuedCertificate = withContext(Dispatchers.Default) {
         if (!isInitialized()) {
             throw IllegalStateException("CA not initialized")
@@ -423,7 +437,7 @@ class AndroidCA internal constructor(
         publicKey: PublicKey,
         subject: X500Name,
         profile: CertificateProfile,
-        signingAlias: String = INTERMEDIATE_CA_ALIAS
+        signingAlias: String = intermediateAlias
     ): IssuedCertificate = withContext(Dispatchers.Default) {
         if (!isInitialized()) {
             throw IllegalStateException("CA not initialized")
@@ -432,7 +446,7 @@ class AndroidCA internal constructor(
         Log.i(TAG, "Issuing ${profile::class.simpleName} certificate")
 
         val signingCert = getStoredCertificate(
-            if (signingAlias == ROOT_CA_ALIAS) PREF_ROOT_CERT_DER else PREF_INTERMEDIATE_CERT_DER
+            if (signingAlias == rootAlias)PREF_ROOT_CERT_DER else PREF_INTERMEDIATE_CERT_DER
         ) ?: throw IllegalStateException("Signing CA certificate not found")
         // Before anything is built or stored: a refused issuer stores nothing.
         val validity = validityFor(
@@ -567,13 +581,13 @@ class AndroidCA internal constructor(
      */
     suspend fun reset(): Unit = withContext(Dispatchers.Default) {
         try {
-            if (keyStore.containsAlias(ROOT_CA_ALIAS)) {
-                keyStore.deleteEntry(ROOT_CA_ALIAS)
+            if (keyStore.containsAlias(rootAlias)) {
+                keyStore.deleteEntry(rootAlias)
             }
-            if (keyStore.containsAlias(INTERMEDIATE_CA_ALIAS)) {
-                keyStore.deleteEntry(INTERMEDIATE_CA_ALIAS)
+            if (keyStore.containsAlias(intermediateAlias)) {
+                keyStore.deleteEntry(intermediateAlias)
             }
-            SSHCertificateAuthority.removeSigningKey(context, keyStore)
+            SSHCertificateAuthority.removeSigningKey(context, keyStore, sshAlias, sshRecordName)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -705,7 +719,7 @@ class AndroidCA internal constructor(
         // A direct CRL (RFC 5280 section 5.1) lists only what its issuer signed.
         val revokedCerts = revokedIssuedBy(dao.getRevoked(), intermediateCert)
 
-        val signingKey = keyStore.getKey(INTERMEDIATE_CA_ALIAS, null) as PrivateKey
+        val signingKey = keyStore.getKey(intermediateAlias, null) as PrivateKey
 
         val now = Date()
         val calendar = Calendar.getInstance()
@@ -861,7 +875,7 @@ class AndroidCA internal constructor(
         val intermediateCert = getStoredCertificate(PREF_INTERMEDIATE_CERT_DER)
 
         val chain = mutableListOf(issuedCert.encoded)
-        if (signingAlias == INTERMEDIATE_CA_ALIAS && intermediateCert != null) {
+        if (signingAlias == intermediateAlias &&intermediateCert != null) {
             chain.add(intermediateCert.encoded)
         }
         chain.add(rootCert.encoded)
@@ -925,7 +939,7 @@ class AndroidCA internal constructor(
     }
 
     private fun generateRootCACertificate(subject: X500Name): X509Certificate {
-        val keyEntry = keyStore.getEntry(ROOT_CA_ALIAS, null) as KeyStore.PrivateKeyEntry
+        val keyEntry = keyStore.getEntry(rootAlias, null) as KeyStore.PrivateKeyEntry
         val publicKey = keyEntry.certificate.publicKey
         val privateKey = keyEntry.privateKey
 
@@ -965,7 +979,7 @@ class AndroidCA internal constructor(
         rootKey: PrivateKey,
         subject: X500Name
     ): X509Certificate {
-        val keyEntry = keyStore.getEntry(INTERMEDIATE_CA_ALIAS, null) as KeyStore.PrivateKeyEntry
+        val keyEntry = keyStore.getEntry(intermediateAlias, null) as KeyStore.PrivateKeyEntry
         val intermediatePublicKey = keyEntry.certificate.publicKey
 
         val serialNumber = BigInteger(64, SecureRandom())
@@ -1004,13 +1018,13 @@ class AndroidCA internal constructor(
     }
 
     private fun storeCertificate(prefKey: String, cert: X509Certificate) {
-        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val prefs = context.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
         val base64 = Base64.encodeToString(cert.encoded, Base64.NO_WRAP)
         prefs.edit().putString(prefKey, base64).apply()
     }
 
     private fun getStoredCertificate(prefKey: String): X509Certificate? {
-        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val prefs = context.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
         val base64 = prefs.getString(prefKey, null) ?: return null
         return try {
             val der = Base64.decode(base64, Base64.NO_WRAP)
@@ -1023,12 +1037,12 @@ class AndroidCA internal constructor(
     }
 
     private fun hasStoredCert(prefKey: String): Boolean {
-        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val prefs = context.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
         return prefs.getString(prefKey, null) != null
     }
 
     private fun storeRootCertificateMetadata(cert: X509Certificate) {
-        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val prefs = context.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
         prefs.edit()
             .putString(PREF_ROOT_CA_SUBJECT, cert.subjectX500Principal.name)
             .putLong(PREF_ROOT_CA_NOT_AFTER, cert.notAfter.time)
@@ -1036,7 +1050,7 @@ class AndroidCA internal constructor(
     }
 
     private fun storeIntermediateCertificateMetadata(cert: X509Certificate) {
-        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val prefs = context.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
         prefs.edit()
             .putString(PREF_INTERMEDIATE_CA_SUBJECT, cert.subjectX500Principal.name)
             .putLong(PREF_INTERMEDIATE_CA_NOT_AFTER, cert.notAfter.time)
@@ -1044,7 +1058,7 @@ class AndroidCA internal constructor(
     }
 
     private fun clearStoredCertificates() {
-        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val prefs = context.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
         prefs.edit().clear().apply()
     }
 

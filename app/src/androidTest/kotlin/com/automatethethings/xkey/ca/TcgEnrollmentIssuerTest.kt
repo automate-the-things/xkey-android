@@ -34,6 +34,7 @@ import java.security.KeyPairGenerator
 import java.security.cert.CertificateFactory
 import java.security.cert.X509Certificate
 import java.security.spec.ECGenParameterSpec
+import java.util.UUID
 
 /**
  * Proves [AndroidCA.issueForPublicKey] can certify a key that arrives as a bare
@@ -45,35 +46,43 @@ import java.security.spec.ECGenParameterSpec
  * TPM. Issuance therefore cannot go through the request-parsing path, and this
  * suite is what shows the public-key path produces a certificate that chains.
  *
- * It needs the real Android Keystore, which is why it runs on a device. The CA
- * keys and certificates it creates are removed in teardown.
+ * It needs the real Android Keystore, which is why it runs on a device. Every
+ * test has an authority of its own, under names that carry an id of the run, so
+ * the teardown removes only what the test made and never the app's authority.
  */
 @RunWith(AndroidJUnit4::class)
 @MediumTest
 class TcgEnrollmentIssuerTest {
 
+    /** The prefix of every name this test makes. */
+    private val run = "tcg_issuer_test_${UUID.randomUUID()}"
+
     private lateinit var context: Context
     private lateinit var ca: AndroidCA
-    private var caWasAlreadyInitialized = false
 
     @Before
     fun setUp() {
         context = ApplicationProvider.getApplicationContext()
-        ca = AndroidCA(context)
-        caWasAlreadyInitialized = ca.isInitialized()
-        if (!caWasAlreadyInitialized) {
-            runBlocking {
-                ca.initialize(CASubject(cn = "TcgEnrollmentIssuerTest Root", org = "xKey Test"))
-            }
+        ca = AndroidCA(
+            context,
+            rootAlias = "${run}_root",
+            intermediateAlias = "${run}_intermediate",
+            prefsName = "${run}_ca",
+            sshAlias = "${run}_ssh",
+            sshRecordName = "${run}_ssh_record"
+        )
+        runBlocking {
+            ca.initialize(CASubject(cn = "TcgEnrollmentIssuerTest Root", org = "xKey Test"))
         }
     }
 
     @After
     fun tearDown() {
-        // Only tear down what this suite created; a CA that was already present
-        // belongs to the app or to another suite.
-        if (!caWasAlreadyInitialized) {
+        // The names are this test's own, so nothing else can be under them.
+        try {
             runBlocking { ca.reset() }
+        } finally {
+            context.deleteSharedPreferences("${run}_ca")
         }
     }
 

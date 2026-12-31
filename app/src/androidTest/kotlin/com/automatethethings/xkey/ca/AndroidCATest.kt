@@ -18,8 +18,12 @@ import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.automatethethings.xkey.audit.AuditLogger
+import com.automatethethings.xkey.audit.AuditOperationType
 import com.automatethethings.xkey.storage.XKeyDatabase
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 import org.bouncycastle.asn1.x500.X500Name
 import org.junit.After
 import org.junit.AfterClass
@@ -41,6 +45,7 @@ import java.security.cert.CertificateFactory
 import java.security.cert.X509CRL
 import java.security.cert.X509Certificate
 import java.util.Date
+import java.util.UUID
 
 /**
  * Instrumented tests for [AndroidCA] once the CA hierarchy exists.
@@ -59,8 +64,9 @@ import java.util.Date
  * DAO) are covered alongside them.
  *
  * Room is only ever an **in-memory** database here, so issued certificates never
- * reach the shared on-device `certificates` table; `@AfterClass` resets the CA so
- * the device is left in the uninitialised state the app ships with.
+ * reach the shared on-device `certificates` table. The hierarchy has Keystore
+ * aliases and a preferences file of its own, which carry an id of the run, so
+ * `@AfterClass` removes what this class made and never the app's authority.
  */
 @RunWith(AndroidJUnit4::class)
 class AndroidCATest {
@@ -72,7 +78,7 @@ class AndroidCATest {
     @Before
     fun setUp() {
         context = ApplicationProvider.getApplicationContext()
-        ca = AndroidCA(context)
+        ca = newCa(context)
         database = Room.inMemoryDatabaseBuilder(context, XKeyDatabase::class.java).build()
     }
 
@@ -96,15 +102,35 @@ class AndroidCATest {
             country = "US"
         )
 
-        /** Start of the run, used to purge the audit rows issuance writes. */
-        private var startedAt = 0L
+        /** The prefix of every name this class makes. */
+        private val RUN = "android_ca_test_${UUID.randomUUID()}"
+        private val ROOT_ALIAS = "${RUN}_root"
+        private val INTERMEDIATE_ALIAS = "${RUN}_intermediate"
+        private val PREFS = "${RUN}_ca"
+
+        /** An [AndroidCA] over the hierarchy of this run. */
+        private fun newCa(context: Context) = AndroidCA(
+            context,
+            rootAlias = ROOT_ALIAS,
+            intermediateAlias = INTERMEDIATE_ALIAS,
+            prefsName = PREFS,
+            sshAlias = "${RUN}_ssh",
+            sshRecordName = "${RUN}_ssh_record"
+        )
+
+        /** The type and the certificate serial of every audit row this run wrote about a certificate. */
+        private val auditedCertificates = mutableListOf<Pair<AuditOperationType, String>>()
+
+        /** The ids of the audit rows this run wrote about a CRL, which name no certificate. */
+        private val auditedCrls = mutableListOf<Long>()
+
+        /** How long to wait for the audit log, which is written in the background. */
+        private const val AUDIT_WAIT_MS = 5_000L
 
         @JvmStatic
         @BeforeClass
         fun generateHierarchy() = runBlocking<Unit> {
-            startedAt = System.currentTimeMillis()
-            val ca = AndroidCA(ApplicationProvider.getApplicationContext<Context>())
-            ca.reset()
+            val ca = newCa(ApplicationProvider.getApplicationContext())
             CaTestSupport.assumeCaGenerated(ca.generateRootCA(ROOT_SUBJECT), "Root CA generation")
             CaTestSupport.assumeCaGenerated(
                 ca.generateIntermediateCA(INTERMEDIATE_SUBJECT),
@@ -114,21 +140,80 @@ class AndroidCATest {
 
         @JvmStatic
         @AfterClass
-        fun resetSharedCaState() = runBlocking<Unit> {
+        fun removeHierarchy() = runBlocking<Unit> {
             val context = ApplicationProvider.getApplicationContext<Context>()
-            AndroidCA(context).reset()
-
-            // Issuance audit-logs into the shared database with a null key id, so
-            // the rows cannot be removed through AuditLogDao; delete exactly the
-            // certificate events this class produced.
-            XKeyDatabase.getInstance(context).openHelper.writableDatabase.delete(
-                "audit_logs",
-                "timestamp >= ? AND operation_type IN " +
-                    "('CERTIFICATE_ISSUED', 'CERTIFICATE_REVOKED', 'CSR_SIGNED', 'CRL_GENERATED')",
-                arrayOf(startedAt.toString())
-            )
-            Unit
+            try {
+                newCa(context).reset()
+            } finally {
+                context.deleteSharedPreferences(PREFS)
+                removeAuditRows(context)
+            }
         }
+
+        /**
+         * Issuance audit-logs into the shared database with a null key id, so the
+         * rows cannot be removed through AuditLogDao. A row about a certificate is
+         * found by the random serial of that certificate, and one about a CRL by
+         * its own id.
+         */
+        private suspend fun removeAuditRows(context: Context) {
+            if (!AuditLogger.isInitialized()) return
+            val database = XKeyDatabase.getInstance(context).openHelper.writableDatabase
+            val left = auditedCertificates.toMutableList()
+            withTimeoutOrNull(AUDIT_WAIT_MS) {
+                while (true) {
+                    left.removeAll { (type, serial) ->
+                        database.delete(
+                            "audit_logs",
+                            "operation_type = ? AND details LIKE ?",
+                            arrayOf(type.name, "%\"serialNumber\":\"$serial\"%")
+                        ) > 0
+                    }
+                    if (left.isEmpty()) break
+                    delay(20)
+                }
+            }
+            for (id in auditedCrls) database.delete("audit_logs", "id = ?", arrayOf(id))
+        }
+    }
+
+    /** Notes that [issued] has an audit row of the [types], besides the one of its issuance. */
+    private fun audited(issued: IssuedCertificate, vararg types: AuditOperationType): IssuedCertificate {
+        for (type in listOf(AuditOperationType.CERTIFICATE_ISSUED, *types)) {
+            auditedCertificates += type to issued.serialNumber
+        }
+        return issued
+    }
+
+    /** Revokes [issued] and notes its audit row. */
+    private suspend fun revoke(issued: IssuedCertificate, reason: Int) {
+        ca.revoke(issued.serialNumber, reason)
+        auditedCertificates += AuditOperationType.CERTIFICATE_REVOKED to issued.serialNumber
+    }
+
+    /** Generates a CRL and notes the id of its audit row: the one that is new after it. */
+    private suspend fun generateCrl(): X509CRL {
+        val database = XKeyDatabase.getInstance(context).openHelper.readableDatabase
+        fun rows(): Set<Long> =
+            database.query("SELECT id FROM audit_logs WHERE operation_type = 'CRL_GENERATED'").use { cursor ->
+                generateSequence { if (cursor.moveToNext()) cursor.getLong(0) else null }.toSet()
+            }
+        val before = rows()
+        val crl = CertificateFactory.getInstance("X.509")
+            .generateCRL(ByteArrayInputStream(ca.generateCRL())) as X509CRL
+        if (AuditLogger.isInitialized()) {
+            val added = withTimeoutOrNull(AUDIT_WAIT_MS) {
+                var new = rows() - before
+                while (new.isEmpty()) {
+                    delay(20)
+                    new = rows() - before
+                }
+                new
+            }
+            // With more than one, none of them can be told to be this run's.
+            added?.singleOrNull()?.let { auditedCrls += it }
+        }
+        return crl
     }
 
     private fun parse(der: ByteArray): X509Certificate =
@@ -141,13 +226,15 @@ class AndroidCATest {
     private fun issue(
         profile: CertificateProfile,
         subject: String? = null,
-        signingAlias: String = AndroidCA.INTERMEDIATE_CA_ALIAS
+        signingAlias: String = INTERMEDIATE_ALIAS
     ): IssuedCertificate = runBlocking {
-        ca.issueCertificate(
-            csrDER = CaTestSupport.csr(subject ?: "CN=requester"),
-            profile = profile,
-            subjectDN = subject?.let { X500Name(it) },
-            signingAlias = signingAlias
+        audited(
+            ca.issueCertificate(
+                csrDER = CaTestSupport.csr(subject ?: "CN=requester"),
+                profile = profile,
+                subjectDN = subject?.let { X500Name(it) },
+                signingAlias = signingAlias
+            )
         )
     }
 
@@ -371,7 +458,7 @@ class AndroidCATest {
         val issued = issue(
             CertificateProfile.CodeSigning(),
             subject = "CN=root-signed",
-            signingAlias = AndroidCA.ROOT_CA_ALIAS
+            signingAlias = ROOT_ALIAS
         )
 
         val cert = parse(issued.certificate)
@@ -385,9 +472,11 @@ class AndroidCATest {
 
     @Test
     fun theCsrSubjectIsUsedWhenNoSubjectOverrideIsGiven() = runBlocking {
-        val issued = ca.issueCertificate(
-            csrDER = CaTestSupport.csr("CN=from-the-csr,O=Requester"),
-            profile = CertificateProfile.TLSClient()
+        val issued = audited(
+            ca.issueCertificate(
+                csrDER = CaTestSupport.csr("CN=from-the-csr,O=Requester"),
+                profile = CertificateProfile.TLSClient()
+            )
         )
 
         val subject = parse(issued.certificate).subjectX500Principal.name
@@ -399,9 +488,11 @@ class AndroidCATest {
     fun anIdevidCertificateIsIssuedUnderTheDeviceIdentitySubject() = runBlocking {
         val deviceId = "device-${System.nanoTime()}"
 
-        val issued = ca.issueIDevIDCertificate(
-            csrDER = CaTestSupport.csr("CN=ignored"),
-            deviceId = deviceId
+        val issued = audited(
+            ca.issueIDevIDCertificate(
+                csrDER = CaTestSupport.csr("CN=ignored"),
+                deviceId = deviceId
+            )
         )
 
         val cert = parse(issued.certificate)
@@ -437,9 +528,11 @@ class AndroidCATest {
     @Test
     fun namedProfilesResolveToTheirExtensions() {
         val email = runBlocking {
-            ca.issueCertificateWithProfile(
-                csrDER = CaTestSupport.csr("CN=Alice"),
-                profileName = "email"
+            audited(
+                ca.issueCertificateWithProfile(
+                    csrDER = CaTestSupport.csr("CN=Alice"),
+                    profileName = "email"
+                )
             )
         }
         val cert = parse(email.certificate)
@@ -450,9 +543,11 @@ class AndroidCATest {
         assertTrue(usage[CaTestSupport.KU_KEY_ENCIPHERMENT])
 
         val ocsp = runBlocking {
-            ca.issueCertificateWithProfile(
-                csrDER = CaTestSupport.csr("CN=OCSP"),
-                profileName = "ocsp-responder"
+            audited(
+                ca.issueCertificateWithProfile(
+                    csrDER = CaTestSupport.csr("CN=OCSP"),
+                    profileName = "ocsp-responder"
+                )
             )
         }
         assertEquals(listOf("1.3.6.1.5.5.7.3.9"), parse(ocsp.certificate).extendedKeyUsage)
@@ -462,9 +557,12 @@ class AndroidCATest {
     @Test
     fun signCsrIssuesUnderTheNamedProfileAndReturnsMatchingMetadata() {
         val result = runBlocking {
-            ca.signCSR(
-                csrBytes = CaTestSupport.csr("CN=build-server"),
-                profileName = "code-signing"
+            audited(
+                ca.signCSR(
+                    csrBytes = CaTestSupport.csr("CN=build-server"),
+                    profileName = "code-signing"
+                ),
+                AuditOperationType.CSR_SIGNED
             )
         }
 
@@ -506,10 +604,10 @@ class AndroidCATest {
     fun createCsrProducesARequestTheCaCanSign() {
         // The CA's own intermediate key is a Keystore key with a certificate
         // entry, which is exactly what createCSR expects.
-        val csr = ca.createCSR(X500Name("CN=csr-from-keystore"), AndroidCA.INTERMEDIATE_CA_ALIAS)
+        val csr = ca.createCSR(X500Name("CN=csr-from-keystore"), INTERMEDIATE_ALIAS)
 
         val issued = runBlocking {
-            ca.issueCertificate(csrDER = csr, profile = CertificateProfile.TLSClient())
+            audited(ca.issueCertificate(csrDER = csr, profile = CertificateProfile.TLSClient()))
         }
 
         val cert = parse(issued.certificate)
@@ -566,7 +664,7 @@ class AndroidCATest {
         val issued = issue(CertificateProfile.TLSClient(), subject = "CN=revoke-me")
         assertEquals(false, ca.isRevoked(issued.serialNumber))
 
-        ca.revoke(issued.serialNumber, AndroidCA.CRLReason.KEY_COMPROMISE)
+        revoke(issued, AndroidCA.CRLReason.KEY_COMPROMISE)
 
         assertEquals(true, ca.isRevoked(issued.serialNumber))
         val row = database.certificateDao().getBySerial(issued.serialNumber)!!
@@ -606,10 +704,9 @@ class AndroidCATest {
         ca.certificateDao = database.certificateDao()
         val revoked = issue(CertificateProfile.TLSClient(), subject = "CN=revoked")
         val live = issue(CertificateProfile.TLSClient(), subject = "CN=live")
-        ca.revoke(revoked.serialNumber, AndroidCA.CRLReason.CESSATION_OF_OPERATION)
+        revoke(revoked, AndroidCA.CRLReason.CESSATION_OF_OPERATION)
 
-        val crl = CertificateFactory.getInstance("X.509")
-            .generateCRL(ByteArrayInputStream(ca.generateCRL())) as X509CRL
+        val crl = generateCrl()
 
         val intermediate = ca.getIntermediateCertificate()
         assertEquals(intermediate.subjectX500Principal.name, crl.issuerX500Principal.name)
@@ -633,8 +730,7 @@ class AndroidCATest {
     fun anEmptyCrlIsStillIssuedAndSigned() = runBlocking {
         ca.certificateDao = database.certificateDao()
 
-        val crl = CertificateFactory.getInstance("X.509")
-            .generateCRL(ByteArrayInputStream(ca.generateCRL())) as X509CRL
+        val crl = generateCrl()
 
         crl.verify(ca.getIntermediateCertificate().publicKey)
         assertTrue(crl.revokedCertificates.isNullOrEmpty())
@@ -653,9 +749,9 @@ class AndroidCATest {
     fun theCaKeysLiveInTheAndroidKeystore() {
         val keyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
 
-        assertTrue(keyStore.containsAlias(AndroidCA.ROOT_CA_ALIAS))
-        assertTrue(keyStore.containsAlias(AndroidCA.INTERMEDIATE_CA_ALIAS))
-        assertNotNull(keyStore.getKey(AndroidCA.ROOT_CA_ALIAS, null))
-        assertNotNull(keyStore.getKey(AndroidCA.INTERMEDIATE_CA_ALIAS, null))
+        assertTrue(keyStore.containsAlias(ROOT_ALIAS))
+        assertTrue(keyStore.containsAlias(INTERMEDIATE_ALIAS))
+        assertNotNull(keyStore.getKey(ROOT_ALIAS, null))
+        assertNotNull(keyStore.getKey(INTERMEDIATE_ALIAS, null))
     }
 }
