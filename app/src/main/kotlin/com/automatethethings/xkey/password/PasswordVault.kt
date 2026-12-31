@@ -14,7 +14,9 @@
  */
 package com.automatethethings.xkey.password
 
+import com.automatethethings.xkey.pin.ApprovedDerivationException
 import com.automatethethings.xkey.pin.LockoutClock
+import com.automatethethings.xkey.pin.PasswordKeyParams
 import com.automatethethings.xkey.pin.PinHasher
 import com.automatethethings.xkey.pin.PinLockout
 import com.automatethethings.xkey.settings.PinSettingsRepository
@@ -273,6 +275,13 @@ class PasswordVaults internal constructor(
  *
  * [close] ends the vault with its session, and it does not open again.
  *
+ * While the organization's policy asks for approved algorithms, a passphrase
+ * factor's key is derived with PBKDF2 (version 2 of [PasswordKeyParams]): in
+ * every new record, and in the record of an Argon2id factor from the first
+ * unlock with its passphrase on. That unlock replaces the record, under its id
+ * and with the same data key, before the vault opens. Key factors and the
+ * recovery code derive nothing with either.
+ *
  * All calls on one desktop's vault run one after the other, across instances.
  * A credential or code passed in stays the caller's to zero.
  */
@@ -280,16 +289,22 @@ class PasswordVault internal constructor(
     attempts: VaultAttempts,
     limits: suspend () -> VaultUnlockLimits,
     clock: LockoutClock,
+    private val approvedRequired: suspend () -> Boolean = { false },
     private val keyring: (subject: String) -> VaultKeyring
 ) {
-    /** The vault kept under the app's [filesDir], held to the PIN lockout of [settings]. */
-    constructor(filesDir: File, settings: PinSettingsRepository) : this(
+    /**
+     * The vault kept under the app's [filesDir], held to the PIN lockout of
+     * [settings]. [approvedRequired] tells whether the organization's policy
+     * asks for approved algorithms, and is asked at each derivation.
+     */
+    constructor(filesDir: File, settings: PinSettingsRepository, approvedRequired: suspend () -> Boolean) : this(
         attempts = VaultAttempts(File(filesDir, ATTEMPTS_DIR)),
         limits = {
             settings.getSettings()
                 .let { VaultUnlockLimits(it.maxPinAttempts, it.lockoutDurationSeconds, it.backoffEnabled) }
         },
         clock = settings.lockoutClock,
+        approvedRequired = approvedRequired,
         keyring = { subject -> keyringOf(filesDir, subject) }
     )
 
@@ -394,7 +409,7 @@ class PasswordVault internal constructor(
         if (records.none { it.unlocks }) return@serialised enrollFirst(owner.keyring, credential, records)
         withOpenDek(records) { dek ->
             requireNewKey(fingerprint, records)
-            val factor = owner.keyring.wrap(dek, credential)
+            val factor = owner.keyring.wrap(dek, credential, newRecordVersion())
             owner.keyring.exchange(added = listOf(factor))
             VaultEnrollment(VaultFactorInfo(factor), recoveryCode = null)
         }
@@ -409,7 +424,7 @@ class PasswordVault internal constructor(
         val newDek = ByteArray(VaultKeyring.DEK_SIZE).also { SecureRandom().nextBytes(it) }
         try {
             return withNewRecoveryCode(keyring, newDek) { recovery ->
-                val factor = keyring.wrap(newDek, credential)
+                val factor = keyring.wrap(newDek, credential, newRecordVersion())
                 withContext(NonCancellable) {
                     keyring.exchange(added = listOf(recovery, factor))
                     open(newDek)
@@ -445,7 +460,7 @@ class PasswordVault internal constructor(
                 throw VaultCredentialInvalidException("the new credential must be of the factor's type, ${old.type}")
             }
             requireNewKey(fingerprint, records - old)
-            val factor = owner.keyring.wrap(dek, credential)
+            val factor = owner.keyring.wrap(dek, credential, newRecordVersion())
             owner.keyring.exchange(added = listOf(factor), replaced = old)
             VaultFactorInfo(factor)
         }
@@ -533,7 +548,7 @@ class PasswordVault internal constructor(
             accepted = { dek, clear ->
                 requireNewKey(fingerprint, records)
                 withNewRecoveryCode(owner.keyring, dek) { recovery ->
-                    val factor = owner.keyring.wrap(dek, credential)
+                    val factor = owner.keyring.wrap(dek, credential, newRecordVersion())
                     withContext(NonCancellable) {
                         owner.keyring.exchange(added = listOf(factor, recovery), replaced = used)
                         open(dek)
@@ -555,6 +570,11 @@ class PasswordVault internal constructor(
      * Unlocks the vault with [credential]. On an open vault it is checked like
      * any other, and a wrong one leaves the vault open.
      *
+     * Under a policy that asks for approved algorithms, the record of an
+     * Argon2id passphrase factor that opens is replaced first. If it cannot
+     * be, the call fails uncounted and opens nothing, and the same passphrase
+     * opens the factor at the next call.
+     *
      * @throws PasswordStoreLockedException if the vault is not bound.
      * @throws VaultRecoveryFactorException if the credential names the recovery factor. Nothing is counted.
      * @throws VaultCredentialInvalidException if it is not an unlock credential of a type the vault takes.
@@ -563,21 +583,46 @@ class PasswordVault internal constructor(
      * @throws VaultCredentialRejectedException if the credential opens no
      *   enrolled factor. The failure is counted.
      * @throws PasswordVaultFactorsUnreadableException if the factors or the counter cannot be read.
+     * @throws ApprovedDerivationException if the phone's own PBKDF2 fails. Nothing is counted.
      */
     suspend fun unlock(credential: PasswordVaultCredential) = serialised { owner ->
         requireUnlockBody(credential)
+        val approved = approvedRequired()
+        var used: VaultFactorRecord? = null
         lockout.attempt(
             owner.subject,
             evaluate = {
                 val factors = owner.keyring.list().filter { it.unlocks }
                 if (factors.isEmpty()) throw VaultNotInitializedException()
-                firstOpened(factors.filter { it.type == credential.factor }) { owner.keyring.unwrap(it, credential) }
+                firstOpened(factors.filter { it.type == credential.factor }) { record ->
+                    owner.keyring.unwrap(record, credential).also { used = record }
+                }
             },
             accepted = { dek, clear ->
+                // Before the counter is cleared: a failure in here is then no attempt.
+                if (approved) convert(owner.keyring, checkNotNull(used), dek, credential)
                 clear()
                 if (!open(dek)) throw PasswordStoreLockedException()
             }
         )
+    }
+
+    /** The version of a new passphrase factor's record, by the policy in force now. */
+    private suspend fun newRecordVersion(): Int = PasswordKeyParams.newRecordVersion(approvedRequired())
+
+    /**
+     * Replaces [used], which [credential] has opened to [dek], by a version 2
+     * record of the same factor, if it is a passphrase factor of version 1.
+     */
+    private suspend fun convert(
+        keyring: VaultKeyring,
+        used: VaultFactorRecord,
+        dek: ByteArray,
+        credential: PasswordVaultCredential
+    ) {
+        if (credential !is PasswordVaultCredential.Passphrase) return
+        if (used.derivation?.version != PasswordKeyParams.ARGON2ID_VERSION) return
+        keyring.put(keyring.wrapAgain(used, dek, credential, PasswordKeyParams.PBKDF2_VERSION))
     }
 
     /**

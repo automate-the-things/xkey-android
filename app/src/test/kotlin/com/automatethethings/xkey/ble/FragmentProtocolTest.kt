@@ -19,6 +19,7 @@ import android.util.Log
 import io.mockk.every
 import io.mockk.mockkStatic
 import com.automatethethings.xkey.testing.releaseMocks
+import com.automatethethings.xkey.transport.MessageTooLargeException
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -349,6 +350,52 @@ class FragmentProtocolTest {
         val fragments = Fragmenter(PAYLOAD).fragment(randomBytes(1001 * PAYLOAD))
         assertTrue(fragments.size > 1000)
         assertFragmentRejected(fragments[0])
+    }
+
+    /** The largest message of the size rule makes exactly 1000 fragments and is put together again. */
+    @Test
+    fun theLargestMessageMakesOneThousandFragmentsAndReassembles() {
+        for (payload in listOf(Fragmenter.MIN_PAYLOAD_SIZE, PAYLOAD)) {
+            val fragmenter = Fragmenter(payload)
+            assertEquals(1000 * payload, fragmenter.maxMessageSize)
+
+            val message = randomBytes(fragmenter.maxMessageSize)
+            val fragments = fragmenter.fragment(message)
+            assertEquals(1000, fragments.size)
+            assertArrayEquals(message, reassembleAll(fragments))
+
+            assertFragmentRejected(fragmenter.fragment(randomBytes(fragmenter.maxMessageSize + 1))[0])
+        }
+    }
+
+    /** With a payload large enough for 1000 fragments to pass 1 MB, the 1 MB limit is the smaller one. */
+    @Test
+    fun theOneMegabyteLimitWinsForALargePayload() {
+        val fragmenter = Fragmenter(2000)
+        assertEquals(1024 * 1024, fragmenter.maxMessageSize)
+
+        val message = randomBytes(fragmenter.maxMessageSize)
+        assertArrayEquals(message, reassembleAll(fragmenter.fragment(message)))
+
+        val tooLarge = fragmenter.fragment(randomBytes(fragmenter.maxMessageSize + 1))
+        val reassembler = FragmentReassembler()
+        tooLarge.dropLast(1).forEach { assertNull(reassembler.addFragment(it)) }
+        assertFragmentRejected(tooLarge.last(), reassembler)
+    }
+
+    /** A sender's check counts the encryption tag: the last sendable plaintext leaves exactly its room. */
+    @Test
+    fun theSenderCheckLeavesRoomForTheEncryptionTag() {
+        val fragmenter = Fragmenter(Fragmenter.MIN_PAYLOAD_SIZE)
+        fragmenter.requireSendable(19_984)
+        for (size in listOf(19_985, Int.MAX_VALUE)) {
+            try {
+                fragmenter.requireSendable(size)
+                fail("expected a plaintext of $size bytes to be refused")
+            } catch (expected: MessageTooLargeException) {
+                // expected
+            }
+        }
     }
 
     /**

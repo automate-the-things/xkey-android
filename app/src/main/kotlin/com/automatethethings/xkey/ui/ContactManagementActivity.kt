@@ -488,7 +488,7 @@ class ContactManagementActivity : AppCompatActivity() {
         }
 
         val importButton = com.google.android.material.button.MaterialButton(this).apply {
-            text = getString(R.string.contact_import_file)
+            text = getString(R.string.contact_import)
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
@@ -520,7 +520,7 @@ class ContactManagementActivity : AppCompatActivity() {
                     UIHelpers.dpToPxInt(this@ContactManagementActivity, 16)
                 )
             }
-            text = getString(R.string.contact_import_file)
+            text = getString(R.string.contact_import)
             setIconResource(android.R.drawable.ic_input_add)
             backgroundTintList = ColorStateList.valueOf(
                 ContextCompat.getColor(this@ContactManagementActivity, R.color.secondary)
@@ -1030,7 +1030,8 @@ class ContactManagementActivity : AppCompatActivity() {
             encodeQrBitmap(payload, sizePx)
         } catch (e: Exception) {
             android.util.Log.e("ContactManagement", "QR encoding failed", e)
-            showError(getString(R.string.contact_export_qr_failed))
+            // Not showError: its text is about an import.
+            Snackbar.make(rootLayout, R.string.contact_export_qr_failed, Snackbar.LENGTH_SHORT).show()
             return
         }
 
@@ -1465,11 +1466,11 @@ class ContactManagementActivity : AppCompatActivity() {
     private fun deleteContact(contact: ContactEntity) {
         lifecycleScope.launch {
             try {
-                deleteContactAudited(contactDao, contact)
+                val removed = deleteContactAudited(contactDao, contact)
 
                 Snackbar.make(
                     rootLayout,
-                    getString(R.string.contact_deleted),
+                    getString(if (removed) R.string.contact_deleted else R.string.contact_already_deleted),
                     Snackbar.LENGTH_SHORT
                 ).show()
             } catch (e: CancellationException) {

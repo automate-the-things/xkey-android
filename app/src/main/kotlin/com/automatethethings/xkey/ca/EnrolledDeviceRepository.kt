@@ -469,12 +469,35 @@ class EnrolledDeviceRepository internal constructor(private val prefs: SharedPre
 
     /**
      * Remove an enrolled device, and its refusal with it.
+     *
+     * Only this function clears the stored refusal: [removeRecordOfPairing]
+     * removes the record of one pairing and keeps it.
      */
     fun removeDevice(deviceId: String): Unit = synchronized(storeLock) {
         store(
             devices = getAllDevices().filterNot { sameKey(it.deviceId, deviceId) },
             refusals = refusalsWithout { sameKey(it.deviceId, deviceId) }
         )
+    }
+
+    /**
+     * Removes the enrolled record of [deviceId] only if it was written in
+     * [pairing]; null matches only a record that names no pairing. The
+     * comparison and the removal are one step under the store lock, so the
+     * record of a later pairing is never removed.
+     *
+     * A stored refusal stays; only [removeDevice] clears it. [enroll] cleared
+     * the device's refusal, so one stored since is newer than the record and
+     * may be a later pairing's.
+     *
+     * @return whether the record was removed; when false, nothing was written
+     */
+    fun removeRecordOfPairing(deviceId: String, pairing: Long?): Boolean = synchronized(storeLock) {
+        val devices = getAllDevices()
+        val device = devices.find { sameKey(it.deviceId, deviceId) }
+        if (device == null || device.enrolledInPairing != pairing) return@synchronized false
+        store(devices = devices - device)
+        true
     }
 
     // -------------------------------------------------------------------------
@@ -580,8 +603,10 @@ class EnrolledDeviceRepository internal constructor(private val prefs: SharedPre
 
     /**
      * The one write of either list; null leaves that list as it is. Both go
-     * through one editor, so a device is never enrolled with a stale refusal
-     * or removed without it. Call under [storeLock], with every read done.
+     * through one editor, so a device is never enrolled with a stale refusal,
+     * and a change of both lists is stored whole. Only the removal of one
+     * pairing's record leaves the device's refusal in place. Call under
+     * [storeLock], with every read done.
      */
     private fun store(
         devices: List<EnrolledDevice>? = null,

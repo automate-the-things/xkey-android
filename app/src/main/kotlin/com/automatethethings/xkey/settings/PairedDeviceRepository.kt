@@ -58,6 +58,8 @@ data class PairedDeviceData(
     val requireAttestationForKeyUse: Boolean = false,
     val requireAttestationForKeyAttestation: Boolean = true,
     val attestationGracePeriodMinutes: Int = 5,  // Default 5 minutes
+    // A new check at every operation the two requirements above cover; the minutes then do not apply
+    val freshCheckForEveryOperation: Boolean = false,
     // Connection tracking
     val lastConnectedAt: Long? = null,
     val connectionCount: Long = 0,
@@ -74,6 +76,28 @@ data class PairedDeviceData(
 ) {
     /** Returns true if the desktop's last answered check did not verify. */
     val hasRejectedCheck: Boolean get() = lastRejectedCheckTime != null
+
+    /**
+     * The milliseconds the recorded check stays within the accepted age after
+     * [now]: 0 at the limit, negative past it, null with no recorded check. A
+     * check dated later than [now] has none left: the clock was set back since,
+     * so its age is not known. The answer for it is negative, and never more
+     * than the accepted age.
+     */
+    fun acceptedAgeLeftMillis(now: Long = System.currentTimeMillis()): Long? =
+        lastAttestationTime?.let {
+            if (it > now) DATED_LATER_LEFT_MILLIS
+            else attestationGracePeriodMinutes * MILLIS_PER_MINUTE - (now - it)
+        }
+
+    /**
+     * Returns true if a check is recorded and is at [now] no older than the
+     * accepted age, and not dated later than [now]. This is the one place that
+     * compares the two. [freshCheckForEveryOperation] is not looked at: it says
+     * when a check within the accepted age is not enough.
+     */
+    fun hasCheckWithinAcceptedAge(now: Long = System.currentTimeMillis()): Boolean =
+        acceptedAgeLeftMillis(now).let { it != null && it >= 0 }
 
     /**
      * Returns true if this device has a verified IDevID certificate.
@@ -104,6 +128,7 @@ data class PairedDeviceData(
             put("requireAttestationForKeyUse", requireAttestationForKeyUse)
             put("requireAttestationForKeyAttestation", requireAttestationForKeyAttestation)
             put("attestationGracePeriodMinutes", attestationGracePeriodMinutes)
+            put("freshCheckForEveryOperation", freshCheckForEveryOperation)
             lastConnectedAt?.let { put("lastConnectedAt", it) }
             put("connectionCount", connectionCount)
             // IDevID certificate fields
@@ -145,6 +170,7 @@ data class PairedDeviceData(
         if (requireAttestationForKeyUse != other.requireAttestationForKeyUse) return false
         if (requireAttestationForKeyAttestation != other.requireAttestationForKeyAttestation) return false
         if (attestationGracePeriodMinutes != other.attestationGracePeriodMinutes) return false
+        if (freshCheckForEveryOperation != other.freshCheckForEveryOperation) return false
         if (lastConnectedAt != other.lastConnectedAt) return false
         if (connectionCount != other.connectionCount) return false
         if (idevidCertificateDER != null) {
@@ -182,6 +208,7 @@ data class PairedDeviceData(
         result = 31 * result + requireAttestationForKeyUse.hashCode()
         result = 31 * result + requireAttestationForKeyAttestation.hashCode()
         result = 31 * result + attestationGracePeriodMinutes
+        result = 31 * result + freshCheckForEveryOperation.hashCode()
         result = 31 * result + (lastConnectedAt?.hashCode() ?: 0)
         result = 31 * result + connectionCount.hashCode()
         result = 31 * result + (idevidCertificateDER?.contentHashCode() ?: 0)
@@ -212,6 +239,11 @@ data class PairedDeviceData(
 
         /** The longest stored reason of a rejected check, in characters: it can hold text from the desktop. */
         const val REJECTED_REASON_LIMIT = 200
+
+        private const val MILLIS_PER_MINUTE = 60_000L
+
+        /** What [acceptedAgeLeftMillis] answers for a check dated later than now. */
+        private const val DATED_LATER_LEFT_MILLIS = -1L
 
         fun fromJson(obj: JSONObject): PairedDeviceData {
             // Parse IDevID certificate chain if present
@@ -249,6 +281,7 @@ data class PairedDeviceData(
                 requireAttestationForKeyUse = obj.optBoolean("requireAttestationForKeyUse", false),
                 requireAttestationForKeyAttestation = obj.optBoolean("requireAttestationForKeyAttestation", true),
                 attestationGracePeriodMinutes = obj.optInt("attestationGracePeriodMinutes", 5),
+                freshCheckForEveryOperation = obj.optBoolean("freshCheckForEveryOperation", false),
                 lastConnectedAt = if (obj.has("lastConnectedAt")) obj.getLong("lastConnectedAt") else null,
                 connectionCount = obj.optLong("connectionCount", 0),
                 idevidCertificateDER = certDer,
@@ -367,7 +400,25 @@ class PairedDeviceRepository internal constructor(private val prefs: SharedPrefe
      * They are told after the record is gone and outside the store's lock.
      */
     fun removeDevice(publicKeyHex: String) {
+        removeUnless(publicKeyHex) { false }
+    }
+
+    /**
+     * [removeDevice] for the pairing generation [pairing], read by
+     * [pairingGeneration]. When the key is now paired under another one,
+     * nothing is removed, no listener is told and the answer is false: what
+     * ended the earlier pairing says nothing about the later one. Otherwise
+     * true, also when the key is not paired.
+     */
+    fun removeDevice(publicKeyHex: String, pairing: Long): Boolean = removeUnless(publicKeyHex) {
+        val current = currentPairing(publicKeyHex)
+        current != null && current != pairing
+    }
+
+    /** The removal of [removeDevice], unless [keep], asked under [storeLock], answers true. */
+    private fun removeUnless(publicKeyHex: String, keep: () -> Boolean): Boolean {
         synchronized(storeLock) {
+            if (keep()) return false
             val devices = storedDevices().toMutableList()
             val deviceToRemove = devices.find { it.publicKeyHex == publicKeyHex }
             devices.removeAll { it.publicKeyHex == publicKeyHex }
@@ -382,6 +433,7 @@ class PairedDeviceRepository internal constructor(private val prefs: SharedPrefe
             }
         }
         notifyRemoved(listOf(publicKeyHex))
+        return true
     }
 
     /**
@@ -443,7 +495,8 @@ class PairedDeviceRepository internal constructor(private val prefs: SharedPrefe
         publicKeyHex: String,
         requireAttestationForKeyUse: Boolean,
         requireAttestationForKeyAttestation: Boolean,
-        attestationGracePeriodMinutes: Int
+        attestationGracePeriodMinutes: Int,
+        freshCheckForEveryOperation: Boolean = false
     ) = synchronized(storeLock) {
         val devices = storedDevices().toMutableList()
         val idx = devices.indexOfFirst { it.publicKeyHex == publicKeyHex }
@@ -451,7 +504,8 @@ class PairedDeviceRepository internal constructor(private val prefs: SharedPrefe
             devices[idx] = devices[idx].copy(
                 requireAttestationForKeyUse = requireAttestationForKeyUse,
                 requireAttestationForKeyAttestation = requireAttestationForKeyAttestation,
-                attestationGracePeriodMinutes = attestationGracePeriodMinutes
+                attestationGracePeriodMinutes = attestationGracePeriodMinutes,
+                freshCheckForEveryOperation = freshCheckForEveryOperation
             )
             saveDevices(devices)
         }
@@ -485,7 +539,9 @@ class PairedDeviceRepository internal constructor(private val prefs: SharedPrefe
      * one, so that the record now holds the rejection.
      *
      * @throws IOException if the write did not reach disk. The check does not
-     *   come back in this process: it is known to be refuted.
+     *   come back in this process: it is known to be refuted. The rejection
+     *   is kept over a restart of the app only once its write has reached
+     *   the disk.
      */
     fun clearDeviceAttestation(
         publicKeyHex: String,
@@ -523,7 +579,9 @@ class PairedDeviceRepository internal constructor(private val prefs: SharedPrefe
      *
      * It writes with commit(), so a true result is on disk. A failed commit
      * still changes what this process reads: [undoFailedWrite] says whether
-     * the old list is put back.
+     * the old list is put back. A change that is not put back holds until the
+     * process ends, and over a restart only once a write of the list has
+     * reached the disk.
      */
     private fun updateInPairing(
         publicKeyHex: String,

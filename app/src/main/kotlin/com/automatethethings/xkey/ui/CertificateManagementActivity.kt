@@ -36,9 +36,7 @@ import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
-import android.widget.PopupMenu
 import android.widget.ScrollView
-import android.widget.Spinner
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
@@ -869,7 +867,7 @@ class CertificateManagementActivity : AppCompatActivity() {
      * Shows the context menu for a certificate.
      */
     private fun showCertificateContextMenu(cert: CertificateEntity, anchorView: View) {
-        PopupMenu(this, anchorView, Gravity.END).apply {
+        CountedPopups.menu(this, anchorView, Gravity.END).apply {
             menu.add(Menu.NONE, MENU_VIEW_DETAILS, 0, R.string.cert_detail_title)
             menu.add(Menu.NONE, MENU_EXPORT_PEM, 1, R.string.cert_export_action)
             if (!cert.revoked) {
@@ -943,7 +941,7 @@ class CertificateManagementActivity : AppCompatActivity() {
                 revokeCertificate(cert)
             }
             .setNegativeButton(getString(R.string.button_cancel), null)
-            .show()
+            .showCounted()
     }
 
     /**
@@ -991,7 +989,7 @@ class CertificateManagementActivity : AppCompatActivity() {
                 deleteCertificate(cert)
             }
             .setNegativeButton(getString(R.string.button_cancel), null)
-            .show()
+            .showCounted()
     }
 
     /**
@@ -1019,7 +1017,7 @@ class CertificateManagementActivity : AppCompatActivity() {
                     Snackbar.make(rootLayout, R.string.cert_delete_success, Snackbar.LENGTH_SHORT)
                 else -> Snackbar.make(
                     rootLayout,
-                    "Certificate could not be removed; it is still trusted",
+                    R.string.trust_cert_still_trusted,
                     Snackbar.LENGTH_SHORT
                 )
             }.show()
@@ -1081,7 +1079,7 @@ class CertificateManagementActivity : AppCompatActivity() {
         }
         dialogLayout.addView(profileLabel)
 
-        val profileSpinner = Spinner(this)
+        val profileSpinner = CountedSpinner(this)
         val profileAdapter = ArrayAdapter(
             this,
             android.R.layout.simple_spinner_item,
@@ -1214,7 +1212,7 @@ class CertificateManagementActivity : AppCompatActivity() {
                 issueCertificate(profile, cn, org, validityDays, sansText)
             }
             .setNegativeButton(getString(R.string.button_cancel), null)
-            .show()
+            .showCounted()
     }
 
     private fun issueCertificate(
@@ -1231,7 +1229,7 @@ class CertificateManagementActivity : AppCompatActivity() {
                         .setTitle(getString(R.string.cert_ca_not_initialized_title))
                         .setMessage(getString(R.string.cert_ca_not_initialized_message))
                         .setPositiveButton(android.R.string.ok, null)
-                        .show()
+                        .showCounted()
                     return@launch
                 }
 

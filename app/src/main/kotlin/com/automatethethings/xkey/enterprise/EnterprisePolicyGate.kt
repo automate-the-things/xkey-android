@@ -49,6 +49,10 @@ import kotlinx.coroutines.withContext
  * is exported, synced or backed up, that read is not allowed, and only the
  * private sharing policy may be set.
  *
+ * [requiresApprovedAlgorithms] refuses nothing itself: it answers how a PIN or
+ * a vault passphrase is derived (`phone_require_approved_algorithms`). An
+ * unreadable store asks for the approved algorithm.
+ *
  * [vaultFactorRule] refuses nothing itself: it answers which factors may open
  * a desktop's vault. For an unreadable store that is the strict rule with no
  * roots.
@@ -115,6 +119,9 @@ class EnterprisePolicyGate(
     /** The policy in force now; the store's first read may touch the Keystore, so it runs off the main thread. */
     suspend fun current(): EffectivePolicy = withContext(Dispatchers.IO) { policy.first() }
 
+    /** Whether the policy in force now asks for approved algorithms ([Companion.requiresApprovedAlgorithms]). */
+    suspend fun requiresApprovedAlgorithms(): Boolean = requiresApprovedAlgorithms(current())
+
     private fun refuseIf(refusal: Refusal?) {
         if (refusal == null) return
         if (auditRefusals) refusePolicyWrite(refusal.field, refusal.reason, refusal.operation)
@@ -173,6 +180,16 @@ class EnterprisePolicyGate(
             EffectivePolicy.None -> false
             EffectivePolicy.Unreadable -> true
             is EffectivePolicy.Applied -> policy.policy.phone.phoneRequireStrongbox == true
+        }
+
+        /**
+         * True when [policy] requires PINs and vault passphrases to be derived
+         * with an approved algorithm, PBKDF2 (an unreadable policy does).
+         */
+        fun requiresApprovedAlgorithms(policy: EffectivePolicy): Boolean = when (policy) {
+            EffectivePolicy.None -> false
+            EffectivePolicy.Unreadable -> true
+            is EffectivePolicy.Applied -> policy.policy.phone.phoneRequireApprovedAlgorithms == true
         }
 
         /**

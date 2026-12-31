@@ -30,6 +30,7 @@ import com.automatethethings.xkey.truststore.TrustStoreRepository
 import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
+import java.io.IOException
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CoroutineScope
@@ -307,6 +308,18 @@ class TrustCertificateWriteFailureTest : WriteFailureTestBase() {
     }
 
     @Test
+    fun `a clear that throws names the trust store and not one certificate`() {
+        val controller = openTrustStore { throw IOException(SECRET) }
+
+        call(controller.get(), "confirmClearAll")
+        confirm()
+
+        awaitText(controller, text(R.string.trust_store_clear_failed))
+        assertLeft(trusted = setOf("a", "b"), records = setOf("a", "b"))
+        assertNotShown(controller, text(R.string.cert_delete_failed), text(R.string.trust_store_cleared))
+    }
+
+    @Test
     fun `clearing names certificates still trusted and records left in one message`() {
         val kept = TestCertificates.fingerprint(pems.getValue("b"))
         val controller = openTrustStore { if (it.name == "$kept.der") false else it.delete() }
@@ -317,9 +330,25 @@ class TrustCertificateWriteFailureTest : WriteFailureTestBase() {
 
         awaitText(controller, text(R.string.trust_records_not_deleted))
         val message = shownTexts(controller).single { text(R.string.trust_records_not_deleted) in it }
-        assertEquals("the text on trust is in it: $message", true, "1 certificate(s) could not be removed" in message)
+        val trust = "Trust store only partly cleared: 1 certificate could not be removed and is still trusted"
+        assertEquals("the text on trust is in it: $message", true, trust in message)
         assertLeft(trusted = setOf("b"), records = setOf("a", "b"))
         assertNotShown(controller, text(R.string.trust_store_cleared))
         assertLoggedByClassName(controller)
+    }
+
+    @Test
+    fun `clearing counts two certificates that are still trusted`() {
+        val controller = openTrustStore { false }
+
+        call(controller.get(), "confirmClearAll")
+        confirm()
+
+        awaitText(
+            controller,
+            "Trust store only partly cleared: 2 certificates could not be removed and are still trusted"
+        )
+        assertLeft(trusted = setOf("a", "b"), records = setOf("a", "b"))
+        assertNotShown(controller, text(R.string.trust_store_cleared), text(R.string.trust_records_not_deleted))
     }
 }

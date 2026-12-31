@@ -102,7 +102,7 @@ class ProtocolIntegrationTest {
                 biometricLauncher = null,
                 sessionAuthManager = SessionAuthManager(),
                 pairedDeviceRepository = pairedDeviceRepository,
-                pinManager = PinManager(PinSettingsRepository(context)),
+                pinManager = PinManager(PinSettingsRepository(context), { false }),
                 pivKeyManager = PivKeyManager(XKeyDatabase.getInstance(context).pivSlotDao())
             )
             // No UI is attached: disable biometric gating like a headless HSM.

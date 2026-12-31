@@ -19,6 +19,7 @@ import android.app.Activity
 import android.app.Application
 import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
 import android.content.IntentFilter
 import android.os.Bundle
@@ -31,6 +32,10 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.Window
 import androidx.core.content.ContextCompat
+import androidx.fragment.app.DialogFragment
+import androidx.fragment.app.Fragment
+import androidx.fragment.app.FragmentActivity
+import androidx.fragment.app.FragmentManager
 import com.automatethethings.xkey.credential.ui.CredentialSelectorActivity
 import com.automatethethings.xkey.media.MediaSigningService
 import com.automatethethings.xkey.ui.AppLockActivity
@@ -59,12 +64,26 @@ import kotlin.reflect.KClass
  *   main-thread turn. So no key, code, entry or contact is drawn before or
  *   behind the lock screen. The content comes back when it resumes unlocked
  *   or the app unlocks.
- * - Only the content view is hidden here. A dialog is a window of its own:
- *   every dialog a secret screen opens goes through
- *   [com.automatethethings.xkey.ui.SecureScreens.show], which dismisses it on
- *   the lock ([com.automatethethings.xkey.applock.LockWipeRegistry]).
- * - A touch or key on a gated activity's window counts as user activity
- *   ([AppLockMachine.touch]).
+ * - Only the content view is hidden here, which closes an open drop-down list
+ *   with it. A dialog and a popup menu are windows of their own, which the
+ *   lock closes through [com.automatethethings.xkey.applock.LockWipeRegistry]:
+ *   every dialog a secret screen opens, shown by
+ *   [com.automatethethings.xkey.ui.SecureScreens.show], and every menu of
+ *   [com.automatethethings.xkey.ui.CountedPopups].
+ * - A touch event or key event counts as user activity
+ *   ([AppLockMachine.touch], [AppSeal.touch]) on a gated activity's window and
+ *   on the window of every dialog and bottom sheet over it
+ *   ([countUserActivity]). The gate wraps the activity's window when it is
+ *   created and a DialogFragment's when it starts;
+ *   [com.automatethethings.xkey.ui.SecureScreens.show] and
+ *   [com.automatethethings.xkey.ui.CountedDialogs.show] wrap the dialogs they
+ *   show. Popup menus and drop-down lists, which have no such window, report
+ *   their use ([countPopupUse], [com.automatethethings.xkey.ui.CountedPopups]).
+ *   The check for a timeout that has passed ([countUse]) covers the touch
+ *   events and key events of these windows, the choice of a menu item, and
+ *   the touch events and key events in a drop-down list. One of these that
+ *   comes after a timeout seals or locks the app, reaches no view but as the
+ *   cancel of a touch, and starts no timer.
  * - Every activity start runs [AppLockMachine.checkIdle], so a timeout that
  *   passed in the background locks on return; while a gated activity is in
  *   front, a main-looper timer checks again at the idle deadline, and a lock
@@ -176,11 +195,87 @@ object AppLockGate : Application.ActivityLifecycleCallbacks {
 
     override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {
         if (!isGated(activity)) return
-        val window = activity.window ?: return
-        val callback = window.callback ?: return
-        if (callback !is TouchForwardingCallback) {
-            window.callback = TouchForwardingCallback(callback)
+        countUserActivity(activity.window)
+        (activity as? FragmentActivity)?.supportFragmentManager
+            ?.registerFragmentLifecycleCallbacks(dialogFragments, true)
+    }
+
+    /** Counts the dialog of every DialogFragment, which is shown by its start. */
+    private val dialogFragments = object : FragmentManager.FragmentLifecycleCallbacks() {
+        override fun onFragmentStarted(fm: FragmentManager, f: Fragment) {
+            countUserActivity((f as? DialogFragment)?.dialog?.window)
         }
+    }
+
+    /**
+     * Counts every touch and key on [window], an activity's or a dialog's, as
+     * user activity from now on. A window is wrapped once, however often this
+     * is called. Does nothing for a window over no activity or over an
+     * [EXEMPT] one. Call it for a dialog once it is shown: AppCompat sets a
+     * callback of its own before that.
+     */
+    internal fun countUserActivity(window: Window?) {
+        val callback = window?.callback ?: return
+        if (callback is TouchForwardingCallback) return
+        val activity = activityUnder(window.context) ?: return
+        if (isGated(activity)) window.callback = TouchForwardingCallback(window, callback)
+    }
+
+    /**
+     * Counts one use of a popup menu or drop-down list shown from [context] as
+     * user activity. Such a popup has no [Window] for [countUserActivity].
+     * Does nothing over no activity or an [EXEMPT] one, nor while the app is
+     * locked or sealed: a lock closes an open list, which is not a use of it.
+     *
+     * @return whether the use may go on: false if the app is locked or sealed,
+     *   also by this use coming too late; always true over no activity or an
+     *   [EXEMPT] one
+     */
+    internal fun countPopupUse(context: Context): Boolean {
+        val activity = activityUnder(context) ?: return true
+        return !isGated(activity) || countUse()
+    }
+
+    /**
+     * Counts one use of the app: starts the idle timers of the lock and the
+     * seal again. The timer that locks in front can run late, for example
+     * after the phone slept, so a timeout that has passed is applied first; a
+     * use of an app that is then sealed or locked starts neither timer.
+     *
+     * @return whether the app is open, neither locked nor sealed; if not, the
+     *   caller stops the use
+     */
+    private fun countUse(): Boolean {
+        AppSeal.checkTimeout()
+        AppLock.machine.checkIdle()
+        if (AppLock.machine.isLocked || AppSeal.isSealed) return false
+        AppLock.machine.touch()
+        AppSeal.touch()
+        return true
+    }
+
+    /**
+     * Hands [use] a copy of [event] that is a cancel, for a touch that may not
+     * go on. The copy is recycled after [use]; [event] is not changed.
+     */
+    internal fun withCancelOf(event: MotionEvent, use: (MotionEvent) -> Unit) {
+        val cancel = MotionEvent.obtain(event)
+        try {
+            cancel.action = MotionEvent.ACTION_CANCEL
+            use(cancel)
+        } finally {
+            cancel.recycle()
+        }
+    }
+
+    /** The activity under [context]'s wrappers. */
+    private fun activityUnder(context: Context): Activity? {
+        var at: Context? = context
+        while (at != null) {
+            if (at is Activity) return at
+            at = (at as? ContextWrapper)?.baseContext
+        }
+        return null
     }
 
     override fun onActivityStarted(activity: Activity) {
@@ -286,22 +381,36 @@ object AppLockGate : Application.ActivityLifecycleCallbacks {
     }
 
     /**
-     * Forwards every window event to the activity's own callback, after
-     * counting a touch or key as user activity.
+     * The callback of [window], an activity's or a dialog's. It counts a touch
+     * event or key event as user activity ([countUse]) and forwards it to
+     * [delegate], the window's own callback; all other events are forwarded as
+     * they are. A touch event or key event that finds the app locked or
+     * sealed, also by coming too late itself, is consumed:
+     *
+     * - A touch arrives only as a cancel, which ends a gesture that began in
+     *   time.
+     * - A key does not arrive, because some views act on a key up even when it
+     *   is marked as cancelled. The view with the focus is released instead: it
+     *   is no longer pressed and no longer waits for a long press, which a key
+     *   down in time may have started.
      */
     private class TouchForwardingCallback(
+        private val window: Window,
         private val delegate: Window.Callback
     ) : Window.Callback by delegate {
         override fun dispatchTouchEvent(event: MotionEvent): Boolean {
-            AppLock.machine.touch()
-            AppSeal.touch()
-            return delegate.dispatchTouchEvent(event)
+            if (countUse()) return delegate.dispatchTouchEvent(event)
+            withCancelOf(event) { delegate.dispatchTouchEvent(it) }
+            return true
         }
 
         override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-            AppLock.machine.touch()
-            AppSeal.touch()
-            return delegate.dispatchKeyEvent(event)
+            if (countUse()) return delegate.dispatchKeyEvent(event)
+            window.currentFocus?.run {
+                cancelLongPress()
+                isPressed = false
+            }
+            return true
         }
 
         // Default methods of Window.Callback, which delegation does not forward.

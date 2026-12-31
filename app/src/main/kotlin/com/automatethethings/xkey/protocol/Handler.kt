@@ -82,13 +82,16 @@ import com.automatethethings.xkey.settings.BiometricSettingsData
 import com.automatethethings.xkey.settings.DeviceLookup
 import com.automatethethings.xkey.settings.TrustedComputingPolicy
 import com.automatethethings.xkey.settings.TrustedComputingSettingsData
+import com.automatethethings.xkey.settings.PairedDeviceData
 import com.automatethethings.xkey.settings.PairedDeviceRepository
 import com.automatethethings.xkey.storage.dao.KeySharingPolicyDao
 import com.automatethethings.xkey.storage.entity.SharingPolicyType
 import com.automatethethings.xkey.settings.UserVerificationPolicy
 import com.automatethethings.xkey.util.getStringOrNull
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
@@ -118,6 +121,15 @@ import com.automatethethings.xkey.piv.PivPublicKeyEncoding
 import com.automatethethings.xkey.settings.PinSettingsRepository
 import com.automatethethings.xkey.ui.KeySharingPeers
 import com.automatethethings.xkey.ui.SharingPolicyType as SheetPolicy
+
+/** The whole message a peer gets for an unexpected exception; the exception itself goes to the log only. */
+internal const val INTERNAL_ERROR_TEXT = "Internal error"
+
+/** The answer to a write of a key id whose earlier delete still owes key material. */
+private const val DELETION_PENDING_TEXT = "An earlier delete of this key is not finished; try again"
+
+/** The answer to a delete refused under the key's lock because the id names an internal key. */
+private const val INTERNAL_KEY_TEXT = "This key is not a user key; not deleted"
 
 /**
  * Interface for sending messages to the connected laptop.
@@ -374,14 +386,24 @@ class RequestHandler private constructor(
          *   is checked and recorded against it
          * @param keySource the [KeyEntity.source] stored with a key the request
          *   makes. TCP has no value of its own and keeps the default.
+         * @param checkDesktop makes [AttestationHelper]'s later check of that
+         *   peer on that same connection, for an operation its recorded check
+         *   does not cover; null when the connection has no authenticated peer or
+         *   its transport was given nothing to check one with, and such an
+         *   operation is then refused. It is not called while another check of
+         *   that peer runs, whose result is then used, and it can outlive the
+         *   request: other operations may still wait for it
          */
         fun servedConnection(
             binding: SessionBindingProvider,
             peerPublicKeyHex: String?,
             connectionId: String,
             keySource: String = KEY_SOURCE_REMOTE_BLE,
-        ): CoroutineContext =
-            CallerSession(binding, peerPublicKeyHex, served = true, connectionId = connectionId, keySource = keySource)
+            checkDesktop: (suspend () -> AttestationHelper.AttestationResult)? = null,
+        ): CoroutineContext = CallerSession(
+            binding, peerPublicKeyHex, served = true, connectionId = connectionId,
+            keySource = keySource, checkDesktop = checkDesktop
+        )
     }
 
     // Unified key storage DAO
@@ -739,6 +761,8 @@ class RequestHandler private constructor(
      *   the one the installed message sender reaches
      * @property keySource the origin stored with a key the request makes; a
      *   session this phone opened is Bluetooth, the default
+     * @property checkDesktop makes a new check of the peer on this session,
+     *   see [servedConnection]; null when none can be made on it
      */
     private class CallerSession(
         val binding: SessionBindingProvider,
@@ -746,6 +770,7 @@ class RequestHandler private constructor(
         val served: Boolean,
         val connectionId: String? = null,
         val keySource: String = KEY_SOURCE_REMOTE_BLE,
+        val checkDesktop: (suspend () -> AttestationHelper.AttestationResult)? = null,
     ) : AbstractCoroutineContextElement(Key) {
         companion object Key : CoroutineContext.Key<CallerSession>
     }
@@ -777,7 +802,7 @@ class RequestHandler private constructor(
         } catch (e: Exception) {
             Log.e(TAG, "Unexpected error", e)
             Response.error(
-                RpcId.read(json) ?: RpcId.NULL, ErrorCodes.INTERNAL_ERROR, "Internal error: ${e.message}", generation = readGeneration(json)
+                RpcId.read(json) ?: RpcId.NULL, ErrorCodes.INTERNAL_ERROR, INTERNAL_ERROR_TEXT, generation = readGeneration(json)
             ).toJson()
         }
     }
@@ -930,6 +955,15 @@ class RequestHandler private constructor(
         } catch (e: KeyPolicyStore.KeyDeletedException) {
             Log.w(TAG, "Deleted key refused: ${e.message}")
             Response.error(request.id, ErrorCodes.KEY_NOT_FOUND, e.message ?: "Key was deleted")
+        } catch (e: KeyPolicyStore.DeletionPendingException) {
+            // A known refusal, not an unexpected failure: the peer is told it can try again.
+            Log.w(TAG, "Refused while an earlier delete is not finished: ${e.message}")
+            Response.error(request.id, ErrorCodes.INTERNAL_ERROR, DELETION_PENDING_TEXT)
+        } catch (e: com.automatethethings.xkey.storage.InternalKeyException) {
+            // The delete's recheck under the key's lock, when the id came to
+            // name an internal key after the handler's own check passed.
+            Log.w(TAG, "Internal key delete refused: ${e.message}")
+            Response.error(request.id, ErrorCodes.OPERATION_DENIED, INTERNAL_KEY_TEXT)
         } catch (e: ProtocolException) {
             Log.e(TAG, "Handler error: ${e.message}")
             Response.error(request.id, e.errorCode, e.message ?: "Handler error")
@@ -1002,7 +1036,7 @@ class RequestHandler private constructor(
             Response.error(request.id, ErrorCodes.OPERATION_DENIED, "Key store unavailable: cannot read whether the key exists")
         } catch (e: Exception) {
             Log.e(TAG, "Unexpected handler error", e)
-            Response.error(request.id, ErrorCodes.INTERNAL_ERROR, "Internal error: ${e.message}")
+            Response.error(request.id, ErrorCodes.INTERNAL_ERROR, INTERNAL_ERROR_TEXT)
         }
 
         // A refusal is audited from the response, so one a handler returns
@@ -1719,8 +1753,25 @@ class RequestHandler private constructor(
      * requireFullAttestation) is not checked here: [requireOnboarded] checks
      * it in [dispatch], before any handler runs.
      *
-     * @return True if attestation is current or not required, false if attestation is required but expired,
-     *   the peer's record cannot be read, or (for key use) the peer is unknown or not paired.
+     * With attestation required, a recorded check within the desktop's
+     * accepted age is enough, unless the user chose a fresh check for every
+     * operation. Otherwise the desktop is checked now, on the connection the
+     * request arrived on, and only a check that verifies is enough. When a
+     * check of that desktop already runs, this one waits for it instead
+     * ([checkDesktopOnce]). A check that ended after the record was first read
+     * is recorded by then, and serves the operation without another one. In
+     * both cases, and for the recorded check above, the check may have been
+     * started from another connection of that desktop, on any transport. With
+     * a fresh check chosen for every operation, none is shared.
+     *
+     * A handler calls this once for each request, so one operation makes at
+     * most one check. A connection that cannot make one is refused. The check
+     * waits for the desktop off the caller's dispatcher, which can be the main
+     * one, and a request cancelled meanwhile goes no further.
+     *
+     * @return True if attestation is current or not required; false if it is required and there is neither
+     *   a recent check nor a new one that verifies, if the peer's record cannot be read, or (for key use)
+     *   if the peer is unknown or not paired.
      */
     private suspend fun isDeviceAttestationCurrent(forKeyUse: Boolean): Boolean {
         val publicKeyHex = attestingPeerPublicKeyHex() ?: run {
@@ -1749,9 +1800,80 @@ class RequestHandler private constructor(
 
         if (!requiresAttestation) return true  // Not required
 
-        val lastAttest = device.lastAttestationTime ?: return false  // Never attested
-        val graceMs = device.attestationGracePeriodMinutes * 60 * 1000L
-        return System.currentTimeMillis() - lastAttest <= graceMs
+        if (!device.freshCheckForEveryOperation && device.hasCheckWithinAcceptedAge()) return true
+
+        val checkDesktop = currentCoroutineContext()[CallerSession]?.checkDesktop ?: return false
+        return checkDesktopOnce(repo, device) {
+            // Runs once this check is the registered one: a check that ended before has stored its result.
+            val now = (repo.lookupDevice(publicKeyHex) as? DeviceLookup.Paired)?.device
+            val endedMeanwhile = now?.lastAttestationTime?.takeIf {
+                !device.freshCheckForEveryOperation && !now.freshCheckForEveryOperation &&
+                    it != device.lastAttestationTime && now.hasCheckWithinAcceptedAge()
+            }
+            endedMeanwhile?.let { AttestationHelper.AttestationResult.Verified(it) } ?: checkDesktop()
+        } is AttestationHelper.AttestationResult.Verified
+    }
+
+    /** The desktop checks that run now, for every transport this handler serves. */
+    private val runningDesktopChecks = RunningDesktopChecks(CoroutineScope(SupervisorJob() + Dispatchers.IO))
+
+    /** Test seam: how many wait for the check of [publicKeyHex] that runs now. */
+    internal fun desktopCheckWaitersForTest(publicKeyHex: String): Int =
+        runningDesktopChecks.waitersForTest(publicKeyHex)
+
+    /**
+     * Checks [device], the desktop's current record, with [check], as an
+     * operation does: a check of that desktop that already runs, for an
+     * operation on any transport, is waited for and [check] is not called,
+     * and operations wait for [check] in turn. A desktop for which the user
+     * chose a fresh check at every operation shares none.
+     *
+     * @throws CancellationException when the caller is cancelled, or when
+     *   [check] ran for it and threw one
+     */
+    suspend fun checkDesktopNow(
+        device: PairedDeviceData,
+        check: suspend () -> AttestationHelper.AttestationResult
+    ): AttestationHelper.AttestationResult {
+        val repo = pairedDeviceRepository ?: return check()
+        // Those who share a check are not cancelled with it; the one it was made for is told.
+        var cancelled: CancellationException? = null
+        val result = checkDesktopOnce(repo, device) {
+            try {
+                check()
+            } catch (e: CancellationException) {
+                cancelled = e
+                throw e
+            }
+        }
+        cancelled?.let { throw it }
+        return result
+    }
+
+    /**
+     * What a check of [device] comes to: the one that runs, or else [check].
+     * [PairedDeviceData.freshCheckForEveryOperation] runs [check] itself and
+     * lets nobody join it. The result counts only for the pairing it was
+     * waited for in: a desktop removed or paired again meanwhile is not
+     * verified by it.
+     */
+    private suspend fun checkDesktopOnce(
+        repo: PairedDeviceRepository,
+        device: PairedDeviceData,
+        check: suspend () -> AttestationHelper.AttestationResult
+    ): AttestationHelper.AttestationResult {
+        val key = device.publicKeyHex
+        val pairing = repo.pairingGeneration(key)
+            ?: return AttestationHelper.AttestationResult.NotVerified(R.string.desktop_check_not_paired)
+        val result = if (device.freshCheckForEveryOperation) {
+            withContext(Dispatchers.IO) { check() }
+        } else {
+            runningDesktopChecks.joinOrRun(key, pairing, check)
+        }
+        if (result is AttestationHelper.AttestationResult.Verified && repo.pairingGeneration(key) != pairing) {
+            return AttestationHelper.AttestationResult.NotVerified(R.string.desktop_check_enrollment_changed)
+        }
+        return result
     }
 
     /** A request refused by [requireOnboarded]. */
@@ -6273,8 +6395,10 @@ class RequestHandler private constructor(
             return Response.error(request.id, ErrorCodes.INVALID_PARAMS, "Missing wrapped_key")
         }
         val peerPublicKeyHex = requireConfirmedPeer("shareSymmetric")
+        // Outside the try: the dispatcher answers a text that is not base64,
+        // and nothing below may answer with an exception's own text.
+        val material = decodeBase64Strict("wrapped_key", wrappedB64)
         return try {
-            val material = decodeBase64Strict("wrapped_key", wrappedB64)
             val keyId = params.getStringOrNull("label").orEmpty().ifBlank {
                 params.getStringOrNull("key_id").orEmpty().ifBlank { "shared-sym-${System.currentTimeMillis()}" }
             }
@@ -6324,8 +6448,9 @@ class RequestHandler private constructor(
         } catch (e: com.automatethethings.xkey.crypto.KeyPresenceUnreadableException) {
             // The dispatcher's one mapping: a refusal, never an internal error (#255 verify r2y).
             throw e
-        } catch (e: ProtocolException) {
-            Response.error(request.id, e.errorCode, e.message ?: "Invalid wrapped_key")
+        } catch (e: KeyPolicyStore.DeletionPendingException) {
+            // The dispatcher's one answer to an unfinished delete.
+            throw e
         } catch (e: Exception) {
             Log.e(TAG, "shareSymmetric failed", e)
             Response.error(request.id, ErrorCodes.INTERNAL_ERROR, "shareSymmetric failed")
@@ -7045,6 +7170,11 @@ class RequestHandler private constructor(
             pkm.importCertificate(slot, certDer)
             Response.success(request.id, JSONObject().apply { put("success", true) })
         } catch (e: com.automatethethings.xkey.piv.PivCertificateRejectedException) {
+            // The parser's own exception is its cause and is recorded nowhere
+            // else. PivKeyManager logs a certificate for another key itself.
+            if (e is com.automatethethings.xkey.piv.PivCertificateNotParseableException) {
+                Log.w(TAG, "pivImportCert refused: the certificate cannot be parsed", e)
+            }
             Response.error(request.id, ErrorCodes.INVALID_PARAMS, e.message ?: "Certificate refused")
         } catch (e: com.automatethethings.xkey.piv.PivSlotEmptyException) {
             Response.error(request.id, ErrorCodes.PIV_SLOT_NOT_FOUND, e.message ?: "No key in slot $slotId")
@@ -7107,19 +7237,16 @@ class RequestHandler private constructor(
     }
 
     /**
-     * Decodes [hex] into bytes, rejecting anything that is not valid hex.
-     *
-     * `Character.digit` returns -1 for a non-hex character rather than failing,
-     * so without these checks a malformed digest decoded to garbage and was
-     * signed as though it were the caller's hash.
-     */
-    /**
      * Decodes a base64 field from the wire, refusing anything malformed.
      *
      * `android.util.Base64` SKIPS characters outside the alphabet, so a corrupt
      * payload decodes to something shorter and is accepted; the corruption then
      * surfaces at restore or import time with nothing to point at. Every other
      * protocol field uses the strict JDK decoder, and so must these.
+     *
+     * @throws ProtocolException if [value] is not valid base64: invalid
+     *   params, in a fixed sentence that names [field] and leaves out the
+     *   decoder's own text
      */
     private fun decodeBase64Strict(field: String, value: String): ByteArray =
         try {
@@ -7131,6 +7258,13 @@ class RequestHandler private constructor(
             )
         }
 
+    /**
+     * Decodes [hex] into bytes, rejecting anything that is not valid hex.
+     *
+     * `Character.digit` returns -1 for a non-hex character rather than failing,
+     * so without these checks a malformed digest decoded to garbage and was
+     * signed as though it were the caller's hash.
+     */
     private fun hexToBytes(hex: String): ByteArray {
         if (hex.length % 2 != 0) {
             throw ProtocolException(

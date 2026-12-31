@@ -886,7 +886,7 @@ class AuditLogActivity : AppCompatActivity() {
                 }
             }
             .setNegativeButton(getString(R.string.button_cancel), null)
-            .show()
+            .showCounted()
     }
 
     /**
@@ -925,7 +925,7 @@ class AuditLogActivity : AppCompatActivity() {
                 }
             }
             .setNegativeButton(getString(R.string.button_cancel), null)
-            .show()
+            .showCounted()
     }
 
     private fun showDateRangePicker() {

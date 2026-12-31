@@ -20,6 +20,7 @@ import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -188,6 +189,69 @@ class EnrolledDeviceRepositoryRefusalTest {
         service.removeDevice(DESK_X)
         assertEquals(0, service.getDeviceCount())
         assertNull(service.lastRefusal(upper))
+    }
+
+    /** The removal of [pairing]'s record of [DESK_X] writes nothing and leaves the record as it is. */
+    private fun assertNotRemoved(pairing: Long?) {
+        val before = prefs.getString(DEVICES, null)
+        hooked.writes = 0
+
+        assertFalse(screen.removeRecordOfPairing(DESK_X, pairing))
+
+        assertEquals("no write", 0, hooked.writes)
+        assertEquals("the stored devices", before, prefs.getString(DEVICES, null))
+    }
+
+    @Test
+    fun `the record of one pairing is removed by that pairing's number only`() {
+        assertNotRemoved(pairing = 3L)
+        service.enroll(device(DESK_Y).copy(enrolledInPairing = 3L))
+        assertNotRemoved(pairing = 3L)
+        service.enroll(device(DESK_X).copy(enrolledInPairing = 3L))
+        assertNotRemoved(pairing = 2L)
+        assertNotRemoved(pairing = null)
+
+        assertTrue("in any case of the key", screen.removeRecordOfPairing(DESK_X.uppercase(), 3L))
+
+        assertEquals("one write removes", 1, hooked.writes)
+        assertEquals("the other desktop stays", listOf(DESK_Y), service.getAllDevices().map { it.deviceId })
+    }
+
+    @Test
+    fun `no pairing number removes only a record without one`() {
+        service.enroll(device(DESK_X))
+        assertNotRemoved(pairing = 3L)
+
+        assertTrue(screen.removeRecordOfPairing(DESK_X, null))
+
+        assertEquals(0, service.getDeviceCount())
+    }
+
+    @Test
+    fun `the removal of one pairing's record keeps a stored refusal`() {
+        service.enroll(device(DESK_X).copy(enrolledInPairing = 3L))
+        val newer = refusal(DESK_X)
+        service.recordRefusal(newer)
+        val changes = EnrolledDeviceRepository.refusalChanges.value
+
+        assertNotRemoved(pairing = 4L)
+        assertTrue(screen.removeRecordOfPairing(DESK_X, 3L))
+
+        assertEquals(0, service.getDeviceCount())
+        assertEquals(newer, service.lastRefusal(DESK_X))
+        assertEquals("no change is announced", changes, EnrolledDeviceRepository.refusalChanges.value)
+    }
+
+    @Test
+    fun `an enrollment waits for the removal of an earlier pairing's record and survives it`() {
+        service.enroll(device(DESK_X).copy(enrolledInPairing = 3L))
+
+        interleave(
+            paused = { assertTrue(screen.removeRecordOfPairing(DESK_X, 3L)) },
+            other = { service.enroll(device(DESK_X).copy(enrolledInPairing = 4L)) }
+        )
+
+        assertEquals(4L, service.getDevice(DESK_X)?.enrolledInPairing)
     }
 
     @Test

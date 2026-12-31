@@ -48,6 +48,7 @@ import com.google.android.material.appbar.MaterialToolbar
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.floatingactionbutton.ExtendedFloatingActionButton
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import java.util.UUID
 
@@ -320,7 +321,11 @@ class PasswordManagementActivity : AppCompatActivity() {
             .setNegativeButton(R.string.button_cancel, null)
             .create()
         SecureScreens.show(dialog)
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+        val saveButton = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+        var save: Job? = null
+        saveButton.setOnClickListener {
+            // A click queued before the button was disabled still arrives: one write at a time.
+            if (save?.isActive == true) return@setOnClickListener
             val name = nameEt.text.toString().trim()
             val password = passEt.text.toString()
             nameEt.error = if (name.isEmpty()) getString(R.string.password_name_required) else null
@@ -329,7 +334,8 @@ class PasswordManagementActivity : AppCompatActivity() {
                 name.isEmpty() -> { nameEt.requestFocus(); return@setOnClickListener }
                 password.isEmpty() -> { passEt.requestFocus(); return@setOnClickListener }
             }
-            lifecycleScope.launch {
+            saveButton.isEnabled = false
+            save = lifecycleScope.launch {
                 val record = PasswordRecord(
                     passwordId = "pwd-${UUID.randomUUID()}",
                     name = name,
@@ -344,6 +350,7 @@ class PasswordManagementActivity : AppCompatActivity() {
                     edits.add(record)
                 } catch (e: PasswordEntryTooLargeException) {
                     // Keep the dialog and its text so the user can shorten it.
+                    saveButton.isEnabled = true
                     Toast.makeText(
                         this@PasswordManagementActivity,
                         R.string.password_too_large,
@@ -354,6 +361,7 @@ class PasswordManagementActivity : AppCompatActivity() {
                     throw e
                 } catch (e: Exception) {
                     // Keep the dialog and its text here too: Save can be pressed again.
+                    saveButton.isEnabled = true
                     showWriteFailure(e, R.string.password_not_saved)
                     return@launch
                 }

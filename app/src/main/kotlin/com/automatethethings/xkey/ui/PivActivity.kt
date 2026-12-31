@@ -76,6 +76,7 @@ import java.security.cert.X509Certificate
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Activity for managing PIV (Personal Identity Verification) smart card key slots.
@@ -103,6 +104,14 @@ class PivActivity : AppCompatActivity() {
 
         /** Milliseconds per day. */
         private const val MS_PER_DAY = 86_400_000L
+
+        /**
+         * The key generation of each slot that has not ended. It is kept for the
+         * process, not for one screen: a rotation destroys the screen while its
+         * key is still being made, and the new screen has to see that. A job
+         * removes its own entry when it ends, on any thread.
+         */
+        private val slotGenerations = ConcurrentHashMap<PivSlot, Job>()
     }
 
     // -------------------------------------------------------------------------
@@ -1060,13 +1069,28 @@ class PivActivity : AppCompatActivity() {
     internal var generateJob: Job? = null
         private set
 
+    /**
+     * Makes a key in [slot]. A second start for a slot only says so while one
+     * runs, because it would replace the new key; other slots are not held back.
+     * A cancelled generation counts as running until it has ended, also when
+     * the screen that started it is gone.
+     */
     private fun generateKey(slot: PivSlot, algorithm: PivAlgorithm, backing: PqcBacking = PqcBacking.SOFTWARE) {
-        generateJob = lifecycleScope.launch {
+        if (slotGenerations[slot]?.isCompleted == false) {
+            Snackbar.make(
+                rootLayout,
+                getString(R.string.piv_generate_running, slot.hexId),
+                Snackbar.LENGTH_LONG
+            ).show()
+            return
+        }
+        val job = lifecycleScope.launch {
             try {
                 // The enterprise policy decides before the slot is touched; slot
                 // keys are TEE keys, so a StrongBox requirement refuses them.
                 policyGate.checkKeyCreation(algorithm.name, strongBox = false, exportable = false)
-                pivKeyManager.generateKey(slot, algorithm, backing)
+                // Off the main thread: a large RSA key can take many seconds.
+                withContext(Dispatchers.IO) { pivKeyManager.generateKey(slot, algorithm, backing) }
                 Snackbar.make(
                     rootLayout,
                     getString(R.string.piv_generate_success, slot.hexId),
@@ -1085,6 +1109,10 @@ class PivActivity : AppCompatActivity() {
                 Snackbar.make(rootLayout, R.string.piv_generate_incomplete, Snackbar.LENGTH_LONG).show()
             }
         }
+        slotGenerations[slot] = job
+        // Once the job is stored, because it can end before launch returns. A newer job of the slot stays.
+        job.invokeOnCompletion { slotGenerations.remove(slot, job) }
+        generateJob = job
     }
 
     private fun navigateToDetail(slot: PivSlot) {

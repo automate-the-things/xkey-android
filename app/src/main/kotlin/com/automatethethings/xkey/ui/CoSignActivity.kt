@@ -308,7 +308,7 @@ class CoSignActivity : AppCompatActivity() {
         }
         contentPadding.addView(keyLabel)
 
-        keySpinner = Spinner(this)
+        keySpinner = CountedSpinner(this)
         keySpinner.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
             override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: View?, position: Int, id: Long) =
                 clearInitiatorQR()
@@ -873,7 +873,7 @@ class CoSignActivity : AppCompatActivity() {
             )
             .setPositiveButton(R.string.cosign_approve) { _, _ -> signAsWitness(request, keyId) }
             .setNegativeButton(R.string.cosign_deny, null)
-            .show()
+            .showCounted()
     }
 
     /**

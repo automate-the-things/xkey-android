@@ -14,6 +14,7 @@
  */
 package com.automatethethings.xkey.usb
 
+import com.automatethethings.xkey.ble.NoiseSession
 import com.automatethethings.xkey.protocol.Response
 import com.automatethethings.xkey.protocol.RpcId
 import com.automatethethings.xkey.transport.StreamMessageFraming
@@ -25,16 +26,14 @@ import org.json.JSONObject
  * Noise encrypts it, still fits one [StreamMessageFraming] frame, and the
  * go-xkms `PageRequest`/`PageResponse` paging the stores answer within it.
  *
- * A response over the frame is not an error the peer sees: `writeMessage`
- * throws and the session ends without answering, so every result is sized here.
+ * A response over the frame is replaced by an INTERNAL_ERROR and the connection
+ * goes on. That error has none of the result, so every result is sized here, to
+ * be answered or refused with a reason of its own.
  */
 internal object FrameBudget {
 
-    /**
-     * The Poly1305 tag Noise `ChaChaPoly` appends to every transport message
-     * (`NoiseSession.TAG_SIZE`, which is private to the BLE package).
-     */
-    const val NOISE_TAG_SIZE = 16
+    /** The Poly1305 tag Noise `ChaChaPoly` appends to every transport message. */
+    const val NOISE_TAG_SIZE = NoiseSession.TAG_SIZE
 
     /**
      * What the JSON-RPC envelope adds around a result,

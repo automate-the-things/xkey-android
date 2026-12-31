@@ -518,7 +518,7 @@ class ContactManagementFlowTest {
 
     /** Opens the import bottom sheet from whichever entry point is on screen. */
     private fun openImportBottomSheet(scenario: ActivityScenario<ContactManagementActivity>) {
-        clickClickableWithExactText(scenario, string(scenario, R.string.contact_import_file))
+        clickClickableWithExactText(scenario, string(scenario, R.string.contact_import))
     }
 
     private fun openPasteDialog(scenario: ActivityScenario<ContactManagementActivity>) {

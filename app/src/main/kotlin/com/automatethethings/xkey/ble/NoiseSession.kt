@@ -73,7 +73,7 @@ class NoiseSession {
         // Key sizes
         private const val KEY_SIZE = 32
         private const val NONCE_SIZE = 8  // ChaCha20-Poly1305 uses 8-byte counter
-        private const val TAG_SIZE = 16
+        internal const val TAG_SIZE = 16
 
         // Noise reserves counter 2^64-1 (-1 as a signed Long).
         private const val RESERVED_NONCE = -1L

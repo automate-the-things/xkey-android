@@ -164,4 +164,52 @@ class PairedDeviceCheckGuardTest {
 
         assertNull(paired.getDevice(KEY))
     }
+
+    /** What the removal of [KEY] in [pairing] answers, and the keys the removal listeners were told. */
+    private fun remove(pairing: Long): Pair<Boolean, List<String>> {
+        val told = mutableListOf<String>()
+        val listener = PairedDeviceRemovalListener { told += it }
+        PairedDeviceRepository.addRemovalListener(listener)
+        try {
+            return paired.removeDevice(KEY, pairing) to told
+        } finally {
+            PairedDeviceRepository.removeRemovalListener(listener)
+        }
+    }
+
+    @Test
+    fun `a removal in the current pairing unpairs the desktop and tells the listeners`() {
+        val other = paired.getDevice(OTHER)
+
+        assertEquals(true to listOf(KEY), remove(pairing()))
+
+        assertNull(paired.getDevice(KEY))
+        assertTrue(KEY in paired.pendingRevocations())
+        assertEquals(other, paired.getDevice(OTHER))
+    }
+
+    @Test
+    fun `a removal for an earlier pairing leaves the current one and tells no listener`() {
+        val earlier = pairing()
+        pairAgain()
+        val current = pairing()
+        val record = paired.getDevice(KEY)
+        val pending = paired.pendingRevocations()
+
+        assertEquals(false to emptyList<String>(), remove(earlier))
+
+        assertEquals(record, paired.getDevice(KEY))
+        assertEquals(current, pairing())
+        assertEquals(pending, paired.pendingRevocations())
+    }
+
+    @Test
+    fun `a removal of a desktop that is no longer paired still tells the listeners`() {
+        val earlier = pairing()
+        paired.removeDevice(KEY)
+
+        assertEquals(true to listOf(KEY), remove(earlier))
+
+        assertNull(paired.getDevice(KEY))
+    }
 }

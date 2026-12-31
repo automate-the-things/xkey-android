@@ -52,6 +52,7 @@ import org.bouncycastle.asn1.x509.BasicConstraints
 import org.bouncycastle.asn1.x509.Extension
 import org.bouncycastle.asn1.x509.KeyUsage
 import org.bouncycastle.cert.jcajce.JcaX509CertificateConverter
+import org.bouncycastle.cert.jcajce.JcaX509v1CertificateBuilder
 import org.bouncycastle.cert.jcajce.JcaX509v3CertificateBuilder
 import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder
 import org.json.JSONArray
@@ -62,6 +63,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -645,6 +647,25 @@ class TrustStoreRepositoryTest {
         assertEquals(VerificationResult.NoTrustAnchors, result)
     }
 
+    /** A version 1 certificate has no extensions, so it cannot say that it is a CA. */
+    @Test
+    fun `a stored self-signed version 1 certificate does not anchor`() = runTest {
+        val now = Instant.now()
+        val builder = JcaX509v1CertificateBuilder(
+            X500Name(ANCHOR_NAME),
+            BigInteger.ONE,
+            Date.from(now.minus(1, ChronoUnit.DAYS)),
+            Date.from(now.plus(30, ChronoUnit.DAYS)),
+            X500Name(ANCHOR_NAME),
+            anchorKeys.public
+        )
+        val signer = JcaContentSignerBuilder("SHA256withECDSA").build(anchorKeys.private)
+        val stored = JcaX509CertificateConverter().getCertificate(builder.build(signer))
+        assertEquals("the version", 1, stored.version)
+
+        assertEquals(VerificationResult.NoTrustAnchors, verifyLeafUnder(stored))
+    }
+
     @Test
     fun `a stored CA whose KeyUsage lacks keyCertSign does not anchor`() = runTest {
         val usage = KeyUsage.digitalSignature or KeyUsage.cRLSign
@@ -683,6 +704,7 @@ class TrustStoreRepositoryTest {
 
     @Test
     fun `a successful check leaves no file of the store open`() = runTest {
+        assumeOpenFilesAreListed()
         assertValid(verifyLeafUnder(issued(ANCHOR_NAME, anchorKeys)))
 
         assertEquals(emptyList<String>(), openStoreFiles())
@@ -690,6 +712,7 @@ class TrustStoreRepositoryTest {
 
     @Test
     fun `a check that meets a stored file that does not parse leaves no file of the store open`() = runTest {
+        assumeOpenFilesAreListed()
         repository.importInternalCACertificate(issued(ANCHOR_NAME, anchorKeys), "issuer")
         val certFile = checkNotNull(storeDir.listFiles()).single { it.name != "metadata.json" }
         certFile.writeText("not a certificate")
@@ -700,16 +723,27 @@ class TrustStoreRepositoryTest {
         assertEquals(emptyList<String>(), openStoreFiles())
     }
 
-    /** The files of the store this process holds open; an entry that closes meanwhile is skipped. */
-    private fun openStoreFiles(): List<String> = checkNotNull(File("/proc/self/fd").list())
-        .mapNotNull { fd ->
-            try {
-                Files.readSymbolicLink(Paths.get("/proc/self/fd", fd)).toString()
-            } catch (e: IOException) {
-                null
+    /**
+     * Skips the test on a host that is not Linux and has no /proc/self/fd; Linux never skips.
+     * A test that reads [openStoreFiles] calls this first, before it does anything else.
+     */
+    private fun assumeOpenFilesAreListed() = assumeTrue(
+        "this host does not list its open files",
+        System.getProperty("os.name") == "Linux" || File("/proc/self/fd").isDirectory
+    )
+
+    /** The files of the store this process holds open; an entry that closes meanwhile is left out. */
+    private fun openStoreFiles(): List<String> {
+        return checkNotNull(File("/proc/self/fd").list())
+            .mapNotNull { fd ->
+                try {
+                    Files.readSymbolicLink(Paths.get("/proc/self/fd", fd)).toString()
+                } catch (e: IOException) {
+                    null
+                }
             }
-        }
-        .filter { it.startsWith(storeDir.canonicalPath + File.separator) }
+            .filter { it.startsWith(storeDir.canonicalPath + File.separator) }
+    }
 
     @Test
     fun `a chain below a trusted intermediate is accepted with the intermediate sent last or not sent`() = runTest {

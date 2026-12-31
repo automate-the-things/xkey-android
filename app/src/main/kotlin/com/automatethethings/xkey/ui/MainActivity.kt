@@ -261,7 +261,7 @@ class MainActivity : AppCompatActivity() {
                 .setTitle(R.string.app_seal_action)
                 .setMessage(R.string.app_seal_unavailable)
                 .setPositiveButton(android.R.string.ok, null)
-                .show()
+                .showCounted()
             return
         }
         MaterialAlertDialogBuilder(this)
@@ -269,7 +269,7 @@ class MainActivity : AppCompatActivity() {
             .setMessage(R.string.app_seal_confirm_message)
             .setPositiveButton(R.string.app_seal_confirm_button) { _, _ -> AppSeal.seal(SealReason.ACTION) }
             .setNegativeButton(android.R.string.cancel, null)
-            .show()
+            .showCounted()
     }
 
     /**
@@ -825,7 +825,7 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
                 .setNegativeButton(R.string.battery_optimization_later, null)
-                .show()
+                .showCounted()
         }
     }
 

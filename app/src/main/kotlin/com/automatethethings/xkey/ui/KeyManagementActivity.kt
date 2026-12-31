@@ -38,8 +38,6 @@ import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
-import android.widget.PopupMenu
-import android.widget.Spinner
 import android.widget.TextView
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
@@ -73,6 +71,9 @@ import com.google.android.material.floatingactionbutton.ExtendedFloatingActionBu
 import com.google.android.material.snackbar.Snackbar
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -667,7 +668,12 @@ class KeyManagementActivity : AppCompatActivity() {
                 // Owed material deletes first: a tombstoned key is never rediscovered (#193 r9).
                 com.automatethethings.xkey.storage.replayKeyDeletions(this@KeyManagementActivity, keyPolicyStore)
                 syncManager.syncAll()
+            } catch (e: TimeoutCancellationException) {
+                // A timeout inside the sync is a failed sync, unless the screen is closed.
+                currentCoroutineContext().ensureActive()
+                android.util.Log.w("KeyManagementActivity", "Key sync failed: ${e.javaClass.simpleName}")
             } catch (e: CancellationException) {
+                // Any other cancellation is not a failure: it ends the load.
                 throw e
             } catch (e: Exception) {
                 android.util.Log.w("KeyManagementActivity", "Key sync failed: ${e.javaClass.simpleName}")
@@ -1034,7 +1040,7 @@ class KeyManagementActivity : AppCompatActivity() {
             return
         }
 
-        val purposeSpinner = Spinner(this)
+        val purposeSpinner = CountedSpinner(this)
         val purposeAdapter = ArrayAdapter(
             this,
             android.R.layout.simple_spinner_item,
@@ -1056,7 +1062,7 @@ class KeyManagementActivity : AppCompatActivity() {
         }
         dialogLayout.addView(algorithmLabel)
 
-        val algorithmSpinner = Spinner(this)
+        val algorithmSpinner = CountedSpinner(this)
         dialogLayout.addView(algorithmSpinner)
 
         // ML-DSA only: hardware is listed only for the sets the device makes there.
@@ -1072,7 +1078,7 @@ class KeyManagementActivity : AppCompatActivity() {
             visibility = View.GONE
         }
         dialogLayout.addView(storageLabel)
-        val storageSpinner = Spinner(this).apply { visibility = View.GONE }
+        val storageSpinner = CountedSpinner(this).apply { visibility = View.GONE }
         dialogLayout.addView(storageSpinner)
         var storageOptions: List<PqcBacking> = emptyList()
 
@@ -1345,7 +1351,7 @@ class KeyManagementActivity : AppCompatActivity() {
      * Shows context menu for a key.
      */
     private fun showKeyContextMenu(key: KeyEntity, anchorView: View) {
-        PopupMenu(this, anchorView, Gravity.END).apply {
+        CountedPopups.menu(this, anchorView, Gravity.END).apply {
             if (!key.isSystemKey) {
                 menu.add(Menu.NONE, MENU_SHARE_SETTINGS, 0, R.string.key_menu_share_settings)
             }
