@@ -192,6 +192,7 @@ or operation throws `PolicyLockedException` and is audited; over the wire it is
 | Attestation | `attestation_mode`, `pairing_allow_unattestable_devices` | `attestation_mode` turns `requireFullAttestation` and `requireTrustedIDevID` on, unless it is `auto`, `software` or empty. `pairing_allow_unattestable_devices` `false` turns `trustNewDevices` off. All three settings are enforced only while the user's `enabled` (Trusted computing) is on; it is off by default and no policy field sets it. What each setting refuses is in [trusted-computing-enrollment](../trusted-computing-enrollment/architecture.md) |
 | User verification | `fido2_always_uv`, `phone_attestation_biometric_policy`, `phone_auth_time_window_max` | `fido2_always_uv` `true` sets `UserVerificationPolicy.REQUIRED`; `phone_attestation_biometric_policy` sets `AttestationBiometricPolicy` (`paired_devices_skip`, `never`, any other value is `ALWAYS`); the time window and the length of a session are capped |
 | PIN | `min_pin_length`, `pin_max_attempts` | Read and type-checked only; the app does not apply them to its PINs yet |
+| PIN and passphrase derivation | `phone_require_approved_algorithms` (boolean) | `true` derives every new hash of a PIN and key of a vault passphrase with Android's own PBKDF2 in place of Argon2id, and replaces an Argon2id record at its next correct entry, before that entry is answered (`EnterprisePolicyGate.requiresApprovedAlgorithms`, asked at each derivation). A policy that cannot be read asks for it too. An absent field, `null`, `false` and no policy do not; records made with PBKDF2 then stay and still verify. See [derivation records](../pin/architecture.md#derivation-records) |
 | Backup and export | `phone_allow_desktop_backup`, `phone_allow_key_export`, `phone_allowed_sharing_policies` | Refuses backup storage, export and the creation of exportable keys, or sharing policies outside the list; `PRIVATE` is always allowed |
 | Sync | `phone_sync_allow_secret_export`, `lock_phone_sync_policy` (desktop), `phone_allow_store_sync` (phone) | `phone_allow_store_sync` `false` turns store sync off; `phone_sync_allow_secret_export` is read but not acted on |
 | Audit | `user_can_view_audit_log` | `false` hides the audit log |
@@ -223,7 +224,7 @@ Two fields say which factors may open the vault of a paired desktop:
 | Field | Value |
 |---|---|
 | `vault_factor_rule` | `any` or `key_with_pin`, exact characters. Absent or `null` means `any`. The field is shared with the desktop |
-| `phone_vault_factor_roots` | A list of at most 16 root certificates of the makers whose keys can show that they are used with a PIN. Each entry is the DER of one X.509 certificate as unpadded base64url, and its basic constraints must say CA |
+| `phone_vault_factor_roots` | A list of at most 16 root certificates of the makers whose keys can show that they are used with a PIN. Each entry is the DER of one X.509 certificate as unpadded base64url. Its basic constraints must say CA, and a key usage, when it has one, must allow `keyCertSign` |
 
 - **`key_with_pin` is refused for now.** The phone does not enforce it yet, and a
   rule it does not enforce must not pass as applied. A policy with this value is

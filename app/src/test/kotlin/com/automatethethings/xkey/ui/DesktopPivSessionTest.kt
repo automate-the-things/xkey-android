@@ -23,6 +23,7 @@ import com.automatethethings.xkey.remote.desktopOf
 import com.automatethethings.xkey.remote.stubAndroidLog
 import io.mockk.mockk
 import com.automatethethings.xkey.testing.releaseMocks
+import com.automatethethings.xkey.transport.MessageTooLargeException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flowOf
@@ -129,6 +130,24 @@ class DesktopPivSessionTest {
         val outcome = DesktopPivSlotActions(client).trySignTest("9c")
 
         assertEquals("no Noise session", (outcome as DesktopSignTestOutcome.Failed).message)
+    }
+
+    @Test
+    fun `a certificate request too large for the link shows a failure`() = runTest {
+        sender.replyWith { throw MessageTooLargeException("Message too large") }
+
+        val detail = desktopPivSlotDetail(flowOf(client), "9a").first()
+
+        assertEquals("Message too large", (detail as DesktopPivSlotDetail.Failed).message)
+    }
+
+    @Test
+    fun `a test sign too large for the link is a failed outcome`() = runTest {
+        sender.replyWith { throw MessageTooLargeException("Message too large") }
+
+        val outcome = DesktopPivSlotActions(client).trySignTest("9c")
+
+        assertEquals("Message too large", (outcome as DesktopSignTestOutcome.Failed).message)
     }
 
     @Test

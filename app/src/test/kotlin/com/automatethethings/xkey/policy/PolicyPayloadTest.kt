@@ -1,19 +1,32 @@
 package com.automatethethings.xkey.policy
 
+import com.automatethethings.xkey.password.MakerCertificates
+import com.automatethethings.xkey.testing.ReleaseMocks
 import com.automatethethings.xkey.truststore.TestCertificates
+import io.mockk.every
+import io.mockk.mockk
+import io.mockk.mockkStatic
+import java.security.cert.CertificateFactory
 import java.security.cert.X509Certificate
 import java.time.Duration
 import java.time.Instant
 import java.util.Base64
+import org.bouncycastle.asn1.x509.BasicConstraints
+import org.bouncycastle.asn1.x509.KeyUsage
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
 
 class PolicyPayloadTest {
+
+    @get:Rule
+    val releaseMocks = ReleaseMocks()
 
     private val notBefore = "2026-01-01T00:00:00Z"
     private val expires = "2027-01-01T00:00:00Z"
@@ -103,6 +116,7 @@ class PolicyPayloadTest {
             "phone_allow_ble" to "false",
             "phone_allowed_key_algorithms" to "[\"ES256\",\"Ed25519\"]",
             "phone_require_strongbox" to "true",
+            "phone_require_approved_algorithms" to "true",
             "attestation_mode" to "\"strict\"",
             "pairing_allow_unattestable_devices" to "false",
             "fido2_always_uv" to "true",
@@ -134,6 +148,7 @@ class PolicyPayloadTest {
                 phoneAllowBle = false,
                 phoneAllowedKeyAlgorithms = listOf("ES256", "Ed25519"),
                 phoneRequireStrongbox = true,
+                phoneRequireApprovedAlgorithms = true,
                 attestationMode = "strict",
                 pairingAllowUnattestableDevices = false,
                 fido2AlwaysUv = true,
@@ -197,6 +212,19 @@ class PolicyPayloadTest {
         assertNull(read(base).phone.phoneAllowUnpromptedRead)
         assertNull(readWith(key to "null").phone.phoneAllowUnpromptedRead)
         for (bad in listOf("\"true\"", "1")) {
+            val refused = assertThrows(bad, PolicyFormatException::class.java) { readWith(key to bad) }
+            assertEquals("$key is not a boolean", refused.message)
+        }
+    }
+
+    @Test
+    fun `phone_require_approved_algorithms is read, and a value that is not a boolean is refused`() {
+        val key = "phone_require_approved_algorithms"
+        assertEquals(true, readWith(key to "true").phone.phoneRequireApprovedAlgorithms)
+        assertEquals(false, readWith(key to "false").phone.phoneRequireApprovedAlgorithms)
+        assertNull(read(base).phone.phoneRequireApprovedAlgorithms)
+        assertNull(readWith(key to "null").phone.phoneRequireApprovedAlgorithms)
+        for (bad in listOf("\"true\"", "1", "0", "[]", "{}")) {
             val refused = assertThrows(bad, PolicyFormatException::class.java) { readWith(key to bad) }
             assertEquals("$key is not a boolean", refused.message)
         }
@@ -284,6 +312,49 @@ class PolicyPayloadTest {
     }
 
     @Test
+    fun `a root whose key usage does not allow it to sign certificates is refused`() {
+        val key = "phone_vault_factor_roots"
+        fun root(usage: Int?) = MakerCertificates.issue(
+            "CN=Example Maker Root", constraints = BasicConstraints(true), usage = usage
+        ).certificate
+
+        fun roots(root: X509Certificate) = readWith(
+            key to "[\"${Base64.getUrlEncoder().withoutPadding().encodeToString(root.encoded)}\"]"
+        ).phone.phoneVaultFactorRoots
+
+        for (usage in listOf(null, KeyUsage.keyCertSign, KeyUsage.keyCertSign or KeyUsage.cRLSign)) {
+            val root = root(usage)
+            assertEquals("usage $usage", listOf(root), roots(root))
+        }
+        for (usage in listOf(KeyUsage.digitalSignature, KeyUsage.cRLSign)) {
+            val refused = assertThrows("usage $usage", PolicyFormatException::class.java) { roots(root(usage)) }
+            assertEquals("$key entry may not sign certificates", refused.message)
+        }
+    }
+
+    @Test
+    fun `an unexpected error while a root is parsed or read refuses the policy`() {
+        val key = "phone_vault_factor_roots"
+        val der = TestCertificates.der(TestCertificates.ROOT_CA_A_PEM)
+        val list = "[\"${Base64.getUrlEncoder().withoutPadding().encodeToString(der)}\"]"
+        val error = IllegalStateException("parser")
+        val unreadable = mockk<X509Certificate> {
+            every { encoded } returns der
+            every { basicConstraints } throws error
+        }
+        val factory = mockk<CertificateFactory>()
+        mockkStatic(CertificateFactory::class) {
+            every { CertificateFactory.getInstance("X.509") } returns factory
+            for (parse in listOf<() -> X509Certificate>({ throw error }, { unreadable })) {
+                every { factory.generateCertificate(any()) } answers { parse() }
+                val refused = assertThrows(PolicyFormatException::class.java) { readWith(key to list) }
+                assertEquals("$key entry is not an X.509 certificate", refused.message)
+                assertSame(error, refused.cause)
+            }
+        }
+    }
+
+    @Test
     fun missingSerialOrOrgRefused() {
         for (key in base.keys) {
             assertRefused(base - key)
@@ -306,6 +377,7 @@ class PolicyPayloadTest {
     fun wrongTypeForKnownFieldRefused() {
         val booleans = listOf(
             "phone_allow_tcp_transport", "phone_allow_native_usb", "phone_allow_ble", "phone_require_strongbox",
+            "phone_require_approved_algorithms",
             "pairing_allow_unattestable_devices", "fido2_always_uv", "phone_allow_desktop_backup",
             "phone_allow_key_export", "phone_sync_allow_secret_export", "phone_allow_store_sync",
             "user_can_view_audit_log", "phone_lock_on_screen_off", "phone_allow_requests_while_locked",

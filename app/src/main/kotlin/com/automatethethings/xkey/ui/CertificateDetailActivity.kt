@@ -927,7 +927,7 @@ class CertificateDetailActivity : AppCompatActivity() {
                 revokeCertificate(cert)
             }
             .setNegativeButton(getString(R.string.button_cancel), null)
-            .show()
+            .showCounted()
     }
 
     private fun revokeCertificate(cert: CertificateEntity) {
@@ -974,7 +974,7 @@ class CertificateDetailActivity : AppCompatActivity() {
                 deleteCertificate(cert)
             }
             .setNegativeButton(getString(R.string.button_cancel), null)
-            .show()
+            .showCounted()
     }
 
     private fun deleteCertificate(cert: CertificateEntity) {
@@ -997,8 +997,7 @@ class CertificateDetailActivity : AppCompatActivity() {
             if (outcome != TrustedCertificateDelete.DELETED) {
                 Snackbar.make(
                     coordinatorLayout,
-                    outcome.failure?.let { getString(it) }
-                        ?: "Certificate could not be removed; it is still trusted",
+                    outcome.failure ?: R.string.trust_cert_still_trusted,
                     Snackbar.LENGTH_LONG
                 ).show()
                 return@launch

@@ -28,6 +28,10 @@ import java.util.Base64
  * stored all the same, and a record in which one of them is not its version's
  * is refused ([requireKnown]) before anything is derived.
  *
+ * Version 1 is Argon2id and version 2 is PBKDF2-HMAC-SHA-256
+ * ([ApprovedPbkdf2]). A member that a version does not have is `null` here and
+ * is not in its text.
+ *
  * The constructor checks nothing, so a record that is not known can be
  * described; [text] and [derive] refuse it.
  */
@@ -35,10 +39,12 @@ internal class PasswordKeyParams(
     val version: Int,
     val algorithm: String,
     val salt: ByteArray,
-    val time: Int,
-    val memoryKib: Int,
-    val threads: Int,
-    val keyLength: Int
+    val time: Int?,
+    val memoryKib: Int?,
+    val threads: Int?,
+    val keyLength: Int,
+    val iterations: Int? = null,
+    val hash: String? = null
 ) {
 
     /**
@@ -55,6 +61,8 @@ internal class PasswordKeyParams(
         if (time != known.time) throw refused(TIME)
         if (memoryKib != known.memoryKib) throw refused(MEMORY_KIB)
         if (threads != known.threads) throw refused(THREADS)
+        if (iterations != known.iterations) throw refused(ITERATIONS)
+        if (hash != known.hash) throw refused(HASH)
         if (keyLength != known.keyLength) throw refused(KEY_LENGTH)
         return this
     }
@@ -70,19 +78,45 @@ internal class PasswordKeyParams(
      */
     fun text(): String {
         requireKnown()
-        return "{\"$VERSION\":$version,\"$ALGORITHM\":\"$algorithm\"," +
-            "\"$SALT\":\"${Base64.getEncoder().encodeToString(salt)}\"," +
-            "\"$TIME\":$time,\"$MEMORY_KIB\":$memoryKib,\"$THREADS\":$threads,\"$KEY_LENGTH\":$keyLength}"
+        // No string here needs an escape: each is its version's own, or base64.
+        return listOf(
+            VERSION to version,
+            ALGORITHM to "\"$algorithm\"",
+            SALT to "\"${Base64.getEncoder().encodeToString(salt)}\"",
+            TIME to time,
+            MEMORY_KIB to memoryKib,
+            THREADS to threads,
+            ITERATIONS to iterations,
+            HASH to hash?.let { "\"$it\"" },
+            KEY_LENGTH to keyLength
+        ).filter { (_, value) -> value != null }
+            .joinToString(",", "{", "}") { (name, value) -> "\"$name\":$value" }
     }
 
-    /** The values that belong to one version. */
+    /**
+     * The values that belong to one version; a member it does not have is
+     * `null`. [derive] takes the input, the salt and the name of the
+     * derivation for an error.
+     */
     private class Version(
         val algorithm: String,
-        val time: Int,
-        val memoryKib: Int,
-        val threads: Int,
-        val keyLength: Int
-    )
+        val time: Int? = null,
+        val memoryKib: Int? = null,
+        val threads: Int? = null,
+        val iterations: Int? = null,
+        val hash: String? = null,
+        val keyLength: Int,
+        val derive: (input: ByteArray, salt: ByteArray, what: String) -> ByteArray
+    ) {
+        /** The members of this version's text, and no others. */
+        val members: Set<String> = setOf(VERSION, ALGORITHM, SALT, KEY_LENGTH) + listOf(
+            TIME to time,
+            MEMORY_KIB to memoryKib,
+            THREADS to threads,
+            ITERATIONS to iterations,
+            HASH to hash
+        ).filter { (_, value) -> value != null }.map { (name, _) -> name }
+    }
 
     companion object {
         /** The least number of salt bytes a record may have. */
@@ -94,29 +128,53 @@ internal class PasswordKeyParams(
         private const val TIME = "time"
         private const val MEMORY_KIB = "memory_kib"
         private const val THREADS = "threads"
+        private const val ITERATIONS = "iterations"
+        private const val HASH = "hash"
         private const val KEY_LENGTH = "key_length"
 
-        private val MEMBERS = setOf(VERSION, ALGORITHM, SALT, TIME, MEMORY_KIB, THREADS, KEY_LENGTH)
+        /** Argon2id with [PinHasher]'s costs. */
+        const val ARGON2ID_VERSION = 1
 
-        /** The version a new record gets. */
-        private const val CURRENT_VERSION = 1
+        /** PBKDF2 with [ApprovedPbkdf2]'s hash, iteration count and key length. */
+        const val PBKDF2_VERSION = 2
 
-        /** Every version the app knows: 1 is Argon2id with [PinHasher]'s costs. */
+        /**
+         * The version a new record gets: PBKDF2 when [approvedRequired], the
+         * organization's policy asks for approved algorithms, and Argon2id
+         * otherwise.
+         */
+        fun newRecordVersion(approvedRequired: Boolean): Int =
+            if (approvedRequired) PBKDF2_VERSION else ARGON2ID_VERSION
+
+        /** Every version the app knows. */
         private val VERSIONS = mapOf(
-            1 to Version(
+            ARGON2ID_VERSION to Version(
                 algorithm = "Argon2id",
                 time = PinHasher.TIME_COST,
                 memoryKib = PinHasher.MEMORY_COST_KIB,
                 threads = PinHasher.PARALLELISM,
-                keyLength = PinHasher.HASH_LENGTH
+                keyLength = PinHasher.HASH_LENGTH,
+                derive = { input, salt, what -> PinHasher.derive(input, salt, what) }
+            ),
+            PBKDF2_VERSION to Version(
+                algorithm = "PBKDF2",
+                iterations = ApprovedPbkdf2.ITERATIONS,
+                hash = ApprovedPbkdf2.HASH,
+                keyLength = ApprovedPbkdf2.KEY_LENGTH,
+                derive = { input, salt, what ->
+                    ApprovedPbkdf2.derive(input, salt, ApprovedPbkdf2.ITERATIONS, ApprovedPbkdf2.KEY_LENGTH, what)
+                }
             )
         )
 
-        /** A record for a new PIN or passphrase, with a new random salt of [PinHasher.generateSalt]. */
-        fun create(): PasswordKeyParams = ofVersion(CURRENT_VERSION, PinHasher.generateSalt())
+        /**
+         * A record of [version] for a new PIN or passphrase, or for one whose
+         * record is replaced, with a new random salt of [PinHasher.generateSalt].
+         */
+        fun create(version: Int): PasswordKeyParams = ofVersion(version, PinHasher.generateSalt())
 
         /** The version 1 record with [salt]: the derivation of a PIN hash stored without a record. */
-        fun version1(salt: ByteArray): PasswordKeyParams = ofVersion(1, salt)
+        fun version1(salt: ByteArray): PasswordKeyParams = ofVersion(ARGON2ID_VERSION, salt)
 
         /**
          * Reads the text of a record.
@@ -141,8 +199,8 @@ internal class PasswordKeyParams(
          */
         fun fromJson(json: JSONObject): PasswordKeyParams {
             val version = json.int(VERSION)
-            versionOf(version)
-            if (json.keys().asSequence().any { it !in MEMBERS }) {
+            val known = versionOf(version)
+            if (json.keys().asSequence().any { it !in known.members }) {
                 throw UnknownDerivationException(
                     "the record of a password derivation has a member its version does not have"
                 )
@@ -151,26 +209,39 @@ internal class PasswordKeyParams(
                 version = version,
                 algorithm = json.string(ALGORITHM),
                 salt = decodeSalt(json.string(SALT)),
-                time = json.int(TIME),
-                memoryKib = json.int(MEMORY_KIB),
-                threads = json.int(THREADS),
-                keyLength = json.int(KEY_LENGTH)
+                time = known.time?.let { json.int(TIME) },
+                memoryKib = known.memoryKib?.let { json.int(MEMORY_KIB) },
+                threads = known.threads?.let { json.int(THREADS) },
+                keyLength = json.int(KEY_LENGTH),
+                iterations = known.iterations?.let { json.int(ITERATIONS) },
+                hash = known.hash?.let { json.string(HASH) }
             ).requireKnown()
         }
 
         /**
-         * Derives [input]'s key as [params] says.
+         * Derives [input]'s key as [params] says, with the algorithm of its
+         * version and never with another one in its place.
          *
          * @param what Names the derivation in an error, e.g. "vault passphrase".
          * @throws UnknownDerivationException if the record is not a known one; nothing is derived.
+         * @throws Argon2MemoryException if version 1 does not get its memory; nothing is derived.
+         * @throws ApprovedDerivationException if version 2 cannot be derived; nothing is derived.
          */
         fun derive(params: PasswordKeyParams, input: ByteArray, what: String): ByteArray =
-            PinHasher.derive(input, params.requireKnown().salt, what)
+            versionOf(params.requireKnown().version).derive(input, params.salt, what)
 
         private fun ofVersion(version: Int, salt: ByteArray): PasswordKeyParams {
             val known = versionOf(version)
             return PasswordKeyParams(
-                version, known.algorithm, salt, known.time, known.memoryKib, known.threads, known.keyLength
+                version = version,
+                algorithm = known.algorithm,
+                salt = salt,
+                time = known.time,
+                memoryKib = known.memoryKib,
+                threads = known.threads,
+                keyLength = known.keyLength,
+                iterations = known.iterations,
+                hash = known.hash
             )
         }
 

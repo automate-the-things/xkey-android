@@ -17,6 +17,7 @@ import androidx.core.content.IntentCompat
 import androidx.lifecycle.lifecycleScope
 import com.automatethethings.xkey.R
 import com.automatethethings.xkey.enterprise.ApplyResult
+import com.automatethethings.xkey.enterprise.EffectivePolicy
 import com.automatethethings.xkey.enterprise.EnterprisePolicyStoreHolder
 import com.automatethethings.xkey.enterprise.PolicyDelivery
 import com.automatethethings.xkey.enterprise.PolicyIntake
@@ -35,7 +36,7 @@ import kotlinx.coroutines.withContext
  * Imports a signed organization policy the user shares or opens: reads the
  * file, previews it against the stored pin and serial, and applies it only
  * after the user confirms a dialog naming the organization, serial and
- * signing key. A refused file shows the reason and no dialog.
+ * signing key, and how PINs and vault passphrases are derived under it. A refused file shows the reason and no dialog.
  *
  * The SO key comes only from the intake's trust anchor, never from the user;
  * with no stored pin the import is refused and the screen says the policy
@@ -111,12 +112,12 @@ class PolicyImportActivity : AppCompatActivity() {
                     policy.orgId,
                     policy.policySerial,
                     preview.keyId,
-                )
+                ) + "\n" + policyDerivationStatus(EffectivePolicy.Applied(policy), resources)
             )
             .setPositiveButton(R.string.policy_import_apply) { _, _ -> applyConfirmed(intake, bytes) }
             .setNegativeButton(android.R.string.cancel) { _, _ -> finish() }
             .setOnCancelListener { finish() }
-            .show()
+            .showCounted()
     }
 
     private fun applyConfirmed(intake: PolicyIntake, bytes: ByteArray) {

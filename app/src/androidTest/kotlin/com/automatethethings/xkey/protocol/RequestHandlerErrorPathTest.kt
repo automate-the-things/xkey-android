@@ -125,7 +125,7 @@ class RequestHandlerErrorPathTest {
                 biometricLauncher = null,
                 sessionAuthManager = SessionAuthManager(),
                 pairedDeviceRepository = pairedDevices,
-                pinManager = PinManager(PinSettingsRepository(context)),
+                pinManager = PinManager(PinSettingsRepository(context), { false }),
                 pivKeyManager = PivKeyManager(XKeyDatabase.getInstance(context).pivSlotDao())
             )
             bareHandler = RequestHandler(

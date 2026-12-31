@@ -254,7 +254,7 @@ class ContactManagementActivityUiTest {
         val scenario = launch()
         assertShownTextInTree(scenario, ALICE_NAME)
 
-        clickClickableWithExactText(scenario, withString(scenario, R.string.contact_import_file))
+        clickClickableWithExactText(scenario, withString(scenario, R.string.contact_import))
 
         onView(withText(R.string.contact_import_file))
             .inRoot(isDialog())
@@ -273,7 +273,7 @@ class ContactManagementActivityUiTest {
         assertShownTextInTree(scenario, ALICE_NAME)
         val before = runBlocking { dao.getAll().size }
 
-        clickClickableWithExactText(scenario, withString(scenario, R.string.contact_import_file))
+        clickClickableWithExactText(scenario, withString(scenario, R.string.contact_import))
         DialogFlowSupport.chooseFromSheet(
             R.string.contact_import_paste,
             next = withHint(R.string.contact_paste_hint)

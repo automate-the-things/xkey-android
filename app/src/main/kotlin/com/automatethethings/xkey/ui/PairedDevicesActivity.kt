@@ -932,7 +932,7 @@ class PairedDeviceAdapter(
                 UIHelpers.resolveThemeColor(context, com.google.android.material.R.attr.colorSurfaceVariant),
                 UIHelpers.resolveThemeColor(context, com.google.android.material.R.attr.colorOnSurfaceVariant)
             )
-            isAttestationExpired(device) -> Triple(
+            !device.hasCheckWithinAcceptedAge() -> Triple(
                 R.string.paired_devices_attestation_expired,
                 UIHelpers.resolveThemeColor(context, com.google.android.material.R.attr.colorErrorContainer),
                 UIHelpers.resolveThemeColor(context, com.google.android.material.R.attr.colorOnErrorContainer)
@@ -962,15 +962,6 @@ class PairedDeviceAdapter(
             diff < 86400_000 -> context.getString(R.string.device_hours_ago, diff / 3600_000)
             else -> SimpleDateFormat("MMM d", Locale.getDefault()).format(Date(timestamp))
         }
-    }
-
-    /**
-     * Determines if a device's attestation has expired based on its grace period.
-     */
-    private fun isAttestationExpired(device: PairedDeviceData): Boolean {
-        val lastAttest = device.lastAttestationTime ?: return true
-        val graceMs = device.attestationGracePeriodMinutes * 60 * 1000L
-        return System.currentTimeMillis() - lastAttest > graceMs
     }
 
     /**

@@ -126,15 +126,26 @@ class PinLockedException(val lockoutStatus: LockoutStatus) :
  * the record of its derivation ([PasswordKeyParams]). A hash without a record
  * is version 1 with its stored salt, and gets its record at the next correct
  * entry. A PIN whose record this app does not know is refused with an
- * [UnknownDerivationException], and no attempt is counted.
+ * [UnknownDerivationException], and no attempt is counted. The same holds for
+ * a version 2 PIN whose PBKDF2 the platform cannot compute
+ * ([ApprovedDerivationException]): no PIN was compared, so none was wrong.
+ *
+ * While the organization's policy asks for approved algorithms, every new PIN
+ * gets a version 2 record, and the first correct entry of a version 1 PIN
+ * replaces its hash and record before it is answered. An entry whose PIN cannot
+ * be converted is refused with the exception of the derivation; the old record
+ * stays and no attempt is counted. A PIN that the same call replaces is not
+ * converted first. Nothing converts a version 2 record back, and it is checked
+ * with or without the policy.
  *
  * Every operation that mutates PIN state is serialized process-wide so that
  * concurrent attempts cannot interleave their read-modify-write of the
  * lockout counters (see [pinStateMutex]).
  *
- * Every Argon2id derivation (hash or verify) runs on [Dispatchers.Default]:
- * it waits on the process-wide derivation lock in [PinHasher.derive], which a
- * vault unlock may hold, so a caller on the main thread never blocks there.
+ * Every derivation (hash or verify), with either algorithm, runs on
+ * [Dispatchers.Default]. PBKDF2 takes long, and Argon2id waits on the
+ * process-wide derivation lock in [PinHasher.derive], which a vault unlock may
+ * hold, so a caller on the main thread never blocks there.
  *
  * A verification, once its derivation starts, cannot be cancelled by its
  * caller: the comparison and its attempt accounting (failure count, audit
@@ -143,7 +154,7 @@ class PinLockedException(val lockoutStatus: LockoutStatus) :
  *
  * Usage:
  * ```kotlin
- * val pinManager = PinManager(pinSettingsRepository)
+ * val pinManager = PinManager(pinSettingsRepository, policyGate::requiresApprovedAlgorithms)
  *
  * // First-time SO PIN setup
  * pinManager.setSOPIN(currentSOPIN = null, newSOPIN = "123456")
@@ -156,10 +167,15 @@ class PinLockedException(val lockoutStatus: LockoutStatus) :
  * ```
  *
  * @param pinSettingsRepository Repository for persisting PIN settings.
+ * @param approvedRequired Whether the policy in force asks for approved
+ *   algorithms (`EnterprisePolicyGate.requiresApprovedAlgorithms`). Every call
+ *   that derives asks once, before it derives. It has no default, so no caller
+ *   can leave the policy out.
  * @param clock The monotonic time base of the lockout ([PinLockout]).
  */
 class PinManager(
     private val pinSettingsRepository: PinSettingsRepository,
+    private val approvedRequired: suspend () -> Boolean,
     private val clock: LockoutClock = pinSettingsRepository.lockoutClock
 ) {
 
@@ -202,17 +218,18 @@ class PinManager(
      */
     private suspend fun setSOPINLocked(currentSOPIN: String?, newSOPIN: String) {
         val settings = pinSettingsRepository.getSettings()
+        val approved = approvedRequired()
 
         if (settings.soPinSet) {
             if (currentSOPIN == null) {
                 throw PinRequiredException("SO PIN is already set; current SO PIN is required to change it")
             }
-            verifyPinInternal(currentSOPIN, PinType.SO_PIN, settings)
+            verifyPinInternal(currentSOPIN, PinType.SO_PIN, settings, convert = false)
         }
 
         PinHasher.validatePinLength(newSOPIN)
-        val derivation = PasswordKeyParams.create()
-        val hash = withContext(Dispatchers.Default) { PinHasher.hashPin(newSOPIN, derivation.salt) }
+        val derivation = PasswordKeyParams.create(PasswordKeyParams.newRecordVersion(approved))
+        val hash = withContext(Dispatchers.Default) { PinHasher.hashPinWith(derivation, newSOPIN) }
 
         val wasAlreadySet = settings.soPinSet
         pinSettingsRepository.updateSettings(
@@ -268,7 +285,7 @@ class PinManager(
         if (!settings.soPinSet) {
             throw PinRequiredException("SO PIN has not been set")
         }
-        verifyPinInternal(pin, PinType.SO_PIN, settings)
+        verifyPinInternal(pin, PinType.SO_PIN, settings, convert = approvedRequired())
     }
 
     /**
@@ -291,11 +308,12 @@ class PinManager(
             throw PinRequiredException("SO PIN must be set before setting User PIN")
         }
 
-        verifyPinInternal(soPIN, PinType.SO_PIN, settings)
+        val approved = approvedRequired()
+        verifyPinInternal(soPIN, PinType.SO_PIN, settings, convert = approved)
 
         PinHasher.validatePinLength(newUserPIN)
-        val derivation = PasswordKeyParams.create()
-        val hash = withContext(Dispatchers.Default) { PinHasher.hashPin(newUserPIN, derivation.salt) }
+        val derivation = PasswordKeyParams.create(PasswordKeyParams.newRecordVersion(approved))
+        val hash = withContext(Dispatchers.Default) { PinHasher.hashPinWith(derivation, newUserPIN) }
 
         // Re-read settings after SO PIN verification (it may have updated attempt counters)
         val currentSettings = pinSettingsRepository.getSettings()
@@ -328,11 +346,12 @@ class PinManager(
             throw PinRequiredException("User PIN has not been set yet")
         }
 
-        verifyPinInternal(currentUserPIN, PinType.USER_PIN, settings)
+        val approved = approvedRequired()
+        verifyPinInternal(currentUserPIN, PinType.USER_PIN, settings, convert = false)
 
         PinHasher.validatePinLength(newUserPIN)
-        val derivation = PasswordKeyParams.create()
-        val hash = withContext(Dispatchers.Default) { PinHasher.hashPin(newUserPIN, derivation.salt) }
+        val derivation = PasswordKeyParams.create(PasswordKeyParams.newRecordVersion(approved))
+        val hash = withContext(Dispatchers.Default) { PinHasher.hashPinWith(derivation, newUserPIN) }
 
         // Re-read settings after User PIN verification (it may have updated attempt counters)
         val currentSettings = pinSettingsRepository.getSettings()
@@ -365,7 +384,7 @@ class PinManager(
         if (!settings.userPinSet) {
             throw PinRequiredException("User PIN has not been set")
         }
-        verifyPinInternal(pin, PinType.USER_PIN, settings)
+        verifyPinInternal(pin, PinType.USER_PIN, settings, convert = approvedRequired())
     }
 
     /**
@@ -407,7 +426,7 @@ class PinManager(
             throw PinRequiredException("SO PIN must be set to reset lockout")
         }
 
-        verifyPinInternal(soPIN, PinType.SO_PIN, settings)
+        verifyPinInternal(soPIN, PinType.SO_PIN, settings, convert = approvedRequired())
 
         // Re-read settings after SO PIN verification
         val currentSettings = pinSettingsRepository.getSettings()
@@ -444,10 +463,16 @@ class PinManager(
         return pinSettingsRepository.getSettings().userPinSet
     }
 
+    /**
+     * Checks [pin] and records the outcome. With [convert], a correct entry of
+     * a version 1 PIN replaces its record with one of version 2; a caller that
+     * replaces the PIN itself passes `false`.
+     */
     private suspend fun verifyPinInternal(
         pin: String,
         pinType: PinType,
-        settings: com.automatethethings.xkey.settings.PinSettingsData
+        settings: com.automatethethings.xkey.settings.PinSettingsData,
+        convert: Boolean
     ): Boolean {
         // Step 1: Check lockout status. A timed lockout is re-anchored to this
         // boot as it is refused, so a later boot resumes from here.
@@ -495,7 +520,7 @@ class PinManager(
         // not the outcome: NonCancellable keeps the caller's dispatcher, so
         // withContext would not check for cancellation on the way out.
         val outcome = withContext(NonCancellable) {
-            runCatching { checkAndRecord(pin, pinType, settings, state, policy, derivation, expectedHash) }
+            runCatching { checkAndRecord(pin, pinType, settings, state, policy, derivation, expectedHash, convert) }
         }
         currentCoroutineContext().ensureActive()
         return outcome.getOrThrow()
@@ -531,11 +556,42 @@ class PinManager(
     }
 
     /**
+     * [settings] with [pin] hashed again under a new version 2 record: its
+     * hash, its salt and its record. Nothing is written here.
+     *
+     * @throws ApprovedDerivationException if the platform cannot compute it.
+     */
+    private suspend fun withConvertedPin(
+        pin: String,
+        pinType: PinType,
+        settings: com.automatethethings.xkey.settings.PinSettingsData
+    ): com.automatethethings.xkey.settings.PinSettingsData {
+        val derivation = PasswordKeyParams.create(PasswordKeyParams.PBKDF2_VERSION)
+        val hash = withContext(Dispatchers.Default) { PinHasher.hashPinWith(derivation, pin) }
+        val hashBase64 = Base64.encodeToString(hash, Base64.NO_WRAP)
+        val saltBase64 = Base64.encodeToString(derivation.salt, Base64.NO_WRAP)
+        return when (pinType) {
+            PinType.SO_PIN -> settings.copy(
+                soPinHashBase64 = hashBase64,
+                soPinSaltBase64 = saltBase64,
+                soPinDerivation = derivation.text()
+            )
+            PinType.USER_PIN -> settings.copy(
+                userPinHashBase64 = hashBase64,
+                userPinSaltBase64 = saltBase64,
+                userPinDerivation = derivation.text()
+            )
+        }
+    }
+
+    /**
      * Steps 3-5 of [verifyPinInternal]: derive and compare, then reset the
      * count on a match or count the failure. A match also adds the derivation
-     * record of a hash that has none, in the write that resets the count.
-     * Called under [pinStateMutex] in a [NonCancellable] context, so the
-     * outcome is always recorded.
+     * record of a hash that has none, or with [convert] replaces a version 1
+     * hash and record, in the write that resets the count. A conversion that
+     * fails leaves before that write, so nothing changes. Called under
+     * [pinStateMutex] in a [NonCancellable] context, so the outcome is always
+     * recorded.
      */
     private suspend fun checkAndRecord(
         pin: String,
@@ -544,15 +600,22 @@ class PinManager(
         state: LockoutState,
         policy: PinLockout.Policy,
         derivation: PasswordKeyParams,
-        expectedHash: ByteArray
+        expectedHash: ByteArray,
+        convert: Boolean
     ): Boolean {
-        // Step 3: Hash and compare, off the caller's thread (see the class doc)
-        val isValid = withContext(Dispatchers.Default) { PinHasher.verifyPin(pin, derivation.salt, expectedHash) }
+        // Step 3: Hash and compare as the record says, off the caller's thread (see the class doc).
+        // A derivation that is refused leaves here, before anything is counted or written.
+        val isValid = withContext(Dispatchers.Default) { PinHasher.verifyPinWith(derivation, pin, expectedHash) }
 
         if (isValid) {
             // Step 5: Reset failed attempts on success
+            val cleared = withLockoutState(pinType, settings, LockoutState())
             pinSettingsRepository.updateSettings(
-                withDerivation(pinType, withLockoutState(pinType, settings, LockoutState()), derivation)
+                if (convert && derivation.version == PasswordKeyParams.ARGON2ID_VERSION) {
+                    withConvertedPin(pin, pinType, cleared)
+                } else {
+                    withDerivation(pinType, cleared, derivation)
+                }
             )
             AuditLogger.logPinVerificationSuccess(pinType.auditName)
             return true

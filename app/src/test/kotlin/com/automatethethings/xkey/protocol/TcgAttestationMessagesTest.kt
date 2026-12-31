@@ -46,6 +46,10 @@ import org.junit.Test
  */
 class TcgAttestationMessagesTest {
 
+    private companion object {
+        const val BAD_BASE64 = "!not*base64!"
+    }
+
     private fun JSONObject.keySet(): Set<String> = keys().asSequence().toSet()
 
     private fun b64(text: String): String =
@@ -354,6 +358,72 @@ class TcgAttestationMessagesTest {
         }
     }
 
+    /** A whole local quote result whose `pcrValues` names [registers]. */
+    private fun quoteResultNaming(vararg registers: String): JSONObject {
+        val values = JSONObject()
+        registers.forEach { values.put(it, b64("value of $it")) }
+        return JSONObject()
+            .put("quoted", b64("q"))
+            .put("signature", b64("s"))
+            .put("pcrValues", values)
+            .put("eventLog", b64("log"))
+            .put("pcrBank", "sha256")
+    }
+
+    /** The message with which [result] is refused, checked to carry the code of a bad parameter. */
+    private fun refusalOf(result: JSONObject): String {
+        // As on a device: Android's decoder skips characters outside the alphabet.
+        every { Base64.decode(any<String>(), any()) } returns ByteArray(0)
+        try {
+            LocalGetAttestationQuoteResult.fromJson(result)
+        } catch (e: ProtocolException) {
+            assertEquals(ErrorCodes.INVALID_PARAMS, e.errorCode)
+            return e.message!!
+        }
+        throw AssertionError("the result must not parse")
+    }
+
+    @Test
+    fun `LocalGetAttestationQuoteResult refuses bad base64 in quoted`() =
+        assertEquals("'quoted' is not valid base64", refusalOf(quoteResultNaming("7").put("quoted", BAD_BASE64)))
+
+    @Test
+    fun `LocalGetAttestationQuoteResult refuses bad base64 in signature`() =
+        assertEquals("'signature' is not valid base64", refusalOf(quoteResultNaming("7").put("signature", BAD_BASE64)))
+
+    @Test
+    fun `LocalGetAttestationQuoteResult refuses bad base64 in eventLog`() =
+        assertEquals("'eventLog' is not valid base64", refusalOf(quoteResultNaming("7").put("eventLog", BAD_BASE64)))
+
+    @Test
+    fun `LocalGetAttestationQuoteResult refuses bad base64 in a register's value`() {
+        val result = quoteResultNaming("7").apply { getJSONObject("pcrValues").put("23", BAD_BASE64) }
+        assertEquals("'pcrValues' is not valid base64", refusalOf(result))
+    }
+
+    private fun assertRegisterNamesRefused(vararg registers: String) =
+        assertEquals("Malformed register name in 'pcrValues' in result", refusalOf(quoteResultNaming(*registers)))
+
+    @Test
+    fun `LocalGetAttestationQuoteResult refuses a register name with a leading zero`() =
+        assertRegisterNamesRefused("07")
+
+    @Test
+    fun `LocalGetAttestationQuoteResult refuses a register name with a plus sign`() =
+        assertRegisterNamesRefused("+7")
+
+    @Test
+    fun `LocalGetAttestationQuoteResult refuses a negative register name`() =
+        assertRegisterNamesRefused("-1")
+
+    @Test
+    fun `LocalGetAttestationQuoteResult refuses a register name that is no number`() =
+        assertRegisterNamesRefused("x7y")
+
+    @Test
+    fun `LocalGetAttestationQuoteResult refuses two names for one register`() =
+        assertRegisterNamesRefused("7", "07")
+
     @Test
     fun `LocalGetAttestationQuoteResult round-trips including its ByteArray map equality`() {
         val original = LocalGetAttestationQuoteResult(
@@ -368,6 +438,27 @@ class TcgAttestationMessagesTest {
 
         assertEquals(original, parsed)
         assertEquals(original.hashCode(), parsed.hashCode())
+    }
+
+    @Test
+    fun `LocalGetAttestationQuoteResult fromJson reads every field of a whole result`() {
+        val text = quoteResultNaming("7").toString()
+
+        val result = LocalGetAttestationQuoteResult.fromJson(JSONObject(text))
+
+        assertArrayEquals("q".toByteArray(), result.quoted)
+        assertArrayEquals("s".toByteArray(), result.signature)
+        assertEquals(setOf(7), result.pcrValues.keys)
+        assertArrayEquals("value of 7".toByteArray(), result.pcrValues[7])
+        assertArrayEquals("log".toByteArray(), result.eventLog)
+        assertEquals("sha256", result.pcrBank)
+    }
+
+    @Test
+    fun `LocalGetAttestationQuoteResult fromJson takes a JSON null eventLog as absent`() {
+        val text = quoteResultNaming("7").put("eventLog", JSONObject.NULL).toString()
+
+        assertNull(LocalGetAttestationQuoteResult.fromJson(JSONObject(text)).eventLog)
     }
 
     // -------------------------------------------------------------------------

@@ -61,6 +61,7 @@ import com.automatethethings.xkey.password.PasswordVault
 import com.automatethethings.xkey.password.PasswordVaultException
 import com.automatethethings.xkey.usb.UsbHsmSettingsData
 import com.automatethethings.xkey.usb.UsbHsmSettingsRepository
+import com.automatethethings.xkey.settings.DeviceLookup
 import com.automatethethings.xkey.settings.PairedDeviceRepository
 import com.automatethethings.xkey.pin.PinManager
 import com.automatethethings.xkey.settings.PinSettingsRepository
@@ -217,7 +218,7 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
     /** The watcher from [observeBluetoothAdapter]. */
     private var bluetoothAdapterJob: Job? = null
 
-    /** The watchers of the settings, the connection and the advertising. */
+    /** The watchers of the settings, the connection, the advertising and the desktop sessions. */
     private var componentJobs: List<Job> = emptyList()
     private var pairedDeviceRepository: PairedDeviceRepository? = null
     private var enrolledDeviceRepository: EnrolledDeviceRepository? = null
@@ -282,7 +283,8 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
      * desktop session is ready on any transport (BLE, TCP, USB), null once it
      * is lost. A USB accessory counts only once its session is Connected, and
      * stops counting when that session ends, detached or not. Screens that
-     * show desktop data follow this to load on connect and clear on disconnect.
+     * show desktop data follow this to load on connect and clear on disconnect,
+     * and [observeDesktopConnections] follows it to check the desktop.
      */
     val desktopSession: StateFlow<RemoteKeyClient?> = desktopSessionTracker.session
 
@@ -469,7 +471,12 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
             biometricLauncher = biometricLauncher,
             sessionAuthManager = sessionAuthManager,
             pairedDeviceRepository = pairedDeviceRepository,
-            pinManager = PinManager(PinSettingsRepository(this)),
+            pinManager = PinManager(
+                PinSettingsRepository(this),
+                com.automatethethings.xkey.enterprise.EnterprisePolicyGate(
+                    com.automatethethings.xkey.enterprise.enterprisePolicyFlow(applicationContext)
+                )::requiresApprovedAlgorithms
+            ),
             pivKeyManager = PivKeyManager(XKeyDatabase.getInstance(this).pivSlotDao()),
             desktopPushPolicySource = com.automatethethings.xkey.enterprise.DesktopPushPolicySource(
                 com.automatethethings.xkey.enterprise.EnterprisePolicyStoreHolder.get(this)
@@ -552,7 +559,7 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
                 handleAdvertisingStateChange(state)
             }
         }
-        componentJobs = listOf(settingsJob, connectionJob, advertisingJob)
+        componentJobs = listOf(settingsJob, connectionJob, advertisingJob, observeDesktopConnections())
 
         // Initialize USB HSM settings
         usbHsmSettingsRepository = UsbHsmSettingsRepository(this)
@@ -1055,7 +1062,13 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
             // and starts locked, while its failed-unlock counter persists.
             // It is built once the files of an earlier release's vault are gone.
             (application as? XKeyApplication)?.retiredVaultRemoval?.join()
-            val passwordVault = PasswordVault(filesDir, PinSettingsRepository(this@XKeyGattService))
+            val passwordVault = PasswordVault(
+                filesDir,
+                PinSettingsRepository(this@XKeyGattService),
+                com.automatethethings.xkey.enterprise.EnterprisePolicyGate(
+                    com.automatethethings.xkey.enterprise.enterprisePolicyFlow(applicationContext)
+                )::requiresApprovedAlgorithms
+            )
             val storeMethods = listOf(
                 PasswordStoreMethods(
                     PasswordRepository(XKeyDatabase.getInstance(this@XKeyGattService).passwordDao()),
@@ -1078,6 +1091,7 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
                         pairingCallback = newDevicePairingGate.guarding(this@XKeyGattService),
                         pairedDeviceRepository = pairedDeviceRepository,
                         storeMethods = storeMethods,
+                        checkDesktop = desktopCheck::checkDesktop,
                     )
                 }
             } ?: run {
@@ -1127,7 +1141,7 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
         val tcpRouter = BidirectionalMessageRouter(handler)
         tcpMessageRouter = tcpRouter
         tcpHsmServer = TcpHsmServer(
-            handler, tcpRouter, newDevicePairingGate.guarding(this), pairedDeviceRepository
+            handler, tcpRouter, newDevicePairingGate.guarding(this), pairedDeviceRepository, desktopCheck::checkDesktop
         ).also { server ->
             server.start(this)
             // A TCP desktop connecting or dropping changes the desktop session.
@@ -1550,13 +1564,17 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
 
     /**
      * Checks the connected desktop [publicKeyHex] over its own session, as
-     * [AttestationHelper.checkDesktop] describes. A desktop that is not
+     * [AttestationHelper.checkDesktop] describes. When a check of that desktop
+     * already runs, for an operation on any transport or because the desktop
+     * connected ([observeDesktopConnections]), this waits for it
+     * instead ([RequestHandler.checkDesktopNow]). A desktop that is not
      * connected is a [AttestationHelper.AttestationResult.Failure];
      * cancellation is passed on.
      */
     suspend fun requestDeviceAttestation(publicKeyHex: String): AttestationHelper.AttestationResult {
-        val connectedKey = requestHandler?.getConnectedDevicePublicKeyHex()
-        if (connectedKey != publicKeyHex) {
+        val handler = requestHandler
+        val connectedKey = handler?.getConnectedDevicePublicKeyHex()
+        if (handler == null || connectedKey != publicKeyHex) {
             Log.w(TAG, "Cannot attest device $publicKeyHex - not connected (connected: $connectedKey)")
             return AttestationHelper.AttestationResult.Failure("The desktop is not connected")
         }
@@ -1568,15 +1586,11 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
                 Log.e(TAG, "No single confirmed session with $publicKeyHex for device attestation")
                 return AttestationHelper.AttestationResult.Failure("No confirmed session with the desktop")
             }
-            val requester = EnrollmentRequester { method, params ->
-                try {
-                    session.client.requestResult(method, params)
-                } catch (_: MalformedResultException) {
-                    // An answer with nothing in it: the check says what is missing.
-                    JSONObject()
-                }
-            }
-            desktopCheck.checkDesktop(publicKeyHex, requester)
+            check(session.peerPublicKeyHex == publicKeyHex)
+            val check = suspend { checkDesktopOn(session) }
+            // With no record to share a check under, the check says itself what is wrong.
+            val device = (pairedDeviceRepository?.lookupDevice(publicKeyHex) as? DeviceLookup.Paired)?.device
+            if (device == null) check() else handler.checkDesktopNow(device, check)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -1585,6 +1599,37 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
             Log.e(TAG, "Device attestation failed", e)
             AttestationHelper.AttestationResult.Failure(e.message ?: "Unknown error")
         }
+    }
+
+    /** Asks [session]'s own desktop for a quote, on that session, and records what comes of it. */
+    private suspend fun checkDesktopOn(session: DesktopPeerSession): AttestationHelper.AttestationResult =
+        desktopCheck.checkDesktop(session.peerPublicKeyHex, EnrollmentRequester { method, params ->
+            try {
+                session.client.requestResult(method, params)
+            } catch (_: MalformedResultException) {
+                // An answer with nothing in it: the check says what is missing.
+                JSONObject()
+            }
+        })
+
+    /**
+     * Follows [desktopSession] and checks a paired desktop once when its
+     * session becomes the active one and its recorded check is too old, as
+     * [DesktopConnectionCheck] describes. An operation or a
+     * [requestDeviceAttestation] that comes meanwhile waits for that check.
+     */
+    @VisibleForTesting
+    internal fun observeDesktopConnections(scope: CoroutineScope = serviceScope): Job = scope.launch {
+        DesktopConnectionCheck(
+            published = desktopSession,
+            currentSession = { desktopSessions.session() },
+            lookup = { peer -> pairedDeviceRepository?.lookupDevice(peer) ?: DeviceLookup.NotPaired },
+            checkNow = { device, check ->
+                requestHandler?.checkDesktopNow(device, check)
+                    ?: AttestationHelper.AttestationResult.Failure("The service has stopped")
+            },
+            ask = { session -> checkDesktopOn(session) }
+        ).run()
     }
 
     /**

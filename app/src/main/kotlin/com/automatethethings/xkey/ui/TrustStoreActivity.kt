@@ -65,9 +65,12 @@ import com.automatethethings.xkey.settings.BootstrapMethod
 import com.automatethethings.xkey.settings.BootstrapSettingsRepository
 import com.automatethethings.xkey.storage.XKeyDatabase
 import com.automatethethings.xkey.truststore.CABundleFetchException
+import com.automatethethings.xkey.truststore.PEM_CERT_BEGIN
+import com.automatethethings.xkey.truststore.PemCertificates
 import com.automatethethings.xkey.truststore.TrustStoreRepository
 import com.automatethethings.xkey.truststore.TrustedCA
 import com.automatethethings.xkey.truststore.clearTrustStore
+import com.automatethethings.xkey.truststore.parsePemCertificates
 import com.automatethethings.xkey.truststore.recordCertificateDeletion
 import com.automatethethings.xkey.truststore.removeTrustedCertificate
 import kotlinx.coroutines.CancellationException
@@ -155,15 +158,11 @@ class TrustStoreActivity : AppCompatActivity() {
     /**
      * Activity result launcher for system certificate installation.
      *
-     * After the system cert install flow completes, refreshes the install status.
+     * After the system cert install flow completes, loads the certificates,
+     * which refreshes the install status.
      */
     private val systemCertInstallLauncher: ActivityResultLauncher<Intent> =
-        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { _ ->
-            lifecycleScope.launch {
-                trustStoreRepository.refreshSystemInstallStatus()
-                loadCertificates()
-            }
-        }
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { _ -> loadCertificates() }
 
     private lateinit var androidCA: AndroidCA
 
@@ -177,10 +176,6 @@ class TrustStoreActivity : AppCompatActivity() {
 
         /** Milliseconds in one day. */
         private const val MILLIS_PER_DAY = 24L * 60L * 60L * 1000L
-
-        /** PEM certificate markers. */
-        private const val PEM_CERT_BEGIN = "-----BEGIN CERTIFICATE-----"
-        private const val PEM_CERT_END = "-----END CERTIFICATE-----"
     }
 
     // -------------------------------------------------------------------------
@@ -867,7 +862,30 @@ class TrustStoreActivity : AppCompatActivity() {
         } catch (_: Exception) {
             // AndroidCA certs not available yet
         }
-        trustStoreRepository.refreshSystemInstallStatus()
+        refreshInstallStatus()
+    }
+
+    /** The newest message of [refreshInstallStatus]. */
+    private var statusNotSaved: Snackbar? = null
+
+    /**
+     * Refreshes the system install status. A status that cannot be saved is
+     * told to the user and does not keep the certificates from being listed.
+     *
+     * The list is loaded again after most actions, so the message is not
+     * repeated while it is still there, and it does not replace the result of
+     * an action that waits for its turn. The next load tells it again.
+     */
+    private suspend fun refreshInstallStatus() {
+        try {
+            trustStoreRepository.refreshSystemInstallStatus()
+        } catch (e: IOException) {
+            Log.w("TrustStoreActivity", "System install status not saved: ${e.javaClass.simpleName}")
+            val otherWaits = messages.held?.let { it.isShownOrQueued && !it.isShown } == true
+            if (otherWaits || statusNotSaved?.isShownOrQueued == true) return
+            statusNotSaved = Snackbar.make(rootLayout, R.string.cert_system_status_not_saved, Snackbar.LENGTH_LONG)
+                .also { messages.show(it) }
+        }
     }
 
     /**
@@ -1111,7 +1129,8 @@ class TrustStoreActivity : AppCompatActivity() {
 
                         val outcome = trustStoreRepository.importAll(
                             result.certificates,
-                            "Bootstrap (${result.method.displayName})"
+                            "Bootstrap (${result.method.displayName})",
+                            result.malformed
                         )
 
                         bootstrapProgress.visibility = View.GONE
@@ -1137,7 +1156,7 @@ class TrustStoreActivity : AppCompatActivity() {
                 }
             }
             .setNegativeButton(android.R.string.cancel, null)
-            .show()
+            .showCounted()
     }
 
     /**
@@ -1190,7 +1209,7 @@ class TrustStoreActivity : AppCompatActivity() {
                 }
             }
             .setNegativeButton(android.R.string.cancel, null)
-            .show()
+            .showCounted()
     }
 
     /**
@@ -1252,9 +1271,9 @@ class TrustStoreActivity : AppCompatActivity() {
                     ?: throw IOException("Failed to read file")
 
                 val fileName = getFileName(uri)
-                val certificates = parseCertificatesFromBytes(bytes)
+                val parsed = parseCertificatesFromBytes(bytes)
 
-                if (certificates.isEmpty()) {
+                if (parsed.certificates.isEmpty()) {
                     progressIndicator.visibility = View.GONE
                     messages.show(Snackbar.make(
                         rootLayout,
@@ -1265,8 +1284,9 @@ class TrustStoreActivity : AppCompatActivity() {
                 }
 
                 val outcome = trustStoreRepository.importAll(
-                    certificates.map { it.encoded },
-                    fileName ?: "File import"
+                    parsed.certificates.map { it.encoded },
+                    fileName ?: "File import",
+                    parsed.malformed
                 )
 
                 progressIndicator.visibility = View.GONE
@@ -1313,47 +1333,21 @@ class TrustStoreActivity : AppCompatActivity() {
     /**
      * Parses X509 certificates from raw bytes (PEM or DER format).
      */
-    private fun parseCertificatesFromBytes(bytes: ByteArray): List<X509Certificate> {
-        val certFactory = CertificateFactory.getInstance("X.509")
-        val certificates = mutableListOf<X509Certificate>()
-
+    private fun parseCertificatesFromBytes(bytes: ByteArray): PemCertificates {
         // Try PEM format first
         val pemString = String(bytes, Charsets.UTF_8)
         if (pemString.contains(PEM_CERT_BEGIN)) {
-            var startIndex = 0
-            while (true) {
-                val beginIndex = pemString.indexOf(PEM_CERT_BEGIN, startIndex)
-                if (beginIndex == -1) break
-
-                val endIndex = pemString.indexOf(PEM_CERT_END, beginIndex)
-                if (endIndex == -1) break
-
-                val certPem = pemString.substring(beginIndex, endIndex + PEM_CERT_END.length)
-                try {
-                    val cert = certFactory.generateCertificate(
-                        ByteArrayInputStream(certPem.toByteArray(Charsets.UTF_8))
-                    ) as X509Certificate
-                    certificates.add(cert)
-                } catch (e: Exception) {
-                    // Skip malformed certificate
-                }
-
-                startIndex = endIndex + PEM_CERT_END.length
-            }
-            return certificates
+            return parsePemCertificates(pemString)
         }
 
         // Try DER format
-        try {
-            val cert = certFactory.generateCertificate(
-                ByteArrayInputStream(bytes)
-            ) as X509Certificate
-            certificates.add(cert)
+        val certificate = try {
+            CertificateFactory.getInstance("X.509")
+                .generateCertificate(ByteArrayInputStream(bytes)) as X509Certificate
         } catch (e: Exception) {
-            // Not a valid certificate
+            null // Not a valid certificate
         }
-
-        return certificates
+        return PemCertificates(listOfNotNull(certificate), malformed = 0)
     }
 
     // -------------------------------------------------------------------------
@@ -1606,7 +1600,7 @@ class TrustStoreActivity : AppCompatActivity() {
         content.addView(deleteButton)
 
         bottomSheet.setContentView(NestedScrollView(this).apply { addView(content) })
-        bottomSheet.show()
+        CountedDialogs.show(bottomSheet)
     }
 
     /**
@@ -1677,7 +1671,7 @@ class TrustStoreActivity : AppCompatActivity() {
                             } else {
                                 messages.show(Snackbar.make(
                                     rootLayout,
-                                    "Certificate could not be removed; it is still trusted",
+                                    R.string.trust_cert_still_trusted,
                                     Snackbar.LENGTH_LONG
                                 ))
                             }
@@ -1688,7 +1682,7 @@ class TrustStoreActivity : AppCompatActivity() {
                 }
             }
             .setNegativeButton(android.R.string.cancel, null)
-            .show()
+            .showCounted()
     }
 
     /**
@@ -1706,7 +1700,7 @@ class TrustStoreActivity : AppCompatActivity() {
                         throw e
                     } catch (e: Exception) {
                         Log.w("TrustStoreActivity", "Trust store clear failed: ${e.javaClass.simpleName}")
-                        listOf(getString(R.string.cert_delete_failed))
+                        listOf(getString(R.string.trust_store_clear_failed))
                     }
                     if (problems.isEmpty()) {
                         messages.show(Snackbar.make(rootLayout, R.string.trust_store_cleared, Snackbar.LENGTH_SHORT))
@@ -1721,7 +1715,7 @@ class TrustStoreActivity : AppCompatActivity() {
                 }
             }
             .setNegativeButton(android.R.string.cancel, null)
-            .show()
+            .showCounted()
     }
 
     /**
@@ -1739,10 +1733,8 @@ class TrustStoreActivity : AppCompatActivity() {
         }
         return buildList {
             if (!result.complete) {
-                add(
-                    "Trust store only partly cleared: ${result.failed.size} " +
-                        "certificate(s) could not be removed and are still trusted"
-                )
+                val left = result.failed.size
+                add(resources.getQuantityString(R.plurals.trust_store_partly_cleared, left, left))
             }
             if (recordsLeft) add(getString(R.string.trust_records_not_deleted))
         }
@@ -2018,7 +2010,7 @@ internal suspend fun deleteFromTrustStoreScreen(
     deleteRow: suspend () -> Unit,
     showResult: (removed: Boolean) -> Unit,
     refresh: () -> Unit,
-    showFailure: (message: Int) -> Unit = {}
+    showFailure: (message: Int) -> Unit
 ) {
     // The row goes only once the trust store has removed the certificate;
     // one that stays trusted stays listed, and the list shows either state.

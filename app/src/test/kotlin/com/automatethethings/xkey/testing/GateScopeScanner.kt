@@ -448,6 +448,9 @@ class GateScopeScanner(private val source: String, gateNames: List<String>) {
     }
 
     companion object {
+        /** [source] with comments, strings and char literals blanked; every offset and line stays. */
+        fun codeOf(source: String): String = String(Masker(source).code)
+
         /** Whether a gate's key id and a call's first argument are the same expression, spacing aside. */
         fun sameKey(gate: String, call: String): Boolean =
             gate.filterNot(Char::isWhitespace) == call.filterNot(Char::isWhitespace)

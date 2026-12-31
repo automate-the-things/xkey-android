@@ -1,6 +1,7 @@
 package com.automatethethings.xkey.ble
 
 import android.util.Log
+import com.automatethethings.xkey.transport.MessageTooLargeException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.ConcurrentHashMap
@@ -40,10 +41,10 @@ class FragmentReassembler(
         const val FLAG_LAST_FRAGMENT: Byte = 0x02
 
         // Maximum message size (1 MB)
-        private const val MAX_MESSAGE_SIZE = 1024 * 1024
+        internal const val MAX_MESSAGE_SIZE = 1024 * 1024
 
         // Maximum fragments per message
-        private const val MAX_FRAGMENTS = 1000
+        internal const val MAX_FRAGMENTS = 1000
 
         // Timeout for incomplete messages (30 seconds)
         private const val TIMEOUT_MS = 30_000L
@@ -270,11 +271,39 @@ class Fragmenter(
          * otherwise throws.
          */
         const val MIN_PAYLOAD_SIZE = 20
+
+        /** The bytes encryption adds to a message before it is fragmented. */
+        internal const val ENCRYPTION_OVERHEAD = NoiseSession.TAG_SIZE
     }
 
     init {
         require(maxPayloadSize >= MIN_PAYLOAD_SIZE) {
             "Payload size must be at least $MIN_PAYLOAD_SIZE bytes"
+        }
+    }
+
+    /**
+     * The largest message, in bytes, a [FragmentReassembler] puts together from
+     * fragments of this payload size. [fragment] does not check it: a sender
+     * checks a message before it encrypts it, see [requireSendable].
+     */
+    val maxMessageSize: Int =
+        minOf(FragmentReassembler.MAX_FRAGMENTS.toLong() * maxPayloadSize, FragmentReassembler.MAX_MESSAGE_SIZE.toLong())
+            .toInt()
+
+    /**
+     * Refuses a plaintext whose encrypted form, [ENCRYPTION_OVERHEAD] bytes
+     * longer, no peer could put together. A sender calls it before it
+     * encrypts, so that a refused message uses no nonce.
+     *
+     * @throws MessageTooLargeException if the message is over [maxMessageSize]
+     */
+    fun requireSendable(plaintextSize: Int) {
+        val size = plaintextSize.toLong() + ENCRYPTION_OVERHEAD
+        if (size > maxMessageSize) {
+            throw MessageTooLargeException(
+                "Message too large: $size bytes with the encryption tag exceed the Bluetooth limit of $maxMessageSize bytes"
+            )
         }
     }
 

@@ -24,7 +24,7 @@ import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkStatic
-import com.automatethethings.xkey.testing.releaseMocks
+import com.automatethethings.xkey.testing.ReleaseMocks
 import java.io.File
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicReference
@@ -55,6 +55,9 @@ class TrustStoreDeletionTest {
 
     @get:Rule
     val tempFolder = TemporaryFolder()
+
+    @get:Rule
+    val releaseMocks = ReleaseMocks()
 
     private lateinit var context: Context
     private lateinit var repository: TrustStoreRepository
@@ -89,7 +92,6 @@ class TrustStoreDeletionTest {
     fun tearDown() {
         auditHolder<AuditLogDao>("daoRef").set(null)
         auditHolder<CoroutineScope>("scopeRef").set(null)
-        releaseMocks()
     }
 
     /** A repository whose file deleter refuses the DER file of [fingerprint]. */
@@ -110,6 +112,26 @@ class TrustStoreDeletionTest {
         assertFalse(removed)
         assertTrue(deletedRows.isEmpty())
         assertTrue(repository.hasCertificate(fingerprintA))
+    }
+
+    @Test
+    fun `removeTrustedCertificate keeps the row while a file no metadata row names is left`() = runTest {
+        repository.importCertificate(TestCertificates.der(TestCertificates.LEAF_B_PEM))
+        File(context.getDir("trust_store", Context.MODE_PRIVATE), "$fingerprintA.der")
+            .writeBytes(TestCertificates.der(TestCertificates.LEAF_A_PEM))
+        val deletedRows = mutableListOf<String>()
+
+        val removed = removeTrustedCertificate(refusingToDelete(fingerprintA), fingerprintA) {
+            deletedRows += fingerprintA
+        }
+
+        assertFalse(removed)
+        assertTrue(deletedRows.isEmpty())
+        assertFalse("the file alone makes no trusted certificate", repository.hasCertificate(fingerprintA))
+
+        assertTrue(removeTrustedCertificate(repository, fingerprintA) { deletedRows += fingerprintA })
+        assertEquals(listOf(fingerprintA), deletedRows)
+        assertFalse(repository.hasCertificateFile(fingerprintA))
     }
 
     @Test

@@ -529,7 +529,7 @@ class SettingsActivity : AppCompatActivity() {
             setTextColor(UIHelpers.resolveThemeColor(this@SettingsActivity, com.google.android.material.R.attr.colorOnSurfaceVariant))
         })
 
-        val timeSpinner = Spinner(this).apply {
+        val timeSpinner = CountedSpinner(this).apply {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
@@ -1145,7 +1145,7 @@ class SettingsActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         })
 
-        val timeoutSpinner = Spinner(this).apply {
+        val timeoutSpinner = CountedSpinner(this).apply {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
@@ -1226,7 +1226,8 @@ class SettingsActivity : AppCompatActivity() {
 
                         val outcome = trustStoreRepository.importAll(
                             result.certificates,
-                            "Bootstrap (${result.method.displayName})"
+                            "Bootstrap (${result.method.displayName})",
+                            result.malformed
                         )
                         val message = importOutcomeMessage(
                             outcome,
@@ -1451,7 +1452,8 @@ class SettingsActivity : AppCompatActivity() {
 
                     val outcome = trustStoreRepository.importAll(
                         result.certificates,
-                        "Bootstrap (${result.method.displayName})"
+                        "Bootstrap (${result.method.displayName})",
+                        result.malformed
                     )
                     val message = importOutcomeMessage(
                         outcome,
@@ -1475,13 +1477,13 @@ class SettingsActivity : AppCompatActivity() {
                         .setTitle("Bootstrap Failed")
                         .setMessage(details.toString().trim())
                         .setPositiveButton("OK", null)
-                        .show()
+                        .showCounted()
                 } catch (e: NoMethodsConfiguredException) {
                     MaterialAlertDialogBuilder(this@SettingsActivity)
                         .setTitle("Bootstrap Failed")
                         .setMessage("No bootstrap methods are configured. Please enable at least one method in the Bootstrap Settings section.")
                         .setPositiveButton("OK", null)
-                        .show()
+                        .showCounted()
                 } catch (e: Exception) {
                     Snackbar.make(card, "Failed: ${e.message}", Snackbar.LENGTH_LONG).show()
                 } finally {
@@ -1579,7 +1581,7 @@ class SettingsActivity : AppCompatActivity() {
             }
         }
 
-        val keySpinner = Spinner(this).apply {
+        val keySpinner = CountedSpinner(this).apply {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
@@ -1833,7 +1835,7 @@ class SettingsActivity : AppCompatActivity() {
                 )
             }
             .setNegativeButton(android.R.string.cancel, null)
-            .show()
+            .showCounted()
     }
 
     /** Shows the [mediaSigningStatus] line, from the store and the access as they are now. */
@@ -2233,7 +2235,7 @@ class SettingsActivity : AppCompatActivity() {
                 lifecycleScope.launch { repository.updateSealTimeout(hours) }
             }
             .setNegativeButton(android.R.string.cancel, null)
-            .show()
+            .showCounted()
     }
 
     /**
@@ -2256,7 +2258,7 @@ class SettingsActivity : AppCompatActivity() {
                 lifecycleScope.launch { repository.updateIdleTimeout(minutes) }
             }
             .setNegativeButton(android.R.string.cancel, null)
-            .show()
+            .showCounted()
     }
 
     // -------------------------------------------------------------------------
@@ -2732,7 +2734,7 @@ class SettingsActivity : AppCompatActivity() {
                     Snackbar.make(binding.root, message, Snackbar.LENGTH_LONG).show()
                 }
             }
-            .show()
+            .showCounted()
     }
 
     private suspend fun importCACertToTrustStore(cert: X509Certificate, label: String) {
@@ -3210,7 +3212,7 @@ class SettingsActivity : AppCompatActivity() {
             setTextColor(UIHelpers.resolveThemeColor(this@SettingsActivity, com.google.android.material.R.attr.colorOnSurfaceVariant))
         })
 
-        val spinner = Spinner(this).apply {
+        val spinner = CountedSpinner(this).apply {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
