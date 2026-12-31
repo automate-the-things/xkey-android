@@ -2,7 +2,7 @@
 
 .PHONY: help build clean test test-shard unit-shard-weights coverage-merge integration-test install \
 	lint lint-gates android-lint actionlint closing-links-test security trivy-fs ci ci-fast install-tools \
-	tools-check tools-check-trivy tools-check-actionlint tools-check-gradle \
+	tools-check tools-check-trivy tools-check-actionlint tools-check-gradle tools-check-native \
 	deps-check deps-check-test sbom sbom-check-test licence-check licence-check-test docker-build docker-build-toolchain docker-build-it \
 	docker-run toolchain-image it-image toolchain-image-id it-image-id image-history-check device-check coverage it-jvm-test it-jvm-test-shard \
 	reaper-test revert-red-main-test code-review-test runner-select-test ci-tier-test build-image-test image-build-args-test image-tag-test fetch-test e2eprobe-args-test goxkey-layout e2e-setup e2e-setup-usb e2e-device e2e-device-usb apt-retry-test in-toolchain-image-test gradle-retry-test ci-verify-signatures-test release-check release-version-test release-bundle-verify-test store-graphics test-pkgs-test tlsproof
@@ -317,7 +317,7 @@ install-tools: ## Install the pinned, checksum-verified trivy into $(TOOLS_BIN)
 	./scripts/install-trivy.sh $(TOOLS_BIN)
 
 # The tool check fails closed when a tool is missing or off its pin.
-tools-check: tools-check-trivy tools-check-actionlint tools-check-gradle ## Fail when a pinned tool is missing or off its pin
+tools-check: tools-check-trivy tools-check-actionlint tools-check-gradle tools-check-native ## Fail when a pinned tool is missing or off its pin
 
 tools-check-trivy:
 	@$(TRIVY) --version 2>/dev/null | grep -qx "Version: $(TRIVY_VERSION)" \
@@ -335,6 +335,14 @@ tools-check-gradle:
 	@v=$$($(GRADLE) --version 2>/dev/null | awk '$$1 == "Gradle" { print $$2; exit }'); \
 		[ -n "$$v" ] || { echo "$(GRADLE) --version failed: no Gradle to run the gates"; exit 1; }; \
 		[ "$$v" = "$(GRADLE_VERSION)" ] || { echo "$(GRADLE) is Gradle $$v, not GRADLE_VERSION=$(GRADLE_VERSION) (scripts/tool-pins.sh)"; exit 1; }
+
+# Gradle takes the NDK and CMake versions from the version catalog, the image
+# installs those of scripts/tool-pins.sh: both must name the same ones.
+tools-check-native:
+	@grep -qxF 'ndk = "$(ANDROID_NDK)"' gradle/libs.versions.toml \
+		|| { echo "gradle/libs.versions.toml is not on ANDROID_NDK=$(ANDROID_NDK) (scripts/tool-pins.sh)"; exit 1; }
+	@grep -qxF 'cmake = "$(ANDROID_CMAKE)"' gradle/libs.versions.toml \
+		|| { echo "gradle/libs.versions.toml is not on ANDROID_CMAKE=$(ANDROID_CMAKE) (scripts/tool-pins.sh)"; exit 1; }
 
 # Fail on a library behind a release older than 7 days, report a younger one. The one stage that needs the network: it runs
 # Gradle without --offline. Exemptions: scripts/deps-check-exempt.txt.

@@ -68,6 +68,10 @@ jdom2 = "2.0.6.1"
 # Guava's two flavours of one release: -jre for build tooling, -android for the app
 guavaJre = "33.7.2-jre"
 guavaAndroid = "33.7.2-android"
+# The NDK and CMake that compile app/src/main/cpp; scripts/tool-pins.sh names the
+# same versions with their archives (`make tools-check-native` compares them)
+ndk = "30.0.16248370"
+cmake = "4.4.5"
 
 [libraries]
 # AndroidX Core
