@@ -399,6 +399,63 @@ class SessionAuthManagerTest {
     }
 
     @Test
+    fun `an approval that ran out stays run out under a longer length or none`() {
+        for (later in listOf(SessionLength.HOURS_8.seconds, null)) {
+            setUp()
+            manager.recordAuthentication("device-a")
+            now += HOUR_S * 1000L
+            assertTrue(manager.isBiometricRequired(session(HOUR_S), "device-a"))
+
+            assertTrue("$later", manager.isBiometricRequired(session(later), "device-a"))
+
+            manager.recordAuthentication("device-a")
+            assertFalse("a new approval counts", manager.isBiometricRequired(session(later), "device-a"))
+        }
+    }
+
+    @Test
+    fun `a change of the length drops the approvals that ran out with no request in between`() {
+        for (later in listOf(SessionLength.HOURS_8.seconds, null)) {
+            setUp()
+            manager.recordAuthentication("device-a")
+            now += HOUR_S * 1000L / 2
+            manager.recordAuthentication("device-b")
+            now += HOUR_S * 1000L / 2
+
+            manager.dropEndedSessions(session(HOUR_S))
+
+            assertTrue("device-a's hour is over: $later", manager.isBiometricRequired(session(later), "device-a"))
+            assertFalse("device-b's is not: $later", manager.isBiometricRequired(session(later), "device-b"))
+        }
+    }
+
+    @Test
+    fun `a change from no length keeps an approval`() {
+        manager.recordAuthentication("device-a")
+        now += HOUR_S * 1000L
+
+        manager.dropEndedSessions(session(null))
+
+        assertFalse(manager.isBiometricRequired(session(null), "device-a"))
+    }
+
+    @Test
+    fun `an approval does not come back after a time without session approvals`() {
+        for (between in listOf(
+            session(null).copy(authMode = BiometricAuthMode.PER_OPERATION),
+            session(null).copy(authMode = BiometricAuthMode.TIME_WINDOW),
+            session(null).copy(uvPolicy = UserVerificationPolicy.DISABLED),
+        )) {
+            setUp()
+            manager.recordAuthentication("device-a")
+
+            manager.dropEndedSessions(between)
+
+            assertTrue("$between", manager.isBiometricRequired(session(null), "device-a"))
+        }
+    }
+
+    @Test
     fun `a length under the shortest offered one is the shortest, never no length`() {
         for (seconds in listOf(Int.MIN_VALUE, -1, 0, 299)) {
             setUp()
@@ -430,6 +487,31 @@ class SessionAuthManagerTest {
     // -------------------------------------------------------------------------
     // Mode switching and concurrency
     // -------------------------------------------------------------------------
+
+    @Test
+    fun `an approved session opens no time window and starts its length again`() {
+        manager.approveSession("session-1")
+
+        assertTrue(manager.isBiometricRequired(settings(BiometricAuthMode.TIME_WINDOW), "session-1"))
+        assertFalse(manager.isBiometricRequired(session(3600), "session-1"))
+        assertTrue(manager.isBiometricRequired(session(3600), "session-2"))
+
+        now += 3_599_999L
+        manager.approveSession("session-1")
+        now += 3_599_999L
+        assertFalse(manager.isBiometricRequired(session(3600), "session-1"))
+        now += 1
+        assertTrue(manager.isBiometricRequired(session(3600), "session-1"))
+    }
+
+    @Test
+    fun `a verification that approves no session opens the time window only`() {
+        manager.recordVerification()
+
+        assertFalse(manager.isBiometricRequired(settings(BiometricAuthMode.TIME_WINDOW), "session-1"))
+        assertTrue(manager.isBiometricRequired(session(3600), "session-1"))
+        assertTrue(manager.isBiometricRequired(session(3600), null))
+    }
 
     @Test
     fun `one authentication satisfies both the time window and the session`() {

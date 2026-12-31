@@ -96,7 +96,9 @@ class SessionAuthManager(
      *   elapsed time since that approval >= [BiometricSettingsData.effectiveSessionLengthSeconds]
      *   (never, when no length is set)
      *
-     * The check has no side effect: it never changes another connection's approval.
+     * A PER_SESSION approval found to have run out is dropped, so a longer
+     * length set later does not make it valid again. The check never changes
+     * another connection's approval.
      *
      * @param settings The current biometric settings containing UV policy and auth mode.
      * @param sessionId The id of the connection the request arrived on, or null.
@@ -122,12 +124,41 @@ class SessionAuthManager(
 
             BiometricAuthMode.PER_SESSION -> {
                 // Require biometric until this connection has been approved,
-                // and again once the approval is as old as the length set
-                val approvedAt = synchronized(authenticatedSessions) { authenticatedSessions[key(sessionId)] }
-                    ?: return true
-                val length = settings.effectiveSessionLengthSeconds ?: return false
-                hasExpired(approvedAt, length)
+                // and again once the approval is as old as the length set.
+                // One monitor for the reading and the drop: a new approval
+                // recorded in between is never the one dropped.
+                synchronized(authenticatedSessions) {
+                    val id = key(sessionId)
+                    val approvedAt = authenticatedSessions[id] ?: return true
+                    val length = settings.effectiveSessionLengthSeconds ?: return false
+                    hasExpired(approvedAt, length).also { ended -> if (ended) authenticatedSessions.remove(id) }
+                }
             }
+        }
+    }
+
+    /**
+     * Drops every PER_SESSION approval that is not valid under [settings].
+     *
+     * Called with the settings in force until now, just before others replace
+     * them. The rule: a length set later counts for the approvals that are
+     * still valid at the change, measured from the same verification, and
+     * never for one that has run out, whether or not a request asked in
+     * between. While another mode is in force, or verification is off, no
+     * session approval is valid, so none lasts through such a time.
+     *
+     * @param settings The settings in force until now.
+     */
+    fun dropEndedSessions(settings: BiometricSettingsData) {
+        val inSession = settings.uvPolicy == UserVerificationPolicy.REQUIRED &&
+            settings.authMode == BiometricAuthMode.PER_SESSION
+        if (!inSession) {
+            synchronized(authenticatedSessions) { authenticatedSessions.clear() }
+            return
+        }
+        val length = settings.effectiveSessionLengthSeconds ?: return
+        synchronized(authenticatedSessions) {
+            authenticatedSessions.values.removeAll { approvedAt -> hasExpired(approvedAt, length) }
         }
     }
 
@@ -154,11 +185,34 @@ class SessionAuthManager(
     fun recordAuthentication(sessionId: String?) {
         val now = clock()
         lastAuthTime.set(now)
+        approve(sessionId, now)
+    }
+
+    /**
+     * Approves [sessionId] for PER_SESSION mode and nothing else.
+     *
+     * For a verification that counts for its connection only, as the one of a
+     * key generation does: [lastAuthTime] stays as it is, so no other
+     * connection gains a TIME_WINDOW grace period from it.
+     *
+     * @param sessionId The id of the connection the user approved, or null.
+     */
+    fun approveSession(sessionId: String?) = approve(sessionId, clock())
+
+    /**
+     * Records a verification that approves no session: only [lastAuthTime]
+     * moves. For a prompt that was not shown under the PER_SESSION rules in
+     * force when it is recorded.
+     */
+    fun recordVerification() = lastAuthTime.set(clock())
+
+    /** Holds [sessionId] as approved at the [clock] reading [at], in the newest place. */
+    private fun approve(sessionId: String?, at: Long) {
         synchronized(authenticatedSessions) {
             val id = key(sessionId)
             // Removed first, so that the connection moves to the newest place.
             authenticatedSessions.remove(id)
-            authenticatedSessions[id] = now
+            authenticatedSessions[id] = at
             if (authenticatedSessions.size > MAX_SESSIONS) {
                 authenticatedSessions.remove(authenticatedSessions.keys.first())
             }
