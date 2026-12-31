@@ -289,6 +289,8 @@ class PrivateSignatureStore(private val dir: File) {
         var stored = false
         try {
             temp.writeText(data.toJsonString())
+            // Not File.renameTo: it answers only true or false, and with writes at the
+            // same time it was seen to refuse a move that Files.move then made.
             Files.move(temp.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE)
             stored = true
         } catch (e: IOException) {
