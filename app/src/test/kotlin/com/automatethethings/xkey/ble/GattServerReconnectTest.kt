@@ -112,6 +112,9 @@ class GattServerReconnectTest {
         const val LINK_MTU = 247
         const val SHARE_TIMEOUT_MS = 1_000L
         const val HELD_MS = 300L
+
+        /** Longer than the server waits before it drops a refused session. */
+        const val REFUSAL_DELAY_MS = 800L
         const val PEM = "-----BEGIN PUBLIC KEY-----\nMFkw\n-----END PUBLIC KEY-----\n"
         const val BACKUP_ID = 42L
         val BACKUP_REQUEST = """{"jsonrpc":"2.0","id":$BACKUP_ID,"method":"remote.backup.create","params":{}}"""
@@ -860,6 +863,119 @@ class GattServerReconnectTest {
         }
     }
 
+    /** After a refusal for want of a screen, a retry on the same link before the refused session is dropped pairs. */
+    @Test
+    fun aRetryRightAfterAnUnaskedRefusalPairsOnTheSameLink() = runBlocking<Unit> {
+        assertRetryOnTheLinkPairs(late = false) { throw PairingPromptUnavailableException() }
+    }
+
+    /** The same once the refused session was dropped, without the stack reporting a disconnect. */
+    @Test
+    fun aRetryLongAfterAnUnaskedRefusalPairsOnTheSameLink() = runBlocking<Unit> {
+        assertRetryOnTheLinkPairs(late = true) { throw PairingPromptUnavailableException() }
+    }
+
+    /** After a tapped Deny, a retry on the same link before the refused session is dropped pairs. */
+    @Test
+    fun aRetryRightAfterADenyPairsOnTheSameLink() = runBlocking<Unit> {
+        assertRetryOnTheLinkPairs(late = false) { false }
+    }
+
+    /** The same once the refused session was dropped, without the stack reporting a disconnect. */
+    @Test
+    fun aRetryLongAfterADenyPairsOnTheSameLink() = runBlocking<Unit> {
+        assertRetryOnTheLinkPairs(late = true) { false }
+    }
+
+    /**
+     * On a link whose session was dropped only an identity message starts a
+     * new one; anything else is answered by nothing.
+     */
+    @Test
+    fun onlyAnIdentityMessageStartsASessionOnALinkWithoutOne() = runBlocking<Unit> {
+        every { AuditLogger.logPairingDenied(any(), any(), any()) } just runs
+        coEvery { callback.onPairingConfirmationRequired(any(), any(), any()) } returns false
+        val fragments = captureFragments()
+        openLink()
+        val desktop = NoiseInitiatorSession(randomKey())
+        handshakeOnLink(desktop, fragments)
+        requestOnLink(desktop, pairingConfirm(desktop.getLocalStaticPublicKey().hex()), fragments)
+        eventually("the refused session is dropped") { getField<NoiseSession?>("noiseSession") == null }
+        val answered = reassemble(fragments).size
+
+        writeOnLink(desktop.encrypt(GENERATE_KEY))
+        writeOnLink(randomKey())
+        Thread.sleep(HELD_MS)
+
+        assertNull("no session is started", getField<NoiseSession?>("noiseSession"))
+        assertEquals("nothing is answered", answered, reassemble(fragments).size)
+        writeOnLink(identityOf(NoiseInitiatorSession(randomKey())))
+        assertArrayEquals(byteArrayOf(0x00), frameAt(answered, fragments))
+    }
+
+    /**
+     * The old program ended after the identity exchange, before the
+     * handshake or in the middle of it: the next program's identity message
+     * starts a new session, which completes the handshake and pairs.
+     */
+    @Test
+    fun aNewDesktopOnALinkWithAnUnfinishedHandshakePairs() = runBlocking<Unit> {
+        coEvery { callback.onPairingConfirmationRequired(any(), any(), any()) } returns true
+        for (messages in 0..1) {
+            val fragments = captureFragments()
+            openLink()
+            val old = NoiseInitiatorSession(randomKey())
+            writeOnLink(identityOf(old))
+            frameAt(0, fragments)
+            if (messages == 1) {
+                writeOnLink(old.createHandshakeMessage1())
+                frameAt(1, fragments)
+            }
+            val oldSession = getField<NoiseSession>("noiseSession")
+
+            val desktop = NoiseInitiatorSession(randomKey())
+            val keyHex = desktop.getLocalStaticPublicKey().hex()
+            handshakeOnLink(desktop, fragments)
+
+            assertNotSame("a new session answers", oldSession, getField<NoiseSession>("noiseSession"))
+            val answer = requestOnLink(desktop, pairingConfirm(keyHex), fragments)
+            assertEquals(true, answer.getJSONObject("result").getBoolean("confirmed"))
+            assertTrue(repo.isDeviceKnown(keyHex))
+            assertFalse(repo.isDeviceKnown(old.getLocalStaticPublicKey().hex()))
+            linkCallback().onConnectionStateChange(device, 0, BluetoothProfile.STATE_DISCONNECTED)
+            eventually("the link has ended") { getField<BluetoothDevice?>("connectedDevice") == null }
+        }
+        verify(exactly = 0) { gatt.cancelConnection(any()) }
+    }
+
+    /**
+     * Any other message during the handshake that is no valid handshake
+     * message ends the session as before, and starts no other.
+     */
+    @Test
+    fun anyOtherMessageInAnUnfinishedHandshakeEndsTheSession() = runBlocking<Unit> {
+        val identity = byteArrayOf(0x01) + randomKey()
+        val messages = listOf(
+            identity.copyOf(identity.size - 2),
+            identity + 0x00,
+            identity.copyOf().also { it[0] = 0x02 }
+        )
+        for (message in messages) {
+            val fragments = captureFragments()
+            openLink()
+            writeOnLink(identityOf(NoiseInitiatorSession(randomKey())))
+            frameAt(0, fragments)
+
+            writeOnLink(message)
+
+            eventually("the session has ended") { getField<NoiseSession?>("noiseSession") == null }
+            Thread.sleep(HELD_MS)
+            assertNull("no session is started", getField<NoiseSession?>("noiseSession"))
+            assertEquals("nothing is answered", 1, reassemble(fragments).size)
+            linkCallback().onConnectionStateChange(device, 0, BluetoothProfile.STATE_DISCONNECTED)
+        }
+    }
+
     /**
      * The old program turned notifications off as it ended. The new session
      * answers once the new program has turned them on again.
@@ -1289,6 +1405,44 @@ class GattServerReconnectTest {
         writeOnLink(desktop.createHandshakeMessage3())
         desktop.finalizeHandshake()
         eventually("the handshake completed") { server.isSessionEstablished() }
+    }
+
+    /**
+     * [refuse] answers the first pairing question: the desktop gets that
+     * refusal, and another program then pairs on the same link, before the
+     * refused session is dropped or, when [late], after it. The stack reports
+     * no disconnect and no connection in between.
+     */
+    private fun assertRetryOnTheLinkPairs(late: Boolean, refuse: () -> Boolean) {
+        every { AuditLogger.logPairingDenied(any(), any(), any()) } just runs
+        val asked = AtomicBoolean()
+        coEvery { callback.onPairingConfirmationRequired(any(), any(), any()) } answers {
+            if (asked.compareAndSet(false, true)) refuse() else true
+        }
+        val fragments = captureFragments()
+        openLink()
+        val refused = NoiseInitiatorSession(randomKey())
+        val refusedHex = refused.getLocalStaticPublicKey().hex()
+        handshakeOnLink(refused, fragments)
+        val refusal = requestOnLink(refused, pairingConfirm(refusedHex), fragments)
+        assertEquals(ErrorCodes.PAIRING_REJECTED, refusal.getJSONObject("error").getInt("code"))
+        if (late) {
+            eventually("the refused session is dropped") { getField<NoiseSession?>("noiseSession") == null }
+        }
+
+        val desktop = NoiseInitiatorSession(randomKey())
+        val keyHex = desktop.getLocalStaticPublicKey().hex()
+        handshakeOnLink(desktop, fragments)
+        val session = getField<NoiseSession>("noiseSession")
+        // The refused session's delayed end passes and leaves this one alone.
+        if (!late) Thread.sleep(REFUSAL_DELAY_MS)
+        val answer = requestOnLink(desktop, pairingConfirm(keyHex), fragments)
+
+        assertEquals(true, answer.getJSONObject("result").getBoolean("confirmed"))
+        assertSame("the new session goes on", session, getField<NoiseSession>("noiseSession"))
+        assertTrue(repo.isDeviceKnown(keyHex))
+        assertFalse(repo.isDeviceKnown(refusedHex))
+        assertEquals(LINK_MTU, getField<ConcurrentHashMap<String, Int>>("deviceMtu")[ADDRESS])
     }
 
     /** Sends [request] from [desktop] over the open link and returns the decrypted answer. */
