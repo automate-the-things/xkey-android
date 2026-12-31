@@ -234,14 +234,14 @@ class AndroidCA internal constructor(
      * Check if the Root CA has been generated.
      */
     fun isRootCAGenerated(): Boolean {
-        return keyStore.containsAlias(rootAlias) &&hasStoredCert(PREF_ROOT_CERT_DER)
+        return keyStore.containsAlias(rootAlias) && hasStoredCert(PREF_ROOT_CERT_DER)
     }
 
     /**
      * Check if the Intermediate CA has been generated.
      */
     fun isIntermediateCAGenerated(): Boolean {
-        return keyStore.containsAlias(intermediateAlias) &&hasStoredCert(PREF_INTERMEDIATE_CERT_DER)
+        return keyStore.containsAlias(intermediateAlias) && hasStoredCert(PREF_INTERMEDIATE_CERT_DER)
     }
 
     /**
@@ -272,7 +272,7 @@ class AndroidCA internal constructor(
 
             Log.i(TAG, "Generating Root CA with StrongBox/TEE backing")
 
-            generateCAKey(rootAlias,isStrongBox = true)
+            generateCAKey(rootAlias, isStrongBox = true)
 
             val rootSubject = subject.toX500Name("xKey Root CA")
             val rootCert = generateRootCACertificate(rootSubject)
@@ -316,7 +316,7 @@ class AndroidCA internal constructor(
 
             Log.i(TAG, "Generating Intermediate CA with StrongBox/TEE backing")
 
-            generateCAKey(intermediateAlias,isStrongBox = true)
+            generateCAKey(intermediateAlias, isStrongBox = true)
 
             val rootCert = getStoredCertificate(PREF_ROOT_CERT_DER)!!
             val rootKey = keyStore.getKey(rootAlias, null) as PrivateKey
@@ -446,7 +446,7 @@ class AndroidCA internal constructor(
         Log.i(TAG, "Issuing ${profile::class.simpleName} certificate")
 
         val signingCert = getStoredCertificate(
-            if (signingAlias == rootAlias)PREF_ROOT_CERT_DER else PREF_INTERMEDIATE_CERT_DER
+            if (signingAlias == rootAlias) PREF_ROOT_CERT_DER else PREF_INTERMEDIATE_CERT_DER
         ) ?: throw IllegalStateException("Signing CA certificate not found")
         // Before anything is built or stored: a refused issuer stores nothing.
         val validity = validityFor(
@@ -879,7 +879,7 @@ class AndroidCA internal constructor(
         val intermediateCert = getStoredCertificate(PREF_INTERMEDIATE_CERT_DER)
 
         val chain = mutableListOf(issuedCert.encoded)
-        if (signingAlias == intermediateAlias &&intermediateCert != null) {
+        if (signingAlias == intermediateAlias && intermediateCert != null) {
             chain.add(intermediateCert.encoded)
         }
         chain.add(rootCert.encoded)
