@@ -1005,6 +1005,27 @@ class SSHCertificateClassTest {
         assertSignedBy(entries.getValue("xkey_ssh_ca").public, issued)
     }
 
+    /** Asserts that the key is refused when the policy loses ES256 during the last of [strongBoxAttempts]. */
+    private suspend fun assertRefusedWithoutEs256During(vararg strongBoxAttempts: Boolean) {
+        beforeGenerate = {
+            if (it.isStrongBoxBacked != strongBoxAttempts.last()) throw StrongBoxUnavailableException()
+            policy = appliedPolicy(PhonePolicy(phoneAllowedKeyAlgorithms = listOf("Ed25519")))
+        }
+        assertPolicyRefuses(EnterprisePolicyGate.FIELD_ALGORITHMS, *strongBoxAttempts)
+    }
+
+    @Test
+    fun `a policy that loses ES256 while StrongBox makes the key leaves no key`() = runBlocking {
+        phoneHasStrongBox()
+        reportedLevel = { KeyProperties.SECURITY_LEVEL_STRONGBOX }
+        assertRefusedWithoutEs256During(true)
+    }
+
+    @Test
+    fun `a policy that loses ES256 while the TEE makes the key leaves no key`() = runBlocking {
+        assertRefusedWithoutEs256During(true, false)
+    }
+
     @Test
     fun `a policy that cannot be read refuses the first issuance`() = runBlocking {
         policy = EffectivePolicy.Unreadable

@@ -303,7 +303,8 @@ private class KeystoreSigners(
     /**
      * Makes the authority's own key where there is none, if the enterprise policy allows
      * it. The record says so before the generation, and names the key only once it passed
-     * every check. A key that fails on the way is removed; when that fails too, the record
+     * every check, the last of them the policy of that moment for the level the key really
+     * has. A key that fails on the way is removed; when that fails too, the record
      * still says that it was never finished.
      */
     private suspend fun makeOwnKey(keyStore: KeyStore, alias: String, record: OwnKeyRecord): SSHCertificateSigner {
@@ -314,7 +315,12 @@ private class KeystoreSigners(
             val strongBoxSpec = generateKey(keyStore, alias)
             val key = existingKey(keyStore, alias)
             checkCurve(alias, key)
-            policyGate.refuseOutsideStrongBox(KEY_ALGORITHM, hardwareLevel(alias, key, strongBoxSpec))
+            val level = hardwareLevel(alias, key, strongBoxSpec)
+            policyGate.refuseOutsideStrongBox(KEY_ALGORITHM, level)
+            // The policy can have changed while the key was made.
+            policyGate.checkKeyCreation(
+                KEY_ALGORITHM, strongBox = level == KeySecurityLevel.STRONGBOX, exportable = false
+            )
             record.store(OwnKeyState.Ready(key.public.encoded))
             return signerOf(key)
         } catch (e: Throwable) {
