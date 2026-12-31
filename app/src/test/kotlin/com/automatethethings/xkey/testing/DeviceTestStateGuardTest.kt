@@ -143,12 +143,18 @@ class DeviceTestStateGuardTest {
             "fun a() { db.delete(\"audit_logs\", \"timestamp >= ?\", arrayOf(start)) }",
             "fun a() { db.execSQL(\"DELETE FROM audit_logs WHERE timestamp >= ?\", arrayOf(start)) }",
             "val db = XKeyDatabase.getInstance(context)\nfun a() { db.auditLogDao().deleteOlderThan(start) }",
+            "val own = Room.inMemoryDatabaseBuilder(context, XKeyDatabase::class.java).build()\n" +
+                "val dao = XKeyDatabase.getInstance(context).auditLogDao()\nfun a() { dao.deleteOlderThan(start) }",
+            "fun a() { XKeyDatabase.getInstance(context).auditLogDao().deleteOlderThan(start) }",
         )
         allows(
             "fun a() { db.delete(\"audit_logs\", \"id = ?\", arrayOf(id)) }",
             "fun a() { db.delete(\"readings\", \"timestamp >= ?\", arrayOf(start)) }",
             "fun a() { db.execSQL(\"CREATE TABLE audit_logs (timestamp INTEGER NOT NULL)\") }",
             "val db = inMemory()\nfun a() { db.auditLogDao().deleteOlderThan(start) }",
+            "val db = Room.inMemoryDatabaseBuilder(context, XKeyDatabase::class.java).build()\n" +
+                "val dao = db.auditLogDao()\nval app = XKeyDatabase.getInstance(context)\n" +
+                "fun a() { dao.deleteOlderThan(start) }",
         )
     }
 
@@ -315,21 +321,32 @@ class DeviceTestStateGuardTest {
             val rows = calls("""\.\s*delete\s*\(""").filter { it.names(listOf("audit_logs")) && it.names(listOf("timestamp")) }
             val statements = calls("""\b(?:execSQL|compileStatement)\s*\(""")
                 .filter { AUDIT_DELETE_BY_TIME.containsMatchIn(it.inBrackets()) }
-            val dao = if (opensAppDatabase()) calls("""\.\s*deleteOlderThan\w*\s*\(""") else emptyList()
-            return rows + statements + dao
+            return rows + statements + onAppDatabase("""\.\s*deleteOlderThan\w*\s*\(""")
         }
 
         private fun databaseClears(): List<GateScopeScanner.Call> {
             val always = calls("""\b(?:clearAuditLog|closeAndClear|XKeyDatabase\s*\.\s*installForTest)\s*\(""")
-            val tables = if (opensAppDatabase()) {
-                calls("""\.\s*(?:deleteAll\w*|clearAllTables|deleteExceedingCount)\s*\(""")
-            } else {
-                emptyList()
-            }
-            return always + tables
+            return always + onAppDatabase("""\.\s*(?:deleteAll\w*|clearAllTables|deleteExceedingCount)\s*\(""")
         }
 
-        private fun opensAppDatabase() = has("""\bXKeyDatabase\s*\.\s*getInstance\s*\(""")
+        /** In a source that opens the app's database: the calls not made on an in-memory one. */
+        private fun onAppDatabase(pattern: String): List<GateScopeScanner.Call> {
+            if (!has("""\bXKeyDatabase\s*\.\s*getInstance\s*\(""")) return emptyList()
+            val own = inMemoryDatabases()
+            return calls(pattern).filter { call ->
+                CALLED_ON.find(code.substring(0, call.offset))?.groupValues?.get(1) !in own
+            }
+        }
+
+        /** The names an in-memory database or something taken from it is kept under, and nothing else is. */
+        private fun inMemoryDatabases(): Set<String> {
+            val kept = KEPT_FROM.findAll(code).map { it.groupValues[1] to it.groupValues[2] }.toList()
+            val names = mutableSetOf("Room.inMemoryDatabaseBuilder")
+            while (names.addAll(kept.filter { (_, from) -> from in names || from.substringBefore('.') in names }.map { it.first })) {
+                // Until no further name comes from one that is known.
+            }
+            return names - kept.filter { (_, from) -> from.startsWith("XKeyDatabase.") }.map { it.first }.toSet()
+        }
 
         private fun settingsClears(): List<GateScopeScanner.Call> =
             calls("""\b\w+Repository\s*\(""")
@@ -426,6 +443,12 @@ class DeviceTestStateGuardTest {
             """DELETE\s+FROM\s+audit_logs\b.*\btimestamp\b""",
             setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
         )
+
+        /** A name and the first two words of what is kept under it. */
+        val KEPT_FROM = Regex("""(\w+)(?:\s*:\s*[\w<>?.]+)?\s*=\s*(\w+\.\w+)""")
+
+        /** The first word of the chain a call is made on, at the end of the text before the call. */
+        val CALLED_ON = Regex("""(\w+)(?:\([^()]*\))?(?:\s*\??\.\s*\w+(?:\([^()]*\))?)*\s*\??$""")
 
         /** The name before an assignment, at the end of the text before a call. */
         val KEPT_UNDER = Regex("""(\w+)(?:\s*:\s*[\w<>?.]+)?\s*(?:=|\bby\s+lazy\s*\{)\s*$""")
