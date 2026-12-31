@@ -264,6 +264,7 @@ internal class FrameLimitPhone(root: File) : Closeable {
             pairedDeviceRepository = pairedDevices,
             transportLabel = "USB"
         )
+        connections.track(session)
         val connected = CompletableDeferred<Unit>()
         val peer = ServerSocket(0, 1, InetAddress.getLoopbackAddress()).use { listener ->
             pairedPeer(listener.localPort).also {
