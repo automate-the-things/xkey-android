@@ -14,6 +14,7 @@
  */
 package com.automatethethings.xkey.ble
 
+import android.content.Context
 import android.util.Base64
 import android.util.Log
 import com.automatethethings.xkey.audit.AuditLogger
@@ -40,8 +41,8 @@ import com.automatethethings.xkey.settings.InMemorySharedPreferences
 import com.automatethethings.xkey.settings.PairedDeviceRepository
 import com.automatethethings.xkey.settings.PeerNotPairedException
 import com.automatethethings.xkey.testing.ReleaseMocks
-import com.automatethethings.xkey.truststore.IDevIDVerificationResult
 import com.automatethethings.xkey.truststore.IDevIDVerifier
+import com.automatethethings.xkey.truststore.TrustStoreRepository
 import io.mockk.Runs
 import io.mockk.clearMocks
 import io.mockk.coEvery
@@ -55,7 +56,13 @@ import io.mockk.verify
 import io.mockk.verifyOrder
 import kotlinx.coroutines.runBlocking
 import org.bouncycastle.asn1.x500.X500Name
+import org.bouncycastle.asn1.x509.BasicConstraints
+import org.bouncycastle.asn1.x509.Extension
+import org.bouncycastle.asn1.x509.KeyUsage
+import org.bouncycastle.cert.jcajce.JcaX509CertificateConverter
+import org.bouncycastle.cert.jcajce.JcaX509v3CertificateBuilder
 import org.bouncycastle.jce.provider.BouncyCastleProvider
+import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
@@ -70,15 +77,21 @@ import org.junit.Assert.fail
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 import java.io.IOException
+import java.math.BigInteger
+import java.security.KeyPair
 import java.security.MessageDigest
 import java.security.PublicKey
 import java.security.Security
 import java.security.Signature
+import java.security.cert.X509Certificate
+import java.util.Date
 
 /**
  * The whole TCG enrollment ceremony, run against [SoftwareTpm] answering each
- * request the way a desktop TPM would. The success case proves what is issued
+ * request the way a desktop TPM would, with its EK certificate checked against
+ * a real trust store that holds its vendor. The success case proves what is issued
  * and recorded; each refusal case breaks one thing the device proves and
  * checks that nothing is issued or enrolled, and the refusal is recorded once.
  */
@@ -94,12 +107,14 @@ class TcgEnrollmentCeremonyTest {
     @get:Rule
     val releaseMocks = ReleaseMocks()
 
+    @get:Rule
+    val tempFolder = TemporaryFolder()
+
     private var addedProvider = false
 
     private val ca = mockk<AndroidCA>()
     private val enrolledRepo = mockk<EnrolledDeviceRepository>(relaxed = true)
     private val pairedRepo = mockk<PairedDeviceRepository>(relaxed = true)
-    private val verifier = mockk<IDevIDVerifier>()
 
     /** (public key, profile) of each issuance, in order. */
     private val issued = mutableListOf<Pair<PublicKey, CertificateProfile>>()
@@ -147,8 +162,6 @@ class TcgEnrollmentCeremonyTest {
             )
         }
         every { ca.getCABundle() } returns CA_BUNDLE
-        coEvery { verifier.verify(any()) } returns
-            IDevIDVerificationResult.Trusted("external-ca", "CN=Software TPM EK", Long.MAX_VALUE, "ek")
     }
 
     @After
@@ -162,6 +175,32 @@ class TcgEnrollmentCeremonyTest {
         updateDeviceFingerprint(DEVICE_KEY, FINGERPRINT)
     }
 
+    /**
+     * The CA certificate of the vendor root that signs [tpm]'s EK certificate,
+     * with [keys] as its key. The TPM's own root certificate does not say that
+     * it is a CA, so a trust store does not anchor to it.
+     */
+    private fun vendorCa(tpm: SoftwareTpm, keys: KeyPair = tpm.rootKeys): X509Certificate {
+        val name = tpm.rootCertificate.subjectX500Principal
+        val now = System.currentTimeMillis()
+        val builder = JcaX509v3CertificateBuilder(
+            name, BigInteger.ONE, Date(now - 60_000L), Date(now + 86_400_000L), name, keys.public
+        )
+            .addExtension(Extension.basicConstraints, true, BasicConstraints(true))
+            .addExtension(Extension.keyUsage, true, KeyUsage(KeyUsage.keyCertSign))
+        val signer = JcaContentSignerBuilder("SHA256withRSA").build(keys.private)
+        return JcaX509CertificateConverter().getCertificate(builder.build(signer))
+    }
+
+    /** A real trust store that holds [trusted] and nothing else. */
+    private fun trustStore(trusted: X509Certificate): TrustStoreRepository {
+        val context = mockk<Context>()
+        every { context.getDir("trust_store", Context.MODE_PRIVATE) } returns tempFolder.newFolder()
+        return TrustStoreRepository(context, mockk()).also {
+            runBlocking { it.importInternalCACertificate(trusted, "TPM vendor") }
+        }
+    }
+
     private fun ceremony(
         tpm: SoftwareTpm,
         stored: Boolean = true,
@@ -173,7 +212,8 @@ class TcgEnrollmentCeremonyTest {
         reply: Map<String, String> = emptyMap(),
         onboardingRequired: Boolean = false,
         paired: PairedDeviceRepository = pairedRepo,
-        enrolled: EnrolledDeviceRepository = enrolledRepo
+        enrolled: EnrolledDeviceRepository = enrolledRepo,
+        trusted: X509Certificate = vendorCa(tpm)
     ) = TcgEnrollmentCeremony(
         requester = { method, params ->
             methods += method
@@ -200,7 +240,7 @@ class TcgEnrollmentCeremonyTest {
         ca = ca,
         enrolledRepo = enrolled,
         pairedRepo = paired,
-        idevidVerifier = verifier,
+        idevidVerifier = IDevIDVerifier(trustStore(trusted)),
         isCurrent = isCurrent,
         xkmsServerConfigured = xkmsServerConfigured,
         onboardingRequired = onboardingRequired
@@ -832,6 +872,21 @@ class TcgEnrollmentCeremonyTest {
     // ---------------------------------------------------------------
 
     @Test
+    fun `a TPM whose vendor is not in the trust store is refused before any challenge`() {
+        val tpm = SoftwareTpm()
+        // Another CA under the vendor's name: only its key tells them apart.
+        val stranger = vendorCa(tpm, TpmTestStructures.generateRsaKeyPair())
+
+        assertRefusedWith(tpm, EnrollmentRefusal.UntrustedEndorsement::class.java, trusted = stranger)
+        assertEquals(listOf(MethodNames.REMOTE_GET_TCG_CSR_IDEVID), methods)
+
+        // The same TPM is enrolled once the store holds its vendor.
+        runBlocking { ceremony(tpm).run(DEVICE_KEY, DEVICE_NAME) }
+        assertEquals(2, issued.size)
+        verify(exactly = 1) { enrolledRepo.enroll(any()) }
+    }
+
+    @Test
     fun `an activation answered with the wrong secret is refused`() =
         assertRefused(SoftwareTpm(wrongActivationSecret = true), EnrollmentRefusal.ActivationMismatch::class.java)
 
@@ -1338,10 +1393,13 @@ class TcgEnrollmentCeremonyTest {
         failOn: Map<String, Throwable> = emptyMap(),
         reply: Map<String, String> = emptyMap(),
         // Certificates issued before the refusal: only a step 7 refusal has any.
-        issuedBeforeRefusal: Int = 0
+        issuedBeforeRefusal: Int = 0,
+        trusted: X509Certificate = vendorCa(tpm)
     ): EnrollmentRefusal {
         val refusal = try {
-            runBlocking { ceremony(tpm, failOn = failOn, reply = reply).run(DEVICE_KEY, DEVICE_NAME) }
+            runBlocking {
+                ceremony(tpm, failOn = failOn, reply = reply, trusted = trusted).run(DEVICE_KEY, DEVICE_NAME)
+            }
             fail("expected a ${expected.simpleName} refusal")
             error("unreachable")
         } catch (e: EnrollmentRefusedException) {

@@ -47,7 +47,7 @@ import io.mockk.mockkConstructor
 import io.mockk.mockkObject
 import io.mockk.mockkStatic
 import io.mockk.slot
-import com.automatethethings.xkey.testing.releaseMocks
+import com.automatethethings.xkey.testing.ReleaseMocks
 import io.mockk.verify
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -72,6 +72,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
 import java.io.File
 import java.security.KeyPairGenerator
@@ -88,6 +89,9 @@ import java.util.Base64
 @OptIn(ExperimentalCoroutinesApi::class)
 class CosignRequestHandlerTest {
 
+    @get:Rule
+    val releaseMocks = ReleaseMocks()
+
     private lateinit var keyDao: KeyDao
     private lateinit var keystoreManager: KeystoreManager
     private lateinit var launcher: BiometricActivityLauncher
@@ -96,8 +100,10 @@ class CosignRequestHandlerTest {
 
     private val peerHex = "ab".repeat(32)
     private val hashHex = "0123456789abcdef".repeat(4)
-    private val signature = ByteArray(64) { 7 }
-    private val publicKeyDer = ByteArray(91) { 3 }
+
+    /** The key the owner approves: the mocked key manager signs with it and gives its public key. */
+    private val approvedPair = KeyPairGenerator.getInstance("EC").apply { initialize(256) }.generateKeyPair()
+    private val publicKeyDer = approvedPair.public.encoded
 
     private val signingKey = key("cosign-signing", "signing")
     private val fido2Key = key("cosign-fido2", "fido2")
@@ -149,7 +155,9 @@ class CosignRequestHandlerTest {
         // from its row and material (#270 verify r4).
         every { keystoreManager.exportKind(any()) } returns com.automatethethings.xkey.crypto.UserKeyKind.GENERAL
         every { keystoreManager.rowKeyKind(any(), any(), any(), any()) } returns com.automatethethings.xkey.crypto.UserKeyKind.GENERAL
-        coEvery { keystoreManager.signApproved(any(), any(), any(), any()) } returns signature
+        coEvery { keystoreManager.signApproved(any(), any(), any(), any()) } answers {
+            ecSign(approvedPair, thirdArg(), arg(3))
+        }
         every { keystoreManager.publicKeyDERAt(any(), any()) } returns publicKeyDer
 
         // The screen first: the launcher registers its result receivers with it.
@@ -166,7 +174,6 @@ class CosignRequestHandlerTest {
         com.automatethethings.xkey.crypto.PqcSoftwareKeyStore.clearSharedForTest()
         PromptOwnership.process.forgetSettled()
         Dispatchers.resetMain()
-        releaseMocks()
     }
 
     private fun key(keyId: String, keyType: String) = KeyEntity(
@@ -205,6 +212,16 @@ class CosignRequestHandlerTest {
     private fun assertError(code: Int, response: Response) {
         assertNull("no result on a refusal", response.result)
         assertEquals(response.error?.message, code, response.error?.code)
+    }
+
+    /** [response] answers the approved key's signature over the digest [hex]. */
+    private fun assertCosigned(response: Response, hex: String = hashHex) {
+        assertNull(response.error?.message, response.error)
+        val returned = Base64.getDecoder().decode((response.result as JSONObject).getString("signature"))
+        assertTrue(
+            "the co-signature verifies under the approved key over the requested digest",
+            verifies(approvedPair.public, hexBytes(hex), returned)
+        )
     }
 
     private fun assertNothingSigned() {
@@ -493,7 +510,7 @@ class CosignRequestHandlerTest {
 
         val response = handler().handleRequest(request(keyId = null))
 
-        assertNull(response.error)
+        assertCosigned(response)
         coVerify(exactly = 1) {
             keystoreManager.signApproved(KeystoreManager.generalKeyAlias(signingKey.keyId), any(), any(), any())
         }
@@ -510,7 +527,7 @@ class CosignRequestHandlerTest {
 
         val response = handler().handleRequest(request(keyId = null))
 
-        assertNull(response.error)
+        assertCosigned(response)
         coVerify(exactly = 1) {
             keystoreManager.signApproved(KeystoreManager.generalKeyAlias(signingKey.keyId), any(), any(), any())
         }
@@ -577,7 +594,7 @@ class CosignRequestHandlerTest {
         val signed = mutableListOf<Pair<ByteArray, Int>>()
         coEvery { keystoreManager.signApproved(any(), any(), any(), any()) } answers {
             signed += thirdArg<ByteArray>() to screen.launched.size
-            signature
+            ecSign(approvedPair, thirdArg(), arg(3))
         }
 
         digestLengths.forEachIndexed { index, (algorithm, length) ->
@@ -585,6 +602,7 @@ class CosignRequestHandlerTest {
             val response = handler().handleRequest(request(hash = hex, hashAlgorithm = algorithm, id = 300L + index))
 
             assertNull("$algorithm: ${response.error?.message}", response.error)
+            assertCosigned(response, hex)
             assertEquals("$algorithm: one prompt per request", index + 1, screen.launched.size)
             assertTrue("$algorithm: the prompt names the digest", screen.subtitles.last().contains(hex.take(8)))
             val (data, promptsAnswered) = signed.single { it.first.size == length }
@@ -664,6 +682,7 @@ class CosignRequestHandlerTest {
         val response = handler.onConnection(blePeerHex, request())
 
         assertNull("BLE co-sign still answers: ${response.error?.message}", response.error)
+        assertCosigned(response)
         coVerify(exactly = 1) {
             keystoreManager.signApproved(KeystoreManager.generalKeyAlias(signingKey.keyId), any(), any(), "SHA256withECDSA")
         }
@@ -714,7 +733,7 @@ class CosignRequestHandlerTest {
         assertTrue("the second still waits for its own answer", second.isActive)
 
         screen.answer(approved = false)
-        assertNull(first.await().error)
+        assertCosigned(first.await())
         assertEquals(RpcId.of(1L), first.await().id)
         assertError(ErrorCodes.BIOMETRIC_FAILED, second.await())
         assertEquals(RpcId.of(2L), second.await().id)
@@ -737,7 +756,7 @@ class CosignRequestHandlerTest {
         assertNotEquals("the timed-out prompt is gone", firstPrompt, screen.visible)
 
         screen.answer(approved = true)
-        assertNull(second.await().error)
+        assertCosigned(second.await())
         assertEquals(RpcId.of(2L), second.await().id)
         coVerify(exactly = 1) { keystoreManager.signApproved(any(), any(), any(), any()) }
     }
@@ -779,7 +798,7 @@ class CosignRequestHandlerTest {
         )
 
         screen.answer(approved = true)
-        assertNull(second.await().error)
+        assertCosigned(second.await())
     }
 
     @Test
@@ -797,7 +816,7 @@ class CosignRequestHandlerTest {
         assertNotEquals("the cancelled prompt is gone", firstPrompt, screen.visible)
 
         screen.answer(approved = true)
-        assertNull(second.await().error)
+        assertCosigned(second.await())
         assertEquals(RpcId.of(2L), second.await().id)
         coVerify(exactly = 1) { keystoreManager.signApproved(any(), any(), any(), any()) }
     }
@@ -877,6 +896,7 @@ class CosignRequestHandlerTest {
         val answered = response.getCompleted()
         assertNull("no error expected: ${answered.error?.message}", answered.error)
         assertTrue("the co-signature is answered", answered.result?.has("signature") == true)
+        assertCosigned(answered)
     }
 
     @Test
@@ -912,7 +932,7 @@ class CosignRequestHandlerTest {
 
         val response = handler().handleRequest(request(keyId = ephemeralNamedKey.keyId))
 
-        assertNull(response.error?.message, response.error)
+        assertCosigned(response)
         coVerify(exactly = 1) {
             keystoreManager.signApproved(KeystoreManager.generalKeyAlias(ephemeralNamedKey.keyId), publicKeyDer, any(), any())
         }
@@ -1082,11 +1102,14 @@ class CosignRequestHandlerTest {
         assertEquals("the swap landed between the recheck and the signature", swapped, entries[signingAlias])
     }
 
-    private val approvedPair = KeyPairGenerator.getInstance("EC").apply { initialize(256) }.generateKeyPair()
     private val perOperationKey = key("cosign-per-op", "signing").copy(authDurationSeconds = 0)
 
-    private fun ecSign(pair: java.security.KeyPair, payload: ByteArray): ByteArray =
-        java.security.Signature.getInstance("SHA256withECDSA").run {
+    private fun ecSign(
+        pair: java.security.KeyPair,
+        payload: ByteArray,
+        jcaAlgorithm: String = "SHA256withECDSA"
+    ): ByteArray =
+        java.security.Signature.getInstance(jcaAlgorithm).run {
             initSign(pair.private)
             update(payload)
             sign()
@@ -1172,7 +1195,7 @@ class CosignRequestHandlerTest {
     @Test
     fun `a signing key only used elsewhere while its approval waits still signs`() = runTest {
         val used = signingKey.copy(useCount = signingKey.useCount + 1, lastUsedAt = 42L)
-        assertNull(approvedWhileKeyBecomes(now = used).error)
+        assertCosigned(approvedWhileKeyBecomes(now = used))
         coVerify(exactly = 1) { keystoreManager.signApproved(KeystoreManager.generalKeyAlias(signingKey.keyId), any(), any(), "SHA256withECDSA") }
     }
 
@@ -1200,6 +1223,7 @@ class CosignRequestHandlerTest {
         screen.answer(approved = true)
         runCurrent()
         assertNull("the co-sign settles by its own prompt", cosign.await().error)
+        assertCosigned(cosign.await())
         val passkey = screen.visible
         assertNotNull("the passkey prompt follows the co-sign's", passkey)
         assertNotEquals(cosignPrompt, passkey)
@@ -1230,6 +1254,7 @@ class CosignRequestHandlerTest {
 
         screen.answer(approved = true)
         assertNull("the co-sign settles by its own prompt", cosign.await().error)
+        assertCosigned(cosign.await())
         coVerify(exactly = 1) { keystoreManager.signApproved(any(), any(), any(), any()) }
     }
 
@@ -1263,7 +1288,7 @@ class CosignRequestHandlerTest {
         screen.createNext()
         assertEquals("the next co-sign's prompt is its own", secondPrompt, screen.visible)
         screen.answer(approved = true)
-        assertNull(second.await().error)
+        assertCosigned(second.await())
         assertEquals(RpcId.of(2L), second.await().id)
         coVerify(exactly = 1) { keystoreManager.signApproved(any(), any(), any(), any()) }
     }
@@ -1304,7 +1329,7 @@ class CosignRequestHandlerTest {
         assertTrue(response.isActive)
 
         screen.answer(approved = true)
-        assertNull(response.await().error)
+        assertCosigned(response.await())
         coVerify(exactly = 1) { keystoreManager.signApproved(KeystoreManager.generalKeyAlias(signingKey.keyId), any(), any(), "SHA256withECDSA") }
         verify { anyConstructed<BiometricNotificationHelper>().cancelNotification(notifiedKey.captured) }
     }
