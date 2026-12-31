@@ -216,7 +216,10 @@ private val ownKeyLock = Mutex()
  *
  * The record says that a removal runs before the key is deleted, so the next caller finishes
  * one that the end of the process cut off. When the Keystore refuses to delete the key, the
- * record says again what it said before, and a key that is still there goes on signing.
+ * record says again what it said before, and the key goes on signing. The Keystore is not
+ * asked whether the key is still there: it could report it as absent, and the next issuance
+ * would then delete a key that has signed. If the key is gone all the same, an issuance
+ * reports it as missing until a removal has cleared the record.
  */
 private fun removeOwnKey(keyStore: KeyStore, alias: String, record: OwnKeyRecord) {
     // Null for a damaged record, which does not stop the removal.
@@ -231,7 +234,7 @@ private fun removeOwnKey(keyStore: KeyStore, alias: String, record: OwnKeyRecord
         runCatching {
             when (before) {
                 OwnKeyState.None -> record.clear()
-                is OwnKeyState.Ready -> if (holds(keyStore, alias, before)) record.store(before)
+                is OwnKeyState.Ready -> record.store(before)
                 else -> Unit
             }
         }.onFailure(e::addSuppressed)
@@ -239,10 +242,6 @@ private fun removeOwnKey(keyStore: KeyStore, alias: String, record: OwnKeyRecord
     }
     record.clear()
 }
-
-/** Whether the key that [ready] names is still under [alias]. */
-private fun holds(keyStore: KeyStore, alias: String, ready: OwnKeyState.Ready): Boolean =
-    keyStore.getCertificate(alias)?.publicKey?.encoded.contentEquals(ready.publicKey)
 
 /**
  * The CA keys in the Android Keystore. The authority's own key is [ownAlias], and

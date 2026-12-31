@@ -138,11 +138,7 @@ class SSHCertificateClassTest {
         every { keyStore.getKey(any(), any()) } answers { entries[firstArg<String>()]?.private }
         every { keyStore.containsAlias(any()) } answers { entries.containsKey(firstArg<String>()) }
         every { keyStore.deleteEntry(any()) } answers { remove(firstArg()) }
-        every { keyStore.getCertificate(any()) } answers {
-            entries[firstArg<String>()]?.takeIf { firstArg<String>() !in withoutCertificate }?.let { keys ->
-                mockk<Certificate> { every { publicKey } returns keys.public }
-            }
-        }
+        every { keyStore.getCertificate(any()) } answers { certificate(firstArg()) }
         mockkStatic(KeyStore::class)
         every { KeyStore.getInstance("AndroidKeyStore") } returns keyStore
 
@@ -207,6 +203,12 @@ class SSHCertificateClassTest {
 
     /** Lets a record be written again. */
     private fun unblockRecord() = assertTrue(unfinished.deleteRecursively())
+
+    /** The certificate of the entry [alias], or null when it has none. */
+    private fun certificate(alias: String): Certificate? =
+        entries[alias]?.takeIf { alias !in withoutCertificate }?.let { keys ->
+            mockk<Certificate> { every { publicKey } returns keys.public }
+        }
 
     private fun remove(alias: String) {
         entries.remove(alias)
@@ -1056,6 +1058,46 @@ class SSHCertificateClassTest {
         assertEquals(ready(own), recorded())
         assertSignedBy(own, issueUser())
         assertEquals(1, specs.size)
+    }
+
+    /**
+     * Asserts that a reset whose deletion fails leaves the key signing, when the Keystore
+     * answers [lookup] to whoever asks for the key after it, and that a second reset removes it.
+     */
+    private suspend fun assertKeySignsAfterFailedReset(lookup: () -> Certificate?) {
+        issueUser()
+        val own = entries.getValue("xkey_ssh_ca").public
+        var deletionFailed = false
+        every { keyStore.deleteEntry("xkey_ssh_ca") } answers {
+            deletionFailed = true
+            throw KeyStoreException("entry is busy")
+        }
+        every { keyStore.getCertificate("xkey_ssh_ca") } answers {
+            if (deletionFailed) lookup() else certificate("xkey_ssh_ca")
+        }
+
+        assertTrue(runCatching { reset() }.exceptionOrNull() is KeyDeletionException)
+
+        assertTrue(deletionFailed)
+        assertEquals(ready(own), recorded())
+        every { keyStore.getCertificate("xkey_ssh_ca") } answers { certificate("xkey_ssh_ca") }
+        assertSignedBy(own, issueUser())
+        assertEquals(1, specs.size)
+
+        every { keyStore.deleteEntry("xkey_ssh_ca") } answers { remove("xkey_ssh_ca") }
+        reset()
+        assertFalse(entries.containsKey("xkey_ssh_ca"))
+        assertNull(recorded())
+    }
+
+    @Test
+    fun `a key that is reported absent after its deletion failed still signs`() = runBlocking {
+        assertKeySignsAfterFailedReset { null }
+    }
+
+    @Test
+    fun `a key that cannot be looked up after its deletion failed still signs`() = runBlocking {
+        assertKeySignsAfterFailedReset { throw KeyStoreException("no answer") }
     }
 
     @Test
