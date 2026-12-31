@@ -57,6 +57,7 @@ import org.bouncycastle.pkcs.jcajce.JcaPKCS10CertificationRequestBuilder
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertNull
@@ -775,6 +776,44 @@ class SSHCertificateClassTest {
         resetting.await()
         assertFalse(entries.containsKey("xkey_ssh_ca"))
         assertNull(markerState())
+    }
+
+    @Test
+    fun `a reset waits for the issuance that has looked the key up`() = runBlocking {
+        issueUser()
+        val own = entries.getValue("xkey_ssh_ca").public
+        val lookedUp = CountDownLatch(1)
+        val end = CountDownLatch(1)
+        mockkObject(SSHCertificateEncoder)
+        every {
+            SSHCertificateEncoder.buildCertificateBody(
+                any(), any(), any(), any(), any(), any(), any(), any(), any(), any()
+            )
+        } answers {
+            lookedUp.countDown()
+            end.await(30, TimeUnit.SECONDS)
+            callOriginal()
+        }
+        val issuing = async(Dispatchers.IO) { issueUser() }
+        val resetting = try {
+            assertTrue(lookedUp.await(30, TimeUnit.SECONDS))
+            async(Dispatchers.IO) { reset() }.also {
+                delay(500)
+                assertFalse("the reset did not wait", it.isCompleted)
+                assertSame("the key is not the one looked up", own, entries["xkey_ssh_ca"]?.public)
+            }
+        } finally {
+            end.countDown()
+        }
+
+        assertSignedBy(own, issuing.await())
+        resetting.await()
+        assertFalse(entries.containsKey("xkey_ssh_ca"))
+
+        val next = issueUser()
+        val made = entries.getValue("xkey_ssh_ca").public
+        assertNotEquals(own, made)
+        assertSignedBy(made, next)
     }
 
     // --- an authority with names of its own ---------------------------
