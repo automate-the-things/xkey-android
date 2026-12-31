@@ -6,8 +6,9 @@
  * - every copy of the input and of the hash made here is overwritten before
  *   its memory is given back, on each way out;
  * - argon2_ctx() returns without overwriting or freeing the working memory
- *   when it cannot start a thread. The callbacks below remember that memory,
- *   so that it is overwritten and given back in this case too.
+ *   when a step after its allocation fails. The callbacks below remember that
+ *   memory, so that it is overwritten in each case, and given back unless a
+ *   thread failed.
  */
 #include <jni.h>
 #include <stddef.h>
@@ -32,10 +33,12 @@
 /* More than the calling thread's part of one hash puts on its stack. */
 #define XKEY_STACK_WIPE_LENGTH 16384
 
-/* The working memory of the hash this thread computes, or NULL. argon2_ctx()
- * calls both callbacks on the thread that called it. */
+/* The working memory of the hash this thread computes, or NULL, and whether
+ * argon2_ctx() has overwritten it. argon2_ctx() calls both callbacks on the
+ * thread that called it. */
 static __thread uint8_t *working_memory;
 static __thread size_t working_memory_length;
+static __thread int working_memory_overwritten;
 
 /* Overwrites length bytes. The empty assembler statement reads the memory as
  * far as the compiler knows, so it cannot drop the write before it. */
@@ -62,24 +65,36 @@ static int allocate_working_memory(uint8_t **memory, size_t length) {
     }
     working_memory = mapped;
     working_memory_length = length;
+    working_memory_overwritten = 0;
     *memory = mapped;
     return ARGON2_OK;
 }
 
-/* argon2_ctx() has overwritten the memory when it calls this. */
+/* argon2_ctx() has overwritten the memory when it calls this. The memory is
+ * given back in release_working_memory(), which knows the answer. */
 static void free_working_memory(uint8_t *memory, size_t length) {
-    munmap(memory, length);
-    working_memory = NULL;
-    working_memory_length = 0;
+    (void)memory;
+    (void)length;
+    working_memory_overwritten = 1;
 }
 
-/* Overwrites and frees what argon2_ctx() still holds after an error. It has
- * waited for the threads it had started, so nothing uses the memory. */
-static void release_leftover_memory(void) {
-    if (working_memory != NULL) {
-        wipe(working_memory, working_memory_length);
-        free_working_memory(working_memory, working_memory_length);
+/* Overwrites the working memory, if argon2_ctx() has not, and gives it back.
+ * ARGON2_THREAD_FAIL does not tell whether every thread that was started has
+ * ended, and one that has not would write to memory that is no longer there.
+ * So after this answer the memory stays mapped until the process ends. The app
+ * makes no further call then (NativeArgon2.kt), so it happens at most once. */
+static void release_working_memory(int result) {
+    if (working_memory == NULL) {
+        return;
     }
+    if (!working_memory_overwritten) {
+        wipe(working_memory, working_memory_length);
+    }
+    if (result != ARGON2_THREAD_FAIL) {
+        munmap(working_memory, working_memory_length);
+    }
+    working_memory = NULL;
+    working_memory_length = 0;
 }
 
 static int argon2id(uint8_t *input, uint32_t input_length, uint8_t *salt,
@@ -104,7 +119,7 @@ static int argon2id(uint8_t *input, uint32_t input_length, uint8_t *salt,
     context.flags = ARGON2_DEFAULT_FLAGS;
 
     result = argon2_ctx(&context, Argon2_id);
-    release_leftover_memory();
+    release_working_memory(result);
     wipe_stack();
     return result;
 }
@@ -132,7 +147,8 @@ static uint8_t *copy_array(JNIEnv *env, jbyteArray array, jsize length) {
  * other answer is an error number of argon2.h, and out is as it was:
  *
  *   ARGON2_MEMORY_ALLOCATION_ERROR (-22)  the memory could not be had
- *   ARGON2_THREAD_FAIL (-33)              a thread could not be started
+ *   ARGON2_THREAD_FAIL (-33)              a thread could not be started or
+ *                                         waited for; do not call this again
  *   ARGON2_PWD_PTR_MISMATCH (-18), ARGON2_PWD_TOO_SHORT (-4)
  *                                         no input, or an empty one
  *   ARGON2_SALT_PTR_MISMATCH (-19), ARGON2_SALT_TOO_SHORT (-6)
