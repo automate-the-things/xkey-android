@@ -18,6 +18,7 @@ import android.app.Application
 import android.content.Context
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
+import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyInfo
 import android.security.keystore.KeyProperties
@@ -154,7 +155,8 @@ class SSHCertificateClassTest {
             every { getKeySpec(any(), KeyInfo::class.java) } answers {
                 val level = reportedLevel()
                 mockk<KeyInfo> {
-                    every { securityLevel } returns level
+                    // Before API 31 there is no such getter.
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) every { securityLevel } returns level
                     @Suppress("DEPRECATION")
                     every { isInsideSecureHardware } returns (
                         level != KeyProperties.SECURITY_LEVEL_SOFTWARE &&
@@ -799,6 +801,34 @@ class SSHCertificateClassTest {
         every { enterprisePolicyFlow(context) } returns flowOf(EffectivePolicy.Unreadable)
         authority = SSHCertificateAuthority(context)
         assertMadeKeyRefused<PolicyLockedException>()
+    }
+
+    // --- before API 31, where a key does not say its level -------------
+
+    @Test
+    @Config(sdk = [30])
+    fun `on API 30 a software key is refused and deleted`() = runBlocking<Unit> {
+        reportedLevel = { KeyProperties.SECURITY_LEVEL_SOFTWARE }
+        assertMadeKeyRefused<IllegalStateException>(true)
+    }
+
+    @Test
+    @Config(sdk = [30])
+    fun `on API 30 the key of the StrongBox attempt is accepted as one in StrongBox`() = runBlocking {
+        phoneHasStrongBox()
+        policy = appliedPolicy(PhonePolicy(phoneRequireStrongbox = true))
+        val issued = issueUser()
+        assertEquals(listOf(true), specs.map { it.isStrongBoxBacked })
+        assertSignedBy(entries.getValue("xkey_ssh_ca").public, issued)
+    }
+
+    @Test
+    @Config(sdk = [30])
+    fun `on API 30 a policy that requires StrongBox leaves no key in the TEE`() = runBlocking {
+        phoneHasStrongBox()
+        policy = appliedPolicy(PhonePolicy(phoneRequireStrongbox = true))
+        beforeGenerate = { if (it.isStrongBoxBacked) throw StrongBoxUnavailableException() }
+        assertPolicyRefuses(EnterprisePolicyGate.FIELD_STRONGBOX, true)
     }
 
     // --- the reset of the authority -----------------------------------
