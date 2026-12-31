@@ -55,7 +55,7 @@ robolectric = "4.18.1"
 robolectricAndroidAll = "16-robolectric-13921718-2-i7"
 # The framework jar robolectric 4.18.1 maps API 30 to, for the unit tests of what the app
 # does before API 31, where KeyInfo has no securityLevel; raise with robolectric.
-robolectricAndroidAllApi30 = "11-robolectric-6757853-i7"
+robolectricAndroidAll11 = "11-robolectric-6757853-i7"
 uiautomator = "2.4.1"
 
 # Coverage: the JaCoCo plugin's tool and AGP's coverage instrumentation
@@ -147,7 +147,7 @@ mockk = { group = "io.mockk", name = "mockk", version.ref = "mockk" }
 mockk-android = { group = "io.mockk", name = "mockk-android", version.ref = "mockk" }
 robolectric = { group = "org.robolectric", name = "robolectric", version.ref = "robolectric" }
 robolectric-android-all = { group = "org.robolectric", name = "android-all-instrumented", version.ref = "robolectricAndroidAll" }
-robolectric-android-all-api30 = { group = "org.robolectric", name = "android-all-instrumented", version.ref = "robolectricAndroidAllApi30" }
+robolectric-android-all-api30 = { group = "org.robolectric", name = "android-all-instrumented", version.ref = "robolectricAndroidAll11" }
 kotlinx-coroutines-test = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-test", version.ref = "coroutines" }
 androidx-test-uiautomator = { group = "androidx.test.uiautomator", name = "uiautomator", version.ref = "uiautomator" }
 androidx-test-rules = { group = "androidx.test", name = "rules", version.ref = "testRules" }
