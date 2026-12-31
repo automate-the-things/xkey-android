@@ -123,6 +123,18 @@ class ProtocolEnvelopeTest {
         assertTrue("message was: ${e.message}", e.message!!.startsWith("Invalid JSON"))
     }
 
+    /** The parser's own text can quote what was sent; it stays in the cause. */
+    @Test
+    fun `malformed JSON is reported without the parser's text`() {
+        listOf(
+            assertProtocolException { Request.fromJson("""{"id":1,"method":"ping","params":"nope"}""") },
+            assertProtocolException { Response.fromJson("""{"id":1,"result":"nope"}""") }
+        ).forEach { e ->
+            assertEquals("Invalid JSON", e.message)
+            assertTrue("cause was: ${e.cause}", e.cause is JSONException)
+        }
+    }
+
     // -------------------------------------------------------------------------
     // Request.toJson
     // -------------------------------------------------------------------------
