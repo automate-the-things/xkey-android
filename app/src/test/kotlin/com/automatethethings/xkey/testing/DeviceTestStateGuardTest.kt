@@ -47,9 +47,6 @@ class DeviceTestStateGuardTest {
      */
     private val known = mapOf(
         ("credential/CredentialProviderSettingsRepositoryTest.kt" to Rule.APP_SETTINGS_CLEARED) to 3,
-        ("crypto/FileEncryptorInstrumentedTest.kt" to Rule.APP_KEYS_BY_PREFIX) to 1,
-        ("crypto/KeystoreManagerAliasTest.kt" to Rule.APP_KEYS_BY_PREFIX) to 1,
-        ("e2e/ProtocolIntegrationTest.kt" to Rule.APP_SETTINGS_CLEARED) to 2,
         ("protocol/RequestHandlerPinAndDataFamilyTest.kt" to Rule.APP_SETTINGS_CLEARED) to 3,
         ("settings/BiometricSettingsRepositoryTest.kt" to Rule.APP_SETTINGS_CLEARED) to 3,
         ("settings/BootstrapSettingsRepositoryTest.kt" to Rule.APP_SETTINGS_CLEARED) to 3,
