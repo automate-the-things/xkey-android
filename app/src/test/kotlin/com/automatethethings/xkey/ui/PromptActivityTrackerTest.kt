@@ -22,6 +22,7 @@ import android.os.Looper
 import androidx.appcompat.app.AlertDialog
 import androidx.fragment.app.FragmentActivity
 import com.automatethethings.xkey.R
+import com.automatethethings.xkey.ble.PairingPromptUnavailableException
 import com.automatethethings.xkey.ble.XKeyGattService
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
@@ -35,6 +36,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -216,9 +218,13 @@ class PromptActivityTrackerTest {
         main.pause().stop()
 
         val service = Robolectric.buildService(XKeyGattService::class.java).get()
-        val approved = runBlocking { service.onPairingConfirmationRequired("Headless Laptop", "abcd1234") }
 
-        assertFalse("nothing may be approved while there is no one to ask", approved)
+        assertThrows(
+            "nothing may be approved while there is no one to ask",
+            PairingPromptUnavailableException::class.java
+        ) {
+            runBlocking { service.onPairingConfirmationRequired("Headless Laptop", "abcd1234") }
+        }
         assertNull("no dialog may be raised without a resumed activity", ShadowDialog.getLatestDialog())
     }
 
