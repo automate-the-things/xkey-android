@@ -15,6 +15,7 @@
 
 package com.automatethethings.xkey.ble
 
+import android.content.Context
 import android.util.Log
 import com.automatethethings.xkey.audit.AuditLogger
 import com.automatethethings.xkey.crypto.TcgCsrIDevID
@@ -32,20 +33,21 @@ import io.mockk.mockkObject
 import io.mockk.mockkStatic
 import io.mockk.runs
 import io.mockk.slot
-import com.automatethethings.xkey.testing.releaseMocks
+import com.automatethethings.xkey.testing.ReleaseMocks
 import io.mockk.verify
 import java.security.cert.X509Certificate
 import java.security.interfaces.ECPublicKey
 import java.util.Base64
 import kotlinx.coroutines.runBlocking
-import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 
 /**
  * TPM enrollment trusts an EK certificate only when `IDevIDVerifier` reports
@@ -53,8 +55,9 @@ import org.junit.Test
  *
  * `TcgEnrollmentCeremony.verifyEndorsementKey` is driven directly with a
  * parsed TCG-CSR-IDEVID that carries a CA-issued EK certificate, as the
- * enrollment ceremony hands it over after `remote.getTCGCSRIDevID`. The trust
- * store is mocked so each verification outcome can be produced.
+ * enrollment ceremony hands it over after `remote.getTCGCSRIDevID`. A real
+ * trust store decides each outcome from the roots it holds; only a store that
+ * throws is a stand-in.
  */
 class GattServerEndorsementVerifierTest {
 
@@ -64,6 +67,13 @@ class GattServerEndorsementVerifierTest {
         const val UNTRUSTED_ENDORSEMENT = "untrusted-endorsement"
     }
 
+    @get:Rule
+    val releaseMocks = ReleaseMocks()
+
+    @get:Rule
+    val tempFolder = TemporaryFolder()
+
+    /** Issued by root A. */
     private val ekDer: ByteArray = TestCertificates.der(TestCertificates.LEAF_A_PEM)
     private val detail = slot<String>()
     private val refusalCase = slot<String>()
@@ -92,15 +102,10 @@ class GattServerEndorsementVerifierTest {
         } just runs
     }
 
-    @After
-    fun tearDown() {
-        releaseMocks()
-    }
-
     @Test
     fun `a store with no trust anchors refuses the EK certificate`() = runBlocking {
-        val store = mockk<TrustStoreRepository>()
-        coEvery { store.verifyIDevIDChain(any()) } returns VerificationResult.NoTrustAnchors
+        val store = trustStore()
+        assertEquals(VerificationResult.NoTrustAnchors, store.verifyIDevIDChain(listOf(ekDer)))
 
         assertRefused(server(store))
     }
@@ -120,27 +125,27 @@ class GattServerEndorsementVerifierTest {
 
     @Test
     fun `a chain that does not reach a trusted root refuses the EK certificate`() = runBlocking {
-        val store = mockk<TrustStoreRepository>()
-        coEvery { store.verifyIDevIDChain(any()) } returns
-            VerificationResult.Invalid("path does not chain with any of the trust anchors")
+        // The store holds a root that anchors, but not the one that issued the EK certificate.
+        val store = trustStore(TestCertificates.ROOT_CA_B_ANDROID_PEM)
+        val verdict = store.verifyIDevIDChain(listOf(ekDer))
+        assertTrue("expected Invalid but was $verdict", verdict is VerificationResult.Invalid)
 
         assertRefused(server(store))
     }
 
     @Test
     fun `a self-signed chain verdict refuses the EK certificate`() = runBlocking {
-        val store = mockk<TrustStoreRepository>()
-        coEvery { store.verifyIDevIDChain(any()) } returns VerificationResult.SelfSigned
+        // The store even holds the self-signed certificate itself.
+        val selfSigned = TestCertificates.der(TestCertificates.ROOT_CA_A_PEM)
+        val store = trustStore(TestCertificates.ROOT_CA_A_PEM)
+        assertEquals(VerificationResult.SelfSigned, store.verifyIDevIDChain(listOf(selfSigned)))
 
-        assertRefused(server(store))
+        assertRefused(server(store), selfSigned)
     }
 
     @Test
     fun `a trusted EK certificate lets enrollment continue`() = runBlocking {
-        val store = mockk<TrustStoreRepository>()
-        coEvery { store.verifyIDevIDChain(any()) } returns VerificationResult.Valid("external-ca")
-
-        val cert = verifyEndorsementKey(server(store))
+        val cert = verifyEndorsementKey(server(trustStore(TestCertificates.ROOT_CA_A_PEM)))
 
         assertArrayEquals(ekDer, cert.encoded)
         verify(exactly = 0) { AuditLogger.logDeviceEnrollmentRefused(any(), any(), any(), any()) }
@@ -150,9 +155,18 @@ class GattServerEndorsementVerifierTest {
     // Harness
     // -----------------------------------------------------------------
 
-    private suspend fun assertRefused(server: TcgEnrollmentCeremony) {
+    /** A real trust store holding [roots] and nothing else. */
+    private suspend fun trustStore(vararg roots: String): TrustStoreRepository {
+        val context = mockk<Context>()
+        every { context.getDir("trust_store", Context.MODE_PRIVATE) } returns tempFolder.newFolder("trust_store")
+        return TrustStoreRepository(context, mockk()).also { store ->
+            roots.forEach { store.importInternalCACertificate(TestCertificates.cert(it), "root") }
+        }
+    }
+
+    private suspend fun assertRefused(server: TcgEnrollmentCeremony, ekDer: ByteArray = this.ekDer) {
         try {
-            verifyEndorsementKey(server)
+            verifyEndorsementKey(server, ekDer)
             fail("enrollment continued with an EK certificate IDevIDVerifier does not trust")
         } catch (e: Exception) {
             assertTrue(
@@ -182,7 +196,7 @@ class GattServerEndorsementVerifierTest {
         xkmsServerConfigured = { false }
     )
 
-    private fun enrollmentPackage(): Pair<TcgCsrIDevID, RemoteGetTCGCSRIDevIDResult> {
+    private fun enrollmentPackage(ekDer: ByteArray): Pair<TcgCsrIDevID, RemoteGetTCGCSRIDevIDResult> {
         val iakPub = TpmTestStructures.eccPublicArea(
             TpmTestStructures.generateEcKeyPair().public as ECPublicKey,
             TpmTestStructures.IAK_ATTRIBUTES
@@ -207,8 +221,11 @@ class GattServerEndorsementVerifierTest {
     }
 
     /** Runs the ceremony's `verifyEndorsementKey` over a fresh package. */
-    private suspend fun verifyEndorsementKey(ceremony: TcgEnrollmentCeremony): X509Certificate {
-        val (csr, result) = enrollmentPackage()
+    private suspend fun verifyEndorsementKey(
+        ceremony: TcgEnrollmentCeremony,
+        ekDer: ByteArray = this.ekDer
+    ): X509Certificate {
+        val (csr, result) = enrollmentPackage(ekDer)
         return ceremony.verifyEndorsementKey(csr, result, DEVICE_KEY, DEVICE_NAME)
     }
 }

@@ -41,7 +41,11 @@ import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkObject
 import io.mockk.mockkStatic
-import com.automatethethings.xkey.testing.releaseMocks
+import com.automatethethings.xkey.testing.ReleaseMocks
+import java.security.KeyPair
+import java.security.KeyPairGenerator
+import java.security.Signature
+import java.security.spec.ECGenParameterSpec
 import java.util.Base64
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -58,6 +62,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
 
 /**
@@ -70,11 +75,24 @@ import org.junit.Test
 @OptIn(ExperimentalCoroutinesApi::class)
 class LegacySignUserVerificationTest {
 
+    @get:Rule
+    val releaseMocks = ReleaseMocks()
+
     private lateinit var keystore: KeystoreManager
     private lateinit var launcher: BiometricActivityLauncher
     private lateinit var sessions: SessionAuthManager
     private lateinit var handler: RequestHandler
     private var now = 1_000_000L
+
+    /** The key pair the Keystore holds under every id: what signs, and the public key it reports. */
+    private val keyPair: KeyPair =
+        KeyPairGenerator.getInstance("EC").apply { initialize(ECGenParameterSpec("secp256r1")) }.generateKeyPair()
+
+    private fun ecSign(jcaAlgorithm: String, data: ByteArray): ByteArray = Signature.getInstance(jcaAlgorithm).run {
+        initSign(keyPair.private)
+        update(data)
+        sign()
+    }
 
     @Before
     fun setUp() {
@@ -122,9 +140,13 @@ class LegacySignUserVerificationTest {
         every { keystore.hasSoftwareEd25519Key(any()) } returns false
         every { keystore.pqcSoftwareKeyRequiresUserAuth(any(), any()) } returns false
         every { keystore.isPerOperationKey(any()) } returns false
-        every { keystore.publicKeyDERAt(any(), any()) } returns ByteArray(91) { 3 }
-        coEvery { keystore.signWithoutBiometric(any(), any(), any()) } returns ByteArray(64) { 7 }
-        coEvery { keystore.signApproved(any(), any(), any(), any(), any()) } returns ByteArray(64) { 8 }
+        every { keystore.publicKeyDERAt(any(), any()) } returns keyPair.public.encoded
+        coEvery { keystore.signWithoutBiometric(any(), any(), any()) } answers {
+            ecSign("SHA256withECDSA", thirdArg())
+        }
+        coEvery { keystore.signApproved(any(), any(), any(), any(), any()) } answers {
+            ecSign(jcaAlgorithm = arg(3), data = thirdArg())
+        }
 
         launcher = mockk(relaxed = true)
         coEvery { launcher.requestAuthentication(any(), any(), any(), any(), any()) } returns Unit
@@ -152,7 +174,6 @@ class LegacySignUserVerificationTest {
     fun tearDown() {
         PromptOwnership.process.forgetSettled()
         Dispatchers.resetMain()
-        releaseMocks()
     }
 
     @Test
@@ -188,7 +209,7 @@ class LegacySignUserVerificationTest {
 
     @Test
     fun `a local sign with no prompt and no valid window is not reported verified`() = runTest {
-        val result = ok(localSign(uvRequired = false))
+        val result = ok(localSign(uvRequired = false), TO_SIGN)
 
         assertFalse("reported verified with no evidence", result.getBoolean("userVerified"))
         coVerify(exactly = 0) { launcher.requestAuthentication(any(), any(), any(), any(), any()) }
@@ -209,12 +230,12 @@ class LegacySignUserVerificationTest {
     fun `within a valid window a local sign is verified`() = runTest {
         sessions.recordAuthentication(SESSION)
 
-        assertTrue(ok(localSign(uvRequired = false)).getBoolean("userVerified"))
+        assertTrue(ok(localSign(uvRequired = false), TO_SIGN).getBoolean("userVerified"))
     }
 
     @Test
     fun `a local sign that prompts is verified`() = runTest {
-        val result = ok(localSign(uvRequired = true))
+        val result = ok(localSign(uvRequired = true), TO_SIGN)
 
         coVerify(exactly = 1) { launcher.requestAuthentication(any(), any(), any(), any(), any()) }
         assertTrue(result.getBoolean("userVerified"))
@@ -279,9 +300,17 @@ class LegacySignUserVerificationTest {
         SESSION
     )
 
-    private fun ok(response: Response): JSONObject {
+    /** The result of [response], whose signature is the key's own over [signedData]. */
+    private fun ok(response: Response, signedData: ByteArray = DATA_HASH): JSONObject {
         assertNull("refused: ${response.error?.message}", response.error)
-        return response.result!!
+        val result = response.result!!
+        val verifies = Signature.getInstance("SHA256withECDSA").run {
+            initVerify(keyPair.public)
+            update(signedData)
+            verify(Base64.getDecoder().decode(result.getString("signature")))
+        }
+        assertTrue("the signature is not the key's own over the data to sign", verifies)
+        return result
     }
 
     private suspend fun call(method: String, params: JSONObject): Response {
@@ -297,7 +326,7 @@ class LegacySignUserVerificationTest {
         MethodNames.SIGN,
         JSONObject()
             .put("credentialId", CREDENTIAL)
-            .put("dataHash", Base64.getEncoder().encodeToString(ByteArray(32) { 1 }))
+            .put("dataHash", Base64.getEncoder().encodeToString(DATA_HASH))
             .put("userVerificationRequired", uvRequired)
     )
 
@@ -305,7 +334,7 @@ class LegacySignUserVerificationTest {
         MethodNames.LOCAL_SIGN,
         JSONObject()
             .put("keyId", GENERAL_KEY)
-            .put("data", Base64.getEncoder().encodeToString("to sign".toByteArray()))
+            .put("data", Base64.getEncoder().encodeToString(TO_SIGN))
             .put("algorithm", "ES256")
             .put("userVerificationRequired", uvRequired)
     )
@@ -315,5 +344,9 @@ class LegacySignUserVerificationTest {
         const val SESSION = "usb:one"
         const val CREDENTIAL = "legacy-credential"
         const val GENERAL_KEY = "general-signing-key"
+
+        /** What [sign] and [localSign] ask to have signed. */
+        val DATA_HASH = ByteArray(32) { 1 }
+        val TO_SIGN = "to sign".toByteArray()
     }
 }

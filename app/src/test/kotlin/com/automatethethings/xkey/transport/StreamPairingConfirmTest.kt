@@ -854,7 +854,7 @@ class StreamPairingConfirmTest {
             transportLabel = "TEST",
             transportMethods = listOf(family),
         )
-        return serveNext(pairing)
+        return serveNext(connections.track(pairing))
     }
 
     /** Accepts the next connection and serves it on [session]; completes on connect. */

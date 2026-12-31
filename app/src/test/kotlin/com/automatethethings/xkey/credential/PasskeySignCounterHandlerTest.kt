@@ -14,13 +14,12 @@
  */
 package com.automatethethings.xkey.credential
 
+import android.app.Application
 import android.app.KeyguardManager
 import android.app.NotificationManager
 import android.content.Context
-import android.os.Looper
 import android.util.Log
 import androidx.credentials.GetPublicKeyCredentialOption
-import androidx.credentials.provider.CallingAppInfo
 import androidx.credentials.provider.ProviderGetCredentialRequest
 import com.automatethethings.xkey.audit.AuditLogger
 import com.automatethethings.xkey.auth.BiometricActivityLauncher
@@ -63,6 +62,9 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
 /**
  * The shared passkey counter, driven through the two real assertion handlers:
@@ -74,6 +76,8 @@ import org.junit.Test
  * the faked signer records every input it was asked to sign.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
+@RunWith(RobolectricTestRunner::class)
+@Config(application = Application::class, sdk = [36])
 class PasskeySignCounterHandlerTest {
 
     /** The two stores the passkey's counter lives in. */
@@ -100,19 +104,13 @@ class PasskeySignCounterHandlerTest {
         every { Log.w(any(), any<String>(), any()) } returns 0
         every { Log.e(any(), any<String>(), any()) } returns 0
 
-        mockkStatic(android.util.Base64::class)
-        every { android.util.Base64.encodeToString(any(), any()) } answers {
-            Base64.getUrlEncoder().withoutPadding().encodeToString(firstArg<ByteArray>())
-        }
-
-        mockkStatic(Looper::class)
-        every { Looper.getMainLooper() } returns mockk(relaxed = true)
         Dispatchers.setMain(UnconfinedTestDispatcher())
 
         mockkObject(AuditLogger)
         every {
             AuditLogger.logFido2Authentication(any(), any(), any(), any(), any(), any(), any(), any())
         } returns Unit
+        TestCallers.shipTestList()
 
         val credentialDao = fakeCredentialDao()
         val keyDao = fakeKeyDao()
@@ -301,10 +299,7 @@ class PasskeySignCounterHandlerTest {
             every { clientDataHash } returns CLIENT_DATA_HASH
         }
         // A caller-supplied hash is taken only from a privileged browser on the RP.
-        val browser = mockk<CallingAppInfo>(relaxed = true) {
-            every { isOriginPopulated() } returns true
-            every { getOrigin(any()) } returns "https://$RP_ID"
-        }
+        val browser = TestCallers.listedBrowser("https://$RP_ID")
         val request = mockk<ProviderGetCredentialRequest>(relaxed = true) {
             every { credentialOptions } returns listOf(option)
             every { callingAppInfo } returns browser

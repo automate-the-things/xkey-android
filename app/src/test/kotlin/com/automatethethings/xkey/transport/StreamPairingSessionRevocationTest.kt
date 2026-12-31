@@ -163,6 +163,7 @@ class StreamPairingSessionRevocationTest {
             pairedDeviceRepository = repo,
             transportLabel = "TEST",
         )
+        connections.track(pairing)
         listener = ServerSocket(0, 1, InetAddress.getLoopbackAddress())
     }
 
@@ -470,6 +471,7 @@ class StreamPairingSessionRevocationTest {
             pairedDeviceRepository = repo,
             transportLabel = "TEST",
         )
+        connections.track(pairing)
         val old = connectUnpaired()
         val pending = scope.async { pairing.interceptOrRoute(pairingConfirm(old.desktop.publicKeyHex)) }
         withTimeout(TIMEOUT_MS) { asked.await() }
