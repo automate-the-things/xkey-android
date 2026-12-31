@@ -131,14 +131,15 @@ class KeystoreAeadCipher(private val alias: String) {
         /** The key around the phone vault's data key: usable only while the device is unlocked. */
         const val PASSWORD_VAULT_PHONE_ALIAS = "password_vault_phone"
 
-        /** The app's own wrap keys: never listed, resolved or deleted as a user key. */
+        /** The app's own keys, wrap keys and signing keys: never listed, resolved or deleted as a user key. */
         val INTERNAL_ALIASES: Set<String> = setOf(
+            com.automatethethings.xkey.ca.SSHCertificateAuthority.SSH_CA_ALIAS,
             PQC_WRAP_ALIAS, SOFTWARE_KEY_STORE_ALIAS, PASSWORD_ALIAS, SEAL_STORE_ALIAS, OATH_SECRET_ALIAS,
             APP_SEAL_CREDENTIAL_ALIAS, APP_SEAL_RESUME_ALIAS, ENTERPRISE_POLICY_ALIAS, PASSWORD_VAULT_PHONE_ALIAS
         )
 
         /**
-         * True for an internal wrap key alias, a per-key ML-DSA wrap key, a PQC
+         * True for an alias in [INTERNAL_ALIASES], a per-key ML-DSA wrap key, a PQC
          * probe alias or a policy store generation key.
          */
         fun isInternalAlias(alias: String): Boolean =

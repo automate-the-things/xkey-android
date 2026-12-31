@@ -346,7 +346,7 @@ OKM  = 32 bytes (AES-256 key)
 | `xkey_piv_<slot>` | PIV slot keys |
 | `xkey_device_attestation_key` | Device Attestation Key (see `docs/device-attestation/`) |
 | `xkey_user_verification_key` | Key that signs `local.verifyUser` answers (see `docs/fido2-built-in-uv/`) |
-| `xkey_root_ca`, `xkey_intermediate_ca` | Local CA keys (see `docs/certificate-authority/`) |
+| `xkey_root_ca`, `xkey_intermediate_ca`, `xkey_ssh_ca` | Local CA keys: the X.509 root and intermediate, and the signer of SSH certificates (see `docs/certificate-authority/`) |
 | `xkey_device_identity_<...>` | Device identity keys issued by the local CA |
 | `xkey_oath_secret_encryption_key`, `xkey_password_encryption_key`, `xkey_seal_store_key`, `xkey_software_key_store` | AES keys that encrypt OATH secrets and vault entries in the database, and sealed blobs and exportable key material in files |
 | `xkey_pqc_wrap`, `xkey_pqc_wrap_<id>` | AES keys that wrap software ML-DSA keys (see `docs/pqc-keys/`) |
