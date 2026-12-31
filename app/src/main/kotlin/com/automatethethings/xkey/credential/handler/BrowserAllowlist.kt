@@ -33,43 +33,48 @@ object BrowserAllowlist {
      * Includes: Chrome (all channels), Firefox, Samsung Internet,
      * Microsoft Edge, and Vanadium (GrapheneOS).
      */
-    val PRIVILEGED_BROWSERS: String = buildAllowlistJson()
-
-    private fun buildAllowlistJson(): String {
-        val apps = listOf(
+    val PRIVILEGED_BROWSERS: String = allowlistJson(
+        listOf(
             // Chrome stable
-            browserEntry("com.android.chrome",
-                "F0FD6C5B410F25CB25C3B53346C8972FAE30F8EE7411DF910480AD6B2D60DB83"),
+            "com.android.chrome" to
+                "F0FD6C5B410F25CB25C3B53346C8972FAE30F8EE7411DF910480AD6B2D60DB83",
             // Chrome Beta
-            browserEntry("com.chrome.beta",
-                "DA633D34B69E63AE2103B49D53CE052FC5F7F3C53AAB94FDC2A208BDFD14249C"),
+            "com.chrome.beta" to
+                "DA633D34B69E63AE2103B49D53CE052FC5F7F3C53AAB94FDC2A208BDFD14249C",
             // Chrome Dev
-            browserEntry("com.chrome.dev",
-                "9044EE5FEE4BBC5E21DD44665431C4EB1F1F71A32716A0BC927BCBB39233CABF"),
+            "com.chrome.dev" to
+                "9044EE5FEE4BBC5E21DD44665431C4EB1F1F71A32716A0BC927BCBB39233CABF",
             // Chrome Canary
-            browserEntry("com.chrome.canary",
-                "2019DFA1FB23EFBF70C5BCD1443C5BEAB04F3F2FF4366E9AC1E3457639A24CFC"),
+            "com.chrome.canary" to
+                "2019DFA1FB23EFBF70C5BCD1443C5BEAB04F3F2FF4366E9AC1E3457639A24CFC",
             // Firefox
-            browserEntry("org.mozilla.firefox",
-                "A78B62A5165B4494B2FEAD9E76A280D22D937FEE6251AECE599446B2EA319B04"),
+            "org.mozilla.firefox" to
+                "A78B62A5165B4494B2FEAD9E76A280D22D937FEE6251AECE599446B2EA319B04",
             // Firefox Beta
-            browserEntry("org.mozilla.firefox_beta",
-                "A78B62A5165B4494B2FEAD9E76A280D22D937FEE6251AECE599446B2EA319B04"),
+            "org.mozilla.firefox_beta" to
+                "A78B62A5165B4494B2FEAD9E76A280D22D937FEE6251AECE599446B2EA319B04",
             // Firefox Nightly (Fenix)
-            browserEntry("org.mozilla.fenix",
-                "5004779088E7F988D5BC5CC5F8798FEBF4F8CD084A1B2A46EFD4C8EE4AEAF211"),
+            "org.mozilla.fenix" to
+                "5004779088E7F988D5BC5CC5F8798FEBF4F8CD084A1B2A46EFD4C8EE4AEAF211",
             // Samsung Internet
-            browserEntry("com.sec.android.app.sbrowser",
-                "C8A2E9BCCF597C2FB6DC66BEE293FC13F2FC47EC77BC6B2B0D52C11F51192AB8"),
+            "com.sec.android.app.sbrowser" to
+                "C8A2E9BCCF597C2FB6DC66BEE293FC13F2FC47EC77BC6B2B0D52C11F51192AB8",
             // Microsoft Edge
-            browserEntry("com.microsoft.emmx",
-                "01E1999710A82C2749B4D50C445DC85D670B6136089D0A766A73827C82A1EAC9"),
+            "com.microsoft.emmx" to
+                "01E1999710A82C2749B4D50C445DC85D670B6136089D0A766A73827C82A1EAC9",
             // Vanadium (GrapheneOS)
-            browserEntry("app.vanadium.browser",
-                "C6ADB8B83C6D4C17D292AFDE56FD488A51D316FF8F2C11C5410223BFF8A7DBB3"),
+            "app.vanadium.browser" to
+                "C6ADB8B83C6D4C17D292AFDE56FD488A51D316FF8F2C11C5410223BFF8A7DBB3",
         )
+    )
 
-        return """{"type":"android","apps":[${apps.joinToString(",")}]}"""
+    /**
+     * The allowlist JSON for [browsers], pairs of package name and the
+     * SHA-256 digest of its signing certificate as 64 hex characters.
+     */
+    internal fun allowlistJson(browsers: List<Pair<String, String>>): String {
+        val apps = browsers.joinToString(",") { (packageName, sha256) -> browserEntry(packageName, sha256) }
+        return """{"type":"android","apps":[$apps]}"""
     }
 
     private fun browserEntry(packageName: String, sha256: String): String {
