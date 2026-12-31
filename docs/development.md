@@ -1,6 +1,6 @@
 # Development
 
-> **Status: REFERENCE** · Scope: building the app, the make targets, the test layers, the device suites and the output locations · Last verified: 2026-12-27
+> **Status: REFERENCE** · Scope: building the app, the make targets, the test layers, the device suites and the output locations · Last verified: 2026-12-31
 
 ## Building
 
@@ -12,6 +12,44 @@ inside the image. `CMD` can also name other targets, such as `make lint` or
 container, from the dependencies in the image.
 Targets that use a device, the network, Docker or `python3` run on the host. Tool
 versions and checksums are pinned in `scripts/tool-pins.sh`.
+
+An APK also holds a native library, compiled from `app/src/main/cpp`. A build on
+your own machine therefore needs the NDK and CMake besides the platform and the
+build tools, in the versions of `scripts/tool-pins.sh`:
+
+```bash
+. scripts/tool-pins.sh
+sdkmanager "platforms;$ANDROID_PLATFORM" "build-tools;$ANDROID_BUILD_TOOLS" \
+  "ndk;$ANDROID_NDK" "cmake;$ANDROID_CMAKE"
+```
+
+`gradle/libs.versions.toml` names the same two versions for Gradle, and
+`make tools-check-native` fails when they differ.
+
+## The Argon2 source
+
+`app/src/main/cpp/argon2/` holds files of the Argon2 reference implementation,
+release 20190702, as its authors published them. Do not edit or format them.
+`SHA256SUMS` beside them lists each file. Every Gradle build first compares the
+two (`checkArgon2Source`) and stops when a file differs, is missing or is not in
+the list. `argon2_jni.c` and `CMakeLists.txt` one folder up are ours. Nothing in
+the app calls the library yet.
+
+To compare the files with the published ones, in the root of the repository:
+
+```bash
+commit=62358ba2123abd17fccf2a108a301d4b52c01a7c
+dir=$(mktemp -d)
+curl -fsSL -o "$dir/argon2.tar.gz" \
+  "https://codeload.github.com/P-H-C/phc-winner-argon2/tar.gz/$commit"
+echo "d177732879114c07a5ab7e6533e61d2c9dff204044335537c89ed16e7d3e4e2f  $dir/argon2.tar.gz" | sha256sum -c
+tar -xzf "$dir/argon2.tar.gz" -C "$dir"
+sums=$PWD/app/src/main/cpp/argon2/SHA256SUMS
+(cd "$dir/phc-winner-argon2-$commit" && sha256sum -c "$sums")
+```
+
+`make argon2-reference-kat` compiles the files for your machine and checks that
+they give the known answers.
 
 ## Available targets
 
@@ -28,11 +66,13 @@ make security           # trivy fs scan; make install-tools installs the pinned 
 make ci-fast            # lint, lint-gates, build, test
 make ci                 # ci-fast plus security
 make release-check      # release APK and App Bundle signed with a throwaway key, checked with
-                        # apksigner, jarsigner and bundletool
+                        # apksigner, jarsigner and bundletool, and the native library in the APK
 make release-version-test        # the release tag to versionName/versionCode mapping (in lint-gates)
 make release-bundle-verify-test  # the App Bundle check, with stubbed tools (in lint-gates)
+make argon2-reference-kat        # the Argon2 C source against its known answers (in lint-gates)
+make tools-check-native          # the NDK and CMake versions in the two files that name them
 make store-graphics     # redraw the Play store graphics drafts from the app
-make sbom               # CycloneDX JSON SBOM of the release APK's dependencies
+make sbom               # CycloneDX JSON SBOM of the release APK's dependencies and its Argon2 source
 make install            # build and install the debug APK over adb
 make integration-test   # every instrumented test on a connected device or emulator
 make protocol-test      # the wire-protocol suite only
@@ -49,12 +89,13 @@ make clean              # remove build output
 Some targets need more than the Android SDK:
 
 - `make lint-gates`, `make ci-fast` and `make ci` need `actionlint`, `shellcheck`
-  and `jq` on your `PATH`, plus `apt-get` and `java`. `make install-tools` does not
-  install them. The devcontainer image has them all.
+  and `jq` on your `PATH`, plus `apt-get`, `java`, and `gcc` with the C library's
+  headers. `java` has to be a JDK that ships `include/jni.h`. `make install-tools`
+  does not install them. The devcontainer image has them all.
 - `make install-tools` puts trivy in `~/.local/bin`. Add that directory to your
   `PATH` before `make security` or `make ci`.
 - `make release-check` needs `keytool`, `jarsigner` and `java` on your `PATH` and
-  `ANDROID_HOME` set. Its first run downloads the bundletool version pinned in
+  `ANDROID_HOME` set, with the NDK and the build tools in it. Its first run downloads the bundletool version pinned in
   `scripts/tool-pins.sh`, which needs `curl` and network access, unless you give
   `BUNDLETOOL=<jar>`. It stops if `keystore.properties` exists.
 - `make sbom` needs `jq` on your `PATH`.

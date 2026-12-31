@@ -1,6 +1,6 @@
 # Implemented standards
 
-> **Status: REFERENCE** · Scope: industry standards the app's code implements or encodes · Last verified: 2026-12-27
+> **Status: REFERENCE** · Scope: industry standards the app's code implements or encodes · Last verified: 2026-12-31
 
 This page lists each industry standard that the app implements, encodes, or uses
 through a library, and the code that does so. A standard that only a document
@@ -46,7 +46,7 @@ publishers have withdrawn, superseded or updated.
 | SP 800-56A | Recommendation for Pair-Wise Key-Establishment Schemes Using Discrete Logarithm Cryptography | Not pinned in the code | ECDH key agreement; `KDFe`, the concatenation derivation in the TPM's encoding | Platform `KeyAgreement`, called by `crypto.KeystoreManager`, `password.VaultKeySeal` and `crypto.TpmMakeCredential`; `crypto.TpmMakeCredential` (`KDFe`) |
 | RFC 5869 | HMAC-based Extract-and-Expand Key Derivation Function (HKDF) | RFC 5869 | File encryption keys; the secret of a password vault key factor and the keys that wrap the vault's data key | Bouncy Castle, called by `crypto.FileEncryptor`, `password.VaultKeySeal` and `password.VaultKeyring` |
 | RFC 8439 | ChaCha20 and Poly1305 for IETF Protocols | RFC 8439 | The Noise transport cipher | Platform `Cipher`, called by `ble.NoiseSession`, `ble.BleClient` and `bootstrap.BootstrapClient` |
-| RFC 9106 | Argon2 Memory-Hard Function for Password Hashing and Proof-of-Work Applications | RFC 9106, Argon2 version 1.3 | Argon2id PIN hashes, password vault verifiers and passphrase keys | Bouncy Castle, called by `pin.PinHasher`, which `password.PasswordVault` and `password.VaultKeyring` use |
+| RFC 9106 | Argon2 Memory-Hard Function for Password Hashing and Proof-of-Work Applications | RFC 9106, Argon2 version 1.3 | Argon2id PIN hashes, password vault verifiers and passphrase keys | Bouncy Castle, called by `pin.PinHasher`, which `password.PasswordVault` and `password.VaultKeyring` use. The C reference implementation (`app/src/main/cpp/argon2`) is built and in the APK, but nothing calls it yet |
 | SP 800-132 | Recommendation for Password-Based Key Derivation, Part 1: Storage Applications | Not pinned in the code | PBKDF2 with HMAC-SHA-256 for a PIN hash or passphrase key whose record is version 2; no new record is | Platform `SecretKeyFactory`, called by `pin.ApprovedPbkdf2` |
 | RFC 8018 | PKCS #5: Password-Based Cryptography Specification Version 2.1 | RFC 8018 | The same PBKDF2 | Platform `SecretKeyFactory`, called by `pin.ApprovedPbkdf2` |
 | RFC 7748 | Elliptic Curves for Security | RFC 7748 | X25519 key agreement and refusal of an all-zero result | Android platform or Bouncy Castle, called by `ble.X25519`; Android platform, called by `piv.PivKeyManager` |
