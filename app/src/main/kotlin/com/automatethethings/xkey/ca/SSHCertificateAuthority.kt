@@ -24,6 +24,7 @@ import android.util.Log
 import androidx.annotation.StringRes
 import com.automatethethings.xkey.R
 import com.automatethethings.xkey.crypto.AlgorithmClass
+import com.automatethethings.xkey.crypto.ContactKeyParser
 import com.automatethethings.xkey.crypto.FormatAlgorithm
 import com.automatethethings.xkey.crypto.KeyInfoUnavailableException
 import com.automatethethings.xkey.crypto.KeySecurityLevel
@@ -48,6 +49,7 @@ import java.security.MessageDigest
 import java.security.PrivateKey
 import java.security.PublicKey
 import java.security.Signature
+import java.security.interfaces.ECPublicKey
 import java.security.spec.ECGenParameterSpec
 import java.util.Base64
 
@@ -291,6 +293,7 @@ private class KeystoreSigners(
                 makeOwnKey(keyStore, alias, record)
             } else {
                 val key = existingKey(keyStore, alias)
+                checkCurve(alias, key)
                 hardwareLevel(alias, key, strongBoxSpec = false)
                 record.store(OwnKeyState.Ready(key.public.encoded))
                 signerOf(key)
@@ -310,6 +313,7 @@ private class KeystoreSigners(
         try {
             val strongBoxSpec = generateKey(keyStore, alias)
             val key = existingKey(keyStore, alias)
+            checkCurve(alias, key)
             policyGate.refuseOutsideStrongBox(KEY_ALGORITHM, hardwareLevel(alias, key, strongBoxSpec))
             record.store(OwnKeyState.Ready(key.public.encoded))
             return signerOf(key)
@@ -328,6 +332,12 @@ private class KeystoreSigners(
         val certificate = keyStore.getCertificate(alias)
             ?: throw IllegalStateException("CA certificate not found for alias: $alias")
         return KeyPair(certificate.publicKey, key)
+    }
+
+    /** Fails unless [key] is an EC key on P-256, the only kind the authority signs with as its own. */
+    private fun checkCurve(alias: String, key: KeyPair) {
+        val algorithm = (key.public as? ECPublicKey)?.let { ContactKeyParser.curveAlgorithm(it.params) }
+        check(algorithm == KEY_ALGORITHM) { "The CA key is no P-256 key for alias: $alias" }
     }
 
     private fun signerOf(key: KeyPair) = SSHCertificateSigner(key.public) { data ->

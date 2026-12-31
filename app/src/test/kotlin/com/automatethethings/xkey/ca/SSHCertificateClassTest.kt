@@ -53,6 +53,7 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.runBlocking
 import org.bouncycastle.asn1.x500.X500Name
+import org.bouncycastle.jce.provider.BouncyCastleProvider
 import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder
 import org.bouncycastle.pkcs.jcajce.JcaPKCS10CertificationRequestBuilder
 import org.junit.Assert.assertArrayEquals
@@ -431,6 +432,37 @@ class SSHCertificateClassTest {
         assertTrue(specs.isEmpty())
         entries.remove("xkey_ssh_ca")
         assertRefusedAndNothingChanged()
+    }
+
+    /** Keys the authority does not make: another curve, one of the same size, and another algorithm. */
+    private val otherKeys: Map<String, KeyPair> = mapOf(
+        "P-384" to KeyPairGenerator.getInstance("EC")
+            .apply { initialize(ECGenParameterSpec("secp384r1")) }.generateKeyPair(),
+        "secp256k1" to KeyPairGenerator.getInstance("EC", BouncyCastleProvider())
+            .apply { initialize(ECGenParameterSpec("secp256k1")) }.generateKeyPair(),
+        "RSA" to KeyPairGenerator.getInstance("RSA").apply { initialize(2048) }.generateKeyPair()
+    )
+
+    @Test
+    fun `a key from before the record that is no P-256 key is refused and kept`() = runBlocking {
+        // The Keystore tells the level of an RSA key too.
+        val keyInfo = KeyFactory.getInstance("EC", "AndroidKeyStore")
+        every { KeyFactory.getInstance("RSA", "AndroidKeyStore") } returns keyInfo
+        for ((name, key) in otherKeys) {
+            entries["xkey_ssh_ca"] = key
+            try {
+                assertRefusedAndNothingChanged()
+                assertNull(recorded())
+            } catch (e: AssertionError) {
+                throw AssertionError("a key that is $name", e)
+            }
+        }
+    }
+
+    @Test
+    fun `a made key on another curve is refused and deleted`() = runBlocking<Unit> {
+        spareKeys.addFirst(otherKeys.getValue("P-384"))
+        assertMadeKeyRefused<IllegalStateException>(true)
     }
 
     @Test
