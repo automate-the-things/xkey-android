@@ -53,7 +53,6 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
-import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -81,9 +80,10 @@ import java.io.File
  *   authenticated (rows deleted, exactly one AUDIT_LOG_CLEARED/_PRUNED entry
  *   written). The authentication step is swapped through
  *   `AuditLogActivity.deleteConfirmation`. The approved clear-all empties the
- *   app's whole table by design, so it runs only when the table holds no row
- *   but this run's; the approved prune deletes every row older than 30 days,
- *   so it runs only when the table holds no such row but this run's
+ *   app's whole table by design, so its test fails before it opens the menu
+ *   when the table holds any row but this run's; the approved prune deletes
+ *   every row older than 30 days, so its test fails there when the table holds
+ *   any such row but this run's
  * - the `android.R.id.home` branch of `onOptionsItemSelected`
  *
  * Menu items are invoked through [Menu.performIdentifierAction] on the toolbar's
@@ -146,6 +146,9 @@ class AuditLogMenuTest {
     /** Export files that existed before the test, so new ones can be told apart. */
     private lateinit var preExistingExports: Set<String>
 
+    /** Whether setup came as far as [Intents.init], which teardown has to undo. */
+    private var intentsInitialized = false
+
     @Before
     fun setUp() {
         context = ApplicationProvider.getApplicationContext()
@@ -157,6 +160,7 @@ class AuditLogMenuTest {
         // itself is not recorded; only the intents the menu produces are.
         scenario = ActivityScenario.launch(AuditLogActivity::class.java)
         Intents.init()
+        intentsInitialized = true
         Intents.intending(hasAction(Intent.ACTION_CHOOSER))
             .respondWith(Instrumentation.ActivityResult(Activity.RESULT_OK, null))
     }
@@ -164,11 +168,14 @@ class AuditLogMenuTest {
     @After
     fun tearDown() {
         AuditLogActivity.deleteConfirmation = originalConfirmation
-        Intents.release()
-        scenario.close()
-        exportFiles()
-            .filterNot { preExistingExports.contains(it.name) }
-            .forEach { it.delete() }
+        // Teardown also runs after a setup that failed, so it undoes only what setup reached.
+        if (intentsInitialized) Intents.release()
+        if (::scenario.isInitialized) scenario.close()
+        if (::preExistingExports.isInitialized) {
+            exportFiles()
+                .filterNot { preExistingExports.contains(it.name) }
+                .forEach { it.delete() }
+        }
         runBlocking {
             seededKeyIds.forEach { auditLogDao.deleteByKeyId(it) }
         }
@@ -440,13 +447,14 @@ class AuditLogMenuTest {
      *
      * This wipes every row of the app by design; the audit trail it leaves is
      * the behaviour under test. In an app whose log holds any other row than the
-     * ones this run seeded, it ends before it opens the menu.
+     * ones this run seeded, it fails before it opens the menu.
      */
     @Test
     fun clearAllLogs_approved_deletesEveryRowAndRecordsOneEntry() {
-        assumeTrue(
-            "This test clears the app's whole audit log. It did not run, because the log holds " +
-                "entries of the app or because it could not be checked that it holds none.",
+        assertTrue(
+            "This test clears the app's whole audit log. It stopped before it cleared anything, " +
+                "because the log holds entries of the app or because it could not be checked " +
+                "that it holds none.",
             logHoldsOnlySeededRows()
         )
         val prompts = useConfirmation(approve = true)
@@ -502,14 +510,15 @@ class AuditLogMenuTest {
      * "Delete Older Than 30 Days", confirmed and authenticated, removes the old
      * row only and records exactly one AUDIT_LOG_PRUNED entry with the count.
      *
-     * In an app whose log holds any other row that old, it ends before it opens
+     * In an app whose log holds any other row that old, it fails before it opens
      * the menu.
      */
     @Test
     fun deleteOlderLogs_approved_prunesOldRowsAndRecordsOneEntry() {
-        assumeTrue(
-            "This test deletes every entry older than 30 days. It did not run, because the log " +
-                "holds such entries of the app or because it could not be checked that it holds none.",
+        assertTrue(
+            "This test deletes every entry older than 30 days. It stopped before it deleted " +
+                "anything, because the log holds such entries of the app or because it could not " +
+                "be checked that it holds none.",
             logHoldsNoOldRowsButSeeded()
         )
         seedOldRow()

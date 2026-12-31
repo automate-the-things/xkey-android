@@ -43,7 +43,6 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
-import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -59,7 +58,8 @@ import org.junit.runner.RunWith
  * envelope again is refused as a lower serial, and serial 2 stays in force.
  *
  * The screens use the app's own policy record and Keystore keys, so the test
- * runs only in an app that holds none, and deletes them after ([AppPolicyGuard]).
+ * fails at its start in an app that holds any, and otherwise deletes them after
+ * ([AppPolicyGuard]).
  */
 @RunWith(AndroidJUnit4::class)
 class PolicyImportFlowTest {
@@ -71,7 +71,7 @@ class PolicyImportFlowTest {
     @Before
     fun setUp() {
         context = ApplicationProvider.getApplicationContext()
-        policyGuard.assumeTheAppHoldsNoPolicy()
+        policyGuard.requireTheAppHoldsNoPolicy()
     }
 
     @After
@@ -141,10 +141,10 @@ class PolicyImportFlowTest {
  * Keeps a test that goes through the app's own policy store away from a policy
  * the app holds.
  *
- * [assumeTheAppHoldsNoPolicy] ends the test with an assumption, before anything
- * is changed, unless the app is seen to hold no policy record, no temporary
- * record and no policy key. Only after that is a policy found there the test's
- * own, and only then does [deleteTheTestsPolicy] delete anything.
+ * [requireTheAppHoldsNoPolicy] fails the test, before anything is changed,
+ * unless the app is seen to hold no policy record, no temporary record and no
+ * policy key. Only after that is a policy found there the test's own, and only
+ * then does [deleteTheTestsPolicy] delete anything.
  */
 internal class AppPolicyGuard(private val context: Context) {
 
@@ -156,10 +156,11 @@ internal class AppPolicyGuard(private val context: Context) {
     var appHeldNoPolicy = false
         private set
 
-    fun assumeTheAppHoldsNoPolicy() {
-        assumeTrue(
-            "This test replaces the app's enterprise policy. It did not run, because the app " +
-                "holds a policy or because it could not be checked that it holds none.",
+    fun requireTheAppHoldsNoPolicy() {
+        assertTrue(
+            "This test replaces the app's enterprise policy. It stopped before it changed " +
+                "anything, because the app holds a policy or because it could not be checked " +
+                "that it holds none.",
             holdsNoPolicy()
         )
         appHeldNoPolicy = true

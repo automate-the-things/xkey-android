@@ -85,8 +85,8 @@ import org.junit.runner.RunWith
  * so the test follows the new store the same way the application does.
  *
  * The screen uses the app's own policy record and Keystore keys, so the test
- * runs only in an app that holds none, and deletes them after
- * ([AppPolicyGuard]). It also makes one paired-device entry, removed after.
+ * fails at its start in an app that holds any, and otherwise deletes them
+ * after ([AppPolicyGuard]). It also makes one paired-device entry, removed after.
  * The audit entries it causes stay, as every audit entry does.
  */
 @RunWith(AndroidJUnit4::class)
@@ -108,7 +108,7 @@ class AppLockPolicyImportRequestTest {
     @Before
     fun setUp() {
         context = ApplicationProvider.getApplicationContext()
-        policyGuard.assumeTheAppHoldsNoPolicy()
+        policyGuard.requireTheAppHoldsNoPolicy()
         AuditLogger.initialize(context)
         followSettingsInForce()
         pairedDevices = PairedDeviceRepository(context)
@@ -131,7 +131,7 @@ class AppLockPolicyImportRequestTest {
 
     @After
     fun tearDown() {
-        // setUp ended before it changed anything, so there is nothing to put back.
+        // setUp failed before it changed anything, so there is nothing to put back.
         if (!policyGuard.appHeldNoPolicy) return
         AppLock.machine.unlocked()
         if (::server.isInitialized) server.stop()
