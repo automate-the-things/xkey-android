@@ -59,6 +59,7 @@ import com.google.android.material.snackbar.Snackbar
 import com.automatethethings.xkey.R
 import com.automatethethings.xkey.bootstrap.BootstrapClient
 import com.automatethethings.xkey.ca.AndroidCA
+import com.automatethethings.xkey.ca.AppAuthority
 import com.automatethethings.xkey.ca.CertificateDao
 import com.automatethethings.xkey.ca.commonNameOf
 import com.automatethethings.xkey.settings.BootstrapMethod
@@ -187,7 +188,7 @@ class TrustStoreActivity : AppCompatActivity() {
 
         trustStoreRepository = TrustStoreRepository(this)
         bootstrapSettingsRepository = BootstrapSettingsRepository(this)
-        androidCA = AndroidCA(this)
+        androidCA = AppAuthority.of(this)
 
         buildUI()
         setContentView(rootLayout)

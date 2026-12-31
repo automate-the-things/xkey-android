@@ -50,6 +50,7 @@ import androidx.recyclerview.widget.RecyclerView
 import com.automatethethings.xkey.R
 import com.automatethethings.xkey.audit.AuditLogger
 import com.automatethethings.xkey.ca.AndroidCA
+import com.automatethethings.xkey.ca.AppAuthority
 import com.automatethethings.xkey.ca.CertificateEntity
 import com.automatethethings.xkey.ca.CertificateProfile
 import com.automatethethings.xkey.ca.commonNameOf
@@ -136,7 +137,7 @@ class CertificateManagementActivity : AppCompatActivity() {
     // -------------------------------------------------------------------------
 
     private val certificateDao by lazy { XKeyDatabase.getInstance(this).certificateDao() }
-    private val androidCA by lazy { AndroidCA(this) }
+    private val androidCA by lazy { AppAuthority.of(this) }
     private val keystoreManager by lazy { KeystoreManager(this) }
     private val keyDao by lazy { XKeyDatabase.getInstance(this).keyDao() }
     private val keyPolicyStore by lazy { KeyPolicyStore.of(XKeyDatabase.getInstance(this), keystoreManager) }

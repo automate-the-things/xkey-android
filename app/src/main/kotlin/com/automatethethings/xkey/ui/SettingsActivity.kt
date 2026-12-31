@@ -50,6 +50,7 @@ import androidx.lifecycle.repeatOnLifecycle
 import android.graphics.Typeface
 import com.automatethethings.xkey.R
 import com.automatethethings.xkey.ca.AndroidCA
+import com.automatethethings.xkey.ca.AppAuthority
 import com.automatethethings.xkey.ca.CAInitResult
 import com.automatethethings.xkey.ca.CASubject
 import com.automatethethings.xkey.storage.XKeyDatabase
@@ -331,7 +332,7 @@ class SettingsActivity : AppCompatActivity() {
         trustStoreRepository = TrustStoreRepository(this)
         bootstrapSettingsRepository = BootstrapSettingsRepository(this)
         pinSettingsRepository = PinSettingsRepository(this)
-        androidCA = AndroidCA(this)
+        androidCA = AppAuthority.of(this)
         androidCA.certificateDao = XKeyDatabase.getInstance(this).certificateDao()
 
         setupActionBar()
