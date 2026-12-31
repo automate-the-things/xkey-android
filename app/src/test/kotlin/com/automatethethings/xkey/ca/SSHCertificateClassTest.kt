@@ -16,7 +16,6 @@ package com.automatethethings.xkey.ca
 
 import android.app.Application
 import android.content.Context
-import android.content.ContextWrapper
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.security.keystore.KeyGenParameterSpec
@@ -72,7 +71,9 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.nio.ByteBuffer
+import java.nio.file.Files
 import java.security.Key
 import java.security.KeyFactory
 import java.security.KeyPair
@@ -175,37 +176,33 @@ class SSHCertificateClassTest {
     /** The enterprise policy of the phone. */
     private var policy: EffectivePolicy = EffectivePolicy.None
 
-    /** An authority under [policy], whose marker commits as [commitSucceeds] says. */
+    /** An authority under [policy]. */
     private fun newAuthority() = SSHCertificateAuthority(context, EnterprisePolicyGate(flow { emit(policy) }))
 
-    private val context = object : ContextWrapper(RuntimeEnvironment.getApplication()) {
-        override fun getSharedPreferences(name: String, mode: Int): SharedPreferences {
-            val stored = super.getSharedPreferences(name, mode)
-            return object : SharedPreferences by stored {
-                override fun edit(): SharedPreferences.Editor = editor(stored, stored.edit())
-            }
-        }
+    private val context: Context = RuntimeEnvironment.getApplication()
+
+    /** The record of the authority's own key. */
+    private val record = File(context.noBackupFilesDir, "xkey_ssh_ca")
+
+    /** Where a new record is written before it takes the place of the old one. */
+    private val unfinished = File(context.noBackupFilesDir, "xkey_ssh_ca.new")
+
+    /** What is under the name of the record: null for nothing, or what tells it from anything else. */
+    private fun recorded(): String? = when {
+        Files.isSymbolicLink(record.toPath()) -> "a link to ${Files.readSymbolicLink(record.toPath())}"
+        record.isDirectory -> "a directory"
+        record.exists() -> record.readText()
+        else -> null
     }
 
-    /** Commits to [stored], and reports a failure when [commitSucceeds] says so. */
-    private fun editor(stored: SharedPreferences, editor: SharedPreferences.Editor): SharedPreferences.Editor =
-        object : SharedPreferences.Editor by editor {
-            override fun clear() = also { editor.clear() }
-            override fun putString(key: String, value: String?) = also { editor.putString(key, value) }
-            override fun commit(): Boolean {
-                // As on the phone, a commit that fails has changed the preferences in memory.
-                check(editor.commit())
-                return commitSucceeds(stored.getString("state", null))
-            }
-        }
+    /** What the record says of [key] once it was made. */
+    private fun ready(key: PublicKey): String = "ready ${Base64.getEncoder().encodeToString(key.encoded)}\n"
 
-    /** Whether the commit of the marker with this state succeeds. */
-    private var commitSucceeds: (String?) -> Boolean = { true }
+    /** Lets no record be written from now on: a directory with a file in it is in the way. */
+    private fun blockRecord() = assertTrue(File(unfinished, "file").mkdirs())
 
-    private val marker: SharedPreferences
-        get() = RuntimeEnvironment.getApplication().getSharedPreferences("xkey_ssh_ca", Context.MODE_PRIVATE)
-
-    private fun markerState(): String? = marker.getString("state", null)
+    /** Lets a record be written again. */
+    private fun unblockRecord() = assertTrue(unfinished.deleteRecursively())
 
     private fun remove(alias: String) {
         entries.remove(alias)
@@ -385,14 +382,14 @@ class SSHCertificateClassTest {
     /** Asserts that an issuance fails and that it makes, deletes and changes no key. */
     private suspend fun assertRefusedAndNothingChanged() {
         val key = entries["xkey_ssh_ca"]
-        val marked = markerState()
+        val before = recorded()
         val made = specs.size
 
         val failure = runCatching { issueUser() }.exceptionOrNull()
 
         assertTrue("$failure", failure is Exception)
         assertSame(key, entries["xkey_ssh_ca"])
-        assertEquals(marked, markerState())
+        assertEquals(before, recorded())
         assertEquals("a key was made", made, specs.size)
         verify(exactly = 0) { keyStore.deleteEntry(any()) }
     }
@@ -419,46 +416,134 @@ class SSHCertificateClassTest {
     }
 
     @Test
-    fun `a key from before the marker is taken as it is and is not made again`() = runBlocking {
+    fun `a key from before the record is taken as it is and is not made again`() = runBlocking {
         entries["xkey_ssh_ca"] = ecKeysBeforeMock
 
         assertSignedBy(ecKeysBeforeMock.public, issueUser())
 
-        assertEquals("ready", markerState())
+        assertEquals(ready(ecKeysBeforeMock.public), recorded())
         assertTrue(specs.isEmpty())
         entries.remove("xkey_ssh_ca")
         assertRefusedAndNothingChanged()
     }
 
     @Test
-    fun `a key from before the marker without a certificate is an error and is kept`() = runBlocking {
+    fun `a key from before the record without a certificate is an error and is kept`() = runBlocking {
         entries["xkey_ssh_ca"] = ecKeysBeforeMock
         withoutCertificate += "xkey_ssh_ca"
         assertRefusedAndNothingChanged()
     }
 
     @Test
-    fun `a key from before the marker is kept when its marker cannot be stored`() = runBlocking {
+    fun `a key from before the record is kept when its record cannot be stored`() = runBlocking {
         entries["xkey_ssh_ca"] = ecKeysBeforeMock
-        commitSucceeds = { it != "ready" }
+        blockRecord()
         assertRefusedAndNothingChanged()
 
-        commitSucceeds = { true }
+        unblockRecord()
         assertSignedBy(ecKeysBeforeMock.public, issueUser())
     }
 
-    @Test
-    fun `a marker that says something else is an error`() = runBlocking {
-        for (marked in listOf(mapOf("state" to "other"), mapOf("state" to "ready"))) {
-            marker.edit().clear().apply { marked.forEach { (name, value) -> putString(name, value) } }.commit()
-            assertRefusedAndNothingChanged()
+    // --- a damaged record ---------------------------------------------
+
+    /** Files under the name of the record that are not a complete record. */
+    private val damagedFiles: Map<String, String> = ready(ecKeysBeforeMock.public).let { whole ->
+        mapOf(
+            "empty" to "",
+            "no state" to "\n",
+            "no state before the key" to whole.removePrefix("ready"),
+            "an unknown state" to "other\n",
+            "an unknown state with a key" to whole.replace("ready", "other"),
+            "ready without a key" to "ready\n",
+            "ready with an empty key" to "ready \n",
+            "ready with no Base64" to "ready ***\n",
+            "making, cut short" to "maki",
+            "making, without its end" to "making",
+            "removing, without its end" to "removing",
+            "ready, cut short in the state" to whole.take(3),
+            "ready, cut short in the key" to whole.take(whole.length / 2),
+            "ready, without its end" to whole.dropLast(1),
+            "more after the record" to whole + "making\n"
+        )
+    }
+
+    /** Puts each damaged file under the name of the record in turn, with and without a key, and runs [check]. */
+    private suspend fun withEachDamagedRecord(check: suspend (name: String) -> Unit) {
+        for ((name, content) in damagedFiles) {
+            for (key in listOf(null, ecKeysBeforeMock)) {
+                entries.remove("xkey_ssh_ca")
+                key?.let { entries["xkey_ssh_ca"] = it }
+                record.writeText(content)
+                try {
+                    check(name)
+                } catch (e: AssertionError) {
+                    throw AssertionError("a record that is damaged ($name), with key: ${key != null}", e)
+                }
+            }
         }
     }
 
-    /** Asserts that an issuance after a process that ended while it made the key makes a new one. */
-    private suspend fun assertMadeAgain() {
-        marker.edit().putString("state", "making").commit()
+    @Test
+    fun `a damaged record is an error, and nothing is made, adopted or deleted`() = runBlocking {
+        withEachDamagedRecord { assertRefusedAndNothingChanged() }
+    }
+
+    @Test
+    fun `a record that cannot be opened is an error, not a missing one`() = runBlocking {
+        for (key in listOf(null, ecKeysBeforeMock)) {
+            key?.let { entries["xkey_ssh_ca"] = it }
+            // A link to itself cannot be opened by any user, and File.exists() says there is none.
+            Files.createSymbolicLink(record.toPath(), record.toPath().fileName)
+            assertFalse(record.exists())
+            assertRefusedAndNothingChanged()
+            Files.delete(record.toPath())
+
+            assertTrue(record.mkdir())
+            assertRefusedAndNothingChanged()
+            assertTrue(record.delete())
+        }
+    }
+
+    @Test
+    fun `a reset removes a damaged record too, and the next issuance makes a key`() = runBlocking {
+        withEachDamagedRecord {
+            reset()
+            assertNull(recorded())
+            assertFalse(entries.containsKey("xkey_ssh_ca"))
+        }
+        Files.createSymbolicLink(record.toPath(), record.toPath().fileName)
+        reset()
+        assertNull(recorded())
+
+        val issued = issueUser()
+        assertSignedBy(entries.getValue("xkey_ssh_ca").public, issued)
+    }
+
+    @Test
+    fun `an unfinished file of a process that ended is not a record`() = runBlocking {
+        unfinished.writeText(ready(ecKeysBeforeMock.public))
+        val issued = issueUser()
+        val own = entries.getValue("xkey_ssh_ca").public
+        assertSignedBy(own, issued)
+        assertEquals(1, specs.size)
+        assertFalse("the unfinished file is left", unfinished.exists())
+
+        // The old record stays the one that counts, and a reset takes both.
+        unfinished.writeText("rea")
+        assertSignedBy(own, issueHost())
+        assertEquals(ready(own), recorded())
+        reset()
+        assertFalse("the unfinished file is left", unfinished.exists())
+        assertNull(recorded())
+    }
+
+    // --- a generation that was cut off --------------------------------
+
+    /** Asserts that an issuance goes on by itself, with a new key, from the [state] a dead process left. */
+    private suspend fun assertMadeAgain(state: String = "making\n") {
+        record.writeText(state)
         val left = entries["xkey_ssh_ca"]
+        val before = specs.size
         beforeGenerate = { assertFalse("the entry is left", entries.containsKey("xkey_ssh_ca")) }
 
         val issued = issueUser()
@@ -466,10 +551,10 @@ class SSHCertificateClassTest {
         val made = entries.getValue("xkey_ssh_ca")
         assertNotSame(left, made)
         assertSignedBy(made.public, issued)
-        assertEquals(1, specs.size)
-        assertEquals("ready", markerState())
+        assertEquals(before + 1, specs.size)
+        assertEquals(ready(made.public), recorded())
         assertSignedBy(made.public, issueHost())
-        assertEquals(1, specs.size)
+        assertEquals(before + 1, specs.size)
     }
 
     @Test
@@ -491,36 +576,42 @@ class SSHCertificateClassTest {
     }
 
     @Test
-    fun `the marker says making while the key is made and names the key after it`() = runBlocking {
-        val during = mutableListOf<String?>()
-        beforeGenerate = { during += markerState() }
-
-        issueUser()
-
-        assertEquals(listOf<String?>("making"), during)
-        assertEquals("ready", markerState())
-        val own = entries.getValue("xkey_ssh_ca").public
-        assertEquals(Base64.getEncoder().encodeToString(own.encoded), marker.getString("public_key", null))
+    fun `a process that ended while it marked the key ready does not stop the next issuance`() = runBlocking {
+        entries["xkey_ssh_ca"] = ecKeysBeforeMock
+        unfinished.writeText(ready(ecKeysBeforeMock.public).dropLast(9))
+        assertMadeAgain()
     }
 
     @Test
-    fun `a marker that cannot be stored stops before the key is made`() = runBlocking {
-        commitSucceeds = { it != "making" }
+    fun `the record says making while the key is made and names the key after it`() = runBlocking {
+        val during = mutableListOf<String?>()
+        beforeGenerate = { during += recorded() }
+
+        issueUser()
+
+        assertEquals(listOf<String?>("making\n"), during)
+        assertEquals(ready(entries.getValue("xkey_ssh_ca").public), recorded())
+    }
+
+    @Test
+    fun `a record that cannot be stored stops before the key is made`() = runBlocking {
+        blockRecord()
         assertRefusedAndNothingChanged()
         assertTrue(specs.isEmpty())
 
-        commitSucceeds = { true }
+        unblockRecord()
         assertSignedBy(issueUser().let { entries.getValue("xkey_ssh_ca").public }, issueHost())
     }
 
     @Test
     fun `a key that cannot be marked ready is removed and made again`() = runBlocking {
-        commitSucceeds = { it != "ready" }
+        beforeGenerate = { blockRecord() }
         assertNotNull(runCatching { issueUser() }.exceptionOrNull())
         assertFalse(entries.containsKey("xkey_ssh_ca"))
-        assertNull(markerState())
+        assertNull(recorded())
 
-        commitSucceeds = { true }
+        beforeGenerate = {}
+        unblockRecord()
         val issued = issueUser()
         assertEquals(2, specs.size)
         assertSignedBy(entries.getValue("xkey_ssh_ca").public, issued)
@@ -537,7 +628,7 @@ class SSHCertificateClassTest {
         // A coroutine can hand on a copy of the exception, with the thrown one as its cause.
         val suppressed = generateSequence(failure) { it.cause }.flatMap { it.suppressed.asSequence() }
         assertTrue(suppressed.any { it is KeyStoreException })
-        assertEquals("making", markerState())
+        assertEquals("making\n", recorded())
         assertTrue("the entry must go first", runCatching { issueUser() }.exceptionOrNull() is KeyStoreException)
         assertEquals(1, specs.size)
 
@@ -555,7 +646,7 @@ class SSHCertificateClassTest {
         }
         assertTrue(runCatching { issueUser() }.exceptionOrNull() is ProviderException)
         assertFalse(entries.containsKey("xkey_ssh_ca"))
-        assertNull(markerState())
+        assertNull(recorded())
 
         beforeGenerate = {}
         val issued = issueUser()
@@ -571,7 +662,7 @@ class SSHCertificateClassTest {
         assertTrue("$failure", failure is E)
         assertEquals(strongBoxAttempts.toList(), specs.map { it.isStrongBoxBacked })
         assertEquals(setOf(AndroidCA.INTERMEDIATE_CA_ALIAS), entries.keys.toSet())
-        assertNull(markerState())
+        assertNull(recorded())
         verify(exactly = 0) { keyStore.deleteEntry(neq("xkey_ssh_ca")) }
         return failure as E
     }
@@ -634,7 +725,7 @@ class SSHCertificateClassTest {
     }
 
     @Test
-    fun `a key from before the marker that is not reported in hardware is refused and kept`() = runBlocking {
+    fun `a key from before the record that is not reported in hardware is refused and kept`() = runBlocking {
         entries["xkey_ssh_ca"] = ecKeysBeforeMock
         for (level in refusedLevels) {
             reportedLevel = level
@@ -715,14 +806,14 @@ class SSHCertificateClassTest {
     private suspend fun reset() = AndroidCA(context) { keyStore }.reset()
 
     @Test
-    fun `a reset removes the key and its marker, and the next issuance makes a new key`() = runBlocking {
+    fun `a reset removes the key and its record, and the next issuance makes a new key`() = runBlocking {
         issueUser()
         val old = entries.getValue("xkey_ssh_ca")
 
         reset()
 
         assertFalse(entries.containsKey("xkey_ssh_ca"))
-        assertNull(markerState())
+        assertNull(recorded())
         val issued = issueUser()
         val made = entries.getValue("xkey_ssh_ca")
         assertNotSame(old, made)
@@ -738,7 +829,7 @@ class SSHCertificateClassTest {
         reset()
 
         assertFalse(entries.containsKey("xkey_ssh_ca"))
-        assertNull(markerState())
+        assertNull(recorded())
     }
 
     @Test
@@ -750,9 +841,85 @@ class SSHCertificateClassTest {
         val failure = runCatching { reset() }.exceptionOrNull()
 
         assertTrue("$failure", failure is KeyDeletionException)
-        assertEquals("ready", markerState())
+        assertEquals(ready(own), recorded())
         assertSignedBy(own, issueUser())
         assertEquals(1, specs.size)
+    }
+
+    @Test
+    fun `a reset that cannot delete a key from before the record fails, and the key still signs`() = runBlocking {
+        entries["xkey_ssh_ca"] = ecKeysBeforeMock
+        every { keyStore.deleteEntry("xkey_ssh_ca") } throws KeyStoreException("entry is busy")
+
+        assertTrue(runCatching { reset() }.exceptionOrNull() is KeyDeletionException)
+
+        assertNull(recorded())
+        assertSignedBy(ecKeysBeforeMock.public, issueUser())
+        assertTrue(specs.isEmpty())
+    }
+
+    @Test
+    fun `a reset that was cut off goes on with the next issuance or the next reset`() = runBlocking {
+        issueUser()
+        val old = entries.getValue("xkey_ssh_ca")
+        val during = mutableListOf<String?>()
+        every { keyStore.deleteEntry("xkey_ssh_ca") } answers {
+            during += recorded()
+            remove("xkey_ssh_ca")
+            during += recorded()
+        }
+        reset()
+        // What a process that dies before the deletion, or after it, leaves in the record.
+        assertEquals(listOf<String?>("removing\n", "removing\n"), during)
+
+        // The last one died while it cleared the record, which goes before the unfinished file.
+        val leftBehind = listOf("before the deletion", "after the deletion", "before the record is cleared")
+        for (stop in leftBehind) {
+            fun leave() {
+                entries.remove("xkey_ssh_ca")
+                if (stop == "before the deletion") entries["xkey_ssh_ca"] = old
+                if (stop == "before the record is cleared") unfinished.writeText("removing\n")
+                record.writeText("removing\n")
+            }
+            leave()
+            assertMadeAgain("removing\n")
+
+            leave()
+            reset()
+            assertFalse("$stop: the key is left", entries.containsKey("xkey_ssh_ca"))
+            assertNull(stop, recorded())
+            assertFalse("$stop: an unfinished file is left", unfinished.exists())
+        }
+    }
+
+    @Test
+    fun `a removal that cannot be finished stops the issuance and is tried again`() = runBlocking {
+        entries["xkey_ssh_ca"] = ecKeysBeforeMock
+        record.writeText("removing\n")
+        every { keyStore.deleteEntry("xkey_ssh_ca") } throws KeyStoreException("entry is busy")
+
+        assertTrue(runCatching { issueUser() }.exceptionOrNull() is KeyStoreException)
+        assertEquals("removing\n", recorded())
+        assertTrue(specs.isEmpty())
+
+        every { keyStore.deleteEntry("xkey_ssh_ca") } answers { remove("xkey_ssh_ca") }
+        assertMadeAgain("removing\n")
+    }
+
+    @Test
+    fun `a reset whose SSH part fails leaves the X509 authority as it is and can be run again`() = runBlocking {
+        issueUser()
+        entries[AndroidCA.ROOT_CA_ALIAS] = ecKeysBeforeMock
+        preferences("xkey_ca").edit().putString("root_ca_cert_der", "the app's certificate").commit()
+        val held = appState()
+        every { keyStore.deleteEntry("xkey_ssh_ca") } throws KeyStoreException("entry is busy")
+
+        assertTrue(runCatching { reset() }.exceptionOrNull() is KeyDeletionException)
+        assertEquals(held, appState())
+
+        every { keyStore.deleteEntry("xkey_ssh_ca") } answers { remove("xkey_ssh_ca") }
+        reset()
+        assertEquals(listOf(listOf(null, null, null), null, emptyMap<String, Any?>()), appState())
     }
 
     @Test
@@ -775,7 +942,7 @@ class SSHCertificateClassTest {
         issuing.await()
         resetting.await()
         assertFalse(entries.containsKey("xkey_ssh_ca"))
-        assertNull(markerState())
+        assertNull(recorded())
     }
 
     @Test
@@ -821,7 +988,7 @@ class SSHCertificateClassTest {
     /** What the app holds under its own names: the keys, the record and the certificates. */
     private fun appState(): List<Any?> = listOf(
         listOf(AndroidCA.ROOT_CA_ALIAS, AndroidCA.INTERMEDIATE_CA_ALIAS, "xkey_ssh_ca").map { entries[it] },
-        marker.all.toMap(),
+        recorded(),
         preferences("xkey_ca").all.toMap()
     )
 
@@ -887,7 +1054,7 @@ class SSHCertificateClassTest {
         assertEquals("the reset changed what the app holds", held, appState())
         assertTrue("a key is left", entries.keys.none { it.startsWith("other_") })
         assertTrue("a certificate is left", preferences("other_ca").all.isEmpty())
-        assertTrue("the record is left", preferences("other_ssh_record").all.isEmpty())
+        assertEquals("a file is left", listOf("xkey_ssh_ca"), context.noBackupFilesDir.list().orEmpty().toList())
         val names = listOf(AndroidCA.ROOT_CA_ALIAS, AndroidCA.INTERMEDIATE_CA_ALIAS, "xkey_ssh_ca")
         verify(exactly = 0) { keyStore.deleteEntry(match { it in names }) }
     }

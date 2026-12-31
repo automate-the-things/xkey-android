@@ -571,23 +571,27 @@ class AndroidCA internal constructor(
     }
 
     /**
-     * Delete all CA keys and certificates, and the key that signs SSH
-     * certificates with its marker ([SSHCertificateAuthority.removeSigningKey]).
+     * Delete the key that signs SSH certificates with its record
+     * ([SSHCertificateAuthority.removeSigningKey]), and then the CA keys and
+     * certificates.
      *
-     * @throws com.automatethethings.xkey.crypto.KeyDeletionException if a CA
-     *   key could not be deleted: its private key may still be on the device,
-     *   so the reset is never reported complete. The stored certificates are
-     *   cleared only once all three keys are gone.
+     * The SSH part goes first: when it fails, the keys and the certificates of
+     * this authority are as they were.
+     *
+     * @throws com.automatethethings.xkey.crypto.KeyDeletionException if a key
+     *   could not be deleted: its private key may still be on the device, so
+     *   the reset is never reported complete, and it can be run again. The
+     *   stored certificates are cleared only once all three keys are gone.
      */
     suspend fun reset(): Unit = withContext(Dispatchers.Default) {
         try {
+            SSHCertificateAuthority.removeSigningKey(context, keyStore, sshAlias, sshRecordName)
             if (keyStore.containsAlias(rootAlias)) {
                 keyStore.deleteEntry(rootAlias)
             }
             if (keyStore.containsAlias(intermediateAlias)) {
                 keyStore.deleteEntry(intermediateAlias)
             }
-            SSHCertificateAuthority.removeSigningKey(context, keyStore, sshAlias, sshRecordName)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
