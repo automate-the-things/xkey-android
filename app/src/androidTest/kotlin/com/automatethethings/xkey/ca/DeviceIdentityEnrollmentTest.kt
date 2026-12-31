@@ -50,6 +50,7 @@ import java.security.cert.X509Certificate
 import java.security.spec.ECGenParameterSpec
 import java.security.spec.X509EncodedKeySpec
 import java.util.Date
+import java.util.UUID
 
 /**
  * The enrollment state machine behind [DeviceIdentity]: which Keystore aliases
@@ -57,15 +58,21 @@ import java.util.Date
  * and how generations advance. [DeviceIdentityTest] covers what a request and
  * a stored credential carry; this class covers the state between them.
  *
- * Every case starts and ends with [DeviceIdentity.reset], which removes every
- * identity alias and preference; the one alias outside the identity prefix a
- * case creates is deleted in [tearDown].
+ * The identity is one of the test's own: every alias and the preference file
+ * carry an id made for this run. Every case starts and ends with
+ * [DeviceIdentity.reset], which removes every key and preference under those
+ * names and nothing the app holds; the one alias outside the identity prefix
+ * a case creates carries the same id and is deleted in [tearDown].
  */
 @RunWith(AndroidJUnit4::class)
 class DeviceIdentityEnrollmentTest {
 
     private val context: Context = ApplicationProvider.getApplicationContext()
     private val keyStore: KeyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
+    private val runId = UUID.randomUUID().toString()
+    private val prefsName = "enrollment_test_$runId"
+    private val aliasPrefix = "${prefsName}_"
+    private val unrelatedAlias = "enrollment_unrelated_test_$runId"
     private lateinit var identity: DeviceIdentity
 
     @Before
@@ -73,14 +80,15 @@ class DeviceIdentityEnrollmentTest {
         if (Security.getProvider(BouncyCastleProvider.PROVIDER_NAME) == null) {
             Security.addProvider(BouncyCastleProvider())
         }
-        identity = DeviceIdentity(context)
+        identity = DeviceIdentity(context, aliasPrefix, prefsName)
         identity.reset()
     }
 
     @After
     fun tearDown() {
         identity.reset()
-        if (keyStore.containsAlias(UNRELATED_ALIAS)) keyStore.deleteEntry(UNRELATED_ALIAS)
+        context.deleteSharedPreferences(prefsName)
+        if (keyStore.containsAlias(unrelatedAlias)) keyStore.deleteEntry(unrelatedAlias)
     }
 
     // -----------------------------------------------------------------
@@ -304,7 +312,7 @@ class DeviceIdentityEnrollmentTest {
         assertTrue("no identity key survives", identityAliases().isEmpty())
         assertTrue(
             "no identity preference survives",
-            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).all.isEmpty()
+            context.getSharedPreferences(prefsName, Context.MODE_PRIVATE).all.isEmpty()
         )
         assertNull(identity.activeAlias())
         assertNull(identity.credential())
@@ -319,7 +327,7 @@ class DeviceIdentityEnrollmentTest {
     fun reset_leavesKeysOutsideTheIdentityPrefix() {
         KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, ANDROID_KEYSTORE).run {
             initialize(
-                KeyGenParameterSpec.Builder(UNRELATED_ALIAS, KeyProperties.PURPOSE_SIGN)
+                KeyGenParameterSpec.Builder(unrelatedAlias, KeyProperties.PURPOSE_SIGN)
                     .setAlgorithmParameterSpec(ECGenParameterSpec("secp256r1"))
                     .setDigests(KeyProperties.DIGEST_SHA256)
                     .build()
@@ -330,7 +338,7 @@ class DeviceIdentityEnrollmentTest {
 
         identity.reset()
 
-        assertTrue("reset touches only identity keys", keyStore.containsAlias(UNRELATED_ALIAS))
+        assertTrue("reset touches only identity keys", keyStore.containsAlias(unrelatedAlias))
     }
 
     // -----------------------------------------------------------------
@@ -364,10 +372,10 @@ class DeviceIdentityEnrollmentTest {
     }
 
     private fun identityAliases(): List<String> =
-        keyStore.aliases().toList().filter { it.startsWith(DeviceIdentity.ALIAS_PREFIX) }
+        keyStore.aliases().toList().filter { it.startsWith(aliasPrefix) }
 
     private fun generationOf(alias: String): Int =
-        alias.removePrefix(DeviceIdentity.ALIAS_PREFIX).toInt()
+        alias.removePrefix(aliasPrefix).toInt()
 
     private fun hex(bytes: ByteArray): String = bytes.joinToString("") { "%02x".format(it) }
 
@@ -428,9 +436,7 @@ class DeviceIdentityEnrollmentTest {
 
     private companion object {
         const val ANDROID_KEYSTORE = "AndroidKeyStore"
-        const val PREFS_NAME = "xkey_device_identity"
         const val KEY_DESCRIPTION_OID = "1.3.6.1.4.1.11129.2.1.17"
-        const val UNRELATED_ALIAS = "cv343_unrelated_test_key"
         const val SIG_ALG = "SHA256withECDSA"
         const val ONE_DAY = 24L * 60 * 60 * 1000
     }
