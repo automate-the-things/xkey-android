@@ -67,6 +67,8 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -909,5 +911,89 @@ class PairedDeviceGrantCleanupTest {
         assertFalse(wrote)
         assertTrue(grantsOf(PEER_C).isEmpty())
         assertTrue(prefs.getStringSet("grant_writes", null).isNullOrEmpty())
+    }
+
+    // --- an approval and its undo name the record they are about. ---
+
+    /** The one write of an approval answers with the generation of the record it wrote. */
+    @Test
+    fun anApprovalAnswersWithThePairingItWrote() {
+        val first = repo.approveDevice(PEER_C, "desktop-c", null, repo.removalCount(PEER_C))
+        assertNotNull(first)
+        assertEquals(first, repo.pairingGeneration(PEER_C))
+
+        repo.removeDevice(PEER_C)
+        val second = repo.approveDevice(PEER_C, "desktop-c", null, repo.removalCount(PEER_C))
+        assertNotEquals(first, second)
+        assertEquals(second, repo.pairingGeneration(PEER_C))
+        // A key approved again while it is paired keeps its pairing.
+        assertEquals(second, repo.approveDevice(PEER_C, "desktop-c", null, repo.removalCount(PEER_C)))
+    }
+
+    /**
+     * The key was unpaired since the session read the count: nothing is
+     * written, whichever way it was removed, through whichever repository
+     * instance, and whether or not it was paired.
+     */
+    @Test
+    fun anApprovalOfAKeyRemovedSinceWritesNothing() {
+        val other = PairedDeviceRepository(prefs)
+        val removals = mapOf<String, (String) -> Unit>(
+            "removed" to { other.removeDevice(it) },
+            "removed by its pairing" to { other.removeDevice(it, other.pairingGeneration(it) ?: 0L) },
+            "evicted by another key" to {
+                other.addDevice(it, "desktop-c", "00:00:5E:00:53:0C")
+                other.addDevice("d".repeat(64), "desktop-d", "00:00:5E:00:53:0C")
+            },
+            "cleared" to {
+                other.addDevice(it, "desktop-c")
+                other.clear()
+            }
+        )
+        for ((how, remove) in removals) {
+            val seen = repo.removalCount(PEER_C)
+            remove(PEER_C)
+
+            assertNull(how, repo.approveDevice(PEER_C, "desktop-c", ADDRESS_A, seen))
+            assertFalse(how, repo.isDeviceKnown(PEER_C))
+        }
+        assertNotNull(repo.approveDevice(PEER_C, "desktop-c", null, repo.removalCount(PEER_C)))
+    }
+
+    /** Another desktop's removal, or a removal that was not carried out, refuses nobody. */
+    @Test
+    fun anApprovalIsNotRefusedForARemovalThatWasNotOne() {
+        val pairing = repo.pairingGeneration(PEER_A)!!
+        val seen = repo.removalCount(PEER_A)
+        repo.removeDevice(PEER_B)
+        assertFalse(repo.removeDevice(PEER_A, pairing + 1))
+
+        assertEquals(pairing, repo.approveDevice(PEER_A, "desktop-a", ADDRESS_A, seen))
+    }
+
+    /**
+     * The store cannot be read for a moment while an earlier pairing is
+     * undone: that says nothing about the pairing there now, which stays
+     * with its grants.
+     */
+    @Test
+    fun undoingAnEarlierPairingWithTheStoreUnreadableKeepsTheLaterOne() {
+        val earlier = repo.pairingGeneration(PEER_A)!!
+        repo.removeDevice(PEER_A)
+        repo.addDevice(PEER_A, "desktop-a", ADDRESS_A)
+        table += KeySharingPolicy("k-9", PEER_A)
+        var failing = 1
+        val flaky = object : SharedPreferences by prefs {
+            override fun getString(key: String, defValue: String?): String? {
+                if (failing-- > 0) throw SecurityException("the key store is busy")
+                return prefs.getString(key, defValue)
+            }
+        }
+
+        val undone = runCatching { PairedDeviceRepository(flaky).removeDevice(PEER_A, earlier) }
+
+        assertNotEquals(true, undone.getOrNull())
+        assertTrue("the later pairing stays", repo.isDeviceKnown(PEER_A))
+        assertEquals(listOf("k-9"), grantsOf(PEER_A).map { it.keyId })
     }
 }

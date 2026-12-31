@@ -348,8 +348,36 @@ class PairedDeviceRepository internal constructor(private val prefs: SharedPrefe
     }
 
     fun addDevice(publicKeyHex: String, deviceName: String, bleAddress: String? = null) {
+        writeDevice(publicKeyHex, deviceName, bleAddress, removals = null)
+    }
+
+    /**
+     * How often [publicKeyHex] has been removed in this process. A session
+     * reads it when it learns its peer's key, before it looks the peer up,
+     * and hands it to [approveDevice].
+     */
+    fun removalCount(publicKeyHex: String): Long = synchronized(storeLock) { removalsOf(publicKeyHex) }
+
+    /**
+     * Writes the pairing the user approved, as [addDevice] does, unless the
+     * key was removed since the session read [removals] from [removalCount]:
+     * the check and the write are one step under the store's lock. So a
+     * removal before the write refuses it and one after it takes the record
+     * out itself; a removal listener that hears of either late has nothing
+     * to undo.
+     *
+     * @return the pairing generation of the record this wrote, which
+     *   [removeDevice] takes to undo it, or null when nothing was written
+     */
+    fun approveDevice(publicKeyHex: String, deviceName: String, bleAddress: String?, removals: Long): Long? =
+        writeDevice(publicKeyHex, deviceName, bleAddress, removals)
+
+    /** The write of [addDevice], and with [removals] that of [approveDevice]. */
+    private fun writeDevice(publicKeyHex: String, deviceName: String, bleAddress: String?, removals: Long?): Long? {
         var stillPending = false
+        var pairing: Long? = null
         val evicted = synchronized(storeLock) {
+            if (removals != null && removalsOf(publicKeyHex) != removals) return null
             val devices = storedDevices().toMutableList()
             // Remove stale entries for this device: the same key, or the same BLE radio
             // re-pairing under a new Noise static key. The device name is no identity: two
@@ -368,7 +396,8 @@ class PairedDeviceRepository internal constructor(private val prefs: SharedPrefe
                 bleAddress = bleAddress
             ))
             val evictedKeys = evicted.map { it.publicKeyHex }.filter { it != publicKeyHex }
-            saveDevices(devices, revoke = evictedKeys)
+            pairing = saveDevices(devices, revoke = evictedKeys)[publicKeyHex]
+            countRemovals(evictedKeys)
             stillPending = publicKeyHex in readPending()
             evictedKeys
         }
@@ -381,6 +410,7 @@ class PairedDeviceRepository internal constructor(private val prefs: SharedPrefe
         // it now, not only at the next start. Until it commits, the request
         // handler refuses SELECTED_PEERS for this key.
         if (stillPending) notifyRevocationPending(publicKeyHex)
+        return pairing
     }
 
     fun updateDeviceBleAddress(publicKeyHex: String, bleAddress: String) = synchronized(storeLock) {
@@ -408,21 +438,26 @@ class PairedDeviceRepository internal constructor(private val prefs: SharedPrefe
      * [pairingGeneration]. When the key is now paired under another one,
      * nothing is removed, no listener is told and the answer is false: what
      * ended the earlier pairing says nothing about the later one. Otherwise
-     * true, also when the key is not paired.
+     * true, also when the key is not paired. A store that cannot be read
+     * throws and removes nothing.
      */
-    fun removeDevice(publicKeyHex: String, pairing: Long): Boolean = removeUnless(publicKeyHex) {
-        val current = currentPairing(publicKeyHex)
+    fun removeDevice(publicKeyHex: String, pairing: Long): Boolean = removeUnless(publicKeyHex) { devices ->
+        val current = pairingIn(devices, publicKeyHex)
         current != null && current != pairing
     }
 
-    /** The removal of [removeDevice], unless [keep], asked under [storeLock], answers true. */
-    private fun removeUnless(publicKeyHex: String, keep: () -> Boolean): Boolean {
+    /**
+     * The removal of [removeDevice], unless [keep] answers true. It is asked
+     * under [storeLock] about the devices the removal itself works on.
+     */
+    private fun removeUnless(publicKeyHex: String, keep: (List<PairedDeviceData>) -> Boolean): Boolean {
         synchronized(storeLock) {
-            if (keep()) return false
             val devices = storedDevices().toMutableList()
+            if (keep(devices)) return false
             val deviceToRemove = devices.find { it.publicKeyHex == publicKeyHex }
             devices.removeAll { it.publicKeyHex == publicKeyHex }
             saveDevices(devices, revoke = listOf(publicKeyHex))
+            countRemovals(listOf(publicKeyHex))
 
             // Log device unpairing
             if (deviceToRemove != null) {
@@ -474,6 +509,7 @@ class PairedDeviceRepository internal constructor(private val prefs: SharedPrefe
                 .recordRevocations(removed)
                 .apply()
             storeChangeCount.value++
+            countRemovals(removed)
             removed
         }
         notifyRemoved(removed)
@@ -847,8 +883,11 @@ class PairedDeviceRepository internal constructor(private val prefs: SharedPrefe
     }
 
     /** Call under [storeLock]. */
-    private fun currentPairing(publicKeyHex: String): Long? {
-        if (getAllDevices().none { it.publicKeyHex == publicKeyHex }) return null
+    private fun currentPairing(publicKeyHex: String): Long? = pairingIn(getAllDevices(), publicKeyHex)
+
+    /** The pairing generation of [publicKeyHex] among the stored [devices]. Call under [storeLock]. */
+    private fun pairingIn(devices: List<PairedDeviceData>, publicKeyHex: String): Long? {
+        if (devices.none { it.publicKeyHex == publicKeyHex }) return null
         return readPairings()[publicKeyHex] ?: 0L
     }
 
@@ -895,8 +934,13 @@ class PairedDeviceRepository internal constructor(private val prefs: SharedPrefe
      * Call under [storeLock]. Writes the device list and, in the same edit,
      * the pairing generations: a key that was not paired gets a new one, a
      * key that stays paired keeps its own, a key that left loses it.
+     *
+     * @return the pairing generations it wrote
      */
-    private fun saveDevices(devices: List<PairedDeviceData>, revoke: Collection<String> = emptyList()) {
+    private fun saveDevices(
+        devices: List<PairedDeviceData>,
+        revoke: Collection<String> = emptyList()
+    ): Map<String, Long> {
         val wasPaired = storedDevices().map { it.publicKeyHex }.toSet()
         val before = readPairings()
         var counter = prefs.getLong(KEY_PAIRING_GENERATION, 0L)
@@ -913,6 +957,7 @@ class PairedDeviceRepository internal constructor(private val prefs: SharedPrefe
             .recordRevocations(revoke)
             .apply()
         storeChangeCount.value++
+        return pairings
     }
 
     private fun encodeDevices(devices: List<PairedDeviceData>): String =
@@ -980,6 +1025,17 @@ class PairedDeviceRepository internal constructor(private val prefs: SharedPrefe
          * that holds its session each build their own repository.
          */
         private val removalListeners = CopyOnWriteArraySet<PairedDeviceRemovalListener>()
+
+        /** How often each key was removed, paired or not; see [approveDevice]. Guarded by [storeLock]. */
+        private val removalCounts = HashMap<String, Long>()
+
+        /** Call under [storeLock]. */
+        private fun removalsOf(publicKeyHex: String): Long = removalCounts[publicKeyHex.lowercase()] ?: 0L
+
+        /** Call under [storeLock]. */
+        private fun countRemovals(publicKeysHex: Collection<String>) {
+            for (key in publicKeysHex) removalCounts[key.lowercase()] = removalsOf(key) + 1
+        }
 
         fun addRemovalListener(listener: PairedDeviceRemovalListener) {
             removalListeners.add(listener)
