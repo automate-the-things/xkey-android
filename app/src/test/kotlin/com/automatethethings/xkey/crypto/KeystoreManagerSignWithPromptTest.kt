@@ -23,7 +23,8 @@ import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkStatic
-import com.automatethethings.xkey.testing.releaseMocks
+import com.automatethethings.xkey.testing.ReleaseMocks
+import java.security.KeyPair
 import java.security.KeyPairGenerator
 import java.security.KeyStore
 import java.security.PrivateKey
@@ -36,7 +37,9 @@ import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
 
 /**
@@ -47,16 +50,50 @@ import org.junit.Test
  */
 class KeystoreManagerSignWithPromptTest {
 
+    @get:Rule
+    val releaseMocks = ReleaseMocks()
+
     private val keyStore = mockk<KeyStore>(relaxed = true)
     private val biometricHelper = mockk<BiometricHelper>(relaxed = true)
-    private val silent = mockk<Signature>(relaxed = true)
-    private val prompted = mockk<Signature>(relaxed = true)
-    private val verifier = mockk<Signature>(relaxed = true)
-    private val promptSignature = byteArrayOf(1, 2, 3)
-    private val approved = KeyPairGenerator.getInstance("EC").apply { initialize(ECGenParameterSpec("secp256r1")) }
-        .generateKeyPair().public.encoded
+    private val approvedPair = newPair()
+    private val approved = approvedPair.public.encoded
     private val data = ByteArray(32) { 7 }
     private lateinit var manager: KeystoreManager
+
+    /** Taken before [Signature.getInstance] is replaced: checks what the manager returned. */
+    private val checker = Signature.getInstance(JCA)
+
+    /** Whether a prompt has run. */
+    private var authenticated = false
+
+    /** What Keystore does at each step of a handle, before the provider's own work. */
+    private var atInitSign: () -> Unit = {}
+    private var atSign: () -> Unit = {}
+
+    /** Every signature a handle made, in order. */
+    private val made = mutableListOf<ByteArray>()
+
+    /** The provider's own handle [real], behind the refusals Keystore adds to it. */
+    private inner class KeystoreHandle(private val real: Signature) : Signature(JCA) {
+        override fun engineInitVerify(publicKey: PublicKey) = real.initVerify(publicKey)
+        override fun engineInitSign(privateKey: PrivateKey) {
+            atInitSign()
+            real.initSign(privateKey)
+        }
+        override fun engineUpdate(b: Byte) = real.update(b)
+        override fun engineUpdate(b: ByteArray, off: Int, len: Int) = real.update(b, off, len)
+        override fun engineSign(): ByteArray {
+            atSign()
+            return real.sign().also { made += it }
+        }
+        override fun engineVerify(sigBytes: ByteArray): Boolean = real.verify(sigBytes)
+
+        @Deprecated("Deprecated in Java")
+        override fun engineSetParameter(param: String, value: Any) = throw UnsupportedOperationException()
+
+        @Deprecated("Deprecated in Java")
+        override fun engineGetParameter(param: String): Any = throw UnsupportedOperationException()
+    }
 
     @Before
     fun setUp() {
@@ -69,14 +106,20 @@ class KeystoreManagerSignWithPromptTest {
         every { Log.e(any(), any<String>(), any()) } returns 0
 
         every { keyStore.containsAlias(ALIAS) } returns true
-        every { keyStore.getKey(ALIAS, null) } returns mockk<PrivateKey>()
+        every { keyStore.getKey(ALIAS, null) } returns approvedPair.private
         every { keyStore.getCertificate(ALIAS) } returns certificateOf(approved)
         mockkStatic(KeyStore::class)
         every { KeyStore.getInstance("AndroidKeyStore") } returns keyStore
 
         mockkStatic(Signature::class)
-        every { prompted.sign() } returns promptSignature
-        every { verifier.verify(any<ByteArray>()) } returns true
+        every { Signature.getInstance(any<String>()) } answers { KeystoreHandle(callOriginal()) }
+
+        coEvery { biometricHelper.authenticateWithoutCrypto(any(), any(), any(), any(), any()) } answers {
+            authenticated = true
+        }
+        coEvery { biometricHelper.authenticate(any(), any(), any(), any(), any()) } answers {
+            authenticated = true
+        }
 
         manager = KeystoreManager(mockk<Context>(relaxed = true), sdkInt = 34)
     }
@@ -84,26 +127,19 @@ class KeystoreManagerSignWithPromptTest {
     @After
     fun tearDown() {
         PqcSoftwareKeyStore.clearSharedForTest()
-        releaseMocks()
     }
 
     @Test
     fun `a time-window key whose window expired prompts once and signs`() = runBlocking {
         manager.keyInfoReader = { _, _ -> keyInfo(validity = 5) }
-        var authenticated = false
-        coEvery { biometricHelper.authenticateWithoutCrypto(any(), any(), any(), any(), any()) } answers {
-            authenticated = true
-        }
-        every { Signature.getInstance(any<String>()) } returnsMany listOf(silent, prompted, verifier)
-        for (signature in listOf(silent, prompted)) {
-            every { signature.initSign(any<PrivateKey>()) } answers {
-                if (!authenticated) throw mockk<UserNotAuthenticatedException>(relaxed = true) { every { cause } returns null }
-            }
+        atInitSign = {
+            if (!authenticated) throw mockk<UserNotAuthenticatedException>(relaxed = true) { every { cause } returns null }
         }
 
         val result = sign()
 
-        assertArrayEquals(promptSignature, result)
+        assertArrayEquals(made.single(), result)
+        assertSignedBy(approvedPair, result)
         coVerify(exactly = 1) { biometricHelper.authenticateWithoutCrypto(any(), any(), any(), any(), any()) }
         coVerify(exactly = 0) { biometricHelper.authenticate(any(), any(), any(), any(), any()) }
     }
@@ -111,11 +147,12 @@ class KeystoreManagerSignWithPromptTest {
     @Test
     fun `a per-operation key signs through a prompt bound to its signature`() = runBlocking {
         manager.keyInfoReader = { _, _ -> keyInfo(validity = 0) }
-        every { Signature.getInstance(any<String>()) } returnsMany listOf(prompted, verifier)
+        atSign = { check(authenticated) { "signed before the prompt that unlocks the handle" } }
 
         val result = sign()
 
-        assertArrayEquals(promptSignature, result)
+        assertArrayEquals(made.single(), result)
+        assertSignedBy(approvedPair, result)
         coVerify(exactly = 1) { biometricHelper.authenticate(any(), any(), any(), any(), any()) }
         coVerify(exactly = 0) { biometricHelper.authenticateWithoutCrypto(any(), any(), any(), any(), any()) }
     }
@@ -125,17 +162,20 @@ class KeystoreManagerSignWithPromptTest {
         // An unreadable KeyInfo: the key signs behind a prompt bound to a
         // handle read before it, which may name a replaced key by then.
         manager.keyInfoReader = { _, _ -> throw IllegalStateException("no KeyInfo") }
-        every { Signature.getInstance(any<String>()) } returnsMany listOf(silent, prompted, verifier)
-        every { silent.sign() } throws SignatureException(
+        val replacement = newPair()
+        every { keyStore.getKey(ALIAS, null) } returns replacement.private
+        val refusal = SignatureException(
             "Key user not authenticated",
             mockk<android.security.KeyStoreException>(relaxed = true) {
                 every { numericErrorCode } returns android.security.KeyStoreException.ERROR_USER_AUTHENTICATION_REQUIRED
                 every { cause } returns null
             }
         )
-        every { verifier.verify(any<ByteArray>()) } returns false
+        atSign = { if (!authenticated) throw refusal }
 
         assertThrows(ApprovedKeyChangedException::class.java) { runBlocking { sign() } }
+        // The prompt did sign, with the key that took the approved one's place.
+        assertSignedBy(replacement, made.single())
         coVerify(exactly = 1) { biometricHelper.authenticate(any(), any(), any(), any(), any()) }
     }
 
@@ -151,6 +191,16 @@ class KeystoreManagerSignWithPromptTest {
 
     private suspend fun sign(): ByteArray =
         manager.signApprovedWithPrompt(ALIAS, approved, data, JCA, biometricHelper, "Sign File", "Verify")
+
+    /** [signature] over [data] verifies under the public key of [pair]. */
+    private fun assertSignedBy(pair: KeyPair, signature: ByteArray) {
+        checker.initVerify(pair.public)
+        checker.update(data)
+        assertTrue("the signature is the key's own over the data", checker.verify(signature))
+    }
+
+    private fun newPair(): KeyPair =
+        KeyPairGenerator.getInstance("EC").apply { initialize(ECGenParameterSpec("secp256r1")) }.generateKeyPair()
 
     private fun keyInfo(validity: Int): KeyInfo = mockk {
         every { isUserAuthenticationRequired } returns true
