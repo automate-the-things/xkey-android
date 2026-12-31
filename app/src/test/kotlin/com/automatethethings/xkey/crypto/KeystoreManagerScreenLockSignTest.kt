@@ -19,6 +19,7 @@ import android.security.keystore.KeyInfo
 import android.security.keystore.KeyProperties
 import android.security.keystore.UserNotAuthenticatedException
 import android.util.Log
+import androidx.biometric.BiometricPrompt
 import com.automatethethings.xkey.testing.ReleaseMocks
 import io.mockk.coEvery
 import io.mockk.every
@@ -35,6 +36,7 @@ import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -64,22 +66,40 @@ class KeystoreManagerScreenLockSignTest {
     /** Taken before [Signature.getInstance] is replaced: checks what the manager returned. */
     private val checker = Signature.getInstance(JCA)
 
+    /** The signature inside each CryptoObject a prompt was given, in order. */
+    private val prompted = mutableListOf<Signature?>()
+
     /** What Keystore does at a handle's `initSign`, before the provider's own work. */
     private var atInitSign: () -> Unit = {}
 
-    /** Every signature a handle made, in order. */
-    private val made = mutableListOf<ByteArray>()
+    /** The same at `sign`: a per-use key signs only with the handle a prompt was given. */
+    private var atSign: (KeystoreHandle) -> Unit = { handle ->
+        check(handle.unlocked) { "signed with a handle no prompt has unlocked" }
+    }
 
-    /** The provider's own handle [real], behind the refusal Keystore adds to its `initSign`. */
+    /** A signature and the handle that made it. */
+    private class Made(val by: Signature, val signature: ByteArray)
+
+    /** Every signature a handle made, in order. */
+    private val made = mutableListOf<Made>()
+
+    /** The provider's own handle [real], behind the refusals Keystore adds to it. */
     private inner class KeystoreHandle(private val real: Signature) : Signature(JCA) {
+        /** Whether a prompt was given this handle since its last `initSign`. */
+        var unlocked = false
+
         override fun engineInitVerify(publicKey: PublicKey) = real.initVerify(publicKey)
         override fun engineInitSign(privateKey: PrivateKey) {
+            unlocked = false
             atInitSign()
             real.initSign(privateKey)
         }
         override fun engineUpdate(b: Byte) = real.update(b)
         override fun engineUpdate(b: ByteArray, off: Int, len: Int) = real.update(b, off, len)
-        override fun engineSign(): ByteArray = real.sign().also { made += it }
+        override fun engineSign(): ByteArray {
+            atSign(this)
+            return real.sign().also { made += Made(this, it) }
+        }
         override fun engineVerify(sigBytes: ByteArray): Boolean = real.verify(sigBytes)
 
         @Deprecated("Deprecated in Java")
@@ -112,6 +132,9 @@ class KeystoreManagerScreenLockSignTest {
 
         coEvery { biometricHelper.authenticate(any(), any(), any(), any(), any(), any()) } answers {
             prompts += CRYPTO to arg(5)
+            val bound = firstArg<BiometricPrompt.CryptoObject>().signature
+            prompted += bound
+            (bound as? KeystoreHandle)?.unlocked = true
         }
         coEvery { biometricHelper.authenticateWithoutCrypto(any(), any(), any(), any(), any()) } answers {
             prompts += WINDOW to arg(4)
@@ -229,16 +252,26 @@ class KeystoreManagerScreenLockSignTest {
         )
     }
 
-    /** [result] is the signature the last handle made, and the key's own over [data]. */
+    /**
+     * [result] is the signature the last handle made, and the key's own over
+     * [data]. After a prompt with a CryptoObject, that handle is the one inside it.
+     */
     private fun assertSigned(result: ByteArray) {
-        assertArrayEquals(made.last(), result)
+        assertArrayEquals(made.last().signature, result)
+        if (prompts.last().first == CRYPTO) {
+            assertSame("the prompt's own signature object signed", prompted.last(), made.last().by)
+        }
         checker.initVerify(pair.public)
         checker.update(data)
         assertTrue("the signature is the key's own over the data", checker.verify(result))
     }
 
-    /** Keystore refuses `initSign` until a prompt without a CryptoObject has run. */
+    /**
+     * Keystore refuses `initSign` until a prompt without a CryptoObject has
+     * run; inside the window that opens, any handle signs.
+     */
     private fun refuseUntilPrompted() {
+        atSign = {}
         atInitSign = {
             if (prompts.none { it.first == WINDOW }) {
                 throw mockk<UserNotAuthenticatedException>(relaxed = true) { every { cause } returns null }
