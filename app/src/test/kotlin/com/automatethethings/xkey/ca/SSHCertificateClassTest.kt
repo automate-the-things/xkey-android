@@ -34,6 +34,7 @@ import com.automatethethings.xkey.enterprise.EnterprisePolicyGate
 import com.automatethethings.xkey.enterprise.PolicyLockedException
 import com.automatethethings.xkey.enterprise.appliedPolicy
 import com.automatethethings.xkey.enterprise.enterprisePolicyFlow
+import com.automatethethings.xkey.password.VaultFiles
 import com.automatethethings.xkey.policy.PhonePolicy
 import com.automatethethings.xkey.testing.ReleaseMocks
 import io.mockk.Runs
@@ -73,6 +74,7 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.file.Files
 import java.security.Key
@@ -537,6 +539,186 @@ class SSHCertificateClassTest {
         reset()
         assertFalse("the unfinished file is left", unfinished.exists())
         assertNull(recorded())
+    }
+
+    // --- the record on the disk ---------------------------------------
+
+    /** The syncs of the record's directory, with what the record said then, and the signatures, in order. */
+    private val steps = CopyOnWriteArrayList<String>()
+
+    /** Whether the sync of the record's directory fails, by what the record says then. */
+    private var syncFails: (String?) -> Boolean = { false }
+
+    /** Notes [steps] from now on, and lets a sync fail as [syncFails] says. */
+    private fun watchDisk() {
+        mockkObject(VaultFiles)
+        every { VaultFiles.syncDirectory(context.noBackupFilesDir.toPath()) } answers {
+            steps += "synced: ${recorded()}"
+            if (syncFails(recorded())) throw IOException("no sync")
+            callOriginal()
+        }
+        mockkObject(SSHCertificateEncoder)
+        every { SSHCertificateEncoder.buildSignedCertificate(any(), any(), any()) } answers {
+            steps += "signed"
+            callOriginal()
+        }
+    }
+
+    /** Asserts that an issuance fails and that nothing is signed. */
+    private suspend fun assertNothingSigned() {
+        val failure = runCatching { issueUser() }.exceptionOrNull()
+        assertTrue("$failure", failure is Exception)
+        assertFalse("$steps", "signed" in steps)
+    }
+
+    @Test
+    fun `a key signs only after its ready record is in place and the directory is synced`() = runBlocking {
+        watchDisk()
+        issueUser()
+        val ready = ready(entries.getValue("xkey_ssh_ca").public)
+        assertEquals(listOf("synced: making\n", "synced: $ready", "signed"), steps.toList())
+
+        // The process that stored the record may have ended before its sync.
+        steps.clear()
+        issueHost()
+        assertEquals(listOf("synced: $ready", "signed"), steps.toList())
+    }
+
+    @Test
+    fun `a key from before the record signs only after its record is synced`() = runBlocking {
+        entries["xkey_ssh_ca"] = ecKeysBeforeMock
+        watchDisk()
+        issueUser()
+        assertEquals(listOf("synced: ${ready(ecKeysBeforeMock.public)}", "signed"), steps.toList())
+    }
+
+    @Test
+    fun `a new key whose ready record is not synced signs nothing and is made again`() = runBlocking {
+        watchDisk()
+        syncFails = { it.orEmpty().startsWith("ready") }
+        assertNothingSigned()
+        assertFalse(entries.containsKey("xkey_ssh_ca"))
+        assertNull(recorded())
+
+        syncFails = { false }
+        val issued = issueUser()
+        assertSignedBy(entries.getValue("xkey_ssh_ca").public, issued)
+        assertEquals(2, specs.size)
+    }
+
+    @Test
+    fun `a new key signs nothing as long as no record can be synced`() = runBlocking {
+        watchDisk()
+        beforeGenerate = { syncFails = { true } }
+        assertNothingSigned()
+        val left = entries.getValue("xkey_ssh_ca")
+        assertEquals("removing\n", recorded())
+
+        assertNothingSigned()
+        assertSame(left, entries["xkey_ssh_ca"])
+        assertEquals(1, specs.size)
+
+        syncFails = { false }
+        assertMadeAgain("removing\n")
+    }
+
+    @Test
+    fun `a key from before the record signs nothing until its record is synced, and is kept`() = runBlocking {
+        entries["xkey_ssh_ca"] = ecKeysBeforeMock
+        watchDisk()
+        syncFails = { true }
+        // The first one stores the record, and the second one finds it.
+        repeat(2) {
+            assertNothingSigned()
+            assertSame(ecKeysBeforeMock, entries["xkey_ssh_ca"])
+            assertEquals(ready(ecKeysBeforeMock.public), recorded())
+        }
+
+        syncFails = { false }
+        assertSignedBy(ecKeysBeforeMock.public, issueUser())
+        assertTrue(specs.isEmpty())
+    }
+
+    @Test
+    fun `no key is made before the record of its generation is synced`() = runBlocking {
+        watchDisk()
+        syncFails = { true }
+        assertNothingSigned()
+        assertTrue(specs.isEmpty())
+
+        syncFails = { false }
+        assertMadeAgain()
+    }
+
+    @Test
+    fun `a reset syncs the record before it deletes the key and after it removed the record`() = runBlocking {
+        issueUser()
+        watchDisk()
+        every { keyStore.deleteEntry("xkey_ssh_ca") } answers {
+            steps += "deleted"
+            remove("xkey_ssh_ca")
+        }
+        // Each step fails once, and the next reset goes on from there.
+        syncFails = { it == "removing\n" }
+        assertTrue(runCatching { reset() }.exceptionOrNull() is KeyDeletionException)
+        assertTrue("the key was deleted", entries.containsKey("xkey_ssh_ca"))
+        syncFails = { it == null }
+        assertTrue(runCatching { reset() }.exceptionOrNull() is KeyDeletionException)
+
+        steps.clear()
+        syncFails = { false }
+        reset()
+        assertEquals(listOf("synced: removing\n", "deleted", "synced: null"), steps.toList())
+        assertFalse(entries.containsKey("xkey_ssh_ca"))
+        assertNull(recorded())
+    }
+
+    // --- a link under a name of the record ----------------------------
+
+    @Test
+    fun `a link under the name of the record is an error, also when its target is missing`() = runBlocking {
+        val target = File(context.noBackupFilesDir, "target")
+        for (key in listOf(null, ecKeysBeforeMock)) {
+            key?.let { entries["xkey_ssh_ca"] = it }
+            for (content in listOf(null, ready(ecKeysBeforeMock.public))) {
+                content?.let { target.writeText(it) }
+                Files.createSymbolicLink(record.toPath(), target.toPath())
+                assertRefusedAndNothingChanged()
+                assertEquals(content, target.takeIf { it.exists() }?.readText())
+                Files.delete(record.toPath())
+                target.delete()
+            }
+        }
+    }
+
+    @Test
+    fun `a reset removes a link under the name of the record and the key`() = runBlocking {
+        entries["xkey_ssh_ca"] = ecKeysBeforeMock
+        Files.createSymbolicLink(record.toPath(), File(context.noBackupFilesDir, "missing").toPath())
+
+        reset()
+
+        assertNull(recorded())
+        assertFalse(entries.containsKey("xkey_ssh_ca"))
+        assertEquals(emptyList<String>(), context.noBackupFilesDir.list().orEmpty().toList())
+    }
+
+    @Test
+    fun `a link under the name of the unfinished file is replaced and not followed`() = runBlocking {
+        val target = File(context.noBackupFilesDir, "target")
+        for (content in listOf(null, "of another file")) {
+            content?.let { target.writeText(it) }
+            Files.createSymbolicLink(unfinished.toPath(), target.toPath())
+
+            val issued = issueUser()
+
+            val own = entries.getValue("xkey_ssh_ca").public
+            assertSignedBy(own, issued)
+            assertEquals(ready(own), recorded())
+            assertEquals(content, target.takeIf { it.exists() }?.readText())
+            assertFalse("the link is left", Files.isSymbolicLink(unfinished.toPath()))
+            reset()
+        }
     }
 
     // --- a generation that was cut off --------------------------------

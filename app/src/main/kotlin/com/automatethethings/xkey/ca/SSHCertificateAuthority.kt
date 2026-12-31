@@ -31,15 +31,15 @@ import com.automatethethings.xkey.crypto.KeystoreManager
 import com.automatethethings.xkey.crypto.SSHCertificateEncoder
 import com.automatethethings.xkey.enterprise.EnterprisePolicyGate
 import com.automatethethings.xkey.enterprise.enterprisePolicyFlow
+import com.automatethethings.xkey.password.VaultFiles
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
-import java.io.FileOutputStream
 import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.nio.file.NoSuchFileException
-import java.nio.file.StandardCopyOption
 import java.security.KeyFactory
 import java.security.KeyPair
 import java.security.KeyPairGenerator
@@ -104,7 +104,8 @@ private sealed interface OwnKeyState {
  * alone does not say whether the authority has a key.
  *
  * The file is one line: `making`, `removing`, or `ready` and the public key in Base64. Only
- * a file that is not there means [OwnKeyState.None]. The caller holds [ownKeyLock].
+ * a name with nothing under it means [OwnKeyState.None]: a link is not followed, and is no
+ * record. The caller holds [ownKeyLock].
  */
 private class OwnKeyRecord(context: Context, name: String) {
     private val file = File(context.noBackupFilesDir, name)
@@ -115,7 +116,9 @@ private class OwnKeyRecord(context: Context, name: String) {
     /** What the record says. A file that cannot be read, or is no complete record, is an error. */
     fun read(): OwnKeyState {
         val line = try {
-            String(Files.readAllBytes(file.toPath()), Charsets.ISO_8859_1)
+            Files.newInputStream(file.toPath(), LinkOption.NOFOLLOW_LINKS).use {
+                String(it.readBytes(), Charsets.ISO_8859_1)
+            }
         } catch (_: NoSuchFileException) {
             // File.exists() would also say so of a file it cannot look at.
             return OwnKeyState.None
@@ -140,8 +143,10 @@ private class OwnKeyRecord(context: Context, name: String) {
     }
 
     /**
-     * Stores [state], or fails and leaves the old record. The new one is complete and on
-     * the disk before it takes the place of the old one in one step.
+     * Stores [state], or fails. The new record is complete and on the disk before it takes
+     * the place of the old one in one step, and once this returns that step is on the disk
+     * too. When only the last sync fails the new record is in place already, and what it says
+     * counts; before that, the old one stays.
      */
     fun store(state: OwnKeyState) {
         val line = when (state) {
@@ -151,25 +156,40 @@ private class OwnKeyRecord(context: Context, name: String) {
             is OwnKeyState.Ready -> ready(state.publicKey)
         }
         try {
-            FileOutputStream(unfinished).use {
-                it.write(line.toByteArray(Charsets.ISO_8859_1))
-                it.fd.sync()
-            }
-            Files.move(unfinished.toPath(), file.toPath(), StandardCopyOption.ATOMIC_MOVE)
+            // One that is left goes first: a link would be written through.
+            Files.deleteIfExists(unfinished.toPath())
+            VaultFiles.replace(
+                file.toPath(),
+                unfinished.toPath(),
+                line.toByteArray(Charsets.ISO_8859_1),
+                VaultFiles::syncDirectory
+            )
         } catch (e: Exception) {
-            unfinished.delete()
             throw IllegalStateException("The record of the SSH CA key could not be stored", e)
         }
     }
 
-    /** Removes the record, whatever it says, or fails. */
+    /**
+     * Makes sure that the record [read] has found stays after a power loss: the process that
+     * stored it may have failed, or ended, before its last sync.
+     */
+    fun sync() {
+        try {
+            VaultFiles.syncDirectory(file.toPath().parent)
+        } catch (e: Exception) {
+            throw IllegalStateException("The record of the SSH CA key could not be synced", e)
+        }
+    }
+
+    /** Removes the record, whatever it says, and syncs its directory, or fails. */
     fun clear() {
         try {
             Files.deleteIfExists(file.toPath())
+            unfinished.delete()
+            VaultFiles.syncDirectory(file.toPath().parent)
         } catch (e: Exception) {
             throw IllegalStateException("The record of the SSH CA key could not be removed", e)
         }
-        unfinished.delete()
     }
 
     private companion object {
@@ -256,6 +276,7 @@ private class KeystoreSigners(
                 val key = existingKey(keyStore, alias)
                 check(key.public.encoded.contentEquals(state.publicKey)) { "Another key is under the alias: $alias" }
                 hardwareLevel(alias, key, strongBoxSpec = false)
+                record.sync()
                 signerOf(key)
             }
 
