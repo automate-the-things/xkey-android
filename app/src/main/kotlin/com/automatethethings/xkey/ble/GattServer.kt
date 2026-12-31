@@ -919,6 +919,14 @@ class GattServer(
         /** The MTU the stack last reported, null until it reports one. */
         @Volatile
         var mtu: Int? = null
+
+        /**
+         * Collects the fragments of a message that arrives while the link has
+         * no session: one that was dropped as the link stayed up hands over
+         * what it had. Null while a session's own collects them.
+         */
+        @Volatile
+        var idleBuffer: FragmentReassembler? = null
     }
 
     /**
@@ -1387,7 +1395,14 @@ class GattServer(
      */
     private suspend fun processIncomingData(device: BluetoothDevice, data: ByteArray) {
         val reassembler = fragmentBuffer[device.address] ?: run {
-            Log.w(TAG, "No fragment buffer for device ${device.address}")
+            // The session was dropped and the link stayed up: the next
+            // program on it opens with its identity message.
+            val link = currentCoroutineContext()[EventQueue]?.link ?: return
+            val buffer = link.idleBuffer ?: FragmentReassembler().also { link.idleBuffer = it }
+            val message = buffer.addFragment(data) ?: return
+            if (!startAgainForIdentity(device, null, message)) {
+                Log.w(TAG, "Dropping a message from ${device.address}: its link has no session")
+            }
             return
         }
 
@@ -1399,7 +1414,10 @@ class GattServer(
         // Check if we are in handshake phase
         val session = noiseSession
         if (session == null) {
-            Log.w(TAG, "No Noise session for device ${device.address}")
+            // Dropped while this message was being collected, or never made.
+            if (!startAgainForIdentity(device, null, completeMessage)) {
+                Log.w(TAG, "No Noise session for device ${device.address}")
+            }
             return
         }
 
@@ -1414,8 +1432,16 @@ class GattServer(
         }
 
         if (!session.isHandshakeComplete()) {
+            // A desktop program that ended before it finished the handshake is
+            // followed by the next one's identity message. Its size tells it
+            // from every handshake message a desktop sends: in Noise_XX the
+            // first is the 32-byte ephemeral key alone, and the last is at
+            // least 64 bytes (a 32-byte static key and its 16-byte tag, then
+            // the payload's 16-byte tag). NoiseSession refuses any other
+            // size, so 33 bytes are never a valid handshake message.
+            if (ended || startAgainForIdentity(device, session, completeMessage)) return
             // Process handshake message
-            if (!ended) handleHandshakeMessage(device, completeMessage)
+            handleHandshakeMessage(device, completeMessage)
         } else {
             // Process encrypted application message
             handleApplicationMessage(device, completeMessage)
@@ -1639,31 +1665,37 @@ class GattServer(
     }
 
     /**
-     * Starts a new session on [device]'s link for [message], a frame
-     * [session] could not decrypt, if it has the form of an identity message.
+     * Starts a new session on [device]'s link for [message], if it has the
+     * form of an identity message: a frame [session] could not decrypt, one
+     * that is no message of its unfinished handshake, or, with [session]
+     * null, one on a link whose session was dropped before the link ended,
+     * as after a refused pairing.
      *
      * A desktop program that ends without disconnecting can leave the link
      * up: its system keeps it, and no disconnect is seen. The next program
      * then opens with its identity message on a link whose session is the old
      * program's. The old session ends as at a disconnect, and the new one
      * starts unconfirmed and answers. The link's MTU and notification state
-     * were reported once, for the link, and stay.
+     * were reported once, for the link, and stay. A link that lost its place
+     * to another device's meanwhile is closed, as at a connect.
      *
      * @return false when [message] is no identity message, or the link or
      *   [session] has ended: nothing was done
      */
     private suspend fun startAgainForIdentity(
         device: BluetoothDevice,
-        session: NoiseSession,
+        session: NoiseSession?,
         message: ByteArray
     ): Boolean {
         if (message.size != IDENTITY_MSG_SIZE || message[0] != IDENTITY_MSG_VERSION) return false
         val queue = currentCoroutineContext()[EventQueue] ?: return false
         stateMutex.withLock {
             val link = queue.link
-            if (link == null || queue.inputEnded || !isCurrent(session)) return false
-            Log.i(TAG, "Identity message on a link with an old session; starting a new session")
-            handleDeviceDisconnected(device)
+            if (link == null || queue.inputEnded) return false
+            if (session != null && !isCurrent(session)) return false
+            Log.i(TAG, "Identity message on a link that was in use; starting a new session")
+            if (session != null) handleDeviceDisconnected(device)
+            link.idleBuffer = null
             synchronized(eventQueuesLock) {
                 // Ending the session cancelled a readiness nothing had
                 // completed yet; the link goes on, so it gets a new one.
@@ -1673,6 +1705,8 @@ class GattServer(
                 }
             }
             handleDeviceConnected(device, link)
+            // Refused: another device is connected.
+            if (connectedDevice?.address != device.address) return true
             link.mtu?.let { deviceMtu[device.address] = it }
         }
         // A frame of the old session that is being sent stops first, so none
@@ -2026,13 +2060,7 @@ class GattServer(
         // refused before the prompt, so nothing is stored and no enrollment
         // starts. The gate writes the one audit row of this refusal.
         if (!known && newDeviceGate?.refuses(peerKeyHex, pairingParams.deviceName) == true) {
-            scope.launch {
-                kotlinx.coroutines.delay(500) // Give time for response to be sent
-                stateMutex.withLock {
-                    val device = connectedDevice
-                    if (device != null && noiseSession === session) handleDeviceDisconnected(device)
-                }
-            }
+            dropRefusedLater(session)
             return ProtocolResponse.error(
                 id, ErrorCodes.PAIRING_REJECTED, "This phone does not pair with new devices", generation = generation
             ).toJson()
@@ -2138,17 +2166,31 @@ class GattServer(
             )
             val responseBytes = response.toJson()
 
-            // Schedule disconnect after sending the rejection response. Only
-            // the rejected session is dropped, never one that replaced it.
-            scope.launch {
-                kotlinx.coroutines.delay(500) // Give time for response to be sent
-                stateMutex.withLock {
-                    val device = connectedDevice
-                    if (device != null && noiseSession === session) handleDeviceDisconnected(device)
-                }
-            }
+            dropRefusedLater(session)
 
             return responseBytes
+        }
+    }
+
+    /**
+     * Drops [session], whose pairing was refused, once the refusal has been
+     * sent. Only the refused session is dropped, never one that replaced it.
+     * The link is left to the desktop: an identity message that comes on it,
+     * before this or after, starts a new session ([startAgainForIdentity]).
+     */
+    private fun dropRefusedLater(session: NoiseSession?) {
+        scope.launch {
+            kotlinx.coroutines.delay(500) // Give time for response to be sent
+            // A refusal that is still being sent goes out first.
+            sendMutex.withLock { }
+            stateMutex.withLock {
+                val device = connectedDevice
+                if (device != null && noiseSession === session) {
+                    // The fragments of a retry that has begun are kept.
+                    sessionQueue?.link?.idleBuffer = fragmentBuffer[device.address]
+                    handleDeviceDisconnected(device)
+                }
+            }
         }
     }
 
