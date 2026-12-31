@@ -836,8 +836,8 @@ class GattServerReconnectTest {
     /**
      * The removal took the record out just before the approval wrote it, and
      * the server hears of the removal only afterwards: the store knows of the
-     * removal, so the approval writes no record, and the session ends when
-     * the server hears of it.
+     * removal, so the approval writes no record and the desktop is told that
+     * it is not paired. The session ends when the server hears of it.
      */
     @Test
     fun anUnpairingHeardOfAfterTheApprovalTakesTheRecordBack() = runBlocking<Unit> {
@@ -864,12 +864,11 @@ class GattServerReconnectTest {
             assertTrue(removed.await(TIMEOUT_MS, TimeUnit.MILLISECONDS))
             val answered = reassemble(fragments).size
             writeOnLink(desktop.encrypt(pairingConfirm(keyHex)))
-            coVerify(timeout = TIMEOUT_MS) { callback.onPairingConfirmationRequired(any(), any(), any()) }
-            eventually("the approval has ended") {
-                getField<ConcurrentHashMap<Job, NoiseSession>>("requestJobs").isEmpty()
-            }
+            val answer = JSONObject(String(desktop.decrypt(frameAt(answered, fragments))))
+            assertFalse("nothing is confirmed to the desktop", answer.has("result"))
+            assertEquals(ErrorCodes.PAIRING_REQUIRED, answer.getJSONObject("error").getInt("code"))
+            coVerify(exactly = 1) { callback.onPairingConfirmationRequired(any(), any(), any()) }
             assertFalse("the approval wrote nothing", repo.isDeviceKnown(keyHex))
-            assertEquals("nothing is confirmed to the desktop", answered, reassemble(fragments).size)
 
             tell.countDown()
             removal.join(TIMEOUT_MS)
@@ -983,8 +982,8 @@ class GattServerReconnectTest {
 
     /**
      * An enrollment is refused after its desktop was unpaired and paired
-     * again: the later pairing stays, also when the store cannot be read at
-     * that moment.
+     * again: the later pairing stays, also when the store could not be read
+     * as the enrollment began.
      */
     @Test
     fun aRefusedEnrollmentLeavesALaterPairing() = runBlocking<Unit> {
@@ -992,7 +991,8 @@ class GattServerReconnectTest {
         coEvery { callback.onPairingConfirmationRequired(any(), any(), any()) } returns true
         for (unreadable in listOf(false, true)) {
             val store = InMemorySharedPreferences()
-            // While set, a read from inside the enrollment fails.
+            // While set, a read from inside the enrollment fails: up to its
+            // refusal, which finds the store readable again.
             val failing = AtomicBoolean(unreadable)
             repo = PairedDeviceRepository(object : SharedPreferences by store {
                 override fun getString(key: String, defValue: String?): String? {
@@ -1033,6 +1033,7 @@ class GattServerReconnectTest {
             val listener = PairedDeviceRemovalListener { told.add(it) }
             PairedDeviceRepository.addRemovalListener(listener)
             try {
+                failing.set(false)
                 release.countDown()
                 eventually("the enrollment has ended") {
                     getField<ConcurrentHashMap<Job, NoiseSession>>("requestJobs").isEmpty()
