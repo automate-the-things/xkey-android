@@ -22,14 +22,13 @@ import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
-import org.junit.Assume.assumeTrue
-import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.io.IOException
 import java.security.KeyPair
 import java.security.KeyPairGenerator
 import java.security.MessageDigest
@@ -41,9 +40,6 @@ import java.util.concurrent.TimeUnit
 /**
  * OpenSSH reads the certificates the authority issues: `ssh-keygen -L` accepts one, and
  * refuses it when its signature or its signed content was altered.
- *
- * The integration image has no OpenSSH client and says so with `XKEY_INTEGRATION_IMAGE`;
- * everywhere else a missing `ssh-keygen` fails the test.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(application = Application::class)
@@ -70,11 +66,6 @@ class SSHCertificateOpenSshTest {
         }
     }
 
-    @Before
-    fun needsTheOpenSshClient() {
-        assumeTrue(System.getenv("XKEY_INTEGRATION_IMAGE").isNullOrEmpty())
-    }
-
     private fun ecKeys(): KeyPair = KeyPairGenerator.getInstance("EC")
         .apply { initialize(ECGenParameterSpec("secp256r1")) }
         .generateKeyPair()
@@ -89,10 +80,14 @@ class SSHCertificateOpenSshTest {
         // The output goes to a file: reading it from the program would wait for the
         // program without the limit.
         val output = folder.newFile()
-        val process = ProcessBuilder("ssh-keygen", "-L", "-f", file.path)
+        val program = ProcessBuilder("ssh-keygen", "-L", "-f", file.path)
             .redirectErrorStream(true)
             .redirectOutput(output)
-            .start()
+        val process = try {
+            program.start()
+        } catch (e: IOException) {
+            throw AssertionError("This test needs ssh-keygen of the OpenSSH client, which did not start", e)
+        }
         try {
             process.outputStream.close()
             assertTrue("ssh-keygen did not end", process.waitFor(30, TimeUnit.SECONDS))

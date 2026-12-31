@@ -311,7 +311,7 @@ ARG APT_INDEX_SUM=
 USER root
 RUN --mount=type=secret,id=apt_proxy,required=false \
     if [ -s /run/secrets/apt_proxy ]; then printf 'Acquire::http::Proxy "%s";\n' "$(cat /run/secrets/apt_proxy)" > /etc/apt/apt.conf.d/01proxy; fi \
- && apt-get -o APT::Update::Error-Mode=any update && apt-get upgrade -y && apt-get install -y --no-install-recommends make \
+ && apt-get -o APT::Update::Error-Mode=any update && apt-get upgrade -y && apt-get install -y --no-install-recommends make openssh-client \
  && rm -rf /var/lib/apt/lists/* /etc/apt/apt.conf.d/01proxy
 USER 1000
 COPY --chown=1000:1000 . /src
