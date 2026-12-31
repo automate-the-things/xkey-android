@@ -5,7 +5,7 @@
 	tools-check tools-check-trivy tools-check-actionlint tools-check-gradle tools-check-native \
 	deps-check deps-check-test sbom sbom-check-test licence-check licence-check-test docker-build docker-build-toolchain docker-build-it \
 	docker-run toolchain-image it-image toolchain-image-id it-image-id image-history-check device-check coverage it-jvm-test it-jvm-test-shard \
-	reaper-test revert-red-main-test code-review-test runner-select-test ci-tier-test build-image-test image-build-args-test image-tag-test fetch-test e2eprobe-args-test goxkey-layout e2e-setup e2e-setup-usb e2e-device e2e-device-usb apt-retry-test in-toolchain-image-test gradle-retry-test ci-verify-signatures-test release-check release-version-test release-bundle-verify-test argon2-reference-kat store-graphics test-pkgs-test tlsproof
+	reaper-test revert-red-main-test code-review-test runner-select-test ci-tier-test build-image-test image-build-args-test image-tag-test ci-android-sdk-test fetch-test e2eprobe-args-test goxkey-layout e2e-setup e2e-setup-usb e2e-device e2e-device-usb apt-retry-test in-toolchain-image-test gradle-retry-test ci-verify-signatures-test release-check release-version-test release-bundle-verify-test argon2-reference-kat store-graphics test-pkgs-test tlsproof
 
 .DEFAULT_GOAL := help
 
@@ -226,7 +226,7 @@ lint: android-lint ## Android lint on the debug variant (the repository's own ga
 # of lint: CI's lint-gates job runs `make lint-gates` in parallel with the
 # image job's `make lint`, so nothing runs twice there. It runs without -k,
 # so the first failing gate ends the run.
-lint-gates: actionlint closing-links-test revert-red-main-test runner-select-test ci-tier-test reaper-test build-image-test image-build-args-test image-tag-test fetch-test apt-retry-test in-toolchain-image-test gradle-retry-test deps-check-test sbom-check-test licence-check-test code-review-test ci-verify-signatures-test e2eprobe-args-test test-pkgs-test release-version-test release-bundle-verify-test argon2-reference-kat ## actionlint over .github/workflows + GO_TEST_PKGS's narrowing of test and it-jvm-test + the signature check's fixtures + the revert workflow's closing-link and resume fixtures + the review workflow's fixtures + the reaper's fixtures + the concurrent image build fixtures + the image build-argument guard + the image tag's index sums + deps-check's fixtures (offline) + the SBOM check's and the licence check's fixtures + the image download helper's fixtures + the image builds' apt retries + the toolchain image's Gradle download retry + the toolchain launcher's cgroup parent and CPU cap + the desktop probe's arguments in the developer scripts + the release tag's versionCode mapping + the App Bundle verifier's refusals + the Argon2 source against its known answers
+lint-gates: actionlint closing-links-test revert-red-main-test runner-select-test ci-tier-test reaper-test build-image-test image-build-args-test image-tag-test ci-android-sdk-test fetch-test apt-retry-test in-toolchain-image-test gradle-retry-test deps-check-test sbom-check-test licence-check-test code-review-test ci-verify-signatures-test e2eprobe-args-test test-pkgs-test release-version-test release-bundle-verify-test argon2-reference-kat ## actionlint over .github/workflows + GO_TEST_PKGS's narrowing of test and it-jvm-test + the signature check's fixtures + the revert workflow's closing-link and resume fixtures + the review workflow's fixtures + the reaper's fixtures + the concurrent image build fixtures + the image build-argument guard + the image tag's index sums + the CodeQL job's Android SDK + deps-check's fixtures (offline) + the SBOM check's and the licence check's fixtures + the image download helper's fixtures + the image builds' apt retries + the toolchain image's Gradle download retry + the toolchain launcher's cgroup parent and CPU cap + the desktop probe's arguments in the developer scripts + the release tag's versionCode mapping + the App Bundle verifier's refusals + the Argon2 source against its known answers
 
 # The Argon2 reference implementation of app/src/main/cpp, compiled for this
 # host with gcc: SHA256SUMS, the pin and passphrase records of
@@ -285,6 +285,9 @@ image-build-args-test: ## Test that no Dockerfile ARG/ENV, Makefile or script bu
 
 image-tag-test: ## Test that the package index sums move the integration image tag and never the toolchain's, and scripts/apt-index-sum.sh against a stubbed docker (bash)
 	./scripts/image-tag-test.sh
+
+ci-android-sdk-test: ## Test that a CI job takes the Android SDK out of the published toolchain image, or from archives checked against scripts/tool-pins.sh, against a stubbed docker (bash)
+	./scripts/ci-android-sdk-test.sh
 
 fetch-test: ## Test build/docker/devcontainer/fetch.sh, the image download helper, against a stubbed curl: the primary path, the GitHub API asset fallback among several assets, bad release JSON, API failures, checksum rejection, and redirects to a GitHub release (bash, offline)
 	./scripts/fetch-test.sh
