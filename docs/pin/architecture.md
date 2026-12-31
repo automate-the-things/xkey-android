@@ -54,7 +54,7 @@ desktops' vaults.
 measures one PIN hash and one vault verifier on a device (median of 5 after a
 warm-up) and reports them as instrumentation status (`pinHashMs`,
 `vaultVerifierMs`) and in logcat under `XKeyArgon2Timing`. The table
-below holds one row for each measured device.
+below holds one row for each measured device and build.
 
 The Argon2 numbers are fixed by constants in `PinHasher`: `MEMORY_COST_KIB`
 (65536), `TIME_COST` (3), `PARALLELISM` (4) and `HASH_LENGTH` (32). A new salt
@@ -65,9 +65,15 @@ vault's key factor and of its recovery factor is
 uses the same ones, and a stored hash or verifier verifies only under the
 memory, iterations, lanes and hash length it was made with.
 
-| Device | Android API | PIN hash (ms) | Vault verifier (ms) |
-|--------|-------------|---------------|---------------------|
-| none measured | | | |
+| Device | Android API | Build | PIN hash (ms) | Vault verifier (ms) |
+|--------|-------------|-------|---------------|---------------------|
+| a phone | 37 (Android 17) | not debuggable, compiled ahead of time in full | 5725 | 5714 |
+| a phone | 37 (Android 17) | not debuggable, compile state reset to that of an install | 5693 | 5667 |
+| a phone | 37 (Android 17) | debug, not compiled ahead of time | 73576 | 88478 |
+
+All three builds had no code shrinking. Each figure is a median of 5 after a
+warm-up, so a first derivation can take longer. The debug figures are over the
+test's limit of 30 seconds.
 
 ### Derivation records
 
