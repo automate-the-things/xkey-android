@@ -339,9 +339,10 @@ class StreamPairingConfirmTest {
     }
 
     /**
-     * The removal took the record out just before the approval wrote it, and
-     * the connection hears of the removal only afterwards: the record the
-     * approval wrote is taken back and the connection ends.
+     * The desktop was unpaired just before the approval is written, and the
+     * connection hears of the removal only afterwards: the store knows of the
+     * removal, so the approval writes and confirms nothing. The desktop is
+     * told that it is not paired, and the connection ends.
      */
     @Test
     fun anUnpairingHeardOfAfterTheApprovalTakesTheRecordBack() = runBlocking {
@@ -350,11 +351,15 @@ class StreamPairingConfirmTest {
         // Listeners are told in the order they were added: this one, then the connection.
         PairedDeviceRepository.addRemovalListener(slow)
         try {
-            val desktop = pairedOver(RecordingCallback(approve = true))
+            val callback = RecordingCallback(approve = true)
+            val desktop = pairedOver(callback)
             val removal = thread { repo.removeDevice(desktop.publicKeyHex) }
             hold.awaitReached()
             val reply = desktop.raw(confirmText(id = 31, generation = 310, key = desktop.publicKeyHex))
-            assertTrue(reply.getJSONObject("result").getBoolean("confirmed"))
+            assertError(reply, id = 31, generation = 310, code = ErrorCodes.PAIRING_REQUIRED)
+            assertEquals("the user was asked", 1, callback.prompts.size)
+            assertFalse("the approval wrote nothing", repo.isDeviceKnown(desktop.publicKeyHex))
+            assertNull("the approval confirmed nothing", pairing.confirmedConnection())
 
             hold.release()
             removal.join(TIMEOUT_MS)
@@ -366,6 +371,74 @@ class StreamPairingConfirmTest {
         } finally {
             hold.release()
             PairedDeviceRepository.removeRemovalListener(slow)
+        }
+    }
+
+    /**
+     * The removal of the key a desktop authenticated with wins against an
+     * approval that is under way, also when the desktop named another key and
+     * the connection is over before the removal is told: the desktop stays
+     * unknown.
+     */
+    @Test
+    fun anUnpairingToldAfterTheConnectionEndedStillWins() = runBlocking {
+        val hold = Hold()
+        val slow = PairedDeviceRemovalListener { hold.reach() }
+        PairedDeviceRepository.addRemovalListener(slow)
+        try {
+            val callback = RecordingCallback(approve = true)
+            val named = named(callback)
+            val desktop = named.desktop
+            val removal = thread { repo.removeDevice(desktop.publicKeyHex) }
+            hold.awaitReached()
+            val reply = desktop.raw(confirmText(id = 31, generation = 310, key = desktop.publicKeyHex))
+            assertEquals("the user was asked", 1, callback.prompts.size)
+            assertFalse("the approval writes nothing", repo.isDeviceKnown(desktop.publicKeyHex))
+            assertError(reply, id = 31, generation = 310, code = ErrorCodes.PAIRING_REQUIRED)
+            // An approval that confirms nothing ends the connection.
+            desktop.assertClosedByPhone()
+            withTimeout(TIMEOUT_MS) { while (pairing.connectedPeerKeyHex != null) delay(10) }
+
+            hold.release()
+            removal.join(TIMEOUT_MS)
+
+            assertFalse("the removal came through", removal.isAlive)
+            assertFalse("the desktop stays unknown", repo.isDeviceKnown(desktop.publicKeyHex))
+            assertTrue("the named desktop's record stays", repo.isDeviceKnown(named.key))
+        } finally {
+            hold.release()
+            PairedDeviceRepository.removeRemovalListener(slow)
+        }
+    }
+
+    /**
+     * A desktop names one key and authenticates with another, which the user
+     * approves. Unpairing the named key ends the connection. The record of
+     * the authenticated key stays, and so do its grants: they are dropped
+     * when a removal of that key is told, and none is.
+     */
+    @Test
+    fun unpairingTheKeyADesktopOnlyNamedLeavesTheRecordOfItsOwnKey() = runBlocking {
+        val told = CopyOnWriteArrayList<String>()
+        val listener = PairedDeviceRemovalListener { told += it }
+        PairedDeviceRepository.addRemovalListener(listener)
+        try {
+            val named = named(RecordingCallback(approve = true))
+            val desktop = named.desktop
+            val reply = desktop.raw(confirmText(id = 31, generation = 310, key = desktop.publicKeyHex))
+            assertTrue(reply.getJSONObject("result").getBoolean("confirmed"))
+            val pairingOfItsOwn = repo.pairingGeneration(desktop.publicKeyHex)
+
+            repo.removeDevice(named.key)
+
+            desktop.assertClosedByPhone()
+            assertNull("the connection has ended", pairing.confirmedConnection())
+            assertFalse("the named key is unpaired", repo.isDeviceKnown(named.key))
+            assertTrue("the authenticated key stays paired", repo.isDeviceKnown(desktop.publicKeyHex))
+            assertEquals("in the same pairing", pairingOfItsOwn, repo.pairingGeneration(desktop.publicKeyHex))
+            assertEquals("only the named key's grants go", listOf(named.key), told.toList())
+        } finally {
+            PairedDeviceRepository.removeRemovalListener(listener)
         }
     }
 
@@ -728,6 +801,25 @@ class StreamPairingConfirmTest {
         withTimeout(TIMEOUT_MS) { connected.await() }
         assertNull(pairing.confirmedConnection())
         return desktop
+    }
+
+    /** An unpaired [desktop] whose identity message named [key], the key of another, paired desktop. */
+    private class Named(val desktop: DesktopPeer, val key: String)
+
+    /** Like [pairedOver], for a desktop that names the key of another desktop, which is paired. */
+    private suspend fun named(callback: PairingConfirmationCallback): Named {
+        val other = newDesktop()
+        connections.track(listener.accept())
+        other.close()
+        repo.addDevice(other.publicKeyHex, "other")
+        val desktop = newDesktop()
+        val connected = serve(callback)
+        desktop.send(byteArrayOf(0x01) + other.noise.getLocalStaticPublicKey())
+        assertEquals("the other desktop has no fingerprint", listOf<Byte>(0x00), desktop.read().toList())
+        desktop.sendMsg1AndReadMsg2()
+        desktop.sendMsg3()
+        withTimeout(TIMEOUT_MS) { connected.await() }
+        return Named(desktop, other.publicKeyHex)
     }
 
     private fun desktopSas(desktop: DesktopPeer): String =
