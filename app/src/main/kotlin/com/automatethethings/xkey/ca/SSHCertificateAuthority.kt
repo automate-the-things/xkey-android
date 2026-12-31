@@ -20,7 +20,6 @@ import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyInfo
 import android.security.keystore.KeyProperties
-import android.util.Base64
 import android.util.Log
 import androidx.annotation.StringRes
 import com.automatethethings.xkey.R
@@ -36,6 +35,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.FileOutputStream
+import java.nio.file.Files
+import java.nio.file.NoSuchFileException
+import java.nio.file.StandardCopyOption
 import java.security.KeyFactory
 import java.security.KeyPair
 import java.security.KeyPairGenerator
@@ -45,6 +49,7 @@ import java.security.PrivateKey
 import java.security.PublicKey
 import java.security.Signature
 import java.security.spec.ECGenParameterSpec
+import java.util.Base64
 
 /**
  * Result of SSH certificate issuance.
@@ -78,70 +83,102 @@ internal class SSHCertificateSigner(
     val sign: (ByteArray) -> ByteArray
 )
 
-/** What the app has stored about the authority's own key. */
+/** What the app has recorded about the authority's own key. */
 private sealed interface OwnKeyState {
-    /** Nothing: there was no generation, or the key is from before the marker. */
+    /** No record: there was no generation, or the key is from before the record. */
     object None : OwnKeyState
 
     /** A generation was started and not finished. Nothing was signed with its key. */
     object Making : OwnKeyState
+
+    /** A removal was started and not finished. The key may still be there, and signs no more. */
+    object Removing : OwnKeyState
 
     /** The key of [publicKey] (its X.509 encoding) is the authority's, and may have signed. */
     class Ready(val publicKey: ByteArray) : OwnKeyState
 }
 
 /**
- * The marker of the authority's own key: an [OwnKeyState] in a preferences file of its
- * own. The Keystore can report an entry that is there as absent, so its answer alone
- * does not say whether the authority has a key. No backup holds the preferences.
+ * The record of the authority's own key: an [OwnKeyState] in a file of its own that no
+ * backup holds. The Keystore can report an entry that is there as absent, so its answer
+ * alone does not say whether the authority has a key.
+ *
+ * The file is one line: `making`, `removing`, or `ready` and the public key in Base64. Only
+ * a file that is not there means [OwnKeyState.None]. The caller holds [ownKeyLock].
  */
-private class OwnKeyMarker(context: Context, name: String) {
-    private val prefs = context.getSharedPreferences(name, Context.MODE_PRIVATE)
+private class OwnKeyRecord(context: Context, name: String) {
+    private val file = File(context.noBackupFilesDir, name)
 
-    fun read(): OwnKeyState = when (val state = prefs.getString(STATE, null)) {
-        null -> OwnKeyState.None
-        STATE_MAKING -> OwnKeyState.Making
-        STATE_READY -> {
-            val publicKey = prefs.getString(PUBLIC_KEY, null)
-            check(!publicKey.isNullOrEmpty()) { "The marker of the SSH CA key names no key" }
-            OwnKeyState.Ready(Base64.decode(publicKey, Base64.NO_WRAP))
+    /** Where a record is written before it takes the place of [file]. It is never read. */
+    private val unfinished = File(file.path + UNFINISHED_SUFFIX)
+
+    /** What the record says. A file that cannot be read, or is no complete record, is an error. */
+    fun read(): OwnKeyState {
+        val line = try {
+            String(Files.readAllBytes(file.toPath()), Charsets.ISO_8859_1)
+        } catch (_: NoSuchFileException) {
+            // File.exists() would also say so of a file it cannot look at.
+            return OwnKeyState.None
+        } catch (e: Exception) {
+            throw IllegalStateException("The record of the SSH CA key cannot be read", e)
         }
-        else -> throw IllegalStateException("The marker of the SSH CA key cannot be read: $state")
+        return when (line) {
+            MAKING -> OwnKeyState.Making
+            REMOVING -> OwnKeyState.Removing
+            else -> OwnKeyState.Ready(checkNotNull(readyKey(line)) { "The record of the SSH CA key is damaged" })
+        }
+    }
+
+    /** The public key of a complete `ready` record, or null when [line] is none. */
+    private fun readyKey(line: String): ByteArray? {
+        val key = try {
+            Base64.getDecoder().decode(line.removePrefix(READY).removeSuffix("\n"))
+        } catch (_: IllegalArgumentException) {
+            return null
+        }
+        return key.takeIf { it.isNotEmpty() && ready(it) == line }
     }
 
     /**
-     * Stores [state], or fails. A commit that fails has still changed the preferences in
-     * memory, so they are set back to what the file holds.
+     * Stores [state], or fails and leaves the old record. The new one is complete and on
+     * the disk before it takes the place of the old one in one step.
      */
     fun store(state: OwnKeyState) {
-        val before = read()
-        if (!commit(state)) {
-            commit(before)
-            throw IllegalStateException("The marker of the SSH CA key could not be stored")
+        val line = when (state) {
+            OwnKeyState.None -> return clear()
+            OwnKeyState.Making -> MAKING
+            OwnKeyState.Removing -> REMOVING
+            is OwnKeyState.Ready -> ready(state.publicKey)
+        }
+        try {
+            FileOutputStream(unfinished).use {
+                it.write(line.toByteArray(Charsets.ISO_8859_1))
+                it.fd.sync()
+            }
+            Files.move(unfinished.toPath(), file.toPath(), StandardCopyOption.ATOMIC_MOVE)
+        } catch (e: Exception) {
+            unfinished.delete()
+            throw IllegalStateException("The record of the SSH CA key could not be stored", e)
         }
     }
 
-    /** Removes the marker, whatever it says, or fails. */
+    /** Removes the record, whatever it says, or fails. */
     fun clear() {
-        check(commit(OwnKeyState.None)) { "The marker of the SSH CA key could not be removed" }
-    }
-
-    private fun commit(state: OwnKeyState): Boolean {
-        val editor = prefs.edit().clear()
-        when (state) {
-            OwnKeyState.None -> Unit
-            OwnKeyState.Making -> editor.putString(STATE, STATE_MAKING)
-            is OwnKeyState.Ready -> editor.putString(STATE, STATE_READY)
-                .putString(PUBLIC_KEY, Base64.encodeToString(state.publicKey, Base64.NO_WRAP))
+        try {
+            Files.deleteIfExists(file.toPath())
+        } catch (e: Exception) {
+            throw IllegalStateException("The record of the SSH CA key could not be removed", e)
         }
-        return editor.commit()
+        unfinished.delete()
     }
 
     private companion object {
-        const val STATE = "state"
-        const val STATE_MAKING = "making"
-        const val STATE_READY = "ready"
-        const val PUBLIC_KEY = "public_key"
+        const val UNFINISHED_SUFFIX = ".new"
+        const val MAKING = "making\n"
+        const val REMOVING = "removing\n"
+        const val READY = "ready "
+
+        fun ready(publicKey: ByteArray) = READY + Base64.getEncoder().encodeToString(publicKey) + "\n"
     }
 }
 
@@ -153,17 +190,43 @@ private class OwnKeyMarker(context: Context, name: String) {
  */
 private val ownKeyLock = Mutex()
 
-/** Removes the authority's own key [alias] and then its marker. The caller holds [ownKeyLock]. */
-private fun removeOwnKey(keyStore: KeyStore, alias: String, marker: OwnKeyMarker) {
-    // Without a lookup first, which could report an entry that is there as absent. To
-    // delete an entry that is not there is no error.
-    keyStore.deleteEntry(alias)
-    marker.clear()
+/**
+ * Removes the authority's own key [alias] and then its record, whatever the record says. The
+ * caller holds [ownKeyLock].
+ *
+ * The record says that a removal runs before the key is deleted, so the next caller finishes
+ * one that the end of the process cut off. When the Keystore refuses to delete the key, the
+ * record says again what it said before, and a key that is still there goes on signing.
+ */
+private fun removeOwnKey(keyStore: KeyStore, alias: String, record: OwnKeyRecord) {
+    // Null for a damaged record, which does not stop the removal.
+    val before = runCatching { record.read() }.getOrNull()
+    // What says `making` already has its entry removed by the next caller.
+    if (before != OwnKeyState.Making) record.store(OwnKeyState.Removing)
+    try {
+        // Without a lookup first, which could report an entry that is there as absent. To
+        // delete an entry that is not there is no error.
+        keyStore.deleteEntry(alias)
+    } catch (e: Exception) {
+        runCatching {
+            when (before) {
+                OwnKeyState.None -> record.clear()
+                is OwnKeyState.Ready -> if (holds(keyStore, alias, before)) record.store(before)
+                else -> Unit
+            }
+        }.onFailure(e::addSuppressed)
+        throw e
+    }
+    record.clear()
 }
+
+/** Whether the key that [ready] names is still under [alias]. */
+private fun holds(keyStore: KeyStore, alias: String, ready: OwnKeyState.Ready): Boolean =
+    keyStore.getCertificate(alias)?.publicKey?.encoded.contentEquals(ready.publicKey)
 
 /**
  * The CA keys in the Android Keystore. The authority's own key is [ownAlias], and
- * [recordName] names its marker.
+ * [recordName] names its record.
  */
 private class KeystoreSigners(
     private val context: Context,
@@ -184,11 +247,11 @@ private class KeystoreSigners(
     suspend fun <T> withSigner(alias: String, issue: (SSHCertificateSigner) -> T): T {
         val keyStore = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
         if (alias != ownAlias) return issue(existingSigner(keyStore, alias))
-        return ownKeyLock.withLock { issue(ownSigner(keyStore, alias, OwnKeyMarker(context, recordName))) }
+        return ownKeyLock.withLock { issue(ownSigner(keyStore, alias, OwnKeyRecord(context, recordName))) }
     }
 
-    private suspend fun ownSigner(keyStore: KeyStore, alias: String, marker: OwnKeyMarker): SSHCertificateSigner =
-        when (val state = marker.read()) {
+    private suspend fun ownSigner(keyStore: KeyStore, alias: String, record: OwnKeyRecord): SSHCertificateSigner =
+        when (val state = record.read()) {
             is OwnKeyState.Ready -> {
                 val key = existingKey(keyStore, alias)
                 check(key.public.encoded.contentEquals(state.publicKey)) { "Another key is under the alias: $alias" }
@@ -196,41 +259,42 @@ private class KeystoreSigners(
                 signerOf(key)
             }
 
-            OwnKeyState.Making -> {
-                removeOwnKey(keyStore, alias, marker)
-                makeOwnKey(keyStore, alias, marker)
+            // What an earlier caller began is finished first, and then a new key is made.
+            OwnKeyState.Making, OwnKeyState.Removing -> {
+                removeOwnKey(keyStore, alias, record)
+                makeOwnKey(keyStore, alias, record)
             }
 
             // A key that cannot be read makes getKey throw, or is still listed when getKey
             // returns null. Either is an error: a new key is made only where there is none.
             OwnKeyState.None -> if (keyStore.getKey(alias, null) == null && !keyStore.containsAlias(alias)) {
-                makeOwnKey(keyStore, alias, marker)
+                makeOwnKey(keyStore, alias, record)
             } else {
                 val key = existingKey(keyStore, alias)
                 hardwareLevel(alias, key, strongBoxSpec = false)
-                marker.store(OwnKeyState.Ready(key.public.encoded))
+                record.store(OwnKeyState.Ready(key.public.encoded))
                 signerOf(key)
             }
         }
 
     /**
      * Makes the authority's own key where there is none, if the enterprise policy allows
-     * it. The marker says so before the generation, and names the key only once it passed
-     * every check. A key that fails on the way is removed; when that fails too, the marker
+     * it. The record says so before the generation, and names the key only once it passed
+     * every check. A key that fails on the way is removed; when that fails too, the record
      * still says that it was never finished.
      */
-    private suspend fun makeOwnKey(keyStore: KeyStore, alias: String, marker: OwnKeyMarker): SSHCertificateSigner {
+    private suspend fun makeOwnKey(keyStore: KeyStore, alias: String, record: OwnKeyRecord): SSHCertificateSigner {
         val hasStrongBox = context.packageManager.hasSystemFeature(PackageManager.FEATURE_STRONGBOX_KEYSTORE)
         policyGate.checkKeyCreation(KEY_ALGORITHM, strongBox = hasStrongBox, exportable = false)
-        marker.store(OwnKeyState.Making)
+        record.store(OwnKeyState.Making)
         try {
             val strongBoxSpec = generateKey(keyStore, alias)
             val key = existingKey(keyStore, alias)
             policyGate.refuseOutsideStrongBox(KEY_ALGORITHM, hardwareLevel(alias, key, strongBoxSpec))
-            marker.store(OwnKeyState.Ready(key.public.encoded))
+            record.store(OwnKeyState.Ready(key.public.encoded))
             return signerOf(key)
         } catch (e: Throwable) {
-            runCatching { removeOwnKey(keyStore, alias, marker) }.onFailure(e::addSuppressed)
+            runCatching { removeOwnKey(keyStore, alias, record) }.onFailure(e::addSuppressed)
             throw e
         }
     }
@@ -358,10 +422,10 @@ class SSHCertificateAuthority private constructor(
         this(SSH_CA_ALIAS, { alias, issue -> issue(signerFor(alias)) })
 
     /**
-     * An authority with the keys of the Android Keystore. [context] holds the marker of
+     * An authority with the keys of the Android Keystore. [context] holds the record of
      * the authority's own key, and [policyGate] is asked before that key is made.
      *
-     * [alias] and [recordName] name that key and its marker. The app always uses the
+     * [alias] and [recordName] name that key and its record. The app always uses the
      * defaults; a test on a phone passes names of its own, so it does not touch the app's.
      */
     internal constructor(
@@ -395,17 +459,17 @@ class SSHCertificateAuthority private constructor(
         )
 
         /**
-         * Removes the authority's own key [alias] from [keyStore], and then its marker
-         * [recordName]: the reset of the authority. It waits for a generation that runs. The
-         * next issuance makes a new key. When it fails the key may still be there, and an
-         * issuance goes on with what is left.
+         * Removes the authority's own key [alias] from [keyStore], and then its record
+         * [recordName]: the reset of the authority. It waits for an issuance that runs. The
+         * next issuance makes a new key. When it fails the key may still be there: as the
+         * record says, an issuance goes on with it, or finishes the removal and makes a new one.
          */
         internal suspend fun removeSigningKey(
             context: Context,
             keyStore: KeyStore,
             alias: String = SSH_CA_ALIAS,
             recordName: String = OWN_KEY_RECORD
-        ) = ownKeyLock.withLock { removeOwnKey(keyStore, alias, OwnKeyMarker(context, recordName)) }
+        ) = ownKeyLock.withLock { removeOwnKey(keyStore, alias, OwnKeyRecord(context, recordName)) }
     }
 
     /**
