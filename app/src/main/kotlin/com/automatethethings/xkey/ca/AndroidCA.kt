@@ -19,6 +19,7 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import android.util.Log
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.bouncycastle.asn1.ASN1ObjectIdentifier
@@ -556,12 +557,13 @@ class AndroidCA internal constructor(
     }
 
     /**
-     * Delete all CA keys and certificates.
+     * Delete all CA keys and certificates, and the key that signs SSH
+     * certificates with its marker ([SSHCertificateAuthority.removeSigningKey]).
      *
      * @throws com.automatethethings.xkey.crypto.KeyDeletionException if a CA
      *   key could not be deleted: its private key may still be on the device,
      *   so the reset is never reported complete. The stored certificates are
-     *   cleared only once both keys are gone.
+     *   cleared only once all three keys are gone.
      */
     suspend fun reset(): Unit = withContext(Dispatchers.Default) {
         try {
@@ -571,6 +573,9 @@ class AndroidCA internal constructor(
             if (keyStore.containsAlias(INTERMEDIATE_CA_ALIAS)) {
                 keyStore.deleteEntry(INTERMEDIATE_CA_ALIAS)
             }
+            SSHCertificateAuthority.removeSigningKey(context, keyStore)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e(TAG, "CA reset failed", e)
             throw com.automatethethings.xkey.crypto.KeyDeletionException("A CA key could not be deleted", e)

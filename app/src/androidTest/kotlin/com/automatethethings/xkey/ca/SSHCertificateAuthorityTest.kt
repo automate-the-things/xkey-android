@@ -411,7 +411,10 @@ class SSHCertificateAuthorityTest {
                 assertEquals(AlgorithmClass.CLASSICAL, issued.algorithmClass)
             }
         } finally {
-            if (before == null && keyStore.containsAlias(ownAlias)) keyStore.deleteEntry(ownAlias)
+            // With its marker, which would make the next issuance fail without the key.
+            if (before == null) {
+                SSHCertificateAuthority.removeSigningKey(ApplicationProvider.getApplicationContext(), keyStore)
+            }
         }
     }
 

@@ -32,10 +32,10 @@ profile `ca-root` or `ca-intermediate`.
 SSH certificates are signed with a third key, `xkey_ssh_ca` (see
 [SSH certificates](#ssh-certificates)).
 
-`reset()` deletes the root and intermediate Keystore entries and then the stored
-CA certificates. It leaves `xkey_ssh_ca` in place.
-If a key cannot be deleted it throws `KeyDeletionException` and keeps the
-stored certificates. Rows in the `certificates` table stay.
+`reset()` deletes the root and intermediate Keystore entries, then `xkey_ssh_ca`
+with its marker, and then the stored CA certificates.
+If a key or the marker cannot be deleted it throws `KeyDeletionException` and
+keeps the stored certificates. Rows in the `certificates` table stay.
 
 ## Who uses it
 
@@ -128,15 +128,45 @@ the form of that CA does not matter to it:
 |----------------|-----|------|
 | `xkey_ssh_ca` | EC P-256, SHA256withECDSA, no user authentication | On first use, in StrongBox, or in the TEE when StrongBox cannot make it |
 
-The key is looked up and made under one lock for the process, so two first
-uses at the same time make one key. A key that is there but cannot be read is
-an error and is not replaced. A caller can name another Keystore alias, which
-must exist: only `xkey_ssh_ca` is ever made here.
+The key is looked up, made and removed under one lock for the process, so two
+first uses at the same time make one key. A caller can name another Keystore
+alias, which must exist: only `xkey_ssh_ca` is ever made here.
+
+The app keeps a marker for the key in the SharedPreferences file `xkey_ssh_ca`,
+which no backup holds. It is `making` from before the generation, and `ready`,
+with the public key, once the key has passed every check. A marker that cannot
+be read or stored is an error. The marker and the Keystore entry together decide
+what an issuance does:
+
+| Marker | Keystore entry | What an issuance does |
+|--------|----------------|-----------------------|
+| none | absent | Makes the key |
+| none | A key with its certificate, in hardware | Takes the key as it is and stores `ready` |
+| none | Anything else | Fails; nothing is made or deleted |
+| `making` | Any | Removes the entry, which has signed nothing, and makes the key again |
+| `ready` | The key with the stored public key, in hardware | Signs |
+| `ready` | Anything else, also an entry that is reported absent | Fails; nothing is made or deleted |
+
+So a key that has signed is never replaced by an issuance. Only a reset of the
+authority removes it, and the next issuance after the reset makes a new one.
+
+The key is used only when its `KeyInfo` says that it is in the TEE or in
+StrongBox. A key in software is refused, and so is one whose level cannot be
+read. When the key was just made, it is deleted.
+
+The enterprise policy is asked through `EnterprisePolicyGate`: before the key is
+made, as an ES256 key that cannot be exported, again before the TEE is tried in
+place of StrongBox, and on the level of the key that was made. A refusal, or a
+policy that cannot be read, leaves no key, and a later issuance asks again.
 
 `xkey_ssh_ca` is one of the app's internal aliases (`INTERNAL_ALIASES` in
 `crypto/KeystoreAeadCipher.kt`): it is not listed as a user key, a sync does
 not take it into the key store, and it is not deleted as a user key. `reset()`
-of `AndroidCA` does not delete it either.
+of `AndroidCA` deletes it.
+
+In the certificate, the options `force-command` and `source-address` always
+carry a string, also when their value is empty. A flag such as `permit-pty`
+carries no data.
 
 The result, `IssuedSSHCertificate`, names the class of the signature on the
 certificate: `algorithmClass` is `CLASSICAL`, taken from
@@ -190,7 +220,8 @@ them `CertificateValidityTest`, `AndroidCAIssuanceValidityTest`,
 `AndroidCARevocationTest`, `AndroidCAResetFailureTest`,
 `AndroidCACertificateStoreTest` and `CertificateProfileTest`.
 `SSHCertificateClassTest` covers the class of an SSH certificate and the key
-`xkey_ssh_ca`. `SSHCertificateOpenSshTest` gives issued certificates to
+`xkey_ssh_ca`: its marker, its security level, the enterprise policy and the
+reset. `SSHCertificateOpenSshTest` gives issued certificates to
 `ssh-keygen -L`; it needs the OpenSSH client and is skipped only in the
 integration image, which sets `XKEY_INTEGRATION_IMAGE`.
 
