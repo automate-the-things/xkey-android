@@ -74,6 +74,12 @@ IMAGE_NAMESPACE ?= trusted
 # make leaves IMAGE_FRESH false and reuses tags as before.
 IMAGE_FRESH ?= false
 IMAGE_ID_DIR ?= build/image-ids
+# The toolchain image a job has pulled and checked (scripts/ci-image-cache.sh
+# pull), by its local tag; empty by default. The integration build then takes
+# the Android SDK, Gradle, the JDK and the warmed dependency cache from it, in
+# place of the Dockerfile's `fetch` and `warm` stages, and downloads none of
+# them. IMAGE_FRESH=true ignores it. Never set it from an unchecked name.
+SDK_IMAGE ?=
 # The run's trust class, read as scripts/ci-image-cache.sh reads it:
 # CI_CACHE_CLASS, else main for a push or schedule, mq for a merge queue run,
 # pr for the rest (a developer's make included). A main or mq run never keeps
@@ -410,8 +416,11 @@ docker-build: docker-build-toolchain docker-build-it ## Build the toolchain and 
 # APT_INDEX_SUM (scripts/apt-index-sum.sh), goes to
 # the integration build alone too, whose stage declares it and runs
 # `apt-get upgrade`, so a new sum rebuilds with the fixed packages.
+# With SDK_IMAGE set (above) the integration build takes its `fetch` and `warm`
+# stages from that image; a toolchain build never does, nor a fresh one.
 DOCKER_BUILD_IMAGE = env $(DOCKER_BUILD) --label "ci.image.repository=$${tag%%:*}" --target $(2) \
-	$(if $(filter integration,$(2)),--build-arg "APK_INDEX_SUM=$${APK_INDEX_SUM:-}" --build-arg "APT_INDEX_SUM=$${APT_INDEX_SUM:-}")
+	$(if $(filter integration,$(2)),--build-arg "APK_INDEX_SUM=$${APK_INDEX_SUM:-}" --build-arg "APT_INDEX_SUM=$${APT_INDEX_SUM:-}" $(SDK_CONTEXTS))
+SDK_CONTEXTS = $(if $(filter true,$(IMAGE_FRESH)),,$(if $(SDK_IMAGE),--build-context "fetch=docker-image://$(SDK_IMAGE)" --build-context "warm=docker-image://$(SDK_IMAGE)"))
 reuse_or_build = iid="$(IMAGE_ID_DIR)/$(1).iid" id=; mkdir -p "$(IMAGE_ID_DIR)" && rm -f "$$iid" "$(IMAGE_ID_DIR)/$(1).tag" || exit; \
 	if [ "$(IMAGE_FRESH)" = true ]; then \
 		case "$(BASE_IMAGE)" in *@sha256:*) ;; *) echo "BASE_IMAGE=$(BASE_IMAGE) is not pinned by digest (scripts/tool-pins.sh)"; exit 1 ;; esac; \

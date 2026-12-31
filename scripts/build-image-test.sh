@@ -231,6 +231,31 @@ check "apk: the toolchain build ran" grep -q '^toolchain:' "${S}/buildargs"
 check "apt: the integration build takes APT_INDEX_SUM" grep -q '^integration:.* APT_INDEX_SUM=aptsum1' "${S}/buildargs"
 check "apt: the toolchain build does not" eq "$(grep -c '^toolchain:.*APT_INDEX_SUM' "${S}/buildargs" || true)" 0
 
+# SDK_IMAGE, the pulled toolchain image, replaces the integration build's
+# `fetch` and `warm` stages; never in a fresh build, nor a toolchain build.
+SDK=toolchain:pulled
+contexts() { grep -o -- '--build-context [^ ]*' "${S}/argv" | cut -d' ' -f2 | tr '\n' ' ' || true; }
+reset
+stub make -s -C "${ROOT}" docker-build-it IT_IMAGE="${IT}" SDK_IMAGE="${SDK}" > "${T}/out-a" 2>&1 || true
+check "sdk image: the integration build takes both stages from it" \
+	eq "$(contexts)" "fetch=docker-image://${SDK} warm=docker-image://${SDK} "
+reset
+stub env SDK_IMAGE="${SDK}" make -s -C "${ROOT}" docker-build-it IT_IMAGE="${IT}" > "${T}/out-a" 2>&1 || true
+check "sdk image: also from the environment" \
+	eq "$(contexts)" "fetch=docker-image://${SDK} warm=docker-image://${SDK} "
+reset
+stub env -u SDK_IMAGE make -s -C "${ROOT}" docker-build-it IT_IMAGE="${IT}" > "${T}/out-a" 2>&1 || true
+check "sdk image: unset, the build runs" grep -q '^integration:' "${S}/argv"
+check "sdk image: unset, no build context" eq "$(contexts)" ""
+reset
+stub env SDK_IMAGE="${SDK}" make -s -C "${ROOT}" docker-build-it IT_IMAGE="${IT}" IMAGE_FRESH=true > "${T}/out-a" 2>&1 || true
+check "sdk image: a fresh build runs" grep -q '^integration:.*--no-cache' "${S}/argv"
+check "sdk image: a fresh build takes no build context" eq "$(contexts)" ""
+reset
+stub env SDK_IMAGE="${SDK}" make -s -C "${ROOT}" docker-build-toolchain > "${T}/out-a" 2>&1 || true
+check "sdk image: a toolchain build runs" grep -q '^toolchain:' "${S}/argv"
+check "sdk image: a toolchain build takes no build context" eq "$(contexts)" ""
+
 # The cache addresses (DEVCACHE_APT_PROXY, DEVCACHE_GOPROXY and
 # DEVCACHE_NPM_REGISTRY, from the environment or the make command line) reach
 # both builds as the apt_proxy, goproxy and npm_registry BuildKit secrets, never
