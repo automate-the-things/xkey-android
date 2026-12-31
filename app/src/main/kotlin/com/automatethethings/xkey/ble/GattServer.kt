@@ -2427,7 +2427,9 @@ class GattServer(
                 enrolledDeviceRepository, publicKeyHex, deviceName,
                 EnrollmentRefusal.ActivationUnsupported("$setting: $why")
             )
-        } catch (e: EnrollmentRefusedException) {
+        } catch (e: Exception) {
+            // The refusal, or an audit log that could not take it: the
+            // desktop is unpaired either way.
             try {
                 pairedDeviceRepository?.removeDevice(publicKeyHex, pairing)
             } catch (unpairFailure: Exception) {

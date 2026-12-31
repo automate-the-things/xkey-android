@@ -543,6 +543,23 @@ class GattServerReconnectTest {
         }
     }
 
+    /** It is unpaired also when its refusal cannot be audited. */
+    @Test
+    fun aDesktopThatCannotBeOnboardedIsUnpairedWhenItsRefusalCannotBeAudited() = runBlocking<Unit> {
+        useTrustedComputing(TC_ENABLED.copy(requireFullAttestation = true))
+        every {
+            AuditLogger.logDeviceEnrollmentRefused(any(), any(), any(), any())
+        } throws IllegalStateException("the audit log is full")
+        val keyHex = randomKey().hex()
+        repo.addDevice(keyHex, "desktop")
+        val session = NoiseSession().also { it.loadStaticKey(context) }
+
+        val failure = runCatching { call("performPostPairingEnrollment", keyHex, "desktop", session) }.exceptionOrNull()
+
+        assertEquals("the audit log is full", failure?.message)
+        assertFalse("the desktop is unpaired", repo.isDeviceKnown(keyHex))
+    }
+
     /**
      * With no onboarding setting on, or trusted computing off, the same
      * desktops are neither refused nor unpaired.
@@ -1220,6 +1237,26 @@ class GattServerReconnectTest {
             assertEquals(false, withContext(oldLink) { call("startAgainForIdentity", device, session, late) })
         }
         assertSame("the new link's session goes on", onNewLink, getField<NoiseSession>("noiseSession"))
+    }
+
+    /** Nor does it on a link whose input has ended while its last events are still handled. */
+    @Test
+    fun anIdentityMessageOnADrainingLinkStartsNothing() = runBlocking<Unit> {
+        val fragments = captureFragments()
+        openLink()
+        handshakeOnLink(NoiseInitiatorSession(randomKey()), fragments)
+        val session = getField<NoiseSession>("noiseSession")
+        val link = getField<CoroutineContext>("sessionQueue")
+        val inputEnded = link.javaClass.getDeclaredField("inputEnded").apply { isAccessible = true }
+        val message = identityOf(NoiseInitiatorSession(randomKey()))
+
+        inputEnded.set(link, true)
+        assertEquals(false, withContext(link) { call("startAgainForIdentity", device, session, message) })
+        assertSame("the session stays", session, getField<NoiseSession>("noiseSession"))
+
+        inputEnded.set(link, false)
+        assertEquals(true, withContext(link) { call("startAgainForIdentity", device, session, message) })
+        assertNotSame("an open link starts anew", session, getField<NoiseSession>("noiseSession"))
     }
 
     /** After a refusal for want of a screen, a retry on the same link before the refused session is dropped pairs. */
