@@ -146,9 +146,10 @@ private class OwnKeyMarker(context: Context, name: String) {
 }
 
 /**
- * Held while the authority's own key is looked up, made or removed, so the process makes
- * it once and does not remove it halfway. It is a coroutine lock because a generation
- * suspends while it is held, which a thread's lock does not allow. It is not reentrant.
+ * Held while the authority's own key is made or removed, and from its lookup until it has
+ * signed, so the process makes it once and does not remove it halfway. It is a coroutine
+ * lock because a generation suspends while it is held, which a thread's lock does not
+ * allow. It is not reentrant.
  */
 private val ownKeyLock = Mutex()
 
@@ -172,15 +173,18 @@ private class KeystoreSigners(
 ) {
 
     /**
-     * The signer of [alias]. The authority's own key is made when it was never made;
-     * any other alias must exist.
+     * Runs [issue] with the signer of [alias]. The authority's own key is made when it was
+     * never made; any other alias must exist.
+     *
+     * For the own key the lock is held from the lookup until [issue] has returned: a reset
+     * or another issuance does not change the key between the lookup and the signature. The
+     * lookup is under it too because a StrongBox attempt that fails can leave an entry for a
+     * moment, which must not be taken for the key.
      */
-    suspend fun signer(alias: String): SSHCertificateSigner {
+    suspend fun <T> withSigner(alias: String, issue: (SSHCertificateSigner) -> T): T {
         val keyStore = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
-        if (alias != ownAlias) return existingSigner(keyStore, alias)
-        // The lookup is under the lock too: a StrongBox attempt that fails can leave an
-        // entry for a moment, which must not be taken for the key.
-        return ownKeyLock.withLock { ownSigner(keyStore, alias, OwnKeyMarker(context, recordName)) }
+        if (alias != ownAlias) return issue(existingSigner(keyStore, alias))
+        return ownKeyLock.withLock { issue(ownSigner(keyStore, alias, OwnKeyMarker(context, recordName))) }
     }
 
     private suspend fun ownSigner(keyStore: KeyStore, alias: String, marker: OwnKeyMarker): SSHCertificateSigner =
@@ -340,16 +344,18 @@ private class KeystoreSigners(
  *
  * @param ownAlias The alias of the authority's own key, which signs unless another alias
  *   is asked for.
- * @param signerFor Supplies the signer of a CA key alias. Tests pass one in; the app
- *   takes the keys of the Android Keystore.
+ * @param withSigner Runs the issuance of one certificate with the signer of a CA key
+ *   alias, whose key stays as it is meanwhile.
  */
 class SSHCertificateAuthority private constructor(
     private val ownAlias: String,
-    private val signerFor: suspend (String) -> SSHCertificateSigner
+    private val withSigner:
+        suspend (String, (SSHCertificateSigner) -> IssuedSSHCertificate) -> IssuedSSHCertificate
 ) {
 
-    /** An authority whose keys come from [signerFor]. */
-    internal constructor(signerFor: suspend (String) -> SSHCertificateSigner) : this(SSH_CA_ALIAS, signerFor)
+    /** An authority whose keys come from [signerFor], for tests. */
+    internal constructor(signerFor: suspend (String) -> SSHCertificateSigner) :
+        this(SSH_CA_ALIAS, { alias, issue -> issue(signerFor(alias)) })
 
     /**
      * An authority with the keys of the Android Keystore. [context] holds the marker of
@@ -363,7 +369,7 @@ class SSHCertificateAuthority private constructor(
         policyGate: EnterprisePolicyGate,
         alias: String = SSH_CA_ALIAS,
         recordName: String = OWN_KEY_RECORD
-    ) : this(alias, KeystoreSigners(context, policyGate, alias, recordName)::signer)
+    ) : this(alias, KeystoreSigners(context, policyGate, alias, recordName)::withSigner)
 
     /** An authority with the keys of the Android Keystore, under the enterprise policy of the phone. */
     constructor(context: Context) : this(context, EnterprisePolicyGate(enterprisePolicyFlow(context)))
@@ -480,9 +486,7 @@ class SSHCertificateAuthority private constructor(
         criticalOptions: Map<String, String>,
         signingAlias: String,
         certificateTypeLabel: String
-    ): IssuedSSHCertificate {
-        val signer = signerFor(signingAlias)
-
+    ): IssuedSSHCertificate = withSigner(signingAlias) { signer ->
         val serial = System.currentTimeMillis() / 1000
         val now = System.currentTimeMillis() / 1000
         val validAfter = now
@@ -517,7 +521,7 @@ class SSHCertificateAuthority private constructor(
 
         Log.i(TAG, "SSH $certificateTypeLabel certificate issued: serial=$serial, keyId=$keyId")
 
-        return IssuedSSHCertificate(
+        IssuedSSHCertificate(
             certificate = certificate,
             certificateType = certificateTypeLabel,
             serialNumber = serial,
