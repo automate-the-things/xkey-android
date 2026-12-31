@@ -447,6 +447,9 @@ class SSHCertificateAuthority private constructor(
         /** The name of the record of the authority's own key. */
         internal const val OWN_KEY_RECORD = "xkey_ssh_ca"
 
+        /** The critical option with the addresses a user certificate is good from. */
+        private const val SOURCE_ADDRESS = "source-address"
+
         private const val DEFAULT_USER_VALIDITY_DAYS = 365
         private const val DEFAULT_HOST_VALIDITY_DAYS = 730
 
@@ -483,6 +486,8 @@ class SSHCertificateAuthority private constructor(
      * @param criticalOptions Map of critical options (default: empty)
      * @param signingAlias Android Keystore alias of the CA signing key; one other than [SSH_CA_ALIAS] must exist
      * @return IssuedSSHCertificate with the full certificate string
+     * @throws IllegalArgumentException if `source-address` is empty or has an empty entry;
+     *   nothing is signed and no key is made
      */
     suspend fun issueUserCertificate(
         publicKey: PublicKey,
@@ -493,6 +498,10 @@ class SSHCertificateAuthority private constructor(
         criticalOptions: Map<String, String> = emptyMap(),
         signingAlias: String = ownAlias
     ): IssuedSSHCertificate = withContext(Dispatchers.Default) {
+        // sshd rejects a certificate with an empty address list or an empty entry in it.
+        require(criticalOptions[SOURCE_ADDRESS]?.split(',')?.none { it.isBlank() } ?: true) {
+            "The source-address list of an SSH certificate has an empty entry"
+        }
         Log.i(TAG, "Issuing SSH user certificate for: $keyId")
 
         issueCertificate(
