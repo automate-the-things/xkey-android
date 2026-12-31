@@ -71,13 +71,20 @@ object BrowserAllowlist {
     /**
      * The allowlist JSON for [browsers], pairs of package name and the
      * SHA-256 digest of its signing certificate as 64 hex characters.
+     *
+     * The fingerprints are written as upper-case hex pairs joined by colons
+     * ("F0:FD:..."). [CallingAppInfo.getOrigin] formats the caller's
+     * fingerprint that way and compares the two as text, so a digest without
+     * the colons matches no caller.
      */
     internal fun allowlistJson(browsers: List<Pair<String, String>>): String {
-        val apps = browsers.joinToString(",") { (packageName, sha256) -> browserEntry(packageName, sha256) }
+        val apps = browsers.joinToString(",") { (packageName, sha256) ->
+            browserEntry(packageName, sha256.uppercase().chunked(2).joinToString(":"))
+        }
         return """{"type":"android","apps":[$apps]}"""
     }
 
-    private fun browserEntry(packageName: String, sha256: String): String {
-        return """{"type":"android","info":{"package_name":"$packageName","signatures":[{"build":"release","cert_fingerprint_sha256":"$sha256"}]}}"""
+    private fun browserEntry(packageName: String, fingerprint: String): String {
+        return """{"type":"android","info":{"package_name":"$packageName","signatures":[{"build":"release","cert_fingerprint_sha256":"$fingerprint"}]}}"""
     }
 }
