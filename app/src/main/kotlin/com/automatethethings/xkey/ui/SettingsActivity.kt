@@ -20,6 +20,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.util.Log
 import android.view.MenuItem
 import android.text.SpannableStringBuilder
 import android.text.Spanned
@@ -57,10 +58,10 @@ import com.automatethethings.xkey.bootstrap.BootstrapClient
 import com.automatethethings.xkey.bootstrap.BootstrapFailedException
 import com.automatethethings.xkey.bootstrap.NoMethodsConfiguredException
 import com.automatethethings.xkey.credential.CredentialProviderSettingsRepository
+import com.automatethethings.xkey.crypto.KeystoreManager
 import com.automatethethings.xkey.databinding.ActivitySettingsBinding
 import com.automatethethings.xkey.enterprise.EffectivePolicy
 import com.automatethethings.xkey.enterprise.PolicyLockedException
-import com.automatethethings.xkey.policy.PhonePolicy
 import com.automatethethings.xkey.lock.AppLockMachine
 import com.automatethethings.xkey.settings.AppLockSettingsData
 import com.automatethethings.xkey.settings.AppLockSettingsRepository
@@ -72,6 +73,7 @@ import com.automatethethings.xkey.settings.BiometricSettingsRepository
 import com.automatethethings.xkey.settings.BootstrapSettingsData
 import com.automatethethings.xkey.settings.BootstrapSettingsRepository
 import com.automatethethings.xkey.settings.BootstrapTimeout
+import com.automatethethings.xkey.settings.TrustedComputingSettingsData
 import com.automatethethings.xkey.settings.TrustedComputingSettingsRepository
 import com.automatethethings.xkey.settings.UserVerificationPolicy
 import com.automatethethings.xkey.settings.forcesAttestation
@@ -83,6 +85,7 @@ import com.automatethethings.xkey.settings.MediaSigningSettingsData
 import com.automatethethings.xkey.settings.MediaSigningSettingsRepository
 import com.automatethethings.xkey.settings.PinSettingsRepository
 import com.automatethethings.xkey.settings.SessionLength
+import com.automatethethings.xkey.usb.UsbHsmSettingsData
 import com.automatethethings.xkey.usb.UsbHsmSettingsRepository
 import com.google.android.material.card.MaterialCardView
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
@@ -93,9 +96,12 @@ import java.security.cert.X509Certificate
 import java.text.DateFormat
 import java.util.Date
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /** What the line under the Auto-Sign Media switch tells the user. */
 internal sealed interface MediaSigningStatus {
@@ -152,10 +158,14 @@ class SettingsActivity : AppCompatActivity() {
      * Every listener on this screen returns early while this is true, because
      * populating a control programmatically fires its listener and would write
      * back the value that was just read. The flag therefore has to cover the
-     * *whole* of a population pass, and two independent passes populate this
-     * screen: the one-shot repositories read in [loadOneShotSettings], and every
-     * emission of [BiometricSettingsRepository.settingsFlow]. They overlap, so
-     * the flag is driven by [populateUi] rather than assigned at either site.
+     * *whole* of a population pass, and three independent passes populate this
+     * screen: the one-shot repositories read in [loadOneShotSettings], every
+     * emission of [BiometricSettingsRepository.settingsFlow], and every value
+     * [followPolicySwitches] shows. They overlap, so the flag is driven by
+     * [populateUi] rather than assigned at any of these sites.
+     *
+     * A dropped input must not look accepted, so the [guardedControls] are
+     * disabled until the initial load ends.
      */
     private var isInitializing: Boolean = true
 
@@ -176,6 +186,12 @@ class SettingsActivity : AppCompatActivity() {
 
     /** True once a biometric settings emission has been applied to the UI. */
     private var biometricSettingsLoaded: Boolean = false
+
+    /** True once the stored values are shown and the [guardedControls] take input. */
+    private var initialLoadEnded: Boolean = false
+
+    /** True once [followPolicySwitches] has shown values: the initial load must not put older ones back. */
+    private var policySwitchesFollowed: Boolean = false
 
     /** Cached time window values for spinner selection mapping. */
     private val timeWindowValues: List<AuthTimeWindow> = listOf(
@@ -263,6 +279,8 @@ class SettingsActivity : AppCompatActivity() {
     private var policyUnreadableBanner: View? = null
     /** The "Set by your organisation" line under each locked control. */
     private val policyLockSummaries = mutableMapOf<View, TextView>()
+    /** The controls the enterprise policy locks now; see [updateControlEnabled]. */
+    private val policyLockedViews = mutableSetOf<View>()
 
     // Bootstrap Configuration UI elements
     private var bootstrapMethodsContainer: LinearLayout? = null
@@ -318,6 +336,7 @@ class SettingsActivity : AppCompatActivity() {
 
         setupActionBar()
         buildSettingsUI()
+        guardedControls().forEach { updateControlEnabled(it) }
         loadSettings()
     }
 
@@ -510,7 +529,7 @@ class SettingsActivity : AppCompatActivity() {
             setTextColor(UIHelpers.resolveThemeColor(this@SettingsActivity, com.google.android.material.R.attr.colorOnSurfaceVariant))
         })
 
-        val timeSpinner = Spinner(this).apply {
+        val timeSpinner = CountedSpinner(this).apply {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
@@ -1126,7 +1145,7 @@ class SettingsActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         })
 
-        val timeoutSpinner = Spinner(this).apply {
+        val timeoutSpinner = CountedSpinner(this).apply {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
@@ -1207,7 +1226,8 @@ class SettingsActivity : AppCompatActivity() {
 
                         val outcome = trustStoreRepository.importAll(
                             result.certificates,
-                            "Bootstrap (${result.method.displayName})"
+                            "Bootstrap (${result.method.displayName})",
+                            result.malformed
                         )
                         val message = importOutcomeMessage(
                             outcome,
@@ -1432,7 +1452,8 @@ class SettingsActivity : AppCompatActivity() {
 
                     val outcome = trustStoreRepository.importAll(
                         result.certificates,
-                        "Bootstrap (${result.method.displayName})"
+                        "Bootstrap (${result.method.displayName})",
+                        result.malformed
                     )
                     val message = importOutcomeMessage(
                         outcome,
@@ -1456,13 +1477,13 @@ class SettingsActivity : AppCompatActivity() {
                         .setTitle("Bootstrap Failed")
                         .setMessage(details.toString().trim())
                         .setPositiveButton("OK", null)
-                        .show()
+                        .showCounted()
                 } catch (e: NoMethodsConfiguredException) {
                     MaterialAlertDialogBuilder(this@SettingsActivity)
                         .setTitle("Bootstrap Failed")
                         .setMessage("No bootstrap methods are configured. Please enable at least one method in the Bootstrap Settings section.")
                         .setPositiveButton("OK", null)
-                        .show()
+                        .showCounted()
                 } catch (e: Exception) {
                     Snackbar.make(card, "Failed: ${e.message}", Snackbar.LENGTH_LONG).show()
                 } finally {
@@ -1560,7 +1581,7 @@ class SettingsActivity : AppCompatActivity() {
             }
         }
 
-        val keySpinner = Spinner(this).apply {
+        val keySpinner = CountedSpinner(this).apply {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
@@ -1616,12 +1637,20 @@ class SettingsActivity : AppCompatActivity() {
             populateUi { showMediaSigningSwitches() }
             val settings = mediaSigningRepo.getSettings()
 
-            // Populate key spinner with signing-type keys
-            val keys = readStoredData("SettingsActivity", { keyDao.getAll() }) {
+            // Populate key spinner with signing-type keys. The alias lookup
+            // asks the Keystore, so it runs off the main thread.
+            val signingKeys = readStoredData("SettingsActivity", {
+                val keys = mediaSigningKeys(keyDao.getAll())
+                withContext(Dispatchers.IO) {
+                    val keystoreManager = KeystoreManager(applicationContext)
+                    keysUnderGeneralAlias(keys) {
+                        keystoreManager.keyRowAlias(it.keyId, it.keyType, it.publicKeyDer)
+                    }
+                }
+            }) {
                 mediaSigningViews?.showKeysUnread()
                 return@launch
             }
-            val signingKeys = mediaSigningKeys(keys)
             val keyNames = signingKeys.map { "${it.label.ifEmpty { it.keyId }} (${it.algorithm})" }
             val keyIds = signingKeys.map { it.keyId }
 
@@ -1719,8 +1748,11 @@ class SettingsActivity : AppCompatActivity() {
     }
 
     /** Sets the switches from the store; call it inside [populateUi], so their listeners do not fire. */
-    private suspend fun showMediaSigningSwitches() {
-        val settings = mediaSigningSettingsRepository.getSettings()
+    private suspend fun showMediaSigningSwitches() =
+        showMediaSigningSwitches(mediaSigningSettingsRepository.getSettings())
+
+    /** Sets the switches to [settings] without suspending; call it inside [populateUi] as well. */
+    private fun showMediaSigningSwitches(settings: MediaSigningSettingsData) {
         mediaSigningViews?.apply {
             autoSign.isChecked = settings.autoSignEnabled
             signPhotos.isChecked = settings.signPhotos
@@ -1771,7 +1803,9 @@ class SettingsActivity : AppCompatActivity() {
             if (CaptureType.VIDEO in refused) repository.setSignVideos(false)
             MediaSigningService.start(this)
         }
-        populateUi { showMediaSigningSwitches() }
+        // Read before the pass: the controls take input while this waits.
+        val stored = repository.getSettings()
+        populateUi { showMediaSigningSwitches(stored) }
         // The access may be all that changed, and no flow reports that.
         showMediaSigningStatus()
         if (refused.isNotEmpty()) explainRefusedAccess(refused, autoSignOff = refused.size == enabled.size)
@@ -1801,7 +1835,7 @@ class SettingsActivity : AppCompatActivity() {
                 )
             }
             .setNegativeButton(android.R.string.cancel, null)
-            .show()
+            .showCounted()
     }
 
     /** Shows the [mediaSigningStatus] line, from the store and the access as they are now. */
@@ -2201,7 +2235,7 @@ class SettingsActivity : AppCompatActivity() {
                 lifecycleScope.launch { repository.updateSealTimeout(hours) }
             }
             .setNegativeButton(android.R.string.cancel, null)
-            .show()
+            .showCounted()
     }
 
     /**
@@ -2224,7 +2258,7 @@ class SettingsActivity : AppCompatActivity() {
                 lifecycleScope.launch { repository.updateIdleTimeout(minutes) }
             }
             .setNegativeButton(android.R.string.cancel, null)
-            .show()
+            .showCounted()
     }
 
     // -------------------------------------------------------------------------
@@ -2700,7 +2734,7 @@ class SettingsActivity : AppCompatActivity() {
                     Snackbar.make(binding.root, message, Snackbar.LENGTH_LONG).show()
                 }
             }
-            .show()
+            .showCounted()
     }
 
     private suspend fun importCACertToTrustStore(cert: X509Certificate, label: String) {
@@ -2832,7 +2866,12 @@ class SettingsActivity : AppCompatActivity() {
      *
      * The remaining repositories have no such external writers and are read
      * once. Both passes run under [populateUi], and the listener guard is not
-     * released until both have landed.
+     * released until both have landed. The [guardedControls] are disabled
+     * before this is called and enabled when the guard is first released.
+     *
+     * The enterprise policy can change while the screen is open. It locks its
+     * controls, and the switches it decides follow it in
+     * [followPolicySwitches]; neither is part of the initial load.
      */
     private fun loadSettings() {
         lifecycleScope.launch {
@@ -2844,7 +2883,10 @@ class SettingsActivity : AppCompatActivity() {
         lifecycleScope.launch {
             lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
                 com.automatethethings.xkey.enterprise.enterprisePolicyFlow(this@SettingsActivity)
-                    .collect { applyPolicyLocks(it) }
+                    .collectLatest {
+                        applyPolicyLocks(it)
+                        followPolicySwitches()
+                    }
             }
         }
         lifecycleScope.launch {
@@ -2864,7 +2906,8 @@ class SettingsActivity : AppCompatActivity() {
      * [policyLockedControls] is disabled and carries a "Set by your
      * organisation" line (the repositories already show the enforced value),
      * and an unreadable policy adds a banner saying the app must be cleared.
-     * A control the policy stops locking is enabled again.
+     * A control the policy stops locking is enabled again, once the initial
+     * load has ended.
      */
     internal fun applyPolicyLocks(policy: EffectivePolicy) {
         val locked = policyLockedControls(policy)
@@ -2895,15 +2938,14 @@ class SettingsActivity : AppCompatActivity() {
     }
 
     /**
-     * Enables or disables [control] and adds or removes its "Set by your
+     * Records whether the policy locks [control], brings it to its state with
+     * [updateControlEnabled] and adds or removes its "Set by your
      * organisation" line: in the text column of a switch row, or under any
      * other control.
      */
     private fun showPolicyLock(control: View, locked: Boolean) {
-        control.isEnabled = !locked
-        if (control is ViewGroup) {
-            for (i in 0 until control.childCount) control.getChildAt(i).isEnabled = !locked
-        }
+        if (locked) policyLockedViews.add(control) else policyLockedViews.remove(control)
+        updateControlEnabled(control)
         val existing = policyLockSummaries[control]
         if (!locked) {
             existing?.let { (it.parent as? ViewGroup)?.removeView(it) }
@@ -2933,6 +2975,12 @@ class SettingsActivity : AppCompatActivity() {
      * once no pass is in flight *and* both initial passes have been applied.
      * Everything here runs on the main dispatcher, so the counters need no
      * further synchronisation.
+     *
+     * The first release ends the initial load, and only it enables the
+     * [guardedControls], just before the guard goes; if a value is never
+     * applied they stay disabled. A later pass leaves them enabled while it
+     * drops their input, so its [block] must not suspend: read first, then call
+     * this.
      */
     private suspend fun populateUi(block: suspend () -> Unit) {
         populationPasses++
@@ -2942,8 +2990,72 @@ class SettingsActivity : AppCompatActivity() {
         } finally {
             populationPasses--
             if (populationPasses == 0 && oneShotSettingsLoaded && biometricSettingsLoaded) {
+                if (!initialLoadEnded) {
+                    initialLoadEnded = true
+                    guardedControls().forEach { updateControlEnabled(it) }
+                }
                 isInitializing = false
             }
+        }
+    }
+
+    /**
+     * The controls whose listeners drop their input while [isInitializing] is
+     * true. A control whose listener gets that check belongs in this list.
+     */
+    private fun guardedControls(): List<View> = listOfNotNull(
+        switchBiometricAuth,
+        authModeRadioGroup,
+        spinnerTimeWindow,
+        attestationPolicyRadioGroup,
+        switchCredentialProvider,
+        switchTrustedComputing,
+        radioCAxkms,
+        radioCAThisDevice,
+        radioCANone,
+        editTextCAUrl,
+        editTextCAOrg,
+        editTextCAOU,
+        editTextCALocality,
+        editTextCAProvince,
+        editTextCACountry,
+        editTextCACN,
+        platformCARadioGroup,
+        switchRequireIDevID,
+        switchFullAttestation,
+        switchTrustNewDevices,
+        mediaSigningViews?.autoSign,
+        mediaSigningViews?.signPhotos,
+        mediaSigningViews?.signVideos,
+        switchUsbNative,
+        switchTcpHsm,
+        switchAutoBootstrap,
+        checkboxDane,
+        checkboxNoise,
+        checkboxSpki,
+        checkboxDirect,
+        switchDaneDot,
+        switchDaneDnssec,
+        editTextDaneServerUrl,
+        editTextDaneDnsServer,
+        editTextNoiseServerAddress,
+        editTextNoiseStaticKey,
+        editTextSpkiServerUrl,
+        editTextSpkiPinSha256,
+        editTextDirectServerUrl,
+        spinnerBootstrapTimeout
+    )
+
+    /**
+     * Enables [control] when the initial load has ended and the policy does not
+     * lock it, and disables it otherwise. The buttons of a radio group follow
+     * the group.
+     */
+    private fun updateControlEnabled(control: View) {
+        val enabled = initialLoadEnded && control !in policyLockedViews
+        control.isEnabled = enabled
+        if (control is RadioGroup) {
+            for (i in 0 until control.childCount) control.getChildAt(i).isEnabled = enabled
         }
     }
 
@@ -2958,13 +3070,11 @@ class SettingsActivity : AppCompatActivity() {
             buttonOpenSystemSettings?.visibility = if (credSettings.isEnabled) View.VISIBLE else View.GONE
         }
 
-        // Load USB settings
+        // Load USB and Trusted Computing settings. What followPolicySwitches
+        // has shown is at least as new as these values.
         val usbHsmSettings = usbHsmSettingsRepository.getSettings()
-        switchUsbNative?.isChecked = usbHsmSettings.nativeUsbEnabled
-        switchTcpHsm?.isChecked = usbHsmSettings.tcpHsmEnabled
-
-        // Load Trusted Computing settings
         val tcSettings = trustedComputingSettingsRepository.getSettings()
+        if (!policySwitchesFollowed) showPolicySwitches(usbHsmSettings, tcSettings)
         switchTrustedComputing?.isChecked = tcSettings.enabled
         trustedComputingConditionalContainer?.visibility = if (tcSettings.enabled) View.VISIBLE else View.GONE
         when (tcSettings.caSource) {
@@ -2974,9 +3084,6 @@ class SettingsActivity : AppCompatActivity() {
         }
         applyCASourceVisibility(tcSettings.caSource)
         editTextCAUrl?.setText(tcSettings.xkmsEndpoint ?: "")
-        switchRequireIDevID?.isChecked = tcSettings.requireTrustedIDevID
-        switchFullAttestation?.isChecked = tcSettings.requireFullAttestation
-        switchTrustNewDevices?.isChecked = tcSettings.trustNewDevices
 
         // Load CA subject fields
         editTextCAOrg?.setText(tcSettings.caSubjectOrganization)
@@ -3040,6 +3147,46 @@ class SettingsActivity : AppCompatActivity() {
     }
 
     /**
+     * Keeps the switches the enterprise policy decides at the value in force
+     * until cancelled.
+     *
+     * It collects the repositories' own flows, which apply the policy, instead
+     * of reading them once per policy: a value read while a write of the user
+     * is still under way is replaced as soon as that write is stored. A failed
+     * read leaves the switches as they are until the next policy, or until the
+     * screen is started again.
+     */
+    private suspend fun followPolicySwitches() {
+        try {
+            combine(
+                usbHsmSettingsRepository.settingsFlow,
+                trustedComputingSettingsRepository.settingsFlow,
+                ::Pair
+            ).collect { (usb, trustedComputing) ->
+                populateUi { showPolicySwitches(usb, trustedComputing) }
+                policySwitchesFollowed = true
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "Settings unreadable; the switches the policy decides stay as shown", e)
+        }
+    }
+
+    /**
+     * Sets the switches the enterprise policy decides, and nothing else,
+     * without suspending; call it inside [populateUi], so their listeners do
+     * not store the value.
+     */
+    private fun showPolicySwitches(usb: UsbHsmSettingsData, trustedComputing: TrustedComputingSettingsData) {
+        switchUsbNative?.isChecked = usb.nativeUsbEnabled
+        switchTcpHsm?.isChecked = usb.tcpHsmEnabled
+        switchRequireIDevID?.isChecked = trustedComputing.requireTrustedIDevID
+        switchFullAttestation?.isChecked = trustedComputing.requireFullAttestation
+        switchTrustNewDevices?.isChecked = trustedComputing.trustNewDevices
+    }
+
+    /**
      * Shows the biometric settings the enterprise policy enforces again after
      * a refused write: the refusal stored nothing, so the settings flow does
      * not emit, and the control the user changed must be put back.
@@ -3065,7 +3212,7 @@ class SettingsActivity : AppCompatActivity() {
             setTextColor(UIHelpers.resolveThemeColor(this@SettingsActivity, com.google.android.material.R.attr.colorOnSurfaceVariant))
         })
 
-        val spinner = Spinner(this).apply {
+        val spinner = CountedSpinner(this).apply {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
@@ -3201,8 +3348,27 @@ internal fun mediaSigningKeys(keys: List<KeyEntity>): List<KeyEntity> = keys.fil
     (it.keyType == "signing" || it.keyType == "fido2") && com.automatethethings.xkey.media.SignatureVerifier.offersSigning(it.algorithm)
 }
 
+/**
+ * The [keys] stored under the general alias, the only one MediaSigningService
+ * signs with: a passkey registered on the phone lies under the credential
+ * alias, a FIDO2 key a desktop created does not. [aliasOf] looks a key's alias
+ * up; a key whose lookup fails stays in the list.
+ */
+internal fun keysUnderGeneralAlias(keys: List<KeyEntity>, aliasOf: (KeyEntity) -> String): List<KeyEntity> = keys.filter {
+    try {
+        aliasOf(it) == KeystoreManager.generalKeyAlias(it.keyId)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Log.w("SettingsActivity", "The alias of a key could not be looked up: ${e.javaClass.simpleName}")
+        true
+    }
+}
+
 /** The line under a setting the enterprise policy decides. */
 internal const val POLICY_LOCK_SUMMARY = "Set by your organisation"
+
+private const val TAG = "SettingsActivity"
 
 /** The banner shown while the enterprise policy cannot be read. */
 internal const val POLICY_UNREADABLE_MESSAGE =

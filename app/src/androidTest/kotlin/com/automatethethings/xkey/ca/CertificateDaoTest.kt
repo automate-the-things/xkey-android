@@ -352,7 +352,7 @@ class CertificateDaoTest {
             dao.insert(certificate("0a"))
             dao.insert(certificate("0b"))
 
-            dao.deleteBySerial("0a")
+            assertEquals(1, dao.deleteBySerial("0a"))
 
             assertNull(dao.getBySerial("0a"))
             assertNotNull(dao.getBySerial("0b"))
@@ -366,8 +366,10 @@ class CertificateDaoTest {
             dao.insert(certificate("0a"))
             dao.insert(certificate("0b"))
 
-            dao.deleteByFingerprint("0a".repeat(4))
+            assertEquals("0a", dao.getByFingerprint("0a".repeat(4))!!.serialNumber)
+            assertEquals(1, dao.deleteByFingerprint("0a".repeat(4)))
 
+            assertNull(dao.getByFingerprint("0a".repeat(4)))
             assertNull(dao.getBySerial("0a"))
             assertEquals(1, dao.countAll())
         }
@@ -391,8 +393,8 @@ class CertificateDaoTest {
         runBlocking {
             dao.insert(certificate("0a"))
 
-            dao.deleteBySerial("no-such-serial")
-            dao.deleteByFingerprint("no-such-fingerprint")
+            assertEquals(0, dao.deleteBySerial("no-such-serial"))
+            assertEquals(0, dao.deleteByFingerprint("no-such-fingerprint"))
             dao.deleteById(9_999L)
 
             assertEquals(1, dao.countAll())

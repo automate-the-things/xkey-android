@@ -1,9 +1,11 @@
 package com.automatethethings.xkey.policy
 
+import java.io.ByteArrayInputStream
+import java.security.cert.CertificateFactory
+import java.security.cert.X509Certificate
 import java.time.Duration
 import java.time.Instant
 import java.time.format.DateTimeParseException
-import java.util.Base64
 import java.util.Locale
 
 /**
@@ -113,6 +115,8 @@ data class PhonePolicy(
     val phoneAllowBle: Boolean? = null,
     val phoneAllowedKeyAlgorithms: List<String>? = null,
     val phoneRequireStrongbox: Boolean? = null,
+    /** `phone_require_approved_algorithms`: PINs and vault passphrases are derived with an approved algorithm. */
+    val phoneRequireApprovedAlgorithms: Boolean? = null,
     val attestationMode: String? = null,
     val pairingAllowUnattestableDevices: Boolean? = null,
     val fido2AlwaysUv: Boolean? = null,
@@ -132,6 +136,16 @@ data class PhonePolicy(
     val phoneSealTimeout: SealTimeout? = null,
     val phoneLockOnScreenOff: Boolean? = null,
     val phoneAllowRequestsWhileLocked: Boolean? = null,
+    /** Unlike the other fields, one that is not set does not allow: only true does. */
+    val phoneAllowUnpromptedRead: Boolean? = null,
+    /**
+     * `vault_factor_rule`: which factors may open a desktop's vault,
+     * [VAULT_FACTOR_ANY] or [VAULT_FACTOR_KEY_WITH_PIN]. [from] refuses the
+     * second until the phone enforces it.
+     */
+    val vaultFactorRule: String? = null,
+    /** `phone_vault_factor_roots`: the makers whose keys can show that they are used with a PIN. */
+    val phoneVaultFactorRoots: List<X509Certificate>? = null,
     /** Every `lock_*` key of the payload with its value; a key absent here is not set. */
     val locks: Map<String, Boolean> = emptyMap(),
 ) {
@@ -141,6 +155,15 @@ data class PhonePolicy(
     companion object {
         const val LOCK_PREFIX = "lock_"
         const val LOCK_PHONE_TRANSPORT_POLICY = "lock_phone_transport_policy"
+
+        /** The `vault_factor_rule` that lets every kind of factor open a vault. */
+        const val VAULT_FACTOR_ANY = "any"
+
+        /** The `vault_factor_rule` that lets only a key used with its PIN open a vault. */
+        const val VAULT_FACTOR_KEY_WITH_PIN = "key_with_pin"
+
+        /** The most certificates `phone_vault_factor_roots` can hold. */
+        private const val MAX_VAULT_FACTOR_ROOTS = 16
         private const val ON_REBOOT = "on_reboot"
         private val BOOT_KEY = Regex("[0-9a-fA-F]{64}")
 
@@ -154,6 +177,7 @@ data class PhonePolicy(
             "phone_allow_ble",
             "phone_allowed_key_algorithms",
             "phone_require_strongbox",
+            "phone_require_approved_algorithms",
             "phone_attestation_biometric_policy",
             "phone_auth_time_window_max",
             "phone_allow_desktop_backup",
@@ -166,6 +190,8 @@ data class PhonePolicy(
             "phone_seal_timeout",
             "phone_lock_on_screen_off",
             "phone_allow_requests_while_locked",
+            "phone_allow_unprompted_read",
+            "phone_vault_factor_roots",
         )
 
         internal fun from(fields: PayloadFields): PhonePolicy {
@@ -190,6 +216,7 @@ data class PhonePolicy(
             phoneAllowBle = fields.boolean("phone_allow_ble"),
             phoneAllowedKeyAlgorithms = fields.stringList("phone_allowed_key_algorithms"),
             phoneRequireStrongbox = fields.boolean("phone_require_strongbox"),
+            phoneRequireApprovedAlgorithms = fields.boolean("phone_require_approved_algorithms"),
             attestationMode = fields.string("attestation_mode"),
             pairingAllowUnattestableDevices = fields.boolean("pairing_allow_unattestable_devices"),
             fido2AlwaysUv = fields.boolean("fido2_always_uv"),
@@ -208,6 +235,9 @@ data class PhonePolicy(
             phoneSealTimeout = sealTimeout(fields),
             phoneLockOnScreenOff = fields.boolean("phone_lock_on_screen_off"),
             phoneAllowRequestsWhileLocked = fields.boolean("phone_allow_requests_while_locked"),
+            phoneAllowUnpromptedRead = fields.boolean("phone_allow_unprompted_read"),
+            vaultFactorRule = vaultFactorRule(fields),
+            phoneVaultFactorRoots = fields.authorityCertificates("phone_vault_factor_roots", MAX_VAULT_FACTOR_ROOTS),
             locks = fields.locks(),
         )
 
@@ -216,6 +246,17 @@ data class PhonePolicy(
                 throw PolicyFormatException("phone_trusted_boot_keys entry is not 64 hex characters")
             }
             return text.lowercase(Locale.ROOT)
+        }
+
+        /** A rule the phone does not enforce must not pass as applied, so `key_with_pin` is refused. */
+        private fun vaultFactorRule(fields: PayloadFields): String? {
+            val key = "vault_factor_rule"
+            return when (val text = fields.string(key)) {
+                null, VAULT_FACTOR_ANY -> text
+                VAULT_FACTOR_KEY_WITH_PIN ->
+                    throw PolicyFormatException("$key $text is not enforced by this version of the app")
+                else -> throw PolicyFormatException("$key is not $VAULT_FACTOR_ANY or $VAULT_FACTOR_KEY_WITH_PIN")
+            }
         }
 
         private fun sealTimeout(fields: PayloadFields): SealTimeout? {
@@ -295,15 +336,60 @@ internal class PayloadFields(private val members: Map<String, JsonValue>) {
 
     fun base64Url(key: String): ByteArray? {
         val text = string(key) ?: return null
-        val decoded = try {
-            Base64.getUrlDecoder().decode(text)
-        } catch (e: IllegalArgumentException) {
-            throw PolicyFormatException("$key is not base64url", e)
+        return try {
+            PolicyFile.decodeBase64Url(text)
+        } catch (e: PolicyFormatException) {
+            // Only text that does not decode at all has a cause.
+            val form = if (e.cause != null) "base64url" else "unpadded base64url"
+            throw PolicyFormatException("$key is not $form", e)
         }
-        if (decoded.isEmpty() || Base64.getUrlEncoder().withoutPadding().encodeToString(decoded) != text) {
-            throw PolicyFormatException("$key is not unpadded base64url")
+    }
+
+    /**
+     * A list of at most [max] certificates of authorities, each the DER of one
+     * X.509 certificate as unpadded base64url. One with a key usage must allow
+     * signing certificates. The dates are not checked: a
+     * payload is read without a clock.
+     */
+    fun authorityCertificates(key: String, max: Int): List<X509Certificate>? {
+        val texts = stringList(key) ?: return null
+        if (texts.size > max) throw PolicyFormatException("$key has more than $max entries")
+        if (texts.isEmpty()) return emptyList()
+        val factory = CertificateFactory.getInstance("X.509")
+        return texts.map { authorityCertificate(key, it, factory) }
+    }
+
+    private fun authorityCertificate(key: String, text: String, factory: CertificateFactory): X509Certificate {
+        val der = try {
+            PolicyFile.decodeBase64Url(text)
+        } catch (e: PolicyFormatException) {
+            throw PolicyFormatException("$key entry is not unpadded base64url", e)
         }
-        return decoded
+        return try {
+            readAuthority(key, der, factory)
+        } catch (e: PolicyFormatException) {
+            throw e
+        } catch (e: Exception) {
+            // A provider may throw more than CertificateException on bytes it cannot read.
+            throw PolicyFormatException("$key entry is not an X.509 certificate", e)
+        }
+    }
+
+    private fun readAuthority(key: String, der: ByteArray, factory: CertificateFactory): X509Certificate {
+        val certificate = factory.generateCertificate(ByteArrayInputStream(der)) as? X509Certificate
+        // The factory also takes PEM text, and leaves bytes after the certificate unread.
+        if (certificate == null || !certificate.encoded.contentEquals(der)) {
+            throw PolicyFormatException("$key entry is not the DER of one X.509 certificate")
+        }
+        if (certificate.basicConstraints == NOT_AN_AUTHORITY) {
+            throw PolicyFormatException("$key entry is not the certificate of an authority")
+        }
+        // A certificate without the extension may be used for anything.
+        val usage = certificate.keyUsage
+        if (usage != null && !usage[KEY_CERT_SIGN]) {
+            throw PolicyFormatException("$key entry may not sign certificates")
+        }
+        return certificate
     }
 
     fun requiredLong(key: String): Long = long(key) ?: throw PolicyFormatException("$key is missing")
@@ -328,6 +414,11 @@ internal class PayloadFields(private val members: Map<String, JsonValue>) {
         .toMap()
 
     private companion object {
+        /** What [X509Certificate.getBasicConstraints] answers for a certificate that is no CA. */
+        const val NOT_AN_AUTHORITY = -1
+
+        /** The place of `keyCertSign` in what [X509Certificate.getKeyUsage] answers. */
+        const val KEY_CERT_SIGN = 5
         val RFC3339_UTC = Regex("[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\\.[0-9]{1,9})?Z")
     }
 }

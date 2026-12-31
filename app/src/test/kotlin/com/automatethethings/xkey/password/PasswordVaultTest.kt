@@ -14,15 +14,21 @@
  */
 package com.automatethethings.xkey.password
 
+import com.automatethethings.xkey.pin.ApprovedDerivationException
+import com.automatethethings.xkey.pin.ApprovedPbkdf2
 import com.automatethethings.xkey.pin.LockoutClock
 import com.automatethethings.xkey.pin.PinHasher
 import com.automatethethings.xkey.settings.PinSettingsData
+import com.automatethethings.xkey.testing.ReleaseMocks
+import io.mockk.coEvery
+import io.mockk.mockk
 import java.io.File
 import java.io.IOException
 import java.nio.file.Path
 import java.security.KeyPair
 import java.security.KeyPairGenerator
 import java.security.MessageDigest
+import java.security.NoSuchAlgorithmException
 import java.security.spec.ECGenParameterSpec
 import java.time.Clock
 import java.time.Instant
@@ -33,7 +39,6 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
@@ -73,6 +78,9 @@ import org.junit.rules.TemporaryFolder
  * factors; [VaultKeyringTest] runs the real one.
  */
 class PasswordVaultTest {
+
+    @get:Rule
+    val releaseMocks = ReleaseMocks()
 
     @get:Rule
     val folder = TemporaryFolder()
@@ -132,7 +140,10 @@ class PasswordVaultTest {
         VaultFiles.syncDirectory(directory)
     }
 
-    private fun unboundVault() = PasswordVault(attempts, { limits }, lockoutClock) { subject ->
+    /** Whether the organization's policy asks for approved algorithms. */
+    private var approvedRequired = false
+
+    private fun unboundVault() = PasswordVault(attempts, { limits }, lockoutClock, { approvedRequired }) { subject ->
         VaultKeyring(root, PasswordVault.TENANT, subject, Dispatchers.Default, recordClock, ::sync)
     }
 
@@ -1066,7 +1077,7 @@ class PasswordVaultTest {
         lateinit var gate: Deferred<Boolean>
         // The other session holds the lock of the records, and enrolls nothing.
         duringDerivation = {
-            gate = CoroutineScope(Dispatchers.IO).async(start = CoroutineStart.UNDISPATCHED) { vault.isLocked() }
+            gate = async(Dispatchers.IO, CoroutineStart.UNDISPATCHED) { vault.isLocked() }
             assertFalse("the gate waits", gate.isCompleted)
             vault.close()
             throw Crash()
@@ -1076,6 +1087,21 @@ class PasswordVaultTest {
 
         assertTrue(gate.await())
         assertEquals("no factor", 0, records().size)
+    }
+
+    @Test
+    fun `a vault without a factor that closes while its records are read answers locked`() = runBlocking {
+        var duringList: () -> Unit = {}
+        val vault = PasswordVault(attempts, { limits }, lockoutClock) { subject ->
+            val stored = VaultKeyring(root, PasswordVault.TENANT, subject)
+            mockk { coEvery { list() } coAnswers { stored.list().also { duringList() } } }
+        }
+        vault.bind(DESKTOP)
+        assertFalse("open without a factor", vault.isLocked())
+
+        duringList = vault::close
+
+        assertTrue(vault.isLocked())
     }
 
     @Test
@@ -1346,6 +1372,111 @@ class PasswordVaultTest {
         refused<Crash> { vault().unlock(passphrase(1)) }
 
         assertEquals(1, counter().failedAttempts)
+    }
+
+    // --- A policy that asks for approved algorithms ---
+
+    /** The version of each passphrase factor's record, by its id. */
+    private fun versions(): Map<String, Int> =
+        records().mapNotNull { record -> record.derivation?.let { record.id to it.version } }.toMap()
+
+    @Test
+    fun `under the policy a new passphrase factor is version 2`() = runBlocking {
+        approvedRequired = true
+        val (vault, code) = enrolled()
+        val rotated = vault.enroll(passphrase(2)).factor.id
+        vault.rotate(rotated, passphrase(3))
+        vault().recover(code, passphrase(4))
+
+        assertEquals(listOf(2, 2, 2), versions().values.toList())
+        assertEquals("no Argon2id was run", 0, derivations.get())
+        for (n in listOf(1, 3, 4)) vault().unlock(passphrase(n))
+        assertEquals("no Argon2id was run", 0, derivations.get())
+
+        approvedRequired = false
+        vault().unlock(passphrase(1))
+        assertEquals("nothing converts back", listOf(2, 2, 2), versions().values.toList())
+        val later = vault.enroll(passphrase(5)).factor.id
+        assertEquals("without the policy a new factor is version 1", 1, versions()[later])
+    }
+
+    @Test
+    fun `an unlock replaces a version 1 factor under its id and keeps the vault key`() = runBlocking {
+        val first = vault()
+        first.enroll(passphrase(1, "example label"))
+        val key = checkNotNull(dekOf(first)).copyOf()
+        val old = records().single { it.type != PasswordVaultCredential.FACTOR_RECOVERY }
+        failTimes(vault(), 1)
+        approvedRequired = true
+
+        val vault = vault()
+        vault.unlock(passphrase(1))
+
+        val new = records().single { it.type != PasswordVaultCredential.FACTOR_RECOVERY }
+        assertEquals(1, old.derivation?.version)
+        assertEquals(2, new.derivation?.version)
+        assertEquals(old.id, new.id)
+        assertEquals("example label", new.label)
+        assertEquals(old.createdAt, new.createdAt)
+        assertArrayEquals(key, dekOf(vault))
+        assertEquals(VaultUnlockAttempts(), counter())
+
+        val derived = derivations.get()
+        refused<VaultCredentialRejectedException> { vault().unlock(passphrase(9)) }
+        val next = vault()
+        next.unlock(passphrase(1))
+        assertArrayEquals(key, dekOf(next))
+        assertEquals("the converted factor runs no Argon2id", derived, derivations.get())
+    }
+
+    @Test
+    fun `a factor nobody entered stays version 1 until its own correct entry`() = runBlocking {
+        val (enrolled, _) = enrolled()
+        val pair = ecKey()
+        enrolled.enroll(keyEnrollment(pair))
+        val one = versions().keys.single()
+        val two = enrolled.enroll(passphrase(2)).factor.id
+        approvedRequired = true
+
+        failTimes(vault(), 1)
+        vault().unlock(keyUnlock(pair))
+        assertEquals("a wrong passphrase and a key", mapOf(one to 1, two to 1), versions())
+
+        vault().unlock(passphrase(2))
+        assertEquals(mapOf(one to 1, two to 2), versions())
+
+        vault().unlock(passphrase(1))
+        assertEquals(mapOf(one to 2, two to 2), versions())
+    }
+
+    @Test
+    fun `an unlock whose conversion fails opens nothing, is not counted and keeps the factor`() = runBlocking {
+        enrolled()
+        failTimes(vault(), 1)
+        val counted = counter()
+        val file = File(directoryOf(), "${versions().keys.single()}.json")
+        val record = file.readText()
+        approvedRequired = true
+        val vault = vault()
+
+        val platform = ApprovedPbkdf2.platform
+        ApprovedPbkdf2.platform = { throw NoSuchAlgorithmException("example") }
+        try {
+            refused<ApprovedDerivationException> { vault.unlock(passphrase(1)) }
+        } finally {
+            ApprovedPbkdf2.platform = platform
+        }
+        assertEquals(record, file.readText())
+        assertEquals("not derived", counted, counter())
+        assertTrue(vault.isLocked())
+
+        failOnceAt(records().size) { IOException("example") }
+        refused<IOException> { vault.unlock(passphrase(1)) }
+        assertEquals("not stored", counted, counter())
+        assertTrue(vault.isLocked())
+
+        vault.unlock(passphrase(1))
+        assertEquals(listOf(2), versions().values.toList())
     }
 
     // --- Two sessions of one desktop at once ---

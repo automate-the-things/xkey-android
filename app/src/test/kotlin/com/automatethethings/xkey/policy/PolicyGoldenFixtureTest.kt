@@ -56,6 +56,7 @@ class PolicyGoldenFixtureTest {
             phoneAllowBle = false,
             phoneAllowedKeyAlgorithms = listOf("ES256", "Ed25519"),
             phoneRequireStrongbox = true,
+            phoneRequireApprovedAlgorithms = true,
             attestationMode = "strict",
             pairingAllowUnattestableDevices = false,
             fido2AlwaysUv = true,
@@ -74,6 +75,7 @@ class PolicyGoldenFixtureTest {
             phoneSealTimeout = SealTimeout.After(Duration.ofMinutes(90)),
             phoneLockOnScreenOff = true,
             phoneAllowRequestsWhileLocked = false,
+            phoneAllowUnpromptedRead = true,
             locks = mapOf(
                 "lock_phone_transport_policy" to true,
                 "lock_phone_pin_policy" to false,

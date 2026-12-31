@@ -308,7 +308,7 @@ class CoSignActivity : AppCompatActivity() {
         }
         contentPadding.addView(keyLabel)
 
-        keySpinner = Spinner(this)
+        keySpinner = CountedSpinner(this)
         keySpinner.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
             override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: View?, position: Int, id: Long) =
                 clearInitiatorQR()
@@ -605,6 +605,8 @@ class CoSignActivity : AppCompatActivity() {
             } catch (e: Exception) {
                 withContext(Dispatchers.Main) {
                     if (!isCurrentMedia(selection)) return@withContext
+                    // The card would otherwise keep the previous media's signatures.
+                    showInsteadOfSignatures(R.string.verified_viewer_check_failed, R.color.security_warning)
                     Snackbar.make(
                         rootLayout,
                         getString(R.string.cosign_read_signatures_error, e.message ?: ""),
@@ -615,21 +617,30 @@ class CoSignActivity : AppCompatActivity() {
         }
     }
 
-    private fun updateSignaturesDisplay(data: ContentAuthenticityData?) {
-        // Clear existing (keep title)
+    /** Empties the signatures card, except for its title. */
+    private fun clearSignaturesDisplay() {
         while (signaturesContainer.childCount > 1) {
             signaturesContainer.removeViewAt(1)
         }
+    }
 
+    /** Shows [message] in the signatures card in place of a list. */
+    private fun showInsteadOfSignatures(message: Int, color: Int) {
+        clearSignaturesDisplay()
+        signaturesContainer.addView(TextView(this).apply {
+            text = getString(message)
+            textSize = 13f
+            setTextColor(paletteColor(color))
+        })
+    }
+
+    private fun updateSignaturesDisplay(data: ContentAuthenticityData?) {
         if (data == null || data.signatures.isEmpty()) {
-            signaturesContainer.addView(TextView(this).apply {
-                text = getString(R.string.verify_no_signatures)
-                textSize = 13f
-                setTextColor(paletteColor(R.color.security_neutral))
-            })
+            showInsteadOfSignatures(R.string.verify_no_signatures, R.color.security_neutral)
             return
         }
 
+        clearSignaturesDisplay()
         signaturesContainer.addView(TextView(this).apply {
             text = getString(R.string.cosign_hash_preview, data.contentHash.take(16))
             textSize = 12f
@@ -862,7 +873,7 @@ class CoSignActivity : AppCompatActivity() {
             )
             .setPositiveButton(R.string.cosign_approve) { _, _ -> signAsWitness(request, keyId) }
             .setNegativeButton(R.string.cosign_deny, null)
-            .show()
+            .showCounted()
     }
 
     /**

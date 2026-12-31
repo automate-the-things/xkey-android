@@ -140,6 +140,7 @@ class StreamRandomInputTest {
             pairedDeviceRepository = repo,
             transportLabel = "TEST",
         )
+        connections.track(pairing)
         pairing.handshakeTimeoutMs = HANDSHAKE_DEADLINE_MS
         listener = ServerSocket(0, 4, InetAddress.getLoopbackAddress())
     }

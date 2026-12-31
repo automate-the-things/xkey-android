@@ -37,7 +37,7 @@ import org.junit.runner.RunWith
  * with values the screen did not itself produce.
  *
  * **Off-preset grace periods.** `attestationGracePeriodMinutes` is a plain
- * `Int`; the six-entry spinner is a UI convenience, not a constraint, and the
+ * `Int`; the spinner's fixed entries are a UI convenience, not a constraint, and the
  * pairing protocol and other screens can store anything. A value outside the
  * presets used to leave the spinner on its first entry, so the *next* change to
  * any device setting quietly wrote five minutes over it — the attestation
@@ -269,8 +269,8 @@ class DeviceDetailGracePeriodFlowTest {
             "1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f809"
         const val DEVICE_NAME = "xKey Grace Period Device"
 
-        /** Entries in `DeviceDetailActivity.GRACE_PERIOD_OPTIONS`. */
-        const val PRESET_COUNT = 6
+        /** Entries in `DeviceDetailActivity.GRACE_PERIOD_OPTIONS`, and the fresh check after them. */
+        const val PRESET_COUNT = 7
 
         /** Index of "1 hour" among the presets. */
         const val ONE_HOUR_OPTION_INDEX = 3

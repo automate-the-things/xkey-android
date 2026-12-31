@@ -31,6 +31,7 @@ import android.view.animation.DecelerateInterpolator
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.annotation.StringRes
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.widget.Toolbar
 import androidx.coordinatorlayout.widget.CoordinatorLayout
@@ -47,6 +48,9 @@ import com.automatethethings.xkey.R
 import com.automatethethings.xkey.audit.AuditLogger
 import com.automatethethings.xkey.ca.AndroidCA
 import com.automatethethings.xkey.ca.CertificateEntity
+import com.automatethethings.xkey.ca.commonNameOf
+import com.automatethethings.xkey.crypto.AlgorithmClass
+import com.automatethethings.xkey.crypto.FormatAlgorithms
 import com.automatethethings.xkey.storage.XKeyDatabase
 import com.automatethethings.xkey.truststore.TrustStoreRepository
 import com.automatethethings.xkey.truststore.recordCertificateDeletion
@@ -62,6 +66,18 @@ import java.util.Locale
 import kotlin.math.abs
 
 /**
+ * The text for the class of [certificate], read from its signature algorithm.
+ * An algorithm the app does not know is "Unknown", never one of the classes.
+ */
+@StringRes
+internal fun certificateClassLabel(certificate: X509Certificate): Int =
+    when (FormatAlgorithms.certificateClass(certificate.sigAlgOID)) {
+        AlgorithmClass.HYBRID -> R.string.algorithm_class_hybrid
+        AlgorithmClass.CLASSICAL -> R.string.algorithm_class_classical
+        null -> R.string.algorithm_class_unknown
+    }
+
+/**
  * Premium certificate detail activity with collapsing toolbar and premium cards.
  *
  * Displays comprehensive X.509 certificate information parsed from the stored PEM,
@@ -75,8 +91,6 @@ class CertificateDetailActivity : AppCompatActivity() {
     companion object {
         private const val TAG = "CertificateDetail"
         const val EXTRA_SERIAL_NUMBER = "serial_number"
-
-        private val CN_REGEX = Regex("CN=([^,]+)")
 
 
         private val profileIcons = mapOf(
@@ -492,6 +506,7 @@ class CertificateDetailActivity : AppCompatActivity() {
         val x509 = parsedCert
         if (x509 != null) {
             addPremiumDetailRow(content, getString(R.string.cert_detail_signature_algorithm), x509.sigAlgName)
+            addPremiumDetailRow(content, getString(R.string.cert_detail_class), getString(certificateClassLabel(x509)))
 
             val basicConstraints = x509.basicConstraints
             if (basicConstraints >= 0) {
@@ -912,7 +927,7 @@ class CertificateDetailActivity : AppCompatActivity() {
                 revokeCertificate(cert)
             }
             .setNegativeButton(getString(R.string.button_cancel), null)
-            .show()
+            .showCounted()
     }
 
     private fun revokeCertificate(cert: CertificateEntity) {
@@ -959,7 +974,7 @@ class CertificateDetailActivity : AppCompatActivity() {
                 deleteCertificate(cert)
             }
             .setNegativeButton(getString(R.string.button_cancel), null)
-            .show()
+            .showCounted()
     }
 
     private fun deleteCertificate(cert: CertificateEntity) {
@@ -982,8 +997,7 @@ class CertificateDetailActivity : AppCompatActivity() {
             if (outcome != TrustedCertificateDelete.DELETED) {
                 Snackbar.make(
                     coordinatorLayout,
-                    outcome.failure?.let { getString(it) }
-                        ?: "Certificate could not be removed; it is still trusted",
+                    outcome.failure ?: R.string.trust_cert_still_trusted,
                     Snackbar.LENGTH_LONG
                 ).show()
                 return@launch
@@ -1053,7 +1067,7 @@ class CertificateDetailActivity : AppCompatActivity() {
     // -------------------------------------------------------------------------
 
     private fun extractCN(subjectDN: String): String {
-        return CN_REGEX.find(subjectDN)?.groupValues?.getOrNull(1) ?: subjectDN
+        return commonNameOf(subjectDN) ?: subjectDN
     }
 
     private fun formatFingerprint(fingerprint: String): String {

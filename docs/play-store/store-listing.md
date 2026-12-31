@@ -62,8 +62,7 @@ PHOTOS AND VIDEOS
   other phones, and view media with the check of each signature.
 
 PRIVATE BY DESIGN
-• No account, no sign-up, no ads. The QR scanner's Google library (ML Kit)
-  sends diagnostics to Google.
+• No account, no sign-up, no ads. QR codes are read on the phone.
 • Keys and contacts stay on the phone, unless you share a key with your own
   paired computer. A sync copies vault entries and one-time-password secrets
   to that computer. Backups are encrypted with your password by that computer

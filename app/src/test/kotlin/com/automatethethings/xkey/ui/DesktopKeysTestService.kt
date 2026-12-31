@@ -61,7 +61,7 @@ class DesktopKeysTestService {
     var sessionClient: RemoteKeyClient = client
 
     init {
-        every { service.desktopSession() } answers { peer?.let { DesktopPeerSession(it, sessionClient) } }
+        every { service.desktopSession() } answers { peer?.let { DesktopPeerSession(it, sessionClient, sessionClient) } }
     }
 
     /** A new binder for [service], as the service hands out on each bind. */

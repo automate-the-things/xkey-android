@@ -112,7 +112,7 @@ class RequestHandlerPinAndDataFamilyTest {
                 biometricLauncher = null,
                 sessionAuthManager = SessionAuthManager(),
                 pairedDeviceRepository = pairedDevices,
-                pinManager = PinManager(PinSettingsRepository(context)),
+                pinManager = PinManager(PinSettingsRepository(context), { false }),
                 pivKeyManager = PivKeyManager(XKeyDatabase.getInstance(context).pivSlotDao())
             )
             pairedDevices.addDevice(peerKeyHex, "PinAndDataFamilyTest Desktop $runId")

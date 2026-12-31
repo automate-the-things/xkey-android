@@ -37,6 +37,7 @@ import com.automatethethings.xkey.protocol.ProtocolException
 import com.automatethethings.xkey.protocol.Response
 import com.automatethethings.xkey.settings.PairedDeviceRepository
 import com.automatethethings.xkey.storage.XKeyDatabase
+import com.automatethethings.xkey.testing.MainLooperWait
 import com.automatethethings.xkey.testing.releaseMocks
 import com.google.android.material.materialswitch.MaterialSwitch
 import io.mockk.every
@@ -139,6 +140,7 @@ class DeviceDetailRefusalAfterUnpairUiTest {
             pairedRepo = paired,
             idevidVerifier = mockk(),
             isCurrent = { true },
+            xkmsServerConfigured = { false },
             onboardingRequired = true
         )
         try {
@@ -155,27 +157,22 @@ class DeviceDetailRefusalAfterUnpairUiTest {
         assertNull(paired.getDevice(DEVICE_KEY))
         assertNotNull(enrolled.lastRefusal(DEVICE_KEY))
 
-        val intent = Intent(context, DeviceDetailActivity::class.java)
-            .putExtra(DeviceDetailActivity.EXTRA_PUBLIC_KEY_HEX, DEVICE_KEY)
-        ActivityScenario.launch<DeviceDetailActivity>(intent).use { scenario ->
-            shadowOf(Looper.getMainLooper()).idle()
-            scenario.onActivity { activity ->
-                val dialog = ShadowDialog.getLatestDialog()
-                val shown = shownTexts(activity.window.decorView) +
-                    (dialog?.takeIf { it.isShowing }?.window?.decorView?.let(::shownTexts) ?: emptyList())
-                assertTrue(
-                    "the refusal with the desktop's code is shown; shown: $shown",
-                    shown.any { DETAIL in it }
-                )
-                assertTrue(
-                    "the refusal case is named; shown: $shown",
-                    shown.any { it == activity.getString(com.automatethethings.xkey.R.string.device_enrollment_refused_activation_unsupported) }
-                )
-                assertFalse("the screen stays until the user has seen the refusal", activity.isFinishing)
+        onScreen("a dialog", { dialogShown() }) { activity ->
+            val dialog = ShadowDialog.getLatestDialog()
+            val shown = shownTexts(activity.window.decorView) +
+                (dialog?.takeIf { it.isShowing }?.window?.decorView?.let(::shownTexts) ?: emptyList())
+            assertTrue(
+                "the refusal with the desktop's code is shown; shown: $shown",
+                shown.any { DETAIL in it }
+            )
+            assertTrue(
+                "the refusal case is named; shown: $shown",
+                shown.any { it == activity.getString(com.automatethethings.xkey.R.string.device_enrollment_refused_activation_unsupported) }
+            )
+            assertFalse("the screen stays until the user has seen the refusal", activity.isFinishing)
 
-                dismissAndIdle(dialog)
-                assertTrue("dismissing the refusal closes the screen", activity.isFinishing)
-            }
+            dismissAndIdle(dialog)
+            assertTrue("dismissing the refusal closes the screen", activity.isFinishing)
         }
     }
 
@@ -193,13 +190,27 @@ class DeviceDetailRefusalAfterUnpairUiTest {
         )
     )
 
-    /** Opens the device screen of [DEVICE_KEY] and runs [block] on it once it has settled. */
-    private fun onScreen(block: (DeviceDetailActivity) -> Unit) {
+    private fun dialogShown() = ShadowDialog.getLatestDialog()?.isShowing == true
+
+    /**
+     * Opens the device screen of [DEVICE_KEY] and runs [block] on it once
+     * [loaded] holds: the device is on the screen, or what a case without a
+     * readable device shows instead. A screen that closes ends the wait.
+     */
+    private fun onScreen(
+        what: String = "the device",
+        loaded: (List<String>) -> Boolean = { DEVICE_NAME in it },
+        block: (DeviceDetailActivity) -> Unit
+    ) {
         val intent = Intent(context, DeviceDetailActivity::class.java)
             .putExtra(DeviceDetailActivity.EXTRA_PUBLIC_KEY_HEX, DEVICE_KEY)
         ActivityScenario.launch<DeviceDetailActivity>(intent).use { scenario ->
-            shadowOf(Looper.getMainLooper()).idle()
-            scenario.onActivity(block)
+            scenario.onActivity { activity ->
+                val root = activity.window.decorView
+                MainLooperWait.holds { activity.isFinishing || loaded(shownTexts(root)) }
+                assertTrue("$what is shown; shown: ${shownTexts(root)}", loaded(shownTexts(root)))
+                block(activity)
+            }
         }
     }
 
@@ -353,7 +364,7 @@ class DeviceDetailRefusalAfterUnpairUiTest {
         paired.removeDevice(DEVICE_KEY)
         breakRefusals()
 
-        onScreen { activity -> assertClosesAfterSayingUnreadable(activity) }
+        onScreen("a dialog", { dialogShown() }) { activity -> assertClosesAfterSayingUnreadable(activity) }
     }
 
     @Test
@@ -374,7 +385,7 @@ class DeviceDetailRefusalAfterUnpairUiTest {
         breakPairedDevices()
         val unreadable = context.getString(R.string.device_unreadable)
 
-        onScreen { activity ->
+        onScreen("that the record cannot be read", { unreadable in it }) { activity ->
             val shown = shownTexts(activity.window.decorView)
             assertTrue("shown: $shown", unreadable in shown)
             assertFalse("the screen stays", activity.isFinishing)

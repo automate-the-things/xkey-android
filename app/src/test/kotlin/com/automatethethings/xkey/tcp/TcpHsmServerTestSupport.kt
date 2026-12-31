@@ -16,6 +16,8 @@
 package com.automatethethings.xkey.tcp
 
 import com.automatethethings.xkey.transport.DesktopPeer
+import com.automatethethings.xkey.transport.StreamPairingSession
+import com.automatethethings.xkey.transport.endAndAwaitCoroutines
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.job
@@ -51,4 +53,7 @@ internal fun TcpHsmServer.stopAndAwaitStopped(timeoutMs: Long = 10_000L) {
     val job = scope?.coroutineContext?.job ?: return
     runBlocking { withTimeoutOrNull(timeoutMs) { job.join() } }
         ?: throw AssertionError("TcpHsmServer's accept loop still runs $timeoutMs ms after stop(): ${job.children.toList()}")
+    // A cancelled request outlives the connection it came on.
+    val session = javaClass.getDeclaredField("pairingSession").apply { isAccessible = true }.get(this) as StreamPairingSession
+    session.endAndAwaitCoroutines(timeoutMs)
 }

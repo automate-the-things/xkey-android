@@ -70,7 +70,8 @@ class TrustStoreScreenDeleteTest {
             fingerprint,
             deleteRow = { screen.deletedRows += fingerprint },
             showResult = { screen.results += it },
-            refresh = { screen.refreshes++ }
+            refresh = { screen.refreshes++ },
+            showFailure = { throw AssertionError("an unfinished delete is reported") }
         )
         return screen
     }

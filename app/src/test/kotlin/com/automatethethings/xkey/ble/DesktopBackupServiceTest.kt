@@ -39,6 +39,7 @@ import io.mockk.mockk
 import io.mockk.mockkStatic
 import com.automatethethings.xkey.testing.releaseMocks
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
@@ -96,6 +97,8 @@ class DesktopBackupServiceTest {
     private val envelope = """{"version":1,"ciphertext":"AAEC"}""".toByteArray(Charsets.UTF_8)
     /** Every audit entry written, in order. */
     private val logged = CopyOnWriteArrayList<AuditLogEntity>()
+    /** Runs on the writing thread after each entry is added to [logged]. */
+    private var onLogged: () -> Unit = {}
     private val auditDao = mockk<AuditLogDao>(relaxed = true)
     private val all = RemoteBackupClient.Include(trustStore = true, oath = true, passwords = true)
 
@@ -112,6 +115,7 @@ class DesktopBackupServiceTest {
         sender = ScriptedMessageSender(router)
         coEvery { auditDao.insert(any()) } answers {
             logged += firstArg<AuditLogEntity>()
+            onLogged()
             logged.size.toLong()
         }
         auditHolder<AuditLogDao>("daoRef").set(auditDao)
@@ -452,6 +456,28 @@ class DesktopBackupServiceTest {
         cancelOnceSent { service.createDesktopBackup(password(), all) }
 
         assertOneEntry(AuditOperationType.BACKUP_CREATED, "", 0, "cancelled")
+    }
+
+    @Test
+    fun `a backup cancelled once it is stored writes one successful entry`() = runBlocking {
+        connectDesktop()
+        sender.succeedWith(createReply())
+
+        // The entry is written inside the call's store block, once the envelope
+        // is stored: a cancel from there always lands before the call can take
+        // the block's result.
+        var returned = false
+        val job = launch(start = CoroutineStart.LAZY) {
+            service.createDesktopBackup(password(), all)
+            returned = true
+        }
+        onLogged = { job.cancel() }
+        job.start()
+        withTimeout(10_000) { job.join() }
+
+        assertTrue("the cancellation is passed on", job.isCancelled)
+        assertFalse("the cancelled call returned a result", returned)
+        assertOneEntry(AuditOperationType.BACKUP_CREATED, "desk-1", envelope.size, null)
     }
 
     @Test

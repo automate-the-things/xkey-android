@@ -50,7 +50,10 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
+import com.automatethethings.xkey.protocol.AttestationHelper
 import com.automatethethings.xkey.protocol.ErrorCodes
+import com.automatethethings.xkey.protocol.INTERNAL_ERROR_TEXT
+import com.automatethethings.xkey.protocol.MalformedResultException
 import com.automatethethings.xkey.protocol.MethodNames
 import com.automatethethings.xkey.protocol.ProtocolException
 import com.automatethethings.xkey.protocol.PairingConfirmParams
@@ -59,6 +62,7 @@ import com.automatethethings.xkey.protocol.Response as ProtocolResponse
 import com.automatethethings.xkey.protocol.RpcId
 import com.automatethethings.xkey.protocol.readGeneration
 import com.automatethethings.xkey.protocol.SessionBindingProvider
+import com.automatethethings.xkey.transport.MessageTooLargeException
 import com.automatethethings.xkey.transport.confirmAlreadyPaired
 import com.automatethethings.xkey.transport.phoneModelName
 import com.automatethethings.xkey.transport.refuseConfirmWhileSealed
@@ -350,6 +354,10 @@ class GattServer(
     @Volatile
     private var serviceAddedLatch: CountDownLatch? = null
 
+    // What the stack answered to the service; written before the latch opens
+    @Volatile
+    private var serviceAddedStatus = BluetoothGatt.GATT_SUCCESS
+
     /**
      * Starts the GATT server and begins accepting connections.
      *
@@ -443,6 +451,12 @@ class GattServer(
                 stop()
                 return false
             }
+            if (serviceAddedStatus != BluetoothGatt.GATT_SUCCESS) {
+                Log.e(TAG, "The stack did not add the service: status=$serviceAddedStatus")
+                isStarting = false
+                stop()
+                return false
+            }
             Log.d(TAG, "Service added successfully")
             // Small delay to ensure service is fully registered in BLE stack
             Thread.sleep(100)
@@ -491,8 +505,14 @@ class GattServer(
         authenticatedPeerKeyHex = null
         messageRouter?.cancelAllPending()
 
-        gattServer?.clearServices()
-        gattServer?.close()
+        // The stack throws once Bluetooth is off or the permission is gone;
+        // neither call may keep the rest of this cleanup from running.
+        gattServer?.let { server ->
+            runCatching { server.clearServices() }
+                .onFailure { Log.w(TAG, "clearServices failed while stopping", it) }
+            runCatching { server.close() }
+                .onFailure { Log.w(TAG, "close failed while stopping", it) }
+        }
         gattServer = null
 
         fragmentBuffer.clear()
@@ -835,7 +855,8 @@ class GattServer(
                 Log.i(TAG, "  Characteristic: ${char.uuid}")
             }
             if (service.uuid == XKEY_SERVICE_UUID) {
-                Log.i(TAG, "xKey service added successfully, counting down latch")
+                Log.i(TAG, "xKey service answered, counting down latch")
+                serviceAddedStatus = status
                 serviceAddedLatch?.countDown()
             } else {
                 Log.w(TAG, "Service UUID mismatch! Expected $XKEY_SERVICE_UUID but got ${service.uuid}")
@@ -1590,10 +1611,12 @@ class GattServer(
         } catch (e: Exception) {
             Log.e(TAG, "Failed to process application message", e)
             try {
+                val text = String(plaintext, Charsets.UTF_8)
                 requestHandler.createErrorResponse(
-                    id = RpcId.read(String(plaintext, Charsets.UTF_8)) ?: RpcId.NULL,
+                    id = RpcId.read(text) ?: RpcId.NULL,
                     code = -32603,
-                    message = "Internal error: ${e.message}"
+                    message = INTERNAL_ERROR_TEXT,
+                    generation = readGeneration(text)
                 )
             } catch (e2: Exception) {
                 Log.e(TAG, "Failed to build the error response", e2)
@@ -1611,7 +1634,15 @@ class GattServer(
 
         try {
             try {
-                sendOnSession(session, device, response, revalidatePeer = false, check = reply::requireUnchanged)
+                try {
+                    sendOnSession(session, device, response, revalidatePeer = false, check = reply::requireUnchanged)
+                } catch (e: MessageTooLargeException) {
+                    // Nothing was encrypted, so the connection goes on: the
+                    // peer gets an error for its request at once.
+                    Log.w(TAG, "Response too large to send: ${e.message}")
+                    val error = oversizedReply(plaintext)
+                    sendOnSession(session, device, error, revalidatePeer = false, check = reply::requireUnchanged)
+                }
             } catch (e: SharePermissionRevokedException) {
                 // A key's sharing permission was revoked after the handler
                 // decided it: the reply is refused and the peer is told so,
@@ -1624,6 +1655,17 @@ class GattServer(
         } catch (e: java.io.IOException) {
             Log.w(TAG, "Response not sent: ${e.message}")
         }
+    }
+
+    /** The INTERNAL_ERROR reply to [request], sent in place of a reply too large for the link. */
+    private fun oversizedReply(request: ByteArray): ByteArray {
+        val requestText = String(request, Charsets.UTF_8)
+        return ProtocolResponse.error(
+            RpcId.read(requestText) ?: RpcId.NULL,
+            ErrorCodes.INTERNAL_ERROR,
+            "Response does not fit one frame",
+            generation = readGeneration(requestText)
+        ).toJson()
     }
 
     /** The OPERATION_DENIED reply to [request], sent in place of a reply admission refused. */
@@ -1700,12 +1742,44 @@ class GattServer(
             binding?.initiatorStaticPublicKey?.toHexString(),
             // A session with no id shares no approval with anything.
             session?.let { connectionIds[it] } ?: "ble:${UUID.randomUUID()}",
+            checkDesktop = desktopCheck(session, binding?.initiatorStaticPublicKey?.toHexString()),
         )
         val router = messageRouter
         return withContext(caller) {
             if (router != null) router.processMessage(plaintext)
             else requestHandler.handleRawRequest(plaintext)
         }
+    }
+
+    /**
+     * Makes the later check of the desktop [peerKeyHex] on [session], the one
+     * its request arrived on, for an operation that needs a new check. The
+     * answer arrives on the same session while that request waits: requests
+     * are queued, and an answer is handled as it is read. Null when there is
+     * no session or peer, or this server was given no store to check with.
+     */
+    private fun desktopCheck(
+        session: NoiseSession?,
+        peerKeyHex: String?
+    ): (suspend () -> AttestationHelper.AttestationResult)? {
+        if (session == null || peerKeyHex == null) return null
+        val paired = pairedDeviceRepository ?: return null
+        val enrolled = enrolledDeviceRepository ?: return null
+        val settings = trustedComputingSettingsRepository ?: return null
+        val helper = AttestationHelper(
+            pairedDevices = { paired },
+            enrolledDevices = { enrolled },
+            serverConfigured = { settings.getSettings().xkmsServerConfigured }
+        )
+        val requester = EnrollmentRequester { method, params ->
+            try {
+                sendRequestAndWaitForResponse(session, method, params)
+            } catch (_: MalformedResultException) {
+                // An answer with nothing in it: the check says what is missing.
+                JSONObject()
+            }
+        }
+        return { helper.checkDesktop(peerKeyHex, requester) }
     }
 
     /**
@@ -2045,6 +2119,9 @@ class GattServer(
             pairedRepo = pairedDeviceRepository,
             idevidVerifier = idevidVerifier,
             isCurrent = { isCurrent(session) },
+            // Read anew at each call: the authority can change while the
+            // ceremony waits for the desktop.
+            xkmsServerConfigured = { settingsRepo.getSettings().xkmsServerConfigured },
             onboardingRequired = onboardingRequired
         ).run(publicKeyHex, deviceName)
     }
@@ -2176,6 +2253,8 @@ class GattServer(
      * channel and [sendMutex] waits, just before the nonce is consumed;
      * whatever it throws refuses the send.
      *
+     * @throws MessageTooLargeException if the peer could not put [plaintext]
+     *   together; nothing is encrypted and the session goes on
      * @throws PeerNotPairedException if the session was revoked or its peer is no longer paired
      * @throws java.io.IOException if the session is gone, its connection is
      *   draining after a disconnect, or the frame could not be delivered
@@ -2190,6 +2269,7 @@ class GattServer(
     ) {
         val channel = openChannel(device)
             ?: throw java.io.IOException("No notification channel to ${device.address}")
+        channel.fragmenter.requireSendable(plaintext.size)
 
         sendMutex.withLock {
             currentCoroutineContext().ensureActive()

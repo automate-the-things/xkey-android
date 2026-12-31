@@ -14,6 +14,7 @@
  */
 package com.automatethethings.xkey.ble
 
+import android.content.Context
 import android.util.Base64
 import android.util.Log
 import com.automatethethings.xkey.audit.AuditLogger
@@ -40,8 +41,8 @@ import com.automatethethings.xkey.settings.InMemorySharedPreferences
 import com.automatethethings.xkey.settings.PairedDeviceRepository
 import com.automatethethings.xkey.settings.PeerNotPairedException
 import com.automatethethings.xkey.testing.ReleaseMocks
-import com.automatethethings.xkey.truststore.IDevIDVerificationResult
 import com.automatethethings.xkey.truststore.IDevIDVerifier
+import com.automatethethings.xkey.truststore.TrustStoreRepository
 import io.mockk.Runs
 import io.mockk.clearMocks
 import io.mockk.coEvery
@@ -55,7 +56,13 @@ import io.mockk.verify
 import io.mockk.verifyOrder
 import kotlinx.coroutines.runBlocking
 import org.bouncycastle.asn1.x500.X500Name
+import org.bouncycastle.asn1.x509.BasicConstraints
+import org.bouncycastle.asn1.x509.Extension
+import org.bouncycastle.asn1.x509.KeyUsage
+import org.bouncycastle.cert.jcajce.JcaX509CertificateConverter
+import org.bouncycastle.cert.jcajce.JcaX509v3CertificateBuilder
 import org.bouncycastle.jce.provider.BouncyCastleProvider
+import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
@@ -63,21 +70,28 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 import java.io.IOException
+import java.math.BigInteger
+import java.security.KeyPair
 import java.security.MessageDigest
 import java.security.PublicKey
 import java.security.Security
 import java.security.Signature
+import java.security.cert.X509Certificate
+import java.util.Date
 
 /**
  * The whole TCG enrollment ceremony, run against [SoftwareTpm] answering each
- * request the way a desktop TPM would. The success case proves what is issued
+ * request the way a desktop TPM would, with its EK certificate checked against
+ * a real trust store that holds its vendor. The success case proves what is issued
  * and recorded; each refusal case breaks one thing the device proves and
  * checks that nothing is issued or enrolled, and the refusal is recorded once.
  */
@@ -93,12 +107,14 @@ class TcgEnrollmentCeremonyTest {
     @get:Rule
     val releaseMocks = ReleaseMocks()
 
+    @get:Rule
+    val tempFolder = TemporaryFolder()
+
     private var addedProvider = false
 
     private val ca = mockk<AndroidCA>()
     private val enrolledRepo = mockk<EnrolledDeviceRepository>(relaxed = true)
     private val pairedRepo = mockk<PairedDeviceRepository>(relaxed = true)
-    private val verifier = mockk<IDevIDVerifier>()
 
     /** (public key, profile) of each issuance, in order. */
     private val issued = mutableListOf<Pair<PublicKey, CertificateProfile>>()
@@ -131,6 +147,7 @@ class TcgEnrollmentCeremonyTest {
             )
         } just Runs
         every { AuditLogger.logDeviceAttested(any(), any(), any(), any()) } just Runs
+        every { AuditLogger.logDeviceUnpaired(any(), any()) } just Runs
 
         coEvery { ca.issueForPublicKey(any(), any(), any(), any()) } answers {
             val key = firstArg<PublicKey>()
@@ -145,8 +162,6 @@ class TcgEnrollmentCeremonyTest {
             )
         }
         every { ca.getCABundle() } returns CA_BUNDLE
-        coEvery { verifier.verify(any()) } returns
-            IDevIDVerificationResult.Trusted("external-ca", "CN=Software TPM EK", Long.MAX_VALUE, "ek")
     }
 
     @After
@@ -160,16 +175,45 @@ class TcgEnrollmentCeremonyTest {
         updateDeviceFingerprint(DEVICE_KEY, FINGERPRINT)
     }
 
+    /**
+     * The CA certificate of the vendor root that signs [tpm]'s EK certificate,
+     * with [keys] as its key. The TPM's own root certificate does not say that
+     * it is a CA, so a trust store does not anchor to it.
+     */
+    private fun vendorCa(tpm: SoftwareTpm, keys: KeyPair = tpm.rootKeys): X509Certificate {
+        val name = tpm.rootCertificate.subjectX500Principal
+        val now = System.currentTimeMillis()
+        val builder = JcaX509v3CertificateBuilder(
+            name, BigInteger.ONE, Date(now - 60_000L), Date(now + 86_400_000L), name, keys.public
+        )
+            .addExtension(Extension.basicConstraints, true, BasicConstraints(true))
+            .addExtension(Extension.keyUsage, true, KeyUsage(KeyUsage.keyCertSign))
+        val signer = JcaContentSignerBuilder("SHA256withRSA").build(keys.private)
+        return JcaX509CertificateConverter().getCertificate(builder.build(signer))
+    }
+
+    /** A real trust store that holds [trusted] and nothing else. */
+    private fun trustStore(trusted: X509Certificate): TrustStoreRepository {
+        val context = mockk<Context>()
+        every { context.getDir("trust_store", Context.MODE_PRIVATE) } returns tempFolder.newFolder()
+        return TrustStoreRepository(context, mockk()).also {
+            runBlocking { it.importInternalCACertificate(trusted, "TPM vendor") }
+        }
+    }
+
     private fun ceremony(
         tpm: SoftwareTpm,
         stored: Boolean = true,
         isCurrent: () -> Boolean = { true },
+        xkmsServerConfigured: suspend () -> Boolean = { false },
         // A request whose method is a key here throws that instead of answering.
         failOn: Map<String, Throwable> = emptyMap(),
         // A request whose method is a key here is answered with that reply.
         reply: Map<String, String> = emptyMap(),
         onboardingRequired: Boolean = false,
-        paired: PairedDeviceRepository = pairedRepo
+        paired: PairedDeviceRepository = pairedRepo,
+        enrolled: EnrolledDeviceRepository = enrolledRepo,
+        trusted: X509Certificate = vendorCa(tpm)
     ) = TcgEnrollmentCeremony(
         requester = { method, params ->
             methods += method
@@ -194,10 +238,11 @@ class TcgEnrollmentCeremonyTest {
             }
         },
         ca = ca,
-        enrolledRepo = enrolledRepo,
+        enrolledRepo = enrolled,
         pairedRepo = paired,
-        idevidVerifier = verifier,
+        idevidVerifier = IDevIDVerifier(trustStore(trusted)),
         isCurrent = isCurrent,
+        xkmsServerConfigured = xkmsServerConfigured,
         onboardingRequired = onboardingRequired
     )
 
@@ -363,6 +408,7 @@ class TcgEnrollmentCeremonyTest {
         verify(exactly = 1) { enrolledRepo.recordRefusal(match { it.deviceId == DEVICE_KEY }) }
         // Without a trusted computing requirement the pairing itself stands.
         verify(exactly = 0) { pairedRepo.removeDevice(any()) }
+        verify(exactly = 0) { pairedRepo.removeDevice(any(), any()) }
     }
 
     @Test
@@ -375,10 +421,11 @@ class TcgEnrollmentCeremonyTest {
         } catch (_: EnrollmentRefusedException) {
         }
 
-        verify(exactly = 1) { pairedRepo.removeDevice(DEVICE_KEY) }
+        verify(exactly = 1) { pairedRepo.removeDevice(DEVICE_KEY, any()) }
         // Nothing was enrolled, so there is no enrolled record to remove.
         verify(exactly = 0) { enrolledRepo.enroll(any()) }
         verify(exactly = 0) { enrolledRepo.removeDevice(any()) }
+        verify(exactly = 0) { enrolledRepo.removeRecordOfPairing(any(), any()) }
         verify(exactly = 1) {
             AuditLogger.logDeviceEnrollmentRefused(
                 deviceId = DEVICE_KEY, deviceName = DEVICE_NAME, refusalCase = any(), detail = any()
@@ -400,8 +447,8 @@ class TcgEnrollmentCeremonyTest {
         }
 
         verify(exactly = 1) { enrolledRepo.enroll(any()) }
-        verify(exactly = 1) { enrolledRepo.removeDevice(DEVICE_KEY) }
-        verify(exactly = 1) { pairedRepo.removeDevice(DEVICE_KEY) }
+        verify(exactly = 1) { enrolledRepo.removeRecordOfPairing(DEVICE_KEY, any()) }
+        verify(exactly = 1) { pairedRepo.removeDevice(DEVICE_KEY, any()) }
         verify(exactly = 0) { AuditLogger.logDeviceAttested(any(), any(), any(), any()) }
         verify(exactly = 1) {
             AuditLogger.logDeviceEnrollmentRefused(
@@ -426,11 +473,11 @@ class TcgEnrollmentCeremonyTest {
         } catch (_: IllegalStateException) {
         }
 
-        // Removing the enrolled record clears a refusal, so it comes first.
+        // A refusal is never stored beside the enrolled record it ends.
         verifyOrder {
-            enrolledRepo.removeDevice(DEVICE_KEY)
+            enrolledRepo.removeRecordOfPairing(DEVICE_KEY, any())
             enrolledRepo.recordRefusal(match { it.deviceId == DEVICE_KEY })
-            pairedRepo.removeDevice(DEVICE_KEY)
+            pairedRepo.removeDevice(DEVICE_KEY, any())
         }
     }
 
@@ -448,7 +495,7 @@ class TcgEnrollmentCeremonyTest {
             assertEquals("the ceremony's own failure is the one reported", "store unavailable", e.message)
         }
 
-        verify(exactly = 1) { pairedRepo.removeDevice(DEVICE_KEY) }
+        verify(exactly = 1) { pairedRepo.removeDevice(DEVICE_KEY, any()) }
     }
 
     @Test
@@ -464,7 +511,9 @@ class TcgEnrollmentCeremonyTest {
         }
 
         verify(exactly = 0) { enrolledRepo.removeDevice(any()) }
+        verify(exactly = 0) { enrolledRepo.removeRecordOfPairing(any(), any()) }
         verify(exactly = 0) { pairedRepo.removeDevice(any()) }
+        verify(exactly = 0) { pairedRepo.removeDevice(any(), any()) }
         verify(exactly = 0) {
             AuditLogger.logDeviceEnrollmentRefused(
                 deviceId = any(), deviceName = any(), refusalCase = any(), detail = any()
@@ -496,13 +545,13 @@ class TcgEnrollmentCeremonyTest {
         every {
             pairedRepo.updateDeviceIDevID(any(), any(), any(), any(), any(), any(), any())
         } throws IllegalStateException("store unavailable")
-        every { enrolledRepo.removeDevice(any()) } throws SecurityException("devices unreadable")
+        every { enrolledRepo.removeRecordOfPairing(any(), any()) } throws SecurityException("devices unreadable")
 
         val failure = failureOf(ceremony(SoftwareTpm(), onboardingRequired = true))
 
         assertEquals("store unavailable", failure.message)
         assertRefusedOnce("store unavailable")
-        verify(exactly = 1) { pairedRepo.removeDevice(DEVICE_KEY) }
+        verify(exactly = 1) { pairedRepo.removeDevice(DEVICE_KEY, any()) }
     }
 
     @Test
@@ -515,7 +564,8 @@ class TcgEnrollmentCeremonyTest {
         assertRefusedOnce("devices unreadable")
         // enroll stored nothing, so there is no record to remove.
         verify(exactly = 0) { enrolledRepo.removeDevice(any()) }
-        verify(exactly = 1) { pairedRepo.removeDevice(DEVICE_KEY) }
+        verify(exactly = 0) { enrolledRepo.removeRecordOfPairing(any(), any()) }
+        verify(exactly = 1) { pairedRepo.removeDevice(DEVICE_KEY, any()) }
     }
 
     @Test
@@ -541,14 +591,14 @@ class TcgEnrollmentCeremonyTest {
                 )
             }
             assertRefusedOnce("did not store")
-            verify(exactly = if (onboardingRequired) 1 else 0) { pairedRepo.removeDevice(DEVICE_KEY) }
+            verify(exactly = if (onboardingRequired) 1 else 0) { pairedRepo.removeDevice(DEVICE_KEY, any()) }
         }
     }
 
     @Test
     fun `a desktop that cannot be unpaired does not replace the ceremony's own failure`() {
         val unpairing = SecurityException("paired devices unreadable")
-        every { pairedRepo.removeDevice(any()) } throws unpairing
+        every { pairedRepo.removeDevice(any(), any()) } throws unpairing
 
         val refused = assertThrows(EnrollmentRefusedException::class.java) {
             runBlocking {
@@ -563,6 +613,211 @@ class TcgEnrollmentCeremonyTest {
         val failure = failureOf(ceremony(SoftwareTpm(), onboardingRequired = true))
         assertEquals("store unavailable", failure.message)
         assertEquals(listOf<Throwable>(unpairing), failure.suppressed.toList())
+    }
+
+    @Test
+    fun `a ceremony runs once, and a second run changes nothing`() {
+        val ceremony = ceremony(SoftwareTpm(), onboardingRequired = true)
+        runBlocking { ceremony.run(DEVICE_KEY, DEVICE_NAME) }
+        val asked = methods.toList()
+
+        failureOf(ceremony)
+
+        assertEquals("no further request", asked, methods)
+        verify(exactly = 1) { enrolledRepo.enroll(any()) }
+        verify(exactly = 0) { enrolledRepo.removeDevice(any()) }
+        verify(exactly = 0) { enrolledRepo.removeRecordOfPairing(any(), any()) }
+        verify(exactly = 0) { enrolledRepo.recordRefusal(any()) }
+        verify(exactly = 0) { pairedRepo.removeDevice(any()) }
+        verify(exactly = 0) { pairedRepo.removeDevice(any(), any()) }
+        verify(exactly = 0) {
+            AuditLogger.logDeviceEnrollmentRefused(
+                deviceId = any(), deviceName = any(), refusalCase = any(), detail = any()
+            )
+        }
+    }
+
+    // ---------------------------------------------------------------
+    // A failure and the pairing it belongs to
+    // ---------------------------------------------------------------
+
+    /** Unpairs the desktop and pairs it again, as a user does while a ceremony still runs. */
+    private fun pairAgain(store: PairedDeviceRepository) {
+        store.removeDevice(DEVICE_KEY)
+        store.addDevice(publicKeyHex = DEVICE_KEY, deviceName = DEVICE_NAME)
+    }
+
+    /** The desktop is still paired, in the pairing after [first], and only the audit log names the failure. */
+    private fun assertLaterPairingUntouched(store: PairedDeviceRepository, first: Long, detail: String) {
+        assertEquals("the later pairing stays", first + 1, store.pairingGeneration(DEVICE_KEY))
+        assertNotNull(store.getDevice(DEVICE_KEY))
+        verify(exactly = 1) {
+            AuditLogger.logDeviceEnrollmentRefused(
+                deviceId = DEVICE_KEY, deviceName = DEVICE_NAME, refusalCase = any(),
+                detail = match { it.contains(detail) }
+            )
+        }
+        verify(exactly = 0) { enrolledRepo.recordRefusal(any()) }
+        verify(exactly = 0) { enrolledRepo.removeDevice(any()) }
+    }
+
+    @Test
+    fun `a refusal leaves a later pairing of the desktop in place`() {
+        val store = pairedStore()
+        val first = store.pairingGeneration(DEVICE_KEY)!!
+        every { ca.getCABundle() } answers {
+            pairAgain(store)
+            CA_BUNDLE
+        }
+
+        val refused = assertThrows(EnrollmentRefusedException::class.java) {
+            runBlocking {
+                ceremony(SoftwareTpm(), stored = false, onboardingRequired = true, paired = store)
+                    .run(DEVICE_KEY, DEVICE_NAME)
+            }
+        }
+
+        assertTrue(refused.refusal.detail, refused.refusal.detail.contains("did not store"))
+        assertLaterPairingUntouched(store, first, "did not store")
+        verify(exactly = 0) { enrolledRepo.removeRecordOfPairing(any(), any()) }
+    }
+
+    @Test
+    fun `another failure leaves a later pairing of the desktop in place`() {
+        val store = pairedStore()
+        val first = store.pairingGeneration(DEVICE_KEY)!!
+        val ceremony = ceremony(
+            SoftwareTpm(),
+            isCurrent = {
+                pairAgain(store)
+                false
+            },
+            onboardingRequired = true,
+            paired = store
+        )
+
+        assertThrows(PeerNotPairedException::class.java) {
+            runBlocking { ceremony.run(DEVICE_KEY, DEVICE_NAME) }
+        }
+
+        assertLaterPairingUntouched(store, first, "did not complete")
+        verify(exactly = 0) { enrolledRepo.removeRecordOfPairing(any(), any()) }
+    }
+
+    /**
+     * Runs a ceremony over real stores that enrolls the desktop and then
+     * fails, after the desktop was paired again and [inLaterPairing] ran with
+     * the enrolled-device store and the later pairing's number. The later
+     * pairing keeps its paired record and gets no refusal. Returns the
+     * enrolled-device store.
+     */
+    private fun enrolledAfterLateFailure(
+        inLaterPairing: (EnrolledDeviceRepository, Long) -> Unit = { _, _ -> }
+    ): EnrolledDeviceRepository {
+        val store = pairedStore()
+        val enrolled = EnrolledDeviceRepository(InMemorySharedPreferences())
+        val first = store.pairingGeneration(DEVICE_KEY)!!
+        val thrown = IllegalStateException("audit unavailable")
+        every { AuditLogger.logDeviceAttested(any(), any(), any(), any()) } answers {
+            assertEquals("the ceremony enrolled", first, enrolled.getDevice(DEVICE_KEY)?.enrolledInPairing)
+            pairAgain(store)
+            inLaterPairing(enrolled, first + 1)
+            throw thrown
+        }
+
+        val failure = failureOf(
+            ceremony(SoftwareTpm(), onboardingRequired = true, paired = store, enrolled = enrolled)
+        )
+
+        assertSame("the original exception reaches the caller", thrown, failure)
+        assertLaterPairingUntouched(store, first, "audit unavailable")
+        assertNull(enrolled.lastRefusal(DEVICE_KEY))
+        return enrolled
+    }
+
+    @Test
+    fun `a failure after enrolling removes its own record also when the desktop was paired again`() {
+        assertEquals(emptyList<EnrolledDevice>(), enrolledAfterLateFailure().getAllDevices())
+    }
+
+    @Test
+    fun `a failure after enrolling leaves the enrolled record to a later pairing`() {
+        var later: Long? = null
+        val enrolled = enrolledAfterLateFailure { devices, pairing ->
+            later = pairing
+            devices.enroll(devices.getDevice(DEVICE_KEY)!!.copy(enrolledInPairing = pairing))
+        }
+
+        assertNotNull(later)
+        assertEquals(listOf(later), enrolled.getAllDevices().map { it.enrolledInPairing })
+    }
+
+    @Test
+    fun `a failure in the desktop's own pairing refuses and unpairs it`() {
+        val store = pairedStore()
+
+        assertThrows(EnrollmentRefusedException::class.java) {
+            runBlocking {
+                ceremony(SoftwareTpm(), stored = false, onboardingRequired = true, paired = store)
+                    .run(DEVICE_KEY, DEVICE_NAME)
+            }
+        }
+
+        assertRefusedOnce("did not store")
+        assertNull(store.pairingGeneration(DEVICE_KEY))
+    }
+
+    @Test
+    fun `a failure for a desktop unpaired and not paired again is still a refusal`() {
+        val store = pairedStore()
+        val ceremony = ceremony(
+            SoftwareTpm(),
+            isCurrent = {
+                store.removeDevice(DEVICE_KEY)
+                false
+            },
+            onboardingRequired = true,
+            paired = store
+        )
+
+        assertThrows(PeerNotPairedException::class.java) {
+            runBlocking { ceremony.run(DEVICE_KEY, DEVICE_NAME) }
+        }
+
+        assertRefusedOnce("did not complete")
+        assertNull(store.pairingGeneration(DEVICE_KEY))
+    }
+
+    @Test
+    fun `a desktop whose pairing was not known at the start is unpaired by its key`() {
+        // Known only once the desktop has been asked for something.
+        every { pairedRepo.pairingGeneration(DEVICE_KEY) } answers { if (methods.isEmpty()) null else 8L }
+
+        assertThrows(EnrollmentRefusedException::class.java) {
+            runBlocking {
+                ceremony(SoftwareTpm(), stored = false, onboardingRequired = true).run(DEVICE_KEY, DEVICE_NAME)
+            }
+        }
+
+        assertRefusedOnce("did not store")
+        verify(exactly = 1) { pairedRepo.removeDevice(DEVICE_KEY) }
+        verify(exactly = 0) { pairedRepo.removeDevice(any(), any()) }
+    }
+
+    @Test
+    fun `a pairing that cannot be read at the failure does not keep the desktop paired`() {
+        every { pairedRepo.pairingGeneration(DEVICE_KEY) } answers {
+            if (methods.isEmpty()) 7L else throw SecurityException("paired devices unreadable")
+        }
+
+        assertThrows(EnrollmentRefusedException::class.java) {
+            runBlocking {
+                ceremony(SoftwareTpm(), stored = false, onboardingRequired = true).run(DEVICE_KEY, DEVICE_NAME)
+            }
+        }
+
+        assertRefusedOnce("did not store")
+        verify(exactly = 1) { pairedRepo.removeDevice(DEVICE_KEY, 7L) }
     }
 
     @Test
@@ -615,6 +870,21 @@ class TcgEnrollmentCeremonyTest {
     // ---------------------------------------------------------------
     // Refusals
     // ---------------------------------------------------------------
+
+    @Test
+    fun `a TPM whose vendor is not in the trust store is refused before any challenge`() {
+        val tpm = SoftwareTpm()
+        // Another CA under the vendor's name: only its key tells them apart.
+        val stranger = vendorCa(tpm, TpmTestStructures.generateRsaKeyPair())
+
+        assertRefusedWith(tpm, EnrollmentRefusal.UntrustedEndorsement::class.java, trusted = stranger)
+        assertEquals(listOf(MethodNames.REMOTE_GET_TCG_CSR_IDEVID), methods)
+
+        // The same TPM is enrolled once the store holds its vendor.
+        runBlocking { ceremony(tpm).run(DEVICE_KEY, DEVICE_NAME) }
+        assertEquals(2, issued.size)
+        verify(exactly = 1) { enrolledRepo.enroll(any()) }
+    }
 
     @Test
     fun `an activation answered with the wrong secret is refused`() =
@@ -697,7 +967,8 @@ class TcgEnrollmentCeremonyTest {
         assertEquals(0, issued.size)
         verify(exactly = 0) { enrolledRepo.enroll(any()) }
         verify(exactly = 0) { enrolledRepo.removeDevice(any()) }
-        verify(exactly = 1) { pairedRepo.removeDevice(DEVICE_KEY) }
+        verify(exactly = 0) { enrolledRepo.removeRecordOfPairing(any(), any()) }
+        verify(exactly = 1) { pairedRepo.removeDevice(DEVICE_KEY, any()) }
         verify(exactly = 1) {
             AuditLogger.logDeviceEnrollmentRefused(
                 deviceId = DEVICE_KEY,
@@ -724,7 +995,8 @@ class TcgEnrollmentCeremonyTest {
         assertNull(storeParams)
         verify(exactly = 0) { enrolledRepo.enroll(any()) }
         verify(exactly = 0) { enrolledRepo.removeDevice(any()) }
-        verify(exactly = 1) { pairedRepo.removeDevice(DEVICE_KEY) }
+        verify(exactly = 0) { enrolledRepo.removeRecordOfPairing(any(), any()) }
+        verify(exactly = 1) { pairedRepo.removeDevice(DEVICE_KEY, any()) }
         verify(exactly = 1) {
             AuditLogger.logDeviceEnrollmentRefused(
                 deviceId = DEVICE_KEY,
@@ -734,6 +1006,133 @@ class TcgEnrollmentCeremonyTest {
             )
         }
         verify(exactly = 1) { enrolledRepo.recordRefusal(match { it.deviceId == DEVICE_KEY }) }
+    }
+
+    // ---------------------------------------------------------------
+    // An xkms server configured during the ceremony
+    // ---------------------------------------------------------------
+
+    /** The full ceremony of a paired desktop, with a server configured once [method] was asked. */
+    private fun runWithServerConfiguredAt(
+        method: String,
+        paired: PairedDeviceRepository,
+        onboardingRequired: Boolean = false
+    ) {
+        try {
+            runBlocking {
+                ceremony(
+                    SoftwareTpm(),
+                    xkmsServerConfigured = { method in methods },
+                    onboardingRequired = onboardingRequired,
+                    paired = paired
+                ).run(DEVICE_KEY, DEVICE_NAME)
+            }
+            fail("with an xkms server configured the ceremony must not complete")
+        } catch (e: XkmsServerConfiguredException) {
+            assertTrue("${e.message}", e.message!!.contains("xkms server is configured"))
+        }
+        assertEquals("the server is configured at the last request", method, methods.last())
+    }
+
+    /** Neither the enrollment list nor the paired record holds anything of the ceremony. */
+    private fun assertNothingRecorded(paired: PairedDeviceRepository) {
+        verify(exactly = 0) { enrolledRepo.enroll(any()) }
+        verify(exactly = 0) { AuditLogger.logDeviceAttested(any(), any(), any(), any()) }
+        val device = requireNotNull(paired.getDevice(DEVICE_KEY)) { "the desktop stays paired" }
+        assertNull(device.idevidCertificateDER)
+        assertNull(device.idevidTrustLevel)
+        assertNull(device.lastAttestationTime)
+    }
+
+    @Test
+    fun `with a server configured before the issuing step nothing is issued or recorded`() {
+        val paired = pairedStore()
+
+        runWithServerConfiguredAt(MethodNames.REMOTE_GET_ATTESTATION_QUOTE, paired)
+
+        assertEquals(0, issued.size)
+        assertNull("no certificate reaches the desktop", storeParams)
+        assertNothingRecorded(paired)
+    }
+
+    @Test
+    fun `with a server configured while the certificates are issued the desktop is sent nothing`() {
+        val paired = pairedStore()
+        val ceremony = ceremony(SoftwareTpm(), xkmsServerConfigured = { issued.size == 2 }, paired = paired)
+
+        assertThrows(XkmsServerConfiguredException::class.java) {
+            runBlocking { ceremony.run(DEVICE_KEY, DEVICE_NAME) }
+        }
+
+        assertEquals(2, issued.size)
+        assertNull("no certificate reaches the desktop", storeParams)
+        assertFalse(MethodNames.REMOTE_STORE_ENROLLMENT_CERTS in methods)
+        assertNothingRecorded(paired)
+    }
+
+    @Test
+    fun `with a server configured between issuing and recording nothing is recorded`() {
+        val paired = pairedStore()
+
+        runWithServerConfiguredAt(MethodNames.REMOTE_STORE_ENROLLMENT_CERTS, paired)
+
+        assertEquals(2, issued.size)
+        assertNothingRecorded(paired)
+    }
+
+    @Test
+    fun `with onboarding required a server configured before the issuing step refuses and unpairs the desktop`() {
+        runWithServerConfiguredAt(MethodNames.REMOTE_GET_ATTESTATION_QUOTE, pairedRepo, onboardingRequired = true)
+
+        assertEquals(0, issued.size)
+        assertRefusedForTheServerAndUnpaired()
+    }
+
+    @Test
+    fun `with onboarding required a server configured before recording refuses and unpairs the desktop`() {
+        runWithServerConfiguredAt(MethodNames.REMOTE_STORE_ENROLLMENT_CERTS, pairedRepo, onboardingRequired = true)
+
+        assertRefusedForTheServerAndUnpaired()
+    }
+
+    private fun assertRefusedForTheServerAndUnpaired() {
+        verify(exactly = 0) { enrolledRepo.enroll(any()) }
+        verify(exactly = 0) { pairedRepo.updateDeviceIDevID(any(), any(), any(), any(), any(), any(), any()) }
+        verify(exactly = 1) { pairedRepo.removeDevice(DEVICE_KEY, any()) }
+        verify(exactly = 1) {
+            AuditLogger.logDeviceEnrollmentRefused(
+                deviceId = DEVICE_KEY,
+                deviceName = DEVICE_NAME,
+                refusalCase = any(),
+                detail = match { it.contains("xkms server is configured") }
+            )
+        }
+        verify(exactly = 1) {
+            enrolledRepo.recordRefusal(
+                match { it.deviceId == DEVICE_KEY && it.refusal.detail.contains("xkms server is configured") }
+            )
+        }
+    }
+
+    @Test
+    fun `a ceremony that cannot read whether a server is configured issues and records nothing`() {
+        val paired = pairedStore()
+        try {
+            runBlocking {
+                ceremony(
+                    SoftwareTpm(),
+                    xkmsServerConfigured = { throw java.io.IOException("settings unreadable") },
+                    paired = paired
+                ).run(DEVICE_KEY, DEVICE_NAME)
+            }
+            fail("unreadable settings must end the ceremony")
+        } catch (e: java.io.IOException) {
+            assertEquals("settings unreadable", e.message)
+        }
+
+        assertEquals(0, issued.size)
+        assertNull(storeParams)
+        assertNothingRecorded(paired)
     }
 
     // ---------------------------------------------------------------
@@ -994,10 +1393,13 @@ class TcgEnrollmentCeremonyTest {
         failOn: Map<String, Throwable> = emptyMap(),
         reply: Map<String, String> = emptyMap(),
         // Certificates issued before the refusal: only a step 7 refusal has any.
-        issuedBeforeRefusal: Int = 0
+        issuedBeforeRefusal: Int = 0,
+        trusted: X509Certificate = vendorCa(tpm)
     ): EnrollmentRefusal {
         val refusal = try {
-            runBlocking { ceremony(tpm, failOn = failOn, reply = reply).run(DEVICE_KEY, DEVICE_NAME) }
+            runBlocking {
+                ceremony(tpm, failOn = failOn, reply = reply, trusted = trusted).run(DEVICE_KEY, DEVICE_NAME)
+            }
             fail("expected a ${expected.simpleName} refusal")
             error("unreachable")
         } catch (e: EnrollmentRefusedException) {

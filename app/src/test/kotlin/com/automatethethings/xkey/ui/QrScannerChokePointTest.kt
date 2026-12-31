@@ -15,7 +15,6 @@
 package com.automatethethings.xkey.ui
 
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
@@ -71,16 +70,10 @@ class QrScannerChokePointTest {
     }
 
     @Test
-    fun theHelperCreatesOneScannerClientAndClosesIt() {
-        // A client made per bind leaks one per rejected-code restart.
-        val helper = sources.single { it.name == "QrCodeScannerHelper.kt" }.readText()
-        assertEquals(1, Regex(Regex.escape("BarcodeScanning.getClient")).findAll(helper).count())
-        val bindCamera = helper.substringAfter("fun bindCamera(", missingDelimiterValue = "")
-        assertTrue("bindCamera not found", bindCamera.isNotEmpty())
-        assertFalse(
-            "bindCamera must reuse the helper's client",
-            bindCamera.contains("BarcodeScanning.getClient")
-        )
-        assertTrue("the helper must close its client", helper.contains("scanner.close()"))
+    fun theScannerDecodesOnlyThroughTheFrameDecoder() {
+        assertEquals(setOf("QrFrameDecoder.kt"), filesContaining("QRCodeReader("))
+        // A Google scanner library sends diagnostics and brings permissions of its own.
+        assertEquals(emptySet<String>(), filesContaining("com.google.mlkit"))
+        assertEquals(emptySet<String>(), filesContaining("com.google.android.gms"))
     }
 }

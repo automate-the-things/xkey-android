@@ -17,8 +17,10 @@ package com.automatethethings.xkey.ca
 import android.content.SharedPreferences
 import com.automatethethings.xkey.settings.InMemorySharedPreferences
 import org.json.JSONArray
+import org.json.JSONException
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -189,6 +191,69 @@ class EnrolledDeviceRepositoryRefusalTest {
         assertNull(service.lastRefusal(upper))
     }
 
+    /** The removal of [pairing]'s record of [DESK_X] writes nothing and leaves the record as it is. */
+    private fun assertNotRemoved(pairing: Long?) {
+        val before = prefs.getString(DEVICES, null)
+        hooked.writes = 0
+
+        assertFalse(screen.removeRecordOfPairing(DESK_X, pairing))
+
+        assertEquals("no write", 0, hooked.writes)
+        assertEquals("the stored devices", before, prefs.getString(DEVICES, null))
+    }
+
+    @Test
+    fun `the record of one pairing is removed by that pairing's number only`() {
+        assertNotRemoved(pairing = 3L)
+        service.enroll(device(DESK_Y).copy(enrolledInPairing = 3L))
+        assertNotRemoved(pairing = 3L)
+        service.enroll(device(DESK_X).copy(enrolledInPairing = 3L))
+        assertNotRemoved(pairing = 2L)
+        assertNotRemoved(pairing = null)
+
+        assertTrue("in any case of the key", screen.removeRecordOfPairing(DESK_X.uppercase(), 3L))
+
+        assertEquals("one write removes", 1, hooked.writes)
+        assertEquals("the other desktop stays", listOf(DESK_Y), service.getAllDevices().map { it.deviceId })
+    }
+
+    @Test
+    fun `no pairing number removes only a record without one`() {
+        service.enroll(device(DESK_X))
+        assertNotRemoved(pairing = 3L)
+
+        assertTrue(screen.removeRecordOfPairing(DESK_X, null))
+
+        assertEquals(0, service.getDeviceCount())
+    }
+
+    @Test
+    fun `the removal of one pairing's record keeps a stored refusal`() {
+        service.enroll(device(DESK_X).copy(enrolledInPairing = 3L))
+        val newer = refusal(DESK_X)
+        service.recordRefusal(newer)
+        val changes = EnrolledDeviceRepository.refusalChanges.value
+
+        assertNotRemoved(pairing = 4L)
+        assertTrue(screen.removeRecordOfPairing(DESK_X, 3L))
+
+        assertEquals(0, service.getDeviceCount())
+        assertEquals(newer, service.lastRefusal(DESK_X))
+        assertEquals("no change is announced", changes, EnrolledDeviceRepository.refusalChanges.value)
+    }
+
+    @Test
+    fun `an enrollment waits for the removal of an earlier pairing's record and survives it`() {
+        service.enroll(device(DESK_X).copy(enrolledInPairing = 3L))
+
+        interleave(
+            paused = { assertTrue(screen.removeRecordOfPairing(DESK_X, 3L)) },
+            other = { service.enroll(device(DESK_X).copy(enrolledInPairing = 4L)) }
+        )
+
+        assertEquals(4L, service.getDevice(DESK_X)?.enrolledInPairing)
+    }
+
     @Test
     fun `the change flow moves when a refusal is recorded or cleared and only then`() {
         fun moves(change: () -> Unit): Boolean {
@@ -320,5 +385,54 @@ class EnrolledDeviceRepositoryRefusalTest {
         val updated = service.getAllDevices().single()
         assertEquals("newer", updated.sshUserCertificate)
         assertNotNull("the newer record is the one updated", updated.lastVerifiedAt)
+    }
+
+    /** Runs [body] for each form of damage of the list under [key]. */
+    private fun forEachDamage(key: String, whole: JSONObject, body: (what: String) -> Unit) {
+        val withoutId = JSONObject(whole.toString()).apply { remove("deviceId") }
+        listOf("not json", JSONArray(listOf(whole, withoutId)).toString()).forEach {
+            prefs.edit().putString(key, it).apply()
+            hooked.writes = 0
+            body("$key: $it")
+            assertEquals("$key: the damaged list stays", it, prefs.getString(key, null))
+            assertEquals("$key: no write", 0, hooked.writes)
+        }
+    }
+
+    @Test
+    fun `a damaged list of enrolled devices throws, it is not an empty one`() =
+        forEachDamage(DEVICES, device(DESK_X).toJson()) { what ->
+            listOf<() -> Unit>(
+                { screen.getDeviceByPublicKey(DESK_X) },
+                { screen.getAllDevices() },
+                { screen.isEnrolled(DESK_X) },
+                { screen.enroll(device(DESK_Y)) },
+                { screen.removeDevice(DESK_X) },
+                { screen.updateLastVerified(DESK_X) }
+            ).forEachIndexed { i, call -> assertThrows("$what: call $i", JSONException::class.java) { call() } }
+        }
+
+    @Test
+    fun `a damaged list of refusals throws, it is not an empty one`() =
+        forEachDamage(REFUSALS, refusal(DESK_X).toJson()) { what ->
+            val read = screen.readRefusals()
+            assertTrue("$what: $read", read is RefusalsRead.Unreadable && read.cause is JSONException)
+            listOf<() -> Unit>(
+                { screen.getAllRefusals() },
+                { screen.lastRefusal(DESK_X) },
+                { screen.recordRefusal(refusal(DESK_Y)) },
+                { screen.clearRefusal(DESK_X) },
+                { screen.enroll(device(DESK_Y)) }
+            ).forEachIndexed { i, call -> assertThrows("$what: call $i", JSONException::class.java) { call() } }
+        }
+
+    @Test
+    fun `clearing the store resets damaged lists`() {
+        prefs.edit().putString(DEVICES, "not json").putString(REFUSALS, "not json").apply()
+
+        service.clear()
+
+        assertEquals(emptyList<EnrolledDevice>(), service.getAllDevices())
+        assertEquals(emptyList<EnrollmentRefusalRecord>(), service.getAllRefusals())
     }
 }

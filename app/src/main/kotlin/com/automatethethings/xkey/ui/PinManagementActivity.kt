@@ -32,6 +32,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import com.automatethethings.xkey.R
+import com.automatethethings.xkey.pin.ApprovedDerivationException
 import com.automatethethings.xkey.pin.Argon2MemoryException
 import com.automatethethings.xkey.pin.PinException
 import com.automatethethings.xkey.pin.PinLockedException
@@ -111,7 +112,10 @@ class PinManagementActivity : AppCompatActivity() {
         SecureScreens.protect(window)
 
         pinSettingsRepository = PinSettingsRepository(this)
-        pinManager = PinManager(pinSettingsRepository)
+        val policyGate = com.automatethethings.xkey.enterprise.EnterprisePolicyGate(
+            com.automatethethings.xkey.enterprise.enterprisePolicyFlow(applicationContext)
+        )
+        pinManager = PinManager(pinSettingsRepository, policyGate::requiresApprovedAlgorithms)
 
         buildUI()
         setContentView(rootLayout)
@@ -1052,7 +1056,8 @@ class PinManagementActivity : AppCompatActivity() {
      * set, change or reset leaves the screen usable instead of crashing it.
      * [lockedMessage] takes the lockout's recovery seconds. A heap that cannot
      * hold the Argon2id matrix ([Argon2MemoryException]) stores nothing and
-     * reads as a failed operation.
+     * reads as a failed operation, and so does a phone whose own PBKDF2 fails
+     * ([ApprovedDerivationException]).
      */
     private fun launchPinAction(success: String, lockedMessage: Int, action: suspend () -> Unit) {
         lifecycleScope.launch {
@@ -1066,6 +1071,8 @@ class PinManagementActivity : AppCompatActivity() {
             } catch (e: IllegalArgumentException) {
                 showError(e.message ?: getString(R.string.pin_error_invalid_length))
             } catch (e: Argon2MemoryException) {
+                showError(getString(R.string.pin_error_operation_failed))
+            } catch (e: ApprovedDerivationException) {
                 showError(getString(R.string.pin_error_operation_failed))
             }
         }

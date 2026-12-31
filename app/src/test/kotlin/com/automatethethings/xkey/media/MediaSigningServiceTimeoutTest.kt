@@ -276,6 +276,30 @@ class MediaSigningServiceTimeoutTest {
     }
 
     @Test
+    fun `a sidecar that cannot be read does not hide a signature in the private store`() {
+        XmpMetadataHelper.privateStore = PrivateSignatureStore(File(tempFolder.root, "private"))
+        try {
+            startAndSettle()
+            val photo = photo()
+            // A directory in the sidecar's place: the signer cannot write it, and no read gets a signature.
+            assertTrue(File(XmpMetadataHelper.getSidecarPath(photo.file.path)).mkdir())
+            fixture.deliver(photo.uri)
+            assertNotNull(
+                "the private store must hold the signature",
+                XmpMetadataHelper.readSignatureFromUri(fixture.resolver, photo.uri, "image/png")
+            )
+            assertEquals(1, fixture.signCalls.size)
+            fixture.timeOut()
+
+            startAndSettle()
+
+            assertEquals(1, fixture.signCalls.size)
+        } finally {
+            XmpMetadataHelper.privateStore = null
+        }
+    }
+
+    @Test
     fun `the catch-up respects photo signing switched off`() {
         startAndSettle()
         fixture.timeOut()

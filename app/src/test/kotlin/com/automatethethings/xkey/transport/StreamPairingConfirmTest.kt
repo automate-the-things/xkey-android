@@ -531,7 +531,7 @@ class StreamPairingConfirmTest {
             transportLabel = "TEST",
             transportMethods = listOf(family),
         )
-        val session = pairing
+        val session = connections.track(pairing)
         val accepted = connections.track(listener.accept())
         val noise = NoiseSession().also { it.loadStaticKey(context) }
         val connected = CompletableDeferred<Unit>()

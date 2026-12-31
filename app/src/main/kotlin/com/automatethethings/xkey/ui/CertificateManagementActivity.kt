@@ -36,9 +36,7 @@ import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
-import android.widget.PopupMenu
 import android.widget.ScrollView
-import android.widget.Spinner
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
@@ -54,6 +52,7 @@ import com.automatethethings.xkey.audit.AuditLogger
 import com.automatethethings.xkey.ca.AndroidCA
 import com.automatethethings.xkey.ca.CertificateEntity
 import com.automatethethings.xkey.ca.CertificateProfile
+import com.automatethethings.xkey.ca.commonNameOf
 import com.automatethethings.xkey.ca.subjectName
 import com.automatethethings.xkey.crypto.KeystoreManager
 import com.automatethethings.xkey.storage.KeyPolicyStore
@@ -70,6 +69,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.security.cert.X509Certificate
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -112,9 +112,6 @@ class CertificateManagementActivity : AppCompatActivity() {
 
         /** Threshold for "expiring soon" in milliseconds (30 days). */
         private const val EXPIRING_SOON_THRESHOLD_MS = 30L * 24 * 60 * 60 * 1000
-
-        /** Regex for extracting CN from a distinguished name. */
-        private val CN_REGEX = Regex("CN=([^,]+)")
     }
 
     // -------------------------------------------------------------------------
@@ -169,6 +166,7 @@ class CertificateManagementActivity : AppCompatActivity() {
     // Summary card views
     private lateinit var totalCountText: TextView
     private lateinit var totalLabelText: TextView
+    private lateinit var authorityClassText: TextView
     private lateinit var badgeContainer: LinearLayout
 
     // Filter chip tracking
@@ -192,6 +190,7 @@ class CertificateManagementActivity : AppCompatActivity() {
         setContentView(rootLayout)
         androidCA.certificateDao = certificateDao
         observeCertificates()
+        observeAuthorityClass()
     }
 
     override fun onOptionsItemSelected(item: MenuItem): Boolean {
@@ -343,6 +342,16 @@ class CertificateManagementActivity : AppCompatActivity() {
 
         textSection.addView(totalCountText)
         textSection.addView(totalLabelText)
+
+        authorityClassText = TextView(this).apply {
+            textSize = 12f
+            setTextColor(ContextCompat.getColor(
+                this@CertificateManagementActivity,
+                R.color.on_primary
+            ).let { UIHelpers.applyAlpha(it, 0.9f) })
+            visibility = View.GONE
+        }
+        textSection.addView(authorityClassText)
         countSection.addView(certIcon)
         countSection.addView(textSection)
 
@@ -739,6 +748,37 @@ class CertificateManagementActivity : AppCompatActivity() {
     }
 
     /**
+     * Shows the root's class on the summary card, read again each time the
+     * screen starts: the authority is created on another screen.
+     */
+    private fun observeAuthorityClass() {
+        lifecycleScope.launch {
+            lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                showAuthorityClass(authorityClassText) {
+                    if (androidCA.isRootCAGenerated()) androidCA.getRootCertificate() else null
+                }
+            }
+        }
+    }
+
+    /**
+     * Writes the class of the authority's certificate that [read] returns into [view],
+     * and hides [view] when [read] returns none or fails. [read] runs off the main thread.
+     */
+    private suspend fun showAuthorityClass(view: TextView, read: () -> X509Certificate?) {
+        val label = withContext(Dispatchers.IO) {
+            try {
+                read()?.let { certificateClassLabel(it) }
+            } catch (e: Exception) {
+                android.util.Log.w("CertManagement", "The authority's certificate cannot be read", e)
+                null
+            }
+        }
+        view.visibility = if (label == null) View.GONE else View.VISIBLE
+        view.text = label?.let { getString(R.string.cert_ca_class, getString(it)) }
+    }
+
+    /**
      * Applies the current filter and updates the adapter.
      */
     private fun applyFilter() {
@@ -827,7 +867,7 @@ class CertificateManagementActivity : AppCompatActivity() {
      * Shows the context menu for a certificate.
      */
     private fun showCertificateContextMenu(cert: CertificateEntity, anchorView: View) {
-        PopupMenu(this, anchorView, Gravity.END).apply {
+        CountedPopups.menu(this, anchorView, Gravity.END).apply {
             menu.add(Menu.NONE, MENU_VIEW_DETAILS, 0, R.string.cert_detail_title)
             menu.add(Menu.NONE, MENU_EXPORT_PEM, 1, R.string.cert_export_action)
             if (!cert.revoked) {
@@ -901,7 +941,7 @@ class CertificateManagementActivity : AppCompatActivity() {
                 revokeCertificate(cert)
             }
             .setNegativeButton(getString(R.string.button_cancel), null)
-            .show()
+            .showCounted()
     }
 
     /**
@@ -949,7 +989,7 @@ class CertificateManagementActivity : AppCompatActivity() {
                 deleteCertificate(cert)
             }
             .setNegativeButton(getString(R.string.button_cancel), null)
-            .show()
+            .showCounted()
     }
 
     /**
@@ -977,7 +1017,7 @@ class CertificateManagementActivity : AppCompatActivity() {
                     Snackbar.make(rootLayout, R.string.cert_delete_success, Snackbar.LENGTH_SHORT)
                 else -> Snackbar.make(
                     rootLayout,
-                    "Certificate could not be removed; it is still trusted",
+                    R.string.trust_cert_still_trusted,
                     Snackbar.LENGTH_SHORT
                 )
             }.show()
@@ -1020,6 +1060,18 @@ class CertificateManagementActivity : AppCompatActivity() {
             )
         }
 
+        // Class of the intermediate, which signs the certificate
+        val authorityClassLabel = TextView(this).apply {
+            setTextAppearance(com.google.android.material.R.style.TextAppearance_Material3_LabelMedium)
+            visibility = View.GONE
+        }
+        dialogLayout.addView(authorityClassLabel)
+        lifecycleScope.launch {
+            showAuthorityClass(authorityClassLabel) {
+                if (androidCA.isIntermediateCAGenerated()) androidCA.getIntermediateCertificate() else null
+            }
+        }
+
         // Profile spinner
         val profileLabel = TextView(this).apply {
             text = getString(R.string.cert_issue_profile)
@@ -1027,7 +1079,7 @@ class CertificateManagementActivity : AppCompatActivity() {
         }
         dialogLayout.addView(profileLabel)
 
-        val profileSpinner = Spinner(this)
+        val profileSpinner = CountedSpinner(this)
         val profileAdapter = ArrayAdapter(
             this,
             android.R.layout.simple_spinner_item,
@@ -1152,14 +1204,15 @@ class CertificateManagementActivity : AppCompatActivity() {
             .setView(scrollView)
             .setPositiveButton(getString(R.string.cert_issue_title)) { _, _ ->
                 val profile = profiles[profileSpinner.selectedItemPosition]
-                val cn = cnInput.text.toString().trim()
-                val org = orgInput.text.toString().trim()
+                // Names go into the subject as typed; only spaces count as an empty field.
+                val cn = cnInput.text.toString().ifBlank { "" }
+                val org = orgInput.text.toString().ifBlank { "" }
                 val validityDays = validityInput.text.toString().toIntOrNull() ?: profile.defaultValidityDays
                 val sansText = sansInput.text.toString().trim()
                 issueCertificate(profile, cn, org, validityDays, sansText)
             }
             .setNegativeButton(getString(R.string.button_cancel), null)
-            .show()
+            .showCounted()
     }
 
     private fun issueCertificate(
@@ -1176,7 +1229,7 @@ class CertificateManagementActivity : AppCompatActivity() {
                         .setTitle(getString(R.string.cert_ca_not_initialized_title))
                         .setMessage(getString(R.string.cert_ca_not_initialized_message))
                         .setPositiveButton(android.R.string.ok, null)
-                        .show()
+                        .showCounted()
                     return@launch
                 }
 
@@ -1327,7 +1380,7 @@ class CertificateManagementActivity : AppCompatActivity() {
      * Extracts the Common Name (CN) from a distinguished name string.
      */
     private fun extractCN(subjectDN: String): String {
-        return CN_REGEX.find(subjectDN)?.groupValues?.getOrNull(1) ?: subjectDN
+        return commonNameOf(subjectDN) ?: subjectDN
     }
 
     /**
