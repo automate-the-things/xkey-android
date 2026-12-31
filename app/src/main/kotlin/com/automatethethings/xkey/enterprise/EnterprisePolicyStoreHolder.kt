@@ -31,6 +31,15 @@ object EnterprisePolicyStoreHolder {
         }
     }
 
+    /**
+     * Makes [store] the one [get] returns, until [resetForTest]. Whoever
+     * already took the former store keeps it.
+     */
+    @VisibleForTesting
+    internal fun installForTest(store: EnterprisePolicyStore) {
+        synchronized(lock) { this.store = store }
+    }
+
     /** Drops the held store so the next [get] builds a new one; the file is left as it is. */
     @VisibleForTesting
     internal fun resetForTest() {
