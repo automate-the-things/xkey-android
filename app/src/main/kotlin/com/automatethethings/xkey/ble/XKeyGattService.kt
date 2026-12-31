@@ -1635,7 +1635,9 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
     /**
      * Shows a Material dialog for pairing confirmation.
      *
-     * If no activity is resumed, rejects by default (security: no unattended pairing).
+     * If no activity is resumed, nobody is asked and it throws
+     * [PairingPromptUnavailableException], which its callers refuse
+     * (security: no unattended pairing).
      */
     override suspend fun onPairingConfirmationRequired(
         deviceName: String,
@@ -1659,7 +1661,7 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
     private suspend fun showPairingDialog(message: String): Boolean {
         val activity = promptHost.current() ?: run {
             Log.w(TAG, "No activity available for pairing dialog, rejecting")
-            return false
+            throw PairingPromptUnavailableException()
         }
 
         // Bound to the host: a host destroyed under the dialog is a refusal.

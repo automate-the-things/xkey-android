@@ -1009,7 +1009,12 @@ class BleClient(
                 Log.w(TAG, "No one to confirm the SAS, refusing the session")
                 false
             } else {
-                callback.onPairingConfirmationRequired(deviceName, peerKeyHex.take(16), sas)
+                try {
+                    callback.onPairingConfirmationRequired(deviceName, peerKeyHex.take(16), sas)
+                } catch (_: PairingPromptUnavailableException) {
+                    Log.w(TAG, "No screen to show the SAS on, refusing the session")
+                    false
+                }
             }
         }
         current.prompt = prompt

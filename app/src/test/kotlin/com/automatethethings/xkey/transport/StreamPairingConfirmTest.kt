@@ -22,6 +22,7 @@ import com.automatethethings.xkey.ble.NewDevicePairingGate
 import com.automatethethings.xkey.ble.NoiseSession
 import com.automatethethings.xkey.ble.NoiseTestKeyStore
 import com.automatethethings.xkey.ble.PairingConfirmationCallback
+import com.automatethethings.xkey.ble.PairingPromptUnavailableException
 import com.automatethethings.xkey.ble.sessionBinding
 import com.automatethethings.xkey.protocol.AttestTranscript
 import com.automatethethings.xkey.protocol.ErrorCodes
@@ -215,7 +216,29 @@ class StreamPairingConfirmTest {
         val reply = desktop.raw(confirmText(id = 25, generation = 250, key = desktop.publicKeyHex))
 
         assertError(reply, id = 25, generation = 250, code = ErrorCodes.PAIRING_REJECTED)
+        assertEquals("Pairing rejected by user", reply.getJSONObject("error").getString("message"))
         assertEquals(1, callback.prompts.size)
+        assertFalse(repo.isDeviceKnown(desktop.publicKeyHex))
+        assertNull(pairing.confirmedConnection())
+        desktop.assertClosedByPhone()
+    }
+
+    /**
+     * No screen can show the question: PAIRING_REJECTED with a message that
+     * says nobody was asked and what to do, nothing stored, and the
+     * connection closes after the answer.
+     */
+    @Test
+    fun aConfirmNobodyCouldBeAskedAboutSaysSoStoresNothingAndCloses() = runBlocking {
+        val desktop = pairedOver(NoScreenCallback())
+
+        val reply = desktop.raw(confirmText(id = 30, generation = 300, key = desktop.publicKeyHex))
+
+        assertError(reply, id = 30, generation = 300, code = ErrorCodes.PAIRING_REJECTED)
+        assertEquals(
+            "Nobody could be asked about this pairing: unlock the phone and open xKey, then try again",
+            reply.getJSONObject("error").getString("message"),
+        )
         assertFalse(repo.isDeviceKnown(desktop.publicKeyHex))
         assertNull(pairing.confirmedConnection())
         desktop.assertClosedByPhone()
@@ -421,6 +444,36 @@ class StreamPairingConfirmTest {
         desktop.assertClosedByPhone()
     }
 
+    /**
+     * The gate comes before the question whether a screen is there: its
+     * refusal is the same with no screen, and only a pairing it allows is
+     * answered that nobody could be asked.
+     */
+    @Test
+    fun theGateRefusesBeforeAScreenIsLookedFor() = runBlocking {
+        for (trusted in listOf(false, true)) {
+            val prompt = NoScreenCallback()
+            val gate = NewDevicePairingGate { TC_ENABLED.copy(trustNewDevices = trusted) }
+            val desktop = pairedOver(gate.guarding(prompt))
+
+            val reply = desktop.raw(confirmText(id = 55, generation = 550, key = desktop.publicKeyHex))
+
+            assertError(reply, id = 55, generation = 550, code = ErrorCodes.PAIRING_REJECTED)
+            assertEquals(if (trusted) 1 else 0, prompt.lookedFor.get())
+            assertEquals(
+                trusted,
+                reply.getJSONObject("error").getString("message") == PairingPromptUnavailableException.MESSAGE,
+            )
+            assertFalse(repo.isDeviceKnown(desktop.publicKeyHex))
+            // The gate's one row is the first round's.
+            verify(exactly = 1) { AuditLogger.logPairingDenied(any(), any(), any()) }
+            verify(exactly = 1) {
+                AuditLogger.logPairingDenied(any(), DEVICE_NAME, TrustedComputingPolicy.REASON_NEW_DEVICES_NOT_TRUSTED)
+            }
+            desktop.assertClosedByPhone()
+        }
+    }
+
     /** With trustNewDevices on, the gate leaves a first-time pairing to the user's prompt. */
     @Test
     fun aFirstTimeConfirmTheGateAllowsReachesThePrompt() = runBlocking {
@@ -486,6 +539,16 @@ class StreamPairingConfirmTest {
         ): Boolean {
             prompts += listOf(deviceName, publicKeyFingerprint, shortAuthString)
             return approve
+        }
+    }
+
+    /** Finds no screen to show the question on, and counts how often one was looked for. */
+    private class NoScreenCallback : PairingConfirmationCallback {
+        val lookedFor = AtomicInteger()
+
+        override suspend fun onPairingConfirmationRequired(deviceName: String, publicKeyFingerprint: String): Boolean {
+            lookedFor.incrementAndGet()
+            throw PairingPromptUnavailableException()
         }
     }
 

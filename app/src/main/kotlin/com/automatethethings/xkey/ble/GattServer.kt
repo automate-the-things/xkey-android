@@ -1958,6 +1958,7 @@ class GattServer(
             ).toJson()
         }
 
+        var unasked = false
         val confirmed = if (known) {
             Log.i(TAG, "Device is known, auto-accepting pairing")
             true
@@ -1972,11 +1973,16 @@ class GattServer(
                 false
             } else {
                 // No approval UI available means nothing can grant trust.
-                callback?.onPairingConfirmationRequired(
-                    pairingParams.deviceName,
-                    peerKeyHex.take(16),
-                    sas
-                ) ?: false
+                try {
+                    callback?.onPairingConfirmationRequired(
+                        pairingParams.deviceName,
+                        peerKeyHex.take(16),
+                        sas
+                    ) ?: false
+                } catch (_: PairingPromptUnavailableException) {
+                    unasked = true
+                    false
+                }
             }
         }
 
@@ -2042,17 +2048,24 @@ class GattServer(
             return responseBytes
         } else {
             // Rejected - send error and schedule disconnect
-            Log.w(TAG, "User rejected pairing from \"${pairingParams.deviceName}\"")
+            if (unasked) {
+                Log.w(TAG, "No screen to ask about pairing from \"${pairingParams.deviceName}\"; refusing")
+            } else {
+                Log.w(TAG, "User rejected pairing from \"${pairingParams.deviceName}\"")
+            }
 
             // Log pairing denial
             AuditLogger.logPairingDenied(
                 deviceId = peerKeyHex,
                 deviceName = pairingParams.deviceName,
-                reason = "user_rejected"
+                reason = if (unasked) "no_screen" else "user_rejected"
             )
 
             val response = ProtocolResponse.error(
-                id, ErrorCodes.PAIRING_REJECTED, "Pairing rejected by user", generation = generation
+                id,
+                ErrorCodes.PAIRING_REJECTED,
+                if (unasked) PairingPromptUnavailableException.MESSAGE else "Pairing rejected by user",
+                generation = generation
             )
             val responseBytes = response.toJson()
 
