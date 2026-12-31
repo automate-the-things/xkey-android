@@ -16,6 +16,7 @@
 package com.automatethethings.xkey.transport
 
 import android.content.Context
+import android.content.SharedPreferences
 import android.util.Log
 import com.automatethethings.xkey.audit.AuditLogger
 import com.automatethethings.xkey.ble.NewDevicePairingGate
@@ -24,12 +25,14 @@ import com.automatethethings.xkey.ble.NoiseTestKeyStore
 import com.automatethethings.xkey.ble.PairingConfirmationCallback
 import com.automatethethings.xkey.ble.PairingPromptUnavailableException
 import com.automatethethings.xkey.ble.sessionBinding
+import com.automatethethings.xkey.lock.appSealed
 import com.automatethethings.xkey.protocol.AttestTranscript
 import com.automatethethings.xkey.protocol.ErrorCodes
 import com.automatethethings.xkey.protocol.RequestHandler
 import com.automatethethings.xkey.protocol.TransportMethods
 import com.automatethethings.xkey.settings.CertificateAuthoritySource
 import com.automatethethings.xkey.settings.InMemorySharedPreferences
+import com.automatethethings.xkey.settings.PairedDeviceRemovalListener
 import com.automatethethings.xkey.settings.PairedDeviceRepository
 import com.automatethethings.xkey.settings.TrustedComputingPolicy
 import com.automatethethings.xkey.settings.TrustedComputingSettingsData
@@ -47,19 +50,25 @@ import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.concurrent.thread
 import kotlin.coroutines.EmptyCoroutineContext
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -82,6 +91,7 @@ class StreamPairingConfirmTest {
 
     private companion object {
         const val TIMEOUT_MS = 10_000L
+        const val HELD_MS = 300L
         const val DEVICE_NAME = "build-desktop"
         val TC_ENABLED = TrustedComputingSettingsData(
             enabled = true,
@@ -242,6 +252,121 @@ class StreamPairingConfirmTest {
         assertFalse(repo.isDeviceKnown(desktop.publicKeyHex))
         assertNull(pairing.confirmedConnection())
         desktop.assertClosedByPhone()
+    }
+
+    /**
+     * Another desktop's connection takes over after the user approved and
+     * before the approval is written: the approval writes nothing and leaves
+     * the newer connection as it is.
+     */
+    @Test
+    fun anApprovalOvertakenByANewConnectionChangesNothingOfIt() = runBlocking {
+        val hold = Hold()
+        val old = pairedOver(approvalHeldAt(hold))
+        old.sendConfirm()
+        hold.awaitReached()
+
+        val next = newDesktop()
+        repo.addDevice(next.publicKeyHex, "next")
+        val connected = serveNext(pairing)
+        next.handshake()
+        withTimeout(TIMEOUT_MS) { connected.await() }
+        assertEquals(next.publicKeyHex, pairing.confirmedPeerKeyHex())
+        hold.release()
+        awaitMainThread()
+
+        assertFalse("the old approval writes no record", repo.isDeviceKnown(old.publicKeyHex))
+        assertTrue(repo.isDeviceKnown(next.publicKeyHex))
+        assertEquals("the newer connection stays confirmed", next.publicKeyHex, pairing.confirmedPeerKeyHex())
+        verify(exactly = 0) { requestHandler.setConnectedDevicePublicKeyHex(old.publicKeyHex, any()) }
+    }
+
+    /** The same when the connection ended and no other came. */
+    @Test
+    fun anApprovalOfAConnectionThatEndedWritesNothing() = runBlocking {
+        val hold = Hold()
+        val desktop = pairedOver(approvalHeldAt(hold))
+        desktop.sendConfirm()
+        hold.awaitReached()
+
+        // A frame that does not decrypt ends the connection at once.
+        desktop.send(ByteArray(48))
+        desktop.assertClosedByPhone()
+        hold.release()
+        awaitMainThread()
+
+        assertFalse("nothing is stored", repo.isDeviceKnown(desktop.publicKeyHex))
+        assertNull(pairing.confirmedConnection())
+        verify(exactly = 0) { requestHandler.setConnectedDevicePublicKeyHex(any(), any()) }
+    }
+
+    /**
+     * A connection that completes its handshake while an approval is being
+     * written waits for it: the approval takes effect whole or not at all.
+     */
+    @Test
+    fun aNewConnectionWaitsForAnApprovalThatIsBeingWritten() = runBlocking {
+        val hold = Hold()
+        val approved = AtomicBoolean()
+        val store = InMemorySharedPreferences()
+        repo = PairedDeviceRepository(object : SharedPreferences by store {
+            override fun edit(): SharedPreferences.Editor {
+                if (approved.compareAndSet(true, false)) hold.reach()
+                return store.edit()
+            }
+        })
+        val old = pairedOver(RecordingCallback(approve = true))
+        val next = newDesktop()
+        val connected = serveNext(pairing)
+        next.exchangeIdentity()
+        next.sendMsg1AndReadMsg2()
+        approved.set(true)
+        old.sendConfirm()
+        hold.awaitReached()
+
+        next.sendMsg3()
+        val overtook = withTimeoutOrNull(HELD_MS) {
+            while (pairing.connectedPeerKeyHex == old.publicKeyHex) delay(10)
+        } != null
+        hold.release()
+
+        assertFalse("the new connection waits for the approval", overtook)
+        withTimeout(TIMEOUT_MS) { connected.await() }
+        assertTrue("the approval took effect whole", repo.isDeviceKnown(old.publicKeyHex))
+        verify(exactly = 1) { requestHandler.setConnectedDevicePublicKeyHex(old.publicKeyHex, any()) }
+        assertEquals(next.publicKeyHex, pairing.connectedPeerKeyHex)
+        assertNull("the new connection is unconfirmed", pairing.confirmedConnection())
+    }
+
+    /**
+     * The removal took the record out just before the approval wrote it, and
+     * the connection hears of the removal only afterwards: the record the
+     * approval wrote is taken back and the connection ends.
+     */
+    @Test
+    fun anUnpairingHeardOfAfterTheApprovalTakesTheRecordBack() = runBlocking {
+        val hold = Hold()
+        val slow = PairedDeviceRemovalListener { hold.reach() }
+        // Listeners are told in the order they were added: this one, then the connection.
+        PairedDeviceRepository.addRemovalListener(slow)
+        try {
+            val desktop = pairedOver(RecordingCallback(approve = true))
+            val removal = thread { repo.removeDevice(desktop.publicKeyHex) }
+            hold.awaitReached()
+            val reply = desktop.raw(confirmText(id = 31, generation = 310, key = desktop.publicKeyHex))
+            assertTrue(reply.getJSONObject("result").getBoolean("confirmed"))
+
+            hold.release()
+            removal.join(TIMEOUT_MS)
+
+            assertFalse("the removal came through", removal.isAlive)
+            assertFalse("the record is gone", repo.isDeviceKnown(desktop.publicKeyHex))
+            assertNull(pairing.confirmedConnection())
+            desktop.assertClosedByPhone()
+        } finally {
+            hold.release()
+            PairedDeviceRepository.removeRemovalListener(slow)
+        }
     }
 
     /** No approval UI means nothing can grant trust. */
@@ -552,6 +677,45 @@ class StreamPairingConfirmTest {
         }
     }
 
+    /** A point the first thread that reaches it stops at until it is released. */
+    private class Hold {
+        private val reached = CountDownLatch(1)
+        private val released = CountDownLatch(1)
+
+        fun reach() {
+            if (reached.count == 0L) return
+            reached.countDown()
+            released.await(TIMEOUT_MS * 2, TimeUnit.MILLISECONDS)
+        }
+
+        fun awaitReached() = assertTrue("the hold is reached", reached.await(TIMEOUT_MS, TimeUnit.MILLISECONDS))
+
+        fun release() = released.countDown()
+    }
+
+    /**
+     * Approves, and stops at [hold] where the phone asks whether the app has
+     * sealed: after the approval and before it takes effect.
+     */
+    private fun approvalHeldAt(hold: Hold): PairingConfirmationCallback {
+        val callback = RecordingCallback(approve = true)
+        mockkStatic("com.automatethethings.xkey.lock.AppSealStateKt")
+        every { appSealed() } answers {
+            if (callback.prompts.isNotEmpty()) hold.reach()
+            false
+        }
+        return callback
+    }
+
+    /** Sends the desktop's own pairing.confirm and does not wait for the answer. */
+    private fun DesktopPeer.sendConfirm() =
+        send(noise.encrypt(confirmText(id = 31, generation = 310, key = publicKeyHex).toByteArray()))
+
+    /** Requests run on the main thread, so what it was doing is done once it takes the next task. */
+    private fun awaitMainThread() {
+        mainThread.submit {}.get(TIMEOUT_MS, TimeUnit.MILLISECONDS)
+    }
+
     /** An unknown desktop, handshaken and connected but not yet confirmed. */
     private suspend fun pairedOver(callback: PairingConfirmationCallback?): DesktopPeer {
         val desktop = newDesktop()
@@ -594,7 +758,11 @@ class StreamPairingConfirmTest {
             transportLabel = "TEST",
             transportMethods = listOf(family),
         )
-        val session = pairing
+        return serveNext(pairing)
+    }
+
+    /** Accepts the next connection and serves it on [session]; completes on connect. */
+    private suspend fun serveNext(session: StreamPairingSession): CompletableDeferred<Unit> {
         val accepted = connections.track(listener.accept())
         val noise = NoiseSession().also { it.loadStaticKey(context) }
         val connected = CompletableDeferred<Unit>()
