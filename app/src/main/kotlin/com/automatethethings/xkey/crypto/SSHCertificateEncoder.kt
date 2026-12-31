@@ -39,6 +39,9 @@ object SSHCertificateEncoder {
     const val SSH_CERT_TYPE_USER = 1
     const val SSH_CERT_TYPE_HOST = 2
 
+    /** The options OpenSSH defines with a value; every other one it defines is a flag. */
+    private val VALUE_OPTIONS = setOf("force-command", "source-address")
+
     /**
      * Build the certificate body (everything before the signature).
      *
@@ -376,18 +379,20 @@ object SSHCertificateEncoder {
      *
      * Each entry is: string(name) || string(data)
      * Where data is itself an SSH string for an entry with a value, and empty for a flag
-     * such as `permit-pty`. OpenSSH refuses a flag that carries data.
+     * such as `permit-pty`. OpenSSH refuses a flag that carries data, and one of the
+     * [VALUE_OPTIONS] that carries none, also when its value is empty. Any other name
+     * without a value is written as a flag.
      */
     private fun writeSortedOptions(out: ByteArrayOutputStream, options: Map<String, String>) {
         val optionsBlob = ByteArrayOutputStream()
         for (key in options.keys.sorted()) {
             writeSSHString(optionsBlob, key.toByteArray(Charsets.UTF_8))
             val value = options[key]!!
-            if (value.isEmpty()) {
+            if (value.isEmpty() && key !in VALUE_OPTIONS) {
                 // A flag: its data is empty, not a string containing an empty string
                 writeSSHString(optionsBlob, ByteArray(0))
             } else {
-                // Non-empty value: a string containing another string
+                // A value: a string containing another string
                 val wrappedValue = ByteArrayOutputStream()
                 writeSSHString(wrappedValue, value.toByteArray(Charsets.UTF_8))
                 writeSSHString(optionsBlob, wrappedValue.toByteArray())

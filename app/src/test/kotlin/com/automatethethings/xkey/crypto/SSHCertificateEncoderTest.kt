@@ -475,6 +475,37 @@ class SSHCertificateEncoderTest {
         assertEquals("/bin/sh".length + 4, wrapped.size)
     }
 
+    /** The name and the data, as they are in the bytes, of each option in [blob]. */
+    private fun rawOptions(blob: ByteArray): List<Pair<String, List<Byte>>> {
+        val reader = SshReader(blob)
+        return buildList {
+            while (reader.remaining > 0) add(reader.text() to reader.bytes().toList())
+        }
+    }
+
+    @Test
+    fun `an option that carries a value nests a string also when the value is empty`() {
+        val body = buildBody(
+            critical = mapOf("force-command" to "", "source-address" to ""),
+            extensions = mapOf("permit-pty" to "", "permit-user-rc" to "")
+        )
+        val reader = SshReader(body).apply {
+            text(); bytes(); text(); bytes()      // type, nonce, curve, point
+            uint64(); uint32(); text(); bytes()   // serial, type, keyId, principals
+            uint64(); uint64()                    // validity window
+        }
+
+        val emptyString = List<Byte>(4) { 0 } // the length of a string of no bytes
+        assertEquals(
+            listOf("force-command" to emptyString, "source-address" to emptyString),
+            rawOptions(reader.bytes())
+        )
+        assertEquals(
+            listOf("permit-pty" to emptyList<Byte>(), "permit-user-rc" to emptyList()),
+            rawOptions(reader.bytes())
+        )
+    }
+
     @Test
     fun `buildCertificateBody keeps a negative serial as an unsigned uint64`() {
         val parsed = parseBody(buildBody(serial = -1L), ec = true)
