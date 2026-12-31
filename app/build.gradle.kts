@@ -93,7 +93,7 @@ android {
 
     defaultConfig {
         applicationId = "com.automatethethings.xkey"
-        minSdk = 28  // Android 9 - Keystore StrongBox support
+        minSdk = 31  // Android 12 - the platform's TLS exporters
         // Google Play's target API requirement for new apps: API 36 since 2026-08-31
         // (docs/play-store/versioning.md cites the source).
         targetSdk = 36
