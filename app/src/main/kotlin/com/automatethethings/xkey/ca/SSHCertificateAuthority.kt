@@ -15,16 +15,29 @@
 package com.automatethethings.xkey.ca
 
 import android.content.Context
+import android.content.pm.PackageManager
+import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyInfo
 import android.security.keystore.KeyProperties
+import android.util.Base64
 import android.util.Log
 import androidx.annotation.StringRes
 import com.automatethethings.xkey.R
 import com.automatethethings.xkey.crypto.AlgorithmClass
 import com.automatethethings.xkey.crypto.FormatAlgorithm
+import com.automatethethings.xkey.crypto.KeyInfoUnavailableException
+import com.automatethethings.xkey.crypto.KeySecurityLevel
+import com.automatethethings.xkey.crypto.KeystoreManager
 import com.automatethethings.xkey.crypto.SSHCertificateEncoder
+import com.automatethethings.xkey.enterprise.EnterprisePolicyGate
+import com.automatethethings.xkey.enterprise.enterprisePolicyFlow
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.security.KeyFactory
+import java.security.KeyPair
 import java.security.KeyPairGenerator
 import java.security.KeyStore
 import java.security.MessageDigest
@@ -65,59 +78,222 @@ internal class SSHCertificateSigner(
     val sign: (ByteArray) -> ByteArray
 )
 
-/** The CA keys in the Android Keystore. */
-private object KeystoreSigners {
-    private const val TAG = "SSHCertificateAuthority"
-    private const val KEYSTORE_PROVIDER = "AndroidKeyStore"
-    private const val SIGNATURE_ALGORITHM = "SHA256withECDSA"
+/** What the app has stored about the authority's own key. */
+private sealed interface OwnKeyState {
+    /** Nothing: there was no generation, or the key is from before the marker. */
+    object None : OwnKeyState
 
-    /** Held while the authority's own key is looked up and made, so the process makes it once. */
-    private val ownKeyLock = Any()
+    /** A generation was started and not finished. Nothing was signed with its key. */
+    object Making : OwnKeyState
+
+    /** The key of [publicKey] (its X.509 encoding) is the authority's, and may have signed. */
+    class Ready(val publicKey: ByteArray) : OwnKeyState
+}
+
+/**
+ * The marker of the authority's own key: an [OwnKeyState] in a preferences file of its
+ * own. The Keystore can report an entry that is there as absent, so its answer alone
+ * does not say whether the authority has a key. No backup holds the preferences.
+ */
+private class OwnKeyMarker(context: Context) {
+    private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    fun read(): OwnKeyState = when (val state = prefs.getString(STATE, null)) {
+        null -> OwnKeyState.None
+        STATE_MAKING -> OwnKeyState.Making
+        STATE_READY -> {
+            val publicKey = prefs.getString(PUBLIC_KEY, null)
+            check(!publicKey.isNullOrEmpty()) { "The marker of the SSH CA key names no key" }
+            OwnKeyState.Ready(Base64.decode(publicKey, Base64.NO_WRAP))
+        }
+        else -> throw IllegalStateException("The marker of the SSH CA key cannot be read: $state")
+    }
 
     /**
-     * The signer of [alias]. The authority's own key is made when it is not there yet;
+     * Stores [state], or fails. A commit that fails has still changed the preferences in
+     * memory, so they are set back to what the file holds.
+     */
+    fun store(state: OwnKeyState) {
+        val before = read()
+        if (!commit(state)) {
+            commit(before)
+            throw IllegalStateException("The marker of the SSH CA key could not be stored")
+        }
+    }
+
+    /** Removes the marker, whatever it says, or fails. */
+    fun clear() {
+        check(commit(OwnKeyState.None)) { "The marker of the SSH CA key could not be removed" }
+    }
+
+    private fun commit(state: OwnKeyState): Boolean {
+        val editor = prefs.edit().clear()
+        when (state) {
+            OwnKeyState.None -> Unit
+            OwnKeyState.Making -> editor.putString(STATE, STATE_MAKING)
+            is OwnKeyState.Ready -> editor.putString(STATE, STATE_READY)
+                .putString(PUBLIC_KEY, Base64.encodeToString(state.publicKey, Base64.NO_WRAP))
+        }
+        return editor.commit()
+    }
+
+    private companion object {
+        const val PREFS_NAME = "xkey_ssh_ca"
+        const val STATE = "state"
+        const val STATE_MAKING = "making"
+        const val STATE_READY = "ready"
+        const val PUBLIC_KEY = "public_key"
+    }
+}
+
+/**
+ * Held while the authority's own key is looked up, made or removed, so the process makes
+ * it once and does not remove it halfway. It is a coroutine lock because a generation
+ * suspends while it is held, which a thread's lock does not allow. It is not reentrant.
+ */
+private val ownKeyLock = Mutex()
+
+/** Removes the authority's own key and then its marker. The caller holds [ownKeyLock]. */
+private fun removeOwnKey(keyStore: KeyStore, marker: OwnKeyMarker) {
+    // Without a lookup first, which could report an entry that is there as absent. To
+    // delete an entry that is not there is no error.
+    keyStore.deleteEntry(SSHCertificateAuthority.SSH_CA_ALIAS)
+    marker.clear()
+}
+
+/** The CA keys in the Android Keystore. */
+private class KeystoreSigners(
+    private val context: Context,
+    private val policyGate: EnterprisePolicyGate
+) {
+
+    /**
+     * The signer of [alias]. The authority's own key is made when it was never made;
      * any other alias must exist.
      */
-    fun signer(alias: String): SSHCertificateSigner {
+    suspend fun signer(alias: String): SSHCertificateSigner {
         val keyStore = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
         if (alias != SSHCertificateAuthority.SSH_CA_ALIAS) return existingSigner(keyStore, alias)
         // The lookup is under the lock too: a StrongBox attempt that fails can leave an
         // entry for a moment, which must not be taken for the key.
-        return synchronized(ownKeyLock) {
+        return ownKeyLock.withLock { ownSigner(keyStore, alias, OwnKeyMarker(context)) }
+    }
+
+    private suspend fun ownSigner(keyStore: KeyStore, alias: String, marker: OwnKeyMarker): SSHCertificateSigner =
+        when (val state = marker.read()) {
+            is OwnKeyState.Ready -> {
+                val key = existingKey(keyStore, alias)
+                check(key.public.encoded.contentEquals(state.publicKey)) { "Another key is under the alias: $alias" }
+                hardwareLevel(alias, key, strongBoxSpec = false)
+                signerOf(key)
+            }
+
+            OwnKeyState.Making -> {
+                removeOwnKey(keyStore, marker)
+                makeOwnKey(keyStore, alias, marker)
+            }
+
             // A key that cannot be read makes getKey throw, or is still listed when getKey
             // returns null. Either is an error: a new key is made only where there is none.
-            if (keyStore.getKey(alias, null) == null) {
-                check(!keyStore.containsAlias(alias)) { "CA key cannot be read for alias: $alias" }
-                generateKey(keyStore, alias)
+            OwnKeyState.None -> if (keyStore.getKey(alias, null) == null && !keyStore.containsAlias(alias)) {
+                makeOwnKey(keyStore, alias, marker)
+            } else {
+                val key = existingKey(keyStore, alias)
+                hardwareLevel(alias, key, strongBoxSpec = false)
+                marker.store(OwnKeyState.Ready(key.public.encoded))
+                signerOf(key)
             }
-            existingSigner(keyStore, alias)
+        }
+
+    /**
+     * Makes the authority's own key where there is none, if the enterprise policy allows
+     * it. The marker says so before the generation, and names the key only once it passed
+     * every check. A key that fails on the way is removed; when that fails too, the marker
+     * still says that it was never finished.
+     */
+    private suspend fun makeOwnKey(keyStore: KeyStore, alias: String, marker: OwnKeyMarker): SSHCertificateSigner {
+        val hasStrongBox = context.packageManager.hasSystemFeature(PackageManager.FEATURE_STRONGBOX_KEYSTORE)
+        policyGate.checkKeyCreation(KEY_ALGORITHM, strongBox = hasStrongBox, exportable = false)
+        marker.store(OwnKeyState.Making)
+        try {
+            val strongBoxSpec = generateKey(keyStore, alias)
+            val key = existingKey(keyStore, alias)
+            policyGate.refuseOutsideStrongBox(KEY_ALGORITHM, hardwareLevel(alias, key, strongBoxSpec))
+            marker.store(OwnKeyState.Ready(key.public.encoded))
+            return signerOf(key)
+        } catch (e: Throwable) {
+            runCatching { removeOwnKey(keyStore, marker) }.onFailure(e::addSuppressed)
+            throw e
         }
     }
 
-    private fun existingSigner(keyStore: KeyStore, alias: String): SSHCertificateSigner {
+    private fun existingSigner(keyStore: KeyStore, alias: String): SSHCertificateSigner =
+        signerOf(existingKey(keyStore, alias))
+
+    private fun existingKey(keyStore: KeyStore, alias: String): KeyPair {
         val key = keyStore.getKey(alias, null) as? PrivateKey
             ?: throw IllegalStateException("CA key not found for alias: $alias")
         val certificate = keyStore.getCertificate(alias)
             ?: throw IllegalStateException("CA certificate not found for alias: $alias")
-        return SSHCertificateSigner(certificate.publicKey) { data ->
-            Signature.getInstance(SIGNATURE_ALGORITHM).run {
-                initSign(key)
-                update(data)
-                sign()
-            }
+        return KeyPair(certificate.publicKey, key)
+    }
+
+    private fun signerOf(key: KeyPair) = SSHCertificateSigner(key.public) { data ->
+        Signature.getInstance(SIGNATURE_ALGORITHM).run {
+            initSign(key.private)
+            update(data)
+            sign()
         }
     }
 
-    /** Makes the key in StrongBox, or in the TEE when StrongBox cannot make it. */
-    private fun generateKey(keyStore: KeyStore, alias: String) {
+    /**
+     * Where the Keystore holds [key]: in the TEE or in StrongBox. A key in software is
+     * refused, and a level that cannot be read is an error.
+     *
+     * @param strongBoxSpec Whether the key was just made by the StrongBox attempt, which
+     *   is all that tells StrongBox from the TEE before API 31.
+     */
+    private fun hardwareLevel(alias: String, key: KeyPair, strongBoxSpec: Boolean): KeySecurityLevel {
+        val info = try {
+            KeyFactory.getInstance(key.private.algorithm, KEYSTORE_PROVIDER)
+                .getKeySpec(key.private, KeyInfo::class.java)
+        } catch (e: Exception) {
+            throw KeyInfoUnavailableException(alias, e)
+        }
+        val keyInfoLevel = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            // The platform's own "unknown" does not say hardware.
+            if (info.securityLevel == KeyProperties.SECURITY_LEVEL_UNKNOWN) {
+                throw KeyInfoUnavailableException(alias, null)
+            }
+            info.securityLevel
+        } else {
+            NO_KEY_INFO_LEVEL
+        }
+        @Suppress("DEPRECATION")
+        val insideSecureHardware = info.isInsideSecureHardware
+        val level = KeystoreManager.securityLevelOf(
+            Build.VERSION.SDK_INT, keyInfoLevel, insideSecureHardware, strongBoxSpec
+        )
+        check(level != KeySecurityLevel.SOFTWARE) { "The CA key is not in hardware for alias: $alias" }
+        return level
+    }
+
+    /**
+     * Makes the key in StrongBox, or in the TEE when StrongBox cannot make it and the
+     * enterprise policy allows a key outside StrongBox. Returns whether StrongBox made it.
+     */
+    private suspend fun generateKey(keyStore: KeyStore, alias: String): Boolean {
         try {
             generateKeyPair(alias, strongBox = true)
+            return true
         } catch (e: Exception) {
             Log.w(TAG, "StrongBox unavailable for $alias, falling back to TEE", e)
-            // The failed attempt can leave a half-made entry behind. No key was there before it.
-            runCatching { keyStore.deleteEntry(alias) }
-            generateKeyPair(alias, strongBox = false)
         }
+        // The failed attempt can leave a half-made entry behind. No key was there before it.
+        runCatching { keyStore.deleteEntry(alias) }
+        policyGate.checkKeyCreation(KEY_ALGORITHM, strongBox = false, exportable = false)
+        generateKeyPair(alias, strongBox = false)
+        return false
     }
 
     private fun generateKeyPair(alias: String, strongBox: Boolean) {
@@ -135,12 +311,25 @@ private object KeystoreSigners {
             .apply { initialize(spec) }
             .generateKeyPair()
     }
+
+    private companion object {
+        const val TAG = "SSHCertificateAuthority"
+        const val KEYSTORE_PROVIDER = "AndroidKeyStore"
+        const val SIGNATURE_ALGORITHM = "SHA256withECDSA"
+
+        /** The key's algorithm as the enterprise policy names it. */
+        const val KEY_ALGORITHM = "ES256"
+
+        /** Passed for the level of `KeyInfo` where the platform has none, before API 31. */
+        const val NO_KEY_INFO_LEVEL = -1
+    }
 }
 
 /**
  * SSH Certificate Authority that signs OpenSSH certificates with a P-256 key of its
- * own, [SSH_CA_ALIAS], made on first use. By default it does not use the keys of
- * [AndroidCA], so it does not depend on the form of the X.509 authority.
+ * own, [SSH_CA_ALIAS], made on first use and never replaced by an issuance. By default it
+ * does not use the keys of [AndroidCA], so it does not depend on the form of the X.509
+ * authority.
  *
  * Supports issuing both user and host certificates. All signing operations use
  * Android Keystore (StrongBox/TEE) — private keys never leave hardware.
@@ -149,12 +338,18 @@ private object KeystoreSigners {
  *   takes the keys of the Android Keystore.
  */
 class SSHCertificateAuthority internal constructor(
-    private val signerFor: (String) -> SSHCertificateSigner
+    private val signerFor: suspend (String) -> SSHCertificateSigner
 ) {
 
-    /** An authority with the keys of the Android Keystore, which needs nothing of [context]. */
-    @Suppress("UNUSED_PARAMETER")
-    constructor(context: Context) : this(KeystoreSigners::signer)
+    /**
+     * An authority with the keys of the Android Keystore. [context] holds the marker of
+     * the authority's own key, and [policyGate] is asked before that key is made.
+     */
+    internal constructor(context: Context, policyGate: EnterprisePolicyGate) :
+        this(KeystoreSigners(context, policyGate)::signer)
+
+    /** An authority with the keys of the Android Keystore, under the enterprise policy of the phone. */
+    constructor(context: Context) : this(context, EnterprisePolicyGate(enterprisePolicyFlow(context)))
 
     companion object {
         private const val TAG = "SSHCertificateAuthority"
@@ -172,6 +367,15 @@ class SSHCertificateAuthority internal constructor(
             "permit-pty" to "",
             "permit-user-rc" to ""
         )
+
+        /**
+         * Removes the authority's own key from [keyStore], and then its marker: the reset of
+         * the authority. It waits for a generation that runs. The next issuance makes a new
+         * key. When it fails the key may still be there, and an issuance goes on with what is
+         * left.
+         */
+        internal suspend fun removeSigningKey(context: Context, keyStore: KeyStore) =
+            ownKeyLock.withLock { removeOwnKey(keyStore, OwnKeyMarker(context)) }
     }
 
     /**
@@ -242,7 +446,7 @@ class SSHCertificateAuthority internal constructor(
         )
     }
 
-    private fun issueCertificate(
+    private suspend fun issueCertificate(
         publicKey: PublicKey,
         certType: Int,
         keyId: String,

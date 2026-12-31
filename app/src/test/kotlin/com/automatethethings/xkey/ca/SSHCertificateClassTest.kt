@@ -15,25 +15,48 @@
 package com.automatethethings.xkey.ca
 
 import android.app.Application
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.SharedPreferences
+import android.content.pm.PackageManager
 import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyInfo
 import android.security.keystore.KeyProperties
 import android.security.keystore.StrongBoxUnavailableException
+import com.automatethethings.xkey.audit.AuditLogger
 import com.automatethethings.xkey.crypto.AlgorithmClass
 import com.automatethethings.xkey.crypto.FormatAlgorithm
+import com.automatethethings.xkey.crypto.KeyDeletionException
+import com.automatethethings.xkey.crypto.KeyInfoUnavailableException
 import com.automatethethings.xkey.crypto.SSHCertificateEncoder
+import com.automatethethings.xkey.enterprise.EffectivePolicy
+import com.automatethethings.xkey.enterprise.EnterprisePolicyGate
+import com.automatethethings.xkey.enterprise.PolicyLockedException
+import com.automatethethings.xkey.enterprise.appliedPolicy
+import com.automatethethings.xkey.enterprise.enterprisePolicyFlow
+import com.automatethethings.xkey.policy.PhonePolicy
 import com.automatethethings.xkey.testing.ReleaseMocks
+import io.mockk.Runs
 import io.mockk.every
+import io.mockk.just
 import io.mockk.mockk
+import io.mockk.mockkObject
 import io.mockk.mockkStatic
 import io.mockk.verify
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNotSame
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -41,19 +64,24 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.security.Key
+import java.security.KeyFactory
 import java.security.KeyPair
 import java.security.KeyPairGenerator
 import java.security.KeyStore
+import java.security.KeyStoreException
+import java.security.ProviderException
 import java.security.PublicKey
 import java.security.Signature
 import java.security.UnrecoverableKeyException
 import java.security.cert.Certificate
 import java.security.spec.AlgorithmParameterSpec
 import java.security.spec.ECGenParameterSpec
+import java.security.spec.InvalidKeySpecException
 import java.util.Base64
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
@@ -79,6 +107,9 @@ class SSHCertificateClassTest {
     /** The entries of the Keystore, by alias. */
     private val entries = ConcurrentHashMap<String, KeyPair>()
 
+    /** The aliases whose entry has a key and no certificate. */
+    private val withoutCertificate = mutableSetOf<String>()
+
     private val specs = CopyOnWriteArrayList<KeyGenParameterSpec>()
     private val keyStore = mockk<KeyStore>(relaxed = true)
 
@@ -95,9 +126,9 @@ class SSHCertificateClassTest {
     fun setUp() {
         every { keyStore.getKey(any(), any()) } answers { entries[firstArg<String>()]?.private }
         every { keyStore.containsAlias(any()) } answers { entries.containsKey(firstArg<String>()) }
-        every { keyStore.deleteEntry(any()) } answers { entries.remove(firstArg<String>()) }
+        every { keyStore.deleteEntry(any()) } answers { remove(firstArg()) }
         every { keyStore.getCertificate(any()) } answers {
-            entries[firstArg<String>()]?.let { keys ->
+            entries[firstArg<String>()]?.takeIf { firstArg<String>() !in withoutCertificate }?.let { keys ->
                 mockk<Certificate> { every { publicKey } returns keys.public }
             }
         }
@@ -110,7 +141,68 @@ class SSHCertificateClassTest {
             KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, "AndroidKeyStore")
         } answers { generator() }
 
-        authority = SSHCertificateAuthority(RuntimeEnvironment.getApplication())
+        mockkStatic(KeyFactory::class)
+        every { KeyFactory.getInstance("EC", "AndroidKeyStore") } returns mockk {
+            every { getKeySpec(any(), KeyInfo::class.java) } answers {
+                val level = reportedLevel()
+                mockk<KeyInfo> {
+                    every { securityLevel } returns level
+                    @Suppress("DEPRECATION")
+                    every { isInsideSecureHardware } returns (
+                        level != KeyProperties.SECURITY_LEVEL_SOFTWARE &&
+                            level != KeyProperties.SECURITY_LEVEL_UNKNOWN
+                        )
+                }
+            }
+        }
+
+        mockkObject(AuditLogger)
+        every { AuditLogger.logPolicyDenied(any(), any(), any(), any(), any(), any()) } just Runs
+
+        authority = newAuthority()
+    }
+
+    /** What the Keystore answers when it is asked for the level of a key. */
+    private var reportedLevel: () -> Int = { KeyProperties.SECURITY_LEVEL_TRUSTED_ENVIRONMENT }
+
+    /** The enterprise policy of the phone. */
+    private var policy: EffectivePolicy = EffectivePolicy.None
+
+    /** An authority under [policy], whose marker commits as [commitSucceeds] says. */
+    private fun newAuthority() = SSHCertificateAuthority(context, EnterprisePolicyGate(flow { emit(policy) }))
+
+    private val context = object : ContextWrapper(RuntimeEnvironment.getApplication()) {
+        override fun getSharedPreferences(name: String, mode: Int): SharedPreferences {
+            val stored = super.getSharedPreferences(name, mode)
+            return object : SharedPreferences by stored {
+                override fun edit(): SharedPreferences.Editor = editor(stored, stored.edit())
+            }
+        }
+    }
+
+    /** Commits to [stored], and reports a failure when [commitSucceeds] says so. */
+    private fun editor(stored: SharedPreferences, editor: SharedPreferences.Editor): SharedPreferences.Editor =
+        object : SharedPreferences.Editor by editor {
+            override fun clear() = also { editor.clear() }
+            override fun putString(key: String, value: String?) = also { editor.putString(key, value) }
+            override fun commit(): Boolean {
+                // As on the phone, a commit that fails has changed the preferences in memory.
+                check(editor.commit())
+                return commitSucceeds(stored.getString("state", null))
+            }
+        }
+
+    /** Whether the commit of the marker with this state succeeds. */
+    private var commitSucceeds: (String?) -> Boolean = { true }
+
+    private val marker: SharedPreferences
+        get() = RuntimeEnvironment.getApplication().getSharedPreferences("xkey_ssh_ca", Context.MODE_PRIVATE)
+
+    private fun markerState(): String? = marker.getString("state", null)
+
+    private fun remove(alias: String) {
+        entries.remove(alias)
+        withoutCertificate -= alias
     }
 
     private fun generator(): KeyPairGenerator {
@@ -207,7 +299,7 @@ class SSHCertificateClassTest {
             async(Dispatchers.IO) { issueUser() },
             // Another instance: the lock is the process's.
             async(Dispatchers.IO) {
-                SSHCertificateAuthority(RuntimeEnvironment.getApplication())
+                newAuthority()
                     .issueHostCertificate(subject, "server.example.com", listOf("server.example.com"))
             }
         ).awaitAll()
@@ -267,4 +359,415 @@ class SSHCertificateClassTest {
     }
 
     private val ecKeysBeforeMock: KeyPair = ecKeys()
+
+    @Test
+    fun `a key that signed and is reported absent by both lookups is an error and is kept`() = runBlocking {
+        issueUser()
+        val own = entries.getValue("xkey_ssh_ca")
+        every { keyStore.getKey("xkey_ssh_ca", any()) } returns null
+        every { keyStore.containsAlias("xkey_ssh_ca") } returns false
+
+        val failure = runCatching { issueUser() }.exceptionOrNull()
+
+        assertTrue("$failure", failure is IllegalStateException)
+        assertSame("the key is not the one that signed", own, entries["xkey_ssh_ca"])
+        assertEquals("a second key was made", 1, specs.size)
+        verify(exactly = 0) { keyStore.deleteEntry(any()) }
+    }
+
+    /** Asserts that an issuance fails and that it makes, deletes and changes no key. */
+    private suspend fun assertRefusedAndNothingChanged() {
+        val key = entries["xkey_ssh_ca"]
+        val marked = markerState()
+        val made = specs.size
+
+        val failure = runCatching { issueUser() }.exceptionOrNull()
+
+        assertTrue("$failure", failure is Exception)
+        assertSame(key, entries["xkey_ssh_ca"])
+        assertEquals(marked, markerState())
+        assertEquals("a key was made", made, specs.size)
+        verify(exactly = 0) { keyStore.deleteEntry(any()) }
+    }
+
+    @Test
+    fun `a key that signed and has no certificate any more is an error and is kept`() = runBlocking {
+        issueUser()
+        withoutCertificate += "xkey_ssh_ca"
+        assertRefusedAndNothingChanged()
+    }
+
+    @Test
+    fun `a key that signed and cannot be read any more is an error and is kept`() = runBlocking {
+        issueUser()
+        every { keyStore.getKey("xkey_ssh_ca", any()) } throws UnrecoverableKeyException("unreadable")
+        assertRefusedAndNothingChanged()
+    }
+
+    @Test
+    fun `another key in place of the one that signed is an error and is kept`() = runBlocking {
+        issueUser()
+        entries["xkey_ssh_ca"] = ecKeysBeforeMock
+        assertRefusedAndNothingChanged()
+    }
+
+    @Test
+    fun `a key from before the marker is taken as it is and is not made again`() = runBlocking {
+        entries["xkey_ssh_ca"] = ecKeysBeforeMock
+
+        assertSignedBy(ecKeysBeforeMock.public, issueUser())
+
+        assertEquals("ready", markerState())
+        assertTrue(specs.isEmpty())
+        entries.remove("xkey_ssh_ca")
+        assertRefusedAndNothingChanged()
+    }
+
+    @Test
+    fun `a key from before the marker without a certificate is an error and is kept`() = runBlocking {
+        entries["xkey_ssh_ca"] = ecKeysBeforeMock
+        withoutCertificate += "xkey_ssh_ca"
+        assertRefusedAndNothingChanged()
+    }
+
+    @Test
+    fun `a key from before the marker is kept when its marker cannot be stored`() = runBlocking {
+        entries["xkey_ssh_ca"] = ecKeysBeforeMock
+        commitSucceeds = { it != "ready" }
+        assertRefusedAndNothingChanged()
+
+        commitSucceeds = { true }
+        assertSignedBy(ecKeysBeforeMock.public, issueUser())
+    }
+
+    @Test
+    fun `a marker that says something else is an error`() = runBlocking {
+        for (marked in listOf(mapOf("state" to "other"), mapOf("state" to "ready"))) {
+            marker.edit().clear().apply { marked.forEach { (name, value) -> putString(name, value) } }.commit()
+            assertRefusedAndNothingChanged()
+        }
+    }
+
+    /** Asserts that an issuance after a process that ended while it made the key makes a new one. */
+    private suspend fun assertMadeAgain() {
+        marker.edit().putString("state", "making").commit()
+        val left = entries["xkey_ssh_ca"]
+        beforeGenerate = { assertFalse("the entry is left", entries.containsKey("xkey_ssh_ca")) }
+
+        val issued = issueUser()
+
+        val made = entries.getValue("xkey_ssh_ca")
+        assertNotSame(left, made)
+        assertSignedBy(made.public, issued)
+        assertEquals(1, specs.size)
+        assertEquals("ready", markerState())
+        assertSignedBy(made.public, issueHost())
+        assertEquals(1, specs.size)
+    }
+
+    @Test
+    fun `a process that ended before the key was made does not stop the next issuance`() = runBlocking {
+        assertMadeAgain()
+    }
+
+    @Test
+    fun `a process that ended before the key had its certificate does not stop the next issuance`() = runBlocking {
+        entries["xkey_ssh_ca"] = ecKeysBeforeMock
+        withoutCertificate += "xkey_ssh_ca"
+        assertMadeAgain()
+    }
+
+    @Test
+    fun `a process that ended before the key was marked ready does not stop the next issuance`() = runBlocking {
+        entries["xkey_ssh_ca"] = ecKeysBeforeMock
+        assertMadeAgain()
+    }
+
+    @Test
+    fun `the marker says making while the key is made and names the key after it`() = runBlocking {
+        val during = mutableListOf<String?>()
+        beforeGenerate = { during += markerState() }
+
+        issueUser()
+
+        assertEquals(listOf<String?>("making"), during)
+        assertEquals("ready", markerState())
+        val own = entries.getValue("xkey_ssh_ca").public
+        assertEquals(Base64.getEncoder().encodeToString(own.encoded), marker.getString("public_key", null))
+    }
+
+    @Test
+    fun `a marker that cannot be stored stops before the key is made`() = runBlocking {
+        commitSucceeds = { it != "making" }
+        assertRefusedAndNothingChanged()
+        assertTrue(specs.isEmpty())
+
+        commitSucceeds = { true }
+        assertSignedBy(issueUser().let { entries.getValue("xkey_ssh_ca").public }, issueHost())
+    }
+
+    @Test
+    fun `a key that cannot be marked ready is removed and made again`() = runBlocking {
+        commitSucceeds = { it != "ready" }
+        assertNotNull(runCatching { issueUser() }.exceptionOrNull())
+        assertFalse(entries.containsKey("xkey_ssh_ca"))
+        assertNull(markerState())
+
+        commitSucceeds = { true }
+        val issued = issueUser()
+        assertEquals(2, specs.size)
+        assertSignedBy(entries.getValue("xkey_ssh_ca").public, issued)
+    }
+
+    @Test
+    fun `a failed generation whose entry cannot be removed is still marked making`() = runBlocking {
+        withoutCertificate += "xkey_ssh_ca"
+        every { keyStore.deleteEntry("xkey_ssh_ca") } throws KeyStoreException("entry is busy")
+
+        val failure = runCatching { issueUser() }.exceptionOrNull()
+
+        assertTrue("$failure", failure is IllegalStateException)
+        // A coroutine can hand on a copy of the exception, with the thrown one as its cause.
+        val suppressed = generateSequence(failure) { it.cause }.flatMap { it.suppressed.asSequence() }
+        assertTrue(suppressed.any { it is KeyStoreException })
+        assertEquals("making", markerState())
+        assertTrue("the entry must go first", runCatching { issueUser() }.exceptionOrNull() is KeyStoreException)
+        assertEquals(1, specs.size)
+
+        every { keyStore.deleteEntry("xkey_ssh_ca") } answers { remove("xkey_ssh_ca") }
+        val issued = issueUser()
+        assertEquals(2, specs.size)
+        assertSignedBy(entries.getValue("xkey_ssh_ca").public, issued)
+    }
+
+    @Test
+    fun `a generation that fails everywhere leaves nothing and is tried again`() = runBlocking {
+        beforeGenerate = { spec ->
+            entries[spec.keystoreAlias] = ecKeysBeforeMock
+            throw ProviderException("no key")
+        }
+        assertTrue(runCatching { issueUser() }.exceptionOrNull() is ProviderException)
+        assertFalse(entries.containsKey("xkey_ssh_ca"))
+        assertNull(markerState())
+
+        beforeGenerate = {}
+        val issued = issueUser()
+        assertSignedBy(entries.getValue("xkey_ssh_ca").public, issued)
+    }
+
+    // --- the security level -------------------------------------------
+
+    /** Asserts that the first issuance fails with an [E], and that only the key it made is deleted. */
+    private suspend inline fun <reified E : Exception> assertMadeKeyRefused(vararg strongBoxAttempts: Boolean): E {
+        val failure = runCatching { issueUser() }.exceptionOrNull()
+
+        assertTrue("$failure", failure is E)
+        assertEquals(strongBoxAttempts.toList(), specs.map { it.isStrongBoxBacked })
+        assertEquals(setOf(AndroidCA.INTERMEDIATE_CA_ALIAS), entries.keys.toSet())
+        assertNull(markerState())
+        verify(exactly = 0) { keyStore.deleteEntry(neq("xkey_ssh_ca")) }
+        return failure as E
+    }
+
+    @Test
+    fun `a key in StrongBox or in the TEE signs`() = runBlocking {
+        val hardware = listOf(
+            KeyProperties.SECURITY_LEVEL_STRONGBOX,
+            KeyProperties.SECURITY_LEVEL_TRUSTED_ENVIRONMENT,
+            KeyProperties.SECURITY_LEVEL_UNKNOWN_SECURE
+        )
+        for (level in hardware) {
+            reportedLevel = { level }
+            val issued = listOf(issueUser(), issueHost())
+            issued.forEach { assertSignedBy(entries.getValue("xkey_ssh_ca").public, it) }
+            SSHCertificateAuthority.removeSigningKey(context, keyStore)
+        }
+        assertEquals(hardware.size, specs.size)
+    }
+
+    @Test
+    fun `a software key of the StrongBox attempt is refused and deleted`() = runBlocking<Unit> {
+        reportedLevel = { KeyProperties.SECURITY_LEVEL_SOFTWARE }
+        assertMadeKeyRefused<IllegalStateException>(true)
+    }
+
+    @Test
+    fun `a software key of the TEE attempt is refused and deleted`() = runBlocking<Unit> {
+        beforeGenerate = { if (it.isStrongBoxBacked) throw StrongBoxUnavailableException() }
+        reportedLevel = { KeyProperties.SECURITY_LEVEL_SOFTWARE }
+        assertMadeKeyRefused<IllegalStateException>(true, false)
+    }
+
+    @Test
+    fun `a made key whose level cannot be read is an error and is deleted`() = runBlocking<Unit> {
+        reportedLevel = { throw InvalidKeySpecException("no KeyInfo") }
+        assertMadeKeyRefused<KeyInfoUnavailableException>(true)
+    }
+
+    @Test
+    fun `a made key whose level the phone does not know is an error and is deleted`() = runBlocking<Unit> {
+        reportedLevel = { KeyProperties.SECURITY_LEVEL_UNKNOWN }
+        assertMadeKeyRefused<KeyInfoUnavailableException>(true)
+    }
+
+    /** The levels an entry that is there is refused at. */
+    private val refusedLevels = listOf<() -> Int>(
+        { KeyProperties.SECURITY_LEVEL_SOFTWARE },
+        { KeyProperties.SECURITY_LEVEL_UNKNOWN },
+        { throw InvalidKeySpecException("no KeyInfo") }
+    )
+
+    @Test
+    fun `a key that signed and is not reported in hardware any more is refused and kept`() = runBlocking {
+        issueUser()
+        for (level in refusedLevels) {
+            reportedLevel = level
+            assertRefusedAndNothingChanged()
+        }
+    }
+
+    @Test
+    fun `a key from before the marker that is not reported in hardware is refused and kept`() = runBlocking {
+        entries["xkey_ssh_ca"] = ecKeysBeforeMock
+        for (level in refusedLevels) {
+            reportedLevel = level
+            assertRefusedAndNothingChanged()
+        }
+    }
+
+    // --- the enterprise policy ----------------------------------------
+
+    private fun phoneHasStrongBox() = shadowOf(RuntimeEnvironment.getApplication().packageManager)
+        .setSystemFeature(PackageManager.FEATURE_STRONGBOX_KEYSTORE, true)
+
+    /** Asserts that the policy refuses the first issuance, and that one works once there is no policy. */
+    private suspend fun assertPolicyRefuses(field: String?, vararg strongBoxAttempts: Boolean) {
+        val refusal = assertMadeKeyRefused<PolicyLockedException>(*strongBoxAttempts)
+        if (field != null) assertEquals(field, refusal.policyField)
+
+        policy = EffectivePolicy.None
+        beforeGenerate = {}
+        val issued = issueUser()
+        assertSignedBy(entries.getValue("xkey_ssh_ca").public, issued)
+    }
+
+    @Test
+    fun `a policy without ES256 refuses the first issuance`() = runBlocking {
+        policy = appliedPolicy(PhonePolicy(phoneAllowedKeyAlgorithms = listOf("Ed25519")))
+        assertPolicyRefuses(EnterprisePolicyGate.FIELD_ALGORITHMS)
+    }
+
+    @Test
+    fun `a policy that requires StrongBox refuses a phone without it`() = runBlocking {
+        policy = appliedPolicy(PhonePolicy(phoneRequireStrongbox = true))
+        assertPolicyRefuses(EnterprisePolicyGate.FIELD_STRONGBOX)
+    }
+
+    @Test
+    fun `a policy that requires StrongBox lets no key be made in the TEE`() = runBlocking {
+        phoneHasStrongBox()
+        policy = appliedPolicy(PhonePolicy(phoneRequireStrongbox = true))
+        beforeGenerate = { if (it.isStrongBoxBacked) throw StrongBoxUnavailableException() }
+        assertPolicyRefuses(EnterprisePolicyGate.FIELD_STRONGBOX, true)
+    }
+
+    @Test
+    fun `a policy that requires StrongBox refuses a key that is reported in the TEE`() = runBlocking {
+        phoneHasStrongBox()
+        policy = appliedPolicy(PhonePolicy(phoneRequireStrongbox = true))
+        assertPolicyRefuses(EnterprisePolicyGate.FIELD_STRONGBOX, true)
+    }
+
+    @Test
+    fun `a policy that requires StrongBox allows a key in it`() = runBlocking {
+        phoneHasStrongBox()
+        policy = appliedPolicy(
+            PhonePolicy(phoneAllowedKeyAlgorithms = listOf("ES256"), phoneRequireStrongbox = true)
+        )
+        reportedLevel = { KeyProperties.SECURITY_LEVEL_STRONGBOX }
+        val issued = issueUser()
+        assertSignedBy(entries.getValue("xkey_ssh_ca").public, issued)
+    }
+
+    @Test
+    fun `a policy that cannot be read refuses the first issuance`() = runBlocking {
+        policy = EffectivePolicy.Unreadable
+        assertPolicyRefuses(field = null)
+    }
+
+    @Test
+    fun `the app's authority asks the policy of the phone`() = runBlocking<Unit> {
+        mockkStatic("com.automatethethings.xkey.enterprise.EnterprisePolicyFlowKt")
+        every { enterprisePolicyFlow(context) } returns flowOf(EffectivePolicy.Unreadable)
+        authority = SSHCertificateAuthority(context)
+        assertMadeKeyRefused<PolicyLockedException>()
+    }
+
+    // --- the reset of the authority -----------------------------------
+
+    private suspend fun reset() = AndroidCA(context) { keyStore }.reset()
+
+    @Test
+    fun `a reset removes the key and its marker, and the next issuance makes a new key`() = runBlocking {
+        issueUser()
+        val old = entries.getValue("xkey_ssh_ca")
+
+        reset()
+
+        assertFalse(entries.containsKey("xkey_ssh_ca"))
+        assertNull(markerState())
+        val issued = issueUser()
+        val made = entries.getValue("xkey_ssh_ca")
+        assertNotSame(old, made)
+        assertSignedBy(made.public, issued)
+        assertEquals(2, specs.size)
+    }
+
+    @Test
+    fun `a reset removes a key that is reported absent`() = runBlocking {
+        issueUser()
+        every { keyStore.containsAlias("xkey_ssh_ca") } returns false
+
+        reset()
+
+        assertFalse(entries.containsKey("xkey_ssh_ca"))
+        assertNull(markerState())
+    }
+
+    @Test
+    fun `a reset that cannot delete the key fails, and the key still signs`() = runBlocking {
+        issueUser()
+        val own = entries.getValue("xkey_ssh_ca").public
+        every { keyStore.deleteEntry("xkey_ssh_ca") } throws KeyStoreException("entry is busy")
+
+        val failure = runCatching { reset() }.exceptionOrNull()
+
+        assertTrue("$failure", failure is KeyDeletionException)
+        assertEquals("ready", markerState())
+        assertSignedBy(own, issueUser())
+        assertEquals(1, specs.size)
+    }
+
+    @Test
+    fun `a reset waits for the generation that runs`() = runBlocking {
+        val started = CountDownLatch(1)
+        val end = CountDownLatch(1)
+        beforeGenerate = {
+            started.countDown()
+            end.await(30, TimeUnit.SECONDS)
+        }
+        val issuing = async(Dispatchers.IO) { issueUser() }
+        assertTrue(started.await(30, TimeUnit.SECONDS))
+        val resetting = async(Dispatchers.IO) { reset() }
+
+        delay(500)
+        assertFalse("the reset did not wait", resetting.isCompleted)
+        verify(exactly = 0) { keyStore.deleteEntry("xkey_ssh_ca") }
+
+        end.countDown()
+        issuing.await()
+        resetting.await()
+        assertFalse(entries.containsKey("xkey_ssh_ca"))
+        assertNull(markerState())
+    }
 }
